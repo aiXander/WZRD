@@ -471,6 +471,16 @@ export const engineRestart = () => invoke<ProjectInfo>('engine_restart');
  *  clips stay referenced. */
 export const projectSaveAs = (name: string) => invoke<ProjectInfo>('project_save_as', { name });
 
+// ---------- auto-save (`.wzrd/autosave.json`, every 120 s) ----------
+
+/** The switch, and when the open show's snapshot was written (`now_ms` is the
+ *  shell's clock, to age it against). */
+export type AutosaveStatus = { enabled: boolean; saved_ms: number | null; now_ms: number };
+export const autosaveStatus = () => invoke<AutosaveStatus>('autosave_status');
+export const autosaveSetEnabled = (enabled: boolean) => invoke<void>('autosave_set_enabled', { enabled });
+/** Replace the open show with its snapshot and reboot the engine on it. */
+export const autosaveRestore = () => invoke<ProjectInfo>('autosave_restore');
+
 // ---------- operator-UI layout (per project, `<project>/ui_layout.json`) ----------
 
 /** The project's saved panel layout (`ui/layoutStore.ts::LayoutDoc`), or

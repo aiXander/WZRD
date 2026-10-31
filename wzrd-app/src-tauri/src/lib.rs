@@ -12,6 +12,7 @@
 //! the current `Session` (engine + scene path) on a project switch or an
 //! "engine restart"; the windows outlive every engine.
 
+mod autosave;
 mod decks;
 #[cfg(debug_assertions)]
 mod devport;
@@ -320,6 +321,8 @@ pub fn run() {
                 switching: Mutex::new(()),
                 audio_child: Mutex::new(None),
             });
+            let autosave = autosave::Autosave::start(app.handle());
+            app.manage(autosave);
 
             // A failed boot keeps the shell up (engine down + the reason),
             // so the operator can pick another project instead of facing a
@@ -408,6 +411,9 @@ pub fn run() {
             projects::project_open,
             projects::engine_restart,
             fork::project_save_as,
+            autosave::autosave_status,
+            autosave::autosave_set_enabled,
+            autosave::autosave_restore,
             relink::relink_missing,
             output::output_displays,
             output::output_state,

@@ -160,6 +160,17 @@ fn boot(app: &AppHandle, state: &AppState, scene: &Path) -> Result<EngineHandle,
 /// previous project is booted again so the wall isn't left dark; the error
 /// still comes back. Main thread only (surface attach).
 pub fn open(app: &AppHandle, state: &AppState, scene: PathBuf) -> Result<Value, String> {
+    open_with(app, state, scene, || {})
+}
+
+/// `open`, running `while_down` between the old engine's exit (its session and
+/// alignment are saved by then) and the new boot.
+pub fn open_with(
+    app: &AppHandle,
+    state: &AppState,
+    scene: PathBuf,
+    while_down: impl FnOnce(),
+) -> Result<Value, String> {
     let _guard = state.switching.lock().map_err(|_| "switch lock poisoned")?;
     let t0 = Instant::now();
     let prev = state.session();
@@ -168,6 +179,7 @@ pub fn open(app: &AppHandle, state: &AppState, scene: PathBuf) -> Result<Value, 
         // dropped, WS/OSC ports released before this returns.
         engine.shutdown();
     }
+    while_down();
     let result = match boot(app, state, &scene) {
         Ok(engine) => {
             state.set_session(Session::new(scene.clone(), Ok(engine)));
@@ -205,6 +217,7 @@ pub fn open(app: &AppHandle, state: &AppState, scene: PathBuf) -> Result<Value, 
         t0.elapsed().as_millis()
     );
     let _ = app.emit("engine:project", &info);
+    app.state::<crate::autosave::Autosave>().project_opened();
     result.map(|()| info)
 }
 

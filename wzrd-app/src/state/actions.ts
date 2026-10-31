@@ -25,6 +25,7 @@ import {
   pull,
   sceneGetState,
   transportSet,
+  autosaveRestore,
   engineRestart,
   projectOpen,
   projectSaveAs,
@@ -111,6 +112,22 @@ export async function restartEngine() {
     st.toast(`Engine restarted · ${info.elapsed_ms ?? '?'} ms`, 'ok');
   } catch (e) {
     st.toast(String(e), 'bad');
+  }
+}
+
+/** Roll the show back to its auto-save snapshot and reboot the engine on it.
+ *  In-flight edits settle first, so what gets replaced is kept whole beside it
+ *  (`.wzrd/autosave.before-restore.json`). */
+export async function restoreAutosave(): Promise<boolean> {
+  const st = useStore.getState();
+  await settleCommits();
+  try {
+    const info = await autosaveRestore();
+    st.toast(`Restored the auto-save · ${info.elapsed_ms ?? '?'} ms`, 'ok');
+    return true;
+  } catch (e) {
+    st.toast(String(e), 'bad');
+    return false;
   }
 }
 

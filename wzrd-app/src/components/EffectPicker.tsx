@@ -166,7 +166,8 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
                 <EffectCard
                   key={name}
                   name={name}
-                  dials={catalog[name]?.inputs.length ?? 0}
+                  dials={catalog[name]?.inputs.filter((i) => i.type !== 'image').length ?? 0}
+                  needsClip={catalog[name]?.inputs.some((i) => i.type === 'image') ?? false}
                   thumb={thumbs[name]}
                   active={current === name}
                   renaming={renamingEffect === name}
@@ -195,6 +196,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
 function EffectCard({
   name,
   dials,
+  needsClip,
   thumb,
   active,
   renaming,
@@ -204,6 +206,7 @@ function EffectCard({
 }: {
   name: string;
   dials: number;
+  needsClip: boolean;
   thumb?: string;
   active: boolean;
   renaming: boolean;
@@ -240,7 +243,8 @@ function EffectCard({
         ) : (
           <span className="text-[12px] font-medium truncate">{prettify(name)}</span>
         )}
-        <span className="text-[9px] text-fg3">
+        <span className="text-[9px] text-fg3 truncate" title={needsClip ? 'Processes a clip: shows nothing without one' : undefined}>
+          {needsClip && 'needs clip · '}
           {dials} dial{dials === 1 ? '' : 's'}
         </span>
       </div>

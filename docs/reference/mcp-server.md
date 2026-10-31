@@ -300,7 +300,10 @@ app's spawn race is harmless; a stale lock is taken over. The lock is
 released inside uvicorn's graceful shutdown (`__main__.HubServer`):
 uvicorn ≥ 0.29 re-raises the SIGTERM it caught once done, so nothing after
 `run()` (nor `atexit`) runs on a signal. Shutdown also ends open
-`/api/jobs` long-polls at once (`hub.STOPPING`), so a restart takes ~1 s. It exits after
+`/api/jobs` long-polls at once (`hub.STOPPING`), so a restart takes ~1 s.
+**Trap: a Python edit doesn't reach a running hub, and restarting the app doesn't
+help** — the app re-attaches to the same process, with no error. After changing
+`wzrd_mcp/`, restart it (lamp → "Restart hub"). It exits after
 `--idle-exit` s (default 3600) with no request, no in-flight call and no
 running job; the long-lived `GET /mcp` stream a connected client holds open
 doesn't count (`hub.Activity`). The app spawns it detached

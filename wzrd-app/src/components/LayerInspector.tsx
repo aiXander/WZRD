@@ -6,7 +6,7 @@
 import { useMemo } from 'react';
 import { clearSelection, deleteLayer } from '../state/actions';
 import { commitSceneMutation } from '../state/sceneCommit';
-import { regionName, uniqueId, type Binding } from '../state/scene';
+import { prettify, regionName, uniqueId, type Binding } from '../state/scene';
 import { useStore, type EffectInput } from '../state/store';
 import { Btn, InlineEdit, Seg } from '../ui/primitives';
 import { EffectPicker } from './EffectPicker';
@@ -99,6 +99,11 @@ export function LayerInspector({ binding, bindings }: { binding: Binding; bindin
 
   const current = typeof binding.effect === 'string' ? binding.effect : null;
   const pickMode: 'none' | 'random_each' | 'random_static' = sel.pick?.mode ?? 'none';
+  // An effect with an `image` input samples transparent until a clip is bound,
+  // so the layer is silently dark (C5). Say so wherever the panel is scrolled.
+  const missingClip =
+    !!current &&
+    (catalog[current]?.inputs ?? []).some((i) => i.type === 'image' && !binding.params?.[i.name]?.clip);
 
   return (
     <div className="flex flex-col">
@@ -178,6 +183,13 @@ export function LayerInspector({ binding, bindings }: { binding: Binding; bindin
       <div className="min-h-[200px]">
         <LayerParams mode="author" bindingId={binding.id} />
       </div>
+
+      {missingClip && (
+        <div className="sticky bottom-0 px-3 py-2 border-t border-design/40 bg-panel text-[11px] leading-snug text-fg2">
+          <span className="font-semibold text-design">{prettify(current!)} needs a clip.</span> It processes video, so this
+          layer stays dark until you click a clip in the deck. Add clips from Studio with “+ Deck”.
+        </div>
+      )}
     </div>
   );
 }

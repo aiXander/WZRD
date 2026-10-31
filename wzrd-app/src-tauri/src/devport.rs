@@ -288,6 +288,13 @@ fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
         "project_open" => projects::project_open(app.clone(), st(), s("scenePath")?),
         "engine_restart" => projects::engine_restart(app.clone(), st()),
         "project_save_as" => crate::fork::project_save_as(app.clone(), st(), s("name")?),
+        "autosave_status" => Ok(crate::autosave::autosave_status(app.state(), st())),
+        "autosave_set_enabled" => ok(crate::autosave::autosave_set_enabled(
+            app.clone(),
+            app.state(),
+            a.get("enabled").and_then(Value::as_bool).ok_or("autosave_set_enabled: missing enabled")?,
+        )),
+        "autosave_restore" => crate::autosave::autosave_restore(app.clone(), st()),
         "output_displays" => ok(Ok(output::displays(app))),
         "output_state" => ok(Ok(app.state::<output::Output>().snapshot())),
         "output_set" => ok(output::set_target(app, &s("target")?, opt("display").as_deref())),

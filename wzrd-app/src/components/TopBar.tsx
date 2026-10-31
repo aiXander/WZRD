@@ -41,15 +41,12 @@ export function TopBar() {
   return (
     // Narrow windows (< xl, 1280 px): only the project name shrinks
     // (truncates); everything else is shrink-0 and sheds labels instead —
-    // the wordmark, BPM caption and the health cells' words go, the dots
-    // and numbers stay. Squeezing the deck pill overlapped its labels.
+    // the logo steps down a size, the BPM caption and the health cells' words
+    // go, the dots and numbers stay. Squeezing the deck pill overlapped its labels.
     <header className="relative flex items-center gap-2 xl:gap-3 h-12 px-3 bg-panel border-b border-line shrink-0 min-w-0">
       {/* deck-coloured hairline: the room's mode, visible from anywhere */}
       <div className="absolute inset-x-0 top-0 h-[2px] bg-deck" />
-      <div className="flex items-center gap-2 pr-1 shrink-0">
-        <Logo />
-        <span className="hidden xl:inline text-[13px] font-bold tracking-[0.22em]">WZRD</span>
-      </div>
+      <img src="/wzrd-logo.svg" alt="WZRD" draggable={false} className="block h-5 xl:h-6 w-auto mr-1 shrink-0 select-none" />
       <ProjectMenu />
       <nav className="flex items-center gap-0.5 rounded-lg bg-bg border border-line p-[3px] shrink-0">
         {ROUTES.map((r) => (
@@ -223,21 +220,6 @@ function LayoutUnlockedChip() {
     >
       LAYOUT UNLOCKED · LOCK
     </button>
-  );
-}
-
-function Logo() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>
-      <defs>
-        <linearGradient id="wz" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="rgb(var(--design))" />
-          <stop offset="1" stopColor="rgb(var(--mod))" />
-        </linearGradient>
-      </defs>
-      <path d="M10 1 L19 10 L10 19 L1 10 Z" fill="none" stroke="url(#wz)" strokeWidth="1.6" />
-      <path d="M10 6 L14 10 L10 14 L6 10 Z" fill="url(#wz)" />
-    </svg>
   );
 }
 

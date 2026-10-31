@@ -7,17 +7,17 @@
 // for that moment, so opening takes two clicks: arm, then confirm.
 
 import { useEffect, useRef, useState } from 'react';
-import { projectsList, type ProjectEntry } from '../api/ipc';
-import { openProject, restartEngine, saveProjectAs } from '../state/actions';
+import { autosaveSetEnabled, autosaveStatus, projectsList, type AutosaveStatus, type ProjectEntry } from '../api/ipc';
+import { openProject, restartEngine, restoreAutosave, saveProjectAs } from '../state/actions';
 import { relinkMissing, useDecks } from '../state/decks';
 import { openSetup } from '../state/setup';
 import { useStore } from '../state/store';
 import { Popover } from '../ui/Popover';
 import { Btn, Dot } from '../ui/primitives';
 
-function ago(ms: number | null): string {
+function ago(ms: number | null, now = Date.now()): string {
   if (!ms) return '';
-  const s = (Date.now() - ms) / 1000;
+  const s = (now - ms) / 1000;
   if (s < 90) return 'just now';
   if (s < 3600) return `${Math.round(s / 60)} min ago`;
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
@@ -132,6 +132,7 @@ function ProjectList({ anchor, onClose }: { anchor: HTMLElement | null; onClose:
       </div>
       <ShowSetupRow onClose={onClose} />
       <SaveAs busy={busy} setBusy={setBusy} onDone={onClose} />
+      <AutosaveRow onDone={onClose} />
       <div className="flex items-center gap-2 mt-2 pt-2 border-t border-line">
         <Btn size="sm" tone={running ? 'solid' : 'danger'} active={!running} onClick={restart} title="Re-boot the engine on this project (session + alignment are saved first)">
           {busy ? 'Working…' : '↻ Restart engine'}
@@ -234,6 +235,73 @@ function SaveAs({ busy, setBusy, onDone }: { busy: boolean; setBusy: (b: boolean
   );
 }
 
+const SNAPSHOT_HELP =
+  'A snapshot of this show every 2 minutes while it changes: the scene on the wall, the design scene, session, alignment, decks, looks and effects. Restoring rolls back to it and restarts the engine; media and anything newer that it doesn’t name stay as they are.';
+
+/** Rolling back replaces the show, so it takes two clicks: arm, then confirm. */
+function RestoreButton({ saved, onDone }: { saved: string; onDone?: () => void }) {
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <Btn
+      size="sm"
+      tone={armed ? 'danger' : 'solid'}
+      active={armed}
+      disabled={busy}
+      title={SNAPSHOT_HELP}
+      onClick={async () => {
+        if (!armed) return setArmed(true);
+        setBusy(true);
+        const ok = await restoreAutosave();
+        setBusy(false);
+        setArmed(false);
+        if (ok) onDone?.();
+      }}
+    >
+      {busy ? 'Restoring…' : armed ? `Replace the show with ${saved}?` : 'Restore'}
+    </Btn>
+  );
+}
+
+/** Auto-save: the on/off switch, how old the snapshot is, and the way back. */
+function AutosaveRow({ onDone }: { onDone: () => void }) {
+  const [status, setStatus] = useState<AutosaveStatus | null>(null);
+  useEffect(() => {
+    autosaveStatus().then(setStatus).catch(() => {});
+  }, []);
+  if (!status) return null;
+  const saved = status.saved_ms != null ? ago(status.saved_ms, status.now_ms) : null;
+  return (
+    <div className="flex items-center gap-2 mt-2 pt-2 border-t border-line min-h-[28px]">
+      <label className="flex items-center gap-1.5 text-[12px] cursor-pointer" title={SNAPSHOT_HELP}>
+        <input
+          type="checkbox"
+          checked={status.enabled}
+          onChange={(e) => {
+            const enabled = e.target.checked;
+            setStatus({ ...status, enabled });
+            autosaveSetEnabled(enabled).catch((err) => useStore.getState().toast(String(err), 'bad'));
+          }}
+        />
+        Auto-save
+      </label>
+      <span className="flex-1 min-w-0 truncate text-[10px] text-fg3">{saved ? `saved ${saved}` : 'no snapshot yet'}</span>
+      {saved && <RestoreButton saved={`the save from ${saved}`} onDone={onDone} />}
+    </div>
+  );
+}
+
+/** Restore on the engine-down banner, when this show has a snapshot. */
+function BannerRestore({ project }: { project: string }) {
+  const [saved, setSaved] = useState<string | null>(null);
+  useEffect(() => {
+    autosaveStatus()
+      .then((s) => setSaved(s.saved_ms != null ? ago(s.saved_ms, s.now_ms) : null))
+      .catch(() => setSaved(null));
+  }, [project]);
+  return saved ? <RestoreButton saved={`the save from ${saved}`} /> : null;
+}
+
 /** Full-width strip under the top bar while the engine is down: the reason
  *  and the one click that brings it back. */
 export function EngineDownBanner() {
@@ -249,6 +317,7 @@ export function EngineDownBanner() {
       <span className="text-fg2 truncate flex-1" title={engineError ?? undefined}>
         {engineError ?? 'The render thread exited.'} — scene, looks, session and alignment on disk are intact.
       </span>
+      <BannerRestore project={project.scene_path} />
       <Btn
         size="sm"
         tone="danger"

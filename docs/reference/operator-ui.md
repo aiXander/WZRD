@@ -60,6 +60,7 @@ overlay (`?`), toasts. While the engine is down a red banner under the bar
 The inspector's effect cards (`components/EffectPicker.tsx`; state + disk in `state/effectLibrary.ts`, its only writer; menu `ui/ContextMenu.tsx`).
 
 - **Sections:** **New** (project effects no group lists — every agent-authored shader lands here until filed; hidden when empty), the operator's named, foldable **groups**, then unfiled **Built-in**. Groups + fold state live in `<effects>/library.json` (`{version, groups:[{id,name,collapsed,effects}], newCollapsed, builtinCollapsed}`; Tauri `effect_library_read/write`, the write names its scene path so a late write after a project switch is dropped). No file yet → seeded with every existing project effect in one "Effects" group, so New starts empty. Lives in `effects/` so Save-as forks carry it.
+- **Clip effects are dark without a clip:** an effect with an `image` input samples transparent until a clip is bound, with no error. Its card says "needs clip", and a layer using one with no clip gets a notice pinned to the bottom of the inspector.
 - **Right-click a card:** Rename · Update thumbnail · Move to ▸ (groups / New group…) · ✕ Delete (red, no confirm, Undo toast that re-upserts the saved source — the thumbnail isn't restored). Built-ins get Move only. Cards also drag onto any section. Right-click / double-click a group header: rename, delete (its effects fall back to New). New groups go on top.
 - **Rename/delete act on the folder** (`effect.rename` / `effect.remove`, render-engine.md §2.3 RPC table). Both refuse while the **live** leg uses the effect; delete also refuses while a design layer uses it (toast names the layers); rename rewrites design bindings via `commitSceneMutation`. Typed names map to ids by `toEffectId` (spaces/other chars → `_`, so `prettify` round-trips). Saved **looks** naming the old effect are not rewritten.
 - **Thumbnails:** `effects/<name>/preview.jpg` (same file the global effects library ships), read as data URLs by `effect_thumbs`. "Update thumbnail" = `effect.thumbnail` on the selected layer if it shows that effect, else the first design layer that does. `useAutoThumbs()` (mounted in Prepare) captures one automatically 1.5 s after a design layer first shows a thumbnail-less project effect — i.e. at the defaults `switchEffect` sets, or the agent's params — once per effect per session.
@@ -105,6 +106,20 @@ scene — the crash recovery.
   rename (no half fork); an existing name refuses. Then it opens the fork
   (same scene file name). Like any open, both legs boot from the saved
   scene, so the fork's wall = the design that was on screen.
+- **Auto-save snapshot** — project menu row (switch, age, two-click Restore;
+  Restore also on the engine-down banner), `autosave.rs`, on by default
+  (`settings.json` `autosave`). Every 120 s, if the show changed, one file:
+  `.wzrd/autosave.json`. Not a save of unsaved work (`scene.json` already
+  trails each edit by under a second): it is the rollback point when the
+  current state is the problem, and the only place the **live** scene reaches
+  disk. Restore writes live into `scene.json` and design into the draft, because
+  a boot brings up live from `scene.json` and restores the draft into design, so
+  no engine change was needed; `projects.rs::open_with` applies it between
+  engine exit and boot, since the exit saves `session.json`/`alignment.json`
+  over anything written earlier. **Trap:** the snapshot is deliberately not
+  replaced until the show changes after opening, and never while the engine is
+  down, so a relaunch can't overwrite what you came back to restore. Boots a
+  crash-looping show can't reach the menu: then copy from the file by hand.
 - **Relink missing (studio D3)** — project menu button (shows the missing
   count) or click a ⚠ deck slot. `relink.rs::relink_missing {scene}` looks
   at every deck slot, every `"clip"` in the design scene the UI passes and
@@ -640,6 +655,10 @@ warns when a lock-in would ignore tweaks not run yet.
   slot (Align draws its grid in the SVG, around the projector rect). In dev
   the slot walks its ancestors on mount, `console.error`s and outlines any
   that paint a background red. Siblings may paint freely.
+
+## Logo and icons
+
+`scripts/brand_assets.py <source.png>` regenerates all of them from one flat-colour additive image: `public/wzrd-logo.svg` (TopBar), `wzrd-logo.webp`, `favicon.*`, `src-tauri/icons/*`, and it keeps the source in `brand/`. Tauri embeds the icons at compile time, so a new Dock icon needs a rebuild. In `tauri dev`, macOS takes the Dock icon from the first `.icns` in `tauri.conf.json`'s `bundle.icon`, and the window icon from the first `.png`; `icon.png` is listed first because it's the largest.
 
 ## Browser bridge (dev harness)
 
