@@ -473,15 +473,28 @@ settings, the last region extract + typed ids/labels) so jumping between
 steps loses nothing. It passes `project=` on every call; the engine keeps
 playing the open show. Steps are chips (✓ = that step's assets are pinned
 in `assets.json`, read through `useProjectInfo`, so an agent's pins tick
-them too), freely clickable once a show is picked; footer Back / Next.
+them too), freely clickable once a show is picked.
+
+**One page grammar (`common.tsx`), so the next click is always in the same
+place.** Blue ↻ = tweak and retry: the right panel (`StepBody`, its `retry`
+button pinned at the bottom) and `TweakBox` for a control that must sit on the
+work (the crop on the photo). Green → = lock in: exactly one `StepCommit` per
+step, portalled into the footer (`CommitSlot`), always bottom-right, named per
+step (Make show / Use these photos / Lock in this crop / Lock in this map /
+Build layer pack → Open show), with a line beside it saying what it locks in or
+what's missing. Keep this split when adding a control: nothing that moves on
+goes in the panel, and no second way to pin (galleries here run `allowPin={false}`,
+a click chooses and `selectTone="ok"` rings the choice green). `tweakKey`
+compares the current settings with what made the result on screen, so the footer
+warns when a lock-in would ignore tweaks not run yet.
 
 | Step | File | Calls |
 |---|---|---|
 | Show | `ShowStep.tsx` | pick a show (`existing_projects`) or name + canvas → `runTool('set_project', {name, canvas})`; a legacy show without a canvas can lock one; pinned-asset thumbs + the folder map (`info.layout`) |
-| Photos | `PhotosStep.tsx` | slots **Lit** / **Ambient**: Finder drop (`useFileDrop`; drops go to the targeted slot, two files = lit + ambient), Choose file…, Newest from Downloads (`import_photos` without paths, count 1), or the `captures/` gallery → `import_photos {conform: false}` + `pinAsset(photo_lit \| photo_ambient)`. **Project white** = `setTestPattern('white')` on the open show's output (hint + display buttons while OUTPUT is off); turned off when the step unmounts (leave the step / close the wizard) |
-| Surface | `SurfaceStep.tsx`, `QuadEditor.tsx` | the lit photo with a 4-corner quad (18 px grab radius, ⇧ = ¼ speed, a 4× loupe while dragging, arrow keys nudge a clicked corner by one photo pixel). Sliders = `rectify_surface`'s own defaults. **Run** → `rectifySurface` (corners only when moved by hand; an auto run's returned corners fill the quad; "Auto-detect" forgets manual corners). Outputs side by side (Lightbox compares against the lit crop), **Use this run** pins `surface_lit` + `surface` (+ `surface_ambient`), ★ pins one. **Trials** = `surfaces/` filtered to `*_surface.png`; a click reloads its outputs + settings from `libraryRecord(id).record.args` (auto-detected corners aren't in the record, so an auto trial loads without a quad) |
-| Segmentation | `SegmentationStep.tsx` | input `AssetPicker` (default `surface_lit`); prompt = a fork of `listPrompts('segmentation', project)` (show scope first, then WZRD), `{n_regions}` from the stepper via `fillPrompt`, Save to project / Save to WZRD (`NamePrompt` → `savePrompt`), Reset; count 1–8, 1K/2K, thinking minimal/medium; estimate + spend-cap confirm exactly like the Render panel; **Generate** → `startRender('nano_banana', {…, aspect_ratio: 'auto', dest: <show>/segmentation}, count)`; a `MediaGallery` of that folder shows the job tiles, ★ pins `segmentation` |
-| Regions | `RegionsStep.tsx` | `segmentation` + `surface` pickers, the `extract_color_regions` sliders → `runTool` → an overview (surface + every mask tinted in its colour, hover a card to single one out — canvas compositing only, never `getImageData`: media URLs are another origin, the canvas is tainted) + a card per region (shape swatch, area %, **id** slug-unique, label) → **Build layer pack** = `runTool('build_layerpack', {masks, mask_ids, surface_image, source_capture: photo_lit, tags: {layers: {id: {label}}}, pack_name})`; result note, then **Open show** (two clicks, `actions.ts::openProject(info.scene_path)`) once the show has a scene |
+| Photos | `PhotosStep.tsx` | slots **Lit** / **Ambient**, either alone is enough (a single daylight photo goes in Ambient and gets a crop rectangle in Surface): Finder drop (`useFileDrop`; drops go to the targeted slot, two files = lit + ambient), Choose file…, Newest from Downloads (`import_photos` without paths, count 1), or the `captures/` gallery → `import_photos {conform: false}` + `pinAsset(photo_lit \| photo_ambient)`. **Project white** = `setTestPattern('white')` on the open show's output (hint + display buttons while OUTPUT is off); turned off when the step unmounts (leave the step / close the wizard) |
+| Surface | `SurfaceStep.tsx`, `QuadEditor.tsx` | the photo (`photo_lit`, else `photo_ambient`) in one of two framings: **Find the projector's light** = a free 4-corner quad over the detected throw (18 px grab radius, ⇧ = ¼ speed, a 4× loupe while dragging, arrow keys nudge a clicked corner; corners sent only when moved by hand), or **Crop a rectangle** (`lockAspect`) = a straight rectangle locked to the canvas shape, so nothing stretches — the only framing when just Ambient is pinned, and what a failed detection offers. Both call `rectifySurface`; a crop is plain manual `corners`, so a trial reloads as a crop when its manual corners have straight sides. **The run on screen is the run in use:** a fresh run or a clicked trial pins `surface_lit` + `surface` (+ `surface_ambient`, unpinned if the run has none) and clears Segmentation's picked input. The later steps read the pins, so without this a re-run silently fed them the previous crop; **Lock in this crop** re-pins the run if anything moved those pins, then moves on. **Trials** = `surfaces/` filtered to `*_surface.png`; a click reloads outputs, settings and corners from `libraryRecord(id).record.args` |
+| Segmentation | `SegmentationStep.tsx` | input `AssetPicker` (default `surface_lit`); `useStaleSegmentation` (`common.tsx`) warns here and in Regions when the pinned map's record shows it was rendered from another crop, because its regions won't line up; prompt = a fork of `listPrompts('segmentation', project)` (show scope first, then WZRD), `{n_regions}` from the stepper via `fillPrompt`, Save to project / Save to WZRD (`NamePrompt` → `savePrompt`), Reset; count 1–8, 1K/2K, thinking minimal/medium; estimate + spend-cap confirm exactly like the Render panel; **Generate** → `startRender('nano_banana', {…, aspect_ratio: 'auto', dest: <show>/segmentation}, count)`; a `MediaGallery` of that folder shows the job tiles; click chooses a map (`SegDraft.picked`), **Lock in this map** pins `segmentation` and, if the map changed, drops the old region extract |
+| Regions | `RegionsStep.tsx` | `segmentation` + `surface` pickers, the `extract_color_regions` sliders → `runTool` → an overview (surface + every mask tinted in its colour, hover a card to single one out — canvas compositing only, never `getImageData`: media URLs are another origin, the canvas is tainted) + a card per region (shape swatch, area %, **id** slug-unique, label) → **Build layer pack** = `runTool('build_layerpack', {masks, mask_ids, surface_image, surface_lit_image, source_capture: photo_lit, tags: {layers: {id: {label}}}, pack_name})`; result note, then the footer button becomes **Open show** (two clicks, `actions.ts::openProject(info.scene_path)`) until an id, label or pack name changes |
 
 ## Mechanisms worth knowing
 
@@ -576,7 +589,10 @@ them too), freely clickable once a show is picked; footer Back / Next.
   **surface** slider (`ui/SurfaceSlider.tsx`; three values — Prepare,
   Perform DESIGN, Perform LIVE — in `localStorage wzrd.surface.<view>`,
   defaults 0.5 / 0 / 0) → `PreviewParams.surface`, the engine's physical
-  shine-through model (`render-engine.md` §1b); it replaced Prepare's
+  shine-through model (`render-engine.md` §1b). Prepare also has a **Lit |
+  Dark** switch (`useSurfacePhoto`, default Lit → `PreviewParams.surface_lit`):
+  the dark surface is too dim to author on; a pack without the bright crop
+  says "Dark only" until it's rebuilt. The slider replaced Prepare's
   PHOTO / LIGHT / BOTH tabs (2026-10-25) and Align's `WarpCanvas` (the
   program view — the projector's exact output incl. local corrections,
   dimmed 0.55, over the projector rect). The mode is resolved once at boot

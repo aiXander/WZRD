@@ -30,10 +30,6 @@ takes it. Nothing is remembered between calls; a call without it works on
 whatever show the app has open. Layers the operator will name as a set
 ("the fabrics") get a group: `set_groups` (skill `live-engine`).
 
-Copy the clip effects into the show so the clips can be played with:
-`cp -R library/effects/* <project_dir>/effects/` (repo root; `project_dir`
-is in `show_info`). No shell → ask the operator to run it.
-
 Check: one region per agreed surface, each with its id.
 
 ## 2. The clip library

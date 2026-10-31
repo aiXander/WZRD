@@ -24,6 +24,8 @@ export type PackInfo = {
   height: number;
   layers: PackLayer[];
   groups: { id: string; members: string[] }[];
+  /** The pack carries the bright crop (`surface_lit.png`): the preview can show it. */
+  has_surface_lit?: boolean;
 };
 
 export type WgslDiagnostic = {
@@ -397,6 +399,9 @@ export type PreviewParams = {
   /** Surface shine-through 0..1 (replaces the two weights when set): the
    *  engine's physical approximation of the light on the photographed wall. */
   surface?: number;
+  /** Show the pack's bright crop as the wall instead of the darkened surface;
+   *  at surface 1 it shows in full. No such photo in the pack = ignored. */
+  surface_lit?: boolean;
 };
 /**
  * Place the native (lossless, full-rate) preview over a measured layout slot

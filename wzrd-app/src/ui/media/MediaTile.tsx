@@ -11,6 +11,7 @@ import { baseName, kindOf, thumbOf, type MediaRef } from './types';
 export const MediaTile = memo(function MediaTile({
   media,
   selected = false,
+  selectTone = 'deck',
   onClick,
   onOpen,
   badges,
@@ -22,6 +23,8 @@ export const MediaTile = memo(function MediaTile({
 }: {
   media: MediaRef;
   selected?: boolean;
+  /** The selection ring's colour; `ok` = the tile a wizard step will lock in. */
+  selectTone?: 'deck' | 'ok';
   onClick?: (e: React.MouseEvent) => void;
   onOpen?: () => void;
   badges?: React.ReactNode;
@@ -43,7 +46,11 @@ export const MediaTile = memo(function MediaTile({
       className={
         'group relative rounded-md overflow-hidden border select-none bg-bg ' +
         (onClick || onOpen ? 'cursor-pointer ' : '') +
-        (selected ? 'border-deck ring-1 ring-deck' : 'border-line hover:border-line2')
+        (selected
+          ? selectTone === 'ok'
+            ? 'border-ok ring-2 ring-ok'
+            : 'border-deck ring-1 ring-deck'
+          : 'border-line hover:border-line2')
       }
     >
       <div className="relative bg-black flex items-center justify-center" style={{ aspectRatio: aspect }}>

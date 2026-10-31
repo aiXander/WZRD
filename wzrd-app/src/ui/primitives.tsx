@@ -3,9 +3,14 @@
 
 import { useRef } from 'react';
 
-type BtnTone = 'ghost' | 'solid' | 'deck' | 'live' | 'design' | 'danger' | 'amber';
+type BtnTone = 'ghost' | 'solid' | 'deck' | 'live' | 'design' | 'danger' | 'amber' | 'commit';
 
 const TONE: Record<BtnTone, { on: string; off: string }> = {
+  // The one filled green button of a page: "this is final, move on".
+  commit: {
+    on: 'bg-ok text-black border-ok font-semibold hover:brightness-110',
+    off: 'bg-panel2 text-fg2 border-line hover:border-ok/60 hover:text-fg',
+  },
   ghost: {
     on: 'bg-raised text-fg border-line2',
     off: 'bg-transparent text-fg2 border-transparent hover:bg-raised/70 hover:text-fg',
@@ -102,7 +107,7 @@ export function Seg<T extends string>({
   className = '',
 }: {
   value: T;
-  options: { id: T; label: React.ReactNode; title?: string }[];
+  options: { id: T; label: React.ReactNode; title?: string; disabled?: boolean }[];
   onChange: (v: T) => void;
   size?: 'xs' | 'sm';
   className?: string;
@@ -114,12 +119,17 @@ export function Seg<T extends string>({
           key={o.id}
           type="button"
           title={o.title}
+          disabled={o.disabled}
           onClick={() => onChange(o.id)}
           className={
             'rounded-[4px] font-medium transition-colors ' +
             (size === 'xs' ? 'h-[18px] px-1.5 text-[10px]' : 'h-[22px] px-2 text-[11px]') +
             ' ' +
-            (value === o.id ? 'bg-raised text-fg shadow-inset' : 'text-fg3 hover:text-fg')
+            (value === o.id
+              ? 'bg-raised text-fg shadow-inset'
+              : o.disabled
+              ? 'text-fg3 opacity-40 cursor-not-allowed'
+              : 'text-fg3 hover:text-fg')
           }
         >
           {o.label}

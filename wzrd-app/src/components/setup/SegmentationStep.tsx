@@ -4,19 +4,20 @@
 // "Save to project" / "Save to WZRD" keep an edited prompt as a template.
 // Renders are hub jobs (`/api/render`, nano_banana) landing in the show's
 // segmentation/ folder — their tiles show up in the gallery while they run.
+// Click a result to choose it; "Lock in this map" pins it as `segmentation`.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { estimateRender, startRender, type Estimate } from '../../api/hub';
-import { fillPrompt, listPrompts, savePrompt, type Prompt, type ProjectInfo } from '../../api/project';
+import { fillPrompt, listPrompts, pinAsset, savePrompt, type Prompt, type ProjectInfo } from '../../api/project';
 import { refreshJobs } from '../../state/hub';
 import { refreshProjectInfo } from '../../state/projectAssets';
-import { patchSeg, segDraft, useSetup } from '../../state/setup';
+import { nextSetupStep, patchRegions, patchSeg, segDraft, useSetup } from '../../state/setup';
 import { useStore } from '../../state/store';
 import { Btn, Seg } from '../../ui/primitives';
 import { AssetPicker } from '../../ui/media/AssetPicker';
 import { MediaGallery } from '../../ui/media/MediaGallery';
 import { NamePrompt } from '../../ui/media/NamePrompt';
-import { Field, Note, SectionTitle, Slider, Spinner, StepBody } from './common';
+import { Field, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, StepBody, StepCommit, baseName, useStaleSegmentation } from './common';
 import { SpendLine, wouldExceedCap } from '../studio/SpendLine';
 
 const KIND = 'segmentation';
@@ -35,6 +36,9 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
   const set = (p: Parameters<typeof patchSeg>[1]) => patchSeg(project, p);
 
   const input = d.input ?? info.assets.surface_lit?.path ?? null;
+  const pinned = info.assets.segmentation?.exists ? info.assets.segmentation.path : null;
+  const map = d.picked ?? pinned;
+  const staleMap = useStaleSegmentation(info) && map === pinned;
   const dest = info.layout.segmentation?.path ?? null;
 
   const loadPrompts = async (select?: string) => {
@@ -102,6 +106,23 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
     }
   };
 
+  const lockIn = async () => {
+    if (!map) return;
+    if (map !== pinned) {
+      try {
+        await pinAsset(project, 'segmentation', map);
+        await refreshProjectInfo(project);
+      } catch (e) {
+        useStore.getState().toast(`Pin failed: ${e}`, 'bad');
+        set({ picked: null }); // e.g. the chosen tile was deleted
+        return;
+      }
+      // Regions extracted from the old map no longer apply.
+      patchRegions(project, { segmentation: null, result: null, resultKey: null, built: null });
+    }
+    nextSetupStep();
+  };
+
   const save = async (scope: 'project' | 'wzrd', name: string) => {
     try {
       const p = await savePrompt({ kind: KIND, name, prompt: text, scope, project });
@@ -116,7 +137,7 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
     (prompts ?? []).filter((p) => p.scope === scope && p.name !== 'default').map((p) => p.name);
 
   const missing = !input
-    ? 'Pick the input image (the lit crop)'
+    ? 'Pick the input image (the crop from the Surface step)'
     : !filled.trim()
     ? 'Write a prompt'
     : !dest
@@ -127,66 +148,27 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
     <StepBody
       main={
         <>
-          <div className="grid grid-cols-[220px_1fr] gap-4">
-            <Field label="Input" hint="The lit crop from the Surface step — sharp shapes segment best.">
-              <AssetPicker project={project} value={input} onChange={(p) => set({ input: p })} kind="image" suggest={['surface_lit', 'photo_lit']} />
-            </Field>
-            <div className="flex flex-col gap-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="label">Prompt</span>
-                <select
-                  value={d.from ?? ''}
-                  onChange={(e) => {
-                    const p = prompts?.find((x) => keyOf(x) === e.target.value);
-                    if (p) set({ from: keyOf(p), text: p.prompt });
-                  }}
-                  className="h-6 bg-bg border border-line rounded px-1 text-[11px] min-w-0 max-w-[260px]"
-                >
-                  {(prompts ?? []).map((p) => (
-                    <option key={keyOf(p)} value={keyOf(p)}>
-                      {p.name} · {p.scope === 'project' ? 'this show' : 'WZRD'}
-                    </option>
-                  ))}
-                </select>
-                {edited && <span className="text-[10px] text-amber font-semibold">edited</span>}
-                <div className="flex-1" />
-                <Btn size="xs" tone="ghost" disabled={!edited} onClick={() => source && set({ text: source.prompt })} title="Back to the template's text">
-                  Reset
-                </Btn>
-                <Btn size="xs" onClick={(e) => setSaveScope({ scope: 'project', anchor: e.currentTarget as HTMLElement })} title="Keep this prompt as a template for this show">
-                  Save to project
-                </Btn>
-                <Btn size="xs" onClick={(e) => setSaveScope({ scope: 'wzrd', anchor: e.currentTarget as HTMLElement })} title="Keep this prompt as a template for every show">
-                  Save to WZRD
-                </Btn>
-              </div>
-              <textarea
-                value={text}
-                onChange={(e) => set({ text: e.target.value })}
-                rows={14}
-                spellCheck={false}
-                className="w-full min-h-[220px] bg-bg border border-line rounded px-2 py-1.5 text-[12px] leading-snug outline-none resize-y font-mono"
-              />
-              <span className="text-[10px] text-fg3">
-                <code className="text-fg2">{'{n_regions}'}</code> becomes {d.nRegions}; the input is <code className="text-fg2">image_1</code>.
-                {source?.notes ? ` · ${source.notes}` : ''}
-              </span>
-              {promptErr && <Note tone="bad">{promptErr}</Note>}
-            </div>
-          </div>
-
+          <StepCommit
+            label="Lock in this map →"
+            blocked={map ? null : 'Generate maps, then click the one you want'}
+            locks={map ? <b className="text-fg">{baseName(map)}</b> : null}
+            onCommit={lockIn}
+          />
+          {staleMap && <Note tone="warn">{STALE_SEGMENTATION}</Note>}
           <div className="flex flex-col gap-2">
-            <SectionTitle right={<span className="text-[10px] text-fg3">★ pins one as the show's segmentation map</span>}>
+            <SectionTitle right={<span className="text-[10px] text-fg3">Click the map you want · double-click to inspect</span>}>
               Results
             </SectionTitle>
             <MediaGallery
               dir={dest}
               project={project}
-              roles={['segmentation']}
-              onPinned={() => refreshProjectInfo(project)}
+              allowPin={false}
+              selectTone="ok"
+              selectedPath={map}
+              onSelect={(ref) => set({ picked: ref.path })}
               compareWith={input}
               minTile={180}
-              emptyText="Nothing rendered yet — Generate makes the first maps."
+              emptyText="Nothing rendered yet. ↻ Generate in the right panel makes the first maps."
             />
           </div>
           {saveScope && (
@@ -201,9 +183,78 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
           )}
         </>
       }
+      sideWidth={400}
+      retry={
+        <>
+          <div className="text-[11px] leading-tight">
+            <SpendLine missing={missing} estErr={estErr} est={est} />
+          </div>
+          {overCap ? (
+            <Btn tone="danger" size="lg" className="w-full" disabled={busy} onClick={() => go(true)} title="Render even though it takes today past the daily cap">
+              Past the cap — render anyway
+            </Btn>
+          ) : (
+            <RetryBtn
+              label={`Generate ${d.count}`}
+              busy={busy}
+              busyLabel="Starting…"
+              highlight={!map}
+              disabled={!args || !!missing}
+              onClick={() => (wouldExceed ? setOverCap(true) : go(false))}
+            />
+          )}
+        </>
+      }
       side={
         <>
-          <span className="label">Regions</span>
+          <Field label="Input" hint="The crop from the Surface step's current run — sharp shapes segment best.">
+            <AssetPicker project={project} value={input} onChange={(p) => set({ input: p })} kind="image" suggest={['surface_lit', 'photo_lit']} />
+          </Field>
+          <div className="flex flex-col gap-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="label">Prompt</span>
+              <select
+                value={d.from ?? ''}
+                onChange={(e) => {
+                  const p = prompts?.find((x) => keyOf(x) === e.target.value);
+                  if (p) set({ from: keyOf(p), text: p.prompt });
+                }}
+                className="h-6 bg-bg border border-line rounded px-1 text-[11px] min-w-0 flex-1"
+              >
+                {(prompts ?? []).map((p) => (
+                  <option key={keyOf(p)} value={keyOf(p)}>
+                    {p.name} · {p.scope === 'project' ? 'this show' : 'WZRD'}
+                  </option>
+                ))}
+              </select>
+              {edited && <span className="text-[10px] text-amber font-semibold">edited</span>}
+            </div>
+            <textarea
+              value={text}
+              onChange={(e) => set({ text: e.target.value })}
+              rows={12}
+              spellCheck={false}
+              className="w-full min-h-[180px] bg-bg border border-line rounded px-2 py-1.5 text-[12px] leading-snug outline-none resize-y font-mono"
+            />
+            <div className="flex items-center gap-1.5">
+              <Btn size="xs" tone="ghost" disabled={!edited} onClick={() => source && set({ text: source.prompt })} title="Back to the template's text">
+                Reset
+              </Btn>
+              <div className="flex-1" />
+              <Btn size="xs" onClick={(e) => setSaveScope({ scope: 'project', anchor: e.currentTarget as HTMLElement })} title="Keep this prompt as a template for this show">
+                Save to project
+              </Btn>
+              <Btn size="xs" onClick={(e) => setSaveScope({ scope: 'wzrd', anchor: e.currentTarget as HTMLElement })} title="Keep this prompt as a template for every show">
+                Save to WZRD
+              </Btn>
+            </div>
+            <span className="text-[10px] text-fg3">
+              <code className="text-fg2">{'{n_regions}'}</code> becomes {d.nRegions}; the input is <code className="text-fg2">image_1</code>.
+              {source?.notes ? ` · ${source.notes}` : ''}
+            </span>
+            {promptErr && <Note tone="bad">{promptErr}</Note>}
+          </div>
+          <span className="label pt-2 border-t border-line">Regions</span>
           <div className="flex items-center gap-2">
             <Btn size="sm" square onClick={() => set({ nRegions: Math.max(1, d.nRegions - 1) })}>
               −
@@ -235,32 +286,6 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
               ]}
             />
           </Field>
-          <div className="flex-1" />
-          <div className="text-[11px] leading-tight pt-2 border-t border-line">
-            <SpendLine missing={missing} estErr={estErr} est={est} />
-          </div>
-          {overCap ? (
-            <Btn tone="danger" size="lg" className="w-full" disabled={busy} onClick={() => go(true)} title="Render even though it takes today past the daily cap">
-              Past the cap — render anyway
-            </Btn>
-          ) : (
-            <Btn
-              tone="deck"
-              active
-              size="lg"
-              className="w-full"
-              disabled={!args || busy || !!missing}
-              onClick={() => (wouldExceed ? setOverCap(true) : go(false))}
-            >
-              {busy ? (
-                <>
-                  <Spinner /> Starting…
-                </>
-              ) : (
-                `Generate ${d.count}`
-              )}
-            </Btn>
-          )}
         </>
       }
     />

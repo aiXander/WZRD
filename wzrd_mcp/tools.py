@@ -148,10 +148,12 @@ async def rectify_surface(
     With an ambient photo (same view, room lit) it is aligned to the lit crop
     and darkened; without one the lit crop is darkened and surface_ambient
     is null. The app pins the keepers (surface_lit, surface,
-    surface_ambient); re-run with nudged `corners` when detection is off.
+    surface_ambient); re-run with nudged `corners` when detection is off. A
+    photo with no projector throw in it works with `corners` as a plain crop:
+    a canvas-shaped rectangle maps onto the canvas without a stretch.
 
     Args:
-        lit_photo: Photo with the projector showing full white (whole frame — import_photos(conform=false)).
+        lit_photo: Photo with the projector showing full white, or any photo when `corners` are given (whole frame — import_photos(conform=false)).
         ambient_photo: Optional photo of the same view with the room lit.
         margin: Auto-detect only: shrink the detected quad inward by this fraction (0-0.1).
         min_projection_fraction: Auto-detect only: the lit area's minimum share of the photo.
@@ -798,6 +800,7 @@ async def build_layerpack(
     feather_px: int = 1,
     include_background: bool = False,
     pack_name: Optional[str] = None,
+    surface_lit_image: Optional[str] = None,
     ctx: Optional[Context] = None,
 ) -> dict:
     """Build a layer pack (pack.json + masks/ + references/) in the project's packs/ — what the realtime engine loads.
@@ -822,6 +825,7 @@ async def build_layerpack(
         feather_px: Mask edge feathering radius (0 = hard edges).
         include_background: Also generate `000_background.png`, the complement of all masks.
         pack_name: Folder name under packs/; default timestamped.
+        surface_lit_image: The bright crop surface_image was darkened from (the operator's lit preview view).
     """
     from wzrd.layerpack import build_layerpack as _build, islands_source_boxes
 
@@ -834,9 +838,13 @@ async def build_layerpack(
     async def _opt(ref: Optional[str]) -> Optional[str]:
         return await resolve_input_async(ref, suffix=".png") if ref else None
 
-    surf_path, src_path, cny_path = await asyncio.gather(_opt(surface_image), _opt(source_capture), _opt(canny))
+    surf_path, src_path, cny_path, lit_path = await asyncio.gather(
+        _opt(surface_image), _opt(source_capture), _opt(canny), _opt(surface_lit_image)
+    )
     if size and surf_path:
         _check_canvas_image(surf_path, size, "surface_image")
+    if size and lit_path:
+        _check_canvas_image(lit_path, size, "surface_lit_image")
 
     # Stage masks with stable, ordered filenames so layerpack discovery sees
     # them in the caller's order.
@@ -883,6 +891,7 @@ async def build_layerpack(
         masks_dir=str(masks_dir), output_dir=str(pack_dir), surface=surf_path, tags=rekeyed,
         projector_resolution=projector_resolution, source_capture=src_path, canny=cny_path,
         feather_px=feather_px, include_background=include_background, mask_frame=size,
+        surface_lit=lit_path,
     )
     scene_json, created = _starter_scene(pack_dir)
     result = {

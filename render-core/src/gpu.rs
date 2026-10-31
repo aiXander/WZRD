@@ -334,9 +334,9 @@ pub enum PreviewInput {
 
 /// `fs_preview`'s group-1 uniform: `weights` = (dim, photo_weight,
 /// light_weight, _); `surface` = (amount 0..1, the photo's mean linear
-/// luminance, enabled, _) — the physical shine-through model
-/// (`projected_on_surface` in `final_pass.wgsl`), which replaces the two
-/// weights when enabled.
+/// luminance, enabled, the wall's own brightness at amount 1) — the physical
+/// shine-through model (`projected_on_surface` in `final_pass.wgsl`), which
+/// replaces the two weights when enabled.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct PreviewExtraUniforms {
@@ -354,12 +354,24 @@ impl PreviewExtraUniforms {
 
     /// Switch to the physical model at `amount` (0 = pure light), with the
     /// photo's mean luminance as its albedo reference.
-    pub fn with_surface(mut self, amount: Option<f32>, photo_mean: f32) -> Self {
+    pub fn with_surface(mut self, amount: Option<f32>, photo_mean: f32, ambient: f32) -> Self {
         if let Some(a) = amount {
-            self.surface = [a.clamp(0.0, 1.0), photo_mean.max(1e-3), 1.0, 0.0];
+            self.surface = [a.clamp(0.0, 1.0), photo_mean.max(1e-3), 1.0, ambient];
         }
         self
     }
+}
+
+/// The wall's brightness at surface amount 1, by which photo it is: the dark
+/// surface reads like a dim room; the lit crop is there to see the wall by.
+const AMBIENT_DARK_PHOTO: f32 = 0.25;
+const AMBIENT_LIT_PHOTO: f32 = 1.0;
+
+/// The pack's bright crop (`surface_lit`), the preview's optional second photo.
+struct LitPhoto {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    mean: f32,
 }
 
 /// `fs_file`'s uniform (Studio file preview, P1): where the image lands in
@@ -461,6 +473,9 @@ pub struct PreviewTarget {
     extra_buffer: wgpu::Buffer,
     /// Photo + weights; rebuilt when the surface photo changes.
     extra_bind_group: wgpu::BindGroup,
+    /// The same with the lit photo; drawn when `show_lit` and present.
+    extra_bind_group_lit: Option<wgpu::BindGroup>,
+    show_lit: bool,
 }
 
 /// §5.14 — the baked offset LUT plus everything needed to refill it.
@@ -654,6 +669,8 @@ pub struct GpuContext {
     /// The photo's mean linear luminance (the shine-through model's albedo
     /// reference); 0.18 until a photo is set.
     photo_mean: f32,
+    /// `set_surface_photo_lit`; None = the pack has no bright crop.
+    photo_lit: Option<LitPhoto>,
 
     /// LIVE-leg composite — what the projector pass warps to the swapchain.
     pub composite_texture: wgpu::Texture,
@@ -928,6 +945,7 @@ impl GpuContext {
             photo_texture,
             photo_view,
             photo_mean: 0.18,
+            photo_lit: None,
             composite_texture,
             composite_view,
             composite_sampler,
@@ -1016,9 +1034,44 @@ impl GpuContext {
         }
     }
 
-    /// The surface photo's mean linear luminance (see `photo_mean`).
+    /// Upload the pack's bright crop. Both photos stay on the GPU so the
+    /// preview's Lit | Dark switch costs no decode on the render thread.
+    pub fn set_surface_photo_lit(&mut self, rgba: &[u8], width: u32, height: u32) {
+        let (texture, view) = create_photo_texture(&self.device, &self.queue, width, height, rgba);
+        if let Some(pv) = self.preview.as_mut() {
+            pv.extra_bind_group_lit = Some(create_preview_extra_bind_group(
+                &self.device,
+                &pv.extra_layout,
+                &view,
+                &pv.extra_buffer,
+            ));
+        }
+        self.photo_lit = Some(LitPhoto { texture, view, mean: mean_linear_luma(rgba) });
+    }
+
+    /// Which photo the preview draws; a pack without a lit one stays on dark.
+    pub fn set_preview_lit(&mut self, lit: bool) {
+        if let Some(pv) = self.preview.as_mut() {
+            pv.show_lit = lit;
+        }
+    }
+
+    fn preview_lit_photo(&self) -> Option<&LitPhoto> {
+        self.preview.as_ref().filter(|p| p.show_lit).and(self.photo_lit.as_ref())
+    }
+
+    /// The shown photo's mean linear luminance (see `photo_mean`).
     pub fn photo_mean(&self) -> f32 {
-        self.photo_mean
+        self.preview_lit_photo().map_or(self.photo_mean, |l| l.mean)
+    }
+
+    /// The wall's brightness at surface amount 1, for the shown photo.
+    pub fn photo_ambient(&self) -> f32 {
+        if self.preview_lit_photo().is_some() {
+            AMBIENT_LIT_PHOTO
+        } else {
+            AMBIENT_DARK_PHOTO
+        }
     }
 
     pub fn warp_size(&self) -> (u32, u32) {
@@ -1051,6 +1104,7 @@ impl GpuContext {
             + self.warp.buffer.size()
             + self.final_buffer.size()
             + texture_bytes(&self.photo_texture)
+            + self.photo_lit.as_ref().map_or(0, |l| texture_bytes(&l.texture))
             + match &self.output {
                 Output::Window(_) => swapchain(&self.surface_config),
                 Output::Offscreen(o) => texture_bytes(&o.texture),
@@ -1283,6 +1337,10 @@ impl GpuContext {
         });
         let extra_bind_group =
             create_preview_extra_bind_group(&self.device, &extra_layout, &self.photo_view, &extra_buffer);
+        let extra_bind_group_lit = self
+            .photo_lit
+            .as_ref()
+            .map(|l| create_preview_extra_bind_group(&self.device, &extra_layout, &l.view, &extra_buffer));
         self.preview = Some(PreviewTarget {
             out,
             config,
@@ -1297,6 +1355,8 @@ impl GpuContext {
             extra_layout,
             extra_buffer,
             extra_bind_group,
+            extra_bind_group_lit,
+            show_lit: false,
         });
     }
 
@@ -1492,7 +1552,8 @@ impl GpuContext {
                     },
                     &[],
                 );
-                pass.set_bind_group(1, &pv.extra_bind_group, &[]);
+                let extra = pv.extra_bind_group_lit.as_ref().filter(|_| pv.show_lit);
+                pass.set_bind_group(1, extra.unwrap_or(&pv.extra_bind_group), &[]);
                 pass.draw(0..3, 0..1);
             }
             PreviewDraw::File(Some(group)) => {
@@ -2649,8 +2710,8 @@ mod tests {
         assert_eq!(FinalPassUniforms::new(0.5, 1.0, 0.0).adjust[3], 0.0);
         assert_eq!(std::mem::size_of::<PreviewExtraUniforms>(), 32);
         // The legacy weights stay in charge until a surface amount is set.
-        assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(None, 0.2).surface[2], 0.0);
-        assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(Some(2.0), 0.2).surface[0], 1.0);
+        assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(None, 0.2, 0.25).surface[2], 0.0);
+        assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(Some(2.0), 0.2, 0.25).surface[0], 1.0);
         // sRGB mid-grey (128) is ~0.216 linear.
         assert!((mean_linear_luma(&[128, 128, 128, 255]) - 0.216).abs() < 0.01);
     }

@@ -37,6 +37,30 @@ export function useSurfaceAmount(view: SurfaceView): [number, (v: number) => voi
   return [value, set];
 }
 
+const PHOTO_KEY = 'wzrd.surface.prepare.photo';
+export type SurfacePhoto = 'lit' | 'dark';
+
+/** Prepare's wall photo, per machine: the bright crop (default, you can see the
+ *  wall to author on it) or the darkened surface (what a dark room looks like). */
+export function useSurfacePhoto(): [SurfacePhoto, (p: SurfacePhoto) => void] {
+  const [photo, setPhoto] = useState<SurfacePhoto>(() => {
+    try {
+      return localStorage.getItem(PHOTO_KEY) === 'dark' ? 'dark' : 'lit';
+    } catch {
+      return 'lit';
+    }
+  });
+  const set = (p: SurfacePhoto) => {
+    setPhoto(p);
+    try {
+      localStorage.setItem(PHOTO_KEY, p);
+    } catch {
+      /* storage blocked — the toggle still works this session */
+    }
+  };
+  return [photo, set];
+}
+
 export function SurfaceSlider({ view, value, onChange, className = '' }: { view: SurfaceView; value: number; onChange: (v: number) => void; className?: string }) {
   return (
     <Fader

@@ -17,8 +17,14 @@ library/effects/<name>/
   preview.jpg        # 640×480, a real frame of the effect on a TextureFlow clip
 ```
 
-- **Install = `cp -R library/effects/<name> <project>/effects/`.** The
-  engine picks it up from `<scene_dir>/effects/` (file watcher, D15). There
+- **Every new show gets the whole library**, copied when `project.set_project`
+  creates its folder. Curating = adding or improving folders here; existing
+  shows never change underneath a venue, and reopening a show doesn't bring
+  back what the operator deleted. `effects/` doesn't count as content for the
+  canvas lock (`project._has_content`), or a new show could never lock. Pinned
+  by `test.py mcp`.
+- **Into an existing show: `cp -R library/effects/<name> <project>/effects/`.**
+  The engine picks it up from `<scene_dir>/effects/` (file watcher, D15). There
   is no library browser and no MCP tool yet: those are post-gig
   ([../TODO/vj-toolbox.md](../TODO/vj-toolbox.md) phase 1).
 - `wzrd-app/scripts/fixture_projects.py` copies the whole library into

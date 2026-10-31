@@ -5,16 +5,17 @@
 // open one) and passes `project=` on every hub call; the engine keeps playing
 // the open show. Steps are freely clickable; a step shows ✓ once its assets
 // are pinned (the hub's `<project>/assets.json`, polled, so an agent's pins
-// show up too).
+// show up too). Each step puts its own lock-in button in the footer
+// (common.tsx `StepCommit`, portalled into `CommitSlot`).
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type { ProjectInfo } from '../../api/project';
 import { ensureHub, showName, useHub } from '../../state/hub';
 import { useProjectInfo } from '../../state/projectAssets';
 import { SETUP_STEPS, closeSetup, setSetupStep, useSetup, type SetupStep } from '../../state/setup';
 import { Btn } from '../../ui/primitives';
 import { Modal } from '../../ui/media/Modal';
-import { Note, Spinner } from './common';
+import { CommitSlot, Note, Spinner } from './common';
 import { PhotosStep } from './PhotosStep';
 import { RegionsStep } from './RegionsStep';
 import { SegmentationStep } from './SegmentationStep';
@@ -34,7 +35,7 @@ function stepDone(step: SetupStep, info: ProjectInfo | null): boolean {
     case 'show':
       return !!info.canvas;
     case 'photos':
-      return has('photo_lit');
+      return has('photo_lit') || has('photo_ambient');
     case 'surface':
       return has('surface_lit') && has('surface');
     case 'segmentation':
@@ -52,6 +53,7 @@ function SetupWizard() {
   const { info, error } = useProjectInfo(project);
   const idx = SETUP_STEPS.findIndex((s) => s.id === step);
   const needsShow = step !== 'show' && (!project || newShow);
+  const [commitSlot, setCommitSlot] = useState<HTMLElement | null>(null);
 
   // A step past Show with no show picked → back to Show.
   useEffect(() => {
@@ -64,7 +66,7 @@ function SetupWizard() {
       {project && !newShow && (
         <>
           <span className="text-fg3 font-normal">·</span>
-          <span className="text-fg">{project}</span>
+          <span className="text-fg" title={info?.project_dir}>{project}</span>
           {project !== showName() && <span className="text-[10px] font-normal text-fg3">(not the open show)</span>}
         </>
       )}
@@ -113,6 +115,7 @@ function SetupWizard() {
   const canMove = !!project && !newShow;
 
   return (
+    <CommitSlot.Provider value={commitSlot}>
     <Modal
       title={title}
       onClose={closeSetup}
@@ -120,22 +123,10 @@ function SetupWizard() {
       height="min(88vh, 860px)"
       footer={
         <>
-          <span className="text-[10px] text-fg3 truncate min-w-0" title={info?.project_dir}>
-            {canMove && info ? info.project_dir : 'Pick or make a show to start'}
-          </span>
-          <div className="flex-1" />
-          <Btn disabled={idx <= 0 || !canMove} onClick={() => setSetupStep(SETUP_STEPS[idx - 1].id)}>
+          <Btn className="shrink-0" disabled={idx <= 0 || !canMove} onClick={() => setSetupStep(SETUP_STEPS[idx - 1].id)}>
             ← Back
           </Btn>
-          {idx < SETUP_STEPS.length - 1 ? (
-            <Btn tone="deck" active disabled={!canMove} onClick={() => setSetupStep(SETUP_STEPS[idx + 1].id)}>
-              Next: {SETUP_STEPS[idx + 1].label} →
-            </Btn>
-          ) : (
-            <Btn tone="solid" onClick={closeSetup}>
-              Done
-            </Btn>
-          )}
+          <div ref={setCommitSlot} className="flex-1 min-w-0 flex items-center justify-end gap-3 h-10" />
         </>
       }
     >
@@ -177,5 +168,6 @@ function SetupWizard() {
         <div className="flex-1 min-h-0">{body}</div>
       </div>
     </Modal>
+    </CommitSlot.Provider>
   );
 }

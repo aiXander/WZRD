@@ -4,6 +4,11 @@
 // Precision: handles have a large invisible grab radius; ⇧-drag moves at ¼
 // speed; a 4× loupe follows the dragged corner; a clicked corner nudges by
 // one photo pixel with the arrow keys (⇧ = 10).
+//
+// With `lockAspect` it's a crop rectangle instead, for a photo with no
+// projector throw in it: straight sides, always that shape, so the crop maps
+// onto the canvas without a stretch. Drag inside to move, a corner to resize
+// (the opposite corner stays put), arrow keys move it.
 
 import { useEffect, useRef, useState } from 'react';
 import { mediaUrl } from '../../api/hub';
@@ -13,6 +18,9 @@ import type { Corners } from '../../state/setup';
 const LABELS = ['TL', 'TR', 'BR', 'BL'];
 const LOUPE = 150;
 const ZOOM = 4;
+/** `drag` value while the whole rectangle is being moved. */
+const BODY = 4;
+const MIN_CROP_W = 0.05;
 
 export function QuadEditor({
   path,
@@ -20,6 +28,7 @@ export function QuadEditor({
   onChange,
   height = 420,
   dim = false,
+  lockAspect,
 }: {
   path: string;
   corners: Corners | null;
@@ -28,18 +37,25 @@ export function QuadEditor({
   height?: number;
   /** Grey the photo out (a run is in flight). */
   dim?: boolean;
+  /** Width / height of a crop rectangle (the canvas); unset = a free quad. */
+  lockAspect?: number;
 }) {
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [nat, setNat] = useState<{ w: number; h: number } | null>(null);
   const box = useAspectFit(wrap, nat ? nat.w / nat.h : 4 / 3);
   const [drag, setDrag] = useState<number | null>(null);
   const [sel, setSel] = useState<number | null>(null);
-  const start = useRef<{ px: number; py: number; c: [number, number] } | null>(null);
+  const start = useRef<{ px: number; py: number; c: [number, number]; all: Corners } | null>(null);
   const url = mediaUrl(path);
 
   useEffect(() => {
     setNat(null);
   }, [path]);
+
+  // A crop mode without a valid rectangle starts from the largest one that fits.
+  useEffect(() => {
+    if (lockAspect && nat && !isCropRect(corners, nat.w / nat.h, lockAspect)) onChange(fitCrop(nat.w / nat.h, lockAspect));
+  }, [lockAspect, nat, corners]);
 
   const pts = corners?.map(([x, y]) => [x * box.w, y * box.h] as [number, number]) ?? null;
 
@@ -49,21 +65,32 @@ export function QuadEditor({
     onChange(c);
   };
 
+  /** Move the whole rectangle so its top-left lands at (x, y), inside the photo. */
+  const moveCrop = (from: Corners, x: number, y: number) => {
+    const w = from[1][0] - from[0][0];
+    const h = from[3][1] - from[0][1];
+    onChange(rectCorners(clampTo(x, 1 - w), clampTo(y, 1 - h), w, h));
+  };
+
   const onDown = (i: number) => (e: React.PointerEvent) => {
     if (!corners) return;
     e.preventDefault();
     e.stopPropagation();
     (e.target as Element).setPointerCapture(e.pointerId);
-    start.current = { px: e.clientX, py: e.clientY, c: corners[i] };
+    start.current = { px: e.clientX, py: e.clientY, c: corners[i === BODY ? 0 : i], all: corners };
     setDrag(i);
-    setSel(i);
+    if (i !== BODY) setSel(i);
   };
   const onMove = (e: React.PointerEvent) => {
     if (drag == null || !start.current || !box.w) return;
     const k = e.shiftKey ? 0.25 : 1;
     const dx = ((e.clientX - start.current.px) * k) / box.w;
     const dy = ((e.clientY - start.current.py) * k) / box.h;
-    move(drag, start.current.c[0] + dx, start.current.c[1] + dy);
+    const x = start.current.c[0] + dx;
+    const y = start.current.c[1] + dy;
+    if (drag === BODY) moveCrop(start.current.all, x, y);
+    else if (lockAspect && nat) onChange(resizeCrop(start.current.all, drag, x, y, nat.w / nat.h / lockAspect));
+    else move(drag, x, y);
   };
   const onUp = () => {
     setDrag(null);
@@ -71,7 +98,7 @@ export function QuadEditor({
   };
 
   const onKey = (e: React.KeyboardEvent) => {
-    if (sel == null || !corners || !nat) return;
+    if ((sel == null && !lockAspect) || !corners || !nat) return;
     const step = (e.shiftKey ? 10 : 1) / Math.max(nat.w, nat.h);
     const d: Record<string, [number, number]> = {
       ArrowLeft: [-step, 0],
@@ -83,10 +110,11 @@ export function QuadEditor({
     if (!v) return;
     e.preventDefault();
     e.stopPropagation();
-    move(sel, corners[sel][0] + v[0], corners[sel][1] + v[1]);
+    if (lockAspect) moveCrop(corners, corners[0][0] + v[0], corners[0][1] + v[1]);
+    else move(sel!, corners[sel!][0] + v[0], corners[sel!][1] + v[1]);
   };
 
-  const loupeAt = drag ?? null;
+  const loupeAt = drag != null && drag !== BODY ? drag : null;
   const lp = loupeAt != null && corners ? corners[loupeAt] : null;
 
   return (
@@ -112,11 +140,21 @@ export function QuadEditor({
             onPointerUp={onUp}
             onPointerCancel={onUp}
           >
+            {lockAspect && (
+              <path
+                d={`M0 0H${box.w}V${box.h}H0Z M${pts.map((p) => p.join(' ')).join('L')}Z`}
+                fillRule="evenodd"
+                fill="rgb(0 0 0 / 0.6)"
+                pointerEvents="none"
+              />
+            )}
             <polygon
               points={pts.map((p) => p.join(',')).join(' ')}
-              fill="rgb(var(--deck) / 0.12)"
+              fill={lockAspect ? 'transparent' : 'rgb(var(--deck) / 0.12)'}
               stroke="rgb(var(--deck))"
               strokeWidth={1.5}
+              onPointerDown={lockAspect ? onDown(BODY) : undefined}
+              style={lockAspect ? { cursor: drag === BODY ? 'grabbing' : 'move' } : undefined}
             />
             {pts.map(([x, y], i) => (
               <g key={i} onPointerDown={onDown(i)} style={{ cursor: drag === i ? 'grabbing' : 'grab' }}>
@@ -130,7 +168,7 @@ export function QuadEditor({
                   strokeWidth={2}
                 />
                 <circle cx={x} cy={y} r={1.5} fill="white" />
-                <text
+                {!lockAspect && <text
                   x={x + (corners![i][0] < 0.5 ? 12 : -12)}
                   y={y + (corners![i][1] < 0.5 ? 20 : -12)}
                   textAnchor={corners![i][0] < 0.5 ? 'start' : 'end'}
@@ -138,7 +176,7 @@ export function QuadEditor({
                   style={{ paintOrder: 'stroke', stroke: 'rgba(0,0,0,.7)', strokeWidth: 3 }}
                 >
                   {LABELS[i]}
-                </text>
+                </text>}
               </g>
             ))}
           </svg>
@@ -170,6 +208,48 @@ export function QuadEditor({
 }
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+const clampTo = (v: number, max: number) => Math.min(max, Math.max(0, v));
+
+const rectCorners = (x: number, y: number, w: number, h: number): Corners => [
+  [x, y],
+  [x + w, y],
+  [x + w, y + h],
+  [x, y + h],
+];
+
+/** Normalised corners with straight sides (hand-dragged quads practically never are). */
+export function isAxisRect(c: Corners | null): c is Corners {
+  if (!c || c.length !== 4) return false;
+  const eq = (a: number, b: number) => Math.abs(a - b) < 1e-3;
+  return eq(c[0][1], c[1][1]) && eq(c[1][0], c[2][0]) && eq(c[2][1], c[3][1]) && eq(c[3][0], c[0][0]) && c[1][0] > c[0][0] && c[3][1] > c[0][1];
+}
+
+/** A straight rectangle of pixel shape `aspect`, inside a photo of shape `photoAspect`. */
+function isCropRect(c: Corners | null, photoAspect: number, aspect: number): boolean {
+  if (!isAxisRect(c) || c.some(([x, y]) => x < -1e-3 || x > 1 + 1e-3 || y < -1e-3 || y > 1 + 1e-3)) return false;
+  const shape = ((c[1][0] - c[0][0]) / (c[3][1] - c[0][1])) * photoAspect;
+  return Math.abs(shape / aspect - 1) < 0.02;
+}
+
+/** The largest centred rectangle of pixel shape `aspect`. */
+function fitCrop(photoAspect: number, aspect: number): Corners {
+  const w = aspect >= photoAspect ? 1 : aspect / photoAspect;
+  const h = aspect >= photoAspect ? photoAspect / aspect : 1;
+  return rectCorners((1 - w) / 2, (1 - h) / 2, w, h);
+}
+
+/** Corner `i` dragged to (x, y), its opposite corner fixed. `k` = normalised
+ *  height per normalised width of this rectangle's shape. */
+function resizeCrop(from: Corners, i: number, x: number, y: number, k: number): Corners {
+  const [ax, ay] = from[(i + 2) % 4];
+  const right = i === 1 || i === 2;
+  const down = i === 2 || i === 3;
+  const room = Math.min(right ? 1 - ax : ax, (down ? 1 - ay : ay) / k);
+  const wanted = Math.max(right ? x - ax : ax - x, (down ? y - ay : ay - y) / k);
+  const w = Math.min(room, Math.max(MIN_CROP_W, wanted));
+  const h = w * k;
+  return rectCorners(right ? ax : ax - w, down ? ay : ay - h, w, h);
+}
 
 /** A starting quad for drawing by hand: 10 % in from each edge. */
 export const DEFAULT_QUAD: Corners = [

@@ -306,6 +306,8 @@ pub struct PackInfo {
     pub height: u32,
     pub layers: Vec<LayerInfo>,
     pub groups: Vec<GroupInfo>,
+    /// The pack carries `surface_lit`, so `PreviewParams::surface_lit` works.
+    pub has_surface_lit: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -364,6 +366,7 @@ impl PackInfo {
             height: pack.atlas_height,
             layers,
             groups,
+            has_surface_lit: pack.manifest.surface_lit.is_some(),
         }
     }
 }

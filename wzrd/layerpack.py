@@ -287,6 +287,7 @@ def build_layerpack(
     feather_px: int = 1,
     include_background: bool = False,
     mask_frame: Optional[Tuple[int, int]] = None,
+    surface_lit: Optional[PathLike] = None,
 ) -> Dict[str, Any]:
     """Emit a layer pack from masks + surface + tags.
 
@@ -312,6 +313,9 @@ def build_layerpack(
         mask_frame: (width, height) masks of another size are uncropped
             into before scaling to projector resolution. Defaults to the
             surface's size; pass the project canvas when there is no surface.
+        surface_lit: Path to the bright crop the surface was darkened from
+            (becomes ``surface_lit.png``). Preview only: the operator's
+            lit view of the wall, frame-for-frame with ``surface``.
 
     Returns:
         The serialised ``pack.json`` manifest content as a dict.
@@ -366,6 +370,16 @@ def build_layerpack(
             surf_arr = cv2.resize(surf_arr, (pw, ph), interpolation=cv2.INTER_AREA)
         surface_rel = "surface.png"
         cv2.imwrite(str(output_dir / surface_rel), surf_arr)
+
+    surface_lit_rel: Optional[str] = None
+    if surface_lit is not None:
+        lit_arr = cv2.imread(str(surface_lit), cv2.IMREAD_COLOR)
+        if lit_arr is None:
+            raise FileNotFoundError(f"could not read surface_lit {surface_lit}")
+        if (lit_arr.shape[1], lit_arr.shape[0]) != (pw, ph):
+            lit_arr = cv2.resize(lit_arr, (pw, ph), interpolation=cv2.INTER_AREA)
+        surface_lit_rel = "surface_lit.png"
+        cv2.imwrite(str(output_dir / surface_lit_rel), lit_arr)
 
     # Reference images
     ref_capture_rel: Optional[str] = None
@@ -481,6 +495,8 @@ def build_layerpack(
         "layers": layers,
         "groups": groups,
     }
+    if surface_lit_rel:
+        scene["surface_lit"] = surface_lit_rel
     if ref_canny_rel:
         scene["references"] = {"canny": ref_canny_rel}
 

@@ -1,5 +1,7 @@
-// Step 2 — Photos: the lit photo (projector full white, room dark) and the
-// ambient one (same spot, room lit — optional). A photo comes in through
+// Step 2 — Photos: the lit photo (projector full white, room dark) and/or the
+// ambient one (same spot, room lit or daylight, projector off). Either alone is
+// enough: a lone ambient photo gets a crop rectangle in the Surface step. A
+// photo comes in through
 // `import_photos` (whole frame, full resolution: `conform: false`, detection
 // needs every pixel) into the show's captures/, then is pinned as
 // `photo_lit` / `photo_ambient`.
@@ -15,18 +17,19 @@ import { IN_TAURI } from '../../api/transport';
 import { setTestPattern } from '../../state/alignment';
 import { outputToDisplay, outputWindow, refreshOutput, useOutput } from '../../state/output';
 import { refreshProjectInfo } from '../../state/projectAssets';
+import { nextSetupStep } from '../../state/setup';
 import { useStore } from '../../state/store';
 import { Btn } from '../../ui/primitives';
 import { Lightbox } from '../../ui/media/Lightbox';
 import { MediaGallery } from '../../ui/media/MediaGallery';
 import { useFileDrop } from '../../ui/media/useFileDrop';
 import type { MediaRef } from '../../ui/media/types';
-import { Img, Note, SectionTitle, Spinner, StepBody, baseName } from './common';
+import { Img, Note, SectionTitle, Spinner, StepBody, StepCommit, baseName } from './common';
 
 type Slot = 'photo_lit' | 'photo_ambient';
-const SLOTS: { id: Slot; label: string; what: string; optional?: boolean }[] = [
+const SLOTS: { id: Slot; label: string; what: string }[] = [
   { id: 'photo_lit', label: 'Lit', what: 'Projector on, full white, room dark' },
-  { id: 'photo_ambient', label: 'Ambient', what: 'Same spot, room lit, projector off', optional: true },
+  { id: 'photo_ambient', label: 'Ambient', what: 'Room lit or daylight, projector off' },
 ];
 const PHOTO_EXT = ['jpg', 'jpeg', 'png', 'heic', 'heif', 'webp', 'tif', 'tiff'];
 
@@ -88,10 +91,24 @@ export function PhotosStep({ info }: { info: ProjectInfo }) {
     if (path) void importInto(slot, [path]);
   };
 
+  const hasLit = !!info.assets.photo_lit?.exists;
+  const hasAmbient = !!info.assets.photo_ambient?.exists;
+
   return (
     <StepBody
       main={
         <>
+          <StepCommit
+            label={hasLit && hasAmbient ? 'Use these photos →' : 'Use this photo →'}
+            blocked={busy ? 'Importing…' : !hasLit && !hasAmbient ? 'Add a photo first' : null}
+            locks={hasLit && hasAmbient ? 'the Lit and Ambient photos' : hasLit ? 'the Lit photo' : 'the Ambient photo, cropped by hand next'}
+            onCommit={nextSetupStep}
+          />
+          {!info.assets.photo_lit && (
+            <Note>
+              <b>No projector set up yet?</b> One daylight photo is enough: put it in <b>Ambient</b>, and you'll place a crop rectangle on it in the next step.
+            </Note>
+          )}
           <div className="grid grid-cols-2 gap-4">
             {SLOTS.map((s) => {
               const a = info.assets[s.id];
@@ -107,7 +124,6 @@ export function PhotosStep({ info }: { info: ProjectInfo }) {
                 >
                   <div className="flex items-baseline gap-2 px-3 pt-2.5 pb-2">
                     <span className="text-[13px] font-semibold">{s.label}</span>
-                    {s.optional && <span className="text-[10px] text-fg3">optional</span>}
                     <span className="text-[11px] text-fg3 truncate">{s.what}</span>
                     <div className="flex-1" />
                     {a && <span className="text-[10px] text-ok font-semibold">✓ pinned</span>}

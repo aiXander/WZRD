@@ -23,6 +23,7 @@ const THUMB_W = 96;
 let packKey: string | null = null;
 let assets: Record<string, MaskAsset> = {};
 let surface: HTMLImageElement | null = null;
+let surfaceLit: HTMLImageElement | null = null;
 let version = 0;
 const subs = new Set<() => void>();
 const bump = () => {
@@ -77,6 +78,7 @@ export function ensureMasks(pack: PackInfo | null) {
   packKey = key;
   assets = {};
   surface = null;
+  surfaceLit = null;
   bump();
   pack.layers.forEach(async (layer, i) => {
     try {
@@ -102,13 +104,25 @@ export function ensureMasks(pack: PackInfo | null) {
       bump();
     })
     .catch(() => {});
+  if (pack.has_surface_lit) {
+    readMaskPng('surface_lit.png')
+      .then(async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        if (packKey !== key) return;
+        surfaceLit = img;
+        bump();
+      })
+      .catch(() => {});
+  }
 }
 
 export function getMask(id: string): MaskAsset | undefined {
   return assets[id];
 }
-export function getSurface(): HTMLImageElement | null {
-  return surface;
+export function getSurface(lit = false): HTMLImageElement | null {
+  return lit ? surfaceLit ?? surface : surface;
 }
 
 /** Re-render on mask/surface arrival. */

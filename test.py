@@ -1043,6 +1043,15 @@ def _show_setup():
         async with Client(mcp) as c:
             info = await call("set_project", {"name": show, "canvas": "16:9"})
             assert set(project.LAYOUT) <= set(info["layout"]) and info["assets"] == {}
+            # a new show starts with the effects library and still locks its canvas;
+            # reopening it must not bring back what the operator deleted
+            assert info["canvas"] == [1376, 768], info["canvas"]
+            effects = Path(info["layout"]["effects"]["path"])
+            shipped = sorted(p.name for p in project.EFFECTS_LIBRARY.iterdir() if p.is_dir())
+            assert shipped and sorted(p.name for p in effects.iterdir()) == shipped
+            shutil.rmtree(effects / shipped[0])
+            await call("set_project", {"name": show})
+            assert not (effects / shipped[0]).exists()
             photos = (await call("import_photos", {"paths": [os.path.abspath(TEST_NIGHT_IMAGE),
                                                             os.path.abspath(TEST_DAY_IMAGE)],
                                                   "conform": False}))["photos"]

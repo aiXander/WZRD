@@ -5,8 +5,9 @@
 // "surface" slider (ui/SurfaceSlider.tsx, Prepare's own value) for how much
 // the real wall shows through — 0 = pure light, higher = the engine's
 // physical approximation (light reflected off the wall + the wall under room
-// light). Regions paint in their own colour; the selected layer's regions
-// glow, the hovered region gets a floating label.
+// light). A Lit | Dark switch picks the wall photo: the pack's bright crop or
+// the darkened surface. Regions paint in their own colour; the selected layer's
+// regions glow, the hovered region gets a floating label.
 //
 // With the native underlay the engine composites the backdrop (full-rate,
 // lossless — `PreviewParams.surface`) into a `<NativeSlot>` under the page, and
@@ -22,7 +23,8 @@ import type { PackInfo } from '../api/ipc';
 import { getMask, getSurface, pickRegion, useMaskVersion } from '../state/masks';
 import { regionName, regionsOf, selectorCovers, type Binding } from '../state/scene';
 import { useStore } from '../state/store';
-import { SurfaceSlider, useSurfaceAmount } from '../ui/SurfaceSlider';
+import { Seg } from '../ui/primitives';
+import { SurfaceSlider, useSurfaceAmount, useSurfacePhoto, type SurfacePhoto } from '../ui/SurfaceSlider';
 import { NativeSlot } from './NativeSlot';
 
 /** localStorage key for the "Show regions" switch (per machine). */
@@ -51,6 +53,8 @@ export function SurfaceMap({
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
   const [surface, setSurface] = useSurfaceAmount('prepare');
+  const [surfacePhoto, setSurfacePhoto] = useSurfacePhoto();
+  const showLit = !!pack?.has_surface_lit && surfacePhoto === 'lit';
   const [overlays, setOverlaysState] = useState(() => {
     try {
       return localStorage.getItem(REGIONS_KEY) !== '0';
@@ -109,7 +113,7 @@ export function SurfaceMap({
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
     // Underlay: the engine draws the backdrop beneath; keep the canvas a hole.
-    const photo = native ? null : getSurface();
+    const photo = native ? null : getSurface(showLit);
     if (native) {
       ctx.clearRect(0, 0, pack.width, pack.height);
     } else {
@@ -143,7 +147,7 @@ export function SurfaceMap({
       }
       ctx.globalAlpha = 1;
     }
-  }, [native, pack, img, surface, overlays, sel, hot, selectedRegion, maskV]);
+  }, [native, pack, img, surface, showLit, overlays, sel, hot, selectedRegion, maskV]);
 
   if (!pack) return <div className="p-4 text-[12px] text-fg3">Waiting for the layer pack…</div>;
 
@@ -161,6 +165,23 @@ export function SurfaceMap({
     <div className="flex flex-col h-full min-h-0">
       <div className="flex items-center gap-2 h-9 px-2 border-b border-line shrink-0">
         <SurfaceSlider view="prepare" value={surface} onChange={setSurface} className="w-40 shrink-0" />
+        {pack.has_surface_lit ? (
+          <Seg<SurfacePhoto>
+            value={surfacePhoto}
+            onChange={setSurfacePhoto}
+            options={[
+              { id: 'lit', label: 'Lit', title: 'The bright crop of your photo: see the wall while you author' },
+              { id: 'dark', label: 'Dark', title: 'The darkened surface: closer to the wall in a dark room' },
+            ]}
+          />
+        ) : (
+          <span
+            className="text-[10px] text-fg4 whitespace-nowrap"
+            title="This pack was built without the bright crop. Build it again in Show setup → Regions to get a Lit view."
+          >
+            Dark only
+          </span>
+        )}
         <button
           role="switch"
           aria-checked={overlays}
@@ -198,7 +219,7 @@ export function SurfaceMap({
         // bubble here too — only the wrapper itself counts).
         onClick={(e) => e.target === e.currentTarget && onRegionClick(null)}
       >
-        <NativeSlot params={{ source: 'design', surface }} className="relative" style={{ width: box.w, height: box.h }}>
+        <NativeSlot params={{ source: 'design', surface, surface_lit: showLit }} className="relative" style={{ width: box.w, height: box.h }}>
           <canvas
             ref={canvasRef}
             className={'w-full h-full rounded-md ring-1 ring-line ' + (armed ? 'cursor-crosshair' : 'cursor-pointer')}

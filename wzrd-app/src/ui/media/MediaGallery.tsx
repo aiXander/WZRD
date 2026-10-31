@@ -35,12 +35,14 @@ export function MediaGallery({
   project,
   roles,
   selectedPath,
+  selectTone,
   onSelect,
   onPinned,
   minTile = 150,
   emptyText,
   compareWith,
   allowDelete = true,
+  allowPin = true,
   extraActions,
   header,
 }: {
@@ -51,12 +53,15 @@ export function MediaGallery({
   project?: string | null;
   roles?: string[];
   selectedPath?: string | null;
+  selectTone?: 'deck' | 'ok';
   onSelect?: (ref: MediaRef) => void;
   onPinned?: (name: string, ref: MediaRef) => void;
   minTile?: number;
   emptyText?: React.ReactNode;
   compareWith?: string | null;
   allowDelete?: boolean;
+  /** False: no ★ (the ★ chips still show); the caller pins by its own action. */
+  allowPin?: boolean;
   extraActions?: (ref: MediaRef) => React.ReactNode;
   header?: React.ReactNode;
 }) {
@@ -130,7 +135,7 @@ export function MediaGallery({
   const lightboxActions = (ref: MediaRef) => (
     <>
       {extraActions?.(ref)}
-      {project && canWrite && (
+      {allowPin && project && canWrite && (
         <Btn size="sm" onClick={(e) => setPinFor({ ref, anchor: e.currentTarget as HTMLElement })} title="Pin to the show as a named asset">
           ★ Pin as…
         </Btn>
@@ -156,10 +161,11 @@ export function MediaGallery({
             key={ref.path}
             media={ref}
             selected={!!selectedPath && ref.path === selectedPath}
+            selectTone={selectTone}
             onClick={onSelect ? () => onSelect(ref) : () => setOpen(i)}
             onOpen={() => setOpen(i)}
             pins={pins[ref.path]}
-            onPin={project && canWrite ? (anchor) => setPinFor({ ref, anchor }) : undefined}
+            onPin={allowPin && project && canWrite ? (anchor) => setPinFor({ ref, anchor }) : undefined}
             onDelete={allowDelete && canWrite ? () => del(ref) : undefined}
           />
         ))}

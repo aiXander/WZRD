@@ -134,6 +134,9 @@ pub struct PreviewParams {
     /// light reflected off the photographed wall plus the wall under room
     /// light. Each UI view keeps its own value.
     pub surface: Option<f32>,
+    /// Show the pack's bright crop (`surface_lit`) as the wall instead of the
+    /// darkened surface; at `surface` 1 it shows in full. No such photo = off.
+    pub surface_lit: bool,
     /// Studio file preview (studio plan P1): show the file opened with
     /// `preview.file` instead of any leg — the shell's `"studio"` slot sets
     /// it. Every other field is ignored, and neither leg renders for it.
@@ -150,6 +153,7 @@ impl Default for PreviewParams {
             photo_weight: 0.0,
             light_weight: 1.0,
             surface: None,
+            surface_lit: false,
             file: false,
         }
     }
@@ -2169,6 +2173,17 @@ impl Core {
                 Err(e) => log::warn!("surface photo {} unreadable: {e}", path.display()),
             }
         }
+        if let Some(rel) = self.pack.manifest.surface_lit.as_deref() {
+            let path = self.pack.pack_dir.join(rel);
+            match image::open(&path) {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    gpu.set_surface_photo_lit(rgba.as_raw(), rgba.width(), rgba.height());
+                }
+                Err(e) => log::warn!("lit surface photo {} unreadable: {e}", path.display()),
+            }
+        }
+        gpu.set_preview_lit(self.preview_params.surface_lit);
         Ok(())
     }
 
@@ -2210,6 +2225,9 @@ impl Core {
     /// view, dim, photo/light weights. Takes effect next frame.
     pub fn set_preview_params(&mut self, params: PreviewParams) {
         self.preview_params = params;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.set_preview_lit(params.surface_lit);
+        }
     }
 
     /// §2.10 bench: a windowless preview target, so a scenario can hold a
@@ -2329,7 +2347,7 @@ impl Core {
         let Some(gpu) = self.gpu.as_ref() else { return };
         let p = self.preview_params;
         let extra = PreviewExtraUniforms::new(p.dim, p.photo_weight, p.light_weight)
-            .with_surface(p.surface, gpu.photo_mean());
+            .with_surface(p.surface, gpu.photo_mean(), gpu.photo_ambient());
         // Upload only on change (masters, mix, params move rarely).
         let write = !self.last_preview_uniforms.is_some_and(|(i, u, x)| {
             i == input

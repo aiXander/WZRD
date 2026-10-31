@@ -121,8 +121,9 @@ export function LayerInspector({ binding, bindings }: { binding: Binding; bindin
           onChange={(k) => setSelect(k)}
           options={[
             { id: 'id', label: 'Region' },
-            { id: 'tag', label: 'Tag' },
-            { id: 'group', label: 'Group' },
+            // An empty selector name is an engine error, so nothing to pick = can't pick.
+            { id: 'tag', label: 'Tag', disabled: !tags.length, title: tags.length ? undefined : 'This show has no tags' },
+            { id: 'group', label: 'Group', disabled: !groups.length, title: groups.length ? undefined : 'This show has no groups' },
             { id: 'all', label: 'All' },
           ]}
         />

@@ -31,6 +31,9 @@ pub struct PackManifest {
     #[serde(default)]
     #[allow(dead_code)]
     pub surface: Option<String>,
+    /// The bright crop `surface` was darkened from: the preview's lit view.
+    #[serde(default)]
+    pub surface_lit: Option<String>,
     pub layers: Vec<LayerEntry>,
     #[serde(default)]
     pub groups: Vec<GroupEntry>,
@@ -652,6 +655,7 @@ mod tests {
             projector_resolution: [4, 4],
             source_capture: None,
             surface: None,
+            surface_lit: None,
             layers: vec![
                 LayerEntry {
                     id: "a".into(),

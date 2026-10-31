@@ -1,17 +1,23 @@
 // Step 3 — Surface: `rectify_surface` on the lit photo (+ the ambient one if
-// pinned). Auto-detects the projector's throw, or uses the quad you drag; the
-// run writes three canvas-sized files into surfaces/ (`<run>_lit.png` = the
-// lit crop, `<run>_surface.png` = the dark colour-corrected surface,
-// `<run>_ambient.png`). Pin the best run ("Use this run") or single outputs
-// (★). Every past run is a trial: click one to load its outputs, its settings
-// and its corners back.
+// pinned). Finds the projector's throw, uses the quad you drag, or — for a
+// photo with no throw in it, the only option when just Ambient is pinned —
+// crops a canvas-shaped rectangle. The run writes three canvas-sized files
+// into surfaces/ (`<run>_lit.png` = the crop, `<run>_surface.png` = the dark
+// colour-corrected surface, `<run>_ambient.png`).
+//
+// The run on screen is the run in use: a fresh run or a clicked trial is pinned
+// right away, because the later steps read the pins and an unpinned re-run
+// would silently feed them the previous crop. "Lock in this crop" re-pins it if
+// anything moved those pins since, and moves on.
 
 import { useEffect, useMemo, useState } from 'react';
 import { libraryItems, libraryRecord } from '../../api/hub';
-import { pinAsset, rectifySurface, type ProjectInfo, type RectifyResult } from '../../api/project';
+import { pinAsset, rectifySurface, unpinAsset, type ProjectInfo, type RectifyResult } from '../../api/project';
 import { pinsByPath, refreshProjectInfo } from '../../state/projectAssets';
 import {
   SURFACE_DEFAULTS,
+  nextSetupStep,
+  patchSeg,
   patchSurface,
   surfaceDraft,
   useSetup,
@@ -19,15 +25,24 @@ import {
   type SurfaceSettings,
 } from '../../state/setup';
 import { useStore } from '../../state/store';
-import { Btn } from '../../ui/primitives';
+import { Btn, Seg } from '../../ui/primitives';
 import { Lightbox } from '../../ui/media/Lightbox';
 import { MediaGallery } from '../../ui/media/MediaGallery';
 import { MediaTile } from '../../ui/media/MediaTile';
 import type { MediaRef } from '../../ui/media/types';
-import { Note, SectionTitle, Slider, Spinner, StepBody, baseName } from './common';
-import { DEFAULT_QUAD, QuadEditor } from './QuadEditor';
+import { Note, RetryBtn, SectionTitle, Slider, StepBody, StepCommit, TweakBox, baseName, tweakKey } from './common';
+import { DEFAULT_QUAD, QuadEditor, isAxisRect } from './QuadEditor';
 
 type Output = { role: 'surface_lit' | 'surface' | 'surface_ambient'; label: string; what: string; path: string };
+
+function outputsOf(run: RectifyResult, litLabel: string): Output[] {
+  const out: Output[] = [
+    { role: 'surface_lit', label: litLabel, what: 'Shape input, segmentation input', path: run.surface_lit },
+    { role: 'surface', label: 'Surface', what: 'Dark, colour-corrected — image_1, subtraction background', path: run.surface },
+  ];
+  if (run.surface_ambient) out.push({ role: 'surface_ambient', label: 'Ambient crop', what: 'The room-lit view, aligned', path: run.surface_ambient });
+  return out;
+}
 
 export function SurfaceStep({ info }: { info: ProjectInfo }) {
   const project = info.project;
@@ -35,6 +50,12 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
   const { settings, corners, manual, run } = draft;
   const lit = info.assets.photo_lit;
   const ambient = info.assets.photo_ambient;
+  // Only an ambient photo = no throw to find: that photo is what gets cropped.
+  const photo = lit ?? ambient;
+  const framing = lit ? draft.framing : 'crop';
+  const crop = framing === 'crop';
+  const canvas = info.canvas ?? [1920, 1080]; // rectify_surface's size for a legacy show
+  const litLabel = crop ? 'Crop' : 'Lit crop';
   const [useAmbient, setUseAmbient] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -42,27 +63,40 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
   const [trialNote, setTrialNote] = useState<string | null>(null);
   const pins = useMemo(() => pinsByPath(info), [info]);
 
-  // A different lit photo makes old corners meaningless.
+  // A different photo makes old corners meaningless.
   useEffect(() => {
-    if (lit && draft.litPath !== lit.path) patchSurface(project, { litPath: lit.path, corners: null, manual: false });
-  }, [lit?.path]);
+    if (photo && draft.litPath !== photo.path) patchSurface(project, { litPath: photo.path, corners: null, manual: false });
+  }, [photo?.path]);
 
   const set = (patch: Partial<SurfaceSettings>) => patchSurface(project, { settings: { ...settings, ...patch } });
 
+  /** Make a run the show's surface: the later steps read these pins. */
+  const adopt = async (r: RectifyResult) => {
+    try {
+      for (const o of outputsOf(r, litLabel)) await pinAsset(project, o.role, o.path);
+      if (!r.surface_ambient && info.assets.surface_ambient) await unpinAsset(project, 'surface_ambient');
+      patchSeg(project, { input: null, picked: null }); // Segmentation follows the new crop
+      refreshProjectInfo(project);
+    } catch (e) {
+      useStore.getState().toast(`Pin failed: ${e}`, 'bad');
+    }
+  };
+
   const go = async () => {
-    if (!lit) return;
+    if (!photo) return;
     setBusy(true);
     setErr(null);
     setTrialNote(null);
     try {
       const r = await rectifySurface({
         project,
-        lit_photo: lit.path,
-        ambient_photo: useAmbient && ambient ? ambient.path : null,
-        corners: manual && corners ? corners : null,
+        lit_photo: photo.path,
+        ambient_photo: lit && useAmbient && ambient ? ambient.path : null,
+        corners: (crop || manual) && corners ? corners : null,
         ...settings,
       });
-      patchSurface(project, { run: r, corners: r.corners, manual: r.manual_corners });
+      patchSurface(project, { run: r, runKey: tweakKey(settings, r.corners), corners: r.corners, manual: r.manual_corners, framing });
+      await adopt(r);
     } catch (e) {
       setErr(String(e));
     } finally {
@@ -70,26 +104,23 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
     }
   };
 
-  const outputs: Output[] = run
-    ? ([
-        { role: 'surface_lit', label: 'Lit crop', what: 'Shape input, segmentation input', path: run.surface_lit },
-        { role: 'surface', label: 'Surface', what: 'Dark, colour-corrected — image_1, subtraction background', path: run.surface },
-        run.surface_ambient
-          ? { role: 'surface_ambient', label: 'Ambient crop', what: 'The room-lit view, aligned', path: run.surface_ambient }
-          : null,
-      ].filter(Boolean) as Output[])
-    : [];
+  const outputs: Output[] = run ? outputsOf(run, litLabel) : [];
   const refs: MediaRef[] = outputs.map((o) => ({ path: o.path, name: o.label, kind: 'image' }));
   const runPinned = outputs.length > 0 && outputs.every((o) => info.assets[o.role]?.path === o.path);
+  const pinnedSurface = !!info.assets.surface_lit?.exists && !!info.assets.surface?.exists;
+  const tweaked = !!run && !!draft.runKey && draft.runKey !== tweakKey(settings, corners);
 
-  const pin = async (list: Output[]) => {
-    try {
-      for (const o of list) await pinAsset(project, o.role, o.path);
-      refreshProjectInfo(project);
-      useStore.getState().toast(list.length > 1 ? `Pinned run ${run?.run}` : `Pinned ${list[0].role}`, 'ok');
-    } catch (e) {
-      useStore.getState().toast(`Pin failed: ${e}`, 'bad');
+  const lockIn = async () => {
+    if (run && !runPinned) {
+      try {
+        for (const o of outputs) await pinAsset(project, o.role, o.path);
+        await refreshProjectInfo(project);
+      } catch (e) {
+        useStore.getState().toast(`Pin failed: ${e}`, 'bad');
+        return;
+      }
     }
+    nextSetupStep();
   };
 
   /** A trial tile (`<run>_surface.png`) → its outputs + settings + corners. */
@@ -125,46 +156,83 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
       (Array.isArray(args.corners) && args.corners.length === 4 ? args.corners : null) ??
       (Array.isArray(rec.corners) ? rec.corners : null) ??
       (Array.isArray(rec.result?.corners) ? rec.result.corners : null);
+    // Auto runs record their detected corners in `args` too.
+    const wasManual = typeof args.manual_corners === 'boolean' ? args.manual_corners : Array.isArray(args.corners);
     const loaded: RectifyResult = {
       run: name,
       surface_lit: lit_,
       surface: ref.path,
       surface_ambient: hasAmb ? amb : null,
       corners: recCorners ?? [],
-      manual_corners: Array.isArray(args.corners),
+      manual_corners: wasManual,
       align: null,
       size: [ref.w ?? 0, ref.h ?? 0],
     };
     patchSurface(project, {
       run: loaded,
+      runKey: tweakKey(next, recCorners),
       settings: next,
       corners: recCorners,
-      manual: Array.isArray(args.corners),
+      manual: wasManual,
+      framing: wasManual && isAxisRect(recCorners) ? 'crop' : 'detect',
     });
+    void adopt(loaded);
     setTrialNote(
-      args.lit_photo && lit && args.lit_photo !== lit.path
-        ? `Run ${name} was made from another lit photo (${baseName(String(args.lit_photo))}).`
+      args.lit_photo && photo && args.lit_photo !== photo.path
+        ? `Run ${name} was made from another photo (${baseName(String(args.lit_photo))}).`
         : !id
         ? `Run ${name}: no render record found, so its settings weren't loaded.`
         : null
     );
   };
 
-  if (!lit) {
+  if (!photo) {
     return (
       <StepBody
-        main={<Note tone="warn">Pin a lit photo in the Photos step first — this step crops and darkens it.</Note>}
-        side={<span className="text-[11px] text-fg3">Settings appear once there's a lit photo.</span>}
+        main={
+          <>
+            <Note tone="warn">Pin a photo in the Photos step first — this step crops and darkens it.</Note>
+            <StepCommit label="Lock in this crop →" blocked="Add a photo in the Photos step first" onCommit={lockIn} />
+          </>
+        }
+        side={<span className="text-[11px] text-fg3">Settings appear once there's a photo.</span>}
       />
     );
   }
+
+  const setFraming = (f: 'detect' | 'crop') => {
+    if (f === framing) return;
+    if (f === 'crop') patchSurface(project, { framing: f, corners: null, manual: true });
+    else patchSurface(project, { framing: f, manual: false, corners: run && !run.manual_corners && run.corners.length === 4 ? run.corners : null });
+    setErr(null);
+  };
 
   return (
     <StepBody
       main={
         <>
-          <SectionTitle
+          <StepCommit
+            label="Lock in this crop →"
+            busy={busy}
+            busyLabel="Running…"
+            blocked={run || pinnedSurface ? null : crop ? 'Place the rectangle, then ↻ Crop and darken' : '↻ Run it first (right panel)'}
+            warn={tweaked ? 'Your latest tweaks aren\'t run yet: this locks in the result on screen' : null}
+            locks={run ? <>run <b className="text-fg">{run.run}</b></> : 'the current surface'}
+            onCommit={lockIn}
+          />
+          <TweakBox
+            title={crop ? 'Photo: place the crop' : 'Lit photo: adjust the crop'}
             right={
+              crop ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-semibold tracking-wider text-fg3">
+                    CANVAS SHAPE · {canvas[0]}×{canvas[1]}
+                  </span>
+                  <Btn size="xs" onClick={() => patchSurface(project, { corners: null, manual: true })} title="The largest rectangle that fits the photo">
+                    Fit to photo
+                  </Btn>
+                </div>
+              ) : (
               <div className="flex items-center gap-1.5">
                 <span className={'text-[10px] font-semibold tracking-wider ' + (manual ? 'text-amber' : 'text-fg3')}>
                   {manual ? 'MANUAL CORNERS' : corners ? 'AUTO-DETECTED' : 'AUTO-DETECT'}
@@ -185,33 +253,52 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
                   </Btn>
                 ) : null}
               </div>
+              )
             }
           >
-            Lit photo
-          </SectionTitle>
-          <QuadEditor
-            path={lit.path}
-            corners={corners}
-            dim={busy}
-            onChange={(c) => patchSurface(project, { corners: c, manual: true })}
-          />
-          <p className="text-[10px] text-fg3 -mt-2">
-            Drag a corner to correct the detection (⇧ = fine, loupe follows). Click a corner, then arrow keys nudge it by a pixel.
-          </p>
+            {lit && (
+              <Seg<'detect' | 'crop'>
+                value={framing}
+                onChange={setFraming}
+                className="self-start"
+                options={[
+                  { id: 'detect', label: "Find the projector's light", title: 'The photo shows the projector throwing full white; the crop follows its outline' },
+                  { id: 'crop', label: 'Crop a rectangle', title: 'No projector in the photo: place a rectangle by hand' },
+                ]}
+              />
+            )}
+            <QuadEditor
+              path={photo.path}
+              corners={corners}
+              dim={busy}
+              lockAspect={crop ? canvas[0] / canvas[1] : undefined}
+              onChange={(c) => patchSurface(project, { corners: c, manual: true })}
+            />
+            <p className="text-[10px] text-fg3">
+              {crop
+                ? "Drag inside the rectangle to move it, a corner to resize it (⇧ = fine). It keeps the show's canvas shape, so nothing stretches. Arrow keys move it by a pixel."
+                : 'Drag a corner to correct the detection (⇧ = fine, loupe follows). Click a corner, then arrow keys nudge it by a pixel.'}
+            </p>
+          </TweakBox>
 
-          {err && <Note tone="bad">{err}</Note>}
+          {err && (
+            <Note tone="bad">
+              {crop ? err : err.replace(/ — pass corners=.*$/, '.')}
+              {!crop && (
+                <div className="mt-1.5">
+                  <Btn size="xs" onClick={() => setFraming('crop')}>
+                    Crop a rectangle instead
+                  </Btn>
+                </div>
+              )}
+            </Note>
+          )}
           {trialNote && <Note tone="warn">{trialNote}</Note>}
 
           {run && (
             <div className="flex flex-col gap-2">
-              <SectionTitle
-                right={
-                  <Btn size="sm" tone="deck" active={!runPinned} disabled={runPinned} onClick={() => pin(outputs)} title="Pin every output of this run as the show's surface assets">
-                    {runPinned ? '✓ This run is pinned' : 'Use this run'}
-                  </Btn>
-                }
-              >
-                Run {run.run}
+              <SectionTitle right={<span className="text-[10px] text-fg3">Double-click to inspect</span>}>
+                Result: run {run.run}
                 {run.align?.method && (
                   <span className="ml-2 text-[10px] font-normal text-fg3">
                     ambient aligned · {run.align.method}
@@ -227,7 +314,6 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
                       onClick={() => setLb(i)}
                       onOpen={() => setLb(i)}
                       pins={pins[o.path]}
-                      onPin={() => pin([o])}
                     />
                     <div className="flex items-baseline gap-1.5 min-w-0">
                       <span className="text-[11px] font-medium">{o.label}</span>
@@ -240,21 +326,22 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
           )}
 
           <div className="flex flex-col gap-2">
-            <SectionTitle right={<span className="text-[10px] text-fg3">Click a run to load it back · ✕ deletes it</span>}>
+            <SectionTitle right={<span className="text-[10px] text-fg3">Click a run to go back to it · ✕ deletes it</span>}>
               Trials
             </SectionTitle>
             <MediaGallery
               dir={info.layout.surfaces?.path}
               filter={(it) => it.name.endsWith('_surface.png')}
               project={project}
-              roles={['surface']}
-              selectedPath={run?.surface ?? null}
+              allowPin={false}
+              selectTone="ok"
+              selectedPath={run?.surface ?? info.assets.surface?.path ?? null}
               onSelect={loadTrial}
               onPinned={() => refreshProjectInfo(project)}
-              compareWith={lit.path}
+              compareWith={photo.path}
               allowDelete
               minTile={140}
-              emptyText="No runs yet — Run makes the first one."
+              emptyText="No runs yet."
             />
           </div>
 
@@ -265,24 +352,24 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
               onIndex={setLb}
               onClose={() => setLb(null)}
               compareWith={outputs[lb]?.role === 'surface_lit' ? null : run?.surface_lit}
-              actions={(ref) => {
-                const o = outputs.find((x) => x.path === ref.path);
-                if (!o) return null;
-                const pinned = info.assets[o.role]?.path === o.path;
-                return (
-                  <Btn size="sm" disabled={pinned} onClick={() => pin([o])}>
-                    {pinned ? `✓ ${o.role}` : `★ Pin as ${o.role}`}
-                  </Btn>
-                );
-              }}
             />
           )}
         </>
       }
+      retry={
+        <RetryBtn
+          label={crop ? (run ? 'Crop and darken again' : 'Crop and darken') : `${run ? 'Run again' : 'Run'}${manual ? ' with these corners' : ''}`}
+          busy={busy}
+          busyLabel="Running…"
+          highlight={!(run || pinnedSurface) || tweaked}
+          disabled={crop && !corners}
+          onClick={go}
+        />
+      }
       side={
         <>
-          <span className="label">Detection</span>
-          <Slider
+          {!crop && <span className="label">Detection</span>}
+          {!crop && <Slider
             label="Margin"
             value={settings.margin}
             min={0}
@@ -293,8 +380,8 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
             digits={3}
             onChange={(v) => set({ margin: v })}
             hint="Shrinks the detected quad by this much so the crop stays inside the light"
-          />
-          <Slider
+          />}
+          {!crop && <Slider
             label="Min. projection size"
             value={settings.min_projection_fraction}
             min={0.05}
@@ -304,8 +391,8 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
             pct
             onChange={(v) => set({ min_projection_fraction: v })}
             hint="The throw must cover at least this share of the photo — raise it if detection grabs a small bright spot"
-          />
-          <span className="label pt-2 border-t border-line">Darken</span>
+          />}
+          <span className={'label ' + (crop ? '' : 'pt-2 border-t border-line')}>Darken</span>
           <Slider
             label="Max brightness"
             value={settings.max_brightness}
@@ -352,7 +439,7 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
             </Btn>
             <span className="text-[10px] text-fg4">double-click a slider resets it</span>
           </div>
-          <label className="flex items-start gap-2 pt-2 border-t border-line cursor-pointer">
+          {lit && <label className="flex items-start gap-2 pt-2 border-t border-line cursor-pointer">
             <input
               type="checkbox"
               checked={useAmbient && !!ambient}
@@ -366,16 +453,7 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
                 {ambient ? 'Darken the room-lit view (aligned to the lit crop) instead of the lit crop.' : 'None pinned — the lit crop is darkened.'}
               </span>
             </span>
-          </label>
-          <Btn tone="deck" active size="lg" disabled={busy} onClick={go} className="w-full mt-1">
-            {busy ? (
-              <>
-                <Spinner /> Running…
-              </>
-            ) : (
-              `Run${manual ? ' with these corners' : ''}`
-            )}
-          </Btn>
+          </label>}
         </>
       }
     />

@@ -98,9 +98,10 @@ it, so the clip responds to the music. The global library has 15
 `posterize`, `edgeGlow`, `noiseDisplace`, `strobeGate`, `hueShift`,
 `lumaKey`, `heat`, `waveWarp`, `dither`, `vignette`, `transform`); each
 descriptor's `description` and `audio` fields say what it does and which
-dial to put an `audio.*` driver on. A project only sees the ones copied
-into its `effects/` folder (`cp -R library/effects/<name>
-<project>/effects/`; the context read lists what's there). Same binding
+dial to put an `audio.*` driver on. A new show starts with a copy of all of
+them in its `effects/` folder; a project only sees what's in that folder
+(the context read lists it), so a show made before an effect joined the
+library needs `cp -R library/effects/<name> <project>/effects/`. Same binding
 shape, `"effect": "kaleido"`, plus its dials.
 
 ## Writing a WGSL effect

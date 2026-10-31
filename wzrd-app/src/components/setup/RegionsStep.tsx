@@ -24,7 +24,7 @@ import {
 import { useStore } from '../../state/store';
 import { Btn } from '../../ui/primitives';
 import { AssetPicker } from '../../ui/media/AssetPicker';
-import { Field, Img, Note, SectionTitle, Slider, Spinner, StepBody } from './common';
+import { Field, Img, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, StepBody, StepCommit, tweakKey, useStaleSegmentation } from './common';
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const FALLBACK = ['#ff4a52', '#3cc8ff', '#3ee08f', '#ffb02e', '#b48cff', '#ff7ad9', '#7af0ff', '#d4ff4a'];
@@ -41,7 +41,11 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
 
   const seg = d.segmentation ?? info.assets.segmentation?.path ?? null;
   const surface = d.surface ?? info.assets.surface?.path ?? null;
+  const capture = info.assets.photo_lit ?? info.assets.photo_ambient;
+  const staleMap = useStaleSegmentation(info) && seg === info.assets.segmentation?.path;
   const regions = d.result?.regions ?? [];
+  const inputsKey = tweakKey(d.settings, seg, surface);
+  const tweaked = !!d.result && !!d.resultKey && d.resultKey !== inputsKey;
 
   const extract = async () => {
     if (!seg) return;
@@ -58,6 +62,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
       const keep = d.ids.length === r.regions.length;
       set({
         result: r,
+        resultKey: inputsKey,
         ids: keep ? d.ids : r.regions.map((_, i) => `region_${i + 1}`),
         labels: keep ? d.labels : r.regions.map(() => ''),
         built: null,
@@ -89,7 +94,8 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
         masks: regions.map((x) => x.region_mask),
         mask_ids: d.ids,
         ...(surface ? { surface_image: surface } : {}),
-        ...(info.assets.photo_lit ? { source_capture: info.assets.photo_lit.path } : {}),
+        ...(info.assets.surface_lit?.exists ? { surface_lit_image: info.assets.surface_lit.path } : {}),
+        ...(capture ? { source_capture: capture.path } : {}),
         ...(Object.keys(layers).length ? { tags: { layers } } : {}),
         ...(packName ? { pack_name: packName } : {}),
         project,
@@ -111,22 +117,51 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
     closeSetup();
   };
 
+  const closeBtn = info.has_scene ? (
+    <Btn size="lg" tone="ghost" className="shrink-0" onClick={closeSetup}>
+      Close
+    </Btn>
+  ) : null;
+
   return (
     <StepBody
       main={
         <>
-          <div className="grid grid-cols-2 gap-4">
-            <Field label="Segmentation map">
-              <AssetPicker project={project} value={seg} onChange={(p) => set({ segmentation: p })} suggest={['segmentation']} />
-            </Field>
-            <Field label="Surface" hint="Region crops are cut from it; it's the pack's preview photo.">
-              <AssetPicker project={project} value={surface} onChange={(p) => set({ surface: p })} suggest={['surface', 'surface_lit']} />
-            </Field>
-          </div>
+          {d.built && info.has_scene ? (
+            <StepCommit
+              label={armOpen ? 'Click again: the wall goes dark a moment' : `${isOpen ? 'Reopen' : 'Open'} ${project} →`}
+              armed={armOpen}
+              locks={<>the {d.built.layer_count}-layer pack, built. Loads it in the engine</>}
+              secondary={closeBtn}
+              onCommit={openShow}
+            />
+          ) : (
+            <StepCommit
+              label={`Build layer pack${regions.length ? ` (${regions.length})` : ''} →`}
+              busy={busy === 'build'}
+              busyLabel="Building…"
+              blocked={
+                busy === 'extract'
+                  ? 'Extracting…'
+                  : !d.result
+                  ? seg
+                    ? '↻ Extract the regions first (right panel)'
+                    : 'Pin a segmentation map in the previous step'
+                  : !idsOk
+                  ? 'Fix the region ids marked in red'
+                  : null
+              }
+              warn={tweaked ? "Your latest tweaks aren't extracted yet: this builds the regions on screen" : null}
+              locks={<>{regions.length} regions into {packName ? `packs/${packName}/` : 'a timestamped pack'}</>}
+              secondary={closeBtn}
+              onCommit={build}
+            />
+          )}
+          {staleMap && <Note tone="warn">{STALE_SEGMENTATION}</Note>}
           {err && <Note tone="bad">{err}</Note>}
           {!d.result ? (
             <Note>
-              {seg ? 'Extract splits the map into one mask per colour.' : 'Pin a segmentation map in the previous step (or pick one above).'}
+              {seg ? '↻ Extract regions in the right panel splits the map into one mask per colour.' : 'Pin a segmentation map in the previous step (or pick one in the right panel).'}
             </Note>
           ) : (
             <>
@@ -168,7 +203,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                           onChange={(e) => {
                             const ids = [...d.ids];
                             ids[i] = e.target.value.toLowerCase().replace(/\s+/g, '_');
-                            set({ ids });
+                            set({ ids, built: null });
                           }}
                           title={idProblems[i] ?? 'Region id'}
                           className={
@@ -182,7 +217,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                           onChange={(e) => {
                             const labels = [...d.labels];
                             labels[i] = e.target.value;
-                            set({ labels });
+                            set({ labels, built: null });
                           }}
                           className="h-6 px-1.5 rounded bg-bg border border-line text-[11px] outline-none focus:border-line2"
                         />
@@ -193,24 +228,15 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                 })}
               </div>
 
-              <div className="flex items-end gap-3 pt-3 border-t border-line">
+              <div className="pt-3 border-t border-line">
                 <Field label="Pack name" hint={packName ? `packs/${packName}/` : 'Empty = a timestamped folder'}>
                   <input
                     value={d.packName}
-                    onChange={(e) => set({ packName: e.target.value })}
+                    onChange={(e) => set({ packName: e.target.value, built: null })}
                     placeholder="e.g. main"
                     className="h-7 w-[200px] px-2 rounded-md bg-bg border border-line text-[12px] outline-none"
                   />
                 </Field>
-                <Btn tone="deck" active disabled={!idsOk || !!busy} onClick={build} className="mb-[18px]">
-                  {busy === 'build' ? (
-                    <>
-                      <Spinner /> Building…
-                    </>
-                  ) : (
-                    `Build layer pack (${regions.length})`
-                  )}
-                </Btn>
               </div>
               {d.built && (
                 <Note tone={d.built.note ? 'warn' : 'ok'}>
@@ -218,23 +244,31 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                     Built <b>{d.built.layer_count}</b> layers into <span className="text-fg2">{d.built.pack_dir}</span>.
                   </div>
                   {d.built.note && <div className="mt-1">{d.built.note}</div>}
-                  {info.has_scene && (
-                    <div className="flex items-center gap-2 mt-2">
-                      <Btn size="sm" tone={armOpen ? 'amber' : 'deck'} active onClick={openShow}>
-                        {armOpen ? 'Click again — the wall goes dark a moment' : isOpen ? 'Reopen show' : 'Open show'}
-                      </Btn>
-                      <span className="text-[10px] text-fg3">Loads {project} in the engine (Prepare / Perform).</span>
-                    </div>
-                  )}
                 </Note>
               )}
             </>
           )}
         </>
       }
+      retry={
+        <RetryBtn
+          label={d.result ? 'Extract again' : 'Extract regions'}
+          busy={busy === 'extract'}
+          busyLabel="Extracting…"
+          highlight={!d.result || tweaked}
+          disabled={!seg || !!busy}
+          onClick={extract}
+        />
+      }
       side={
         <>
-          <span className="label">Extraction</span>
+          <Field label="Segmentation map">
+            <AssetPicker project={project} value={seg} onChange={(p) => set({ segmentation: p })} suggest={['segmentation']} />
+          </Field>
+          <Field label="Surface" hint="Region crops are cut from it; it's the pack's preview photo.">
+            <AssetPicker project={project} value={surface} onChange={(p) => set({ surface: p })} suggest={['surface', 'surface_lit']} />
+          </Field>
+          <span className="label pt-2 border-t border-line">Extraction</span>
           <Slider
             label="Max colours"
             value={d.settings.max_colors}
@@ -292,17 +326,6 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
               <span className="block text-fg3">Disconnected blobs of one colour become one region.</span>
             </span>
           </label>
-          <Btn tone="deck" active size="lg" className="w-full mt-1" disabled={!seg || !!busy} onClick={extract}>
-            {busy === 'extract' ? (
-              <>
-                <Spinner /> Extracting…
-              </>
-            ) : d.result ? (
-              'Extract again'
-            ) : (
-              'Extract regions'
-            )}
-          </Btn>
         </>
       }
     />

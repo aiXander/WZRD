@@ -44,13 +44,19 @@ export type Corners = [number, number][];
 
 export type SurfaceDraft = {
   settings: SurfaceSettings;
-  /** The quad on the lit photo (normalised, TL TR BR BL), or null = none drawn yet. */
+  /** How the photo becomes the canvas: find the projector's lit throw in it
+   *  (corners = a free quad), or crop a canvas-shaped rectangle out of it (a
+   *  photo with no throw). */
+  framing: 'detect' | 'crop';
+  /** The quad on the photo (normalised, TL TR BR BL), or null = none drawn yet. */
   corners: Corners | null;
   /** True once a handle was moved: Run sends `corners`; false = auto-detect. */
   manual: boolean;
   /** The run on screen (fresh or a trial loaded back). */
   run: RectifyResult | null;
-  /** The lit photo the corners belong to (a new lit photo drops them). */
+  /** `tweakKey` of the settings + corners that made `run`: a mismatch = tweaks not run yet. */
+  runKey?: string | null;
+  /** The photo the corners belong to (a new photo drops them). */
   litPath: string | null;
 };
 
@@ -73,6 +79,8 @@ export type RegionsDraft = {
   settings: RegionsSettings;
   /** The last extract and the inputs it came from. */
   result: RegionsResult | null;
+  /** `tweakKey` of the settings + inputs that made `result`: a mismatch = tweaks not extracted yet. */
+  resultKey?: string | null;
   segmentation: string | null;
   surface: string | null;
   /** Parallel to `result.regions`. */
@@ -91,6 +99,8 @@ export type SegDraft = {
   resolution: '1K' | '2K';
   thinking: 'minimal' | 'medium';
   input: string | null;
+  /** The result tile chosen to lock in; null = the pinned map. */
+  picked: string | null;
 };
 const SEG_DEFAULTS: SegDraft = {
   from: null,
@@ -100,6 +110,7 @@ const SEG_DEFAULTS: SegDraft = {
   resolution: '1K',
   thinking: 'medium',
   input: null,
+  picked: null,
 };
 
 type SetupState = {
@@ -138,6 +149,12 @@ export function openSetup(opts: { project?: string | null; step?: SetupStep; new
 
 export const closeSetup = () => useSetup.setState({ open: false });
 export const setSetupStep = (step: SetupStep) => useSetup.setState({ step });
+/** A step's lock-in button is done: on to the next step. */
+export const nextSetupStep = () =>
+  useSetup.setState((s) => {
+    const i = SETUP_STEPS.findIndex((x) => x.id === s.step);
+    return { step: SETUP_STEPS[Math.min(i + 1, SETUP_STEPS.length - 1)].id };
+  });
 export const setSetupProject = (project: string) => useSetup.setState({ project, newShow: false });
 export const setNewShow = (newShow: boolean) => useSetup.setState({ newShow });
 
@@ -145,7 +162,7 @@ export const setNewShow = (newShow: boolean) => useSetup.setState({ newShow });
 
 // Constant empties, so a selector over a show with no draft yet returns the
 // same object every time.
-const EMPTY_SURFACE: SurfaceDraft = { settings: SURFACE_DEFAULTS, corners: null, manual: false, run: null, litPath: null };
+const EMPTY_SURFACE: SurfaceDraft = { settings: SURFACE_DEFAULTS, framing: 'detect', corners: null, manual: false, run: null, litPath: null };
 
 export function surfaceDraft(s: SetupState, project: string): SurfaceDraft {
   return s.surface[project] ?? EMPTY_SURFACE;

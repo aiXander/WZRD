@@ -169,7 +169,9 @@ maps · `regions/<run>/` mask runs · `styles/` · `generated/` · `video/` ·
 (abs path + what) with the show's assets; `set_project`, `show_info` and
 `/api/project` all reply with it. `project.set_project` creates every
 folder of the map up front (empty dirs don't count as content for the
-canvas lock), so Finder, Studio and the wizard see the same slots; the
+canvas lock), so Finder, Studio and the wizard see the same slots, and a
+new show's `effects/` starts as a copy of the effects library
+([effects-library.md](effects-library.md)); the
 UI's `MediaGallery` still treats a missing folder (an older show) as empty.
 
 **Named assets** (`assets.py`, `<project>/assets.json`, contract A1): a show
@@ -211,7 +213,9 @@ aligned to the lit crop, else the darkened lit crop), `<run>_ambient.png`
 the whole quad rectified. Manual corners (normalised TL, TR, BR, BL in the
 lit photo — `wzrd/detect.py`'s `corners=` override) skip detection and are
 used as given, no margin; the reply's `corners` is the quad actually
-rectified, so auto → nudge → manual round-trips. Why three files, not one:
+rectified, so auto → nudge → manual round-trips. A photo with no throw in it
+goes through the same path: the wizard's crop rectangle is just manual corners
+of the canvas's shape. Why three files, not one:
 the lit crop and the dark surface are different pins with different jobs.
 `extract_color_regions` entries
 also carry `color` (the map's hex) and `area_fraction`, so a UI can show a

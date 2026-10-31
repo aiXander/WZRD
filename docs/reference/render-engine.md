@@ -112,7 +112,11 @@ agents.
   `light_weight` with `projected_on_surface` in `final_pass.wgsl` — a first
   approximation meant to be refined: albedo ≈ photo ÷ its mean linear luma
   (`Gpu::photo_mean`, computed at upload), light × mix(1, albedo, amount) +
-  photo × 0.25·amount (the wall under room light); Align = `program: true`, the
+  photo × 0.25·amount (the wall under room light). `surface_lit` swaps the
+  photo for the pack's bright crop with its own mean and a wall weight of 1, so
+  amount 1 shows the crop in full; both photos are uploaded at attach, because
+  decoding on the toggle would hitch the render thread that also feeds the
+  projector. Align = `program: true`, the
   exact projector final pass incl. the real §2.8 warp (LUT indexed by
   **uv**, `fs_preview`) and test pattern, `dim` 0.55. Same device,
   full-rate, zero readback. Ordering upholds §3.1: on show the view is
@@ -406,7 +410,9 @@ sync (Link/MTC) is explicitly out of v1.
 
 Authored by `python -m wzrd.layerpack`. Layer `id`/`tags`/`group` are
 semantic and stable across re-segmentation; mask paths are not. Loader
-refuses unknown major versions.
+refuses unknown major versions. Optional `surface_lit` (`surface_lit.png`, the
+bright crop `surface` was darkened from, frame-for-frame with it) is preview
+only; `pack.info` reports it as `has_surface_lit`.
 
 **`source_box` (gig contract C4, landed 2026-10-10).** Optional per layer:
 `"source_box": [x0, y0, x1, y1]`, pack pixel space, max-exclusive like

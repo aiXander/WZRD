@@ -6,14 +6,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { projectInfo, runTool, type ProjectInfo } from '../../api/project';
 import { refreshProjectInfo } from '../../state/projectAssets';
-import { setNewShow, setSetupProject, setSetupStep, slugId, useSetup } from '../../state/setup';
+import { nextSetupStep, setNewShow, setSetupProject, setSetupStep, slugId, useSetup } from '../../state/setup';
 import { showName } from '../../state/hub';
 import { useStore } from '../../state/store';
-import { Btn } from '../../ui/primitives';
 import { Lightbox } from '../../ui/media/Lightbox';
 import { MediaTile } from '../../ui/media/MediaTile';
 import type { MediaRef } from '../../ui/media/types';
-import { Field, Note, SectionTitle, Spinner, StepBody } from './common';
+import { Field, Note, SectionTitle, StepBody, StepCommit } from './common';
 
 export function ShowStep({ info }: { info: ProjectInfo | null }) {
   const project = useSetup((s) => s.project);
@@ -79,8 +78,8 @@ function SideHelp() {
     <>
       <span className="label">The steps</span>
       <ol className="flex flex-col gap-2 text-[11px] text-fg2 leading-snug list-decimal pl-4">
-        <li><b className="text-fg">Photos</b> — the lit photo (projector full white, room dark) and, if you can, the same shot with the room lit.</li>
-        <li><b className="text-fg">Surface</b> — crop the projector's throw out of the photo, straighten it, darken it. Pin the best run.</li>
+        <li><b className="text-fg">Photos</b> — the lit photo (projector full white, room dark) and, if you can, the same shot with the room lit. No projector yet: one daylight photo will do.</li>
+        <li><b className="text-fg">Surface</b> — crop the projector's throw (or a rectangle you place) out of the photo, straighten it, darken it. The run you're looking at is the one the next steps use.</li>
         <li><b className="text-fg">Segmentation</b> — Nano Banana paints the surface as flat colour regions.</li>
         <li><b className="text-fg">Regions</b> — each colour becomes a mask; name them and build the layer pack.</li>
       </ol>
@@ -150,11 +149,14 @@ function NewShowForm({ catalog }: { catalog: ProjectInfo | null }) {
       </Field>
       {taken && <Note tone="warn">A show called {slug} already exists — pick it above instead.</Note>}
       {err && <Note tone="bad">{err}</Note>}
-      <div>
-        <Btn tone="deck" active disabled={!slug || taken || busy} onClick={create}>
-          {busy ? <Spinner /> : null} Make show
-        </Btn>
-      </div>
+      <StepCommit
+        label="Make show →"
+        busy={busy}
+        busyLabel="Making…"
+        blocked={!slug ? 'Name the show first' : taken ? 'That name is taken' : null}
+        locks={<><b className="text-fg">{slug}</b> at {canvas}, and the canvas can never change</>}
+        onCommit={create}
+      />
     </div>
   );
 }
@@ -174,6 +176,7 @@ function ShowSummary({ info }: { info: ProjectInfo }) {
     try {
       await runTool('set_project', { name: info.project, canvas: lock });
       refreshProjectInfo(info.project);
+      nextSetupStep();
     } catch (e) {
       useStore.getState().toast(`Couldn't lock the canvas: ${e}`, 'bad');
     } finally {
@@ -201,9 +204,6 @@ function ShowSummary({ info }: { info: ProjectInfo }) {
                 </option>
               ))}
             </select>
-            <Btn size="sm" disabled={busy} onClick={lockCanvas} title="Lock this show's canvas — once, for good">
-              Lock canvas
-            </Btn>
           </>
         )}
         <span className="text-fg3 text-[11px] ml-auto">{info.has_scene ? 'Has a scene — the engine can open it' : 'No scene yet (Regions builds one)'}</span>
@@ -248,6 +248,17 @@ function ShowSummary({ info }: { info: ProjectInfo }) {
       </details>
 
       {lb != null && <Lightbox items={refs} index={lb} onIndex={setLb} onClose={() => setLb(null)} />}
+      {info.canvas ? (
+        <StepCommit label={`Continue with ${info.project} →`} onCommit={nextSetupStep} />
+      ) : (
+        <StepCommit
+          label="Lock canvas & continue →"
+          busy={busy}
+          busyLabel="Locking…"
+          locks={<>the canvas at {lock}, for good</>}
+          onCommit={lockCanvas}
+        />
+      )}
     </div>
   );
 }

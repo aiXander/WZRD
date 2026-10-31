@@ -25,6 +25,7 @@ Layout — the fixed folder map (`LAYOUT`, show-setup G4; created lazily)::
       packs/<pack>/       layer packs (pack.json + masks/ + references/)
       prompts/<kind>/     this show's prompt templates (`prompts.py`, P1)
       effects/            project-local WGSL effects   <- render-core convention
+                          (a new show starts with a copy of library/effects/)
 
 `packs/` and `effects/` sit next to `scene.json` deliberately: render-core
 resolves a scene's `pack` relative to the scene file and looks for effects in
@@ -56,6 +57,8 @@ from datetime import datetime
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
+#: The curated shaders every new show starts with (copied, never linked).
+EFFECTS_LIBRARY = _REPO_ROOT / "library" / "effects"
 
 #: Output kind -> subdirectory. Passing an unknown kind just creates that dir.
 SURFACES = "surfaces"
@@ -129,11 +132,15 @@ def set_project(name: str) -> Path:
     """Make *name* the project for the rest of this call, creating it if needed."""
     call_project.set(slugify(name))
     path = project_dir()
+    is_new = not path.exists()
     path.mkdir(parents=True, exist_ok=True)
     # The folder map is real on disk from the start, so Finder, Studio's
     # tree and the setup wizard all see the same empty slots.
     for kind in LAYOUT:
         (path / kind).mkdir(exist_ok=True)
+    # Only at creation, so reopening a show never undoes a delete or an edit.
+    if is_new and EFFECTS_LIBRARY.is_dir():
+        shutil.copytree(EFFECTS_LIBRARY, path / EFFECTS, dirs_exist_ok=True)
     return path
 
 
@@ -259,8 +266,11 @@ def canvas() -> tuple[int, int] | None:
 
 
 def _has_content(root: Path) -> bool:
+    # Effects don't count: a new show holds the library before its canvas locks,
+    # and shaders aren't authored in canvas pixels.
     return any(
         p.is_file() and not p.name.startswith(".") and p.name != PROJECT_FILE
+        and not p.is_relative_to(root / EFFECTS)
         for p in root.rglob("*")
     )
 
