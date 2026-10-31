@@ -1,5 +1,5 @@
 // Debounced scene-commit path shared by every widget that mutates
-// scene.json (binding inspector, driver rack, surface canvas).
+// scene.json (layer inspector, driver rack, surface canvas).
 //
 // Semantics:
 //   - The store's `sceneJson` updates immediately (optimistic — the UI never
@@ -16,6 +16,7 @@
 //     write.
 
 import { sceneLoad, writeSceneFile } from '../api/ipc';
+import { parseScene } from './scene';
 import { useStore } from './store';
 
 let pushTimer: number | null = null;
@@ -142,18 +143,27 @@ function dropPendingTimers() {
   persistTimer = null;
 }
 
-/** Parse → clone → mutate → commit. No-op when scene.json doesn't parse. */
-export function commitSceneMutation(mutator: (scene: any) => any) {
-  const raw = useStore.getState().sceneJson;
-  let scene: any;
-  try {
-    scene = JSON.parse(raw);
-  } catch {
+/** Parse → clone → mutate → stringify; null when scene.json doesn't parse. */
+function mutatedScene(mutator: (scene: any) => any): string | null {
+  const scene: any = parseScene(useStore.getState().sceneJson);
+  if (scene == null) {
     console.warn('scene.json does not parse — mutation skipped');
-    return;
+    return null;
   }
   const next = mutator(structuredClone(scene)) ?? scene;
-  commitSceneText(JSON.stringify(next, null, 2));
+  return JSON.stringify(next, null, 2);
+}
+
+export function commitSceneMutation(mutator: (scene: any) => any) {
+  const text = mutatedScene(mutator);
+  if (text != null) commitSceneText(text);
+}
+
+/** The same with no debounce: for one discrete click (nothing to collapse),
+ *  where the 150 ms would be a visible delay. */
+export function commitSceneMutationNow(mutator: (scene: any) => any) {
+  const text = mutatedScene(mutator);
+  if (text != null) commitSceneNow(text).catch((e) => console.error('scene apply:', e));
 }
 
 /** Push + persist the current design scene now (⌘S). */

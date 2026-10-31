@@ -11,6 +11,8 @@
 import { create } from 'zustand';
 import type { RectifyResult, RegionsResult } from '../api/project';
 import { showName } from './hub';
+import { settleCommits } from './sceneCommit';
+import { useStore } from './store';
 
 export type SetupStep = 'show' | 'photos' | 'surface' | 'segmentation' | 'regions';
 export const SETUP_STEPS: { id: SetupStep; label: string }[] = [
@@ -75,10 +77,15 @@ export const REGIONS_DEFAULTS: RegionsSettings = {
   merge_same_color: true,
 };
 
+/** What an undo of a hand edit (merge, fill…) goes back to. */
+export type RegionsSnapshot = { result: RegionsResult; ids: string[]; labels: string[] };
+
 export type RegionsDraft = {
   settings: RegionsSettings;
-  /** The last extract and the inputs it came from. */
+  /** The last extract, with any hand edits applied, and the inputs it came from. */
   result: RegionsResult | null;
+  /** The states before each hand edit since that extract, oldest first. */
+  undo: RegionsSnapshot[];
   /** `tweakKey` of the settings + inputs that made `result`: a mismatch = tweaks not extracted yet. */
   resultKey?: string | null;
   segmentation: string | null;
@@ -87,7 +94,7 @@ export type RegionsDraft = {
   ids: string[];
   labels: string[];
   packName: string;
-  built: { pack_dir: string; layer_count: number; note?: string; scene_json?: string } | null;
+  built: { pack_dir: string; region_count: number; note?: string; scene_json?: string } | null;
 };
 
 export type SegDraft = {
@@ -120,6 +127,8 @@ type SetupState = {
   step: SetupStep;
   /** Show step opens on the "new show" form. */
   newShow: boolean;
+  /** New show was asked for while the open show holds an edit that isn't on disk. */
+  unsavedPrompt: boolean;
   surface: Record<string, SurfaceDraft>;
   regions: Record<string, RegionsDraft>;
   seg: Record<string, SegDraft>;
@@ -130,6 +139,7 @@ export const useSetup = create<SetupState>(() => ({
   project: null,
   step: 'show',
   newShow: false,
+  unsavedPrompt: false,
   surface: {},
   regions: {},
   seg: {},
@@ -147,6 +157,19 @@ export function openSetup(opts: { project?: string | null; step?: SetupStep; new
   });
 }
 
+/** "New show": the show on the wall autosaves, so all that can be unsaved is an
+ *  edit still in flight (settled here) or one the engine refused, which never
+ *  reaches disk by design. Only that one is worth asking about. */
+export async function startNewShow() {
+  await settleCommits();
+  if (useStore.getState().sceneDirty) useSetup.setState({ unsavedPrompt: true });
+  else openSetup({ newShow: true });
+}
+export const answerUnsavedPrompt = (proceed: boolean) => {
+  useSetup.setState({ unsavedPrompt: false });
+  if (proceed) openSetup({ newShow: true });
+};
+
 export const closeSetup = () => useSetup.setState({ open: false });
 export const setSetupStep = (step: SetupStep) => useSetup.setState({ step });
 /** A step's lock-in button is done: on to the next step. */
@@ -156,7 +179,6 @@ export const nextSetupStep = () =>
     return { step: SETUP_STEPS[Math.min(i + 1, SETUP_STEPS.length - 1)].id };
   });
 export const setSetupProject = (project: string) => useSetup.setState({ project, newShow: false });
-export const setNewShow = (newShow: boolean) => useSetup.setState({ newShow });
 
 // ---------- per-show drafts ----------
 
@@ -174,6 +196,7 @@ export function patchSurface(project: string, patch: Partial<SurfaceDraft>) {
 const EMPTY_REGIONS: RegionsDraft = {
   settings: REGIONS_DEFAULTS,
   result: null,
+  undo: [],
   segmentation: null,
   surface: null,
   ids: [],
@@ -196,7 +219,7 @@ export function patchSeg(project: string, patch: Partial<SegDraft>) {
   useSetup.setState((s) => ({ seg: { ...s.seg, [project]: { ...segDraft(s, project), ...patch } } }));
 }
 
-/** A region id the engine and the layer pack accept: lowercase slug. */
+/** A region id the engine and the pack accept: lowercase slug. */
 export function slugId(s: string): string {
   return s
     .toLowerCase()

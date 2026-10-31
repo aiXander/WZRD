@@ -33,7 +33,7 @@ use crate::compositor::{resolve_effect_def, Carry, PassPlan};
 use crate::drivers::{Crossfade, Masters, ParamOverrides, SliderBank, Transport};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot};
 use crate::gpu::{
-    FilePreviewUniforms, FinalPassUniforms, GpuContext, Leg, LayerIdentity, LayerParamsGpu,
+    FilePreviewUniforms, FinalPassUniforms, GpuContext, Leg, RegionIdentity, LayerParamsGpu,
     PreviewDraw, PreviewExtraUniforms, PreviewInput,
 };
 use crate::osc::{try_spawn, AudioFeatures, OscListener};
@@ -54,6 +54,7 @@ use crate::telemetry::{
 };
 use crate::watch::{ChangeKind, SceneWatcher};
 use crate::video::ImageSource;
+use crate::warm::{Precompiler, VerdictStore};
 use crate::Cli;
 use crate::ws;
 
@@ -134,9 +135,10 @@ pub struct PreviewParams {
     /// light reflected off the photographed wall plus the wall under room
     /// light. Each UI view keeps its own value.
     pub surface: Option<f32>,
-    /// Show the pack's bright crop (`surface_lit`) as the wall instead of the
-    /// darkened surface; at `surface` 1 it shows in full. No such photo = off.
-    pub surface_lit: bool,
+    /// The wall photo, 0..1: from the darkened surface (0) to the pack's bright
+    /// crop (`surface_lit`, 1, shown in full at `surface` 1). The mix is baked
+    /// once per value into a cached texture. No such photo = dark.
+    pub surface_lit: f32,
     /// Studio file preview (studio plan P1): show the file opened with
     /// `preview.file` instead of any leg — the shell's `"studio"` slot sets
     /// it. Every other field is ignored, and neither leg renders for it.
@@ -153,7 +155,7 @@ impl Default for PreviewParams {
             photo_weight: 0.0,
             light_weight: 1.0,
             surface: None,
-            surface_lit: false,
+            surface_lit: 0.0,
             file: false,
         }
     }
@@ -194,8 +196,76 @@ struct PendingDesignApply {
     actor: Actor,
     reply: Option<crossbeam_channel::Sender<Result<serde_json::Value, String>>>,
     started: Instant,
-    session: ProbeSession,
+    stage: ApplyStage,
 }
+
+/// A pipeline the design leg doesn't have yet (see `analyze_new_pipelines`).
+struct NewPipeline {
+    key: String,
+    wgsl: String,
+    label: String,
+    params: LayerParamsGpu,
+}
+
+/// Where a design apply with new pipelines stands. Neither stage blocks the
+/// render thread: the compile runs on the shadow device (`warm.rs`), the probe
+/// a few ms per frame.
+enum ApplyStage {
+    Compiling {
+        new: Vec<NewPipeline>,
+        waiting: std::collections::HashSet<String>,
+        error: Option<String>,
+    },
+    Probing(ProbeSession),
+}
+
+impl PendingDesignApply {
+    /// Would this apply's in-flight work clear all of `keys`?
+    fn covers(&self, keys: &[&str]) -> bool {
+        keys.iter().all(|k| match &self.stage {
+            ApplyStage::Compiling { new, .. } => new.iter().any(|n| n.key == *k),
+            ApplyStage::Probing(s) => s.probed().any(|(key, _)| key == *k),
+        })
+    }
+}
+
+/// When the background warm-up may run its test frames.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EffectWarm {
+    Off,
+    /// Only while the projector output isn't visible (the default): a test
+    /// frame must never cost the audience a frame.
+    WhileOutputOff,
+    /// Regardless of the output, for the bench (which has no window).
+    Always,
+}
+
+/// An effect being prepared before anyone clicks it.
+struct WarmItem {
+    key: String,
+    label: String,
+    wgsl: String,
+    params: LayerParamsGpu,
+}
+
+/// Background warm-up state (`Core::step_warm`), one effect at a time.
+#[derive(Default)]
+struct WarmState {
+    queue: std::collections::VecDeque<WarmItem>,
+    compiling: Option<WarmItem>,
+    /// Compiled under a holding key, waiting for a test.
+    untested: std::collections::VecDeque<WarmItem>,
+    session: Option<ProbeSession>,
+}
+
+/// Cache keys for pipelines still under test. A pipeline under its real key
+/// means "cleared to enter design", so a test subject must not sit there.
+const APPLY_HOLD_PREFIX: &str = "probing:";
+const WARM_HOLD_PREFIX: &str = "warm:";
+
+/// A compile on the real device taking this long means the shadow device's
+/// work didn't reach the OS shader cache (it normally takes ~0.5 ms).
+const COLD_COMPILE_WARN: Duration = Duration::from_millis(5);
 
 pub struct Core {
     pack: LoadedPack,
@@ -229,6 +299,12 @@ pub struct Core {
     probe_thresholds: Arc<ProbeThresholds>,
     probe_overhead_ms: Option<f32>,
     pending_apply: Option<PendingDesignApply>,
+    /// Compiles effect shaders off the render thread (`warm.rs`). Spawned on
+    /// the first two-leg use.
+    precompiler: Option<Precompiler>,
+    verdicts: Option<VerdictStore>,
+    effect_warm: EffectWarm,
+    warm: WarmState,
     effects_dir: Option<PathBuf>,
     registry: EffectRegistry,
     transport: Transport,
@@ -300,8 +376,8 @@ pub struct Core {
     /// (seconds), shared with the WS server. Not per leg (see [`Crossfade`]).
     crossfade: Arc<Crossfade>,
 
-    /// §5.5 **live-leg** per-binding scalar overrides, shared with the WS
-    /// server (`param.set {binding, param, value}`).
+    /// §5.5 **live-leg** per-layer scalar overrides, shared with the WS
+    /// server (`param.set {layer, param, value}`).
     overrides: Arc<ParamOverrides>,
 
     /// §5.6 full-control-switch: the design leg's own control state — the
@@ -407,9 +483,9 @@ impl Core {
             .with_context(|| format!("resolving pack dir {}", pack_dir_raw.display()))?;
         let pack = LoadedPack::load(&pack_dir)?;
         log::info!(
-            "loaded pack {} ({} layers @ {}x{})",
+            "loaded pack {} ({} regions @ {}x{})",
             pack_dir.display(),
-            pack.layer_count,
+            pack.region_count,
             pack.atlas_width,
             pack.atlas_height,
         );
@@ -494,9 +570,9 @@ impl Core {
                 for (name, value) in &s.params {
                     sliders.set(name, *value);
                 }
-                for (binding, params) in &s.overrides {
+                for (layer, params) in &s.overrides {
                     for (param, value) in params {
-                        overrides.set(binding, param, *value);
+                        overrides.set(layer, param, *value);
                     }
                 }
                 if let Some(pt) = &s.probe_thresholds {
@@ -631,6 +707,10 @@ impl Core {
             probe_thresholds,
             probe_overhead_ms: None,
             pending_apply: None,
+            precompiler: None,
+            verdicts: None,
+            effect_warm: EffectWarm::WhileOutputOff,
+            warm: WarmState::default(),
             effects_dir,
             registry,
             transport,
@@ -750,6 +830,14 @@ impl Core {
         let (lut_w, lut_h) = gpu.warp_size();
         self.alignment.set_output(lut_w, lut_h);
         self.bus.emit_alignment(self.alignment.to_json());
+        if self.two_leg {
+            self.verdicts = Some(VerdictStore::open(
+                scene_dir(&self.scene_path),
+                &gpu.adapter_info().name,
+                gpu.composite_width,
+                gpu.composite_height,
+            ));
+        }
         self.gpu = Some(gpu);
         self.last_final_uniforms = None;
         self.last_preview_uniforms = None;
@@ -816,6 +904,7 @@ impl Core {
             Ok(w) => self.watcher = Some(w),
             Err(err) => log::warn!("hot-reload disabled: {err:#}"),
         }
+        self.warm_enqueue();
         Ok(())
     }
 
@@ -927,7 +1016,7 @@ impl Core {
                         self.changes.record(
                             &self.bus,
                             Actor::System.as_str(),
-                            "bindings",
+                            "layers",
                             "scene hot-reloaded from disk",
                         );
                     }
@@ -972,6 +1061,7 @@ impl Core {
         // silent-skip-on-cache-miss failure mode the roadmap closes.)
         log::info!("effects changed on disk: {:?}", changed);
         if self.two_leg {
+            self.warm_enqueue();
             let raw = self
                 .design
                 .as_ref()
@@ -1031,7 +1121,7 @@ impl Core {
                     let rev = self.changes.record(
                         &self.bus,
                         actor.as_str(),
-                        "bindings",
+                        "layers",
                         "scene applied (single-leg)",
                     );
                     serde_json::json!({ "ok": true, "epoch": self.changes.epoch(), "rev": rev })
@@ -1054,103 +1144,82 @@ impl Core {
         reply: Option<crossbeam_channel::Sender<Result<serde_json::Value, String>>>,
     ) {
         let started = Instant::now();
-        let changes = Arc::clone(&self.changes);
-        let fail = move |bus: &Bus, msg: String, reply: Option<crossbeam_channel::Sender<Result<serde_json::Value, String>>>| {
-            log::error!("rejecting design update ({target_label}): {msg}");
-            bus.emit_hot_reload(HotReloadEvent {
-                target: target_label.into(),
-                ok: false,
-                elapsed_ms: started.elapsed().as_secs_f32() * 1000.0,
-                message: Some(msg.clone()),
-                probe: None,
-                epoch: changes.epoch(),
-                rev: changes.rev(),
-                actor: actor.as_str().into(),
-            });
-            if let Some(r) = reply {
-                let _ = r.send(Err(msg));
-            }
-        };
-
         if self.gpu.is_none() || self.design.is_none() {
-            fail(&self.bus, "engine not ready (no GPU/design leg yet)".into(), reply);
+            let msg = "engine not ready (no GPU/design leg yet)".to_string();
+            self.fail_design_apply(target_label, actor, started, msg, reply);
             return;
         }
         let scene = match SceneFile::parse(&raw) {
             Ok(s) => s,
             Err(e) => {
-                fail(&self.bus, format!("{e:#}"), reply);
+                self.fail_design_apply(target_label, actor, started, format!("{e:#}"), reply);
                 return;
             }
         };
 
         // Pre-analysis: which pipelines would this scene pull in that the
-        // cache hasn't seen? Those are the ones the probe must clear first.
-        let specs = match self.analyze_new_pipelines(&scene) {
+        // cache hasn't cleared? Those are the ones the probe must clear first.
+        let new = match self.analyze_new_pipelines(&scene) {
             Ok(s) => s,
             Err(e) => {
-                fail(&self.bus, format!("{e:#}"), reply);
+                self.fail_design_apply(target_label, actor, started, format!("{e:#}"), reply);
                 return;
             }
         };
-        if specs.is_empty() {
-            self.finish_design_apply(scene, raw, target_label, actor, reply, None, started);
-            return;
-        }
 
-        // Compile the new pipelines (naga-validated), then probe them.
-        {
-            let gpu = self.gpu.as_mut().expect("checked above");
-            for (key, wgsl, _) in &specs {
-                if let Err(e) = gpu.upsert_user_pipeline(key, wgsl) {
-                    let msg = format!("{e:#}");
-                    // Drop any partially-compiled newcomers.
-                    let bus = self.bus.clone();
-                    self.gc_pipelines();
-                    fail(&bus, msg, reply);
-                    return;
+        // This edit only needs what an in-flight apply is already clearing
+        // (a dial turned during the probe): keep that work, retarget it, or
+        // every dial tick would restart the probe.
+        let keys: Vec<&str> = new.iter().map(|n| n.key.as_str()).collect();
+        if !new.is_empty() {
+            if let Some(pending) = self.pending_apply.as_mut().filter(|p| p.covers(&keys)) {
+                if let Some(r) = std::mem::replace(&mut pending.reply, reply) {
+                    let _ = r.send(Err("superseded by a newer design apply".into()));
                 }
-            }
-            let calibrate = self.probe_overhead_ms.is_none();
-            if calibrate && !gpu.pipeline_cache.contains_key(PROBE_NULL_KEY) {
-                if let Err(e) = gpu.upsert_user_pipeline(PROBE_NULL_KEY, PROBE_NULL_WGSL) {
-                    log::warn!("probe calibration shader failed to compile: {e:#}");
-                }
+                pending.scene = scene;
+                pending.raw = raw;
+                pending.target_label = target_label.to_string();
+                pending.actor = actor;
+                pending.started = started;
+                return;
             }
         }
 
-        // A newer apply supersedes a probe already in flight (latest wins —
-        // matches the pending-promote replacement rule).
+        // A newer apply supersedes one in flight (latest wins, matching the
+        // pending-promote rule). Without this, a scene with nothing new would
+        // swap in now and the older one land on top of it later.
         if let Some(old) = self.pending_apply.take() {
-            log::info!("design apply superseded mid-probe ({})", old.target_label);
+            log::info!("design apply superseded in flight ({})", old.target_label);
             if let Some(r) = old.reply {
                 let _ = r.send(Err("superseded by a newer design apply".into()));
             }
         }
 
-        let gpu = self.gpu.as_ref().expect("checked above");
-        let calibrate =
-            self.probe_overhead_ms.is_none() && gpu.pipeline_cache.contains_key(PROBE_NULL_KEY);
-        let items: Vec<ProbeItemSpec> = specs
-            .into_iter()
-            .map(|(key, _, item)| ProbeItemSpec {
-                key: key.clone(),
-                label: item.0,
-                layer_params: item.1,
-            })
-            .collect();
+        if new.is_empty() {
+            let report = self.known_verdict_report(&scene);
+            self.finish_design_apply(scene, raw, target_label, actor, reply, report, started);
+            return;
+        }
+
         log::info!(
-            "probing {} new pipeline(s) before they enter the design leg{}",
-            items.len(),
-            if calibrate { " (with overhead calibration)" } else { "" }
+            "preparing {} new pipeline(s) before they enter the design leg",
+            new.len()
         );
-        let session = ProbeSession::new(
-            gpu,
-            gpu.composite_width,
-            gpu.composite_height,
-            items,
-            calibrate,
-        );
+        let mut waiting: std::collections::HashSet<String> =
+            new.iter().map(|n| n.key.clone()).collect();
+        let needs_test = new.iter().any(|n| self.passing_verdict(&n.key).is_none());
+        let precompiler = self.precompiler();
+        for n in &new {
+            precompiler.submit(&n.key, &n.wgsl);
+        }
+        // The calibration shader, submitted when the precompiler started.
+        let null_ready = self
+            .gpu
+            .as_ref()
+            .is_some_and(|g| g.pipeline_cache.contains_key(PROBE_NULL_KEY));
+        if needs_test && self.probe_overhead_ms.is_none() && !null_ready {
+            waiting.insert(PROBE_NULL_KEY.to_string());
+        }
         self.pending_apply = Some(PendingDesignApply {
             scene,
             raw,
@@ -1158,100 +1227,298 @@ impl Core {
             actor,
             reply,
             started,
-            session,
+            stage: ApplyStage::Compiling { new, waiting, error: None },
         });
     }
 
-    /// Which user pipelines would `scene` need that the cache doesn't hold,
-    /// plus a pessimistic probe payload for each (§5.6 probe amendments:
-    /// audio pinned to 1.0, scalars at descriptor max where declared).
-    #[allow(clippy::type_complexity)]
-    fn analyze_new_pipelines(
+    fn fail_design_apply(
         &self,
-        scene: &SceneFile,
-    ) -> Result<Vec<(String, String, (String, LayerParamsGpu))>> {
+        target_label: &str,
+        actor: Actor,
+        started: Instant,
+        msg: String,
+        reply: Option<crossbeam_channel::Sender<Result<serde_json::Value, String>>>,
+    ) {
+        log::error!("rejecting design update ({target_label}): {msg}");
+        self.bus.emit_hot_reload(HotReloadEvent {
+            target: target_label.into(),
+            ok: false,
+            elapsed_ms: started.elapsed().as_secs_f32() * 1000.0,
+            message: Some(msg.clone()),
+            probe: None,
+            epoch: self.changes.epoch(),
+            rev: self.changes.rev(),
+            actor: actor.as_str().into(),
+        });
+        if let Some(r) = reply {
+            let _ = r.send(Err(msg));
+        }
+    }
+
+    fn precompiler(&mut self) -> &Precompiler {
+        self.precompiler.get_or_insert_with(|| {
+            let p = Precompiler::spawn();
+            p.submit(PROBE_NULL_KEY, PROBE_NULL_WGSL);
+            p
+        })
+    }
+
+    /// The saved prediction for a pipeline, if it still passes the operator's
+    /// thresholds. A failing one is re-measured, never refused from memory.
+    fn passing_verdict(&self, key: &str) -> Option<f32> {
+        let predicted = self.verdicts.as_ref()?.predicted_ms(key)?;
+        let band = Band::classify(
+            predicted,
+            self.probe_thresholds.a_ms(),
+            self.probe_thresholds.b_ms(),
+        );
+        (band != Band::Red).then_some(predicted)
+    }
+
+    /// Saved verdicts for the pipelines `scene` brings into the design leg, so
+    /// a yellow shader is still flagged and an agent still hears the number
+    /// when no probe ran. No thumbnail: nothing rendered.
+    fn known_verdict_report(&self, scene: &SceneFile) -> Option<ProbeReport> {
+        let bound: std::collections::HashSet<&str> = self
+            .design
+            .as_ref()
+            .and_then(|d| d.plan.as_ref())
+            .map(|p| p.pipeline_keys().collect())
+            .unwrap_or_default();
+        let (a, b) = (self.probe_thresholds.a_ms(), self.probe_thresholds.b_ms());
+        let mut verdicts: Vec<probe::KeyVerdict> = Vec::new();
+        for layer in &scene.layers {
+            let Ok(def) = resolve_effect_def(layer, &self.registry) else {
+                continue;
+            };
+            let EffectKind::User { pipeline_key, .. } = &def.kind else {
+                continue;
+            };
+            if bound.contains(pipeline_key.as_str()) || verdicts.iter().any(|v| v.key == *pipeline_key) {
+                continue;
+            }
+            if let Some(predicted) = self.passing_verdict(pipeline_key) {
+                verdicts.push(probe::KeyVerdict {
+                    key: pipeline_key.clone(),
+                    label: def.name.clone(),
+                    predicted_p95_ms: predicted,
+                    band: Band::classify(predicted, a, b).as_str().to_string(),
+                    thumbnail_b64: None,
+                });
+            }
+        }
+        let worst = verdicts
+            .iter()
+            .max_by(|x, y| x.predicted_p95_ms.total_cmp(&y.predicted_p95_ms))?;
+        Some(ProbeReport {
+            compiled: true,
+            predicted_p95_ms: worst.predicted_p95_ms,
+            band: Band::classify(worst.predicted_p95_ms, a, b).as_str().to_string(),
+            thumbnail_b64: None,
+            verdicts: verdicts.clone(),
+        })
+    }
+
+    /// Compile on the real device a shader the shadow device has prepared.
+    /// Stored under `cache_key`.
+    fn compile_prepared(&mut self, cache_key: &str, key: &str, wgsl: &str) -> Result<()> {
+        let gpu = self.gpu.as_mut().context("no GPU")?;
+        let t0 = Instant::now();
+        let pipeline = gpu.compile_user_pipeline(key, wgsl)?;
+        gpu.pipeline_cache.insert(cache_key.to_string(), pipeline);
+        if t0.elapsed() > COLD_COMPILE_WARN {
+            log::warn!(
+                "pipeline {key} took {:.1} ms on the render thread: the precompile missed the shader cache",
+                t0.elapsed().as_secs_f32() * 1000.0
+            );
+        }
+        Ok(())
+    }
+
+    /// Move a pipeline that passed its test to its real key: now it's cleared.
+    fn clear_pipeline(&mut self, cache_key: &str, key: &str) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            if let Some(pipeline) = gpu.pipeline_cache.remove(cache_key) {
+                gpu.pipeline_cache.insert(key.to_string(), pipeline);
+            }
+        }
+    }
+
+    /// Which user pipelines would `scene` need that the cache doesn't hold,
+    /// plus a pessimistic probe payload for each.
+    fn analyze_new_pipelines(&self, scene: &SceneFile) -> Result<Vec<NewPipeline>> {
         let Some(gpu) = self.gpu.as_ref() else {
             return Ok(Vec::new());
         };
-        let mut out: Vec<(String, String, (String, LayerParamsGpu))> = Vec::new();
-        for binding in &scene.bindings {
-            let def = resolve_effect_def(binding, &self.registry)?;
+        let mut out: Vec<NewPipeline> = Vec::new();
+        for layer in &scene.layers {
+            let def = resolve_effect_def(layer, &self.registry)?;
             let EffectKind::User { pipeline_key, wgsl, .. } = &def.kind else {
                 continue;
             };
             if gpu.pipeline_cache.contains_key(pipeline_key)
-                || out.iter().any(|(k, _, _)| k == pipeline_key)
+                || out.iter().any(|n| n.key == *pipeline_key)
             {
                 continue;
             }
-            let key = pipeline_key.clone();
-            let source = wgsl.clone();
-            let label = def.name.clone();
-            let resolved =
-                crate::effects::EffectBinding::from_params(def.clone(), &binding.params)
-                    .map_err(|e| anyhow::anyhow!("binding {:?}: {e:#}", binding.id))?;
-
-            // Pessimistic scalars, in declaration order (parallel to the
-            // shader's params_f slots).
-            let scalar_metas: Vec<Option<f32>> = def
-                .inputs
-                .iter()
-                .filter_map(|i| match i {
-                    InputSlot::Scalar { meta, .. } => Some(meta.max),
-                    _ => None,
-                })
-                .collect();
-            let scalar_names: Vec<&str> = def
-                .inputs
-                .iter()
-                .filter_map(|i| match i {
-                    InputSlot::Scalar { name, .. } => Some(name.as_str()),
-                    _ => None,
-                })
-                .collect();
-            let scalars: Vec<f32> = resolved
-                .scalars
-                .iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    probe::pessimistic_scalar(
-                        s,
-                        scalar_metas.get(i).copied().flatten(),
-                        scalar_names
-                            .get(i)
-                            .and_then(|n| self.design_overrides.get(&binding.id, n)),
-                        // Probing gates the *design* leg — its knobs apply.
-                        &self.design_sliders,
-                    )
-                })
-                .collect();
-
-            // Probe with the binding's first resolved layer — cost scales
+            // Probe with the layer's first resolved region — cost scales
             // with pixel count, not with which mask gates the fragments.
-            let slices = resolve_selector(&binding.select, &self.pack)?;
-            let slice = slices.first().copied().unwrap_or(0);
-            let geom = self
-                .pack
-                .geoms
-                .get(slice as usize)
-                .copied()
-                .unwrap_or(crate::pack::LayerGeom {
-                    centroid_uv: [0.5, 0.5],
-                    bbox_uv: [0.0, 0.0, 1.0, 1.0],
-                    source_box_uv: None,
-                    support_uv: crate::pack::FULL_UV,
-                });
-            let identity = LayerIdentity {
-                layer_seed: 0.5,
-                layer_index: 0,
-                layer_count: slices.len().max(1) as u32,
-                centroid_uv: geom.centroid_uv,
-                bbox_uv: geom.bbox_uv,
-            };
-            let params = LayerParamsGpu::build(slice, 0, &identity, &scalars, &resolved.colors);
-            out.push((key, source, (label, params)));
+            let slices = resolve_selector(&layer.select, &self.pack)?;
+            let params = self
+                .pessimistic_params(&def, &layer.params, Some(&layer.id), &slices)
+                .map_err(|e| anyhow::anyhow!("layer {:?}: {e:#}", layer.id))?;
+            out.push(NewPipeline {
+                key: pipeline_key.clone(),
+                wgsl: wgsl.clone(),
+                label: def.name.clone(),
+                params,
+            });
         }
         Ok(out)
+    }
+
+    /// §5.6 probe amendments: audio pinned to 1.0, scalars at descriptor max
+    /// where declared, a layer's own overrides otherwise.
+    fn pessimistic_params(
+        &self,
+        def: &crate::effects::EffectDef,
+        params: &serde_json::Value,
+        layer_id: Option<&str>,
+        slices: &[u32],
+    ) -> Result<LayerParamsGpu> {
+        let resolved = crate::effects::LayerEffect::from_params(def.clone(), params)?;
+        // In declaration order (parallel to the shader's params_f slots).
+        let scalar_inputs: Vec<(&str, Option<f32>)> = def
+            .inputs
+            .iter()
+            .filter_map(|i| match i {
+                InputSlot::Scalar { name, meta, .. } => Some((name.as_str(), meta.max)),
+                _ => None,
+            })
+            .collect();
+        let scalars: Vec<f32> = resolved
+            .scalars
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let input = scalar_inputs.get(i);
+                probe::pessimistic_scalar(
+                    s,
+                    input.and_then(|(_, max)| *max),
+                    layer_id
+                        .zip(input)
+                        .and_then(|(id, (name, _))| self.design_overrides.get(id, name)),
+                    // Probing gates the *design* leg — its knobs apply.
+                    &self.design_sliders,
+                )
+            })
+            .collect();
+        let slice = slices.first().copied().unwrap_or(0);
+        let geom = self
+            .pack
+            .geoms
+            .get(slice as usize)
+            .copied()
+            .unwrap_or(crate::pack::RegionGeom {
+                centroid_uv: [0.5, 0.5],
+                bbox_uv: [0.0, 0.0, 1.0, 1.0],
+                source_box_uv: None,
+                support_uv: crate::pack::FULL_UV,
+            });
+        let identity = RegionIdentity {
+            region_seed: 0.5,
+            region_index: 0,
+            region_count: slices.len().max(1) as u32,
+            centroid_uv: geom.centroid_uv,
+            bbox_uv: geom.bbox_uv,
+        };
+        Ok(LayerParamsGpu::build(slice, 0, &identity, &scalars, &resolved.colors))
+    }
+
+    /// Finished background compiles: hand them to whoever waits on them.
+    fn drain_precompiler(&mut self) {
+        let Some(done) = self.precompiler.as_ref().map(Precompiler::poll) else {
+            return;
+        };
+        for compiled in done {
+            if compiled.key == PROBE_NULL_KEY {
+                if let Err(e) = self.compile_prepared(PROBE_NULL_KEY, PROBE_NULL_KEY, PROBE_NULL_WGSL) {
+                    log::warn!("probe calibration shader failed to compile: {e:#}");
+                }
+            }
+            if let Some(PendingDesignApply {
+                stage: ApplyStage::Compiling { waiting, error, .. },
+                ..
+            }) = self.pending_apply.as_mut()
+            {
+                waiting.remove(&compiled.key);
+                if error.is_none() {
+                    error.clone_from(&compiled.error);
+                }
+            }
+            if self.warm.compiling.as_ref().is_some_and(|i| i.key == compiled.key) {
+                let item = self.warm.compiling.take().expect("checked");
+                self.warm_compiled(item, compiled.error);
+            }
+        }
+    }
+
+    /// A pending apply's compile finished: compile on the real device (now
+    /// about 0.5 ms each), then test what has no saved verdict.
+    fn start_design_probe(&mut self, mut pending: PendingDesignApply, new: Vec<NewPipeline>) {
+        let mut items: Vec<ProbeItemSpec> = Vec::new();
+        for n in new {
+            let known = self.passing_verdict(&n.key).is_some();
+            let cache_key = if known {
+                n.key.clone()
+            } else {
+                format!("{APPLY_HOLD_PREFIX}{}", n.key)
+            };
+            if let Err(e) = self.compile_prepared(&cache_key, &n.key, &n.wgsl) {
+                self.gc_pipelines();
+                self.fail_design_apply(&pending.target_label, pending.actor, pending.started, format!("{e:#}"), pending.reply);
+                return;
+            }
+            if !known {
+                items.push(ProbeItemSpec {
+                    key: n.key,
+                    cache_key,
+                    label: n.label,
+                    layer_params: n.params,
+                    thumbnail: true,
+                });
+            }
+        }
+        if items.is_empty() {
+            let report = self.known_verdict_report(&pending.scene);
+            self.finish_design_apply(
+                pending.scene,
+                pending.raw,
+                &pending.target_label,
+                pending.actor,
+                pending.reply,
+                report,
+                pending.started,
+            );
+            return;
+        }
+        let gpu = self.gpu.as_ref().expect("two-leg apply has a GPU");
+        let calibrate =
+            self.probe_overhead_ms.is_none() && gpu.pipeline_cache.contains_key(PROBE_NULL_KEY);
+        log::info!(
+            "probing {} new pipeline(s) before they enter the design leg{}",
+            items.len(),
+            if calibrate { " (with overhead calibration)" } else { "" }
+        );
+        pending.stage = ApplyStage::Probing(ProbeSession::new(
+            gpu,
+            gpu.composite_width,
+            gpu.composite_height,
+            items,
+            calibrate,
+            self.probe_overhead_ms.unwrap_or(0.0),
+        ));
+        self.pending_apply = Some(pending);
     }
 
     /// Drive the in-flight probe a few ms forward (called once per frame
@@ -1259,19 +1526,47 @@ impl Core {
     /// frames). On completion: red refuses the apply, green/yellow swaps
     /// the plan into design with the verdict attached to `hot_reload`.
     fn step_probe(&mut self) {
+        self.drain_precompiler();
         let Some(mut pending) = self.pending_apply.take() else {
+            self.step_warm();
             return;
+        };
+        let session = match &mut pending.stage {
+            ApplyStage::Compiling { waiting, error, .. } => {
+                if let Some(msg) = error.take() {
+                    self.fail_design_apply(&pending.target_label, pending.actor, pending.started, msg, pending.reply);
+                    return;
+                }
+                if !waiting.is_empty() {
+                    self.pending_apply = Some(pending);
+                    return;
+                }
+                let new = match &mut pending.stage {
+                    ApplyStage::Compiling { new, .. } => std::mem::take(new),
+                    ApplyStage::Probing(_) => unreachable!("matched above"),
+                };
+                self.start_design_probe(pending, new);
+                return;
+            }
+            ApplyStage::Probing(session) => session,
         };
         let Some(gpu) = self.gpu.as_ref() else {
             self.pending_apply = Some(pending);
             return;
         };
-        if !pending.session.step(gpu, self.gpu_timer.as_mut()) {
+        if !session.step(gpu, self.gpu_timer.as_mut(), probe::STEP_BUDGET) {
             self.pending_apply = Some(pending);
             return;
         }
+        let ApplyStage::Probing(session) = pending.stage else {
+            unreachable!("matched above");
+        };
+        let held: Vec<(String, String)> = session
+            .probed()
+            .map(|(key, hold)| (key.to_string(), hold.to_string()))
+            .collect();
 
-        let result = pending.session.finalize(
+        let result = session.finalize(
             self.probe_overhead_ms,
             self.probe_thresholds.a_ms(),
             self.probe_thresholds.b_ms(),
@@ -1325,6 +1620,10 @@ impl Core {
                 result.worst_predicted_ms
             );
         }
+        for (key, hold) in &held {
+            self.clear_pipeline(hold, key);
+        }
+        self.record_verdicts(&result);
         self.finish_design_apply(
             pending.scene,
             pending.raw,
@@ -1334,6 +1633,156 @@ impl Core {
             Some(report),
             pending.started,
         );
+    }
+
+    /// Queue every effect in the catalog that isn't cleared yet, so a click on
+    /// it swaps in the next frame instead of waiting on a compile and a probe.
+    fn warm_enqueue(&mut self) {
+        if !self.two_leg || self.effect_warm == EffectWarm::Off {
+            return;
+        }
+        self.warm.queue.clear();
+        self.warm.untested.clear();
+        self.warm.session = None;
+        let mut defs: Vec<_> = self.registry.user_effects().cloned().collect();
+        defs.sort_by(|a, b| a.name.cmp(&b.name));
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        let mut queue = std::collections::VecDeque::new();
+        for def in defs {
+            let EffectKind::User { pipeline_key, wgsl, .. } = &def.kind else {
+                continue;
+            };
+            if gpu.pipeline_cache.contains_key(pipeline_key) {
+                continue;
+            }
+            match self.pessimistic_params(&def, &serde_json::Value::Null, None, &[0]) {
+                Ok(params) => queue.push_back(WarmItem {
+                    key: pipeline_key.clone(),
+                    label: def.name.clone(),
+                    wgsl: wgsl.clone(),
+                    params,
+                }),
+                Err(e) => log::warn!("not preparing effect {:?}: {e:#}", def.name),
+            }
+        }
+        self.warm.queue = queue;
+        self.gc_pipelines();
+    }
+
+    /// One slice of warm-up, when no apply is in flight. Compiles run in the
+    /// background whatever the output is doing; test frames only run per
+    /// [`EffectWarm`].
+    fn step_warm(&mut self) {
+        if self.warm.compiling.is_none() {
+            let next = self.warm.queue.pop_front();
+            if let Some(item) = next {
+                self.precompiler().submit(&item.key, &item.wgsl);
+                self.warm.compiling = Some(item);
+            }
+        }
+        let may_test = match self.effect_warm {
+            EffectWarm::Off => false,
+            EffectWarm::WhileOutputOff => self.occluded,
+            EffectWarm::Always => true,
+        };
+        if !may_test {
+            return;
+        }
+        if self.warm.session.is_none() {
+            // Every test gets a fresh floor: this result is saved for good, so
+            // it must be measured against the machine's load right now.
+            let Some(gpu) = self.gpu.as_ref() else { return };
+            if !gpu.pipeline_cache.contains_key(PROBE_NULL_KEY) {
+                return;
+            }
+            let Some(item) = self.warm.untested.pop_front() else { return };
+            let spec = ProbeItemSpec {
+                cache_key: format!("{WARM_HOLD_PREFIX}{}", item.key),
+                key: item.key,
+                label: item.label,
+                layer_params: item.params,
+                thumbnail: false,
+            };
+            self.warm.session = Some(ProbeSession::new(
+                gpu,
+                gpu.composite_width,
+                gpu.composite_height,
+                vec![spec],
+                true,
+                0.0,
+            ));
+        }
+        self.perf.note_probe_step();
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        let session = self.warm.session.as_mut().expect("just set");
+        if !session.step(gpu, self.gpu_timer.as_mut(), probe::WARM_STEP_BUDGET) {
+            return;
+        }
+        let session = self.warm.session.take().expect("just stepped");
+        let held: Vec<(String, String)> = session
+            .probed()
+            .map(|(key, hold)| (key.to_string(), hold.to_string()))
+            .collect();
+        let result = session.finalize(
+            self.probe_overhead_ms,
+            self.probe_thresholds.a_ms(),
+            self.probe_thresholds.b_ms(),
+        );
+        if let Some(overhead) = result.measured_overhead_ms {
+            let quietest = self.probe_overhead_ms.map_or(overhead, |o| o.min(overhead));
+            self.probe_overhead_ms = Some(quietest);
+        }
+        if result.worst_band == Band::Red {
+            // Stays uncleared: a click re-measures and refuses with the reason.
+            log::warn!("effect prepared but too heavy ({:.1} ms predicted)", result.worst_predicted_ms);
+            self.gc_pipelines();
+            return;
+        }
+        for (key, hold) in &held {
+            self.clear_pipeline(hold, key);
+        }
+        self.record_verdicts(&result);
+    }
+
+    /// Save a passed session's results, each shader's cost apart from the
+    /// floor it was measured against (see [`VerdictStore`]).
+    fn record_verdicts(&mut self, result: &probe::SessionResult) {
+        let Some(floor) = result.measured_overhead_ms.or(self.probe_overhead_ms) else {
+            return;
+        };
+        if let Some(store) = self.verdicts.as_mut() {
+            store.record(
+                floor,
+                // Catalog effects only: inline shaders change with every edit,
+                // so their rows would pile up and never be read again.
+                result
+                    .verdicts
+                    .iter()
+                    .filter(|v| v.key.starts_with("file:"))
+                    .map(|v| (v.key.clone(), (v.predicted_p95_ms - floor).max(0.0))),
+            );
+        }
+    }
+
+    /// A warm-up compile finished on the shadow device.
+    fn warm_compiled(&mut self, item: WarmItem, error: Option<String>) {
+        if let Some(msg) = error {
+            log::warn!("effect {:?} doesn't compile: {msg}", item.label);
+            return;
+        }
+        let known = self.passing_verdict(&item.key).is_some();
+        let cache_key = if known {
+            item.key.clone()
+        } else {
+            format!("{WARM_HOLD_PREFIX}{}", item.key)
+        };
+        if let Err(e) = self.compile_prepared(&cache_key, &item.key, &item.wgsl) {
+            log::warn!("effect {:?} doesn't compile: {e:#}", item.label);
+            return;
+        }
+        if !known {
+            self.warm.untested.push_back(item);
+        }
     }
 
     /// Build + swap a probe-cleared (or pipeline-neutral) scene into the
@@ -1380,7 +1829,7 @@ impl Core {
                 for w in &warnings {
                     log::warn!("{w}");
                 }
-                let binding_count = scene.bindings.len();
+                let n_layers = scene.layers.len();
                 let design = self.design.as_mut().expect("two-leg checked");
                 design.scene = scene;
                 design.plan = Some(plan);
@@ -1395,13 +1844,13 @@ impl Core {
                 self.gc_pipelines();
 
                 // §5.10 change ring — method→facet is static: effect-target
-                // applies land as `effects`, everything else as `bindings`.
+                // applies land as `effects`, everything else as `layers`.
                 let facet = if target_label.starts_with("effect") {
                     "effects"
                 } else {
-                    "bindings"
+                    "layers"
                 };
-                let summary = format!("{target_label} applied ({binding_count} bindings)");
+                let summary = format!("{target_label} applied ({n_layers} layers)");
                 let rev = self
                     .changes
                     .record(&self.bus, actor.as_str(), facet, summary);
@@ -1436,7 +1885,7 @@ impl Core {
                         "rev": rev,
                     });
                     // C5 — a clip that failed to open doesn't fail the apply
-                    // (that binding draws nothing); the caller still hears.
+                    // (that layer draws nothing); the caller still hears.
                     if !warnings.is_empty() {
                         body["warnings"] = serde_json::json!(warnings);
                     }
@@ -1532,7 +1981,7 @@ impl Core {
 
     /// Post-`effect.rename` bookkeeping: rescan (the old name drops out of
     /// the catalog but stays resolvable, so a scene still naming it keeps
-    /// building until the caller rewrites its bindings) + change-ring entry.
+    /// building until the caller rewrites its layers) + change-ring entry.
     pub fn after_effect_rename(
         &mut self,
         from: &str,
@@ -1561,23 +2010,23 @@ impl Core {
         self.registry.is_listed(name)
     }
 
-    /// `effect.thumbnail` — render one binding of the design leg (the
+    /// `effect.thumbnail` — render one layer of the design leg (the
     /// headless single leg otherwise) alone with its current params, crop to
     /// the regions it lights and save the JPEG as its project effect's
     /// `preview.jpg`. Raw light only: no surface photo, no masters, no warp.
-    pub fn cmd_effect_thumbnail(&mut self, binding: &str, width: Option<u32>) -> Result<serde_json::Value> {
+    pub fn cmd_effect_thumbnail(&mut self, layer: &str, width: Option<u32>) -> Result<serde_json::Value> {
         let gpu = self.gpu.as_ref().context("no GPU context")?;
         let (scene, plan) = match self.design.as_ref() {
             Some(d) => (&d.scene, d.plan.as_ref()),
             None => (&self.scene, self.plan.as_ref()),
         };
         let spec = scene
-            .bindings
+            .layers
             .iter()
-            .find(|b| b.id == binding)
-            .with_context(|| format!("no layer {binding:?} in the design scene"))?;
+            .find(|b| b.id == layer)
+            .with_context(|| format!("no layer {layer:?} in the design scene"))?;
         let crate::scene::EffectRef::Named(name) = &spec.effect else {
-            anyhow::bail!("layer {binding:?} runs an inline effect — only project effects keep a thumbnail");
+            anyhow::bail!("layer {layer:?} runs an inline effect — only project effects keep a thumbnail");
         };
         let dir = self
             .effects_dir
@@ -1589,8 +2038,8 @@ impl Core {
         }
         let plan = plan.context("the design leg has no plan yet")?;
         let (texture, rect) = plan
-            .render_binding_alone(gpu, binding)
-            .with_context(|| format!("layer {binding:?} draws nothing right now (muted, faded out or picked out)"))?;
+            .render_layer_alone(gpu, layer)
+            .with_context(|| format!("layer {layer:?} draws nothing right now (muted, faded out or picked out)"))?;
         let (jpeg, w, h) = crate::probe::read_jpeg(gpu, &texture, rect, width.unwrap_or(320).clamp(32, 1024))
             .context("thumbnail readback failed")?;
         let path = dir.join("preview.jpg");
@@ -1615,6 +2064,25 @@ impl Core {
         labels: Option<std::collections::BTreeMap<String, Option<String>>>,
         actor: Actor,
     ) -> Result<serde_json::Value, String> {
+        // A scene naming a missing group fails to load, at the next boot too,
+        // so dropping one still in use is refused rather than persisted.
+        if let Some(delta) = &groups {
+            let design = self.design.as_ref().map(|d| d.raw.clone());
+            let live = self.live_scene_state.get();
+            for (gid, _) in delta.iter().filter(|(_, m)| m.as_ref().map_or(true, |m| m.is_empty())) {
+                let users: Vec<String> = [design.as_deref(), live.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|raw| crate::scene::layers_naming_group(raw, gid))
+                    .collect();
+                if !users.is_empty() {
+                    return Err(format!(
+                        "group {gid:?} is still used by {}: aim those at another target first",
+                        users.join(", ")
+                    ));
+                }
+            }
+        }
         let summary = self
             .pack
             .apply_identity_delta(groups, labels)
@@ -1628,10 +2096,10 @@ impl Core {
         self.rpc_ctx.pack.set(info.clone());
         let rev = self
             .changes
-            .record(&self.bus, actor.as_str(), "layers", summary.clone());
+            .record(&self.bus, actor.as_str(), "regions", summary.clone());
         log::info!("identity updated ({summary})");
 
-        // Group membership resolves at plan build — re-apply so bindings
+        // Group membership resolves at plan build — re-apply so layers
         // targeting a changed group track it. Pipeline-neutral (cache-hit),
         // so this is buffers/bind-groups only, no probe.
         if self.two_leg {
@@ -1659,6 +2127,8 @@ impl Core {
             plan,
             design,
             pending_apply,
+            registry,
+            warm,
             ..
         } = self;
         let Some(gpu) = gpu.as_mut() else { return };
@@ -1673,9 +2143,21 @@ impl Core {
                 keep.extend(p.pipeline_keys().map(String::from));
             }
         }
-        if let Some(pa) = pending_apply.as_ref() {
-            keep.extend(pa.session.keys().map(String::from));
+        if let Some(PendingDesignApply { stage: ApplyStage::Probing(session), .. }) = pending_apply.as_ref() {
+            keep.extend(session.keys().map(String::from));
         }
+        // The catalog stays compiled, so clicking back to an effect is instant.
+        // An edited effect's old version drops out here (its key is
+        // content-derived), unless a leg still draws it.
+        for def in registry.user_effects() {
+            if let EffectKind::User { pipeline_key, .. } = &def.kind {
+                keep.insert(pipeline_key.clone());
+            }
+        }
+        if let Some(session) = warm.session.as_ref() {
+            keep.extend(session.keys().map(String::from));
+        }
+        keep.extend(warm.untested.iter().map(|i| format!("{WARM_HOLD_PREFIX}{}", i.key)));
         let before = gpu.pipeline_cache.len();
         gpu.pipeline_cache.retain(|k, _| keep.contains(k));
         let dropped = before - gpu.pipeline_cache.len();
@@ -1791,7 +2273,7 @@ impl Core {
         let rev = self.changes.record(
             &self.bus,
             actor.as_str(),
-            "bindings",
+            "layers",
             "pull: design reset to the live scene",
         );
         log::info!("pull: design leg reset to the live scene (content + controls)");
@@ -2155,9 +2637,15 @@ impl Core {
             .ok_or_else(|| anyhow::anyhow!("attach_preview_surface before init_gpu"))?;
         gpu.attach_preview(target, width, height)?;
         self.last_preview_uniforms = None;
-        // The surface photo only ever feeds the preview (Prepare's PHOTO /
-        // BOTH backdrops), so it loads here, not on headless runs. Missing
-        // or unreadable → the 1×1 black default, i.e. photo weight is moot.
+        self.load_preview_photos();
+        Ok(())
+    }
+
+    /// The surface photos only ever feed the preview, so they load on attach,
+    /// not on headless runs. Missing or unreadable → the 1×1 black default,
+    /// i.e. photo weight is moot.
+    fn load_preview_photos(&mut self) {
+        let Some(gpu) = self.gpu.as_mut() else { return };
         if let Some(rel) = self.pack.manifest.surface.as_deref() {
             let path = self.pack.pack_dir.join(rel);
             match image::open(&path) {
@@ -2184,7 +2672,6 @@ impl Core {
             }
         }
         gpu.set_preview_lit(self.preview_params.surface_lit);
-        Ok(())
     }
 
     /// The composite's pixel size (the pack's atlas) — what a preview
@@ -2240,6 +2727,7 @@ impl Core {
         gpu.attach_preview_offscreen(width, height);
         self.last_preview_uniforms = None;
         self.last_file_uniforms = None;
+        self.load_preview_photos();
         Ok(())
     }
 
@@ -2344,6 +2832,9 @@ impl Core {
             return;
         }
         let (input, uniforms) = self.preview_uniforms();
+        if let Some(gpu) = self.gpu.as_mut().filter(|g| g.photo_blend_needs_bake()) {
+            gpu.bake_photo_blend(timer_writes(&mut self.gpu_timer, GpuPass::PhotoBake));
+        }
         let Some(gpu) = self.gpu.as_ref() else { return };
         let p = self.preview_params;
         let extra = PreviewExtraUniforms::new(p.dim, p.photo_weight, p.light_weight)
@@ -2995,7 +3486,7 @@ impl Core {
 
         // §5.6 pre-flight probe: run a few ms of probe frames between live
         // frames while an apply is waiting on its verdict.
-        if self.pending_apply.is_some() {
+        if matches!(self.pending_apply, Some(PendingDesignApply { stage: ApplyStage::Probing(_), .. })) {
             self.perf.note_probe_step();
         }
         self.step_probe();
@@ -3179,8 +3670,8 @@ impl Core {
         for (name, value) in self.sliders.snapshot() {
             file.params.insert(name, value);
         }
-        for (binding, param, value) in self.overrides.snapshot() {
-            file.overrides.entry(binding).or_default().insert(param, value);
+        for (layer, param, value) in self.overrides.snapshot() {
+            file.overrides.entry(layer).or_default().insert(param, value);
         }
         session::save(&self.session_path, &file)?;
         log::info!("session sidecar written: {}", self.session_path.display());
@@ -3229,6 +3720,12 @@ impl Core {
     /// Test/host hook: is a probe currently holding a design apply?
     pub fn probe_in_flight(&self) -> bool {
         self.pending_apply.is_some()
+    }
+
+    /// Bench host: when the background effect warm-up may run. Set before
+    /// `init_gpu_offscreen`.
+    pub fn set_effect_warm(&mut self, warm: EffectWarm) {
+        self.effect_warm = warm;
     }
 
     /// PM3 bench host: the frame profiler (to record the measured window).

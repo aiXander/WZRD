@@ -58,7 +58,7 @@ fn effect_wobble(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     return vec4<f32>(c.rgb * a, a);
 }
 
-// Clip player (gig plan C5): the binding's `image` input — a HAP clip or a
+// Clip player (gig plan C5): the layer's `image` input — a HAP clip or a
 // still — cut by the mask. gain (f_param(0)) scales the light; above 1 it
 // overdrives into the float composite like any additive layer.
 fn effect_video_clip(uv: vec2<f32>, mask: f32) -> vec4<f32> {

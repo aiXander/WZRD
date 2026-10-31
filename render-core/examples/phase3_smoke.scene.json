@@ -4,11 +4,11 @@
   "transport": {
     "bpm": 120
   },
-  "bindings": [
+  "layers": [
     {
       "id": "facade_silk",
       "select": {
-        "id": "main_facade"
+        "region": "main_facade"
       },
       "effect": "silk",
       "params": {
@@ -22,7 +22,7 @@
     {
       "id": "tower_embers",
       "select": {
-        "id": "left_tower"
+        "region": "left_tower"
       },
       "effect": "embers",
       "params": {
@@ -36,7 +36,7 @@
     {
       "id": "wing_contours",
       "select": {
-        "id": "right_wing"
+        "region": "right_wing"
       },
       "effect": "contours",
       "params": {
@@ -51,7 +51,7 @@
     {
       "id": "wall_scanwave",
       "select": {
-        "id": "base_wall"
+        "region": "base_wall"
       },
       "effect": "scanwave",
       "params": {

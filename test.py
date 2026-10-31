@@ -14,7 +14,7 @@ TEST_NIGHT_IMAGE = "test_imgs/night.jpg"
 
 TEST_SEGMAP = "test_imgs/segmap.jpeg"
 # The photo `segmap.jpeg` was segmented from (same framing, 2x its size) —
-# the layer pack's surface. Not `day.jpg`: that's a different building.
+# the pack's surface. Not `day.jpg`: that's a different building.
 TEST_SEGMAP_PHOTO = "test_imgs/aligned.jpg"
 
 TEST_VIDEO = "test_imgs/test_video/video.mp4"
@@ -55,11 +55,108 @@ def test_islands():
     assert isinstance(regions, list), "islands did not return a list"
 
 
-def test_layerpack():
-    from wzrd import islands, layerpack
+def test_region_edits():
+    """Hand fixes on an extracted run: what a fill may take, and that every edit undoes."""
+    import json
+    from pathlib import Path
+    import cv2
+    import numpy as np
+    from wzrd import islands
+
+    out_dir = _result_dir("region_edits")
+    run = os.path.join(out_dir, "run")
+    # A wall on a 200x100 canvas: a closed hole, a bite at the left canvas edge,
+    # a neighbour on its right holding a dent in the wall, and sky above.
+    wall = np.zeros((100, 200), np.uint8)
+    wall[30:100, 0:120] = 255
+    wall[50:60, 40:50] = 0  # closed hole
+    wall[70:80, 0:10] = 0  # bite at the canvas edge
+    wall[40:50, 110:120] = 0  # dent, owned by the neighbour below
+    neighbour = np.zeros((100, 200), np.uint8)
+    neighbour[30:100, 120:200] = 255
+    neighbour[40:50, 110:120] = 255
+    island = np.zeros((100, 200), np.uint8)
+    island[5:15, 150:170] = 255
+
+    filled = islands.fill_region_holes(wall, cv2.bitwise_or(neighbour, island))
+    assert filled[55, 45] and filled[75, 5], "the closed hole and the edge bite should fill"
+    assert not filled[10, 50], "the sky isn't a hole, though it touches the wall and the edge"
+    assert not filled[45, 115], "a fill must not take a pixel another region holds"
+
+    os.makedirs(run, exist_ok=True)
+    regions = [islands._write_region(m, i + 1, c, Path(run), None, 512, True)
+               for i, (m, c) in enumerate(((wall, "ff0000"), (neighbour, "0000ff"), (island, "00ff00")))]
+    meta_path = os.path.join(run, "islands.json")
+    with open(meta_path, "w") as f:
+        json.dump({"source_resolution": [200, 100], "regions": regions}, f)
+    start = [r["region_mask"] for r in regions]
+
+    merged, changed = islands.edit_regions(run, "merge", [start[1], start[0]])
+    assert changed and len(merged) == 2 and merged[0]["color"] == "#0000ff", "the target keeps its colour and place"
+    box = merged[0]["source_box"]
+    assert box["x"] <= 0 and box["x"] + box["width"] >= 200, f"the merged region's box should span both: {box}"
+    assert merged[1]["region_mask"] == start[2]
+
+    pieces, changed = islands.edit_regions(run, "split", [merged[1]["region_mask"]])
+    assert not changed and pieces == merged, "one piece: nothing to split"
+    joined, _ = islands.edit_regions(run, "merge", [merged[0]["region_mask"], merged[1]["region_mask"]])
+    pieces, changed = islands.edit_regions(run, "split", [joined[0]["region_mask"]])
+    assert changed and len(pieces) == 2 and pieces[0]["area_pixels"] > pieces[1]["area_pixels"], "pieces come biggest first"
+
+    restored, _ = islands.edit_regions(run, "restore", start)
+    assert [r["region_mask"] for r in restored] == start
+    with open(meta_path) as f:
+        assert [r["region_mask"] for r in json.load(f)["regions"]] == start, "islands.json must follow an undo: the build reads boxes from it"
+    try:
+        islands.edit_regions(run, "remove", start)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("removing every region should refuse")
+
+    # A rebuilt pack: the show's scene and design draft follow it, unless a
+    # layer targets an id it lost (the engine would refuse that scene at boot).
+    import wzrd_mcp.server  # noqa: F401 -- tools.py can only be imported after it (circular)
+    from wzrd_mcp import project
+    from wzrd_mcp.tools import _repoint_scene
+
+    saved = os.environ.get("WZRD_PROJECTS_ROOT")
+    os.environ["WZRD_PROJECTS_ROOT"] = os.path.join(out_dir, "projects")
+    token = project.call_project.set("show")
+    try:
+        root = project.project_dir()
+        (root / "packs" / "new").mkdir(parents=True, exist_ok=True)
+        (root / ".wzrd").mkdir(exist_ok=True)
+        # An old scene on disk, an old pack: both read, and the rewrite uses the new keys.
+        scene = {"pack": "packs/old", "bindings": [{"id": "b", "select": {"id": "wall"}}]}
+        for doc in (root / "scene.json", root / ".wzrd" / "design.scene.json"):
+            doc.write_text(json.dumps(scene))
+        pack_dir = root / "packs" / "new"
+
+        missing = _repoint_scene(pack_dir, {"regions": [{"id": "tower"}], "groups": []})
+        assert missing == "region wall", f"should name the lost id: {missing}"
+        assert json.loads((root / "scene.json").read_text()) == scene, "a scene that would break stays as it was"
+
+        assert _repoint_scene(pack_dir, {"layers": [{"id": "wall"}], "groups": []}) is None
+        for doc in (root / "scene.json", root / ".wzrd" / "design.scene.json"):
+            repointed = json.loads(doc.read_text())
+            assert repointed["pack"] == "packs/new", f"{doc.name} should follow the new pack"
+            assert "bindings" not in repointed and repointed["layers"] == [{"id": "b", "select": {"region": "wall"}}], repointed
+    finally:
+        project.call_project.reset(token)
+        if saved is None:
+            os.environ.pop("WZRD_PROJECTS_ROOT", None)
+        else:
+            os.environ["WZRD_PROJECTS_ROOT"] = saved
+
+
+def test_pack():
+    from wzrd import islands
+    from wzrd.pack import build_pack
     from PIL import Image
     import json
     _require(TEST_SEGMAP, TEST_SEGMAP_PHOTO)
+    # The folder keeps its old name: render-core/examples + perf scenes point at it.
     out_dir = _result_dir("layerpack")
     _copy_input(TEST_SEGMAP, out_dir)
     # Surface at the segmap's own size (1376x768, the Nano Banana canvas),
@@ -78,7 +175,7 @@ def test_layerpack():
     # Tauri inspector shows an operator, so they are named after what the
     # region actually *is* in the test photo (a Moroccan kasbah wall) rather than
     # left to fall back to the islands mask stem
-    # (`region_mask_003_color_fefd00` — unreadable in a binding list).
+    # (`region_mask_003_color_fefd00` — unreadable in a layer list).
     #
     # `extract_color_regions` returns regions largest-area-first, and the
     # test segmap is fixed, so this positional mapping is stable:
@@ -91,7 +188,7 @@ def test_layerpack():
         ("base_wall", "Base wall", ["wall"], 5),
     ]
     tags = {
-        "layers": {
+        "regions": {
             regions[i]["region_mask"]: {"id": lid, "label": label, "tags": tg, "z": z}
             for i, (lid, label, tg, z) in enumerate(named[: len(regions)])
         },
@@ -102,27 +199,33 @@ def test_layerpack():
     with open(tags_path, "w") as f:
         json.dump(tags, f)
     pack_dir = os.path.join(out_dir, "pack")
-    scene = layerpack.build_layerpack(
+    pack = build_pack(
         masks_dir=regions_dir,
         output_dir=pack_dir,
         surface=surface_path,
+        surface_lit=surface_path,  # the perf gate's prepare-preview bakes the dark↔lit mix
         tags=tags_path,
         feather_px=1,
         include_background=True,
     )
-    assert scene["version"] == 1
-    assert scene["surface"] == "surface.png"
+    assert pack["version"] == 1
+    assert pack["surface"] == "surface.png"
     assert os.path.isfile(os.path.join(pack_dir, "pack.json"))
     assert os.path.isfile(os.path.join(pack_dir, "surface.png"))
-    assert any(layer["id"] == "main_facade" for layer in scene["layers"]), \
+    assert "layers" not in pack and "layer_count" not in pack
+    assert pack["region_count"] == len(pack["regions"]) == 5
+    assert json.load(open(os.path.join(pack_dir, "pack.json"))) == pack
+    assert any(region["id"] == "main_facade" for region in pack["regions"]), \
         "tags mapping did not apply"
-    assert any(layer["id"] == "background" for layer in scene["layers"]), \
+    assert any(region["id"] == "background" for region in pack["regions"]), \
         "background slice missing"
-    for layer in scene["layers"]:
-        mask_path = os.path.join(pack_dir, layer["mask"])
+    for region in pack["regions"]:
+        mask_path = os.path.join(pack_dir, region["mask"])
         assert os.path.isfile(mask_path), f"mask missing: {mask_path}"
-    assert any(g["id"] == "towers" for g in scene["groups"]), \
+    assert any(g["id"] == "towers" for g in pack["groups"]), \
         "towers group not emitted"
+    assert {"id": "tower", "members": ["left_tower", "right_wing"]} in pack["groups"], \
+        "a region's tags should come out as a group"
 
 
 def test_detect():
@@ -1122,20 +1225,338 @@ def _show_setup():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_groups():
+    """Groups + the `group:<id>` target: the box rule's
+    shared vectors, the merged view, a group's render inputs, a render's record, and a
+    pack rebuild keeping the show's groups."""
+    import asyncio
+    import json
+    import tempfile
+    from pathlib import Path
+    import numpy as np
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+    from PIL import Image, ImageDraw
+    from wzrd.utils import VideoWriter
+    from wzrd_mcp import hub, library, project, provenance
+    from wzrd_mcp.engine_tools import _render_layers
+    from wzrd_mcp.server import mcp
+
+    # The box rule: render-core asserts these same vectors.
+    for union, box in (([100, 100, 300, 200], [100, 94, 300, 206]),
+                       ([0, 0, 1376, 768], [0, 0, 1376, 768]),
+                       ([10, 20, 110, 520], [-80, 20, 200, 520]),
+                       ([-40, 50, 900, 130], [-40, -109, 900, 290]),
+                       ([200, 200, 333, 333], [200, 200, 333, 333])):
+        assert provenance.group_box(union) == box, (union, provenance.group_box(union))
+
+    # Old data (`layers` = regions): tags fold in and union; the sidecar replaces by id; [] = tombstone; unknown ids drop.
+    old = {"layers": [{"id": "a", "tags": ["x"], "bbox": [0, 0, 10, 10]},
+                      {"id": "b", "tags": ["x", "y"], "bbox": [0, 0, 10, 10]},
+                      {"id": "c", "bbox": [0, 0, 10, 10]}],
+           "groups": [{"id": "x", "members": ["c"]}, {"id": "ghost", "members": ["nope"]}]}
+    merged = provenance.merged_groups(old, {"groups": {"y": [], "z": ["b", "nope"]}})
+    assert {g["id"]: g["members"] for g in merged} == {"x": ["c", "a", "b"], "z": ["b"]}, merged
+    # A box a member can't place in falls back to its bbox, as the engine's does.
+    bad_box = {"regions": [{"id": "a", "source_box": [5, 5, 5, 5], "bbox": [100, 100, 300, 200]}],
+               "groups": [{"id": "g", "members": ["a"]}]}
+    assert provenance.merged_groups(bad_box, {})[0]["source_box"] == [100, 94, 300, 206]
+
+    # Selector read-out, old and new spellings alike (tag = group, id = region); merge targets the same regions.
+    pack_info = {"regions": old["layers"], "groups": [{"id": "x", "members": ["a", "b"]}]}
+    for scene in ({"bindings": [{"id": "t", "select": {"tag": "x"}}, {"id": "m", "select": {"group": "x", "merge": True}},
+                                {"id": "r", "select": {"id": "c"}}]},
+                  {"layers": [{"id": "t", "select": {"group": "x"}}, {"id": "m", "select": {"group": "x", "merge": True}},
+                              {"id": "r", "select": {"region": "c"}}]}):
+        digest = _render_layers(scene, pack_info, {}, "digest", None)
+        assert digest.count("[a,b]") == 2 and "merge=True" in digest and "[c]" in digest and "layers=3" in digest, digest
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_groups_"))
+    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
+    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
+    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    show = "groups-t"
+    canvas = (1376, 768)
+    masks = {}
+    for name, x in (("a", 100), ("b", 300), ("c", 600)):
+        im = Image.new("L", canvas)
+        ImageDraw.Draw(im).rectangle((x, 100, x + 99, 199), fill=255)
+        masks[name] = tmp / f"{name}.png"
+        im.save(masks[name])
+    surface = tmp / "surface.png"
+    Image.new("RGB", canvas, "white").save(surface)
+    video = tmp / "clip.mp4"
+    with VideoWriter(str(video), 64, 64, 24) as w:
+        for i in range(8):
+            w.write(np.full((64, 64, 3), i * 10, np.uint8))
+
+    async def build(names, tags=None):
+        args = {"masks": [str(masks[n]) for n in names], "mask_ids": names, "surface_image": str(surface),
+                "feather_px": 0, "project": show}
+        return await hub.run_tool("build_pack", {**args, **({"tags": tags} if tags else {})})
+
+    async def run():
+        async with Client(mcp) as c:
+            await hub.run_tool("set_project", {"name": show, "canvas": "16:9"})
+            built = await build(["a", "b", "c"], {
+                "regions": {"a": {"tags": ["tower"]}, "c": {"tags": ["tower"]}},
+                "groups": [{"id": "row", "members": ["a", "b"]}, {"id": "tower", "members": ["b"]}],
+            })
+            pack_dir = Path(built["pack_dir"])
+            assert built["region_count"] == 3 and "layer_count" not in built, built
+            # A tags file comes out as groups, unioned; regions carry none.
+            manifest = json.loads((pack_dir / "pack.json").read_text())
+            assert manifest["region_count"] == 3 and "layers" not in manifest, manifest
+            assert not any("tags" in region for region in manifest["regions"]), manifest["regions"]
+            found = {g["id"]: set(g["members"]) for g in manifest["groups"]}
+            assert found == {"row": {"a", "b"}, "tower": {"a", "b", "c"}}, found
+
+            # A group as render target: union mask + surface black outside it, cut to the padded box.
+            r = json.loads((await c.call_tool("show_info", {"project": show, "region": "group:row"})).content[0].text)
+            assert all("tags" not in region for region in r["regions"]), r["regions"]
+            row = next(g for g in r["groups"] if g["id"] == "row")
+            assert row["source_box"] == [100, 86, 400, 214] and row["members"] == ["a", "b"], row
+            inputs = r["region_inputs"]
+            assert inputs["region"] == "group:row" and inputs["source_box"] == row["source_box"], inputs
+            mask, shape = Image.open(inputs["mask"]).convert("L"), Image.open(inputs["shape"]).convert("L")
+            assert mask.size == shape.size == (300, 128), mask.size
+            # In the box: a, the gap between a and b, b, the padding above.
+            for xy, lit in (((50, 64), True), ((150, 64), False), ((250, 64), True), ((50, 5), False)):
+                assert (mask.getpixel(xy) == 255) == lit and (shape.getpixel(xy) > 200) == lit, xy
+
+            # What a render's record says (every generator spreads `region_meta` into `_provenance`).
+            # A stitched video records no region; to_hap(region=) files it.
+            stitched = json.loads((await c.call_tool("concat_videos", {"videos": [str(video), str(video)]})).content[0].text)
+            hap = json.loads((await c.call_tool("to_hap", {"video": stitched["output_video"], "region": "group:row",
+                                                           "project": show})).content[0].text)
+            record = library.render(hap["clip"])["record"]
+            assert record["region"] == "group:row" and record["source_box"] == row["source_box"], record
+
+            # The operator's sidecar: free-text id, changed members, a tombstone.
+            odd = "fabric/left:x y"
+            identity = {"version": 1, "labels": {"a": "Operator A"},
+                        "groups": {"tower": [], "row": ["a"], odd: ["a", "c"]}}
+            (pack_dir / "identity.json").write_text(json.dumps(identity))
+            view = {g["id"]: g for g in provenance.groups(show)}
+            assert set(view) == {"row", odd}, view
+            cut = provenance.region_inputs(f"group:{odd}", show)
+            assert ":" not in Path(cut["mask"]).name and Path(cut["mask"]).parent.name == "auto", cut
+            assert Image.open(provenance.region_inputs("group:row", show)["mask"]).size \
+                == tuple(view["row"]["source_box"][i + 2] - view["row"]["source_box"][i] for i in (0, 1)), "members changed, no re-cut"
+            try:
+                await c.call_tool("show_info", {"project": show, "region": "group:tower"})
+                raise AssertionError("a removed group still resolves")
+            except ToolError as exc:
+                assert "group:row" in str(exc), exc
+
+            # A pack on disk from before the rename reads the same.
+            before = (provenance.regions(show), provenance.groups(show), provenance.region_inputs("a", show)["source_box"])
+            manifest["layers"] = manifest.pop("regions")
+            del manifest["region_count"]
+            (pack_dir / "pack.json").write_text(json.dumps(manifest))
+            assert (provenance.regions(show), provenance.groups(show),
+                    provenance.region_inputs("a", show)["source_box"]) == before, before
+
+            # Rebuild from that old pack and an old scene: groups come along minus lost members,
+            # so the scene follows the new pack (in the new keys); labels stay behind; a removed
+            # group stays removed.
+            root = project.project_dir(show)
+            scene_doc = json.loads((root / "scene.json").read_text())
+            del scene_doc["layers"]
+            scene_doc["bindings"] = [{"id": "t", "select": {"tag": "row"}},
+                                     {"id": "g", "select": {"group": odd, "merge": True}}]
+            (root / "scene.json").write_text(json.dumps(scene_doc))
+            rebuilt = await build(["a", "c"])
+            assert "note" not in rebuilt, rebuilt
+            followed = json.loads((root / "scene.json").read_text())
+            assert followed["pack"].endswith(Path(rebuilt["pack_dir"]).name)
+            assert "bindings" not in followed and followed["layers"][0]["select"] == {"group": "row"}, followed
+            carried = json.loads((Path(rebuilt["pack_dir"]) / "identity.json").read_text())
+            assert carried["version"] == 1 and carried["labels"] == {}, carried
+            assert carried["groups"] == {"row": ["a"], odd: ["a", "c"]}, carried
+            assert {g["id"] for g in provenance.groups(show)} == {"row", odd}
+            assert next(x for x in provenance.regions(show) if x["id"] == "a")["label"] == "a"
+
+            # A group the new build defines itself wins over the carried one.
+            rebuilt = await build(["a", "c"], {"groups": [{"id": "row", "members": ["c"]}]})
+            assert {g["id"]: g["members"] for g in provenance.groups(show)} == {"row": ["c"], odd: ["a", "c"]}
+
+            # A tags dict's per-mask key keeps working under its old spelling (the wizard's labels).
+            rebuilt = await build(["a", "c"], {"layers": {"a": {"label": "Old key"}}})
+            labelled = json.loads((Path(rebuilt["pack_dir"]) / "pack.json").read_text())["regions"]
+            assert next(x for x in labelled if x["id"] == "a")["label"] == "Old key", labelled
+
+    try:
+        asyncio.run(run())
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # ── Test registry ───────────────────────────────────────────────────────────
 
-TESTS = {
-    "darken": test_darken,
+def test_netwait():
+    """A network outage doesn't kill a render: Nano Banana waits, re-sends, and lands its file;
+    Kling keeps polling the job it has instead of paying for a second one."""
+    import asyncio
+    import base64
+    import io
+    import json
+    import socket
+    import tempfile
+    from pathlib import Path
+
+    import aiohttp
+    import httpx
+    from PIL import Image
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_net_"))
+    keys = ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT", "WZRD_PROJECT", "GEMINI_API_KEY",
+            "GOOGLE_GEMINI_BASE_URL", "FAL_KEY")
+    saved = {k: os.environ.get(k) for k in keys}
+    os.environ.pop("WZRD_PROJECT", None)
+    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
+    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    os.environ["GEMINI_API_KEY"] = "test"
+    os.environ["FAL_KEY"] = "test"
+
+    from wzrd_mcp.server import mcp  # first: it registers the tool modules in their working order
+    from wzrd_mcp import fal_tools, google_tools, jobs, netwait
+
+    with socket.socket() as s:  # a port nobody listens on yet: "the internet is down"
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    os.environ["GOOGLE_GEMINI_BASE_URL"] = f"http://127.0.0.1:{port}"
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (200, 10, 10)).save(buf, "PNG")
+    png = buf.getvalue()
+    reply = json.dumps({"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [
+        {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(png).decode()}}]}}]}).encode()
+    requests = []
+
+    async def serve(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        length = next(int(l.split(b":")[1]) for l in head.split(b"\r\n") if l.lower().startswith(b"content-length"))
+        await reader.readexactly(length)
+        requests.append(1)
+        if len(requests) == 1:  # the request went out, then the reply never comes (dead socket)
+            await asyncio.sleep(30)
+            return
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                     b"Content-Length: %d\r\n\r\n%s" % (len(reply), reply))
+        await writer.drain()
+        writer.close()
+
+    async def until(pred, what, seconds=40):
+        for _ in range(int(seconds / 0.05)):
+            if pred():
+                return
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"timed out waiting for {what}")
+
+    async def nano_banana_outage():
+        t = await mcp.get_tool("nano_banana")
+        res = await t.run({"prompt": "x", "wait": False})
+        job = json.loads(res.content[0].text)["job"]
+        await until(lambda: "net_wait_s" in jobs.get(job), "the job to report waiting for internet")
+        assert jobs.get(job)["status"] == "running" and not requests
+        server = await asyncio.start_server(serve, "127.0.0.1", port)  # the internet comes back
+        try:
+            await until(lambda: jobs.get(job)["status"] != "running", "the job to end")
+        finally:
+            server.close()
+        final = jobs.get(job)
+        assert final["status"] == "done", final["error"]
+        assert "net_wait_s" not in final
+        assert len(requests) == 2, "a silently dead request is sent again, once"
+        assert len(final["outputs"]) == 1 and Path(final["outputs"][0]).stat().st_size >= len(png)
+
+    async def cap_and_passthrough():
+        calls = []
+
+        async def lost():
+            calls.append(1)
+            raise aiohttp.ServerDisconnectedError()
+
+        async def bug():
+            calls.append(1)
+            raise ValueError("not a network problem")
+
+        for op, want in ((lost, netwait.MAX_RESENDS + 1), (bug, 1)):
+            calls.clear()
+            try:
+                await netwait.through_outages(op, host="x", tool="t")
+                raise AssertionError("should have failed")
+            except (aiohttp.ServerDisconnectedError, ValueError):
+                pass
+            assert len(calls) == want, f"{op.__name__}: {len(calls)} calls, want {want}"
+
+    async def kling_keeps_its_job():
+        submits, gets = [], []
+
+        class Handle:
+            request_id = "r1"
+
+            def cancel(self):
+                pass
+
+            def get(self):
+                gets.append(1)
+                if len(gets) == 1:
+                    raise httpx.ConnectError("connection lost")
+                return {"video": {"url": "https://x/y.mp4"}}
+
+        fal_tools.fal_client.submit = lambda *a, **k: submits.append(1) or Handle()
+        result = await fal_tools._fal_subscribe("ep", {}, tool_name="t")
+        assert result["video"]["url"] and len(gets) == 2
+        assert len(submits) == 1, "a lost connection must not submit (and pay for) a second job"
+
+    orig = (netwait.through_outages, netwait.PROBE_EVERY_S, netwait.MAX_BACKOFF_S, netwait.is_up,
+            google_tools._ATTEMPT_TIMEOUT_MS, fal_tools.fal_client.submit)
+    try:
+        netwait.through_outages = lambda op, **kw: orig[0](op, **{**kw, "host": "127.0.0.1", "port": port})
+        netwait.PROBE_EVERY_S, netwait.MAX_BACKOFF_S = 0.1, 0.01
+        google_tools._ATTEMPT_TIMEOUT_MS = 1000
+        google_tools._client.cache_clear()
+
+        async def up(host, port=443):
+            return True
+
+        async def run():
+            await nano_banana_outage()
+            netwait.through_outages = orig[0]
+            netwait.is_up = up
+            await cap_and_passthrough()
+            await kling_keeps_its_job()
+
+        asyncio.run(run())
+    finally:
+        netwait.through_outages, netwait.PROBE_EVERY_S, netwait.MAX_BACKOFF_S, netwait.is_up = orig[:4]
+        google_tools._ATTEMPT_TIMEOUT_MS, fal_tools.fal_client.submit = orig[4:]
+        google_tools._client.cache_clear()
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    print("  outage → waits → re-sends → file lands; Kling polls its job, never re-submits")
+
+
+TESTS = {    "darken": test_darken,
     "detect": test_detect,
     "align": test_align,
     "rectify": test_rectify,
     "subtract_video": test_subtract_video,
     "islands": test_islands,
-    "layerpack": test_layerpack,
+    "region_edits": test_region_edits,
+    "pack": test_pack,
     "concat": test_concat,
     "check_frames": test_check_frames,
     "clips": test_clips,
     "mcp": test_mcp,
+    "groups": test_groups,
+    "netwait": test_netwait,
     "textureflow": test_textureflow,
 }
 

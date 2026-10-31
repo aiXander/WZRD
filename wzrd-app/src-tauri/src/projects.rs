@@ -221,10 +221,85 @@ pub fn open_with(
     result.map(|()| info)
 }
 
+/// The folder deleting `scene` would remove, or `None` when it isn't safe to:
+/// only a `scene.json` directly in a folder directly under the projects root.
+/// A recent scene elsewhere (e.g. `render-core/examples/x.scene.json`) shares
+/// its folder with things that aren't a show, and the open show — or a recent
+/// scene file living inside the folder — is in use by the engine.
+fn deletable_dir(root: &Path, scene: &Path, current: &Path) -> Option<PathBuf> {
+    if scene.file_name()? != "scene.json" {
+        return None;
+    }
+    let dir = scene.parent()?;
+    (dir.parent()? == root && !current.starts_with(dir)).then(|| dir.to_path_buf())
+}
+
+/// To the macOS Trash, so a mistaken delete is one Finder "Put Back" away.
+#[cfg(target_os = "macos")]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send, rc::autoreleasepool};
+    use objc2_foundation::NSString;
+    autoreleasepool(|_| unsafe {
+        let ns_path = NSString::from_str(&path.to_string_lossy());
+        let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*ns_path];
+        let fm: *mut AnyObject = msg_send![class!(NSFileManager), defaultManager];
+        let resulting: *mut *mut AnyObject = std::ptr::null_mut();
+        let mut err: *mut AnyObject = std::ptr::null_mut();
+        let ok: bool = msg_send![fm, trashItemAtURL: url, resultingItemURL: resulting, error: &mut err];
+        if ok {
+            return Ok(());
+        }
+        let why: *mut NSString = msg_send![err, localizedDescription];
+        Err((*why).to_string())
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn move_to_trash(_path: &Path) -> Result<(), String> {
+    Err("moving a show to the Trash is only implemented on macOS".into())
+}
+
+/// Move a closed show's folder to the Trash and drop its recents.
+#[tauri::command]
+pub fn project_delete(
+    app: AppHandle,
+    state: State<AppState>,
+    scene_path: String,
+) -> Result<(), String> {
+    let _guard = state.switching.lock().map_err(|_| "switch lock poisoned")?;
+    let scene = resolve_scene(&scene_path)?;
+    let root = projects_root(&app);
+    let root = root.canonicalize().unwrap_or(root);
+    let current = state.session().scene_path.clone();
+    let current = current.canonicalize().unwrap_or(current);
+    let dir = deletable_dir(&root, &scene, &current).ok_or_else(|| {
+        format!(
+            "{} can't be deleted: it's open, or not a show folder in the projects root",
+            display_name(&scene)
+        )
+    })?;
+    move_to_trash(&dir)?;
+    let kept: Vec<Value> = recent(&app)
+        .into_iter()
+        .filter(|(p, _)| !p.starts_with(&dir))
+        .map(|(p, t)| json!({ "scene": p.to_string_lossy(), "opened_ms": t }))
+        .collect();
+    let mut doc = read_settings(&app);
+    doc["recent"] = Value::Array(kept);
+    if let Err(e) = write_settings(&app, &doc) {
+        log::warn!("could not update recent projects: {e}");
+    }
+    log::info!("project {} moved to the Trash", dir.display());
+    Ok(())
+}
+
 #[tauri::command]
 pub fn projects_list(app: AppHandle, state: State<AppState>) -> Value {
     let root = projects_root(&app);
+    let canon_root = root.canonicalize().unwrap_or_else(|_| root.clone());
     let current = state.session().scene_path.clone();
+    let canon_current = current.canonicalize().unwrap_or_else(|_| current.clone());
     let recent = recent(&app);
     let mut scenes: Vec<PathBuf> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&root) {
@@ -254,6 +329,7 @@ pub fn projects_list(app: AppHandle, state: State<AppState>) -> Value {
                 "opened_ms": opened,
                 "current": *p == current,
                 "in_root": p.starts_with(&root),
+                "deletable": deletable_dir(&canon_root, p, &canon_current).is_some(),
             })
         })
         .collect();

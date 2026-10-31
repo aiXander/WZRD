@@ -2,7 +2,7 @@
 and clip grid / decks (A2, D1) without the MCP: `<root>/fixture-a` and `fixture-b`.
 
 Each is a render-core scene directory (`scene.json` + `packs/main/`, the
-example pack from `python test.py layerpack`) with a few clips in
+example pack from `python test.py pack`) with a few clips in
 `generated/` shaped like real hub renders (Studio contracts L2/L3): a
 `<stem>.mp4` master and its HAP `<stem>.mov` beside it, both carrying the
 embedded `wzrd` tag with one shared render id, and registered in the media
@@ -51,17 +51,17 @@ SCENES = {
         "bpm": 120,
         # One generative shader per region (render-core/examples/effects);
         # background stays dark — additive, unchanged areas project nothing.
-        "bindings": [
-            {"id": "facade_silk", "select": {"id": "main_facade"}, "effect": "silk",
+        "layers": [
+            {"id": "facade_silk", "select": {"region": "main_facade"}, "effect": "silk",
              "params": {"scale": 2.2, "speed": 1, "bright": 1.2,
                         "colorA": "#3a5cff", "colorB": "#ff4fd8"}},
-            {"id": "tower_embers", "select": {"id": "left_tower"}, "effect": "embers",
+            {"id": "tower_embers", "select": {"region": "left_tower"}, "effect": "embers",
              "params": {"density": 9, "rise": 1, "bright": 1.3,
                         "hot": "#ffe2a0", "cool": "#ff3a0a"}},
-            {"id": "wing_contours", "select": {"id": "right_wing"}, "effect": "contours",
+            {"id": "wing_contours", "select": {"region": "right_wing"}, "effect": "contours",
              "params": {"scale": 2.5, "lines": 18, "speed": 1, "bright": 1.2,
                         "line": "#2ee6c8", "sweep": "#e8fff9"}},
-            {"id": "wall_scanwave", "select": {"id": "base_wall"}, "effect": "scanwave",
+            {"id": "wall_scanwave", "select": {"region": "base_wall"}, "effect": "scanwave",
              "params": {"count": 5, "amp": 0.5, "speed": 1, "bright": 1.1,
                         "colorA": "#7cff4f", "colorB": "#22d3ff"}},
         ],
@@ -77,14 +77,14 @@ SCENES = {
     "fixture-b": {
         "bpm": 96,
         # Same shaders, re-cast, so the project switcher visibly changes.
-        "bindings": [
-            {"id": "facade_contours", "select": {"id": "main_facade"}, "effect": "contours",
+        "layers": [
+            {"id": "facade_contours", "select": {"region": "main_facade"}, "effect": "contours",
              "params": {"scale": 1.6, "lines": 18, "speed": 0.6, "bright": 1.1,
                         "line": "#ffb347", "sweep": "#fff4e0"}},
             {"id": "towers_silk", "select": {"group": "towers"}, "effect": "silk",
              "params": {"scale": 3.0, "speed": 0.7, "bright": 1.0,
                         "colorA": "#00c2ff", "colorB": "#7a2cff"}},
-            {"id": "wall_embers", "select": {"id": "base_wall"}, "effect": "embers",
+            {"id": "wall_embers", "select": {"region": "base_wall"}, "effect": "embers",
              "params": {"density": 22, "rise": 0.6, "bright": 1.2,
                         "hot": "#d6f7ff", "cool": "#2a7bff"}},
         ],
@@ -104,9 +104,10 @@ def run(cmd: list[str]) -> None:
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
-def layer_boxes(project: Path) -> dict[str, list[int]]:
+def region_boxes(project: Path) -> dict[str, list[int]]:
     pack = json.loads((project / "packs" / "main" / "pack.json").read_text())
-    return {l["id"]: l.get("source_box") or l["bbox"] for l in pack["layers"]}
+    regions = pack.get("regions") or pack["layers"]  # layers = a stale example pack's spelling
+    return {r["id"]: r.get("source_box") or r["bbox"] for r in regions}
 
 
 def make_clip(project: Path, stem: str, region: str | None, hue: int, thumb: bool,
@@ -114,7 +115,7 @@ def make_clip(project: Path, stem: str, region: str | None, hue: int, thumb: boo
     """Render one clip pair; returns the HAP's deck slot (L6)."""
     gen = folder or project / "generated"
     gen.mkdir(parents=True, exist_ok=True)
-    box = layer_boxes(project).get(region) if region else None
+    box = region_boxes(project).get(region) if region else None
     # Rendered at the region's box size (D4: clips stay at rendered
     # resolution); HAP needs multiples of 4.
     w, h = ((box[2] - box[0]), (box[3] - box[1])) if box else (1024, 576)
@@ -150,7 +151,7 @@ def build(name: str, spec: dict) -> None:
     shutil.copytree(LIBRARY_FX, project / "effects")
     shutil.copytree(EXAMPLE_FX, project / "effects", dirs_exist_ok=True)
     scene = {"version": 1, "pack": "packs/main", "transport": {"bpm": spec["bpm"]},
-             "bindings": spec["bindings"], "post": []}
+             "layers": spec["layers"], "post": []}
     (project / "scene.json").write_text(json.dumps(scene, indent=2))
     print(f"{project}")
     (project / "generated").mkdir()
@@ -169,7 +170,7 @@ def main() -> None:
     ap.add_argument("--region", default=None, help="region for --add-clip (omit = unassigned)")
     args = ap.parse_args()
     if not (PACK_SRC / "pack.json").exists():
-        sys.exit(f"missing {PACK_SRC} — run `python test.py layerpack` first")
+        sys.exit(f"missing {PACK_SRC} — run `python test.py pack` first")
     if args.add_clip:
         project = projects_root() / args.add_clip
         stem = "tf_" + dt.datetime.now().strftime("%H%M%S")

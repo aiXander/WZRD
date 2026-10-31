@@ -202,7 +202,7 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("Change what the engine renders now (the design leg; promoting to live is the operator's; "
      "get_scene_context first)",
      ("live-engine",),
-     ("get_scene_context", "upsert_binding", "remove_binding", "upsert_effect", "set_groups",
+     ("get_scene_context", "upsert_layer", "remove_layer", "upsert_effect", "set_groups",
       "set_labels", "get_preview")),
 ]
 

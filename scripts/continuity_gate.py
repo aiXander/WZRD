@@ -1,6 +1,6 @@
 """Gate clip continuity on the real engine: edits and TAKEs never blank or jump a clip.
 
-Boots `--bench` (the fx_gate seven-clip layout, `videoClip` on every layer),
+Boots `--bench` (the fx_gate seven-clip layout, `videoClip` on every region),
 then during an 8 s 60 fps screen recording of the engine window hammers the
 paths that used to reopen clips: a design `scene.load` every 0.4 s
 alternating every clip's `rate` 1.0 ↔ 1.25 (a same-leg rebuild), and a cut
@@ -41,8 +41,8 @@ THRESHOLD = 3.0
 
 def with_rate(scene: dict, rate: float) -> dict:
     s = json.loads(json.dumps(scene))
-    for b in s["bindings"]:
-        b["params"]["image"]["rate"] = rate
+    for layer in s["layers"]:
+        layer["params"]["image"]["rate"] = rate
     return s
 
 

@@ -164,7 +164,7 @@ export function ModChip({
 // ---------- editor ----------
 
 export function ModEditor({
-  bindingId,
+  layerId,
   param,
   raw,
   current,
@@ -172,7 +172,7 @@ export function ModEditor({
   hi,
   onClose,
 }: {
-  bindingId: string;
+  layerId: string;
   param: string;
   raw: any;
   /** The param's still value — where a fresh modulation starts. */
@@ -186,7 +186,7 @@ export function ModEditor({
   const shape = modShapeOf(driver);
   const period = modPeriod(driver);
   const range: [number, number] = driver && Array.isArray(driver.range) ? [driver.range[0], driver.range[1]] : [0, 1];
-  const pick = (id: string) => modulate(bindingId, param, id, current, lo, hi);
+  const pick = (id: string) => modulate(layerId, param, id, current, lo, hi);
   const fmt = (v: number) => defaultFormat(v, hi - lo || 1);
 
   const srcBtn = (m: (typeof MOD_SOURCES)[number]) => (
@@ -206,7 +206,7 @@ export function ModEditor({
 
   return (
     <div className="flex flex-col gap-2.5">
-      {driver && <Scope bindingId={bindingId} param={param} range={range} />}
+      {driver && <Scope layerId={layerId} param={param} range={range} />}
 
       <Section label="Audio">
         <div className="grid grid-cols-3 gap-1">{MOD_SOURCES.filter((m) => m.group === 'audio').map(srcBtn)}</div>
@@ -223,7 +223,7 @@ export function ModEditor({
                 <button
                   key={s.id}
                   title={`${s.label} — ${s.title}`}
-                  onClick={() => setModShape(bindingId, param, s.id)}
+                  onClick={() => setModShape(layerId, param, s.id)}
                   className={
                     'h-7 rounded-md border flex items-center justify-center ' +
                     (shape === s.id
@@ -246,7 +246,7 @@ export function ModEditor({
                   label: src?.id === 'free' ? String(r) : fracLabel(r),
                   title: src?.id === 'free' ? `${r} s per cycle` : r < 1 ? plural(r * 4, 'beat') + ' per cycle' : plural(r, 'bar') + ' per cycle',
                 }))}
-                onChange={(v) => setModRate(bindingId, param, Number(v))}
+                onChange={(v) => setModRate(layerId, param, Number(v))}
               />
               <span className="text-[10px] text-fg4">{src?.id === 'free' ? 'sec' : 'bars'}</span>
             </div>
@@ -264,7 +264,7 @@ export function ModEditor({
             max={1.5}
             color="rgb(var(--mod))"
             format={(v) => `${Math.round(v * 1000)}ms`}
-            onChange={(v) => setModDecay(bindingId, param, v)}
+            onChange={(v) => setModDecay(layerId, param, v)}
             title="How long each hit glows"
           />
         </Section>
@@ -278,7 +278,7 @@ export function ModEditor({
           <button
             className="h-6 px-2 rounded-md border border-line bg-panel2 text-[10px] text-fg2 hover:text-fg hover:border-line2"
             title="Swap rest and peak — the source then pushes the value the other way"
-            onClick={() => setModRange(bindingId, param, range[1], range[0])}
+            onClick={() => setModRange(layerId, param, range[1], range[0])}
           >
             ⇄ invert
           </button>
@@ -286,7 +286,7 @@ export function ModEditor({
             className="h-6 px-2 rounded-md border border-line bg-panel2 text-[10px] text-fg3 hover:text-bad hover:border-bad/60"
             title="Back to a still value (the rest end)"
             onClick={() => {
-              modulate(bindingId, param, null, current, lo, hi);
+              modulate(layerId, param, null, current, lo, hi);
               onClose();
             }}
           >
@@ -316,7 +316,7 @@ const SCOPE_WINDOW_MS = 4000;
 
 /** The last 4 s of the param's actual value, normalised rest (bottom) →
  *  peak (top). Samples arrive with the `drivers` channel (~10 Hz). */
-function Scope({ bindingId, param, range }: { bindingId: string; param: string; range: [number, number] }) {
+function Scope({ layerId, param, range }: { layerId: string; param: string; range: [number, number] }) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const rangeRef = useRef(range);
   rangeRef.current = range;
@@ -326,8 +326,8 @@ function Scope({ bindingId, param, range }: { bindingId: string; param: string; 
     const ctx = el?.getContext('2d');
     if (!el || !ctx) return;
     const buf: { t: number; v: number }[] = [];
-    const sample = (rows: { binding_id: string; param_name: string; value: number }[]) => {
-      const r = rows.find((d) => d.binding_id === bindingId && d.param_name === param);
+    const sample = (rows: { layer_id: string; param_name: string; value: number }[]) => {
+      const r = rows.find((d) => d.layer_id === layerId && d.param_name === param);
       if (r) buf.push({ t: performance.now(), v: r.value });
     };
     sample(useStore.getState().drivers);
@@ -386,7 +386,7 @@ function Scope({ bindingId, param, range }: { bindingId: string; param: string; 
       unsub();
       cancelAnimationFrame(raf);
     };
-  }, [bindingId, param]);
+  }, [layerId, param]);
 
   return (
     <div className="relative h-11 rounded-md bg-panel2 border border-line overflow-hidden">

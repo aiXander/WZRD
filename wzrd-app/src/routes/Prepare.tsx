@@ -9,18 +9,18 @@
 //   └────────┴─ drawer: clip grid | code (scene.json + WGSL) ┴┘
 //
 // Building a layer is two clicks: a region on the map, an effect card.
-// Putting a rendered clip on a region is one: its slot in a clip deck.
+// Putting a rendered clip on a region or group is one: its slot in a clip deck.
 
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { nativeUnderlay } from '../api/previewMode';
 import { SurfaceMap } from '../components/SurfaceMap';
 import { ClipGrid } from '../components/ClipGrid';
 import { LayerList, RegionList } from '../components/LayerList';
-import { DarkRegionInspector, LayerInspector, defaultsFor } from '../components/LayerInspector';
+import { DarkRegionInspector, GroupInspector, LayerInspector, defaultsFor } from '../components/LayerInspector';
 import { useAutoThumbs } from '../state/effectLibrary';
-import { clearSelection, setDeck } from '../state/actions';
+import { clearSelection, setDeck, shiftPickRegion } from '../state/actions';
 import { commitSceneMutation } from '../state/sceneCommit';
-import { regionName, selectorCovers, uniqueId, useScene } from '../state/scene';
+import { groupTarget, selectorCovers, targetGroup, targetName, uniqueId, useScene } from '../state/scene';
 import { useStore } from '../state/store';
 import { Btn, Panel } from '../ui/primitives';
 import { Pane, Split } from '../ui/layoutSplit';
@@ -31,14 +31,19 @@ export function Prepare() {
   useAutoThumbs();
   const pack = useStore((s) => s.pack);
   const catalog = useStore((s) => s.catalog);
-  const selected = useStore((s) => s.selectedBindingId);
-  const selectedRegion = useStore((s) => s.selectedLayerId);
-  const setSelected = useStore((s) => s.setSelectedBindingId);
-  const setRegion = useStore((s) => s.setSelectedLayerId);
-  const setHovered = useStore((s) => s.setHoveredBindingId);
+  const selected = useStore((s) => s.selectedLayerId);
+  const selectedRegion = useStore((s) => s.selectedRegionId);
+  const setSelected = useStore((s) => s.setSelectedLayerId);
+  const setRegion = useStore((s) => s.setSelectedRegionId);
+  const setGroup = useStore((s) => s.setSelectedGroupId);
+  const setRegionSet = useStore((s) => s.setRegionSet);
+  const regionSet = useStore((s) => s.regionSet);
+  // A group the agent removed under us reads as no selection.
+  const selectedGroup = useStore((s) => (pack?.groups.some((g) => g.id === s.selectedGroupId) ? s.selectedGroupId : null));
+  const setHovered = useStore((s) => s.setHoveredLayerId);
   const toast = useStore((s) => s.toast);
   const scene = useScene();
-  const bindings = scene?.bindings ?? [];
+  const layers = scene?.layers ?? [];
   const [armed, setArmed] = useState(false);
   const [drawer, setDrawerState] = useState<'clips' | 'code' | null>(() => {
     const v = localStorage.getItem('wzrd.prepare.drawer');
@@ -71,15 +76,18 @@ export function Prepare() {
     return users.sort()[0] ?? 'tint';
   }, [catalog]);
 
-  function createLayer(regionId: string) {
-    const label = regionName(pack, regionId);
-    const id = uniqueId(label, new Set(bindings.map((b) => b.id)));
+  /** A new layer on a region or a group (members lit each separately; the
+   *  inspector's Members switch makes it one surface). */
+  function createLayer(target: string) {
+    const label = targetName(pack, target);
+    const id = uniqueId(label, new Set(layers.map((b) => b.id)));
+    const group = targetGroup(target);
     commitSceneMutation((s) => {
-      s.bindings = [
-        ...(s.bindings ?? []),
+      s.layers = [
+        ...(s.layers ?? []),
         {
           id,
-          select: { id: regionId },
+          select: group != null ? { group } : { region: target },
           effect: defaultEffect,
           params: defaultsFor(catalog[defaultEffect]?.inputs ?? []),
         },
@@ -87,7 +95,9 @@ export function Prepare() {
       return s;
     });
     setSelected(id);
-    setRegion(regionId);
+    setRegion(group != null ? null : target);
+    setGroup(group);
+    setRegionSet([]);
     setArmed(false);
   }
 
@@ -97,11 +107,15 @@ export function Prepare() {
   // re-clicking the selected region steps through its layers and, past the
   // last, deselects — the pack's full-frame "background" region means
   // almost every click hits *some* region, so "click again" is the way out.
-  function onRegionClick(regionId: string | null) {
+  // ⇧-click belongs to the Groups section (actions.ts::shiftPickRegion).
+  function onRegionClick(regionId: string | null, shift = false) {
+    if (shift) return regionId ? shiftPickRegion(regionId) : undefined;
     if (!regionId || !pack) return clearSelection();
     if (armed) return createLayer(regionId);
-    const layer = pack.layers.find((l) => l.id === regionId)!;
-    const covering = bindings.filter((b) => selectorCovers(b.select, pack, layer));
+    setGroup(null);
+    setRegionSet([]);
+    const region = pack.regions.find((r) => r.id === regionId)!;
+    const covering = layers.filter((b) => selectorCovers(b.select, pack, region));
     const i = covering.findIndex((b) => b.id === selected);
     if (regionId !== selectedRegion) {
       setRegion(regionId);
@@ -113,9 +127,27 @@ export function Prepare() {
     }
   }
 
-  const current = bindings.find((b) => b.id === selected) ?? null;
+  // A group row works like a region: select it and the first layer on it,
+  // click again to step through them and, past the last, deselect.
+  function onGroupClick(groupId: string) {
+    if (armed) return createLayer(groupTarget(groupId));
+    const on = layers.filter((b) => b.select?.group === groupId);
+    const i = on.findIndex((b) => b.id === selected);
+    if (groupId !== selectedGroup) {
+      setGroup(groupId);
+      setRegion(null);
+      setRegionSet([]);
+      setSelected(i >= 0 ? selected : on[0]?.id ?? null);
+    } else if (i + 1 < on.length) {
+      setSelected(on[i + 1].id);
+    } else {
+      clearSelection();
+    }
+  }
+
+  const current = layers.find((b) => b.id === selected) ?? null;
   const darkRegion =
-    !current && selectedRegion && pack && !bindings.some((b) => selectorCovers(b.select, pack, pack.layers.find((l) => l.id === selectedRegion)!))
+    !current && selectedRegion && pack && !layers.some((b) => selectorCovers(b.select, pack, pack.regions.find((r) => r.id === selectedRegion)!))
       ? selectedRegion
       : null;
 
@@ -130,10 +162,11 @@ export function Prepare() {
         <Split id="prepare.left" dir="col">
           <Pane id="layers" fill min={100} label="Layers">
           <LayerList
-            bindings={bindings}
+            layers={layers}
             armed={armed}
             onNew={() => {
-              if (selectedRegion && !armed) createLayer(selectedRegion);
+              if (selectedGroup && !armed) createLayer(groupTarget(selectedGroup));
+              else if (selectedRegion && !armed) createLayer(selectedRegion);
               else setArmed((a) => !a);
             }}
             className="flex-[3]"
@@ -141,7 +174,7 @@ export function Prepare() {
           </Pane>
           <Pane id="regions" size="40%" min={80} label="Regions">
           <Panel title="Regions" className="flex-[2]" bodyClassName="overflow-auto">
-            <RegionList bindings={bindings} onPick={onRegionClick} onCreate={createLayer} />
+            <RegionList layers={layers} onPick={onRegionClick} onPickGroup={onGroupClick} onCreate={createLayer} />
           </Panel>
           </Pane>
         </Split>
@@ -151,10 +184,10 @@ export function Prepare() {
         <Pane id="surface" fill min={320} label="Surface">
         <Panel hole={nativeUnderlay()} className="overflow-hidden" bodyClassName="min-h-0 flex flex-col">
           <div className="flex-1 min-h-0">
-            <SurfaceMap bindings={bindings} onRegionClick={onRegionClick} armed={armed} />
+            <SurfaceMap layers={layers} onRegionClick={onRegionClick} armed={armed} />
           </div>
           <div className="flex items-center gap-2 h-8 px-2 border-t border-line shrink-0">
-            <Btn size="sm" tone="ghost" active={drawer === 'clips'} onClick={() => setDrawer('clips')} title="Rendered clips per region — click one to play it on DESIGN">
+            <Btn size="sm" tone="ghost" active={drawer === 'clips'} onClick={() => setDrawer('clips')} title="Rendered clips per group and region — click one to play it on DESIGN">
               ▦ Clips
             </Btn>
             <Btn size="sm" tone="ghost" active={drawer === 'code'} onClick={() => setDrawer('code')} title="scene.json + effect shaders">
@@ -162,7 +195,7 @@ export function Prepare() {
             </Btn>
             <span className="text-[10px] text-fg4 truncate min-w-0">
               {drawer === 'clips'
-                ? 'The show’s clip decks, a row per region. Click = play it there in DESIGN (one per row) · click again or ■ = stop · drag to re-file · TAKE sends it to the wall.'
+                ? 'The show’s clip decks, a row per group and region. Click = play it there in DESIGN (one per row) · click again or ■ = stop · drag to re-file · TAKE sends it to the wall.'
                 : 'Plain files: scene.json + effects/*/shader.wgsl. ⌘S (or Save) in the editor saves the open file; a shader save hot-reloads.'}
             </span>
           </div>
@@ -173,13 +206,24 @@ export function Prepare() {
         <Pane id="inspector" size="340px" min={260} label="Inspector">
         <Panel title={current ? 'Layer' : 'Inspector'} bodyClassName="overflow-auto">
           {current ? (
-            <LayerInspector binding={current} bindings={bindings} />
+            <LayerInspector layer={current} layers={layers} />
+          ) : selectedGroup ? (
+            <GroupInspector groupId={selectedGroup} onCreate={createLayer} />
           ) : darkRegion ? (
             <DarkRegionInspector regionId={darkRegion} onCreate={createLayer} />
           ) : (
             <div className="p-4 text-[12px] text-fg3 leading-relaxed">
-              Pick a layer on the left, or click any region on the surface. Click a selected one again (or Esc) to
-              deselect.
+              {regionSet.length ? (
+                <>
+                  {regionSet.length} region{regionSet.length === 1 ? '' : 's'} picked. ⇧-click to add or remove, then “Group…” in the
+                  Regions panel.
+                </>
+              ) : (
+                <>
+                  Pick a layer on the left, or click any region on the surface. Click a selected one again (or Esc) to deselect.
+                  ⇧-click regions to make a group.
+                </>
+              )}
             </div>
           )}
         </Panel>

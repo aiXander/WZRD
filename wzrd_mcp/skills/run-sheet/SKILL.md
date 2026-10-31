@@ -19,7 +19,7 @@ anything live is theirs.
 
 The operator runs the app's Show setup (project menu → New show…): show +
 canvas, lit/ambient photos, the rectified surface, the segmentation map, the
-regions and the layer pack. Agree the region list with them first — every
+regions and the pack. Agree the region list with them first — every
 surface the show treats separately (each fabric panel, the ceiling, a wall
 section, a pillar) with a short id they'll say out loud: `fabric_left`,
 `ceiling`, `wall_back`.
@@ -27,7 +27,7 @@ section, a pillar) with a short id they'll say out loud: `fabric_left`,
 Then `show_info(project="<show>")`: canvas, regions (ids, labels, boxes),
 pinned assets. **From here on, pass `project="<show>"` on every call** that
 takes it. Nothing is remembered between calls; a call without it works on
-whatever show the app has open. Layers the operator will name as a set
+whatever show the app has open. Regions the operator will name as a set
 ("the fabrics") get a group: `set_groups` (skill `live-engine`).
 
 Check: one region per agreed surface, each with its id.
@@ -91,4 +91,4 @@ Done when every row is ticked or the operator has waived it.
 
 Top-ups: `texture_flow(recipe=…, region=…)` at draft-or-final settings the
 operator asks for → `check_frames` → it lands in the Studio target folder.
-Binding a clip or an effect follows skill `live-engine`, on design only.
+Putting a clip or an effect on a region follows skill `live-engine`, on design only.

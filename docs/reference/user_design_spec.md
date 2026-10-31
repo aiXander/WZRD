@@ -54,7 +54,7 @@ When I'm looking at the screen, I should always be able to see *the surface* —
 
 ### 2. Let me speak in surface-language, not screen-language
 
-I never want to address a layer by index. I want to say "the trunk," "all the leaves," "the left eye," "everything tagged 'window'," and the tool should know what I mean. Tags, ids, groups, parents — these are the words of the instrument. Whatever the system internally calls things, the surface I touch should always be the *names I gave the regions* during setup.
+I never want to address a layer by index. I want to say "the trunk," "all the leaves," "the left eye," "everything in the 'window' group," and the tool should know what I mean. Ids, groups, parents — these are the words of the instrument. Whatever the system internally calls things, the surface I touch should always be the *names I gave the regions* during setup.
 
 ### 3. Make my imagination the bottleneck, not the effect library
 

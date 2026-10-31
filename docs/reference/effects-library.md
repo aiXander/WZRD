@@ -93,7 +93,7 @@ feedback looks. Those wait for feedback + `post` (roadmap §5.16, toolbox).
 - **Photosensitivity (lying-down audience).** No effect may flash above 3
   large flashes/s at default dials. strobeGate halves its rate until
   `rate × bpm/60 ≤ limit` so it stays on the beat grid, and all its layers
-  gate **in phase** — per-layer desync (`layer_seed`) would multiply the
+  gate **in phase** — per-region desync (`region_seed`) would multiply the
   flashes the room sees. The cap is 2.5, not 3: `check_flash` counts edges
   in a 1 s window, so a 3 Hz square gate reads 3.5 flashes/s (fail). A
   Python port of the gate through `check_flash` passes at every tempo
@@ -103,10 +103,10 @@ feedback looks. Those wait for feedback + `post` (roadmap §5.16, toolbox).
 
 `scripts/fx_gate.py` (+ `scripts/winbounds.swift`, compiled on first use)
 drives a release `render-core` over WS on port 9177. `--bench` is a scratch
-project with a pack and `generated/*.mov`; it gets one binding per layer
+project with a pack and `generated/*.mov`; it gets one layer per region
 (≤ 7, clips round-robin). Outputs go to `test_results/fx_gate/`.
 
-- **`probe`** — `effect.upsert` → `scene.load` binding it on the design
+- **`probe`** — `effect.upsert` → `scene.load` putting it on the design
   leg → `effect.upsert` again; the second reply carries the §2.6 probe
   verdict. All 15 green at 1.4–2.1 ms (2026-10-25, after the probe stopped
   timing the live frame and timer noise — render-engine.md §2.6). **The probe thumbnail is always black

@@ -33,6 +33,7 @@ pub mod scene;
 pub mod session;
 pub mod telemetry;
 pub mod video;
+pub mod warm;
 pub mod watch;
 pub mod ws;
 
@@ -53,12 +54,12 @@ pub use wgpu;
 #[derive(Parser, Debug, Clone)]
 #[command(name = "render-core", version, about = "WZRD realtime engine")]
 pub struct Cli {
-    /// Path to a layer pack directory (containing pack.json + masks/).
+    /// Path to a pack directory (containing pack.json + masks/).
     /// Defaults to the `pack` field inside `--scene`.
     #[arg(long)]
     pub pack: Option<PathBuf>,
 
-    /// Path to a scene.json (the bindings file, distinct from the pack
+    /// Path to a scene.json (the layers file, distinct from the pack
     /// manifest).
     #[arg(long)]
     pub scene: PathBuf,

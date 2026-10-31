@@ -49,7 +49,8 @@
     {
       "id": "heavy_02",
       "select": {
-        "id": "left_tower"
+        "group": "towers",
+        "merge": true
       },
       "effect": "hueCycle",
       "params": {
@@ -300,19 +301,6 @@
           "driver": "clock.time"
         },
         "color": "#a0c8ff"
-      }
-    },
-    {
-      "id": "heavy_18",
-      "select": {
-        "id": "right_wing"
-      },
-      "effect": "hueCycle",
-      "params": {
-        "phase": {
-          "driver": "clock.phase",
-          "rate": 0.25
-        }
       }
     },
     {

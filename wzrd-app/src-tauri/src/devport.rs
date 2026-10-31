@@ -287,6 +287,7 @@ fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
         "project_current" => Ok(projects::project_current(st())),
         "project_open" => projects::project_open(app.clone(), st(), s("scenePath")?),
         "engine_restart" => projects::engine_restart(app.clone(), st()),
+        "project_delete" => ok(projects::project_delete(app.clone(), st(), s("scenePath")?)),
         "project_save_as" => crate::fork::project_save_as(app.clone(), st(), s("name")?),
         "autosave_status" => Ok(crate::autosave::autosave_status(app.state(), st())),
         "autosave_set_enabled" => ok(crate::autosave::autosave_set_enabled(

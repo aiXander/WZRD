@@ -12,7 +12,7 @@ the call created (anywhere — the library, a project, beside a source). A tool
 that knows more returns a private `_provenance` dict, popped before the result
 reaches the agent:
 
-    {"est_usd": {path: usd}, "args": {...}, "region": id, "source_box": [...],
+    {"est_usd": {path: usd}, "args": {...}, "region": target, "source_box": [...],
      "parent": path | render id | {output path: path}, "variant_of": {hap path: source path},
      "paid": bool, "record": {extra top-level record fields}}
 
@@ -30,8 +30,11 @@ up, and absorbed into the database when their folder is indexed.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +43,7 @@ from typing import Any, Optional
 from fastmcp.exceptions import ToolError
 
 from . import identity, jobs, library, project
+from .compat import pack_regions
 
 SIDECAR_SUFFIX = ".meta.json"  # legacy (gig C2), read-only now
 THUMB_SUFFIX = ".thumb.jpg"  # legacy clip preview beside a .mov (gig C3), read-only now
@@ -213,8 +217,12 @@ def spend_report() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# region= : a pack layer id -> its placement box
+# region= : a target (a region id, or group:<group id>) -> its placement box
 # ---------------------------------------------------------------------------
+GROUP_PREFIX = "group:"  # region ids can't contain ":", so the two never clash
+IDENTITY_VERSION = 1  # render-core's IDENTITY_VERSION: the engine owns <pack>/identity.json
+
+
 def _pack_json(name: Optional[str] = None) -> Path:
     root = project.project_dir(name)
     scene = root / "scene.json"
@@ -230,37 +238,124 @@ def _pack_json(name: Optional[str] = None) -> Path:
     packs = sorted((root / project.PACKS).glob("*/pack.json"), key=lambda p: p.stat().st_mtime)
     if not packs:
         raise ToolError(
-            f"region=: project {name or project.active_project()!r} has no layer pack yet — "
-            f"the operator builds it in the app's Show setup (Regions step) — regions are pack layer ids"
+            f"region=: project {name or project.active_project()!r} has no pack yet — "
+            f"the operator builds it in the app's Show setup (Regions step)"
         )
     return packs[-1]
 
 
-def region_meta(layer_id: str) -> dict:
-    """`{"region": id, "source_box": [x0, y0, x1, y1]}` for a pack layer.
+def _identity(pack_dir: Path) -> dict:
+    """The engine-written sidecar: the operator's groups + labels, over the manifest."""
+    try:
+        return json.loads((pack_dir / "identity.json").read_text())
+    except (OSError, ValueError):
+        return {}
 
-    The box is the layer's padded `source_box` (C4), else its `bbox` — the
-    same fallback the engine uses to place a clip in that region.
+
+def _placement_box(region: dict) -> Optional[list[int]]:
+    """The region's padded `source_box` (C4) when valid, else its `bbox`: the same
+    fallback the engine uses to place a clip in that region."""
+    box = region.get("source_box")
+    return box if box and box[2] > box[0] and box[3] > box[1] else region.get("bbox")
+
+
+def group_box(union: list[int]) -> list[int]:
+    """A group's box: *union* padded to the closest Nano Banana native aspect, so
+    a render at that size fills it. render-core implements this same rule; the
+    two must agree (the same test vectors in `test.py` groups and `pack.rs`).
     """
-    pack = _pack_json()
-    layers = json.loads(pack.read_text()).get("layers", [])
-    for layer in layers:
-        if layer.get("id") == layer_id:
-            return {"region": layer_id, "source_box": layer.get("source_box") or layer.get("bbox")}
-    ids = ", ".join(sorted(str(layer.get("id")) for layer in layers))
-    raise ToolError(f"region={layer_id!r} is not a layer of {pack.parent.name} (layers: {ids})")
+    from wzrd.utils import NANO_BANANA_SIZES
+
+    x0, y0, x1, y1 = union
+    w, h = x1 - x0, y1 - y0
+    best = None
+    for aw, ah in NANO_BANANA_SIZES.values():
+        if w / h >= aw / ah:
+            nw, nh = w, math.ceil(w * ah / aw)
+        else:
+            nw, nh = math.ceil(h * aw / ah), h
+        padding = nw * nh - w * h
+        if best is None or padding < best[0]:
+            best = (padding, nw, nh)
+    _, nw, nh = best
+    left, top = x0 - (nw - w) // 2, y0 - (nh - h) // 2
+    return [left, top, left + nw, top + nh]
 
 
-def regions(name: Optional[str] = None) -> list[dict]:
-    """Every region of the show's pack: id, label, tags and the box its clips
-    are placed in (`region_meta`'s fallback). Empty without a pack."""
+def merged_groups(manifest: dict, identity: dict) -> list[dict]:
+    """The pack's groups as the engine sees them: `[{id, members, source_box}]`.
+
+    Manifest groups, with an old pack's region `tags` folded in (tag `x` = group
+    `x`, unioned with a manifest group of that id); then the identity sidecar
+    replaces by id, `[]` being a tombstone. Unknown members drop, and a group
+    left with none doesn't exist.
+    """
+    regions_by_id = {region.get("id"): region for region in pack_regions(manifest)}
+    members: dict[str, list[str]] = {}
+    for group in manifest.get("groups") or []:
+        members.setdefault(group["id"], []).extend(group.get("members") or [])
+    for region_id, region in regions_by_id.items():
+        for tag in region.get("tags") or []:
+            members.setdefault(tag, []).append(region_id)
+    for group_id, ids in (identity.get("groups") or {}).items():
+        members[group_id] = list(ids)
+    out = []
+    for group_id, ids in members.items():
+        known = [m for m in dict.fromkeys(ids) if m in regions_by_id]
+        if not known:
+            continue
+        boxes = [box for box in (_placement_box(regions_by_id[m]) for m in known) if box]
+        union = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                 max(b[2] for b in boxes), max(b[3] for b in boxes)] if boxes else None
+        out.append({"id": group_id, "members": known, "source_box": group_box(union) if union else None})
+    return out
+
+
+def groups(name: Optional[str] = None) -> list[dict]:
+    """Every group of the show's pack, each with its box. Empty without a pack."""
     try:
         pack = _pack_json(name)
     except ToolError:
         return []
-    return [{"id": layer.get("id"), "label": layer.get("label"), "tags": layer.get("tags") or [],
-             "source_box": layer.get("source_box") or layer.get("bbox")}
-            for layer in json.loads(pack.read_text()).get("layers", [])]
+    return merged_groups(json.loads(pack.read_text()), _identity(pack.parent))
+
+
+def _target(target: str, pack: Path, manifest: dict) -> tuple[list[dict], Optional[list[int]]]:
+    """A `region=` target -> (the regions it covers, its placement box). Refuses an unknown one."""
+    all_regions = pack_regions(manifest)
+    known_groups = merged_groups(manifest, _identity(pack.parent))
+    group_list = ", ".join(f"{GROUP_PREFIX}{g['id']}" for g in known_groups) or "none"
+    if target.startswith(GROUP_PREFIX):
+        group = next((g for g in known_groups if g["id"] == target[len(GROUP_PREFIX):]), None)
+        if group is None:
+            raise ToolError(f"region={target!r} is not a group of {pack.parent.name} (groups: {group_list})")
+        return [r for m in group["members"] for r in all_regions if r.get("id") == m], group["source_box"]
+    region = next((r for r in all_regions if r.get("id") == target), None)
+    if region is None:
+        ids = ", ".join(sorted(str(r.get("id")) for r in all_regions))
+        raise ToolError(f"region={target!r} is not a region of {pack.parent.name} (regions: {ids}; groups: {group_list})")
+    return [region], _placement_box(region)
+
+
+def region_meta(target: str) -> dict:
+    """`{"region": target, "source_box": [x0, y0, x1, y1]}` for a region id
+    or `group:<group id>`, as a render's record stores them."""
+    pack = _pack_json()
+    _, box = _target(target, pack, json.loads(pack.read_text()))
+    return {"region": target, "source_box": box}
+
+
+def regions(name: Optional[str] = None) -> list[dict]:
+    """Every region of the show's pack: id, label and the box its clips are
+    placed in. Empty without a pack."""
+    try:
+        pack = _pack_json(name)
+    except ToolError:
+        return []
+    labels = _identity(pack.parent).get("labels") or {}
+    return [{"id": region.get("id"), "label": labels.get(region.get("id")) or region.get("label"),
+             "source_box": _placement_box(region)}
+            for region in pack_regions(json.loads(pack.read_text()))]
 
 
 # Shape images for a region's render, best first: the named assets (canvas-sized
@@ -268,35 +363,42 @@ def regions(name: Optional[str] = None) -> list[dict]:
 REGION_SHAPE_ASSETS = ("surface_lit", "surface")
 
 
-def region_inputs(layer_id: str, name: Optional[str] = None) -> dict:
-    """A region's TextureFlow inputs, cut to its placement box.
+def _target_stem(target: str) -> str:
+    """File-name part for a target. A group id is free text (it may hold spaces,
+    `/` or `:`), so it gets cleaned plus a hash to keep two ids from colliding."""
+    if not target.startswith(GROUP_PREFIX):
+        return target
+    group_id = target[len(GROUP_PREFIX):]
+    safe = re.sub(r"[^a-zA-Z0-9_\-]+", "_", group_id)
+    return f"group_{safe}_{hashlib.sha1(group_id.encode()).hexdigest()[:6]}"
 
-    `mask` = the layer's mask (white = the region), `shape` = the show's
-    surface (`surface_lit`, else `surface`, else the pack's surface image)
-    blacked out outside the region, both cropped to the padded `source_box` —
-    the box the engine fits the clip into, so a render at that aspect lands
-    back on the region exactly. Outside the canvas the crop is black.
+
+def region_inputs(target: str, name: Optional[str] = None) -> dict:
+    """A target's TextureFlow inputs, cut to its placement box.
+
+    `mask` = the region's mask (white = the region; a group: the union of its
+    members' masks), `shape` = the show's surface (`surface_lit`, else
+    `surface`, else the pack's surface image) blacked out outside it, both
+    cropped to the padded `source_box` — the box the engine fits the clip into,
+    so a render at that aspect lands back on the target exactly. Outside the
+    canvas the crop is black.
 
     Why black outside: TextureFlow keeps the shape input wherever the mask is
     black, so an unmasked surface would end up baked into the video around
     the region (the engine hides it at playback; the file shouldn't carry it).
     Cached in `<show>/regions/auto/`, re-cut when the pack or the source
-    image is newer.
+    image is newer (for a group also its members, via `identity.json`).
     """
-    from PIL import Image
+    from PIL import Image, ImageChops
 
     from . import assets
 
     pack = _pack_json(name)
     manifest = json.loads(pack.read_text())
-    layer = next((lay for lay in manifest.get("layers", []) if lay.get("id") == layer_id), None)
-    if layer is None:
-        ids = ", ".join(sorted(str(lay.get("id")) for lay in manifest.get("layers", [])))
-        raise ToolError(f"region={layer_id!r} is not a layer of {pack.parent.name} (layers: {ids})")
-    box = layer.get("source_box") or layer.get("bbox")
+    members, box = _target(target, pack, manifest)
     canvas = manifest.get("projector_resolution")
     if not box or not canvas:
-        raise ToolError(f"region={layer_id!r}: the pack has no box or canvas size for it")
+        raise ToolError(f"region={target!r}: the pack has no box or canvas size for it")
 
     shape_src, shape_from = None, None
     for key in REGION_SHAPE_ASSETS:
@@ -310,7 +412,7 @@ def region_inputs(layer_id: str, name: Optional[str] = None) -> dict:
 
     out_dir = project.project_dir(name) / project.REGIONS / "auto"
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"{pack.parent.name}_{layer_id}"
+    stem = f"{pack.parent.name}_{_target_stem(target)}"
 
     def crop(src: Path, mode: str) -> Image.Image:
         with Image.open(src) as im:
@@ -319,26 +421,32 @@ def region_inputs(layer_id: str, name: Optional[str] = None) -> dict:
             x0, y0, x1, y1 = box
             return im.crop((round(x0 * sx), round(y0 * sy), round(x1 * sx), round(y1 * sy)))
 
-    def stale(dest: Path, *srcs: Path) -> bool:
-        return not dest.is_file() or dest.stat().st_mtime < max(p.stat().st_mtime for p in (pack, *srcs))
+    mask_srcs = [pack.parent / region["mask"] for region in members]
+    deps = [pack, *mask_srcs]
+    if target.startswith(GROUP_PREFIX) and (pack.parent / "identity.json").is_file():
+        deps.append(pack.parent / "identity.json")
 
-    mask_src = pack.parent / layer["mask"]
+    def stale(dest: Path, *srcs: Path) -> bool:
+        return not dest.is_file() or dest.stat().st_mtime < max(p.stat().st_mtime for p in (*deps, *srcs))
+
     mask_out = out_dir / f"{stem}_mask.png"
-    if stale(mask_out, mask_src):
-        crop(mask_src, "L").save(mask_out)
+    if stale(mask_out):
+        union = crop(mask_srcs[0], "L")
+        for src in mask_srcs[1:]:
+            union = ImageChops.lighter(union, crop(src, "L"))
+        union.save(mask_out)
     shape_out = None
     if shape_src:
         shape_out = out_dir / f"{stem}_surface.png"
-        if stale(shape_out, mask_src, Path(shape_src)):
+        if stale(shape_out, Path(shape_src)):
             surface = crop(Path(shape_src), "RGB")
             mask = Image.open(mask_out).convert("L").resize(surface.size)
             Image.composite(surface, Image.new("RGB", surface.size), mask).save(shape_out)
 
     return {
-        "region": layer_id,
+        "region": target,
         "source_box": box,
         "mask": str(mask_out),
         "shape": str(shape_out) if shape_out else None,
         "shape_from": shape_from,
     }
-

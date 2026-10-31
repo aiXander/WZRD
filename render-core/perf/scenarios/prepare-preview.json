@@ -1,0 +1,13 @@
+{
+  "description": "Prepare's preview at rest: the smoke scene on the wall photo, dark↔lit slider halfway. The mix is baked once during warmup into a cached texture, so `photo_bake` must not appear in the measured window, and `preview` samples that one texture at a plain photo's cost.",
+  "scene": "../../examples/phase3_smoke.scene.json",
+  "warmup_frames": 120,
+  "frames": 900,
+  "preview": {
+    "size": [1376, 768],
+    "params": { "surface": 0.5, "surface_lit": 0.5 }
+  },
+  "gate": {
+    "steady": true
+  }
+}

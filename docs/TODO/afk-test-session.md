@@ -68,6 +68,7 @@ point is one sitting.
 |---|---|---|---|
 | B8 | operator-UI sprint 2026-10-14 | ≈ 10 min | the native preview follows resized/swapped panels; Perform layer × deletes |
 | B9 | Studio plan P1/A2 (2026-10-15) | ≈ 6 min | a HAP file plays natively in the Studio monitor while LIVE holds 60 fps; leaving Studio frees its decoder |
+| B10 | groups + merged regions | ≈ 10 min | deck pointer drags work in the Tauri webview; a merged group clip shows on the native preview and the output window; a group-made TextureFlow draft lands aligned in its box |
 
 ### B8 — operator-UI sprint (2026-10-14): panel layout × native preview, Perform delete
 
@@ -168,6 +169,53 @@ studio` doesn't switch (module-instance drift), click the Studio tab:
 **After the run:** pass → delete this block and its runbook row, and drop
 "on-screen check owed" from the Studio plan's P1/A2 pointers. A picture in
 the wrong place is a `notifyLayout()` gap (operator-ui.md traps).
+
+---
+
+### B10 — groups + merged regions: what only the real shell shows
+
+**Owner:** the groups / `merge: true` work ([operator-ui.md](../reference/operator-ui.md)
+"Groups", deck rows; [render-engine.md](../reference/render-engine.md) §2.1/§2.2).
+Browser seat and unit tests covered the logic; three things were not seen in
+the real shell. **Duration:** ≈ 10 min.
+
+**Preconditions:** `projects/fixture-a` with HAP clips in `generated/` and a pack
+with at least one group of two or more regions (make one in Prepare's Groups
+section, or `identity.setGroups` over the engine WS). The hub is up and
+`TEXTUREFLOW_BACKEND` is set (a draft costs a few cents on Modal, $0 local).
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    export B=test_results/afk-b10 && mkdir -p $B
+    (cd wzrd-app && WZRD_OUTPUT=window WZRD_SCENE=../projects/fixture-a/scene.json pnpm tauri dev > ../$B/app.log 2>&1 &)
+    until grep -q "hub: up" $B/app.log; do sleep 1; done; sleep 5
+    source .claude/skills/afk-session/scripts/appenv.sh
+    sidebyside; room prepare
+    # 1. Pointer drags in the webview: dispatch pointerdown/move/up (from
+    #    ui/media/pathDrag.ts) on a deck slot, then on another row's slot, then
+    #    on a deck tab; read decks.json back after each.
+    js "..."     # drag slot -> group row; slot -> region row; INCOMING tile -> row; tab reorder
+    cat projects/fixture-a/decks.json > $B/decks-after-drags.json
+    # 2. Merged group clip: click a slot on the group row, wait 2 s.
+    shot b10-group-preview     # native preview + output window, both
+    # 3. Group draft: Studio Render panel, Made for = the group, one TextureFlow
+    #    draft; open the result in the monitor over the group's box.
+    room studio; shot b10-group-draft
+
+**Pass criteria:** all four drags change `decks.json` as expected (slot moves
+to the target row, the incoming clip is filed, tab order changes); the group
+clip is one continuous image spanning every member region (not one copy per
+region) on both the preview and the output window, with no seam where regions
+meet; the draft, placed in the group's box, lines up with the surface (same
+outline as the members' union, no shift or stretch). Fail = a drag does
+nothing (WKWebView swallowing events: check `draggable` crept in), or the
+clip tiles per region, or the draft is offset (box rule drift between
+`pack::native_aspect_box` and `provenance.group_box`).
+
+**Results:** _(filled by the runner)_
+
+**After the run:** pass -> delete this block and its runbook row. Fail -> file
+the cause in operator-ui.md traps.
 
 ---
 

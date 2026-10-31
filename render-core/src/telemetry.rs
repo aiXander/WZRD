@@ -356,7 +356,7 @@ pub struct ChangeEntry {
     pub ts_ms: u64,
     /// "ui" | "agent" | "system" (per-connection identity, §5.10).
     pub actor: String,
-    /// Facet taxonomy tag: "bindings" | "effects" | "layers".
+    /// Facet taxonomy tag: "layers" | "effects" | "regions".
     pub facet: String,
     pub summary: String,
 }
@@ -528,12 +528,12 @@ pub struct DriverSnapshot {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DriverRow {
-    pub binding_id: String,
+    pub layer_id: String,
     pub param_name: String,
     pub source: String,
     pub value: f32,
     pub affects: u32,
-    /// §5.5 — true when a live `param.set {binding, param}` override is
+    /// §5.5 — true when a live `param.set {layer, param}` override is
     /// pinning this param; `value` then reports the override.
     pub overridden: bool,
 }
@@ -1130,7 +1130,7 @@ mod change_log_tests {
         let bus = Bus::new();
         let log = ChangeLog::new();
         assert_eq!(log.rev(), 0);
-        let r1 = log.record(&bus, "agent", "bindings", "one");
+        let r1 = log.record(&bus, "agent", "layers", "one");
         let r2 = log.record(&bus, "ui", "effects", "two");
         assert_eq!((r1, r2), (1, 2));
         // Sticky replay: a late subscriber sees the last entry.
@@ -1145,7 +1145,7 @@ mod change_log_tests {
         let bus = Bus::new();
         let log = ChangeLog::new();
         for i in 0..40 {
-            log.record(&bus, "agent", "bindings", format!("e{i}"));
+            log.record(&bus, "agent", "layers", format!("e{i}"));
         }
         // Ring depth 32: revs 9..=40 retained.
         let v = log.list_json(Some(38), None);

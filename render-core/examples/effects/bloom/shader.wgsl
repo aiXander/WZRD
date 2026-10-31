@@ -4,7 +4,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let core  = c_param(0u);
     let edge  = c_param(1u);
 
-    // center of the layer's local uv space
+    // center of the region's local uv space
     let c = vec2<f32>(0.5, 0.5);
     let d = uv - c;
     let dist = length(d);

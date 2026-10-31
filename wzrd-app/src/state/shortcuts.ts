@@ -36,10 +36,10 @@ function typing(e: KeyboardEvent): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable;
 }
 
-function legBindings(): string[] {
+function legLayers(): string[] {
   const st = useStore.getState();
   const json = controlLeg() === 'live' ? st.liveSceneJson || st.sceneJson : st.sceneJson;
-  return (parseScene(json)?.bindings ?? []).map((b) => b.id);
+  return (parseScene(json)?.layers ?? []).map((b) => b.id);
 }
 
 // ⌘0 Studio · ⌘1 Prepare · ⌘2 Perform = the tab bar (Studio got ⌘0 so the
@@ -104,8 +104,8 @@ export function useShortcuts() {
       // Studio's single keys (score digits, T tag, M move, ⌫ delete, arrows)
       // are its own (routes/Studio.tsx) — never TAKE / mute / layer delete.
       if (st.route === 'studio') return;
-      const ids = legBindings();
-      const sel = st.selectedBindingId;
+      const ids = legLayers();
+      const sel = st.selectedLayerId;
       const idx = sel ? ids.indexOf(sel) : -1;
       switch (e.key) {
         case 'd':
@@ -156,11 +156,11 @@ export function useShortcuts() {
           if (!ids.length) return;
           e.preventDefault();
           const n = idx < 0 ? 0 : (idx + (e.key === 'ArrowDown' ? 1 : -1) + ids.length) % ids.length;
-          st.setSelectedBindingId(ids[n]);
+          st.setSelectedLayerId(ids[n]);
           return;
         }
       }
-      if (digit && ids[Number(digit) - 1]) st.setSelectedBindingId(ids[Number(digit) - 1]);
+      if (digit && ids[Number(digit) - 1]) st.setSelectedLayerId(ids[Number(digit) - 1]);
     }
     function onKeyUp(e: KeyboardEvent) {
       // Not gated by modalOpen(): a flash held when a modal opened must still release.

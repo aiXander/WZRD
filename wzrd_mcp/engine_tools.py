@@ -2,7 +2,7 @@
 
 Exposes ONLY the authoring facets of the realtime engine to a local Claude
 Code session: scoped reads (`get_scene_context`), facet-bound write verbs
-(bindings / effects / layers), and a design-preview frame. Live operator controls
+(layers / effects / regions), and a design-preview frame. Live operator controls
 (masters, promote/pull, preview source, probe thresholds) are deliberately
 NOT tools — they are the human's UI knobs, and the human's `promote` is the
 gate to the projector. Every write lands on the **design** leg (the engine's
@@ -33,6 +33,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.utilities.types import Image
 from pydantic import Field
 
+from .compat import normalize_scene
 from .server import tool
 
 try:
@@ -49,7 +50,7 @@ _ENGINE_WS = os.environ.get("WZRD_ENGINE_WS", "ws://127.0.0.1:9123")
 # facet is read).
 _STANDING_CHANNELS = ["hot_reload", "connectivity", "fps", "deck", "masters", "changes"]
 
-_FACETS = ("layers", "bindings", "effects", "drivers")
+_FACETS = ("regions", "layers", "effects", "drivers")
 
 
 def _engine_tool(title: str, **hints):
@@ -67,12 +68,12 @@ def _engine_tool(title: str, **hints):
 
 # Structured args must be SAYABLE: a bare `dict` publishes an object schema
 # with no properties, and a grammar-constrained decoder can then only emit {}.
-_BINDING_SCHEMA = {
+_LAYER_SCHEMA = {
     "type": "object",
     "properties": {
         "select": {
             "type": "object",
-            "description": 'Exactly one of {"id": …} | {"tag": …} | {"group": …} | {"all": true}; optional "pick": {"mode": "random_each"|"random_static", "rate": {"driver": "clock.bars", "n": 4}}.',
+            "description": 'Exactly one of {"region": …} | {"group": …} | {"all": true}; optional "merge": true with group/all: the regions become one surface (one clip, one shader frame across them; not with pick); optional "pick": {"mode": "random_each"|"random_static", "rate": {"driver": "clock.bars", "n": 4}}.',
         },
         "effect": {"type": "string", "description": "Effect name: built-in (tint, hueCycle, flash, wobble, videoClip) or project-local (author with upsert_effect)."},
         "params": {
@@ -339,22 +340,20 @@ def _fmt_param(value: Any) -> str:
 
 
 def _resolve_selector(select: dict, pack: dict) -> list[str]:
-    layers = pack.get("layers", [])
+    regions = pack.get("regions", [])
     if select.get("all"):
-        return [l["id"] for l in layers]
-    if select.get("id"):
-        return [select["id"]] if any(l["id"] == select["id"] for l in layers) else []
-    if select.get("tag"):
-        return [l["id"] for l in layers if select["tag"] in (l.get("tags") or [])]
-    if select.get("group"):
+        return [r["id"] for r in regions]
+    if select.get("region"):
+        return [select["region"]] if any(r["id"] == select["region"] for r in regions) else []
+    group = select.get("group")
+    if group:
         for g in pack.get("groups", []):
-            if g["id"] == select["group"]:
+            if g["id"] == group:
                 return list(g["members"])
-        return []
-    return []
+    return []  # `merge` targets the same regions; only how they're drawn differs
 
 
-def _layer_groups(pack: dict) -> dict[str, list[str]]:
+def _region_groups(pack: dict) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for g in pack.get("groups", []):
         for m in g.get("members", []):
@@ -362,75 +361,77 @@ def _layer_groups(pack: dict) -> dict[str, list[str]]:
     return out
 
 
-def _render_layers(pack: dict, depth: str, ids: Optional[list[str]]) -> str:
-    groups_of = _layer_groups(pack)
+def _render_regions(pack: dict, depth: str, ids: Optional[list[str]]) -> str:
+    groups_of = _region_groups(pack)
     lines = [
-        f"layers ({len(pack.get('layers', []))} @ {pack.get('width')}x{pack.get('height')}, "
+        f"regions ({len(pack.get('regions', []))} @ {pack.get('width')}x{pack.get('height')}, "
         f"pack {pack.get('pack_dir')}):"
     ]
-    for l in pack.get("layers", []):
-        if ids and l["id"] not in ids and (l.get("label") or "") not in ids:
+    for r in pack.get("regions", []):
+        if ids and r["id"] not in ids and (r.get("label") or "") not in ids:
             continue
-        c = l.get("centroid")
+        c = r.get("centroid")
         centroid = f"({c[0]:.0f},{c[1]:.0f})" if c else "?"
-        label = f" label={l['label']!r}" if l.get("label") else ""
-        grps = ",".join(groups_of.get(l["id"], [])) or "-"
+        label = f" label={r['label']!r}" if r.get("label") else ""
+        grps = ",".join(groups_of.get(r["id"], [])) or "-"
         line = (
-            f"  {l['id']}{label} groups=[{grps}] z={l.get('z', 0)} centroid={centroid}"
+            f"  {r['id']}{label} groups=[{grps}] z={r.get('z', 0)} centroid={centroid}"
         )
         if depth == "full":
-            tags = ",".join(l.get("tags") or []) or "-"
-            line += f" tags=[{tags}] bbox={l.get('bbox')}"
-            if l.get("source_box"):
-                line += f" source_box={l['source_box']}"
-            line += f" mask={l.get('mask_path')}"
+            line += f" bbox={r.get('bbox')}"
+            if r.get("source_box"):
+                line += f" source_box={r['source_box']}"
+            line += f" mask={r.get('mask_path')}"
         lines.append(line)
     if len(lines) == 1:
-        lines.append("  (no layers matched)")
+        lines.append("  (no regions matched)")
+    for g in pack.get("groups", []) if not ids else []:
+        box = f" source_box={g.get('source_box')}" if depth == "full" else ""
+        lines.append(f"  group {g['id']}: {','.join(g.get('members', []))}{box}")
     return "\n".join(lines)
 
 
-def _render_bindings(
+def _render_layers(
     scene: dict, pack: dict, overrides: dict, depth: str, ids: Optional[list[str]]
 ) -> str:
-    bindings = scene.get("bindings", [])
+    layers = normalize_scene(scene).get("layers", [])
     bpm = (scene.get("transport") or {}).get("bpm", 120)
     lines = [
-        f"scene: transport.bpm={bpm} | bindings={len(bindings)} | post={len(scene.get('post', []))}"
+        f"scene: transport.bpm={bpm} | layers={len(layers)} | post={len(scene.get('post', []))}"
     ]
-    for b in bindings:
-        if ids and b.get("id") not in ids:
+    for layer in layers:
+        if ids and layer.get("id") not in ids:
             continue
         if depth == "full":
-            lines.append(f"  {b.get('id')}: {json.dumps(b, indent=2)}")
+            lines.append(f"  {layer.get('id')}: {json.dumps(layer, indent=2)}")
             continue
-        select = b.get("select") or {}
+        select = layer.get("select") or {}
         sel_desc = ",".join(f"{k}={v}" for k, v in select.items() if k != "pick")
         if select.get("pick"):
             sel_desc += f" pick={select['pick'].get('mode')}"
         resolved = _resolve_selector(select, pack)
         shown = ",".join(resolved[:6]) + ("…" if len(resolved) > 6 else "")
-        effect = b.get("effect")
+        effect = layer.get("effect")
         effect_name = effect if isinstance(effect, str) else "(inline wgsl)"
-        params = b.get("params") or {}
+        params = layer.get("params") or {}
         pdesc = ", ".join(f"{k}={_fmt_param(v)}" for k, v in params.items())
-        ov = overrides.get(b.get("id"), {})
+        ov = overrides.get(layer.get("id"), {})
         ovdesc = (
             " [overridden: " + ", ".join(f"{k}={v:g}" for k, v in ov.items()) + "]"
             if ov
             else ""
         )
         lines.append(
-            f"  {b.get('id')}: {sel_desc} → [{shown or 'NO MATCH'}] → "
+            f"  {layer.get('id')}: {sel_desc} → [{shown or 'NO MATCH'}] → "
             f"{effect_name}({pdesc}){ovdesc}"
         )
-    if len(bindings) == 0:
-        lines.append("  (no bindings — scene is empty; use upsert_binding)")
+    if len(layers) == 0:
+        lines.append("  (no layers — scene is empty; use upsert_layer)")
     return "\n".join(lines)
 
 
 def _show_clips(scene_dir: str) -> list[tuple[str, Optional[str], float]]:
-    """(bind path, region, mtime) of every playable HAP clip made for this show:
+    """(clip path, region, mtime) of every playable HAP clip made for this show:
     library renders recorded with `project` = the scene folder's name
     (absolute paths), plus legacy clips in `<scene>/generated/` with C2
     sidecars (relative paths). Read from this machine's disk + library.db."""
@@ -472,9 +473,10 @@ def _render_clips(scene_dir: Optional[str], depth: str) -> str:
         return ("clips: none made for this show yet (render with project=<show>, "
                 "hap=true, or to_hap an existing video)")
     limit = None if depth == "full" else 12
-    lines = [f"clips ({len(clips)} HAP made for this show, newest first; bind the path as image.clip):"]
+    lines = [f"clips ({len(clips)} HAP made for this show, newest first; use the path as image.clip):"]
     for path, region, _ in clips[:limit]:
-        lines.append(f"  {path}" + (f"  (made for region {region})" if region else ""))
+        target = region if str(region).startswith("group:") else f"region {region}"
+        lines.append(f"  {path}" + (f"  (made for {target})" if region else ""))
     if limit and len(clips) > limit:
         lines.append(f"  … {len(clips) - limit} older (depth='full' lists all)")
     return "\n".join(lines)
@@ -523,7 +525,7 @@ def _apply_reply_text(result: dict, what: str) -> str:
         verdict = "probe: not run (no new pipelines — cached shaders reused)"
     text = f"r{rev}: {what} applied to the design leg. {verdict}"
     # C5 — a clip that fails to open (missing file, not HAP, no BC on this
-    # GPU) doesn't fail the apply: that binding draws nothing.
+    # GPU) doesn't fail the apply: that layer draws nothing.
     for w in result.get("warnings") or []:
         text += f"\nWARNING: {w}"
     return text
@@ -546,7 +548,7 @@ def _apply_reply(result: dict, what: str) -> list:
 
 @_engine_tool("Read engine scene", read_only=True)
 async def get_scene_context(
-    scope: Optional[list[Literal["layers", "bindings", "effects", "drivers"]]] = None,
+    scope: Optional[list[Literal["regions", "layers", "effects", "drivers"]]] = None,
     depth: Literal["digest", "full"] = "digest",
     ids: Optional[list[str]] = None,
     since_rev: Optional[int] = None,
@@ -555,8 +557,8 @@ async def get_scene_context(
     command — it reflects the human's UI edits the instant they hit the
     engine (reads engine memory, never disk).
 
-    Omit everything for the orient call: a full-breadth digest (every pack
-    layer with its human labels + groups, every binding one-liner with
+    Omit everything for the orient call: a full-breadth digest (every
+    region with its human labels + groups, every layer one-liner with
     resolved selector targets, effect names, live driver values) plus a
     status header and recent changes — a few hundred tokens. Then scope
     further reads to the facets the task touches.
@@ -592,9 +594,9 @@ async def get_scene_context(
 
     if since_rev is not None and not note:
         touched = {e.get("facet") for e in entries}
-        # layers changes also invalidate binding target resolution.
-        if "layers" in touched:
-            touched.add("bindings")
+        # regions changes also invalidate layer target resolution.
+        if "regions" in touched:
+            touched.add("layers")
         scopes = [s for s in scopes if s in touched]
         if not scopes:
             return "\n".join(
@@ -610,13 +612,13 @@ async def get_scene_context(
     sections.append(_client.recent_changes_text(entries if entries else None))
 
     pack = None
-    if "layers" in scopes or "bindings" in scopes:
+    if "regions" in scopes or "layers" in scopes:
         pack = await _client.request("pack.info")
 
-    if "layers" in scopes:
-        sections.append(_render_layers(pack, depth, ids))
+    if "regions" in scopes:
+        sections.append(_render_regions(pack, depth, ids))
 
-    if "bindings" in scopes:
+    if "layers" in scopes:
         state = await _client.request("scene.getState", {})
         try:
             scene = json.loads(state["json"])
@@ -624,7 +626,7 @@ async def get_scene_context(
             raise ToolError(f"scene state unreadable: {exc}")
         params = await _client.request("param.list", {})
         sections.append(
-            _render_bindings(scene, pack, params.get("overrides", {}), depth, ids)
+            _render_layers(scene, pack, params.get("overrides", {}), depth, ids)
         )
         sections.append(_render_clips(state.get("scene_dir"), depth))
 
@@ -662,7 +664,7 @@ async def get_scene_context(
         for r in (rows or {}).get("drivers", []):
             ov = " [override]" if r.get("overridden") else ""
             lines.append(
-                f"  {r.get('binding_id')}.{r.get('param_name')} = "
+                f"  {r.get('layer_id')}.{r.get('param_name')} = "
                 f"{r.get('value', 0):.3f} ({r.get('source')}){ov}"
             )
         if len(lines) == 1:
@@ -684,17 +686,17 @@ async def get_scene_context(
 # ---------------------------------------------------------------------------
 
 
-@_engine_tool("Upsert binding", idempotent=True)
-async def upsert_binding(
+@_engine_tool("Upsert layer", idempotent=True)
+async def upsert_layer(
     id: str,
-    binding: Annotated[dict[str, Any], Field(json_schema_extra=_BINDING_SCHEMA)],
+    layer: Annotated[dict[str, Any], Field(json_schema_extra=_LAYER_SCHEMA)],
 ) -> list:
-    """Create or replace ONE binding in the design scene (facet: bindings).
+    """Create or replace ONE layer in the design scene (facet: layers).
     The rest of the scene never enters context: this does an engine-side
     read → splice → compare-and-swap write, and rejects with a re-read
     instruction if the design moved since (retry by calling again).
 
-    `binding` is the full binding object: {"select": {...}, "effect": "name",
+    `layer` is the full layer object: {"select": {...}, "effect": "name",
     "params": {...}} — the `id` field is set from the id argument. Check the
     probe verdict in the reply before reporting success; a thumbnail of the
     design composite rides along when shaders were rebuilt.
@@ -705,56 +707,56 @@ async def upsert_binding(
     "rate": 1.0}, "gain": 1.0}. `clip` is an absolute path (library
     clips) or relative to the scene dir — take it from the clips list
     get_scene_context prints. "region" (default) fits the
-    clip into each target layer's source_box ("contain", never stretched);
+    clip into each target region's source_box ("contain", never stretched);
     "canvas" plays it full-frame cut by the mask. The playhead is the leg's
     clock × rate, looping. A clip that can't load comes back as a WARNING —
-    that binding draws nothing; fix the path rather than reporting success.
-    Bind on design only; going live stays the operator's TAKE.
+    that layer draws nothing; fix the path rather than reporting success.
+    Works on design only; going live stays the operator's TAKE.
     """
     state = await _client.request("scene.getState", {})
     try:
-        scene = json.loads(state["json"])
+        scene = normalize_scene(json.loads(state["json"]))
     except (KeyError, ValueError) as exc:
         raise ToolError(f"scene state unreadable: {exc}")
     base_rev = state.get("rev")
-    b = dict(binding)
-    b["id"] = id
-    bindings = scene.setdefault("bindings", [])
+    new = dict(layer)
+    new["id"] = id
+    layers = scene.setdefault("layers", [])
     replaced = False
-    for i, existing in enumerate(bindings):
+    for i, existing in enumerate(layers):
         if existing.get("id") == id:
-            bindings[i] = b
+            layers[i] = new
             replaced = True
             break
     if not replaced:
-        bindings.append(b)
+        layers.append(new)
     result = await _client.request(
         "scene.load",
         {"json": json.dumps(scene, indent=2), "base_rev": base_rev},
         timeout=15.0,
     )
     verb = "replaced" if replaced else "added"
-    return _apply_reply(result, f"binding '{id}' {verb}")
+    return _apply_reply(result, f"layer '{id}' {verb}")
 
 
-@_engine_tool("Remove binding", destructive=True, idempotent=True)
-async def remove_binding(id: str) -> list:
-    """Remove one binding from the design scene by id (facet: bindings)."""
+@_engine_tool("Remove layer", destructive=True, idempotent=True)
+async def remove_layer(id: str) -> list:
+    """Remove one layer from the design scene by id (facet: layers)."""
     state = await _client.request("scene.getState", {})
-    scene = json.loads(state["json"])
+    scene = normalize_scene(json.loads(state["json"]))
     base_rev = state.get("rev")
-    bindings = scene.get("bindings", [])
-    kept = [b for b in bindings if b.get("id") != id]
-    if len(kept) == len(bindings):
-        available = [b.get("id") for b in bindings]
-        raise ToolError(f"no binding with id {id!r}; bindings: {available}")
-    scene["bindings"] = kept
+    layers = scene.get("layers", [])
+    kept = [layer for layer in layers if layer.get("id") != id]
+    if len(kept) == len(layers):
+        available = [layer.get("id") for layer in layers]
+        raise ToolError(f"no layer with id {id!r}; layers: {available}")
+    scene["layers"] = kept
     result = await _client.request(
         "scene.load",
         {"json": json.dumps(scene, indent=2), "base_rev": base_rev},
         timeout=15.0,
     )
-    return _apply_reply(result, f"binding '{id}' removed")
+    return _apply_reply(result, f"layer '{id}' removed")
 
 
 @_engine_tool("Upsert WGSL effect", idempotent=True)
@@ -774,13 +776,13 @@ async def upsert_effect(
     `wgsl` is the body only: implement `fn effect(uv: vec2<f32>, mask: f32)
     -> vec4<f32>` (premultiplied RGBA, additive). Available: `state.*`
     (time/bar phase/audio), `f_param(N)`/`c_param(N)` slots, `sample_mask(uv)`,
-    `layer_seed()`, `layer_index()`, `layer_count()`, `layer_centroid()`,
-    `layer_bbox()`. `descriptor` declares typed inputs:
+    `region_seed()`, `region_index()`, `region_count()`, `region_centroid()`,
+    `region_bbox()`. `descriptor` declares typed inputs:
     {"inputs": [{"name": "rate", "type": "float", "default": 1.0, "min": 0,
     "max": 8}, {"name": "tint", "type": "color", "default": "#ffffff"}]}.
 
-    NOTE: the probe only runs if the design scene binds this effect — bind
-    it first (upsert_binding) to get a verdict + thumbnail on iteration.
+    NOTE: the probe only runs if a design layer uses this effect — add
+    one first (upsert_layer) to get a verdict + thumbnail on iteration.
     """
     params: dict[str, Any] = {"name": name, "wgsl": wgsl}
     if descriptor is not None:
@@ -789,13 +791,14 @@ async def upsert_effect(
     return _apply_reply(result, f"effect '{name}' upserted")
 
 
-@_engine_tool("Set layer groups", idempotent=True)
+@_engine_tool("Set region groups", idempotent=True)
 async def set_groups(groups: dict[str, Optional[list[str]]]) -> str:
-    """Create/update/remove named layer groups in the pack's identity
-    sidecar (facet: layers). Per-key: a list of layer ids sets that group's
+    """Create/update/remove named region groups in the pack's identity
+    sidecar (facet: regions). Per-key: a list of region ids sets that group's
     membership; null (or []) removes the group. Groups are surface-level
     identity — scene selectors ({"group": "canopy"}) resolve through them,
-    and bindings targeting a changed group re-resolve immediately."""
+    layers targeting a changed group re-resolve immediately, and renders
+    can target one with region="group:canopy"."""
     result = await _client.request(
         "identity.setGroups", {"groups": groups}, timeout=15.0
     )
@@ -806,20 +809,20 @@ async def set_groups(groups: dict[str, Optional[list[str]]]) -> str:
     return f"r{result.get('rev')}: groups updated. Current groups: {gdesc}"
 
 
-@_engine_tool("Set layer labels", idempotent=True)
+@_engine_tool("Set region labels", idempotent=True)
 async def set_labels(labels: dict[str, Optional[str]]) -> str:
-    """Set human labels on pack layers in the identity sidecar (facet:
-    layers). Per-key: a string sets the label, null clears it. Labels are
-    how the operator's surface-language ("the trunk") resolves to layer ids
-    — label layers early so later commands can reference them by name."""
+    """Set human labels on regions in the identity sidecar (facet:
+    regions). Per-key: a string sets the label, null clears it. Labels are
+    how the operator's surface-language ("the trunk") resolves to region ids
+    — label regions early so later commands can reference them by name."""
     result = await _client.request(
         "identity.setGroups", {"labels": labels}, timeout=15.0
     )
     pack = result.get("pack") or {}
     ldesc = ", ".join(
-        f"{l['id']}={l['label']!r}" for l in pack.get("layers", []) if l.get("label")
+        f"{r['id']}={r['label']!r}" for r in pack.get("regions", []) if r.get("label")
     ) or "(none)"
-    return f"r{result.get('rev')}: labels updated. Labelled layers: {ldesc}"
+    return f"r{result.get('rev')}: labels updated. Labelled regions: {ldesc}"
 
 
 # ---------------------------------------------------------------------------

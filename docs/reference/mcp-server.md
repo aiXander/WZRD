@@ -57,7 +57,7 @@ show checklist; the entry point for a venue day, delegating to the others),
 `region-animation` (per-region TextureFlow on the operator's regions, inputs
 from `show_info(region=)`; + "A story on one region": keyframes from the
 region's `shape` crop with `aspect_ratio="auto"`, `region=` on every call,
-`to_hap(region=)` after stitching), `live-engine` (+ C5 clip bindings and
+`to_hap(region=)` after stitching), `live-engine` (+ C5 clip layers and
 the effects library); guides `image-prompting` (+ `references/anti-slop.md`),
 `video-prompting`, `textureflow` (+ style recipes, `region=`,
 `check_frames`). Skills name tools directly, so **renaming or
@@ -93,12 +93,12 @@ idempotent=, open_world=)` — never `@mcp.tool` by hand:
   stripped before the body runs, so bodies never see them.
 - **Annotations** are MCP behaviour hints: `open_world` = paid/remote call
   (nano_banana, kling, texture_flow), `destructive` = deletes or overwrites
-  user-visible state (engine `remove_binding`), `read_only` = no side
+  user-visible state (engine `remove_layer`), `read_only` = no side
   effects.
 - **Structured args must be sayable.** A bare `dict` param publishes an
   object schema with no properties, and a grammar-constrained decoder can only
   emit `{}`. Declare the keys: `Annotated[dict[str, Any], Field(json_schema_extra=SCHEMA)]`
-  (see `_BINDING_SCHEMA` in `engine_tools.py`, `_LAYERPACK_TAGS_SCHEMA` in
+  (see `_LAYER_SCHEMA` in `engine_tools.py`, `_PACK_TAGS_SCHEMA` in
   `tools.py`).
 - **Optional inputs are `Optional[...] = None`**, not `""` sentinels.
   FastMCP 4 publishes `additionalProperties: false` on every input schema.
@@ -125,13 +125,13 @@ never carries them. The parked Modal image mounts `tools_config.json` and
 
 The app is the operator's hands (show setup, browsing, scoring, curating
 decks, playing, tuning); the agent is the imagination (prompts, shaders,
-batches, learning from scores, naming layers in surface language). So a
+batches, learning from scores, naming regions in surface language). So a
 hands-on act the UI already does is not an agent tool (decided with Xander
 2026-10-26; the surface went from 43 to 22 tools).
 
 - **App-only** — `tool(app_only=True)`: `set_project`, `import_photos`,
-  `rectify_surface`, `extract_color_regions`, `build_layerpack`, the
-  wizard's steps (corners, sliders and region ids are tuned by eye). The
+  `rectify_surface`, `extract_color_regions`, `edit_regions`,
+  `build_pack`, the wizard's steps (corners, sliders and region ids are tuned by eye). The
   `app` tag + `mcp.disable(tags={"app"})` hides them from `/mcp` and refuses
   them there; `hub.run_tool` (`/api/tool`) looks them up on
   `mcp.local_provider`, which ignores visibility. Not a `tools_config.json`
@@ -148,8 +148,8 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   disabled `subtract_background_frame` / `detect_projection_surface` /
   `align_images` / `darken_surface` wrappers.
 - **The agent reads a show with `show_info`**: canvas, regions (id, label,
-  tags, `source_box`), named assets, folder map; `region=` adds that
-  region's render inputs.
+  `source_box`), groups (each with its box), named assets, folder map;
+  `region=` adds that target's render inputs.
 
 ## The project folder and its locked canvas
 
@@ -245,18 +245,18 @@ with Xander 2026-10-15 (amends the Studio plan's S14).
   exactly the canvas, so nothing is ever cropped or rescaled ("no drift by
   construction"). The engine scales canvas → projector raster and the
   4-corner alignment absorbs the residual (1.792 vs 1.778 for 16:9).
-- **With a canvas**, the sizing args of `build_layerpack` are refused (`_canvas()` in `tools.py` names the
+- **With a canvas**, the sizing args of `build_pack` are refused (`_canvas()` in `tools.py` names the
   offending args); outputs are the canvas exactly. Detection rectifies the
   whole lit quad to the canvas (`detect(output_size=…)`, corners untouched —
   the quad *is* the projector raster). `extract_color_regions` /
-  `build_layerpack` refuse a `surface_image` that isn't canvas-sized.
+  `build_pack` refuse a `surface_image` that isn't canvas-sized.
   `nano_banana` takes its default resolution tier and t2i aspect from it.
 - **The aspect rule (D8), everywhere:** an image a model made from a
   reference is mapped back into the reference's frame by **undoing the
   model's crop** — `wzrd.utils.uncrop_to_size` / `uncrop_array_to_size` /
   `uncrop_box`: uniform scale to fit, centred, bands filled from the
   reference or black. Used by `align_to_reference` (subtraction), islands
-  (seg map → surface/canvas), layerpack (masks → surface frame). Photos *into* a canvas are the other direction:
+  (seg map → surface/canvas), pack (masks → surface frame). Photos *into* a canvas are the other direction:
   `conform_to_size` (cover-crop + resize). Plain resizes remain only where
   the mapping really is a raster scale (surface/canvas → pack/projector
   resolution). Measured on real keyframes: residual 4.1 px → 0.12–0.19 px.
@@ -279,16 +279,42 @@ with Xander 2026-10-15 (amends the Studio plan's S14).
   `conform=True` cover-crops them to the canvas — `conform=False` for
   the lit/ambient pair going into `rectify_surface`, which needs the whole frame.
 - **Fresh projects boot.** The engine refuses to start without a scene +
-  pack, so `build_layerpack` writes a starter `<project>/scene.json`
-  (`pack` → this pack, bpm 120, no bindings) when none exists — opened with
-  `"x"`, never overwriting one. It also carries each mask's `source_box`
+  pack, so `build_pack` writes a starter `<project>/scene.json`
+  (`pack` → this pack, bpm 120, no layers) when none exists. An existing
+  scene and its `.wzrd/design.scene.json` are repointed at the new pack, since
+  the scene's `pack` alone decides what the engine loads at boot and a rebuild
+  would otherwise silently show the old regions. Exception
+  (`tools.py::_repoint_scene`, pinned by `test.py region_edits`): if a layer's
+  selector names a region or group the new pack lacks, the scene is left alone
+  and `note` says so, because the engine refuses such a scene at boot. It also carries each mask's `source_box`
   (from the `islands.json` beside it) into `pack.json` (contract:
   [render-engine.md](render-engine.md) §2.2).
 - **`extract_color_regions` outputs:** `region_mask` is the full-canvas mask
-  (what `build_layerpack` takes); `region_crop_mask` / `region_surface_image`
+  (what `build_pack` takes); `region_crop_mask` / `region_surface_image`
   are cut to the region's box (TextureFlow `diffusion_mask`, Nano Banana
   reference). Before 2026-10-10 `region_mask` pointed at the crop, so packs
   built from it stretched crops over the whole canvas.
+- **`edit_regions`** fixes a run by hand (`merge`, `fill_holes`, `split`,
+  `remove`, `restore`). `islands.json` always lists the current regions, because
+  the build reads each mask's `source_box` from it; replaced entries go to its
+  `retired` list and their files stay, so `restore` undoes any edit, and new file
+  names mean a webview never shows a cached mask. A fill never takes pixels
+  another region holds, or the additive overlap would double the light there.
+  "Hole" means an unclaimed patch this region makes up at least half the outline
+  of: holes at the canvas edge count (the kasbah test map has them), which
+  `binary_fill_holes`-style filling misses, and the sky doesn't.
+- **Groups ride a rebuild, labels don't.** Groups live in the pack's
+  `identity.json`, never `pack.json` (a rebuild rewrites that, into a fresh
+  timestamped folder). `build_pack` copies the show's current groups into the
+  new pack (`_carry_groups`, members that no longer exist dropped) but not
+  labels: the wizard's new ones must win. A manifest group removed in the UI
+  is stored as a `[]` tombstone so it stays gone. The engine refuses
+  `identity.setGroups` removal of a group a design or live scene still names
+  (a scene naming a missing group fails to load, at the next boot too).
+- **Old shows load forever** through `compat.py` (pack `layers` = regions, scene
+  `bindings` = layers, selector `id`/`tag` = `region`/`group`, a tags file's
+  per-mask `layers` key = `regions`): every Python reader of a pack or scene goes
+  through it; everything that writes a scene writes the new keys.
 
 ## The hub, the media library and render records (Studio H1)
 
@@ -438,6 +464,8 @@ them — and `find_renders`, the score-aware render search — were removed;
 `textureflow` and `run-sheet` teach the loop: selection → `wait=false` +
 `jobs` → `check_frames`.
 
+**Network outages** (`netwait.py`): a render whose connection drops stays a running job, shows "waiting for internet" (`net_wait_s` on the job, in memory, so only the process running it reports it) and resumes by itself. What "resume" means depends on the backend, and that is the point of the module. FAL, Modal and the desktop server hold a remote job, so re-asking is free and the result is still there: a 60 min budget. Google has no job (`generate_content` is one request/response; the Batch API can poll but runs on a 24 h window), so a reply lost mid-flight is gone and the request is sent again: a 15 min budget, at most 3 re-sends once it may have been billed (the SDK adds one internal retry per attempt), while connect failures with the network down are free and uncounted. Traps: FAL must never re-submit on a connection error, that buys a second video; the Google client needs its per-attempt timeout, or a silently dead socket hangs the job forever. Pinned by `test.py netwait`.
+
 **Spend cap** (`jobs.py`): daily and global, default $20/day
 (`settings.daily_cap_usd`; set in the app through `/api/spend`). Today = local midnight on, the sum of `est_usd` over
 `jobs` — a running job counts with its pre-estimate (`check_spend` writes
@@ -451,11 +479,18 @@ $0.03 without upscales (recorded: billed container seconds × the endpoint GPU's
 Prices: [hosted-models.md](hosted-models.md). `project.json`'s old
 `spend_cap_usd` is ignored.
 
-**`region=<layer id>`** on `nano_banana`, `kling_*`, `texture_flow`,
-`to_hap`: `provenance.region_meta` looks the id up in the pack the call's
-project's `scene.json` points at (else the newest `packs/*/pack.json`) and
-records its `source_box` (else `bbox`). Unknown id or no pack → refused
-before any spend.
+**`region=<target>`** on `nano_banana`, `kling_*`, `texture_flow`,
+`to_hap`, where a target is `<region id>` or `group:<group id>` (the same string
+in render records and `decks.json` row keys; region ids can't contain `:`):
+`provenance.region_meta` looks it up in the pack the call's project's
+`scene.json` points at (else the newest `packs/*/pack.json`) and records the
+box: a region's `source_box` (else `bbox`), or a group's union of its members'
+boxes padded to the closest Nano Banana native aspect (`provenance.group_box`;
+render-core's `pack::native_aspect_box` is the same rule, both assert the same
+test vectors, so change them together). `region_inputs` for a group cuts the
+union of member masks and the surface (black outside it) to that box. Unknown
+target or no pack → refused before any spend. Changing a group's members moves
+its box, so clips already rendered for it no longer line up: re-render.
 
 ## Playable clips (Studio S8)
 
@@ -525,7 +560,7 @@ D16: the default is what a Finder-launched app sees). Code:
 |---|---|
 | `server.py` | FastMCP instance, `tool()` stack, config gate, module imports, instructions (preamble + `_JOB_MAP`) |
 | `skill_catalog.py` / `skill_tools.py` | skills scan + index / `load_skill`, resources provider, prompts |
-| `tools.py` | wzrd wrappers: `subtract_background_video`, the app-only setup steps (`rectify_surface`, `extract_color_regions`, `build_layerpack`), `texture_flow` |
+| `tools.py` | wzrd wrappers: `subtract_background_video`, the app-only setup steps (`rectify_surface`, `extract_color_regions`, `build_pack`), `texture_flow` |
 | `media_tools.py` | `view_media` (downscaled images; one contact sheet per video), `concat_videos` (→ `wzrd/concat.py`), `to_hap` / `extract_frames` + the C3 clip helpers (→ `wzrd/clips.py`), `check_frames` (→ `wzrd/check_frames.py`: numeric clip QC — flash rate, loop seam, haze, lit share, still-vs-surface shift; thresholds and their reasons in the module docstring) |
 | `google_tools.py`, `fal_tools.py` | hosted models — [hosted-models.md](hosted-models.md) |
 | `engine_tools.py` | engine authoring slice — [render-engine.md](render-engine.md) §2.7 |
@@ -534,10 +569,12 @@ D16: the default is what a Finder-launched app sees). Code:
 | `_text_result.py`, `_log.py`, `_keepalive.py` | result encoding; logging/errors/timing + call scope, injected params, job rows, record hook; 15 s progress pings during remote calls (all paid tools, TextureFlow included) |
 | `hub.py` | the hub: `hub.lock`, idle exit, trash flusher, `/api/*` routes |
 | `library.py` | media root + roots + selection, `library.db` schema/migrations, indexing, labels, move/rename, soft delete + trash, generator output routing (`dest`) |
+| `compat.py` | read old packs and scenes under the new words (see above) |
 | `identity.py` | fingerprint, the embedded `wzrd` tag (read/write), probe, thumbnails, ULIDs |
+| `netwait.py` | keep a render alive through a network outage (`through_outages`) |
 | `jobs.py` | job rows, status (lost = no `ended` + dead pid), ETA, estimators, `wait=false` detach + cancel, the daily spend cap |
 | `studio_tools.py` | the agent's view of the Studio: `jobs`, `studio_selection` |
-| `provenance.py` | render records for every output (`record_outputs`), legacy sidecar reads, `region=` → pack layer box |
+| `provenance.py` | render records for every output (`record_outputs`), legacy sidecar reads, `region=` → region/group box |
 | `recipe_tools.py` | style recipe library: `list_recipes`, `save_recipe`, `apply_recipe` (the `texture_flow(recipe=)` merge) |
 | `tf_spec.py`, `textureflow_spec.json` | TextureFlow's published arg spec: cache → committed snapshot, background refresh from the app's `spec()`, the generated `texture_flow` params/docs, unknown-arg checks — [textureflow.md](textureflow.md) |
 | `textureflow_local.py`, `tf_queue.py`, `tf_eta.py`, `tf_eta_3090_samples.json` | TextureFlow's desktop client (wire contract v1 + the additive queue routes), the render queue (Modal lane, local view, moves, SSH start, re-adoption, progress) and the stage-time ETA model + its 3090 priors — [textureflow.md](textureflow.md) |

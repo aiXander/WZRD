@@ -40,7 +40,7 @@ this builds (`test_results/layerpack/pack/`), and without it the engine
 exits on a missing pack:
 
 ```bash
-uv run python test.py layerpack
+uv run python test.py pack
 ```
 
 Then, from `**render-core/**` (all paths below are relative to this
@@ -79,7 +79,7 @@ list; the rest are `--pack`, `--effects`, `--display`, `--windowed`,
 `--no-osc`, `--osc-addr`, `--ws-addr`, `--frame-cap-hz` (default 240, `0`
 disables the cap).
 
-The layer-pack path is read from `scene.json`'s `pack` field (resolved
+The pack path is read from `scene.json`'s `pack` field (resolved
 relative to the scene file). Override with `--pack`.
 
 Project-local effects (D15) are picked up automatically from
@@ -121,7 +121,7 @@ The prelude exposes:
 - `state.audio_low/mid/high` (post-autoscale into ~[0,1])
 - `state.onset_low/mid/high` (decaying envelopes off OSC triggers)
 - `state.resolution`
-- `sample_mask(uv)` — re-sample the layer's mask at any UV (spatial effects)
+- `sample_mask(uv)` — re-sample the region's mask at any UV (spatial effects)
 
 
 
@@ -183,8 +183,8 @@ in the audio server's own browser UI — `render-core` is a passive sink.
 
 In:
 
-- Layer pack loader → single `Texture2DArray<R8>` (256-slice hard cap, D4).
-- Strict `scene.json` parser with stable binding ids for hot-reload (§4.2).
+- Pack loader → single `Texture2DArray<R8>` (256-slice hard cap, D4).
+- Strict `scene.json` parser with stable layer ids for hot-reload (§4.2).
 - Driver bus: clock, audio (OSC ingest from external feature server),
 `ui.slider` (live values written by `param.set`, persisted in `session.json`).
 - Effect catalog: `tint`, `hueCycle`, `flash`, `wobble`.
@@ -203,29 +203,29 @@ socket) and the `wzrd_mcp` authoring tools.
 Still out:
 
 - Slow-path FBO routing for `layerRef` consumers (D5) — parsed, not executed.
-- `post` bindings — parsed, not executed.
+- `post` layers — parsed, not executed.
 - Video paths: HAP, hardware-decoded H.264/HEVC (roadmap §5.9).
 
 
 
 ## Example
 
-Two scenes ship here, both targeting the layer pack built by
-`uv run python test.py layerpack` (`test_results/layerpack/pack/`, 1376×768:
+Two scenes ship here, both targeting the pack built by
+`uv run python test.py pack` (`test_results/layerpack/pack/`, 1376×768:
 `test_imgs/segmap.jpeg` over the photo it was drawn from,
 `test_imgs/aligned.jpg`). Its five regions are named after that photo (a
 Moroccan kasbah wall) —
 `background`, `main_facade`, `left_tower`, `right_wing`, `base_wall`, with
-a `towers` group and `facade` / `tower` / `wall` tags — because those ids
+a `towers` group and `facade` / `tower` / `wall` groups — because those ids
 are what a scene selects on and what the operator reads in the inspector.
-The names are authored in `test.py::test_layerpack`'s tags file; without a
+The names are authored in `test.py::test_pack`'s tags file; without a
 tags entry a region falls back to its islands mask stem
-(`region_mask_003_color_fefd00`), which is unusable in a binding list:
+(`region_mask_003_color_fefd00`), which is unusable in a region list:
 
 - `examples/phase3_smoke.scene.json` — the showcase: one generative
 project-local effect per region (`silk` facade, `embers` tower, `contours`
 wing, `scanwave` wall; background left dark), each lightly audio-reactive.
-The same four bindings are `fixture-a`'s scene
+The same four layers are `fixture-a`'s scene
 (`wzrd-app/scripts/fixture_projects.py`). `examples/effects/` also holds
 older demos (`bloom`, `drift`, `flow_noise`, `vbars`).
 - `examples/tint_smoke.scene.json` — minimal `tint`-only scene; the
@@ -233,7 +233,7 @@ fastest way to confirm the pack loads and the compositor is alive.
 
 ```bash
 # 1. Build the pack first (from the repo root, one-time):
-uv run python test.py layerpack
+uv run python test.py pack
 
 # 2. Optional — audio features over OSC (separate repo):
 cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server --open
@@ -246,7 +246,7 @@ cargo run -- --scene examples/phase3_smoke.scene.json --windowed
 Edit any of these and the projector window updates within one frame budget
 on save:
 
-- `examples/phase3_smoke.scene.json` — tweak params, change bindings, swap effects.
+- `examples/phase3_smoke.scene.json` — tweak params, change layers, swap effects.
 - `examples/effects/<name>/shader.wgsl` — edit the user shader.
 - `examples/effects/<name>/descriptor.json` — change the input slot layout.
 

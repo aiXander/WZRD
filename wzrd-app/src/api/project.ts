@@ -96,7 +96,7 @@ export type RectifyResult = {
 };
 export const rectifySurface = (args: RectifyArgs) => runTool<RectifyResult>('rectify_surface', args);
 
-export type Region = {
+export type ExtractedRegion = {
   region_mask: string;
   region_crop_mask?: string;
   region_surface_image?: string;
@@ -105,7 +105,9 @@ export type Region = {
   color?: string;
   area_fraction?: number;
 };
-export type RegionsResult = { regions: Region[]; regions_dir: string; metadata_path: string | null };
+export type RegionsResult = { regions: ExtractedRegion[]; regions_dir: string; metadata_path: string | null };
+/** `edit_regions`: `changed` false = nothing to do (no holes, one piece). */
+export type RegionsEdit = RegionsResult & { changed: boolean };
 
 // ---------- prompt templates (contract P1) ----------
 

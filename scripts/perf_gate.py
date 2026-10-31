@@ -137,10 +137,10 @@ def build() -> None:
 
 
 def ensure_pack() -> None:
-    if (PACK / "pack.json").exists():
+    if (PACK / "surface_lit.png").exists():  # also rebuilds packs that predate prepare-preview's lit photo
         return
-    print("· building the example layer pack (test.py layerpack)", flush=True)
-    sh(["uv", "run", "python", "test.py", "layerpack"], cwd=REPO)
+    print("· building the example pack (test.py pack)", flush=True)
+    sh(["uv", "run", "python", "test.py", "pack"], cwd=REPO)
 
 
 def ensure_clips() -> None:
@@ -357,11 +357,12 @@ def judge(name: str, sc: dict, med: dict, spread: dict, base: dict | None) -> li
 # ------------------------------------------------------------------------------------------------- capacity
 
 def capacity(sc_path: Path, sc: dict, runs_tag: str) -> tuple[int, str]:
-    """Largest N clip bindings with headroom ≥ 0 and no stale frames (doubling, then bisect)."""
+    """Largest N clip layers with headroom ≥ 0 and no stale frames (doubling, then bisect)."""
     template = json.loads((sc_path.parent / sc["scene"]).read_text())
     scene_dir = (sc_path.parent / sc["scene"]).resolve().parent
-    proto = template["bindings"][0]
-    layers = ["main_facade", "left_tower", "right_wing", "base_wall"]
+    # perf/ scenes keep the old `bindings` on purpose: they pin the read aliases.
+    proto = template.pop("bindings", template.get("layers"))[0]
+    regions = ["main_facade", "left_tower", "right_wing", "base_wall"]
     cap_dir = WORK / "capacity"
     cap_dir.mkdir(parents=True, exist_ok=True)
     limit = (sc.get("gate") or {}).get("capacity", {}).get("max", 64)
@@ -370,14 +371,14 @@ def capacity(sc_path: Path, sc: dict, runs_tag: str) -> tuple[int, str]:
     def ok(n: int) -> bool:
         if n in tried:
             return tried[n][0]
-        binds = []
+        layers = []
         for i in range(n):
-            bnd = json.loads(json.dumps(proto))
-            bnd["id"] = f"clip_{i:02d}"
-            bnd["select"] = {"id": layers[i % len(layers)]}
-            bnd["params"]["image"]["clip"] = str((MEDIA / f"clip_{i % CLIP_FILES}.mov").resolve())
-            binds.append(bnd)
-        scene = {**template, "pack": str((scene_dir / template["pack"]).resolve()), "bindings": binds}
+            layer = json.loads(json.dumps(proto))
+            layer["id"] = f"clip_{i:02d}"
+            layer["select"] = {"region": regions[i % len(regions)]}
+            layer["params"]["image"]["clip"] = str((MEDIA / f"clip_{i % CLIP_FILES}.mov").resolve())
+            layers.append(layer)
+        scene = {**template, "pack": str((scene_dir / template["pack"]).resolve()), "layers": layers}
         (cap_dir / f"clips-{n}.scene.json").write_text(json.dumps(scene, indent=1))
         scen = {k: v for k, v in sc.items() if k != "gate"}
         scen["scene"] = f"clips-{n}.scene.json"
@@ -527,7 +528,7 @@ def main() -> int:
             n, why = capacity(path, sc, f"{stamp}-{name}")
             limit = gate["capacity"].get("max", 64)
             held = f"≥ {n} (the search cap)" if n >= limit else str(n)
-            info.append(f"capacity-clips (info): this machine holds {held} 1080p HAP clip bindings with headroom ≥ 0 "
+            info.append(f"capacity-clips (info): this machine holds {held} 1080p HAP clip layers with headroom ≥ 0 "
                         f"and no stale frames ({CLIP_FILES} files reused, so mostly page-cache I/O)"
                         + (f" — first miss: {why}" if why and n < limit else ""))
             continue

@@ -3,7 +3,7 @@
 Every tool used to write into `/tmp` and then hand the file to
 `file_io.upload()`, which pushed it to S3 and returned a public URL. That made
 the offline pipeline unusable without cloud credentials, and left the engine
-unable to consume its own layer packs (render-core reads masks off local disk).
+unable to consume its own packs (render-core reads masks off local disk).
 
 Here, outputs land in a **project folder** on this machine and tools return
 absolute local paths. Since `file_io.resolve_input()` already accepts local
@@ -22,7 +22,7 @@ Layout — the fixed folder map (`LAYOUT`, show-setup G4; created lazily)::
       styles/             style images for this show
       generated/          dest="project" generator outputs, subtraction stills
       video/              processed video (subtract / reproject / simulate)
-      packs/<pack>/       layer packs (pack.json + masks/ + references/)
+      packs/<pack>/       packs (pack.json + masks/ + references/)
       prompts/<kind>/     this show's prompt templates (`prompts.py`, P1)
       effects/            project-local WGSL effects   <- render-core convention
                           (a new show starts with a copy of library/effects/)
@@ -83,7 +83,7 @@ LAYOUT: dict[str, str] = {
     STYLES: "style images for this show",
     GENERATED: 'generator outputs sent here with dest="project", subtraction stills',
     VIDEO: "processed video (subtraction, reprojection, simulated views)",
-    PACKS: "layer packs the engine loads (pack.json + masks/)",
+    PACKS: "packs the engine loads (pack.json + masks/)",
     PROMPTS: "this show's prompt templates (<kind>/<name>.json)",
     EFFECTS: "project-local WGSL clip effects",
 }

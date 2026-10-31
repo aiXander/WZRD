@@ -64,12 +64,12 @@ export type FrameStats = {
   presenting?: boolean;
 };
 export type DriverRow = {
-  binding_id: string;
+  layer_id: string;
   param_name: string;
   source: string;
   value: number;
   affects: number;
-  /** §5.5 — a live param.set {binding,param} override is pinning this param. */
+  /** §5.5 — a live param.set {layer,param} override is pinning this param. */
   overridden?: boolean;
 };
 export type Masters = {
@@ -90,7 +90,7 @@ export type TransportPayload = {
   live: { bpm: number; beats: number };
   design: { bpm: number; beats: number };
 };
-/** binding → param → value: a leg's §5.5 override table, incl. the reserved
+/** layer → param → value: a leg's §5.5 override table, incl. the reserved
  *  layer-mixer keys `@opacity` / `@mute` / `@solo`. */
 export type OverrideTable = Record<string, Record<string, number>>;
 /** `effect.describe` input descriptor. */
@@ -175,7 +175,7 @@ export interface Store {
   // pins + the layer mixer). Writes land here first, the engine follows.
   overrides: Record<LegName, OverrideTable>;
   setOverrides: (leg: LegName, t: OverrideTable) => void;
-  patchOverride: (leg: LegName, binding: string, param: string, value: number | null) => void;
+  patchOverride: (leg: LegName, layer: string, param: string, value: number | null) => void;
 
   catalog: Catalog;
   setCatalog: (c: Catalog) => void;
@@ -254,22 +254,32 @@ export interface Store {
   hotReloadHistory: HotReload[];
   appendHotReload: (h: HotReload) => void;
 
-  // selected binding (Phase 4.2 inspector)
-  selectedBindingId: string | null;
-  setSelectedBindingId: (id: string | null) => void;
-
-  // binding the pointer is currently over in the inspector. Transient, and
-  // the mirror of the canvas's own hover: the surface highlights whichever
-  // regions this binding's selector resolves to, so "which region am I
-  // editing?" is answered by looking, not by reading an id.
-  hoveredBindingId: string | null;
-  setHoveredBindingId: (id: string | null) => void;
-
-  // selected *layer* (surface canvas region) — distinct from bindings: a
-  // layer is a mask region in the pack; a binding is a scene entry whose
-  // selector may resolve to several layers.
+  // selected layer (Phase 4.2 inspector)
   selectedLayerId: string | null;
   setSelectedLayerId: (id: string | null) => void;
+
+  // layer the pointer is currently over in the inspector. Transient, and
+  // the mirror of the canvas's own hover: the surface highlights whichever
+  // regions this layer's selector resolves to, so "which region am I
+  // editing?" is answered by looking, not by reading an id.
+  hoveredLayerId: string | null;
+  setHoveredLayerId: (id: string | null) => void;
+
+  // selected region of the surface map — distinct from the selected layer: a
+  // region is a mask in the pack; a layer is a scene entry whose selector
+  // may resolve to several regions.
+  selectedRegionId: string | null;
+  setSelectedRegionId: (id: string | null) => void;
+  // Prepare's Groups section: the selected group row (⇧-click then edits its
+  // members) and, with no group selected, the regions ⇧-clicked into a set.
+  selectedGroupId: string | null;
+  setSelectedGroupId: (id: string | null) => void;
+  regionSet: string[];
+  setRegionSet: (ids: string[]) => void;
+  // A group on the wall changed members: only a TAKE shows it, and the scene JSON
+  // doesn't differ, so this arms TAKE.
+  groupsPending: boolean;
+  setGroupsPending: (pending: boolean) => void;
 
   // §5.10 reverse-sync: the last agent-authored change re-pulled into this
   // store. Non-null means the store scene came from the agent and is not
@@ -320,9 +330,12 @@ const PROJECT_INITIAL = {
   alignmentError: null,
   selectedHandle: null,
   preview: null,
-  selectedBindingId: null,
-  hoveredBindingId: null,
   selectedLayerId: null,
+  hoveredLayerId: null,
+  selectedRegionId: null,
+  selectedGroupId: null,
+  regionSet: [],
+  groupsPending: false,
   agentEdit: null,
 } satisfies Partial<Store>;
 
@@ -368,14 +381,14 @@ export const useStore = create<Store>((set) => ({
 
   overrides: { live: {}, design: {} },
   setOverrides: (leg, t) => set((s) => ({ overrides: { ...s.overrides, [leg]: t } })),
-  patchOverride: (leg, binding, param, value) =>
+  patchOverride: (leg, layer, param, value) =>
     set((s) => {
       const table = { ...s.overrides[leg] };
-      const row = { ...(table[binding] ?? {}) };
+      const row = { ...(table[layer] ?? {}) };
       if (value == null) delete row[param];
       else row[param] = value;
-      if (Object.keys(row).length) table[binding] = row;
-      else delete table[binding];
+      if (Object.keys(row).length) table[layer] = row;
+      else delete table[layer];
       return { overrides: { ...s.overrides, [leg]: table } };
     }),
 
@@ -459,14 +472,20 @@ export const useStore = create<Store>((set) => ({
       return { hotReloadHistory: next };
     }),
 
-  selectedBindingId: null,
-  setSelectedBindingId: (id) => set({ selectedBindingId: id }),
-
-  hoveredBindingId: null,
-  setHoveredBindingId: (id) => set({ hoveredBindingId: id }),
-
   selectedLayerId: null,
   setSelectedLayerId: (id) => set({ selectedLayerId: id }),
+
+  hoveredLayerId: null,
+  setHoveredLayerId: (id) => set({ hoveredLayerId: id }),
+
+  selectedRegionId: null,
+  setSelectedRegionId: (id) => set({ selectedRegionId: id }),
+  selectedGroupId: null,
+  setSelectedGroupId: (id) => set({ selectedGroupId: id }),
+  regionSet: [],
+  setRegionSet: (ids) => set({ regionSet: ids }),
+  groupsPending: false,
+  setGroupsPending: (pending) => set({ groupsPending: pending }),
 
   agentEdit: null,
   setAgentEdit: (e) => set({ agentEdit: e }),

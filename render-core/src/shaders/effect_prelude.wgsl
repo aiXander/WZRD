@@ -33,11 +33,11 @@ struct FrameState {
 struct LayerParams {
     slice: u32,
     effect_id: u32,
-    // §5.2 per-layer identity — position of this pass within its binding's
-    // resolved selection, plus a stable per-layer random and uv geometry.
-    layer_index: u32,
-    layer_count: u32,
-    layer_seed: f32,
+    // §5.2 per-region identity — position of this pass within its layer's
+    // resolved selection, plus a stable per-region random and uv geometry.
+    region_index: u32,
+    region_count: u32,
+    region_seed: f32,
     // Operator layer fader (0..1) — the `@opacity`/`@mute`/`@solo` override
     // trio folded into one scalar by the compositor. Applied by `fs_main`
     // after `effect()` returns, so user WGSL never has to honour it.
@@ -49,7 +49,7 @@ struct LayerParams {
     // 4 colour slots.
     params_c: array<vec4<f32>, 4>,
     // Gig plan C5 image placement: the uv rect the image is stretched into
-    // (min_x, min_y, max_x, max_y) — the layer's source box under
+    // (min_x, min_y, max_x, max_y) — the region's source box under
     // "region", the whole canvas under "canvas".
     image_box: vec4<f32>,
     // (bound 0|1, encoding 0 = sRGB-decoded RGBA (straight alpha) | 1 =
@@ -61,7 +61,7 @@ struct LayerParams {
 @group(0) @binding(1) var mask_sampler: sampler;
 @group(0) @binding(2) var<uniform> state: FrameState;
 @group(0) @binding(3) var<uniform> layer: LayerParams;
-// The binding's `image` input (a HAP clip frame or a still). Passes without
+// The layer's `image` input (a HAP clip frame or a still). Passes without
 // one bind a 1×1 transparent texture, so `sample_image` is always legal.
 @group(0) @binding(4) var image_tex: texture_2d<f32>;
 @group(0) @binding(5) var image_sampler: sampler;
@@ -81,21 +81,29 @@ fn c_param(i: u32) -> vec4<f32> {
     return layer.params_c[i];
 }
 
-// §5.2 per-layer identity accessors. One binding over N layers gets a
+// §5.2 per-region identity accessors. One layer over N regions gets a
 // distinct value per pass, so a single effect can vary organically across
 // its selection instead of animating in lockstep:
-//   - `phase += layer_seed()` desynchronizes N copies of a cycle for free
-//     (seed is a stable hash of the layer *id* — survives re-segmentation);
-//   - `layer_index()` / `layer_count()` support ordered ramps/cascades;
-//   - `layer_centroid()` / `layer_bbox()` locate the region for radial
+//   - `phase += region_seed()` desynchronizes N copies of a cycle for free
+//     (seed is a stable hash of the region *id* — survives re-segmentation);
+//   - `region_index()` / `region_count()` support ordered ramps/cascades;
+//   - `region_centroid()` / `region_bbox()` locate the region for radial
 //     blooms, distance falloffs, per-region uv normalization.
-fn layer_seed() -> f32 { return layer.layer_seed; }
-fn layer_index() -> u32 { return layer.layer_index; }
-fn layer_count() -> u32 { return layer.layer_count; }
-fn layer_centroid() -> vec2<f32> { return layer.centroid_uv; }
-fn layer_bbox() -> vec4<f32> { return layer.bbox_uv; }
+fn region_seed() -> f32 { return layer.region_seed; }
+fn region_index() -> u32 { return layer.region_index; }
+fn region_count() -> u32 { return layer.region_count; }
+fn region_centroid() -> vec2<f32> { return layer.centroid_uv; }
+fn region_bbox() -> vec4<f32> { return layer.bbox_uv; }
 
-// Re-sample this layer's mask at an arbitrary UV. Useful for spatial
+// The old names of the accessors above. They stay forever: every existing
+// show's shaders call them.
+fn layer_seed() -> f32 { return region_seed(); }
+fn layer_index() -> u32 { return region_index(); }
+fn layer_count() -> u32 { return region_count(); }
+fn layer_centroid() -> vec2<f32> { return region_centroid(); }
+fn layer_bbox() -> vec4<f32> { return region_bbox(); }
+
+// Re-sample this region's mask at an arbitrary UV. Useful for spatial
 // effects (wobble, displacement) that need to test whether a *displaced*
 // pixel falls inside the semantic region. Calling it makes the effect
 // full-canvas (§2.4 output bounds) unless its descriptor declares
@@ -106,7 +114,7 @@ fn sample_mask(uv: vec2<f32>) -> f32 {
     return textureSampleLevel(mask_atlas, mask_sampler, uv, i32(layer.slice), 0.0).r;
 }
 
-// Sample the binding's `image` input at canvas uv. Returns premultiplied
+// Sample the layer's `image` input at canvas uv. Returns premultiplied
 // RGBA, transparent outside the image's placement box (and everywhere when
 // no image is bound). Uses an explicit LOD so it is legal in non-uniform
 // control flow — call it from any branch, at any displaced uv.

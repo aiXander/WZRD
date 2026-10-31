@@ -17,19 +17,19 @@ pub const SCENE_VERSION: u32 = 1;
 #[derive(Debug, Clone, Deserialize)]
 pub struct SceneFile {
     pub version: u32,
-    /// Path to the layer pack directory. Resolved relative to the scene file.
+    /// Path to the pack directory. Resolved relative to the scene file.
     pub pack: String,
     /// Transport state. Used by `clock.*` drivers in Phase 3 (currently parsed
     /// but not consumed).
     #[serde(default)]
     #[allow(dead_code)]
     pub transport: TransportSpec,
-    #[serde(default)]
-    pub bindings: Vec<BindingSpec>,
+    #[serde(default, alias = "bindings")]
+    pub layers: Vec<LayerSpec>,
     /// Post-fx stack. Parsed for forward compatibility; ignored in Phase 2.
     #[serde(default)]
     #[allow(dead_code)]
-    pub post: Vec<BindingSpec>,
+    pub post: Vec<LayerSpec>,
     /// 3×3 homography stored row-major; `None` = identity.
     #[serde(default, rename = "projectorCalibration")]
     pub projector_calibration: Option<[[f32; 3]; 3]>,
@@ -47,7 +47,7 @@ fn default_bpm() -> f32 {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct BindingSpec {
+pub struct LayerSpec {
     pub id: String,
     pub select: SelectorSpec,
     pub effect: EffectRef,
@@ -55,28 +55,33 @@ pub struct BindingSpec {
     pub params: serde_json::Value,
 }
 
-/// Layer selector. Exactly one of `all` / `id` / `tag` / `group` must be
-/// set (validated in [`resolve_selector`]). The optional `pick` narrows the
-/// resolved set to a single member (§5.2) — statically at scene load or
-/// re-picked on a transport-locked cycle.
+/// Layer selector. Exactly one of `all` / `region` / `group` must be set
+/// (validated in [`resolve_selector`]); `id` is a read alias of `region` and
+/// `tag` of `group`, kept forever for old files (setting both of a pair is a
+/// duplicate-field parse error).
+/// The optional `pick` narrows the resolved set to a single member (§5.2) —
+/// statically at scene load or re-picked on a transport-locked cycle. `merge`
+/// instead makes the whole set one surface (see the compositor's
+/// `merged_surface`): one member passes through untouched, and it can't
+/// combine with `pick` or a single `region`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SelectorSpec {
     #[serde(default)]
     pub all: Option<bool>,
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub tag: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "id")]
+    pub region: Option<String>,
+    #[serde(default, alias = "tag")]
     pub group: Option<String>,
     #[serde(default)]
     pub pick: Option<PickSpec>,
+    #[serde(default)]
+    pub merge: bool,
 }
 
 /// §5.2 `pick` — choose one member of the resolved selection. Deterministic:
-/// the choice is a pure hash of (binding id, pick cycle), where the cycle
+/// the choice is a pure hash of (layer id, pick cycle), where the cycle
 /// derives from transport time, so identical runs (and the §5.6 design/live
-/// legs) pick identical layers.
+/// legs) pick identical regions.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PickSpec {
     pub mode: PickMode,
@@ -93,7 +98,7 @@ pub struct PickSpec {
 pub enum PickMode {
     /// Re-pick one member each time the rate driver wraps.
     RandomEach,
-    /// Pick once at scene load (stable across runs for the same binding id).
+    /// Pick once at scene load (stable across runs for the same layer id).
     RandomStatic,
 }
 
@@ -119,25 +124,39 @@ impl SceneFile {
                 SCENE_VERSION
             );
         }
-        // Stable binding ids are non-negotiable — they're the diff key for
+        // Stable layer ids are non-negotiable — they're the diff key for
         // hot-reload (§4.2, open uncertainty #9).
         let mut seen = std::collections::HashSet::new();
-        for b in &scene.bindings {
+        for b in &scene.layers {
             if b.id.is_empty() {
-                bail!("binding with empty id — every binding needs a stable id");
+                bail!("layer with empty id — every layer needs a stable id");
             }
             if !seen.insert(b.id.clone()) {
-                bail!("duplicate binding id {:?}", b.id);
+                bail!("duplicate layer id {:?}", b.id);
+            }
+            if b.select.merge && b.select.pick.is_some() {
+                bail!(
+                    "layer {:?}: `merge` lights every member as one surface and `pick` \
+                     lights one member — remove one of them",
+                    b.id
+                );
+            }
+            if b.select.merge && b.select.region.is_some() {
+                bail!(
+                    "layer {:?}: `merge` needs `group` or `all` — a single `region` is one \
+                     surface already, remove `merge`",
+                    b.id
+                );
             }
             if let Some(pick) = &b.select.pick {
                 match pick.mode {
                     PickMode::RandomEach if pick.rate.is_none() => bail!(
-                        "binding {:?}: pick mode \"random_each\" requires a `rate` \
+                        "layer {:?}: pick mode \"random_each\" requires a `rate` \
                          (e.g. {{ \"driver\": \"clock.bars\", \"n\": 4 }})",
                         b.id
                     ),
                     PickMode::RandomStatic if pick.rate.is_some() => bail!(
-                        "binding {:?}: pick mode \"random_static\" picks once at \
+                        "layer {:?}: pick mode \"random_static\" picks once at \
                          scene load — `rate` is meaningless here, remove it",
                         b.id
                     ),
@@ -154,7 +173,7 @@ impl SceneFile {
         Self::parse(&raw)
     }
 
-    /// Absolute path to the layer pack directory, anchored on the scene file.
+    /// Absolute path to the pack directory, anchored on the scene file.
     pub fn pack_dir(&self, scene_path: &Path) -> PathBuf {
         let candidate = Path::new(&self.pack);
         if candidate.is_absolute() {
@@ -170,48 +189,82 @@ impl SceneFile {
 
 /// Resolve a selector against a loaded pack into an ordered set of slice
 /// indices. Order is ascending slice index (pack manifest order) so blend
-/// behaviour — and §5.2 `layer_index` / pick indexing — is stable.
+/// behaviour — and §5.2 `region_index` / pick indexing — is stable.
 ///
 /// `pick` does NOT narrow the set here: the compositor builds passes for
 /// every member and toggles which one draws, so a re-pick is a flag flip,
 /// not a plan rebuild.
 pub fn resolve_selector(selector: &SelectorSpec, pack: &LoadedPack) -> Result<Vec<u32>> {
-    let mut slices: Vec<u32> = match (
-        &selector.all,
-        &selector.id,
-        &selector.tag,
-        &selector.group,
-    ) {
-        (Some(true), None, None, None) => (0..pack.layer_count).collect(),
-        (Some(false), None, None, None) => bail!("selector with `all: false` is meaningless"),
-        (None, Some(id), None, None) => vec![*pack
+    let mut slices: Vec<u32> = match (&selector.all, &selector.region, &selector.group) {
+        (Some(true), None, None) => (0..pack.region_count).collect(),
+        (Some(false), None, None) => bail!("selector with `all: false` is meaningless"),
+        (None, Some(id), None) => vec![*pack
             .id_to_slice
             .get(id)
-            .ok_or_else(|| anyhow!("selector references unknown layer id {:?}", id))?],
-        (None, None, Some(tag), None) => pack
-            .tag_to_slices
-            .get(tag)
-            .cloned()
-            .ok_or_else(|| anyhow!("selector references unknown tag {:?}", tag))?,
-        (None, None, None, Some(group)) => pack
+            .ok_or_else(|| anyhow!("selector references unknown region id {:?}", id))?],
+        (None, None, Some(group)) => pack
             .group_to_slices
             .get(group)
             .cloned()
             .ok_or_else(|| anyhow!("selector references unknown group {:?}", group))?,
-        _ => bail!("selector must set exactly one of `all` / `id` / `tag` / `group`"),
+        _ => bail!("selector must set exactly one of `all` / `region` / `group`"),
     };
     slices.sort_unstable();
     slices.dedup();
     Ok(slices)
 }
 
+/// Ids of the layers in a raw scene (either spelling of the key) whose selector
+/// names `group` (or its `tag` alias). Malformed JSON names nothing: the scene never loaded.
+pub fn layers_naming_group(raw: &str, group: &str) -> Vec<String> {
+    let Ok(scene) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    scene.get("layers")
+        .or_else(|| scene.get("bindings"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|b| b["select"]["group"] == group || b["select"]["tag"] == group)
+        .filter_map(|b| b["id"].as_str().map(str::to_string))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn layers_naming_group_finds_group_and_its_tag_alias() {
+        let raw = r#"{ "layers": [
+            { "id": "a", "select": { "group": "towers" } },
+            { "id": "b", "select": { "tag": "towers" } },
+            { "id": "c", "select": { "region": "towers" } }
+        ] }"#;
+        assert_eq!(layers_naming_group(raw, "towers"), ["a", "b"]);
+        assert_eq!(layers_naming_group(&raw.replace("layers", "bindings"), "towers"), ["a", "b"]);
+        assert!(layers_naming_group("not json", "towers").is_empty());
+    }
+
+    /// Old files load forever: `bindings` reads as `layers` and a selector's `id`
+    /// as `region`. A file naming both of a pair is refused, not silently resolved.
+    #[test]
+    fn old_scene_keys_read_as_the_new_ones() {
+        let scene = |list: &str, select: &str| {
+            format!(r#"{{ "version": 1, "pack": "p", "{list}": [{{ "id": "l", "select": {select}, "effect": "tint" }}] }}"#)
+        };
+        for (list, select) in [("bindings", r#"{ "id": "a" }"#), ("layers", r#"{ "region": "a" }"#)] {
+            let parsed = SceneFile::parse(&scene(list, select)).unwrap();
+            assert_eq!(parsed.layers[0].id, "l");
+            assert_eq!(parsed.layers[0].select.region.as_deref(), Some("a"));
+        }
+        let both = SceneFile::parse(&scene("layers", r#"{ "id": "a", "region": "a" }"#)).unwrap_err();
+        assert!(format!("{both:#}").contains("duplicate field"), "{both:#}");
+    }
+
     fn scene_with_select(select: &str) -> String {
         format!(
-            r#"{{ "version": 1, "pack": "p", "bindings": [
+            r#"{{ "version": 1, "pack": "p", "layers": [
                  {{ "id": "b1", "select": {select}, "effect": "tint", "params": {{}} }}
                ] }}"#
         )
@@ -224,7 +277,7 @@ mod tests {
                  "rate": { "driver": "clock.bars", "n": 4 } } }"#,
         ))
         .unwrap();
-        let pick = scene.bindings[0].select.pick.as_ref().unwrap();
+        let pick = scene.layers[0].select.pick.as_ref().unwrap();
         assert_eq!(pick.mode, PickMode::RandomEach);
         assert!(pick.rate.is_some());
     }
@@ -236,7 +289,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            scene.bindings[0].select.pick.as_ref().unwrap().mode,
+            scene.layers[0].select.pick.as_ref().unwrap().mode,
             PickMode::RandomStatic
         );
     }
@@ -262,8 +315,45 @@ mod tests {
 
     #[test]
     fn plain_selectors_still_parse() {
-        for select in [r#"{ "all": true }"#, r#"{ "id": "x" }"#, r#"{ "tag": "t" }"#, r#"{ "group": "g" }"#] {
+        for select in [r#"{ "all": true }"#, r#"{ "region": "x" }"#, r#"{ "tag": "t" }"#, r#"{ "group": "g" }"#] {
             SceneFile::parse(&scene_with_select(select)).unwrap();
+        }
+    }
+
+    /// Old scenes keep working: `tag` selects the group of that id (a pack's
+    /// tags fold into groups); naming both is refused, not silently resolved.
+    #[test]
+    fn tag_selects_the_group_of_that_id_and_refuses_both() {
+        let (dir, pack) = crate::pack::tests::fixture_pack(
+            "tag-alias",
+            serde_json::json!({
+                "version": 1, "projector_resolution": [8, 4],
+                "regions": [
+                    { "id": "a", "mask": "a.png", "tags": ["t"] },
+                    { "id": "b", "mask": "b.png" },
+                    { "id": "c", "mask": "c.png", "tags": ["t"] }
+                ]
+            }),
+        );
+        std::fs::remove_dir_all(dir).ok();
+        let scene = SceneFile::parse(&scene_with_select(r#"{ "tag": "t" }"#)).unwrap();
+        assert_eq!(resolve_selector(&scene.layers[0].select, &pack).unwrap(), vec![0, 2]);
+
+        let err = SceneFile::parse(&scene_with_select(r#"{ "tag": "t", "group": "t" }"#)).unwrap_err();
+        assert!(format!("{err:#}").contains("duplicate field"), "{err:#}");
+    }
+
+    #[test]
+    fn merge_is_valid_with_group_and_all_only() {
+        for select in [r#"{ "group": "g", "merge": true }"#, r#"{ "all": true, "merge": true }"#] {
+            assert!(SceneFile::parse(&scene_with_select(select)).unwrap().layers[0].select.merge);
+        }
+        for (select, says) in [
+            (r#"{ "group": "g", "merge": true, "pick": { "mode": "random_static" } }"#, "pick"),
+            (r#"{ "region": "x", "merge": true }"#, "needs `group` or `all`"),
+        ] {
+            let err = SceneFile::parse(&scene_with_select(select)).unwrap_err();
+            assert!(err.to_string().contains(says), "{err}");
         }
     }
 }

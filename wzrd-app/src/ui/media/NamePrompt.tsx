@@ -14,6 +14,8 @@ export function NamePrompt({
   suggestions,
   initial = '',
   title = 'Pin as…',
+  action = 'Pin',
+  placeholder,
   onSubmit,
   onClose,
 }: {
@@ -21,6 +23,8 @@ export function NamePrompt({
   suggestions: string[];
   initial?: string;
   title?: string;
+  action?: string;
+  placeholder?: string;
   onSubmit: (name: string) => void;
   onClose: () => void;
 }) {
@@ -53,14 +57,14 @@ export function NamePrompt({
               submit(name);
             }
           }}
-          placeholder={suggestions[0] ?? 'asset_name'}
+          placeholder={placeholder ?? suggestions[0] ?? 'asset_name'}
           className={
             'flex-1 min-w-0 h-7 bg-bg border rounded px-2 text-[12px] font-mono outline-none ' +
             (name && !ok ? 'border-bad/70' : 'border-line2 focus:border-deck/60')
           }
         />
         <Btn size="md" tone="deck" disabled={!ok} onClick={() => submit(name)}>
-          Pin
+          {action}
         </Btn>
       </div>
       {name && !ok && (

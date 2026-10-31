@@ -7,7 +7,7 @@
 //! `project.json`), `effects/`, `packs/`, `looks/` and the engine's design
 //! draft (`.wzrd/design.scene.json`). What it doesn't: media (`generated/`,
 //! `surfaces/`, …) — clips stay where they are and are **referenced**: a
-//! relative `"clip"` value anywhere in the copied JSON (C5 bindings in the
+//! relative `"clip"` value anywhere in the copied JSON (C5 layers in the
 //! scene, looks and the draft) is rewritten to the absolute path in the
 //! original show, so both shows play the same files. `decks.json` slots are
 //! absolute already (L6).
@@ -165,11 +165,12 @@ mod tests {
         std::fs::create_dir_all(src.join(".wzrd")).unwrap();
         std::fs::write(src.join("generated/a.mov"), b"clip").unwrap();
         std::fs::write(src.join("effects/glow/shader.wgsl"), b"// fx").unwrap();
-        let scene = json!({"bindings": [
+        let scene = json!({"layers": [
             {"id": "c", "params": {"image": {"clip": "generated/a.mov"}}},
             {"id": "d", "params": {"image": {"clip": "/abs/b.mov"}}}]});
         std::fs::write(src.join("show.scene.json"), scene.to_string()).unwrap();
-        std::fs::write(src.join("looks/drop.json"), scene.to_string()).unwrap();
+        // A look saved before the rename keeps the old key.
+        std::fs::write(src.join("looks/drop.json"), json!({"bindings": scene["layers"]}).to_string()).unwrap();
         std::fs::write(src.join("decks.json"), r#"{"schema":1}"#).unwrap();
         std::fs::write(src.join(".wzrd/design.scene.json"), scene.to_string()).unwrap();
         std::fs::write(src.join(".wzrd/scene_agent_latest.json"), "{}").unwrap();
@@ -177,10 +178,10 @@ mod tests {
         let dest = root.join("fork");
         fork(&src, &dest).unwrap();
         let abs = src.join("generated/a.mov").to_string_lossy().into_owned();
-        for f in ["show.scene.json", "looks/drop.json", ".wzrd/design.scene.json"] {
+        for (f, key) in [("show.scene.json", "layers"), ("looks/drop.json", "bindings"), (".wzrd/design.scene.json", "layers")] {
             let v: Value = serde_json::from_str(&std::fs::read_to_string(dest.join(f)).unwrap()).unwrap();
-            assert_eq!(v["bindings"][0]["params"]["image"]["clip"], json!(abs), "{f}");
-            assert_eq!(v["bindings"][1]["params"]["image"]["clip"], json!("/abs/b.mov"), "{f}");
+            assert_eq!(v[key][0]["params"]["image"]["clip"], json!(abs), "{f}");
+            assert_eq!(v[key][1]["params"]["image"]["clip"], json!("/abs/b.mov"), "{f}");
         }
         assert!(dest.join("effects/glow/shader.wgsl").is_file());
         assert!(dest.join("decks.json").is_file());
@@ -188,7 +189,7 @@ mod tests {
         assert!(!dest.join(".wzrd/scene_agent_latest.json").exists());
         // The original is untouched.
         let v: Value = serde_json::from_str(&std::fs::read_to_string(src.join("show.scene.json")).unwrap()).unwrap();
-        assert_eq!(v["bindings"][0]["params"]["image"]["clip"], json!("generated/a.mov"));
+        assert_eq!(v["layers"][0]["params"]["image"]["clip"], json!("generated/a.mov"));
         // A second fork onto the same name refuses; no temp folder is left.
         assert!(fork(&src, &dest).is_err());
         let leftovers = std::fs::read_dir(&root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')).count();

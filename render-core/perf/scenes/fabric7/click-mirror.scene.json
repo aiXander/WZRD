@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "pack": "../../packs/fabric7",
+  "transport": {
+    "bpm": 120
+  },
+  "bindings": [
+    {
+      "id": "fx_ceiling",
+      "select": {
+        "id": "ceiling"
+      },
+      "effect": "mirror",
+      "params": {}
+    }
+  ],
+  "post": []
+}

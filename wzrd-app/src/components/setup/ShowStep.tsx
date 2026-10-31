@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { projectInfo, runTool, type ProjectInfo } from '../../api/project';
 import { refreshProjectInfo } from '../../state/projectAssets';
-import { nextSetupStep, setNewShow, setSetupProject, setSetupStep, slugId, useSetup } from '../../state/setup';
+import { nextSetupStep, setSetupProject, setSetupStep, slugId, startNewShow, useSetup } from '../../state/setup';
 import { showName } from '../../state/hub';
 import { useStore } from '../../state/store';
 import { Lightbox } from '../../ui/media/Lightbox';
@@ -37,7 +37,7 @@ export function ShowStep({ info }: { info: ProjectInfo | null }) {
           <SectionTitle>Which show?</SectionTitle>
           <p className="text-[12px] text-fg2 -mt-2 leading-snug">
             Setup works on one show at a time. The wall keeps playing the open show
-            {open ? <> (<b className="text-fg">{open}</b>)</> : null} while you work here.
+            {open ? <> (<b className="text-fg">{open}</b>)</> : null} while you work here; the last step opens this one.
           </p>
           <div className="flex flex-wrap gap-1.5">
             {shows.map((name) => (
@@ -56,7 +56,7 @@ export function ShowStep({ info }: { info: ProjectInfo | null }) {
               </button>
             ))}
             <button
-              onClick={() => setNewShow(true)}
+              onClick={() => void startNewShow()}
               className={
                 'h-8 px-3 rounded-md border border-dashed text-[12px] font-medium ' +
                 (newShow ? 'bg-deck/20 border-deck/70 text-fg' : 'border-line2 text-fg2 hover:text-fg')
@@ -81,7 +81,7 @@ function SideHelp() {
         <li><b className="text-fg">Photos</b> — the lit photo (projector full white, room dark) and, if you can, the same shot with the room lit. No projector yet: one daylight photo will do.</li>
         <li><b className="text-fg">Surface</b> — crop the projector's throw (or a rectangle you place) out of the photo, straighten it, darken it. The run you're looking at is the one the next steps use.</li>
         <li><b className="text-fg">Segmentation</b> — Nano Banana paints the surface as flat colour regions.</li>
-        <li><b className="text-fg">Regions</b> — each colour becomes a mask; name them and build the layer pack.</li>
+        <li><b className="text-fg">Regions</b> — each colour becomes a mask; name and fix them, then build the pack, which opens the show.</li>
       </ol>
       <p className="text-[10px] text-fg3 leading-snug">
         Every step is a plain tool call, so an agent can run any of them too — its results show up here.

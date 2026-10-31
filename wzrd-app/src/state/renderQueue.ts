@@ -320,6 +320,7 @@ const STAGE_WORD: Record<string, string> = {
 
 /** "sampling 7/12", "upscaling", "downloading", "queued · #2", … */
 export function phaseText(j: Job, localState?: LocalState): string {
+  if (j.net_wait_s != null) return 'waiting for internet';
   const p = j.progress;
   if (j.status === 'queued') {
     if (p?.phase === 'waiting_backend') {

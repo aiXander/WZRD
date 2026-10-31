@@ -8,10 +8,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { autosaveSetEnabled, autosaveStatus, projectsList, type AutosaveStatus, type ProjectEntry } from '../api/ipc';
-import { openProject, restartEngine, restoreAutosave, saveProjectAs } from '../state/actions';
+import { deleteProject, openProject, restartEngine, restoreAutosave, saveProjectAs } from '../state/actions';
 import { relinkMissing, useDecks } from '../state/decks';
-import { openSetup } from '../state/setup';
+import { openSetup, startNewShow } from '../state/setup';
 import { useStore } from '../state/store';
+import { Modal } from '../ui/media/Modal';
 import { Popover } from '../ui/Popover';
 import { Btn, Dot } from '../ui/primitives';
 
@@ -29,6 +30,7 @@ export function ProjectMenu() {
   const running = useStore((s) => s.engineRunning);
   const anchor = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
+  const [deleting, setDeleting] = useState<ProjectEntry | null>(null);
 
   return (
     <>
@@ -45,12 +47,80 @@ export function ProjectMenu() {
         <span className="truncate font-medium">{project?.name || 'No project'}</span>
         <span className="text-fg3 text-[10px]">▾</span>
       </button>
-      {open && <ProjectList anchor={anchor.current} onClose={() => setOpen(false)} />}
+      {open && (
+        <ProjectList
+          anchor={anchor.current}
+          onClose={() => setOpen(false)}
+          onDelete={(p) => {
+            setOpen(false);
+            setDeleting(p);
+          }}
+        />
+      )}
+      {deleting && (
+        <DeleteProjectModal
+          project={deleting}
+          onDone={() => {
+            setDeleting(null);
+            setOpen(true);
+          }}
+        />
+      )}
     </>
   );
 }
 
-function ProjectList({ anchor, onClose }: { anchor: HTMLElement | null; onClose: () => void }) {
+/** Lives in ProjectMenu, not the list: the popover closes on any press outside
+ *  itself and paints above modals, so it closes first and reopens after. */
+function DeleteProjectModal({ project, onDone }: { project: ProjectEntry; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal
+      title={`Delete “${project.name}”?`}
+      onClose={onDone}
+      width={440}
+      height="auto"
+      closeOnBackdrop
+      footer={
+        <>
+          <div className="flex-1" />
+          <Btn size="sm" disabled={busy} onClick={onDone}>
+            Cancel
+          </Btn>
+          <Btn
+            size="sm"
+            tone="danger"
+            active
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              await deleteProject(project);
+              onDone();
+            }}
+          >
+            {busy ? 'Deleting…' : 'Move to Trash'}
+          </Btn>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-2 p-4 text-[12px] leading-snug text-fg2">
+        <p>This moves the whole show folder to the Trash, including any media inside it. You can put it back from the Trash in Finder.</p>
+        <p>Shows made from it with Save as… play clips from this folder, so those clips will go missing.</p>
+        <p className="text-[10px] text-fg3 break-all">{project.dir}</p>
+      </div>
+    </Modal>
+  );
+}
+
+function ProjectList({
+  anchor,
+  onClose,
+  onDelete,
+}: {
+  anchor: HTMLElement | null;
+  onClose: () => void;
+  onDelete: (p: ProjectEntry) => void;
+}) {
   const running = useStore((s) => s.engineRunning);
   const engineError = useStore((s) => s.engineError);
   const [list, setList] = useState<{ root: string; projects: ProjectEntry[] } | null>(null);
@@ -98,35 +168,50 @@ function ProjectList({ anchor, onClose }: { anchor: HTMLElement | null; onClose:
         {list?.projects.map((p) => {
           const isArmed = armed === p.scene_path;
           return (
-            <button
+            <div
               key={p.scene_path}
-              disabled={busy || p.current}
-              onClick={() => go(p)}
-              title={p.scene_path}
               className={
-                'flex items-center gap-2 px-2 py-1.5 rounded-md border text-left ' +
+                'group flex items-center rounded-md border ' +
                 (p.current
-                  ? 'border-transparent bg-panel2 cursor-default'
+                  ? 'border-transparent bg-panel2'
                   : isArmed
                   ? 'border-amber/70 bg-amber/10'
                   : 'border-transparent hover:bg-panel2')
               }
             >
-              <div className="min-w-0 flex-1">
-                <div className="text-[12px] font-medium truncate">{p.name}</div>
-                <div className="text-[10px] text-fg3 truncate">
-                  {isArmed
-                    ? 'Click again to open — the wall goes dark for a moment'
-                    : [p.in_root ? null : p.dir, ago(p.opened_ms)].filter(Boolean).join(' · ') || 'never opened here'}
+              <button
+                disabled={busy || p.current}
+                onClick={() => go(p)}
+                title={p.scene_path}
+                className={'flex flex-1 min-w-0 items-center gap-2 px-2 py-1.5 text-left ' + (p.current ? 'cursor-default' : '')}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12px] font-medium truncate">{p.name}</div>
+                  <div className="text-[10px] text-fg3 truncate">
+                    {isArmed
+                      ? 'Click again to open — the wall goes dark for a moment'
+                      : [p.in_root ? null : p.dir, ago(p.opened_ms)].filter(Boolean).join(' · ') || 'never opened here'}
+                  </div>
                 </div>
-              </div>
-              {p.current && (
-                <span className="flex items-center gap-1 text-[10px] text-fg2">
-                  <Dot tone={running ? 'ok' : 'bad'} /> open
-                </span>
+                {p.current && (
+                  <span className="flex items-center gap-1 text-[10px] text-fg2">
+                    <Dot tone={running ? 'ok' : 'bad'} /> open
+                  </span>
+                )}
+                {isArmed && <span className="text-[10px] font-bold text-amber">OPEN</span>}
+              </button>
+              {p.deletable && (
+                <button
+                  disabled={busy}
+                  onClick={() => onDelete(p)}
+                  title="Delete this show…"
+                  aria-label={`Delete ${p.name}`}
+                  className="shrink-0 w-7 h-7 mr-1 rounded-md text-[13px] text-fg3 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-bad hover:bg-bad/15"
+                >
+                  ✕
+                </button>
               )}
-              {isArmed && <span className="text-[10px] font-bold text-amber">OPEN</span>}
-            </button>
+            </div>
           );
         })}
       </div>
@@ -175,12 +260,13 @@ function RelinkButton() {
 function ShowSetupRow({ onClose }: { onClose: () => void }) {
   const project = useStore((s) => s.project);
   const go = (newShow: boolean) => {
-    openSetup(newShow ? { newShow: true } : {});
+    if (newShow) void startNewShow();
+    else openSetup();
     onClose();
   };
   return (
     <div className="flex items-center gap-2 mt-2 pt-2 border-t border-line">
-      <Btn size="sm" tone="deck" onClick={() => go(true)} title="Make a new show: canvas, photos, surface, regions, layer pack">
+      <Btn size="sm" tone="deck" onClick={() => go(true)} title="Make a new show: canvas, photos, surface, regions, pack">
         New show…
       </Btn>
       {project && (
@@ -239,7 +325,7 @@ const SNAPSHOT_HELP =
   'A snapshot of this show every 2 minutes while it changes: the scene on the wall, the design scene, session, alignment, decks, looks and effects. Restoring rolls back to it and restarts the engine; media and anything newer that it doesn’t name stay as they are.';
 
 /** Rolling back replaces the show, so it takes two clicks: arm, then confirm. */
-function RestoreButton({ saved, onDone }: { saved: string; onDone?: () => void }) {
+function RestoreButton({ label, onDone }: { label: string; onDone?: () => void }) {
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
   return (
@@ -258,7 +344,7 @@ function RestoreButton({ saved, onDone }: { saved: string; onDone?: () => void }
         if (ok) onDone?.();
       }}
     >
-      {busy ? 'Restoring…' : armed ? `Replace the show with ${saved}?` : 'Restore'}
+      {busy ? 'Restoring…' : armed ? 'Click again to replace the show' : label}
     </Btn>
   );
 }
@@ -273,7 +359,7 @@ function AutosaveRow({ onDone }: { onDone: () => void }) {
   const saved = status.saved_ms != null ? ago(status.saved_ms, status.now_ms) : null;
   return (
     <div className="flex items-center gap-2 mt-2 pt-2 border-t border-line min-h-[28px]">
-      <label className="flex items-center gap-1.5 text-[12px] cursor-pointer" title={SNAPSHOT_HELP}>
+      <label className="flex items-center gap-1.5 text-[12px] whitespace-nowrap cursor-pointer" title={SNAPSHOT_HELP}>
         <input
           type="checkbox"
           checked={status.enabled}
@@ -286,7 +372,7 @@ function AutosaveRow({ onDone }: { onDone: () => void }) {
         Auto-save
       </label>
       <span className="flex-1 min-w-0 truncate text-[10px] text-fg3">{saved ? `saved ${saved}` : 'no snapshot yet'}</span>
-      {saved && <RestoreButton saved={`the save from ${saved}`} onDone={onDone} />}
+      {saved && <RestoreButton label="Restore" onDone={onDone} />}
     </div>
   );
 }
@@ -299,7 +385,7 @@ function BannerRestore({ project }: { project: string }) {
       .then((s) => setSaved(s.saved_ms != null ? ago(s.saved_ms, s.now_ms) : null))
       .catch(() => setSaved(null));
   }, [project]);
-  return saved ? <RestoreButton saved={`the save from ${saved}`} /> : null;
+  return saved ? <RestoreButton label={`Restore save from ${saved}`} /> : null;
 }
 
 /** Full-width strip under the top bar while the engine is down: the reason

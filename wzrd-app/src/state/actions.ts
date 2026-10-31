@@ -13,6 +13,7 @@
 //     events arrive every ~16 ms — so faders only "landed" when you paused.)
 
 import {
+  identitySet,
   lookDelete,
   lookRead,
   looksList,
@@ -28,12 +29,25 @@ import {
   autosaveRestore,
   engineRestart,
   projectOpen,
+  projectDelete,
   projectSaveAs,
   sessionSave,
   type LegName,
 } from '../api/ipc';
+import { renameDeckRow, retireDeckRow } from './decks';
 import { commitSceneMutation, commitSceneNow, commitSceneText, settleCommits } from './sceneCommit';
-import { canonical, isDriver, layerTitle, parseScene, uniqueId, type Binding } from './scene';
+import {
+  canonical,
+  groupTarget,
+  isDriver,
+  layerTitle,
+  layersOnGroup,
+  parseScene,
+  prettify,
+  regionName,
+  uniqueId,
+  type Layer,
+} from './scene';
 import { useStore, type Masters, type OverrideTable } from './store';
 
 // ---------- throttle ----------
@@ -76,14 +90,16 @@ export function resetActionState() {
 
 /** Switch projects: settle in-flight scene edits into the old project, then
  *  re-root the engine. Hydrate follows from the engine coming back (App). */
-export async function openProject(scenePath: string) {
+export async function openProject(scenePath: string): Promise<boolean> {
   const st = useStore.getState();
   await settleCommits();
   try {
     const info = await projectOpen(scenePath);
     st.toast(`Opened ${info.name} · ${info.elapsed_ms ?? '?'} ms`, 'ok');
+    return true;
   } catch (e) {
     st.toast(String(e), 'bad');
+    return false;
   }
 }
 
@@ -96,6 +112,19 @@ export async function saveProjectAs(name: string): Promise<boolean> {
     await sessionSave().catch(() => {}); // no engine → the file on disk is current
     const info = await projectSaveAs(name);
     st.toast(`Saved as ${info.name} — now editing the copy · ${info.elapsed_ms ?? '?'} ms`, 'ok');
+    return true;
+  } catch (e) {
+    st.toast(String(e), 'bad');
+    return false;
+  }
+}
+
+/** Move a closed show's folder to the Trash. True on success. */
+export async function deleteProject(p: { name: string; scene_path: string }): Promise<boolean> {
+  const st = useStore.getState();
+  try {
+    await projectDelete(p.scene_path);
+    st.toast(`Moved ${p.name} to the Trash`, 'ok');
     return true;
   } catch (e) {
     st.toast(String(e), 'bad');
@@ -164,6 +193,7 @@ export async function take(opts?: { cut?: boolean; now?: boolean }) {
   const q: Quantize = opts?.cut || opts?.now ? 'now' : quantize;
   try {
     await promote(Math.round(fadeS * 1000), q);
+    st.setGroupsPending(false);
     const cued = st.cuedLook;
     if (cued) st.setLiveLook(cued);
   } catch (e) {
@@ -242,9 +272,9 @@ export function designDiffers(
 function overridesKey(t: OverrideTable): string {
   const NEUTRAL: Record<string, number> = { '@mute': 0, '@solo': 0, '@opacity': 1 };
   const out: OverrideTable = {};
-  for (const [binding, row] of Object.entries(t)) {
+  for (const [layer, row] of Object.entries(t)) {
     const kept = Object.entries(row).filter(([p, v]) => NEUTRAL[p] !== v);
-    if (kept.length) out[binding] = Object.fromEntries(kept);
+    if (kept.length) out[layer] = Object.fromEntries(kept);
   }
   return canonical(JSON.stringify(out));
 }
@@ -320,15 +350,15 @@ export function toggleFreeze() {
 
 export const MIX = { opacity: '@opacity', mute: '@mute', solo: '@solo' } as const;
 
-export function pin(binding: string, param: string, value: number | null, leg = controlLeg()) {
-  useStore.getState().patchOverride(leg, binding, param, value);
-  throttled(`pin:${leg}:${binding}:${param}`, 25, () => {
-    paramOverride(binding, param, value, leg).catch(warn('param.set override'));
+export function pin(layer: string, param: string, value: number | null, leg = controlLeg()) {
+  useStore.getState().patchOverride(leg, layer, param, value);
+  throttled(`pin:${leg}:${layer}:${param}`, 25, () => {
+    paramOverride(layer, param, value, leg).catch(warn('param.set override'));
   });
 }
 
-export function mixOf(binding: string, leg = controlLeg()) {
-  const row = useStore.getState().overrides[leg][binding] ?? {};
+export function mixOf(layer: string, leg = controlLeg()) {
+  const row = useStore.getState().overrides[leg][layer] ?? {};
   return {
     opacity: row[MIX.opacity] ?? 1,
     mute: (row[MIX.mute] ?? 0) > 0.5,
@@ -336,58 +366,198 @@ export function mixOf(binding: string, leg = controlLeg()) {
   };
 }
 
-export function setOpacity(binding: string, v: number) {
-  pin(binding, MIX.opacity, v >= 0.999 ? null : v);
+export function setOpacity(layer: string, v: number) {
+  pin(layer, MIX.opacity, v >= 0.999 ? null : v);
 }
-export function toggleMute(binding: string) {
-  pin(binding, MIX.mute, mixOf(binding).mute ? null : 1);
+export function toggleMute(layer: string) {
+  pin(layer, MIX.mute, mixOf(layer).mute ? null : 1);
 }
-export function toggleSolo(binding: string, exclusive = true) {
+export function toggleSolo(layer: string, exclusive = true) {
   const leg = controlLeg();
-  const on = !mixOf(binding, leg).solo;
+  const on = !mixOf(layer, leg).solo;
   if (exclusive && on) {
     // Plain click = exclusive solo (Resolume); ⇧-click adds to the solo set.
     const table = useStore.getState().overrides[leg];
     for (const b of Object.keys(table)) {
-      if (b !== binding && (table[b][MIX.solo] ?? 0) > 0.5) pin(b, MIX.solo, null, leg);
+      if (b !== layer && (table[b][MIX.solo] ?? 0) > 0.5) pin(b, MIX.solo, null, leg);
     }
   }
-  pin(binding, MIX.solo, on ? 1 : null, leg);
+  pin(layer, MIX.solo, on ? 1 : null, leg);
 }
 
 // ---------- structure (design scene edits) ----------
 
-function mutateBinding(id: string, fn: (b: Binding) => Binding | void) {
+function mutateLayer(id: string, fn: (b: Layer) => Layer | void) {
   commitSceneMutation((scene) => {
-    const i = (scene.bindings ?? []).findIndex((b: Binding) => b.id === id);
-    if (i >= 0) scene.bindings[i] = fn(scene.bindings[i]) ?? scene.bindings[i];
+    const i = (scene.layers ?? []).findIndex((b: Layer) => b.id === id);
+    if (i >= 0) scene.layers[i] = fn(scene.layers[i]) ?? scene.layers[i];
     return scene;
   });
 }
 
-export function setSceneParam(binding: string, param: string, value: any) {
-  mutateBinding(binding, (b) => {
+export function setSceneParam(layer: string, param: string, value: any) {
+  mutateLayer(layer, (b) => {
     b.params = { ...(b.params ?? {}), [param]: value };
   });
 }
 
-/** Clear both selections (layer + region) — Esc in Prepare, the
- *  inspector's ×, a click on the empty map. */
+/** Clear every selection (layer, region, group, ⇧-click set) — Esc in
+ *  Prepare, the inspector's ×, a click on the empty map. */
 export function clearSelection() {
   const st = useStore.getState();
-  st.setSelectedBindingId(null);
   st.setSelectedLayerId(null);
+  st.setSelectedRegionId(null);
+  st.setSelectedGroupId(null);
+  st.setRegionSet([]);
 }
 
 // ---------- layer delete + undo (design scene edits) ----------
 //
 // Deleting a layer is one click/key (Prepare row ×, inspector, Perform
 // mixer on DESIGN, Delete/⌫), so it must be cheap to take back: each delete
-// stacks the removed binding + its index, ⌘Z (or the Layers panel's Undo)
+// stacks the removed layer + its index, ⌘Z (or the Layers panel's Undo)
 // puts the newest back. DESIGN-only like every structural edit — the wall
 // keeps the layer until TAKE. The stack is per project (resetActionState).
 
-const deletedLayers: { binding: Binding; index: number }[] = [];
+/** Name a region. The engine saves it to the pack's `identity.json`; the
+ *  region's id (what layers, decks and renders point at) never changes. */
+export async function renameRegion(id: string, label: string): Promise<void> {
+  const st = useStore.getState();
+  const before = st.pack;
+  if (!before) return;
+  st.setPack({ ...before, regions: before.regions.map((r) => (r.id === id ? { ...r, label } : r)) });
+  try {
+    const r = await identitySet({ labels: { [id]: label } });
+    useStore.getState().setPack(r.pack);
+  } catch (e) {
+    useStore.getState().setPack(before);
+    st.toast(`Couldn’t rename the region: ${e}`, 'warn');
+  }
+}
+
+// ---------- groups (the pack's `identity.json`; the engine is its only writer) ----------
+//
+// A group is a named set of regions; layers, renders and deck rows can target
+// it. Member edits only re-resolve DESIGN: the wall's plan keeps its old members
+// until TAKE. Rename and delete reach layers by name, so they refuse while LIVE
+// names the group. Saved looks are not rewritten (same as an effect rename).
+
+/** ⇧-click on a region, map or list: edits the selected group's members,
+ *  else builds the set "Group N regions…" turns into a group. */
+export function shiftPickRegion(id: string) {
+  const st = useStore.getState();
+  if (st.pack?.groups.some((g) => g.id === st.selectedGroupId)) {
+    void toggleGroupMember(st.selectedGroupId!, id);
+    return;
+  }
+  const base = st.regionSet.length ? st.regionSet : st.selectedRegionId ? [st.selectedRegionId] : [];
+  st.setRegionSet(base.includes(id) ? base.filter((x) => x !== id) : [...base, id]);
+  st.setSelectedRegionId(null);
+  st.setSelectedLayerId(null);
+}
+
+/** Write one group delta; the reply carries the merged pack. Toast + false on a refusal. */
+async function writeGroups(groups: Record<string, string[] | null>, failure: string): Promise<boolean> {
+  try {
+    const r = await identitySet({ groups });
+    useStore.getState().setPack(r.pack);
+    return true;
+  } catch (e) {
+    useStore.getState().toast(`${failure}: ${e}`, 'warn');
+    return false;
+  }
+}
+
+/** Make a group of the ⇧-clicked set and select its row. */
+export async function createGroup(id: string): Promise<void> {
+  const st = useStore.getState();
+  if (st.pack?.groups.some((g) => g.id === id)) {
+    st.toast(`A group called “${prettify(id)}” exists already`, 'warn');
+    return;
+  }
+  if (!(await writeGroups({ [id]: st.regionSet }, 'Couldn’t make the group'))) return;
+  const now = useStore.getState();
+  now.setRegionSet([]);
+  now.setSelectedGroupId(id);
+}
+
+async function toggleGroupMember(id: string, region: string): Promise<void> {
+  const st = useStore.getState();
+  const before = st.pack;
+  const group = before?.groups.find((g) => g.id === id);
+  if (!before || !group) return;
+  const members = group.members.includes(region) ? group.members.filter((m) => m !== region) : [...group.members, region];
+  if (!members.length) {
+    st.toast(`“${regionName(before, region)}” is the last region in ${prettify(id)} — delete the group instead`, 'warn');
+    return;
+  }
+  st.setPack({ ...before, groups: before.groups.map((g) => (g.id === id ? { ...g, members } : g)) });
+  if (!(await writeGroups({ [id]: members }, 'Couldn’t change the group'))) {
+    useStore.getState().setPack(before);
+    return;
+  }
+  // The scene JSON is unchanged, so `designDiffers` can't see this pending TAKE.
+  const now = useStore.getState();
+  if (layersOnGroup(now.liveSceneJson, id).length) now.setGroupsPending(true);
+}
+
+/** True (+ a toast naming them) while LIVE layers name the group. */
+function groupOnLive(id: string): boolean {
+  const st = useStore.getState();
+  const live = layersOnGroup(st.liveSceneJson, id);
+  if (live.length) st.toast(`${prettify(id)} is on the wall in ${live.join(', ')} — change it once it’s off LIVE`, 'warn');
+  return live.length > 0;
+}
+
+/** Rename a group: the new id exists first, then DESIGN moves onto it, then the
+ *  old id goes — the engine refuses a design selector naming a missing group.
+ *  Deck rows follow; render records and saved looks keep the old name. */
+export async function renameGroup(from: string, to: string): Promise<void> {
+  const st = useStore.getState();
+  const group = st.pack?.groups.find((g) => g.id === from);
+  if (!group || to === from) return;
+  if (st.pack?.groups.some((g) => g.id === to)) {
+    st.toast(`A group called “${prettify(to)}” exists already`, 'warn');
+    return;
+  }
+  if (groupOnLive(from)) return;
+  const failure = 'Couldn’t rename the group';
+  if (!(await writeGroups({ [to]: group.members }, failure))) return;
+  if (layersOnGroup(useStore.getState().sceneJson, from).length) {
+    commitSceneMutation((s) => {
+      for (const b of (s.layers ?? []) as Layer[]) if (b.select?.group === from) b.select.group = to;
+      return s;
+    });
+    await settleCommits();
+  }
+  if (!(await writeGroups({ [from]: null }, failure))) return;
+  void renameDeckRow(groupTarget(from), groupTarget(to));
+  const now = useStore.getState();
+  if (now.selectedGroupId === from) now.setSelectedGroupId(to);
+}
+
+/** Delete a group (its regions stay). Refused while a layer on either leg names
+ *  it; its deck clips move to Unassigned. Undo brings the group back. */
+export async function deleteGroup(id: string): Promise<void> {
+  const st = useStore.getState();
+  const group = st.pack?.groups.find((g) => g.id === id);
+  if (!group || groupOnLive(id)) return;
+  const used = layersOnGroup(st.sceneJson, id);
+  if (used.length) {
+    st.toast(`${prettify(id)} is used by ${used.join(', ')} — aim ${used.length === 1 ? 'that layer' : 'those layers'} elsewhere first`, 'warn');
+    return;
+  }
+  await settleCommits(); // a layer just aimed away must reach the engine first
+  if (!(await writeGroups({ [id]: null }, 'Couldn’t delete the group'))) return;
+  void retireDeckRow(groupTarget(id));
+  const now = useStore.getState();
+  if (now.selectedGroupId === id) now.setSelectedGroupId(null);
+  now.toast(`Deleted group ${prettify(id)}`, 'info', {
+    action: { label: 'Undo', run: () => void writeGroups({ [id]: group.members }, 'Couldn’t restore the group') },
+  });
+}
+
+const deletedLayers: { layer: Layer; index: number }[] = [];
 const undoListeners = new Set<() => void>();
 const notifyUndo = () => undoListeners.forEach((f) => f());
 
@@ -396,27 +566,27 @@ export function subscribeLayerUndo(fn: () => void): () => void {
   return () => undoListeners.delete(fn);
 }
 /** Id of the layer ⌘Z would restore, or null. */
-export const lastDeletedLayer = (): string | null => deletedLayers.at(-1)?.binding.id ?? null;
+export const lastDeletedLayer = (): string | null => deletedLayers.at(-1)?.layer.id ?? null;
 
 export function deleteLayer(id: string): boolean {
   const st = useStore.getState();
-  const list = parseScene(st.sceneJson)?.bindings ?? [];
+  const list = parseScene(st.sceneJson)?.layers ?? [];
   const index = list.findIndex((b) => b.id === id);
   if (index < 0) {
     st.toast(`“${id}” isn’t in DESIGN — nothing to delete`, 'warn');
     return false;
   }
-  const binding = structuredClone(list[index]);
+  const layer = structuredClone(list[index]);
   commitSceneMutation((s) => {
-    s.bindings = (s.bindings ?? []).filter((b: Binding) => b.id !== id);
+    s.layers = (s.layers ?? []).filter((b: Layer) => b.id !== id);
     return s;
   });
-  deletedLayers.push({ binding, index });
+  deletedLayers.push({ layer, index });
   if (deletedLayers.length > 20) deletedLayers.shift();
   notifyUndo();
-  if (st.selectedBindingId === id) st.setSelectedBindingId(null);
-  if (st.hoveredBindingId === id) st.setHoveredBindingId(null);
-  st.toast(`Deleted “${layerTitle(binding)}” from DESIGN — ⌘Z restores it`, 'info');
+  if (st.selectedLayerId === id) st.setSelectedLayerId(null);
+  if (st.hoveredLayerId === id) st.setHoveredLayerId(null);
+  st.toast(`Deleted “${layerTitle(layer)}” from DESIGN — ⌘Z restores it`, 'info');
   return true;
 }
 
@@ -437,16 +607,16 @@ export function undoDeleteLayer(): boolean {
   if (!d) return false;
   notifyUndo();
   const st = useStore.getState();
-  const taken = new Set((parseScene(st.sceneJson)?.bindings ?? []).map((b) => b.id));
-  const id = taken.has(d.binding.id) ? uniqueId(d.binding.id, taken) : d.binding.id;
+  const taken = new Set((parseScene(st.sceneJson)?.layers ?? []).map((b) => b.id));
+  const id = taken.has(d.layer.id) ? uniqueId(d.layer.id, taken) : d.layer.id;
   commitSceneMutation((s) => {
-    const list = s.bindings ?? [];
-    list.splice(Math.min(d.index, list.length), 0, { ...d.binding, id });
-    s.bindings = list;
+    const list = s.layers ?? [];
+    list.splice(Math.min(d.index, list.length), 0, { ...d.layer, id });
+    s.layers = list;
     return s;
   });
-  st.setSelectedBindingId(id);
-  st.toast(`Restored “${layerTitle({ ...d.binding, id })}”`, 'ok');
+  st.setSelectedLayerId(id);
+  st.toast(`Restored “${layerTitle({ ...d.layer, id })}”`, 'ok');
   return true;
 }
 
@@ -521,8 +691,8 @@ function clockKeys(kind: 'tempo' | 'free', period: number): Record<string, any> 
 }
 
 /** Rewrite one modulated param's driver object (no-op if it isn't one). */
-function patchMod(binding: string, param: string, fn: (prev: Record<string, any>) => Record<string, any>) {
-  mutateBinding(binding, (b) => {
+function patchMod(layer: string, param: string, fn: (prev: Record<string, any>) => Record<string, any>) {
+  mutateLayer(layer, (b) => {
     const prev = b.params?.[param];
     if (!isDriver(prev)) return;
     b.params = { ...(b.params ?? {}), [param]: fn(prev) };
@@ -533,7 +703,7 @@ function patchMod(binding: string, param: string, fn: (prev: Record<string, any>
  *  current value toward the far end of the param's range; re-routing keeps
  *  the range, and clock → clock keeps the shape. */
 export function modulate(
-  binding: string,
+  layer: string,
   param: string,
   sourceId: string | null,
   current: number,
@@ -541,8 +711,8 @@ export function modulate(
   hi: number
 ) {
   // A pin would mask the modulation — drop it on the design leg.
-  pin(binding, param, null, 'design');
-  mutateBinding(binding, (b) => {
+  pin(layer, param, null, 'design');
+  mutateLayer(layer, (b) => {
     const prev = b.params?.[param];
     let next: any;
     if (!sourceId) {
@@ -568,15 +738,15 @@ export function modulate(
   });
 }
 
-export function setModRange(binding: string, param: string, from: number, to: number) {
-  patchMod(binding, param, (prev) => ({ ...prev, range: [from, to] }));
+export function setModRange(layer: string, param: string, from: number, to: number) {
+  patchMod(layer, param, (prev) => ({ ...prev, range: [from, to] }));
 }
 
 const newSeed = () => Math.floor(Math.random() * 10000);
 
 /** Clock modulations only. Picking `random` again re-rolls its sequence. */
-export function setModShape(binding: string, param: string, shape: ModShape) {
-  patchMod(binding, param, (prev) => {
+export function setModShape(layer: string, param: string, shape: ModShape) {
+  patchMod(layer, param, (prev) => {
     if (!isClock(prev)) return prev;
     const { seed: _seed, ...rest } = prev;
     return shape === 'random' ? { ...rest, shape, seed: newSeed() } : { ...rest, shape };
@@ -584,8 +754,8 @@ export function setModShape(binding: string, param: string, shape: ModShape) {
 }
 
 /** Cycle length for a clock modulation — bars (Tempo) or seconds (Free). */
-export function setModRate(binding: string, param: string, period: number) {
-  patchMod(binding, param, (prev) => {
+export function setModRate(layer: string, param: string, period: number) {
+  patchMod(layer, param, (prev) => {
     const kind = modSourceOf(prev)?.id;
     if (kind !== 'tempo' && kind !== 'free') return prev;
     const { driver: _d, n: _n, rate: _r, ...rest } = prev;
@@ -594,8 +764,8 @@ export function setModRate(binding: string, param: string, period: number) {
 }
 
 /** How long each onset hit glows, in seconds. */
-export function setModDecay(binding: string, param: string, decay: number) {
-  patchMod(binding, param, (prev) => (prev.driver === 'audio.onset' ? { ...prev, decay } : prev));
+export function setModDecay(layer: string, param: string, decay: number) {
+  patchMod(layer, param, (prev) => (prev.driver === 'audio.onset' ? { ...prev, decay } : prev));
 }
 
 /** Write the design leg's knob pins into scene.json params and clear them —
@@ -605,7 +775,7 @@ export function bakeDesignPins(): string | null {
   const scene = parseScene(st.sceneJson);
   if (!scene) return null;
   const table = st.overrides.design;
-  for (const b of scene.bindings ?? []) {
+  for (const b of scene.layers ?? []) {
     const pins = table[b.id];
     if (!pins) continue;
     for (const [param, v] of Object.entries(pins)) {
@@ -695,7 +865,9 @@ export async function recallLook(name: string, go = false) {
     }
     // Await the design apply (incl. its probe) so a GO fades to the look,
     // not to whatever design held a moment ago.
-    await commitSceneNow(text);
+    // (Re-serialized through parseScene: an old look lands in scene.json with new keys.)
+    const scene = parseScene(text);
+    await commitSceneNow(scene ? JSON.stringify(scene, null, 2) : text);
     st.setCuedLook(name);
     if (go) await take();
   } catch (e) {

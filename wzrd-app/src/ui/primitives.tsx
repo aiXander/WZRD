@@ -1,7 +1,7 @@
 // Small shared building blocks. Everything visual in the app composes these
 // plus <Fader>, so spacing, type and colour stay one system.
 
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 
 type BtnTone = 'ghost' | 'solid' | 'deck' | 'live' | 'design' | 'danger' | 'amber' | 'commit';
 
@@ -240,12 +240,23 @@ export function InlineEdit({
   value,
   onCommit,
   className = '',
+  editing = false,
+  onDone,
 }: {
   value: string;
   onCommit: (v: string) => void;
   className?: string;
+  /** Opened by an explicit "rename" act: take focus with the text selected. */
+  editing?: boolean;
+  /** Focus left (committed or cancelled): the caller can swap back to its label. */
+  onDone?: () => void;
 }) {
   const ref = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (!editing) return;
+    ref.current?.focus();
+    ref.current?.select();
+  }, [editing]);
   return (
     <input
       ref={ref}
@@ -268,6 +279,7 @@ export function InlineEdit({
         const v = e.target.value.trim();
         if (v && v !== value) onCommit(v);
         else e.target.value = value;
+        onDone?.();
       }}
     />
   );

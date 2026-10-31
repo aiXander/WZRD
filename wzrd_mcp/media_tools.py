@@ -262,7 +262,7 @@ async def to_hap(video: str, codec: str = "hap", region: Optional[str] = None,
     Args:
         video: Path or URL of the source video.
         codec: "hap" (default, smallest), "hap_q" (better colour, ~2x size) or "hap_alpha".
-        region: Pack layer id the clip is for, when the source records none (a stitched or subtracted video).
+        region: Region id or "group:<group id>" the clip is for, when the source records none (a stitched or subtracted video).
     """
     from .provenance import region_meta
 

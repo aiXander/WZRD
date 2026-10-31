@@ -34,7 +34,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let cb = c_param(1u);
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
-    let p = vec2<f32>(uv.x * aspect, uv.y) * scale + layer_seed() * 17.0;
+    let p = vec2<f32>(uv.x * aspect, uv.y) * scale + region_seed() * 17.0;
     let t = state.time * speed * 0.06;
 
     let q = vec2<f32>(fbm(p + vec2<f32>(0.0, t)), fbm(p + vec2<f32>(5.2, 1.3) - t));

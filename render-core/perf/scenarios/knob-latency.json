@@ -1,5 +1,5 @@
 {
-  "description": "Paced (virtual 60 Hz vsync): param.set on a live binding override at 100 Hz → knob→submit p95.",
+  "description": "Paced (virtual 60 Hz vsync): param.set on a live layer override at 100 Hz → knob→submit p95.",
   "scene": "../../examples/phase3_smoke.scene.json",
   "paced": true,
   "warmup_frames": 60,
@@ -10,7 +10,7 @@
       "hz": 100,
       "method": "param.set",
       "params": {
-        "binding": "facade_silk",
+        "layer": "facade_silk",
         "param": "speed",
         "value": {
           "$alt": [

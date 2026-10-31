@@ -4,8 +4,8 @@
 // it lands in (the target folder on the tray's "Renders land in" card), exactly like an agent's.
 //
 // - TextureFlow: a recipe (its style images + settings are the defaults;
-//   what's set here wins), or the style tray's images; the target region
-//   sets the aspect (long side = the default output width, snapped to its
+//   what's set here wins), or the style tray's images; the target (a region
+//   or a group, sent as its one string: `<id>` or `group:<id>`) sets the aspect (long side = the default output width, snapped to its
 //   step; pre-2.0 specs: `width`) and is recorded as "made for"; length /
 //   motion / seed; Draft or Final; the backend — Modal | Local (the desktop
 //   GPU, $0), each with its state lamp from `/api/tf/backends`, the choice
@@ -19,11 +19,10 @@
 //   `surface_lit` / `surface` first) whose strength (full spec range; > 0
 //   sends `use_controlnet1` + `controlnet_strength1`, 0 = no ControlNet),
 //   and a `diffusion_mask`; each slot has a × to clear it.
-//   Sent only when set (show-setup M1). Picking a region auto-fills both
-//   with that region's crops (`/api/project/region_inputs`: its mask + the
-//   show's surface cut to its padded `source_box`, the box the engine fits
-//   the clip into) — overridable; a slot still holding the auto crop
-//   follows the region. Every range / default / step comes
+//   Sent only when set (show-setup M1). Picking a target auto-fills both
+//   with its crops (`/api/project/region_inputs`: its mask + the show's surface
+//   cut to its padded `source_box`, the box the engine fits the clip into) —
+//   overridable; a slot still holding the auto crop follows the target. Every range / default / step comes
 //   from the endpoint's arg spec (`/api/textureflow/spec`); the form stays
 //   a curated subset of it.
 // - Image (Nano Banana): a prompt + the tray as references.
@@ -57,7 +56,7 @@ import {
   useRenderQueue,
 } from '../../state/renderQueue';
 import { regionInputs, type RegionInputs } from '../../api/project';
-import { regionName } from '../../state/scene';
+import { groupTarget, prettify, regionName, targetExists, targetGroup, targetName } from '../../state/scene';
 import { useStore } from '../../state/store';
 import { addStyles, itemByPath, short, useStudio } from '../../state/studio';
 import { usePathDrop } from '../../ui/media/pathDrag';
@@ -81,7 +80,7 @@ const TOOL: Record<Kind, RenderTool> = {
 const num = (p: TfParam | undefined, key: 'default' | 'minimum' | 'maximum' | 'step'): number =>
   Number(p?.[key]);
 
-/** A region's box → the TextureFlow output size: its aspect, long side = the
+/** A target's box → the TextureFlow output size: its aspect, long side = the
  *  spec's default width, snapped to its step and range. Spec ≥ 2.0.0 sizes
  *  the output (`output_width` / `output_height`); older ones `width` / `height`. */
 function sizeFor(
@@ -108,6 +107,7 @@ export function RenderPanel() {
   const [kind, setKind] = useState<Kind>('flow');
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [recipe, setRecipe] = useState<string>('');
+  /** What the render is made for: a region id or `group:<id>`; '' = nothing. */
   const [region, setRegion] = useState<string>('');
   const [tfSpec, setTfSpec] = useState<TfSpec | null>(null);
   // null = the spec's default (TextureFlow), until the operator moves the knob.
@@ -179,7 +179,15 @@ export function RenderPanel() {
 
   const focused = itemByPath(focus);
   const startFrame = focused?.kind === 'image' ? focused.path : null;
-  const regionLayer = pack?.layers.find((l) => l.id === region);
+  const regionGroup = targetGroup(region);
+  const regionEntry = pack?.regions.find((r) => r.id === region);
+  const regionBox =
+    regionGroup != null ? pack?.groups.find((g) => g.id === regionGroup)?.source_box : regionEntry?.source_box ?? regionEntry?.bbox;
+  const regionLabel = region ? targetName(pack, region) : undefined;
+  // A deleted or renamed group, or another show's pack: the choice is gone.
+  useEffect(() => {
+    if (pack && region && !targetExists(pack, region)) setRegion('');
+  }, [pack, region]);
 
   const args = useMemo((): Record<string, unknown> | null => {
     const common: Record<string, unknown> = region ? { region } : {};
@@ -188,7 +196,7 @@ export function RenderPanel() {
       const a: Record<string, unknown> = { ...common, n_seconds: seconds, motion_scale: motion };
       if (recipe) a.recipe = recipe;
       if (styles.length) a.images = styles.slice(0, 6);
-      const size = sizeFor(regionLayer?.source_box ?? regionLayer?.bbox, tfSpec);
+      const size = sizeFor(regionBox, tfSpec);
       if (size) Object.assign(a, size);
       if (seed.trim()) a.seed = Number(seed);
       // A real draft (spec ≥ 2.2.0) is the final's first pass: same settings + draft.
@@ -208,7 +216,7 @@ export function RenderPanel() {
     }
     if (!startFrame) return null;
     return { ...common, prompt: prompt.trim(), image_url: startFrame, duration: seconds >= 8 ? '10' : '5' };
-  }, [kind, recipe, styles, region, regionLayer, seconds, motion, seed, final, prompt, startFrame, controlInput, cnStrength, diffusionMask, backend, P, tfSpec]);
+  }, [kind, recipe, styles, region, regionBox, seconds, motion, seed, final, prompt, startFrame, controlInput, cnStrength, diffusionMask, backend, P, tfSpec]);
 
   // The estimate follows the form (debounced).
   const argsKey = JSON.stringify([kind, args, count]);
@@ -315,18 +323,29 @@ export function RenderPanel() {
         </Field>
         <Field label="Made for">
           <select value={region} onChange={(e) => setRegion(e.target.value)} className="w-full h-7 bg-bg border border-line rounded px-1 text-[12px]">
-            <option value="">— no region —</option>
-            {(pack?.layers ?? []).map((l) => (
-              <option key={l.id} value={l.id}>
-                {regionName(pack, l.id)}
-              </option>
-            ))}
+            <option value="">— none —</option>
+            {!!pack?.groups.length && (
+              <optgroup label="Groups">
+                {pack.groups.map((g) => (
+                  <option key={g.id} value={groupTarget(g.id)}>
+                    {prettify(g.id)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <optgroup label="Regions">
+              {(pack?.regions ?? []).map((r) => (
+                <option key={r.id} value={r.id}>
+                  {regionName(pack, r.id)}
+                </option>
+              ))}
+            </optgroup>
           </select>
-          {kind === 'flow' && regionLayer && (
+          {kind === 'flow' && regionBox && (
             <span className="text-[10px] text-fg3">
               {(() => {
-                const s = sizeFor(regionLayer.source_box ?? regionLayer.bbox, tfSpec);
-                return s ? `${Object.values(s).join('×')} (the region's aspect)` : '';
+                const s = sizeFor(regionBox, tfSpec);
+                return s ? `${Object.values(s).join('×')} (the ${regionGroup != null ? 'group' : 'region'}'s aspect)` : '';
               })()}
             </span>
           )}
@@ -372,7 +391,7 @@ export function RenderPanel() {
                       />
                     </DropSlot>
                   </Clearable>
-                  <AutoHint auto={auto?.shape} value={controlInput} onUse={setControlInput} region={regionLayer && regionName(pack, regionLayer.id)} />
+                  <AutoHint auto={auto?.shape} value={controlInput} onUse={setControlInput} region={regionLabel} />
                   {controlInput && (
                     <Fader
                       value={cnStrength}
@@ -404,7 +423,7 @@ export function RenderPanel() {
                       />
                     </DropSlot>
                   </Clearable>
-                  <AutoHint auto={auto?.mask} value={diffusionMask} onUse={setDiffusionMask} region={regionLayer && regionName(pack, regionLayer.id)} />
+                  <AutoHint auto={auto?.mask} value={diffusionMask} onUse={setDiffusionMask} region={regionLabel} />
                 </Group>
               </>
             )}
@@ -573,12 +592,12 @@ function Group({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-/** Under a slot: "auto · <region>" while it holds the region's crop, else a
- *  link back to it. Nothing without a region. */
+/** Under a slot: "auto · <target>" while it holds the target's crop, else a
+ *  link back to it. Nothing without a target. */
 function AutoHint({ auto, value, onUse, region }: { auto?: string | null; value: string | null; onUse: (p: string) => void; region?: string }) {
   if (!auto || !region) return null;
   return value === auto ? (
-    <span className="text-[10px] text-fg3" title="Cut from the region's box — follows the Made for choice">
+    <span className="text-[10px] text-fg3" title="Cut from its box — follows the Made for choice">
       auto · {region}
     </span>
   ) : (

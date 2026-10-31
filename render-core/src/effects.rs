@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use crate::drivers::{parse_color_value, ScalarValue};
 
-/// Maximum scalar / colour slots the per-binding uniform exposes. Anything
+/// Maximum scalar / colour slots the per-layer uniform exposes. Anything
 /// past this is just bytes the GPU never reads.
 pub const MAX_SCALAR_PARAMS: usize = 8;
 pub const MAX_COLOR_PARAMS: usize = 4;
@@ -133,14 +133,14 @@ impl InputSlot {
 /// C5 placement: where the image lands on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImagePlacement {
-    /// Scaled into each resolved layer's padded `source_box` (`bbox`
+    /// Scaled into each resolved region's padded `source_box` (`bbox`
     /// fallback) — one clip reusable across regions. The C5 default.
     Region,
     /// Full-canvas image, cut by the mask.
     Canvas,
 }
 
-/// The parsed `image` param of a binding (gig plan C5):
+/// The parsed `image` param of a layer (gig plan C5):
 /// `{ "clip": "<path rel. to scene dir>", "placement"?, "rate"? }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageParam {
@@ -198,12 +198,12 @@ pub struct EffectDef {
     pub kind: EffectKind,
     pub inputs: Vec<InputSlot>,
     /// Where the effect may emit light — decides whether the compositor
-    /// scissors its passes to the layer's mask support (§2.4).
+    /// scissors its passes to the region's mask support (§2.4).
     pub bounds: Bounds,
 }
 
 /// An effect's spatial reach (§2.4 "output bounds"). The compositor clips a
-/// [`Bounds::Region`] pass to its layer's non-zero mask box (padded for the
+/// [`Bounds::Region`] pass to its region's non-zero mask box (padded for the
 /// linear filter) — invisible for any effect whose output is scaled by the
 /// `mask` argument, since outside that box `mask` is exactly 0, and a large
 /// fragment saving for small regions. [`Bounds::Canvas`] passes shade the
@@ -324,22 +324,22 @@ pub enum EffectKind {
     },
 }
 
-/// Resolved per-binding param payload. `scalars` and `colors` are parallel
+/// Resolved per-layer param payload. `scalars` and `colors` are parallel
 /// to the effect's scalar/colour slots in declaration order — i.e. the
 /// N-th scalar input lands in `params_f[N]`, etc.
 #[derive(Debug, Clone)]
-pub struct EffectBinding {
+pub struct LayerEffect {
     #[allow(dead_code)]
     pub def: EffectDef,
     pub scalars: Vec<ScalarValue>,
     pub colors: Vec<[f32; 4]>,
     /// The C5 `image` param when the effect declares an image input and the
-    /// binding sets it. `None` = the input samples transparent black.
+    /// layer sets it. `None` = the input samples transparent black.
     pub image: Option<ImageParam>,
 }
 
-impl EffectBinding {
-    /// Build a binding from a scene.json `params` object + a resolved effect
+impl LayerEffect {
+    /// Build one from a scene.json `params` object + a resolved effect
     /// definition. Missing params fall back to the input's default; unknown
     /// keys fail loudly.
     pub fn from_params(def: EffectDef, params: &Value) -> Result<Self> {
@@ -634,6 +634,13 @@ impl EffectRegistry {
         }
     }
 
+    /// Project-local effects in the catalog (what the operator can click).
+    pub fn user_effects(&self) -> impl Iterator<Item = &EffectDef> {
+        self.effects.iter().filter_map(|(name, def)| {
+            (matches!(def.kind, EffectKind::User { .. }) && !self.gone.contains(name)).then_some(def)
+        })
+    }
+
     /// The effect exists and is listed in the catalog (not a built-in
     /// shadowed away, not a project effect whose folder left disk).
     pub fn is_listed(&self, name: &str) -> bool {
@@ -904,11 +911,11 @@ mod tests {
     fn binds_tint_color() {
         let r = EffectRegistry::new(None);
         let def = r.resolve_named("tint").unwrap();
-        let binding =
-            EffectBinding::from_params(def, &json!({"color": "#ff8000"})).unwrap();
-        assert_eq!(binding.scalars.len(), 0);
-        assert_eq!(binding.colors.len(), 1);
-        let c = binding.colors[0];
+        let layer =
+            LayerEffect::from_params(def, &json!({"color": "#ff8000"})).unwrap();
+        assert_eq!(layer.scalars.len(), 0);
+        assert_eq!(layer.colors.len(), 1);
+        let c = layer.colors[0];
         assert!((c[0] - 1.0).abs() < 1e-6);
         assert!((c[1] - 128.0 / 255.0).abs() < 1e-6);
         assert!((c[2] - 0.0).abs() < 1e-6);
@@ -926,7 +933,7 @@ mod tests {
         let r = EffectRegistry::new(None);
         let def = r.resolve_named("tint").unwrap();
         let err =
-            EffectBinding::from_params(def, &json!({"colour": "#fff"})).unwrap_err();
+            LayerEffect::from_params(def, &json!({"colour": "#fff"})).unwrap_err();
         assert!(format!("{err:#}").contains("has no param"));
     }
 
@@ -982,7 +989,7 @@ mod tests {
     fn parses_image_param() {
         let r = EffectRegistry::new(None);
         let def = r.resolve_named("videoClip").unwrap();
-        let b = EffectBinding::from_params(
+        let b = LayerEffect::from_params(
             def.clone(),
             &json!({ "image": { "clip": "generated/a.mov" }, "gain": 0.5 }),
         )
@@ -993,7 +1000,7 @@ mod tests {
         assert_eq!(img.rate, 1.0);
         assert_eq!(b.scalars.len(), 1); // the image takes no uniform slot
 
-        let b = EffectBinding::from_params(
+        let b = LayerEffect::from_params(
             def.clone(),
             &json!({ "image": { "clip": "x.png", "placement": "canvas", "rate": -0.5 } }),
         )
@@ -1001,14 +1008,14 @@ mod tests {
         let img = b.image.unwrap();
         assert_eq!((img.placement, img.rate), (ImagePlacement::Canvas, -0.5));
 
-        assert!(EffectBinding::from_params(def.clone(), &json!({})).unwrap().image.is_none());
+        assert!(LayerEffect::from_params(def.clone(), &json!({})).unwrap().image.is_none());
         for bad in [
             json!({ "image": "x.mov" }),
             json!({ "image": { "clip": "" } }),
             json!({ "image": { "clip": "x.mov", "placment": "canvas" } }),
             json!({ "image": { "clip": "x.mov", "placement": "fill" } }),
         ] {
-            assert!(EffectBinding::from_params(def.clone(), &bad).is_err(), "{bad}");
+            assert!(LayerEffect::from_params(def.clone(), &bad).is_err(), "{bad}");
         }
     }
 
@@ -1058,11 +1065,11 @@ mod tests {
     fn parses_driver_scalar() {
         let r = EffectRegistry::new(None);
         let def = r.resolve_named("hueCycle").unwrap();
-        let binding = EffectBinding::from_params(
+        let layer = LayerEffect::from_params(
             def,
             &json!({ "phase": { "driver": "clock.bars", "n": 8 } }),
         )
         .unwrap();
-        assert!(matches!(binding.scalars[0], ScalarValue::Driver(_)));
+        assert!(matches!(layer.scalars[0], ScalarValue::Driver(_)));
     }
 }

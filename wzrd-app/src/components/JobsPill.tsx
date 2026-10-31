@@ -143,7 +143,9 @@ function JobRow({ job }: { job: Job }) {
         <span className="flex-1" />
         {job.status === 'running' && (
           <span className="num text-[10px] text-fg3">
-            {Math.round(job.elapsed_s ?? 0)} s{job.eta_s != null ? ` / ~${Math.round(job.eta_s)} s left` : ''}
+            {job.net_wait_s != null
+              ? 'waiting for internet'
+              : `${Math.round(job.elapsed_s ?? 0)} s${job.eta_s != null ? ` / ~${Math.round(job.eta_s)} s left` : ''}`}
           </span>
         )}
         {job.est_usd > 0 && <span className="num text-[10px] text-fg3">${job.est_usd.toFixed(2)}</span>}

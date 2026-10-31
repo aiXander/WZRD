@@ -32,7 +32,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let hot  = c_param(0u);
     let cool = c_param(1u);
 
-    let b = layer_bbox();
+    let b = region_bbox();
     let ext = max(b.zw - b.xy, vec2<f32>(1e-4));
     let lp = (uv - b.xy) / ext;                       // 0..1 inside the region, y down
     let px = ext * state.resolution.xy;
@@ -44,7 +44,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         let k = 1.0 + f32(i) * 0.75;                   // farther = smaller + slower
         let cols = density * k;
         let p = vec2<f32>(lp.x * cols, lp.y * cols * rows_per_col + t * rise * (1.6 / k) * 2.0);
-        s = s + sparks(p, t, f32(i) * 13.7 + layer_seed() * 50.0) / k;
+        s = s + sparks(p, t, f32(i) * 13.7 + region_seed() * 50.0) / k;
     }
     s = s * (1.0 + 1.5 * state.onset_high);
 

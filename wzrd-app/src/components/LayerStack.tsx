@@ -1,4 +1,4 @@
-// The layer stack — one row per binding, named in surface-language: the
+// The layer stack — one row per layer, named in surface-language: the
 // region's silhouette in its own colour, "Main facade · flow noise", and a
 // mixer strip (mute, solo, opacity fader) that moves the leg your hands are
 // on. Selecting a row aims the parameter panel at it (spec: "selecting a
@@ -19,35 +19,36 @@ import type { PackInfo } from '../api/ipc';
 import { controlLeg, deleteLayerOnHands, MIX, setOpacity, toggleMute, toggleSolo } from '../state/actions';
 import { getMask, useMaskVersion } from '../state/masks';
 import {
-  bindingHue,
+  layerHue,
   canonical,
   effectName,
+  hueForIndex,
   isDriver,
   layerTitle,
   parseScene,
   prettify,
   regionsOf,
   targetLabel,
-  type Binding,
+  type Layer,
 } from '../state/scene';
 import { useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
 
 export function RegionGlyph({
-  binding,
+  layer,
   pack,
   hue,
   size = 34,
   dim,
 }: {
-  binding: Binding;
+  layer: Layer;
   pack: PackInfo | null;
   hue: number;
   size?: number;
   dim?: boolean;
 }) {
   useMaskVersion();
-  const regs = regionsOf(binding, pack).slice(0, 6);
+  const regs = regionsOf(layer, pack).slice(0, 6);
   const aspect = pack ? pack.width / pack.height : 4 / 3;
   return (
     <div
@@ -76,6 +77,33 @@ export function RegionGlyph({
   );
 }
 
+/** A group's small silhouette: its members' masks stacked, each in its own colour. */
+export function GroupChip({ members, pack }: { members: string[]; pack: PackInfo | null }) {
+  useMaskVersion();
+  return (
+    <span className="relative w-4 h-3 shrink-0">
+      {members.slice(0, 8).map((id) => {
+        const m = getMask(id);
+        const i = pack?.regions.findIndex((r) => r.id === id) ?? -1;
+        return (
+          m &&
+          i >= 0 && (
+            <span
+              key={id}
+              className="absolute inset-0"
+              style={{
+                background: `hsl(${hueForIndex(i)} 85% 62%)`,
+                WebkitMaskImage: `url(${m.thumb})`,
+                WebkitMaskSize: '100% 100%',
+              }}
+            />
+          )
+        );
+      })}
+    </span>
+  );
+}
+
 function useLegScene() {
   const leg = useStore((s) => s.deck?.preview_source ?? 'design');
   const design = useStore((s) => s.sceneJson);
@@ -89,32 +117,32 @@ function useLegScene() {
 export function LayerStack() {
   const pack = useStore((s) => s.pack);
   const { leg, scene, live } = useLegScene();
-  const selected = useStore((s) => s.selectedBindingId);
-  const setSelected = useStore((s) => s.setSelectedBindingId);
+  const selected = useStore((s) => s.selectedLayerId);
+  const setSelected = useStore((s) => s.setSelectedLayerId);
   const table = useStore((s) => s.overrides[leg]);
-  const bindings = scene?.bindings ?? [];
+  const layers = scene?.layers ?? [];
 
   // Keep a selection whenever there's anything to select.
   useEffect(() => {
-    if (bindings.length && !bindings.some((b) => b.id === selected)) setSelected(bindings[0].id);
-  }, [bindings, selected, setSelected]);
+    if (layers.length && !layers.some((b) => b.id === selected)) setSelected(layers[0].id);
+  }, [layers, selected, setSelected]);
 
-  const liveById = useMemo(() => new Map((live?.bindings ?? []).map((b) => [b.id, canonical(JSON.stringify(b))])), [live]);
-  const anySolo = bindings.some((b) => (table[b.id]?.[MIX.solo] ?? 0) > 0.5);
+  const liveById = useMemo(() => new Map((live?.layers ?? []).map((b) => [b.id, canonical(JSON.stringify(b))])), [live]);
+  const anySolo = layers.some((b) => (table[b.id]?.[MIX.solo] ?? 0) > 0.5);
 
   if (!scene) return <div className="p-3 text-[11px] text-fg3">scene.json doesn’t parse — fix it in Prepare › Code.</div>;
-  if (!bindings.length)
+  if (!layers.length)
     return <div className="p-4 text-[12px] text-fg3">No layers yet. Build one in <b className="text-fg2">Prepare</b> (⌘1): pick a region, pick an effect.</div>;
 
   return (
     <div className="flex flex-col p-1.5 gap-1">
-      {bindings.map((b, i) => {
+      {layers.map((b, i) => {
         const row = table[b.id] ?? {};
         const opacity = row[MIX.opacity] ?? 1;
         const mute = (row[MIX.mute] ?? 0) > 0.5;
         const solo = (row[MIX.solo] ?? 0) > 0.5;
         const silenced = mute || (anySolo && !solo);
-        const hue = bindingHue(b, pack, i);
+        const hue = layerHue(b, pack, i);
         const sel = b.id === selected;
         const modded = Object.values(b.params ?? {}).some(isDriver);
         let tag: string | null = null;
@@ -132,7 +160,7 @@ export function LayerStack() {
             }
           >
             <div className="num text-[10px] text-fg4 text-center">{i + 1}</div>
-            <RegionGlyph binding={b} pack={pack} hue={hue} dim={silenced} />
+            <RegionGlyph layer={b} pack={pack} hue={hue} dim={silenced} />
             <div className={'min-w-0 ' + (silenced ? 'opacity-40' : '')}>
               <div className="flex items-center gap-1.5">
                 <span className="text-[12px] font-medium text-fg truncate">{layerTitle(b)}</span>

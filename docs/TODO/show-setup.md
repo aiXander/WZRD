@@ -47,6 +47,9 @@ trash), named assets that show up in dropdowns.
 | G12 | A photo with no projector throw is a first-class input: one Ambient photo is enough, and Surface offers a canvas-shaped crop rectangle (no backend change, it's manual `corners`). The rectangle's shape is the locked canvas, never a free 16:9 | Scouting a venue by day; a shape other than the canvas would stretch |
 | G13 | The run on screen is the run in use: Run and a clicked trial pin at once, replacing the explicit "Use this run" step | The later steps read pins, so an unpinned re-run silently fed Segmentation the old crop |
 | G14 | Every step shares one grammar: blue ↻ tweak & retry in the right panel, one green lock-in button bottom-right, named per step; no ★ pinning inside the steps. The lock-in on Surface re-pins what G13 already pinned, then moves on | Xander found the main button in a different place on every step (2026-10-31) |
+| G15 | Regions are fixed by hand after extraction (merge, fill holes, split, remove, undo), not only by re-extracting; no brush | The model's map is close but never right, and Xander wanted those exact fixes (2026-10-31). A paint tool is a bigger build nobody has asked for |
+| G16 | The last step is Build & open, with a Build only escape. The arm-then-confirm click stays only on the menu's project switch and the later Open show button | Xander: building should open the show. Build only keeps G1's promise that the wall can keep playing another show |
+| G17 | New show prompts only for an edit the engine refused | Everything else autosaves, so a prompt on every click would be noise with nothing to save |
 
 ## Open
 

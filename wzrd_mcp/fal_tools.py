@@ -19,12 +19,13 @@ import asyncio
 import logging
 import os
 from typing import Optional
+from urllib.parse import urlparse
 
 import fal_client
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 
-from . import jobs, library, project, provenance
+from . import jobs, library, netwait, project, provenance
 from ._keepalive import with_keepalive
 from .file_io import resolve_input_async
 from .media_tools import attach_clip
@@ -38,6 +39,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 _MAX_RETRIES = 3
 _INITIAL_DELAY = 1.0
+_FAL_HOST = "queue.fal.run"
 
 
 def _is_retryable(error: Exception) -> bool:
@@ -46,9 +48,7 @@ def _is_retryable(error: Exception) -> bool:
         return True
     if any(str(c) in msg for c in range(500, 600)):
         return True
-    if any(k in msg for k in ("timeout", "connection", "network", "unavailable")):
-        return True
-    return False
+    return False  # connection problems were already sat out by `netwait`: never re-submit for those
 
 
 def _user_error(error: Exception) -> str:
@@ -87,10 +87,20 @@ async def _fal_subscribe(
 
             # submit + get (not subscribe): the request id is known up front,
             # so a cancel can stop the remote side (H2).
-            handle = await asyncio.to_thread(fal_client.submit, endpoint, arguments=args)
+            handle = await netwait.through_outages(
+                lambda: asyncio.to_thread(fal_client.submit, endpoint, arguments=args),
+                host=_FAL_HOST, tool=tool_name or "fal",
+            )
             jobs.set_remote(f"fal|{endpoint}|{handle.request_id}",
                             lambda: asyncio.to_thread(handle.cancel))
-            return await with_keepalive(asyncio.to_thread(handle.get), ctx, "FAL")
+            # Past the submit, a lost connection never re-submits (that's a second paid job):
+            # FAL keeps rendering this request, so poll it again until the network returns.
+            return await with_keepalive(
+                netwait.through_outages(
+                    lambda: asyncio.to_thread(handle.get), host=_FAL_HOST, tool=tool_name or "fal", free=True,
+                ),
+                ctx, "FAL",
+            )
 
         except Exception as exc:
             last_err = exc
@@ -150,7 +160,18 @@ async def _to_fal_url(value: Optional[str]) -> Optional[str]:
         local = await resolve_input_async(value)
     except FileNotFoundError:
         raise ToolError(f"input is neither a URL nor a file on this machine: {value}")
-    return await asyncio.to_thread(fal_client.upload_file, local)
+    return await netwait.through_outages(
+        lambda: asyncio.to_thread(fal_client.upload_file, local), host=_FAL_HOST, tool="fal upload",
+        free=True, budget_s=netwait.SEND_BUDGET_S,
+    )
+
+
+async def _download(url: str, dest: str, tool_name: str) -> str:
+    """A finished, paid result: keep trying through an outage (each try overwrites *dest*)."""
+    return await netwait.through_outages(
+        lambda: project.download_async(url, dest=dest), host=urlparse(url).hostname or _FAL_HOST,
+        tool=tool_name, free=True,
+    )
 
 
 async def _to_fal_urls(values: list[Optional[str]]) -> list[Optional[str]]:
@@ -237,12 +258,13 @@ async def _run_fal_tool(
 
     if output_type == "video":
         log_progress(tool_name, "Downloading video from FAL...")
-        path = await project.download_async(urls[0], dest=library.output_path(tool_name, ".mp4"))
+        dest = library.output_path(tool_name, ".mp4")
+        path = await _download(urls[0], dest, tool_name)
         return {"output_video": path, "info": response_info}
 
     log_progress(tool_name, f"Downloading {len(urls)} image(s) from FAL...")
     paths = list(await asyncio.gather(*[
-        project.download_async(u, dest=library.output_path(tool_name, ".jpg")) for u in urls
+        _download(u, library.output_path(tool_name, ".jpg"), tool_name) for u in urls
     ]))
     return {"output_images": paths, "info": {**response_info, "num_images": len(paths)}}
 
@@ -276,7 +298,7 @@ async def kling_v25_image_to_video(
         tail_image_url: Optional URL or local path of an image for the last frame (start→end transition).
         negative_prompt: Things to avoid in the generation.
         cfg_scale: Guidance scale 0.0-1.0. Lower = more creative, higher = closer to prompt.
-        region: Optional pack layer id this output is made for (e.g. "pillar_left"). Recorded in the render's record with that layer's box (resolved against this call's project).
+        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against this call's project).
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
         hap: Also write the engine-playable HAP clip beside the mp4 (`clip` in the result; same render id) — default true.
     """
@@ -336,7 +358,7 @@ async def kling_v3_image_to_video(
         negative_prompt: Things to avoid in the generation.
         cfg_scale: Guidance scale 0.0-1.0. Lower = more creative, higher = closer to prompt.
         aspect_ratio: "16:9", "9:16" or "1:1". Default: the one nearest the start image's aspect.
-        region: Optional pack layer id this output is made for (e.g. "pillar_left"). Recorded in the render's record with that layer's box (resolved against this call's project).
+        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against this call's project).
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
         hap: Also write the engine-playable HAP clip beside the mp4 (`clip` in the result; same render id) — default true.
     """

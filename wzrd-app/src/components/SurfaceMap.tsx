@@ -5,8 +5,8 @@
 // "surface" slider (ui/SurfaceSlider.tsx, Prepare's own value) for how much
 // the real wall shows through — 0 = pure light, higher = the engine's
 // physical approximation (light reflected off the wall + the wall under room
-// light). A Lit | Dark switch picks the wall photo: the pack's bright crop or
-// the darkened surface. Regions paint in their own colour; the selected layer's
+// light). A dark ↔ lit slider picks the wall photo, anywhere between the
+// darkened surface and the pack's bright crop. Regions paint in their own colour; the selected layer's
 // regions glow, the hovered region gets a floating label.
 //
 // With the native underlay the engine composites the backdrop (full-rate,
@@ -21,22 +21,21 @@ import { useAspectFit } from '../ui/useAspectFit';
 import { usePreviewJpegDemand } from '../ui/usePreviewJpegDemand';
 import type { PackInfo } from '../api/ipc';
 import { getMask, getSurface, pickRegion, useMaskVersion } from '../state/masks';
-import { regionName, regionsOf, selectorCovers, type Binding } from '../state/scene';
+import { prettify, regionName, regionsOf, selectorCovers, type Layer } from '../state/scene';
 import { useStore } from '../state/store';
-import { Seg } from '../ui/primitives';
-import { SurfaceSlider, useSurfaceAmount, useSurfacePhoto, type SurfacePhoto } from '../ui/SurfaceSlider';
+import { SurfaceLitSlider, SurfaceSlider, useSurfaceAmount, useSurfaceLit } from '../ui/SurfaceSlider';
 import { NativeSlot } from './NativeSlot';
 
 /** localStorage key for the "Show regions" switch (per machine). */
 const REGIONS_KEY = 'wzrd.prepare.regions';
 
 export function SurfaceMap({
-  bindings,
+  layers,
   onRegionClick,
   armed,
 }: {
-  bindings: Binding[];
-  onRegionClick: (regionId: string | null) => void;
+  layers: Layer[];
+  onRegionClick: (regionId: string | null, shift?: boolean) => void;
   /** "Click a region to create a layer" mode — crosshair + hint. */
   armed?: boolean;
 }) {
@@ -45,16 +44,18 @@ export function SurfaceMap({
   // Underlay: the engine draws the light beneath — ignore JPEG frames
   // another consumer may be pulling.
   const preview = useStore((s) => (native ? null : s.preview));
-  const selectedBinding = useStore((s) => s.selectedBindingId);
-  const hoveredBinding = useStore((s) => s.hoveredBindingId);
-  const selectedRegion = useStore((s) => s.selectedLayerId);
+  const selectedLayer = useStore((s) => s.selectedLayerId);
+  const hoveredLayer = useStore((s) => s.hoveredLayerId);
+  const selectedRegion = useStore((s) => s.selectedRegionId);
+  const selectedGroup = useStore((s) => pack?.groups.find((g) => g.id === s.selectedGroupId) ?? null);
+  const regionSet = useStore((s) => s.regionSet);
   const maskV = useMaskVersion();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
   const [surface, setSurface] = useSurfaceAmount('prepare');
-  const [surfacePhoto, setSurfacePhoto] = useSurfacePhoto();
-  const showLit = !!pack?.has_surface_lit && surfacePhoto === 'lit';
+  const [surfaceLit, setSurfaceLit] = useSurfaceLit();
+  const litAmount = pack?.has_surface_lit ? surfaceLit : 0;
   const [overlays, setOverlaysState] = useState(() => {
     try {
       return localStorage.getItem(REGIONS_KEY) !== '0';
@@ -90,16 +91,21 @@ export function SurfaceMap({
   // Fit the canvas to the slot at pack aspect.
   const box = useAspectFit(wrap, pack ? pack.width / pack.height : 4 / 3);
 
-  const sel = useMemo(() => byBinding(bindings, selectedBinding, pack), [bindings, selectedBinding, pack]);
+  // The selected layer's regions glow, plus what a group edit is working on.
+  const sel = useMemo(() => {
+    const s = byLayer(layers, selectedLayer, pack);
+    for (const id of [...(selectedGroup?.members ?? []), ...regionSet]) s.add(id);
+    return s;
+  }, [layers, selectedLayer, pack, selectedGroup, regionSet]);
   // Keyed on the hovered *region*, not the hover object: the tooltip moves
   // with every mousemove, the pack-res canvas only redraws when the region
   // under the pointer changes.
   const hoverId = hover?.id ?? null;
   const hot = useMemo(() => {
-    const s = byBinding(bindings, hoveredBinding, pack);
+    const s = byLayer(layers, hoveredLayer, pack);
     if (hoverId) s.add(hoverId);
     return s;
-  }, [bindings, hoveredBinding, hoverId, pack]);
+  }, [layers, hoveredLayer, hoverId, pack]);
 
   useEffect(() => {
     const c = canvasRef.current;
@@ -113,7 +119,8 @@ export function SurfaceMap({
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
     // Underlay: the engine draws the backdrop beneath; keep the canvas a hole.
-    const photo = native ? null : getSurface(showLit);
+    const dark = native ? null : getSurface();
+    const lit = native ? null : getSurface(true);
     if (native) {
       ctx.clearRect(0, 0, pack.width, pack.height);
     } else {
@@ -121,9 +128,13 @@ export function SurfaceMap({
       ctx.fillRect(0, 0, pack.width, pack.height);
     }
     // Browser fallback: a rough canvas stand-in for the engine's model.
-    if (photo && surface > 0) {
+    if (dark && surface > 0) {
       ctx.globalAlpha = 0.6 * surface;
-      ctx.drawImage(photo, 0, 0, pack.width, pack.height);
+      ctx.drawImage(dark, 0, 0, pack.width, pack.height);
+    }
+    if (lit && surface > 0 && litAmount > 0) {
+      ctx.globalAlpha = 0.6 * surface * litAmount;
+      ctx.drawImage(lit, 0, 0, pack.width, pack.height);
     }
     if (!native && img) {
       // Light adds onto the surface — exactly what the projector does.
@@ -137,9 +148,9 @@ export function SurfaceMap({
       const tier = (id: string) => (hot.has(id) ? 2 : sel.has(id) || id === selectedRegion ? 1 : 0);
       const alpha = [any ? 0.08 : 0.2, 0.5, 0.7];
       for (const t of [0, 1, 2]) {
-        for (const l of pack.layers) {
-          if (tier(l.id) !== t) continue;
-          const m = getMask(l.id);
+        for (const r of pack.regions) {
+          if (tier(r.id) !== t) continue;
+          const m = getMask(r.id);
           if (!m) continue;
           ctx.globalAlpha = alpha[t];
           ctx.drawImage(m.overlay, 0, 0);
@@ -147,18 +158,20 @@ export function SurfaceMap({
       }
       ctx.globalAlpha = 1;
     }
-  }, [native, pack, img, surface, showLit, overlays, sel, hot, selectedRegion, maskV]);
+    // The photo sliders only reach this canvas in the browser fallback: under
+    // the native underlay, moving them must not redraw the overlays.
+  }, [native, pack, img, native ? 0 : surface, native ? 0 : litAmount, overlays, sel, hot, selectedRegion, maskV]);
 
-  if (!pack) return <div className="p-4 text-[12px] text-fg3">Waiting for the layer pack…</div>;
+  if (!pack) return <div className="p-4 text-[12px] text-fg3">Waiting for the pack…</div>;
 
   const uvOf = (e: React.MouseEvent) => {
     const r = canvasRef.current!.getBoundingClientRect();
     return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height] as const;
   };
   const coveredBy = (id: string) =>
-    bindings.filter((b) => {
-      const l = pack.layers.find((x) => x.id === id);
-      return l && selectorCovers(b.select, pack, l);
+    layers.filter((b) => {
+      const r = pack.regions.find((x) => x.id === id);
+      return r && selectorCovers(b.select, pack, r);
     });
 
   return (
@@ -166,18 +179,11 @@ export function SurfaceMap({
       <div className="flex items-center gap-2 h-9 px-2 border-b border-line shrink-0">
         <SurfaceSlider view="prepare" value={surface} onChange={setSurface} className="w-40 shrink-0" />
         {pack.has_surface_lit ? (
-          <Seg<SurfacePhoto>
-            value={surfacePhoto}
-            onChange={setSurfacePhoto}
-            options={[
-              { id: 'lit', label: 'Lit', title: 'The bright crop of your photo: see the wall while you author' },
-              { id: 'dark', label: 'Dark', title: 'The darkened surface: closer to the wall in a dark room' },
-            ]}
-          />
+          <SurfaceLitSlider value={surfaceLit} onChange={setSurfaceLit} className="w-40 shrink-0" />
         ) : (
           <span
             className="text-[10px] text-fg4 whitespace-nowrap"
-            title="This pack was built without the bright crop. Build it again in Show setup → Regions to get a Lit view."
+            title="This pack was built without the bright crop. Build it again in Show setup → Regions to get the dark ↔ lit slider."
           >
             Dark only
           </span>
@@ -209,7 +215,7 @@ export function SurfaceMap({
         </button>
         <div className="flex-1" />
         <span className="text-[10px] text-fg3">
-          {pack.layers.length} regions · {pack.width}×{pack.height}
+          {pack.regions.length} regions · {pack.width}×{pack.height}
         </span>
       </div>
       <div
@@ -219,7 +225,7 @@ export function SurfaceMap({
         // bubble here too — only the wrapper itself counts).
         onClick={(e) => e.target === e.currentTarget && onRegionClick(null)}
       >
-        <NativeSlot params={{ source: 'design', surface, surface_lit: showLit }} className="relative" style={{ width: box.w, height: box.h }}>
+        <NativeSlot params={{ source: 'design', surface, surface_lit: litAmount }} className="relative" style={{ width: box.w, height: box.h }}>
           <canvas
             ref={canvasRef}
             className={'w-full h-full rounded-md ring-1 ring-line ' + (armed ? 'cursor-crosshair' : 'cursor-pointer')}
@@ -232,7 +238,7 @@ export function SurfaceMap({
             onMouseLeave={() => setHover(null)}
             onClick={(e) => {
               const [u, v] = uvOf(e);
-              onRegionClick(pickRegion(pack, u, v));
+              onRegionClick(pickRegion(pack, u, v), e.shiftKey);
             }}
           />
           {hover && (
@@ -244,7 +250,9 @@ export function SurfaceMap({
               <div className="text-[10px] text-fg3">
                 {(() => {
                   const c = coveredBy(hover.id);
-                  return armed
+                  return selectedGroup
+                    ? `⇧-click: ${selectedGroup.members.includes(hover.id) ? 'remove from' : 'add to'} ${prettify(selectedGroup.id)}`
+                    : armed
                     ? 'click to create a layer here'
                     : c.length
                     ? `lit by ${c.map((b) => b.id).join(', ')}`
@@ -264,7 +272,7 @@ export function SurfaceMap({
   );
 }
 
-function byBinding(bindings: Binding[], id: string | null, pack: PackInfo | null): Set<string> {
-  const b = bindings.find((x) => x.id === id);
-  return new Set(regionsOf(b, pack).map((l) => l.id));
+function byLayer(layers: Layer[], id: string | null, pack: PackInfo | null): Set<string> {
+  const b = layers.find((x) => x.id === id);
+  return new Set(regionsOf(b, pack).map((r) => r.id));
 }

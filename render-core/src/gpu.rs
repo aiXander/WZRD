@@ -4,7 +4,7 @@
 //! Phase 3 widens what Phase 2 had:
 //!
 //! - Two uniforms instead of one — a per-frame `FrameState` (time, audio,
-//!   transport phase) shared by every binding, and a per-binding
+//!   transport phase) shared by every layer, and a per-layer
 //!   `LayerParams` (effect_id, slice, scalar / colour slots).
 //! - A pipeline cache keyed by effect "pipeline_key" (D15). Built-ins share
 //!   one pipeline; each user-authored WGSL effect gets its own.
@@ -45,6 +45,8 @@ const WARP_BAKE_WGSL: &str = include_str!("shaders/warp_bake.wgsl");
 const DOWNSCALE_WGSL: &str = include_str!("shaders/downscale.wgsl");
 /// Studio file preview (P1) — one media file, contain-fit, no leg.
 const FILE_PREVIEW_WGSL: &str = include_str!("shaders/file_preview.wgsl");
+/// The preview's dark↔lit wall photo, baked on slider change.
+const PHOTO_BLEND_WGSL: &str = include_str!("shaders/photo_blend.wgsl");
 
 /// Uniform-array bound on §5.14 warp handles. Mirrored by `MAX_POINTS` in
 /// `alignment.rs` and by the `MAX_POINTS` const in `warp_bake.wgsl` — all
@@ -111,16 +113,16 @@ impl FrameStateGpu {
     }
 }
 
-/// Per-layer identity within a binding's resolved selection (§5.2). Stable
-/// inputs for organic variation: `layer_seed` hashes the layer *id* (so it
+/// Per-region identity within a layer's resolved selection (§5.2). Stable
+/// inputs for organic variation: `region_seed` hashes the region *id* (so it
 /// survives re-segmentation, D7), index/count describe the pass's position
 /// in the selection, centroid/bbox locate the region in uv space.
 #[derive(Debug, Clone, Copy)]
-pub struct LayerIdentity {
-    /// Stable per-layer random in [0, 1) — FNV-1a of the layer id.
-    pub layer_seed: f32,
-    pub layer_index: u32,
-    pub layer_count: u32,
+pub struct RegionIdentity {
+    /// Stable per-region random in [0, 1) — FNV-1a of the region id.
+    pub region_seed: f32,
+    pub region_index: u32,
+    pub region_count: u32,
     pub centroid_uv: [f32; 2],
     /// (min_x, min_y, max_x, max_y), uv space.
     pub bbox_uv: [f32; 4],
@@ -131,9 +133,9 @@ pub struct LayerIdentity {
 pub struct LayerParamsGpu {
     pub slice: u32,
     pub effect_id: u32,
-    pub layer_index: u32,
-    pub layer_count: u32,
-    pub layer_seed: f32,
+    pub region_index: u32,
+    pub region_count: u32,
+    pub region_seed: f32,
     /// Operator layer fader — see `LayerOpacity` in the compositor.
     pub opacity: f32,
     pub centroid_uv: [f32; 2],
@@ -152,7 +154,7 @@ impl LayerParamsGpu {
     pub fn build(
         slice: u32,
         effect_id: u32,
-        identity: &LayerIdentity,
+        identity: &RegionIdentity,
         scalars: &[f32],
         colors: &[[f32; 4]],
     ) -> Self {
@@ -167,9 +169,9 @@ impl LayerParamsGpu {
         Self {
             slice,
             effect_id,
-            layer_index: identity.layer_index,
-            layer_count: identity.layer_count,
-            layer_seed: identity.layer_seed,
+            region_index: identity.region_index,
+            region_count: identity.region_count,
+            region_seed: identity.region_seed,
             opacity: 1.0,
             centroid_uv: identity.centroid_uv,
             bbox_uv: identity.bbox_uv,
@@ -364,14 +366,23 @@ impl PreviewExtraUniforms {
 
 /// The wall's brightness at surface amount 1, by which photo it is: the dark
 /// surface reads like a dim room; the lit crop is there to see the wall by.
+/// Interpolated with the photos.
 const AMBIENT_DARK_PHOTO: f32 = 0.25;
 const AMBIENT_LIT_PHOTO: f32 = 1.0;
 
-/// The pack's bright crop (`surface_lit`), the preview's optional second photo.
-struct LitPhoto {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    mean: f32,
+/// The pack's bright crop (`surface_lit`) and the cached dark↔lit mix the
+/// preview shows: the mix is baked into `target` only when the amount changes,
+/// so at rest a mixed wall costs the same one texture read as a plain photo.
+struct PhotoBlend {
+    lit: wgpu::Texture,
+    lit_mean: f32,
+    target: wgpu::Texture,
+    target_view: wgpu::TextureView,
+    uniform: wgpu::Buffer,
+    pipeline: wgpu::RenderPipeline,
+    bind_group: wgpu::BindGroup,
+    /// The amount `target` holds; `None` until the first bake.
+    baked: Option<f32>,
 }
 
 /// `fs_file`'s uniform (Studio file preview, P1): where the image lands in
@@ -473,9 +484,10 @@ pub struct PreviewTarget {
     extra_buffer: wgpu::Buffer,
     /// Photo + weights; rebuilt when the surface photo changes.
     extra_bind_group: wgpu::BindGroup,
-    /// The same with the lit photo; drawn when `show_lit` and present.
-    extra_bind_group_lit: Option<wgpu::BindGroup>,
-    show_lit: bool,
+    /// The same with the baked dark↔lit mix; drawn when `show_blend`.
+    extra_bind_group_blend: Option<wgpu::BindGroup>,
+    /// The lit amount is > 0 (at 0 the dark photo draws directly).
+    show_blend: bool,
 }
 
 /// §5.14 — the baked offset LUT plus everything needed to refill it.
@@ -611,7 +623,7 @@ fn create_offscreen_output(
     (texture, view)
 }
 
-fn new_instance() -> wgpu::Instance {
+pub(crate) fn new_instance() -> wgpu::Instance {
     wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::PRIMARY,
         ..Default::default()
@@ -670,7 +682,9 @@ pub struct GpuContext {
     /// reference); 0.18 until a photo is set.
     photo_mean: f32,
     /// `set_surface_photo_lit`; None = the pack has no bright crop.
-    photo_lit: Option<LitPhoto>,
+    photo_blend: Option<PhotoBlend>,
+    /// `set_preview_lit`: how far the shown wall is from dark (0) to lit (1).
+    photo_lit_amount: f32,
 
     /// LIVE-leg composite — what the projector pass warps to the swapchain.
     pub composite_texture: wgpu::Texture,
@@ -790,7 +804,7 @@ impl GpuContext {
         // BC texture compression for HAP clips — requested only when the
         // adapter offers it (Apple Silicon, desktop NVIDIA/AMD/Intel all do).
         // Without it the engine runs as before and refuses HAP clips with a
-        // named per-binding warning.
+        // named per-layer warning.
         let bc_supported = adapter
             .features()
             .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
@@ -945,7 +959,8 @@ impl GpuContext {
             photo_texture,
             photo_view,
             photo_mean: 0.18,
-            photo_lit: None,
+            photo_blend: None,
+            photo_lit_amount: 0.0,
             composite_texture,
             composite_view,
             composite_sampler,
@@ -1018,12 +1033,14 @@ impl GpuContext {
 
     /// Upload the pack's surface photo (tightly packed RGBA8, sRGB-encoded)
     /// for the preview's photo weight. Sampled as `Rgba8UnormSrgb`, so the
-    /// shader sees linear light.
+    /// shader sees linear light. Drops the dark↔lit mix, which reads this
+    /// photo: upload the lit one after it.
     pub fn set_surface_photo(&mut self, rgba: &[u8], width: u32, height: u32) {
         let (texture, view) = create_photo_texture(&self.device, &self.queue, width, height, rgba);
         self.photo_texture = texture;
         self.photo_view = view;
         self.photo_mean = mean_linear_luma(rgba);
+        self.photo_blend = None;
         if let Some(pv) = self.preview.as_mut() {
             pv.extra_bind_group = create_preview_extra_bind_group(
                 &self.device,
@@ -1031,47 +1048,74 @@ impl GpuContext {
                 &self.photo_view,
                 &pv.extra_buffer,
             );
+            pv.extra_bind_group_blend = None;
         }
     }
 
-    /// Upload the pack's bright crop. Both photos stay on the GPU so the
-    /// preview's Lit | Dark switch costs no decode on the render thread.
+    /// Upload the pack's bright crop. Both photos stay on the GPU so moving
+    /// the preview's dark↔lit slider costs no decode on the render thread.
     pub fn set_surface_photo_lit(&mut self, rgba: &[u8], width: u32, height: u32) {
-        let (texture, view) = create_photo_texture(&self.device, &self.queue, width, height, rgba);
+        let (lit, lit_view) = create_photo_texture(&self.device, &self.queue, width, height, rgba);
+        let blend = create_photo_blend(
+            &self.device,
+            &self.photo_view,
+            self.photo_texture.size(),
+            lit,
+            &lit_view,
+            mean_linear_luma(rgba),
+            &self.composite_sampler,
+        );
         if let Some(pv) = self.preview.as_mut() {
-            pv.extra_bind_group_lit = Some(create_preview_extra_bind_group(
+            pv.extra_bind_group_blend = Some(create_preview_extra_bind_group(
                 &self.device,
                 &pv.extra_layout,
-                &view,
+                &blend.target_view,
                 &pv.extra_buffer,
             ));
         }
-        self.photo_lit = Some(LitPhoto { texture, view, mean: mean_linear_luma(rgba) });
+        self.photo_blend = Some(blend);
     }
 
-    /// Which photo the preview draws; a pack without a lit one stays on dark.
-    pub fn set_preview_lit(&mut self, lit: bool) {
+    /// How far the preview's wall photo is from dark (0) to lit (1). Takes
+    /// effect at the next preview present; a pack without a lit photo stays dark.
+    pub fn set_preview_lit(&mut self, amount: f32) {
+        self.photo_lit_amount = amount.clamp(0.0, 1.0);
         if let Some(pv) = self.preview.as_mut() {
-            pv.show_lit = lit;
+            pv.show_blend = self.photo_lit_amount > 0.0;
         }
     }
 
-    fn preview_lit_photo(&self) -> Option<&LitPhoto> {
-        self.preview.as_ref().filter(|p| p.show_lit).and(self.photo_lit.as_ref())
+    /// The shown wall's lit amount: 0 without a lit photo.
+    fn shown_lit_amount(&self) -> f32 {
+        self.photo_blend.as_ref().map_or(0.0, |_| self.photo_lit_amount)
     }
 
-    /// The shown photo's mean linear luminance (see `photo_mean`).
+    /// The cached mix must be rebaked before the next preview draw. Amount 0
+    /// draws the dark photo directly, so it never needs one.
+    pub fn photo_blend_needs_bake(&self) -> bool {
+        let amount = self.shown_lit_amount();
+        amount > 0.0 && self.photo_blend.as_ref().is_some_and(|b| b.baked != Some(amount))
+    }
+
+    /// Refill the cached mix (its own submit, like the preview). Edit-triggered,
+    /// never per frame: guard with `photo_blend_needs_bake`.
+    pub fn bake_photo_blend(&mut self, timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>) {
+        let amount = self.shown_lit_amount();
+        if let Some(blend) = self.photo_blend.as_mut() {
+            encode_photo_blend_bake(&self.device, &self.queue, blend, amount, timestamp_writes);
+        }
+    }
+
+    /// The shown photo's mean linear luminance (see `photo_mean`). A linear-
+    /// light mix's mean is exactly the mix of the two means.
     pub fn photo_mean(&self) -> f32 {
-        self.preview_lit_photo().map_or(self.photo_mean, |l| l.mean)
+        let lit_mean = self.photo_blend.as_ref().map_or(self.photo_mean, |b| b.lit_mean);
+        self.photo_mean + (lit_mean - self.photo_mean) * self.shown_lit_amount()
     }
 
     /// The wall's brightness at surface amount 1, for the shown photo.
     pub fn photo_ambient(&self) -> f32 {
-        if self.preview_lit_photo().is_some() {
-            AMBIENT_LIT_PHOTO
-        } else {
-            AMBIENT_DARK_PHOTO
-        }
+        AMBIENT_DARK_PHOTO + (AMBIENT_LIT_PHOTO - AMBIENT_DARK_PHOTO) * self.shown_lit_amount()
     }
 
     pub fn warp_size(&self) -> (u32, u32) {
@@ -1104,7 +1148,7 @@ impl GpuContext {
             + self.warp.buffer.size()
             + self.final_buffer.size()
             + texture_bytes(&self.photo_texture)
-            + self.photo_lit.as_ref().map_or(0, |l| texture_bytes(&l.texture))
+            + self.photo_blend.as_ref().map_or(0, |b| texture_bytes(&b.lit) + texture_bytes(&b.target))
             + match &self.output {
                 Output::Window(_) => swapchain(&self.surface_config),
                 Output::Offscreen(o) => texture_bytes(&o.texture),
@@ -1337,10 +1381,10 @@ impl GpuContext {
         });
         let extra_bind_group =
             create_preview_extra_bind_group(&self.device, &extra_layout, &self.photo_view, &extra_buffer);
-        let extra_bind_group_lit = self
-            .photo_lit
+        let extra_bind_group_blend = self
+            .photo_blend
             .as_ref()
-            .map(|l| create_preview_extra_bind_group(&self.device, &extra_layout, &l.view, &extra_buffer));
+            .map(|b| create_preview_extra_bind_group(&self.device, &extra_layout, &b.target_view, &extra_buffer));
         self.preview = Some(PreviewTarget {
             out,
             config,
@@ -1355,8 +1399,8 @@ impl GpuContext {
             extra_layout,
             extra_buffer,
             extra_bind_group,
-            extra_bind_group_lit,
-            show_lit: false,
+            extra_bind_group_blend,
+            show_blend: self.photo_lit_amount > 0.0,
         });
     }
 
@@ -1552,7 +1596,7 @@ impl GpuContext {
                     },
                     &[],
                 );
-                let extra = pv.extra_bind_group_lit.as_ref().filter(|_| pv.show_lit);
+                let extra = pv.extra_bind_group_blend.as_ref().filter(|_| pv.show_blend);
                 pass.set_bind_group(1, extra.unwrap_or(&pv.extra_bind_group), &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -1711,20 +1755,28 @@ impl GpuContext {
     /// Validates the WGSL with `naga` first so a bad shader surfaces as an
     /// error rather than crashing the device (§3.6 swap-on-success).
     pub fn upsert_user_pipeline(&mut self, pipeline_key: &str, wgsl: &str) -> Result<()> {
-        let body = wgsl;
-        let pipeline = build_effect_pipeline(
-            &self.device,
-            &self.layer_pipeline_layout,
-            pipeline_key,
-            body,
-        )?;
+        let pipeline = self.compile_user_pipeline(pipeline_key, wgsl)?;
         self.pipeline_cache
             .insert(pipeline_key.to_string(), pipeline);
         Ok(())
     }
+
+    /// Compile without touching the cache. `pipeline_key` is only the label.
+    /// **Holds wgpu's device-wide Metal lock for the whole compile**: call it
+    /// on a shader the background compiler already prepared (`warm.rs`), or
+    /// the render thread stalls.
+    pub fn compile_user_pipeline(&self, pipeline_key: &str, wgsl: &str) -> Result<wgpu::RenderPipeline> {
+        let body = wgsl;
+        build_effect_pipeline(
+            &self.device,
+            &self.layer_pipeline_layout,
+            pipeline_key,
+            body,
+        )
+    }
 }
 
-fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("layer bind group layout"),
         entries: &[
@@ -1907,7 +1959,7 @@ fn upload_mask_atlas(
         size: wgpu::Extent3d {
             width: pack.atlas_width,
             height: pack.atlas_height,
-            depth_or_array_layers: pack.layer_count,
+            depth_or_array_layers: pack.region_count,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -1933,7 +1985,7 @@ fn upload_mask_atlas(
         wgpu::Extent3d {
             width: pack.atlas_width,
             height: pack.atlas_height,
-            depth_or_array_layers: pack.layer_count,
+            depth_or_array_layers: pack.region_count,
         },
     );
 
@@ -1956,7 +2008,7 @@ fn upload_mask_atlas(
 /// Stitch prelude + effect body + main into one shader source, run it
 /// through `naga` for early validation (gives nicer errors than wgpu's
 /// internal panic path), then create the render pipeline.
-fn build_effect_pipeline(
+pub(crate) fn build_effect_pipeline(
     device: &wgpu::Device,
     pipeline_layout: &wgpu::PipelineLayout,
     label: &str,
@@ -2085,7 +2137,13 @@ mod tests {
         let user = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n\
                     if (mask > 0.5) { return sample_image(uv * 2.0); }\n\
                     return vec4<f32>(0.0);\n}";
-        for (name, body) in [("builtin", BUILTIN_BODY_WGSL), ("user", user)] {
+        // The `region_*` accessors, and their old `layer_*` names: existing
+        // shows' shaders call those and must keep compiling.
+        let accessors = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n\
+                    let r = region_seed() + f32(region_index() + region_count()) + region_centroid().x + region_bbox().x;\n\
+                    let l = layer_seed() + f32(layer_index() + layer_count()) + layer_centroid().x + layer_bbox().x;\n\
+                    return vec4<f32>(r + l);\n}";
+        for (name, body) in [("builtin", BUILTIN_BODY_WGSL), ("user", user), ("accessors", accessors)] {
             let composed = compose_shader(body);
             let module = naga::front::wgsl::parse_str(&composed)
                 .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&composed)));
@@ -2694,6 +2752,57 @@ mod tests {
         })
     }
 
+    /// The cached wall photo: a linear-light mix (a sRGB-space or double-encoded
+    /// mix would land elsewhere), row 0 staying row 0 (the preview samples it
+    /// exactly like the photos, so a flip here would mirror the wall).
+    #[test]
+    fn photo_blend_bakes_a_linear_light_mix_without_flipping() {
+        let Some((device, queue)) = test_device() else {
+            eprintln!("no GPU device — skipping photo blend case");
+            return;
+        };
+        let srgb = |l: f32| ((if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }) * 255.0).round();
+        // One column, two rows. Top row: black → sRGB 188 (≈ 0.50 linear).
+        // Bottom row: sRGB 188 in both, so it must not move.
+        let dark = [0, 0, 0, 255, 188, 188, 188, 255];
+        let lit = [188, 188, 188, 255, 188, 188, 188, 255];
+        let (dark_tex, dark_view) = create_photo_texture(&device, &queue, 1, 2, &dark);
+        let (lit_tex, lit_view) = create_photo_texture(&device, &queue, 1, 2, &lit);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let mut blend =
+            create_photo_blend(&device, &dark_view, dark_tex.size(), lit_tex, &lit_view, 0.5, &sampler);
+        encode_photo_blend_bake(&device, &queue, &mut blend, 0.5, None);
+
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test readback"),
+            size: 512,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            blend.target.as_image_copy(),
+            wgpu::ImageCopyBuffer {
+                buffer: &readback,
+                layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(2) },
+            },
+            blend.target.size(),
+        );
+        queue.submit(std::iter::once(encoder.finish()));
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map succeeded"));
+        device.poll(wgpu::Maintain::Wait);
+        let data = slice.get_mapped_range();
+
+        let linear_188 = ((188.0f32 / 255.0 + 0.055) / 1.055).powf(2.4);
+        let want_top = srgb(linear_188 * 0.5);
+        assert!((data[0] as f32 - want_top).abs() <= 1.0, "top row {} want {want_top}", data[0]);
+        assert!((data[256] as f32 - 188.0).abs() <= 1.0, "bottom row {} want 188", data[256]);
+    }
+
     #[test]
     fn final_pass_uniform_layout_matches_wgsl() {
         assert_eq!(std::mem::size_of::<FinalPassUniforms>(), 80);
@@ -3202,6 +3311,159 @@ fn create_preview_extra_bind_group(
             },
         ],
     })
+}
+
+/// The dark↔lit bake: its pipeline, uniform and target, sized to hold the
+/// larger photo per axis. `lit` is kept for `owned_bytes`.
+fn create_photo_blend(
+    device: &wgpu::Device,
+    dark_view: &wgpu::TextureView,
+    dark_size: wgpu::Extent3d,
+    lit: wgpu::Texture,
+    lit_view: &wgpu::TextureView,
+    lit_mean: f32,
+    sampler: &wgpu::Sampler,
+) -> PhotoBlend {
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let lit_size = lit.size();
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("surface photo dark-lit mix"),
+        size: wgpu::Extent3d {
+            width: dark_size.width.max(lit_size.width),
+            height: dark_size.height.max(lit_size.height),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&Default::default());
+    let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("photo blend uniform"),
+        size: 16,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let photo_entry = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("photo blend bind group layout"),
+        entries: &[
+            photo_entry(0),
+            photo_entry(1),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("photo blend bind group"),
+        layout: &layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(dark_view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(lit_view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry { binding: 3, resource: uniform.as_entire_binding() },
+        ],
+    });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("photo blend shader"),
+        source: wgpu::ShaderSource::Wgsl(compose_output_shader(PHOTO_BLEND_WGSL).into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("photo blend pipeline layout"),
+        bind_group_layouts: &[&layout],
+        push_constant_ranges: &[],
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("photo blend pipeline"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: "vs_main",
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: "fs_photo_blend",
+            targets: &[Some(wgpu::ColorTargetState {
+                format: FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    });
+    PhotoBlend { lit, lit_mean, target, target_view, uniform, pipeline, bind_group, baked: None }
+}
+
+fn encode_photo_blend_bake(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    blend: &mut PhotoBlend,
+    amount: f32,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) {
+    queue.write_buffer(&blend.uniform, 0, bytemuck::bytes_of(&[amount, 0.0, 0.0, 0.0]));
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("photo blend bake"),
+    });
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("photo blend bake pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &blend.target_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes,
+        });
+        pass.set_pipeline(&blend.pipeline);
+        pass.set_bind_group(0, &blend.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    queue.submit(std::iter::once(encoder.finish()));
+    blend.baked = Some(amount);
 }
 
 /// The surface photo as `Rgba8UnormSrgb` (sampling linearizes it).

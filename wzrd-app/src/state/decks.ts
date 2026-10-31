@@ -1,9 +1,9 @@
 // Clip decks (studio plan D1, contract L6) — Resolume's stacks of clips,
 // per show, in `<project>/decks.json` (replaces the gig's clipgrid.json).
 //
-// - Rows = the show's regions + `_unassigned`; columns = slots (a `null`
-//   is an empty slot). One deck is shown at a time; switching decks never
-//   changes what plays (S19).
+// - Rows = targets: the show's groups (`group:<id>`), its regions, then
+//   `_unassigned`; columns = slots (a `null` is an empty slot). One deck is
+//   shown at a time; switching decks never changes what plays (S19).
 // - Slots reference library files in place by absolute path (+ render id
 //   + fingerprint, which Relink matches on). Nothing is copied.
 // - Click a slot = bind it on DESIGN (`clips.ts::bindClip`, through
@@ -20,7 +20,8 @@ import { create } from 'zustand';
 import { call } from '../api/transport';
 import { hubCall, listFolder, type LibraryItem } from '../api/hub';
 import { hubUp } from './hub';
-import { clipsByRegion } from './clips';
+import { clipsByTarget } from './clips';
+import { targetExists } from './scene';
 import { commitSceneMutation, settleCommits } from './sceneCommit';
 import { useStore } from './store';
 
@@ -195,10 +196,10 @@ export function moveDeck(name: string, to: number) {
 
 // ---------- slots ----------
 
-/** The row a render goes in: its region if this show's pack has it. */
-function rowFor(region: string | null | undefined): string {
-  const pack = useStore.getState().pack;
-  return region && pack?.layers.some((l) => l.id === region) ? region : UNASSIGNED;
+/** The row a render goes in: the region or group it was made for, if this
+ *  show's pack has it. */
+export function rowFor(target: string | null | undefined): string {
+  return target && targetExists(useStore.getState().pack, target) ? target : UNASSIGNED;
 }
 
 function putSlot(rows: Record<string, Slot[]>, row: string, slot: Slot, at?: number) {
@@ -291,6 +292,28 @@ export function removeSlot(path: string) {
   });
 }
 
+/** A group was renamed: its row follows, in every deck. */
+export function renameDeckRow(from: string, to: string) {
+  return editDecks((d) => {
+    for (const deck of d.decks) {
+      if (!deck.rows[from]) continue;
+      deck.rows[to] = [...(deck.rows[to] ?? []), ...deck.rows[from]];
+      delete deck.rows[from];
+    }
+  });
+}
+
+/** A group was deleted: its clips stay in the deck, under Unassigned. */
+export function retireDeckRow(row: string) {
+  return editDecks((d) => {
+    for (const deck of d.decks) {
+      const clips = (deck.rows[row] ?? []).filter(Boolean);
+      delete deck.rows[row];
+      if (clips.length) deck.rows[UNASSIGNED] = [...(deck.rows[UNASSIGNED] ?? []), ...clips];
+    }
+  });
+}
+
 // ---------- D3: Relink missing ----------
 
 type RelinkReply = {
@@ -354,7 +377,7 @@ function signal(path: string, kind: 'deck_add' | 'played', seconds?: number) {
   hubCall('POST', '/api/library/signal', { path, kind, ...(seconds != null ? { seconds } : {}) }).catch(() => {});
 }
 
-/** Absolute form of a binding's `image.clip` (C5 paths may still be
+/** Absolute form of a layer's `image.clip` (C5 paths may still be
  *  relative to the scene dir in older scenes). */
 export function absClip(clip: string): string {
   if (clip.startsWith('/')) return clip;
@@ -368,7 +391,7 @@ export function usePlayedSignals() {
   useEffect(() => {
     const since = new Map<string, number>();
     const liveSet = (json: string) =>
-      new Set(Object.values(clipsByRegion(json)).flat().map(absClip));
+      new Set(Object.values(clipsByTarget(json)).flat().map(absClip));
     let cur = liveSet(useStore.getState().liveSceneJson);
     const now = Date.now();
     cur.forEach((p) => since.set(p, now));

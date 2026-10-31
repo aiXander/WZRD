@@ -5,7 +5,7 @@
 // rate is capped in the shader at `limit` cycles per second (max 2.5:
 // a 3 Hz gate already reads 3.5 flashes/s in check_frames). A `rate`/BPM
 // combination above the cap halves until it fits, so it stays on the beat
-// grid. Every layer gates in the
+// grid. Every region gates in the
 // same phase on purpose — desynchronised regions would multiply the
 // flashes the room sees. Defaults: one soft-edged gate per two beats
 // (1 Hz at 120 BPM) to 15 % light, not to black.

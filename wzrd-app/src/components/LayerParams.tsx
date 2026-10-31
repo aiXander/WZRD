@@ -19,7 +19,7 @@ import { paramSet, type LegName } from '../api/ipc';
 import { useTelemetryDemand } from '../api/telemetryDemand';
 import { pin, setDeck, setModRange, setSceneParam } from '../state/actions';
 import {
-  bindingHue,
+  layerHue,
   effectName,
   inputsFor,
   isDriver,
@@ -27,7 +27,7 @@ import {
   parseScene,
   prettify,
   targetLabel,
-  type Binding,
+  type Layer,
 } from '../state/scene';
 import { useStore, type EffectInput } from '../state/store';
 import { Fader } from '../ui/Fader';
@@ -38,44 +38,44 @@ import { ModChip, ModEditor } from './ModEditor';
 
 type Mode = 'perform' | 'author';
 
-export function LayerParams({ mode = 'perform', bindingId }: { mode?: Mode; bindingId?: string | null }) {
+export function LayerParams({ mode = 'perform', layerId }: { mode?: Mode; layerId?: string | null }) {
   const pack = useStore((s) => s.pack);
   const catalog = useStore((s) => s.catalog);
-  const selected = useStore((s) => s.selectedBindingId);
+  const selected = useStore((s) => s.selectedLayerId);
   const deckLeg = useStore((s) => s.deck?.preview_source ?? 'design');
   const leg: LegName = mode === 'author' ? 'design' : deckLeg;
   const json = useStore((s) => (leg === 'live' ? s.liveSceneJson || s.sceneJson : s.sceneJson));
   const scene = useMemo(() => parseScene(json), [json]);
-  const id = bindingId ?? selected;
-  const index = (scene?.bindings ?? []).findIndex((b) => b.id === id);
-  const binding = index >= 0 ? scene!.bindings![index] : null;
+  const id = layerId ?? selected;
+  const index = (scene?.layers ?? []).findIndex((b) => b.id === id);
+  const layer = index >= 0 ? scene!.layers![index] : null;
 
-  if (!binding) {
+  if (!layer) {
     return <div className="p-4 text-[12px] text-fg3">Select a layer to play its controls.</div>;
   }
 
-  const inputs = inputsFor(binding.effect, catalog);
+  const inputs = inputsFor(layer.effect, catalog);
   // Params the scene sets that the descriptor doesn't declare still show.
   const declared = new Set(inputs.map((i) => i.name));
-  const extras: EffectInput[] = Object.entries(binding.params ?? {})
+  const extras: EffectInput[] = Object.entries(layer.params ?? {})
     .filter(([k]) => !declared.has(k))
     .map(([name, v]) => ({
       name,
       type: typeof v === 'string' ? 'color' : v && typeof v === 'object' && 'clip' in v ? 'image' : 'float',
     }));
   const all = [...inputs, ...extras];
-  const hue = bindingHue(binding, pack, index);
+  const hue = layerHue(layer, pack, index);
   const structural = leg === 'design';
 
   return (
     <div className="flex flex-col min-h-0 h-full">
       {mode === 'perform' && (
       <div className="flex items-center gap-2.5 px-3 py-2 border-b border-line shrink-0">
-        <RegionGlyph binding={binding} pack={pack} hue={hue} size={28} />
+        <RegionGlyph layer={layer} pack={pack} hue={hue} size={28} />
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-semibold truncate">{layerTitle(binding)}</div>
+          <div className="text-[13px] font-semibold truncate">{layerTitle(layer)}</div>
           <div className="text-[10px] text-fg3 truncate">
-            {targetLabel(binding, pack)} · <span className="text-fg2">{prettify(effectName(binding.effect))}</span>
+            {targetLabel(layer, pack)} · <span className="text-fg2">{prettify(effectName(layer.effect))}</span>
           </div>
         </div>
         {!structural && (
@@ -93,11 +93,11 @@ export function LayerParams({ mode = 'perform', bindingId }: { mode?: Mode; bind
         {all.length === 0 && <div className="text-[11px] text-fg3 p-1">This effect has no controls.</div>}
         {all.map((input) =>
           input.type === 'image' ? (
-            <ImageRow key={input.name} value={binding.params?.[input.name]} />
+            <ImageRow key={input.name} value={layer.params?.[input.name]} />
           ) : input.type === 'color' ? (
-            <ColorRow key={input.name} binding={binding} input={input} editable={structural} />
+            <ColorRow key={input.name} layer={layer} input={input} editable={structural} />
           ) : (
-            <ScalarRow key={input.name} binding={binding} input={input} leg={leg} mode={mode} structural={structural} />
+            <ScalarRow key={input.name} layer={layer} input={input} leg={leg} mode={mode} structural={structural} />
           )
         )}
       </div>
@@ -134,21 +134,21 @@ function rangeFor(input: EffectInput, v: number): [number, number] {
 }
 
 function ScalarRow({
-  binding,
+  layer,
   input,
   leg,
   mode,
   structural,
 }: {
-  binding: Binding;
+  layer: Layer;
   input: EffectInput;
   leg: LegName;
   mode: Mode;
   structural: boolean;
 }) {
-  const raw = binding.params?.[input.name];
+  const raw = layer.params?.[input.name];
   const def = Number(input.default ?? 0) || 0;
-  const pinned = useStore((s) => s.overrides[leg][binding.id]?.[input.name]);
+  const pinned = useStore((s) => s.overrides[leg][layer.id]?.[input.name]);
   const driver = isDriver(raw) ? raw : null;
   const slider = driver?.driver === 'ui.slider' ? driver : null;
   const modded = driver && !slider;
@@ -158,7 +158,7 @@ function ScalarRow({
   useTelemetryDemand('drivers', !!driver);
   const liveValue = useStore((s) =>
     driver
-      ? s.drivers.find((d) => d.binding_id === binding.id && d.param_name === input.name)?.value
+      ? s.drivers.find((d) => d.layer_id === layer.id && d.param_name === input.name)?.value
       : undefined
   );
   const [menu, setMenu] = useState<HTMLElement | null>(null);
@@ -196,7 +196,7 @@ function ScalarRow({
         max={hi}
         live={liveValue ?? null}
         disabled={!structural}
-        onChange={(f, t) => setModRange(binding.id, input.name, f, t)}
+        onChange={(f, t) => setModRange(layer.id, input.name, f, t)}
         title={
           structural
             ? 'Drag an end to set rest (left mark) and peak (bright mark); drag the band to move both.'
@@ -214,8 +214,8 @@ function ScalarRow({
         defaultValue={def}
         color="rgb(var(--design))"
         onChange={(v) => {
-          if (pinned != null) pin(binding.id, input.name, null, 'design');
-          setSceneParam(binding.id, input.name, v);
+          if (pinned != null) pin(layer.id, input.name, null, 'design');
+          setSceneParam(layer.id, input.name, v);
         }}
         title={`Scene value. Double-click: effect default (${def}).`}
       />
@@ -236,8 +236,8 @@ function ScalarRow({
         max={hi}
         color={pinned != null ? 'rgb(var(--amber))' : 'rgb(var(--deck))'}
         ghost={pinned != null && !modded ? sceneVal : null}
-        onChange={(v) => pin(binding.id, input.name, v, leg)}
-        onReset={() => pin(binding.id, input.name, null, leg)}
+        onChange={(v) => pin(layer.id, input.name, v, leg)}
+        onReset={() => pin(layer.id, input.name, null, leg)}
         title={
           modded
             ? 'Dragging freezes the modulation at your value (PINNED). Double-click releases it.'
@@ -254,7 +254,7 @@ function ScalarRow({
       {menu && (
         <Popover anchor={menu} width={288} onClose={() => setMenu(null)}>
           <ModEditor
-            bindingId={binding.id}
+            layerId={layer.id}
             param={input.name}
             raw={raw}
             current={typeof raw === 'number' ? raw : sceneVal}
@@ -268,8 +268,8 @@ function ScalarRow({
   );
 }
 
-function ColorRow({ binding, input, editable }: { binding: Binding; input: EffectInput; editable: boolean }) {
-  const raw = binding.params?.[input.name] ?? input.default ?? '#ffffff';
+function ColorRow({ layer, input, editable }: { layer: Layer; input: EffectInput; editable: boolean }) {
+  const raw = layer.params?.[input.name] ?? input.default ?? '#ffffff';
   const hex = toHex(raw);
   const dark = hex.toLowerCase() === '#000000';
   return (
@@ -290,7 +290,7 @@ function ColorRow({ binding, input, editable }: { binding: Binding; input: Effec
             type="color"
             value={hex}
             className="absolute inset-0 opacity-0 cursor-pointer"
-            onChange={(e) => setSceneParam(binding.id, input.name, e.target.value)}
+            onChange={(e) => setSceneParam(layer.id, input.name, e.target.value)}
           />
         )}
       </label>

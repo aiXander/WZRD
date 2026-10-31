@@ -15,15 +15,16 @@ import os
 from pathlib import Path
 from shutil import copyfile
 from tempfile import mkdtemp
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
-from . import jobs, library, project, provenance, textureflow_local, tf_queue, tf_spec
+from . import jobs, library, netwait, project, provenance, textureflow_local, tf_queue, tf_spec
 from ._keepalive import with_keepalive
 from ._log import log_progress
+from .compat import normalize_scene, pack_regions
 from .file_io import resolve_input_async
 from .media_tools import attach_clip
 from .server import tool
@@ -240,7 +241,7 @@ async def extract_color_regions(
 
     Input is usually a solid-color segmentation map of the surface (black =
     background). Per region: `region_mask` (full canvas — for
-    build_layerpack), `region_crop_mask` + `region_surface_image` (cut to the
+    build_pack), `region_crop_mask` + `region_surface_image` (cut to the
     region's box — the diffusion_mask / reference for content made for that
     region), `source_box`, `aspect_ratio`, `color` (the map's hex) and
     `area_fraction` (share of the canvas). A map at another size than the surface (or the project
@@ -278,7 +279,11 @@ async def extract_color_regions(
         background_threshold=background_threshold, merge_same_color=merge_same_color,
         standardize_output_aspect=standardize_output_aspect, frame_size=size,
     )
-    out = Path(output_dir)
+    return _published_regions(regions, Path(output_dir))
+
+
+def _published_regions(regions: list[dict], out: Path) -> dict:
+    """A run's `islands.json` entries as the tool result: absolute paths, aspect."""
     published = []
     for r in regions:
         entry: dict[str, Any] = {"source_box": r.get("source_box"), "color": r.get("color"),
@@ -287,7 +292,7 @@ async def extract_color_regions(
             entry["aspect_ratio"] = r["standard_aspect"]
         elif r.get("source_box"):
             entry["aspect_ratio"] = f"{r['source_box']['width'] / r['source_box']['height']:.3f}"
-        # region_mask = the full-canvas mask (build_layerpack); region_crop_mask =
+        # region_mask = the full-canvas mask (build_pack); region_crop_mask =
         # the same region cut to its source_box (texture_flow diffusion_mask).
         entry["region_mask"] = str(out / r["region_mask"])
         if "crop_filename" in r:
@@ -301,6 +306,35 @@ async def extract_color_regions(
         "regions_dir": str(out),
         "metadata_path": str(metadata_file) if metadata_file.exists() else None,
     }
+
+
+@tool(title="Edit color regions", tags={"regions"}, project_arg=True, app_only=True)
+async def edit_regions(
+    regions_dir: str,
+    op: Literal["merge", "fill_holes", "split", "remove", "restore"],
+    masks: list[str],
+    surface_image: Optional[str] = None,
+    ctx: Optional[Context] = None,
+) -> dict:
+    """Fix the regions of one extract_color_regions run by hand. Returns the run's regions, as that tool does, plus `changed`.
+
+    An edited region gets new files with its box and crops redone; old files
+    stay in the run, so `restore` can undo any edit.
+
+    Args:
+        regions_dir: The run's folder (`regions_dir` from extract_color_regions).
+        op: `merge` (masks = target, then the regions it takes in), `fill_holes` (one mask), `split` (one mask, into its disconnected pieces, biggest first, in its place), `remove` (the masks to drop), `restore` (all the masks of an earlier state, in order).
+        masks: Region mask paths of this run.
+        surface_image: The surface to recut the edited regions' surface crops from.
+    """
+    from wzrd.islands import edit_regions as _edit_regions
+
+    surface = await resolve_input_async(surface_image, suffix=".png") if surface_image else None
+    size = project.canvas()
+    if size and surface:
+        _check_canvas_image(surface, size, "surface_image")
+    regions, changed = await asyncio.to_thread(_edit_regions, regions_dir, op, masks, surface=surface)
+    return {**_published_regions(regions, Path(regions_dir)), "changed": changed}
 
 
 # ---------------------------------------------------------------------------
@@ -428,7 +462,7 @@ scratch under the library's .wzrd/intermediates/."""
 # Docs of WZRD's own args (hand-written params of `_texture_flow`), and notes
 # appended to spec args where WZRD changes their meaning.
 _TF_OWN_DOCS = {
-    "region": 'Optional pack layer id this render is for (e.g. "fabric_left"). Recorded in the render\'s record with that layer\'s box (resolved against this call\'s project).',
+    "region": 'Optional target this render is for: a region id (e.g. "fabric_left") or "group:<group id>" (several regions as one surface). Recorded in the render\'s record with that target\'s box (resolved against this call\'s project).',
     "allow_over_cap": "Only after Xander OKs it: run even though it takes the project past its spend cap.",
     "hap": "Also write the engine-playable HAP clip beside the mp4 (`clip` in the result; same render id) — default true.",
     "recipe": "A style recipe name (list_recipes): its style images and settings become the defaults; every argument you pass wins. Add output_width/output_height (the region's aspect; density for the content scale), and control_input or diffusion_mask for the target.",
@@ -502,6 +536,7 @@ def _tf_prepare(region: Optional[str] = None, hap: Any = True, recipe: Optional[
     return _TfCall(args, dict(args), backend, finish, source, recipe, region_info, warnings, hap)
 
 
+_MODAL_HOST = "api.modal.com"
 _TF_PROGRESS_DICT = "textureflow-progress"  # Modal Dict the endpoint writes {stage, step, total, t} into (Q5)
 # Its lifecycle entries around the render's own stages: started (+cold_start) → stages → saving → done | failed.
 _TF_DICT_LIFECYCLE = ("started", "saving", "done", "failed")
@@ -516,10 +551,16 @@ async def _tf_modal(args: dict, files: dict, job: Optional[str], ctx: Optional[C
     log_progress("texture_flow", f"Rendering on {env}/{app_name} ({len(files)} local file(s), {mb:.1f} MB)...")
     tf = modal.Cls.from_name(app_name, "TextureFlow", environment_name=env)()
     key = job if (job and "progress_dict" in tf_spec.capabilities()) else None
-    call = await tf.render.spawn.aio(args=args, files=files, **({"progress_key": key} if key else {}))
+    call = await netwait.through_outages(
+        lambda: tf.render.spawn.aio(args=args, files=files, **({"progress_key": key} if key else {})),
+        host=_MODAL_HOST, tool="texture_flow",
+    )
     jobs.set_remote(f"modal|{call.object_id}", call.cancel.aio)
     tf_queue.report(job, phase="starting" if key else "rendering")
-    task = asyncio.ensure_future(call.get.aio())
+    # Modal keeps rendering whatever we do: a lost connection only means asking for the result again.
+    task = asyncio.ensure_future(netwait.through_outages(
+        call.get.aio, host=_MODAL_HOST, tool="texture_flow", free=True,
+    ))
     if not key:
         return await with_keepalive(task, ctx, "TextureFlow")
 
@@ -753,19 +794,19 @@ texture_flow = _tf_tool()
 
 
 # ---------------------------------------------------------------------------
-# Layer pack — the offline ↔ realtime handoff
+# Pack — the offline ↔ realtime handoff
 # ---------------------------------------------------------------------------
-_LAYERPACK_TAGS_SCHEMA = {
+_PACK_TAGS_SCHEMA = {
     "type": "object",
     "properties": {
-        "layers": {
+        "regions": {
             "type": "object",
             "description": "Per-mask metadata keyed by mask id (or filename).",
             "additionalProperties": {
                 "type": "object",
                 "properties": {
                     "label": {"type": "string"},
-                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "tags": {"type": "array", "items": {"type": "string"}, "description": "Group ids this region joins."},
                     "parent": {"type": "string"},
                     "z": {"type": "integer"},
                 },
@@ -783,15 +824,15 @@ _LAYERPACK_TAGS_SCHEMA = {
 }
 
 
-@tool(title="Build layer pack", tags={"regions", "engine"}, project_arg=True, app_only=True)
-async def build_layerpack(
+@tool(title="Build pack", tags={"regions", "engine"}, project_arg=True, app_only=True)
+async def build_pack(
     masks: list[str],
     surface_image: Optional[str] = None,
     mask_ids: Optional[list[str]] = None,
     tags: Annotated[
         Optional[dict[str, Any]],
-        Field(description="Optional per-layer labels/tags/parent/z and layer groups.",
-              json_schema_extra=_LAYERPACK_TAGS_SCHEMA),
+        Field(description="Optional per-region labels/tags/parent/z and groups (a tag is a group of that id).",
+              json_schema_extra=_PACK_TAGS_SCHEMA),
     ] = None,
     projector_width: int = 0,
     projector_height: int = 0,
@@ -803,14 +844,18 @@ async def build_layerpack(
     surface_lit_image: Optional[str] = None,
     ctx: Optional[Context] = None,
 ) -> dict:
-    """Build a layer pack (pack.json + masks/ + references/) in the project's packs/ — what the realtime engine loads.
+    """Build a pack (pack.json + masks/ + references/) in the project's packs/ — what the realtime engine loads.
 
-    Each mask becomes one addressable layer. Give stable `mask_ids` so engine
-    bindings keep targeting the same layer across re-shoots/re-segmentations.
+    Each mask becomes one addressable region. Give stable `mask_ids` so the
+    scene's layers keep targeting the same region across re-shoots/re-segmentations.
     Masks straight from extract_color_regions carry their region's padded
     `source_box` into the pack (where the engine places that region's clips).
+    The groups of the show's current pack come along (in the new pack's
+    identity.json, members it no longer has dropped), unless `tags` defines
+    that group itself; labels don't.
     If the project has no scene.json yet, a starter one pointing at this pack
-    is written (an existing one is never touched). In a project with a canvas the pack is authored at the canvas (the engine
+    is written; an existing one is repointed at it, unless its layers target
+    regions the pack doesn't have (then `note` names them and it's left alone). In a project with a canvas the pack is authored at the canvas (the engine
     scales it to the projector): leave projector_width/height unset, and the
     surface_image must be canvas-sized.
 
@@ -827,7 +872,7 @@ async def build_layerpack(
         pack_name: Folder name under packs/; default timestamped.
         surface_lit_image: The bright crop surface_image was darkened from (the operator's lit preview view).
     """
-    from wzrd.layerpack import build_layerpack as _build, islands_source_boxes
+    from wzrd.pack import build_pack as _build, islands_source_boxes
 
     if mask_ids and len(mask_ids) != len(masks):
         raise ToolError("mask_ids length must match masks length")
@@ -846,66 +891,116 @@ async def build_layerpack(
     if size and lit_path:
         _check_canvas_image(lit_path, size, "surface_lit_image")
 
-    # Stage masks with stable, ordered filenames so layerpack discovery sees
+    # Stage masks with stable, ordered filenames so the pack's mask discovery sees
     # them in the caller's order.
     masks_dir = Path(mkdtemp(prefix="wzrd_masks_")) / "masks_in"
     masks_dir.mkdir()
     ordered: list[str] = []
     for i, src in enumerate(resolved_masks):
-        dest = f"{i:03d}_{mask_ids[i] if mask_ids else f'layer_{i:03d}'}.png"
+        dest = f"{i:03d}_{mask_ids[i] if mask_ids else f'layer_{i:03d}'}.png"  # old word kept: it becomes the region id
         copyfile(src, masks_dir / dest)
         ordered.append(dest)
 
     # Rekey caller per-mask metadata to the staging filenames so it applies.
     rekeyed = dict(tags or {})
+    old_spelling = rekeyed.pop("layers", None)
+    src_regions = rekeyed.get("regions") or old_spelling or {}
+    rekeyed["regions"] = src_regions
     if mask_ids:
-        src_layers = rekeyed.get("layers") or {}
-        rekeyed["layers"] = {
-            ordered[i]: {**src_layers.get(stem, {}), "id": src_layers.get(stem, {}).get("id", stem)}
+        rekeyed["regions"] = {
+            ordered[i]: {**src_regions.get(stem, {}), "id": src_regions.get(stem, {}).get("id", stem)}
             for i, stem in enumerate(mask_ids)
         }
 
     # C4: each mask's padded region box, from the islands.json beside it
     # (staging drops the folder, so look it up here). Caller tags win.
-    layers = dict(rekeyed.get("layers") or {})
+    per_mask = dict(rekeyed["regions"])
     boxes: dict[Path, dict[str, list[int]]] = {}
     for i, src in enumerate(resolved_masks):
         folder = Path(src).parent
         if folder not in boxes:
             boxes[folder] = islands_source_boxes(folder)
         box = boxes[folder].get(Path(src).name)
-        if box and "source_box" not in layers.get(ordered[i], {}):
-            layers[ordered[i]] = {**layers.get(ordered[i], {}), "source_box": box}
-    if layers:
-        rekeyed["layers"] = layers
+        if box and "source_box" not in per_mask.get(ordered[i], {}):
+            per_mask[ordered[i]] = {**per_mask.get(ordered[i], {}), "source_box": box}
+    rekeyed["regions"] = per_mask
 
     projector_resolution = size or (
         (projector_width, projector_height) if projector_width > 0 and projector_height > 0 else None
     )
 
+    prior_groups = await asyncio.to_thread(provenance.groups)  # before this pack can become the newest
     # The pack lands in the project so render-core loads it straight off disk.
-    pack_dir = Path(project.output_dir("build_layerpack", kind=project.PACKS, name=pack_name or ""))
-    log_progress("build_layerpack", "Building layer pack...")
-    scene = await asyncio.to_thread(
+    pack_dir = Path(project.output_dir("build_pack", kind=project.PACKS, name=pack_name or ""))
+    log_progress("build_pack", "Building pack...")
+    pack = await asyncio.to_thread(
         _build,
         masks_dir=str(masks_dir), output_dir=str(pack_dir), surface=surf_path, tags=rekeyed,
         projector_resolution=projector_resolution, source_capture=src_path, canny=cny_path,
         feather_px=feather_px, include_background=include_background, mask_frame=size,
         surface_lit=lit_path,
     )
+    _carry_groups(pack_dir, pack, prior_groups)
     scene_json, created = _starter_scene(pack_dir)
+    blocked = None if created else _repoint_scene(pack_dir, pack)
     result = {
-        "scene": scene,
+        "scene": pack,
         "pack_dir": str(pack_dir),
         "pack_json": str(pack_dir / "pack.json"),
-        "layer_count": len(scene["layers"]),
-        "projector_resolution": scene["projector_resolution"],
+        "region_count": pack["region_count"],
+        "projector_resolution": pack["projector_resolution"],
         "scene_json": scene_json,
         "scene_json_created": created,
     }
-    if not created:
-        result["note"] = "scene.json already existed and was left untouched — it may point at another pack"
+    if blocked:
+        result["note"] = f"scene.json still uses its old pack: its layers target {blocked}, not in this pack. Give those regions the same ids, or change the layers."
     return result
+
+
+def _carry_groups(pack_dir: Path, pack: dict, prior: list[dict]) -> None:
+    """Keep the show's groups across a rebuild: each pack is a fresh folder and
+    groups live in its identity.json. A group the new manifest defines wins."""
+    import json
+
+    ids = {region["id"] for region in pack_regions(pack)}
+    defined = {g["id"] for g in pack.get("groups", [])}
+    carried = {g["id"]: kept for g in prior if g["id"] not in defined
+               if (kept := [m for m in g["members"] if m in ids])}
+    if carried:
+        identity = {"version": provenance.IDENTITY_VERSION, "groups": carried, "labels": {}}
+        (pack_dir / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
+
+
+def _repoint_scene(pack_dir: Path, pack: dict) -> Optional[str]:
+    """Point the project's scene (and its unpromoted design draft) at *pack_dir*.
+
+    The engine refuses a scene whose selector names something the pack lacks,
+    so such a scene is left alone: returns what's missing, else None.
+    """
+    import json
+
+    root = project.project_dir()
+    scene = normalize_scene(json.loads((root / "scene.json").read_text()))
+    ids = {region["id"] for region in pack_regions(pack)}
+    groups = {g["id"] for g in provenance.merged_groups(pack, provenance._identity(pack_dir))}
+    missing: set[str] = set()
+    for layer in scene.get("layers", []):
+        select = layer.get("select") or {}
+        for key, known in (("region", ids), ("group", groups)):
+            if key in select and select[key] not in known:
+                missing.add(f"{key} {select[key]}")
+    if missing:
+        return ", ".join(sorted(missing))
+    rel = pack_dir.relative_to(root).as_posix()
+    for path in (root / "scene.json", root / ".wzrd" / "design.scene.json"):
+        if not path.is_file():
+            continue
+        doc = scene if path.name == "scene.json" else normalize_scene(json.loads(path.read_text()))
+        doc["pack"] = rel
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc, indent=2) + "\n")
+        os.replace(tmp, path)
+    return None
 
 
 def _starter_scene(pack_dir: Path) -> tuple[str, bool]:
@@ -921,7 +1016,7 @@ def _starter_scene(pack_dir: Path) -> tuple[str, bool]:
         "version": 1,
         "pack": pack_dir.relative_to(project.project_dir()).as_posix(),
         "transport": {"bpm": 120},
-        "bindings": [],
+        "layers": [],
         "post": [],
     }
     try:

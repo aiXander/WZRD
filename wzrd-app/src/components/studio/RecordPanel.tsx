@@ -17,6 +17,7 @@ import { libraryRecord, startRender, type LibraryItem, type RenderRecord, type R
 import { activeDeck, addToDeck, useDecks } from '../../state/decks';
 import { refreshJobs, useHub } from '../../state/hub';
 import { finishDraft, hoursLeft } from '../../state/drafts';
+import { targetName } from '../../state/scene';
 import { useStore } from '../../state/store';
 import { addStyles, removeTag, setScore, short, targets, useStudio } from '../../state/studio';
 import { Btn } from '../../ui/primitives';
@@ -81,9 +82,9 @@ export function RecordPanel({ onPrompt }: { onPrompt: (k: PromptKind) => void })
         <div className="flex flex-wrap gap-1.5">
           {item.wzrd && item.tool && <Chip>{item.tool}</Chip>}
           {(item.project || item.region) && (
-            <Chip title="Made for: the show and region this render was made for">
+            <Chip title="Made for: the show and the region or group this render was made for">
               ⌖ {item.project ?? '—'}
-              {item.region ? ` · ${item.region}` : ''}
+              {item.region ? ` · ${targetName(useStore.getState().pack, item.region)}` : ''}
             </Chip>
           )}
           {item.est_usd != null && <Chip>${item.est_usd.toFixed(2)}</Chip>}

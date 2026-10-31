@@ -72,7 +72,7 @@ background subtraction.
 
 ## For the live engine
 
-- **`region=<pack layer id>`** (with `project=<show>`) on every render meant
+- **`region=<region id>`** (with `project=<show>`) on every render meant
   for one region: its record files it under that region, and the engine
   places it in the region's box. Set `output_width`/`output_height` to the
   region's `source_box` size (from `show_info`; scale it up,

@@ -35,7 +35,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let sweep_c = c_param(1u);
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
-    let p = vec2<f32>(uv.x * aspect, uv.y) * scale + layer_seed() * 9.0;
+    let p = vec2<f32>(uv.x * aspect, uv.y) * scale + region_seed() * 9.0;
     let t = state.time * speed * 0.04;
 
     // value + numeric gradient → distance to the nearest isoline, in uv
@@ -52,9 +52,9 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let halo = exp(-d / (6.0 * px)) * 0.25;
 
     // sonar: a diagonal front crossing the region once per bar
-    let b = layer_bbox();
+    let b = region_bbox();
     let lp = (uv - b.xy) / max(b.zw - b.xy, vec2<f32>(1e-4));
-    let front = fract(state.bar_phase + layer_seed()) * 1.6 - 0.3;
+    let front = fract(state.bar_phase + region_seed()) * 1.6 - 0.3;
     let sweep = exp(-abs((lp.x + lp.y) * 0.5 - front) * 14.0);
     let flare = sweep * (0.6 + 1.2 * state.onset_mid);
 

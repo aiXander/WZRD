@@ -81,8 +81,8 @@ __all__ = [
     'align_images',
     'align_images_file',
     'AlignmentResult',
-    # Layer pack (lazy)
-    'build_layerpack',
+    # Pack (lazy)
+    'build_pack',
     # Utils
     'parse_aspect_ratio',
     'get_aspect_ratio',
@@ -121,7 +121,7 @@ def __getattr__(name):
     if name in ('detect_projection_area', 'detect_projection_from_array'):
         from . import detect
         return getattr(detect, name)
-    if name == 'build_layerpack':
-        from .layerpack import build_layerpack as _fn
+    if name == 'build_pack':
+        from .pack import build_pack as _fn
         return _fn
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

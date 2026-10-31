@@ -214,17 +214,17 @@ impl Crossfade {
     }
 }
 
-/// §5.5 per-binding param override table. `param.set {binding, param, value}`
+/// §5.5 per-layer param override table. `param.set {layer, param, value}`
 /// pins any *scalar* param — const or driver-bound — to a live value without
 /// a plan rebuild; the compositor consults this table each tick before
-/// evaluating the underlying [`ScalarValue`]. Keyed by (binding id, param
+/// evaluating the underlying [`ScalarValue`]. Keyed by (layer id, param
 /// name), which is also the carry-forward rule: when the AI regenerates an
 /// effect, an override survives exactly as long as a scalar param with the
-/// same name still exists on the binding (spec §4: hand-tuning carries
+/// same name still exists on the layer (spec §4: hand-tuning carries
 /// forward; a vanished param's override just sits inert).
 #[derive(Default)]
 pub struct ParamOverrides {
-    // Nested (binding → param → value) so the per-frame lookup borrows
+    // Nested (layer → param → value) so the per-frame lookup borrows
     // &str keys instead of allocating a (String, String) tuple per param.
     values: RwLock<HashMap<String, HashMap<String, f32>>>,
 }
@@ -234,33 +234,33 @@ impl ParamOverrides {
         Arc::new(Self::default())
     }
 
-    pub fn set(&self, binding: &str, param: &str, value: f32) {
+    pub fn set(&self, layer: &str, param: &str, value: f32) {
         self.values
             .write()
             .expect("param overrides lock")
-            .entry(binding.to_string())
+            .entry(layer.to_string())
             .or_default()
             .insert(param.to_string(), value);
     }
 
     /// Returns true if an override existed.
-    pub fn clear(&self, binding: &str, param: &str) -> bool {
+    pub fn clear(&self, layer: &str, param: &str) -> bool {
         let mut map = self.values.write().expect("param overrides lock");
-        let Some(inner) = map.get_mut(binding) else {
+        let Some(inner) = map.get_mut(layer) else {
             return false;
         };
         let existed = inner.remove(param).is_some();
         if inner.is_empty() {
-            map.remove(binding);
+            map.remove(layer);
         }
         existed
     }
 
-    pub fn get(&self, binding: &str, param: &str) -> Option<f32> {
+    pub fn get(&self, layer: &str, param: &str) -> Option<f32> {
         self.values
             .read()
             .expect("param overrides lock")
-            .get(binding)
+            .get(layer)
             .and_then(|m| m.get(param))
             .copied()
     }
@@ -472,7 +472,7 @@ impl DriverSpec {
 /// Re-pick cadence for §5.2 `pick` selectors. Deliberately restricted to
 /// transport-derived clocks: the pick cycle must be a pure function of
 /// transport time so runs are deterministic and the §5.6 design-leg preview
-/// picks the same layer its promote will. Audio-driven rates would make the
+/// picks the same region its promote will. Audio-driven rates would make the
 /// pick history depend on live signal state — rejected at parse.
 #[derive(Debug, Clone)]
 pub enum PickRate {

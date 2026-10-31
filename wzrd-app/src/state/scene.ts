@@ -2,10 +2,10 @@
 // surface-language, resolve selectors, read effect descriptors.
 
 import { useMemo } from 'react';
-import type { PackInfo, PackLayer } from '../api/ipc';
+import type { PackInfo, Region } from '../api/ipc';
 import { useStore, type EffectInput } from './store';
 
-export type Binding = {
+export type Layer = {
   id: string;
   select: any;
   effect: any;
@@ -15,13 +15,40 @@ export type Scene = {
   version?: number;
   pack?: string;
   transport?: { bpm?: number };
-  bindings?: Binding[];
+  layers?: Layer[];
   [k: string]: any;
 };
 
+/** Rename a key where it stands (key order is what a person reads in the code
+ *  panel); if both exist the new one wins. */
+function renamedKey(o: Record<string, any>, from: string, to: string): Record<string, any> {
+  if (!(from in o)) return o;
+  if (to in o) {
+    const { [from]: _old, ...rest } = o;
+    return rest;
+  }
+  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k === from ? to : k, v]));
+}
+
+/** Old files (scene.json, looks, drafts) stay loadable forever: their `bindings`,
+ *  `select.id` and `select.tag` become `layers`, `select.region` and `select.group`
+ *  here, so everything past parseScene only ever sees the new keys. */
+function normalizedScene(parsed: any): Scene {
+  if (parsed === null || typeof parsed !== 'object') return parsed;
+  const scene = renamedKey(parsed, 'bindings', 'layers');
+  if (Array.isArray(scene.layers)) scene.layers = scene.layers.map(normalizedLayer);
+  return scene;
+}
+
+function normalizedLayer(l: any): any {
+  if (typeof l?.select !== 'object' || l.select === null) return l;
+  return { ...l, select: renamedKey(renamedKey(l.select, 'id', 'region'), 'tag', 'group') };
+}
+
+/** The one way to read a scene: every reader and mutation funnels through here. */
 export function parseScene(json: string): Scene | null {
   try {
-    return JSON.parse(json);
+    return normalizedScene(JSON.parse(json));
   } catch {
     return null;
   }
@@ -57,7 +84,7 @@ export function effectName(e: any): string {
   return '?';
 }
 
-/** Declared inputs for a binding's effect (catalog, or the inline list). */
+/** Declared inputs for a layer's effect (catalog, or the inline list). */
 export function inputsFor(effect: any, catalog: Record<string, { inputs: EffectInput[] }>): EffectInput[] {
   if (effect && typeof effect === 'object' && effect.inline) {
     return Array.isArray(effect.inputs) ? effect.inputs : [];
@@ -66,65 +93,98 @@ export function inputsFor(effect: any, catalog: Record<string, { inputs: EffectI
   return [];
 }
 
-/** One stable hue per pack layer index — the region's colour everywhere. */
+/** One stable hue per region index — the region's colour everywhere. */
 export function hueForIndex(i: number): number {
   return (i * 47 + 190) % 360;
 }
 
 export function regionName(pack: PackInfo | null, id: string): string {
-  const l = pack?.layers.find((x) => x.id === id);
-  return l?.label && l.label !== l.id ? l.label : prettify(id);
+  const r = pack?.regions.find((x) => x.id === id);
+  return r?.label && r.label !== r.id ? r.label : prettify(id);
 }
 
 export function prettify(id: string): string {
   return id.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function selectorCovers(select: any, pack: PackInfo, layer: PackLayer): boolean {
+export function selectorCovers(select: any, pack: PackInfo, region: Region): boolean {
   const s = select ?? {};
   if (s.all === true) return true;
-  if (s.id === layer.id) return true;
-  if (s.tag && layer.tags.includes(s.tag)) return true;
-  if (s.group) {
-    const g = (pack.groups ?? []).find((grp) => grp.id === s.group);
-    if (g && g.members.includes(layer.id)) return true;
-  }
-  return false;
+  if (s.region === region.id) return true;
+  return !!s.group && !!(pack.groups ?? []).find((g) => g.id === s.group)?.members.includes(region.id);
 }
 
-/** Regions a binding lights up (pick ignored — member set, like the engine). */
-export function regionsOf(binding: Binding | undefined | null, pack: PackInfo | null): PackLayer[] {
-  if (!binding || !pack) return [];
-  return pack.layers.filter((l) => selectorCovers(binding.select, pack, l));
+/** Ids of the layers in a scene that name group `id`. */
+export function layersOnGroup(sceneJson: string, id: string): string[] {
+  return (parseScene(sceneJson)?.layers ?? []).filter((b) => b.select?.group === id).map((b) => b.id);
 }
 
-/** Human description of a selector: "Main facade", "#tower ×2", "All". */
-export function targetLabel(binding: Binding, pack: PackInfo | null): string {
-  const s = binding.select ?? {};
+// ---------- targets ----------
+//
+// One string says what a render or a deck row is for: a region id, or
+// `group:<id>` (region ids can't hold a `:`). A group as a target always means
+// the group as one surface, so its selector carries `merge: true`.
+
+const GROUP_PREFIX = 'group:';
+export const groupTarget = (id: string) => GROUP_PREFIX + id;
+/** The group id of a target, or null for a region. */
+export const targetGroup = (target: string) => (target.startsWith(GROUP_PREFIX) ? target.slice(GROUP_PREFIX.length) : null);
+
+/** The selector a target plays through. */
+export function selectForTarget(target: string): { region: string } | { group: string; merge: true } {
+  const group = targetGroup(target);
+  return group != null ? { group, merge: true } : { region: target };
+}
+
+/** The target a selector is exactly, or null (a plain group, `all`, …). */
+export function targetOfSelect(select: any): string | null {
+  if (typeof select?.region === 'string') return select.region;
+  return typeof select?.group === 'string' && select.merge === true ? groupTarget(select.group) : null;
+}
+
+export function targetExists(pack: PackInfo | null, target: string): boolean {
+  const group = targetGroup(target);
+  return group != null ? !!pack?.groups.some((g) => g.id === group) : !!pack?.regions.some((r) => r.id === target);
+}
+
+export function targetName(pack: PackInfo | null, target: string): string {
+  const group = targetGroup(target);
+  return group != null ? prettify(group) : regionName(pack, target);
+}
+
+/** Regions a layer lights up (pick ignored — member set, like the engine). */
+export function regionsOf(layer: Layer | undefined | null, pack: PackInfo | null): Region[] {
+  if (!layer || !pack) return [];
+  return pack.regions.filter((r) => selectorCovers(layer.select, pack, r));
+}
+
+/** Human description of a selector: "Main facade", "group Tower · as one", "Everything". */
+export function targetLabel(layer: Layer, pack: PackInfo | null): string {
+  const s = layer.select ?? {};
   let base: string;
   if (s.all) base = 'Everything';
-  else if (s.id != null) base = regionName(pack, s.id);
-  else if (s.tag != null) base = `#${s.tag}`;
-  else if (s.group != null) base = `group ${s.group}`;
+  else if (s.region != null) base = regionName(pack, s.region);
+  else if (s.group != null) base = `group ${prettify(s.group)}`;
   else base = '—';
+  if (s.merge) base += ' · as one';
   if (s.pick) base += s.pick.mode === 'random_each' ? ' · random' : ' · pick one';
   return base;
 }
 
-/** Human name for a binding — the id is the stable key, this is the label. */
-export function layerTitle(binding: Binding): string {
-  return prettify(binding.id);
+/** Human name for a layer — the id is the stable key, this is the label. */
+export function layerTitle(layer: Layer): string {
+  return prettify(layer.id);
 }
 
 export function isDriver(v: any): v is { driver: string; [k: string]: any } {
   return !!v && typeof v === 'object' && typeof v.driver === 'string';
 }
 
-/** Hue for a binding: its first region's hue (falls back to index). */
-export function bindingHue(binding: Binding, pack: PackInfo | null, index: number): number {
-  const regs = regionsOf(binding, pack);
+/** Hue for a layer: its first region's hue (falls back to index). */
+export function layerHue(layer: Layer, pack: PackInfo | null, index: number): number {
+  const regs = regionsOf(layer, pack);
   if (pack && regs.length === 1) {
-    return hueForIndex(pack.layers.findIndex((l) => l.id === regs[0].id));
+    return hueForIndex(pack.regions.findIndex((r) => r.id === regs[0].id));
   }
   return (index * 67 + 20) % 360;
 }

@@ -1,13 +1,13 @@
 """
-Layer-pack authoring — the offline → runtime data contract.
+Pack authoring — the offline → runtime data contract.
 
 Takes a set of semantic mask PNGs (typically the output of
 :func:`wzrd.islands.extract_color_regions`, possibly hand-edited / SAM-refined)
 and a small hand-authored tags file, and emits a self-contained directory
 that the realtime render-core consumes:
 
-    layerpack-<name>/
-      pack.json             # §4.1 layer-pack schema, version 1
+    <pack>/
+      pack.json             # pack schema, version 1
       surface.png           # darkened / aligned surface (for preview overlay)
       masks/
         000_<id>.png        # antialiased grayscale, projector-resolution
@@ -17,9 +17,9 @@ that the realtime render-core consumes:
         photo.jpg           # original capture (optional)
         canny.png           # optional alignment aid
 
-Identity is *semantic*: every layer has a stable ``id`` (assigned by the
+Identity is *semantic*: every region has a stable ``id`` (assigned by the
 human / agent in ``tags.json``), and the runtime contract guarantees that
-``id``, ``tags``, ``group``, and ``parent`` survive re-shoots and
+``id``, ``groups``, and ``parent`` survive re-shoots and
 re-segmentations.  Mask filenames are an implementation detail (D7).
 
 Tags file schema (all keys optional except per-mask ``id``):
@@ -30,7 +30,7 @@ Tags file schema (all keys optional except per-mask ``id``):
       "canny": "path/to/canny.png",
       "background": true,             // generate `000_background.png`
                                        // as the complement of all masks
-      "layers": {
+      "regions": {                    // old spelling: "layers"
         "region_mask_001_color_000afe.webp": {
           "id": "trunk",
           "label": "trunk",
@@ -46,14 +46,16 @@ Tags file schema (all keys optional except per-mask ``id``):
       ]
     }
 
-If a mask file isn't named in ``layers``, its ``id`` defaults to its stem
-and it gets z-order = file order.
+If a mask file isn't named in ``regions``, its ``id`` defaults to its stem
+and it gets z-order = file order. A region's ``tags`` come out as ``groups`` in
+``pack.json`` (tag ``x`` = membership of group ``x``, unioned with a group of
+that id); regions themselves carry none.
 
 ``source_box`` (gig contract C4) is the region's padded box — the frame its
 clips are rendered for and placed into. It comes from the tags entry, else
 from an ``islands.json`` next to the masks (``extract_color_regions``
 output). It goes through the same mapping as its mask (uncrop into the
-surface frame, scale to projector resolution) and is written per layer as
+surface frame, scale to projector resolution) and is written per region as
 ``[x0, y0, x1, y1]``, max-exclusive like ``bbox``. It may extend past the
 canvas: the padding is real clip frame that simply falls off-surface.
 """
@@ -74,8 +76,8 @@ from .utils import uncrop_array_to_size, uncrop_box
 
 PathLike = Union[str, Path]
 
-LAYERPACK_VERSION = 1
-MAX_LAYERS = 256  # D4: Texture2DArray hard cap
+PACK_VERSION = 1
+MAX_REGIONS = 256  # D4: Texture2DArray hard cap
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -233,15 +235,15 @@ _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_\-]+")
 
 
 def _sanitize_id(raw: str) -> str:
-    """Coerce a string into a safe layer id ([a-zA-Z0-9_-])."""
+    """Coerce a string into a safe region id ([a-zA-Z0-9_-])."""
     cleaned = _SAFE_ID_RE.sub("_", raw).strip("_")
-    return cleaned or "layer"
+    return cleaned or "layer"  # old word kept: an id has to survive a rebuild
 
 
-def _resolve_layer_meta(
+def _resolve_region_meta(
     mask_path: Path,
     z_default: int,
-    tags_layers: Dict[str, Dict[str, Any]],
+    tags_regions: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Any]:
     """Look up per-mask metadata from the tags file, with sensible defaults.
 
@@ -257,8 +259,8 @@ def _resolve_layer_meta(
 
     entry: Dict[str, Any] = {}
     for k in candidates:
-        if k in tags_layers:
-            entry = dict(tags_layers[k])
+        if k in tags_regions:
+            entry = dict(tags_regions[k])
             break
 
     if "id" not in entry:
@@ -276,7 +278,7 @@ def _resolve_layer_meta(
 # Public API
 # ──────────────────────────────────────────────────────────────────────────────
 
-def build_layerpack(
+def build_pack(
     masks_dir: PathLike,
     output_dir: PathLike,
     surface: Optional[PathLike] = None,
@@ -289,7 +291,7 @@ def build_layerpack(
     mask_frame: Optional[Tuple[int, int]] = None,
     surface_lit: Optional[PathLike] = None,
 ) -> Dict[str, Any]:
-    """Emit a layer pack from masks + surface + tags.
+    """Emit a pack from masks + surface + tags.
 
     Args:
         masks_dir: Directory containing mask images (raw, or a
@@ -333,7 +335,7 @@ def build_layerpack(
     else:
         tags_data = {}
 
-    tags_layers: Dict[str, Dict[str, Any]] = tags_data.get("layers", {}) or {}
+    tags_regions: Dict[str, Dict[str, Any]] = tags_data.get("regions") or tags_data.get("layers") or {}
     tags_groups: List[Dict[str, Any]] = tags_data.get("groups", []) or []
 
     if projector_resolution is None:
@@ -409,15 +411,16 @@ def build_layerpack(
 
     island_boxes = islands_source_boxes(masks_dir)
     include_bg = include_background or bool(tags_data.get("background", False))
-    layers: List[Dict[str, Any]] = []
+    regions: List[Dict[str, Any]] = []
     seen_ids: Dict[str, Path] = {}
+    tag_members: Dict[str, List[str]] = {}
     union = np.zeros((ph, pw), dtype=np.uint16) if include_bg else None
 
     slice_index = 1 if include_bg else 0
     for mask_path in mask_files:
-        if slice_index >= MAX_LAYERS:
+        if slice_index >= MAX_REGIONS:
             raise ValueError(
-                f"layer pack exceeds the {MAX_LAYERS}-slice Texture2DArray cap (D4)"
+                f"pack exceeds the {MAX_REGIONS}-slice Texture2DArray cap (D4)"
             )
 
         raw = _load_grayscale(mask_path)
@@ -425,27 +428,29 @@ def build_layerpack(
         mask = _normalise_mask(raw, pw, ph, feather_px=feather_px, surface_size=frame)
         bbox, centroid, area_px = _bbox_and_centroid(mask)
 
-        meta = _resolve_layer_meta(mask_path, z_default=slice_index, tags_layers=tags_layers)
-        layer_id = meta["id"]
-        if layer_id in seen_ids:
+        meta = _resolve_region_meta(mask_path, z_default=slice_index, tags_regions=tags_regions)
+        region_id = meta["id"]
+        if region_id in seen_ids:
             raise ValueError(
-                f"duplicate layer id {layer_id!r} "
-                f"(mask {mask_path.name} collides with {seen_ids[layer_id].name})"
+                f"duplicate region id {region_id!r} "
+                f"(mask {mask_path.name} collides with {seen_ids[region_id].name})"
             )
-        seen_ids[layer_id] = mask_path
+        seen_ids[region_id] = mask_path
 
-        out_name = f"{slice_index:03d}_{layer_id}.png"
+        for tag in meta["tags"]:
+            tag_members.setdefault(_sanitize_id(str(tag)), []).append(region_id)
+
+        out_name = f"{slice_index:03d}_{region_id}.png"
         out_path = masks_out / out_name
         cv2.imwrite(str(out_path), mask)
 
         if union is not None:
             union += mask  # uint16 saturation-safe accumulation
 
-        layer: Dict[str, Any] = {
-            "id": layer_id,
+        region: Dict[str, Any] = {
+            "id": region_id,
             "mask": f"masks/{out_name}",
             "label": meta["label"],
-            "tags": list(meta["tags"]),
             "bbox": bbox,
             "centroid": centroid,
             "area_px": area_px,
@@ -454,8 +459,8 @@ def build_layerpack(
         }
         box = meta.get("source_box") or island_boxes.get(mask_path.name)
         if box:
-            layer["source_box"] = _map_box(box, (raw.shape[1], raw.shape[0]), frame, (pw, ph))
-        layers.append(layer)
+            region["source_box"] = _map_box(box, (raw.shape[1], raw.shape[0]), frame, (pw, ph))
+        regions.append(region)
         slice_index += 1
 
     if include_bg and union is not None:
@@ -466,44 +471,50 @@ def build_layerpack(
         bbox, centroid, area_px = _bbox_and_centroid(bg_mask)
         bg_name = "000_background.png"
         cv2.imwrite(str(masks_out / bg_name), bg_mask)
-        layers.insert(0, {
+        regions.insert(0, {
             "id": "background",
             "mask": f"masks/{bg_name}",
             "label": "background",
-            "tags": ["background"],
             "bbox": bbox,
             "centroid": centroid,
             "area_px": area_px,
             "parent": None,
             "z": 0,
         })
+        tag_members.setdefault("background", []).append("background")
 
-    # Groups — only emit those whose members all resolve to known layer ids
+    # Groups: named ones (members cut to known region ids), then the region tags.
     known = set(seen_ids.keys()) | ({"background"} if include_bg else set())
-    groups: List[Dict[str, Any]] = []
+    group_members: Dict[str, List[str]] = {}
     for g in tags_groups:
         gid = g.get("id")
         members = [m for m in g.get("members", []) if m in known]
         if gid and members:
-            groups.append({"id": _sanitize_id(str(gid)), "members": members})
+            group_members.setdefault(_sanitize_id(str(gid)), []).extend(members)
+    for gid, members in tag_members.items():
+        group_members.setdefault(gid, []).extend(members)
+    groups: List[Dict[str, Any]] = [
+        {"id": gid, "members": list(dict.fromkeys(members))} for gid, members in group_members.items()
+    ]
 
-    scene: Dict[str, Any] = {
-        "version": LAYERPACK_VERSION,
+    pack: Dict[str, Any] = {
+        "version": PACK_VERSION,
         "projector_resolution": [pw, ph],
         "source_capture": ref_capture_rel,
         "surface": surface_rel,
-        "layers": layers,
+        "regions": regions,
+        "region_count": len(regions),
         "groups": groups,
     }
     if surface_lit_rel:
-        scene["surface_lit"] = surface_lit_rel
+        pack["surface_lit"] = surface_lit_rel
     if ref_canny_rel:
-        scene["references"] = {"canny": ref_canny_rel}
+        pack["references"] = {"canny": ref_canny_rel}
 
     with open(output_dir / "pack.json", "w") as f:
-        json.dump(scene, f, indent=2)
+        json.dump(pack, f, indent=2)
 
-    return scene
+    return pack
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -512,8 +523,8 @@ def build_layerpack(
 
 def _cli() -> None:
     p = argparse.ArgumentParser(
-        prog="python -m wzrd.layerpack",
-        description="Build a WZRD layer pack from masks + surface + tags.",
+        prog="python -m wzrd.pack",
+        description="Build a WZRD pack from masks + surface + tags.",
     )
     p.add_argument("masks_dir", help="directory of mask PNGs (or wzrd.islands output)")
     p.add_argument("-o", "--output", required=True, help="output pack directory")
@@ -535,7 +546,7 @@ def _cli() -> None:
         except ValueError:
             p.error("--projector-resolution must look like 1920x1080")
 
-    scene = build_layerpack(
+    pack = build_pack(
         masks_dir=args.masks_dir,
         output_dir=args.output,
         surface=args.surface,
@@ -546,9 +557,8 @@ def _cli() -> None:
         feather_px=args.feather,
         include_background=args.background,
     )
-    n_layers = len(scene["layers"])
-    pw, ph = scene["projector_resolution"]
-    print(f"wrote layer pack to {args.output}: {n_layers} layers @ {pw}x{ph}")
+    pw, ph = pack["projector_resolution"]
+    print(f"wrote pack to {args.output}: {pack['region_count']} regions @ {pw}x{ph}")
 
 
 if __name__ == "__main__":

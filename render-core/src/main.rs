@@ -5,7 +5,7 @@
 //!
 //! Usage examples:
 //!     render-core --scene path/to/scene.json
-//!     render-core --scene scene.json --pack path/to/layerpack/
+//!     render-core --scene scene.json --pack path/to/pack/
 //!     render-core --scene scene.json --effects path/to/effects/
 //!     render-core --scene scene.json --display 1
 //!     render-core --scene scene.json --windowed

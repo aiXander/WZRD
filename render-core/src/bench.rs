@@ -128,6 +128,10 @@ struct Scenario {
     actor: String,
     #[serde(default)]
     timeline: Vec<Action>,
+    /// Run the background effect warm-up (off by default: a staged scene has
+    /// no saved verdicts, so it would test every effect in every scenario).
+    #[serde(default)]
+    warm_effects: bool,
     /// Gate hints for `scripts/perf_gate.py` — opaque to the engine.
     #[serde(default)]
     #[allow(dead_code)]
@@ -246,6 +250,11 @@ pub fn run(args: BenchArgs) -> Result<()> {
         gpu_timing: args.gpu_timing,
     };
     let mut core = Core::with_topology(&cli, sc.two_leg)?;
+    core.set_effect_warm(if sc.warm_effects {
+        crate::core::EffectWarm::Always
+    } else {
+        crate::core::EffectWarm::Off
+    });
     core.init_gpu_offscreen(sc.size[0], sc.size[1], paced.then_some(crate::perf::BUDGET_HZ))?;
     if let Some(pv) = &sc.preview {
         core.attach_preview_offscreen(pv.size[0], pv.size[1])?;
@@ -499,10 +508,12 @@ fn staged_scene_json(scene: &Path) -> Result<String> {
     if let Some(p) = v.get("pack").and_then(Value::as_str).map(abs) {
         v["pack"] = json!(p);
     }
-    if let Some(bindings) = v.get_mut("bindings").and_then(Value::as_array_mut) {
-        for b in bindings {
-            if let Some(clip) = b.pointer("/params/image/clip").and_then(Value::as_str).map(abs) {
-                b["params"]["image"]["clip"] = json!(clip);
+    // The perf scenes keep the old `bindings` key on purpose (they pin the read alias).
+    for key in ["layers", "bindings"] {
+        let Some(layers) = v.get_mut(key).and_then(Value::as_array_mut) else { continue };
+        for l in layers {
+            if let Some(clip) = l.pointer("/params/image/clip").and_then(Value::as_str).map(abs) {
+                l["params"]["image"]["clip"] = json!(clip);
             }
         }
     }
@@ -827,7 +838,7 @@ mod tests {
     /// Staging is what keeps a bench out of real projects: the copy must
     /// resolve the pack and clips back to the source (a broken clip path is
     /// only a warning in the engine, so the gate would silently measure an
-    /// empty binding) and must not carry operator state along.
+    /// empty layer) and must not carry operator state along.
     #[test]
     fn staging_makes_paths_absolute_and_leaves_operator_state_behind() {
         let root = std::env::temp_dir().join(format!("wzrd-bench-stage-test-{}", std::process::id()));
@@ -839,24 +850,28 @@ mod tests {
         std::fs::write(src.join("generated/a.mov"), b"").unwrap();
         std::fs::write(src.join("effects/glow/shader.wgsl"), "// fx").unwrap();
         std::fs::write(src.join("session.json"), "{}").unwrap();
-        std::fs::write(
-            src.join("scene.json"),
-            r#"{"version":1,"pack":"packs/main","bindings":[
-                {"id":"c","select":{"all":true},"effect":"videoClip","params":{"image":{"clip":"generated/a.mov"}}}]}"#,
-        )
-        .unwrap();
+        for key in ["layers", "bindings"] {
+            std::fs::write(
+                src.join("scene.json"),
+                format!(
+                    r#"{{"version":1,"pack":"packs/main","{key}":[
+                    {{"id":"c","select":{{"all":true}},"effect":"videoClip","params":{{"image":{{"clip":"generated/a.mov"}}}}}}]}}"#
+                ),
+            )
+            .unwrap();
 
-        let work = root.join("work");
-        let staged = stage_scene(&src.join("scene.json"), &work, None).unwrap();
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&staged).unwrap()).unwrap();
-        let src = src.canonicalize().unwrap();
-        assert_eq!(v["pack"], json!(src.join("packs/main").to_string_lossy()));
-        assert_eq!(
-            v.pointer("/bindings/0/params/image/clip").unwrap(),
-            &json!(src.join("generated/a.mov").to_string_lossy())
-        );
-        assert!(work.join("effects/glow/shader.wgsl").exists());
-        assert!(!work.join("session.json").exists());
+            let work = root.join(format!("work-{key}"));
+            let staged = stage_scene(&src.join("scene.json"), &work, None).unwrap();
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(&staged).unwrap()).unwrap();
+            let src = src.canonicalize().unwrap();
+            assert_eq!(v["pack"], json!(src.join("packs/main").to_string_lossy()));
+            assert_eq!(
+                v.pointer(&format!("/{key}/0/params/image/clip")).unwrap(),
+                &json!(src.join("generated/a.mov").to_string_lossy())
+            );
+            assert!(work.join("effects/glow/shader.wgsl").exists());
+            assert!(!work.join("session.json").exists());
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

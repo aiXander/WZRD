@@ -10,7 +10,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let ca = c_param(0u);
     let cb = c_param(1u);
 
-    let b = layer_bbox();
+    let b = region_bbox();
     let ext = max(b.zw - b.xy, vec2<f32>(1e-4));
     let lp = (uv - b.xy) / ext;
     let h_px = ext.y * state.resolution.y;              // region height in pixels

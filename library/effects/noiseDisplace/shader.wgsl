@@ -55,7 +55,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     }
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
-    let p = vec3<f32>(uv * vec2<f32>(aspect, 1.0) * scale, state.time * speed + layer_seed() * 17.0);
+    let p = vec3<f32>(uv * vec2<f32>(aspect, 1.0) * scale, state.time * speed + region_seed() * 17.0);
     let d = vec2<f32>(vnoise(p), vnoise(p + vec3<f32>(41.7, 13.3, 7.1)));
     let o = d * amount * vec2<f32>(1.0 / aspect, 1.0);
     return fx_in(clamp_box(uv + o)) * (mask * gain);

@@ -12,13 +12,14 @@ const WS_URL =
 /** Tauri command → engine method + arg reshaping (camelCase → wire names). */
 const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   pack_info: () => ['pack.info', {}],
+  identity_set: (a) => ['identity.setGroups', { groups: a.groups, labels: a.labels }],
   scene_get_state: (a) => ['scene.getState', { leg: a.leg ?? null }],
   scene_load: (a) => ['scene.load', { json: a.jsonText }],
   scene_reload: () => ['scene.reload', {}],
   param_set: (a) => ['param.set', { name: a.name, value: a.value, leg: a.leg }],
   param_override: (a) => [
     'param.set',
-    { binding: a.binding, param: a.param, value: a.value, leg: a.leg },
+    { layer: a.layer, param: a.param, value: a.value, leg: a.leg },
   ],
   param_list: (a) => ['param.list', { leg: a.leg ?? null }],
   master_set: (a) => ['master.set', { name: a.name, value: a.value, leg: a.leg }],
@@ -62,7 +63,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   ],
   effect_remove: (a) => ['effect.remove', { name: a.name }],
   effect_rename: (a) => ['effect.rename', { from: a.from, to: a.to }],
-  effect_thumbnail: (a) => ['effect.thumbnail', { binding: a.binding }],
+  effect_thumbnail: (a) => ['effect.thumbnail', { layer: a.layer }],
 };
 
 const SHELL_COMMANDS = new Set([
@@ -71,6 +72,7 @@ const SHELL_COMMANDS = new Set([
   'project_current',
   'project_open',
   'engine_restart',
+  'project_delete',
   'project_save_as',
   'autosave_status',
   'autosave_set_enabled',

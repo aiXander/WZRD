@@ -76,9 +76,10 @@ function useTakeState() {
   const liveJson = useStore((s) => s.liveSceneJson);
   const designOv = useStore((s) => s.overrides.design);
   const liveOv = useStore((s) => s.overrides.live);
+  const groupsPending = useStore((s) => s.groupsPending);
   const differs = useMemo(
-    () => designDiffers(designJson, liveJson, designOv, liveOv),
-    [designJson, liveJson, designOv, liveOv]
+    () => groupsPending || designDiffers(designJson, liveJson, designOv, liveOv),
+    [groupsPending, designJson, liveJson, designOv, liveOv]
   );
   return {
     phase: deck?.promote ?? 'idle',

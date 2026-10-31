@@ -357,7 +357,7 @@ mod tests {
         std::fs::write(show.join("looks/l.json"), look.to_string()).unwrap();
         std::fs::write(clips.join("c.mov"), b"c-clip, never indexed").unwrap();
         let c = clips.join("c.mov").to_string_lossy().into_owned();
-        let scene = json!({"bindings": [{"params": {"image": {"clip": b}}}, {"params": {"image": {"clip": "gone/x.mov"}}},
+        let scene = json!({"layers": [{"params": {"image": {"clip": b}}}, {"params": {"image": {"clip": "gone/x.mov"}}},
                                         {"params": {"image": {"clip": c}}}]});
 
         // Move the folder ("in Finder").

@@ -365,6 +365,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             rpc::engine_status,
             rpc::pack_info,
+            rpc::identity_set,
             rpc::scene_get_state,
             rpc::scene_load,
             rpc::scene_reload,
@@ -410,6 +411,7 @@ pub fn run() {
             projects::project_current,
             projects::project_open,
             projects::engine_restart,
+            projects::project_delete,
             fork::project_save_as,
             autosave::autosave_status,
             autosave::autosave_set_enabled,

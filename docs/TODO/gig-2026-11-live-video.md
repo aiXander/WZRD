@@ -175,7 +175,7 @@ copy `region`/`source_box` into the `.mov` sidecar with `parent` = the mp4.
 
 ### P4 — `source_box` in the pack + starter `scene.json` — done 2026-10-10
 
-`build_layerpack` carries each region's padded box from `islands.json` into
+`build_pack` carries each region's padded box from `islands.json` into
 `pack.json` (C4) and writes a starter `scene.json` when the project has
 none. Fixed on the way: `extract_color_regions`' `region_mask` pointed at
 the box crop (packs stretched it over the canvas); it is now the full mask,
@@ -214,7 +214,7 @@ decode thread + 4-slot staging ring per (plan, binding) stream,
 `TEXTURE_COMPRESSION_BC` only if offered; (c) region placement from
 `source_box` (`bbox` fallback), contain-fit; (d) MCP wiring
 (`get_scene_context` lists clips with their sidecar region, warnings in
-apply replies, C5 in `upsert_binding`) + the CLAUDE.md BC exception. All
+apply replies, C5 in `upsert_layer`) + the CLAUDE.md BC exception. All
 gates passed on the M2 (seven clips and a seven-clip TAKE at 60 fps, p95
 ≤ 17.2 ms; six fabric + ceiling clips in their regions 60 fps; a cold
 Claude session bound "the clip rendered for the third fabric" by its

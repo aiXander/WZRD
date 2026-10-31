@@ -1,7 +1,7 @@
 //! Compositor — turns a parsed scene + loaded pack into a linear pass plan
 //! and executes it each frame (§3.6 "Internal compile step — pass plan").
 //!
-//! Phase 3 widens the Phase 2 plan: per-binding scalar drivers are evaluated
+//! Phase 3 widens the Phase 2 plan: per-layer scalar drivers are evaluated
 //! each frame, the shared `FrameState` uniform feeds clock + audio into every
 //! pass, and project-local / inline WGSL effects each get their own pipeline
 //! cached by the gpu layer. The render-thread per-frame work is still tiny —
@@ -20,39 +20,39 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::drivers::{FrameContext, ParamOverrides, PickRate, ScalarValue};
 use crate::telemetry::DriverRow;
 use crate::effects::{
-    Bounds, EffectBinding, EffectDef, EffectKind, EffectRegistry, ImagePlacement,
+    Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImagePlacement,
     InlineEffectSpec, MAX_SCALAR_PARAMS,
 };
 use crate::gpu::{
-    layer_bind_group, FrameStateGpu, GpuContext, ImageEncoding, LayerIdentity, LayerParamsGpu,
+    layer_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
     BUILTIN_PIPELINE_KEY,
 };
 use crate::video::ImageSource;
 use crate::pack::LoadedPack;
-use crate::scene::{resolve_selector, BindingSpec, EffectRef, PickMode, SceneFile};
+use crate::scene::{resolve_selector, LayerSpec, EffectRef, PickMode, SceneFile};
 
-/// A single pass to draw per frame. Owns its per-binding uniform buffer +
+/// A single pass to draw per frame. Owns its per-layer uniform buffer +
 /// bind group; the pipeline lives in the gpu pipeline cache, keyed by
 /// `pipeline_key`.
 pub struct LayerPass {
-    pub binding_id: String,
+    pub layer_id: String,
     pub pipeline_key: String,
     pub effect_id: u32,
     pub slice: u32,
     pub z: i32,
-    /// Resolved per-binding params. Re-evaluated each frame because some
+    /// Resolved per-layer params. Re-evaluated each frame because some
     /// may be driver-bound (clock, audio).
     pub scalars: Vec<ScalarValue>,
     /// Declared names for `scalars`, parallel by index. Used by the
     /// `drivers` telemetry snapshot so the UI can label live values.
     pub scalar_names: Vec<String>,
     pub colors: Vec<[f32; 4]>,
-    /// How many mask slices this pass's parent binding resolved to (the
+    /// How many mask slices this pass's parent layer resolved to (the
     /// "affects" count surfaced in the driver rack).
     pub sibling_count: u32,
-    /// §5.2 per-layer identity, baked into the uniform every tick.
-    pub identity: LayerIdentity,
-    /// Index into `PassPlan::picks` when the parent binding has a `pick`
+    /// §5.2 per-region identity, baked into the uniform every tick.
+    pub identity: RegionIdentity,
+    /// Index into `PassPlan::picks` when the parent layer has a `pick`
     /// selector; `None` = always drawn.
     pub pick_group: Option<usize>,
     /// Whether this pass draws this frame. Always `true` for un-picked
@@ -62,10 +62,10 @@ pub struct LayerPass {
     /// `@mute` / `@solo` overrides in [`PassPlan::tick`]. `0` skips the draw.
     pub opacity: f32,
     /// C5 image for this pass — index into `PassPlan::images`, placement
-    /// rect (uv) and texel encoding — when its binding opened one; `None` =
+    /// rect (uv) and texel encoding — when its layer opened one; `None` =
     /// `sample_image` is transparent.
     pub image: Option<(usize, [f32; 4], ImageEncoding)>,
-    /// Pixel scissor `[x, y, w, h]` on the composite — the layer's mask
+    /// Pixel scissor `[x, y, w, h]` on the composite — the region's mask
     /// support, padded for the linear mask filter ([`region_scissor`]) —
     /// or `None` for a full-canvas pass (a [`Bounds::Canvas`] effect). A
     /// zero-area rect (all-zero mask) draws nothing.
@@ -77,10 +77,10 @@ pub struct LayerPass {
     pub bind_group: wgpu::BindGroup,
 }
 
-/// An opened image input and the binding that reads it.
-pub struct BindingImage {
-    pub binding_id: String,
-    /// Resolved file — with `binding_id`, the key a rebuild matches on.
+/// An opened image input and the layer that reads it.
+pub struct LayerImage {
+    pub layer_id: String,
+    /// Resolved file — with `layer_id`, the key a rebuild matches on.
     path: PathBuf,
     /// Shared only with the plan this one replaced on the same leg
     /// ([`Carry::Replace`]), which is dropped right after the swap — never
@@ -100,7 +100,7 @@ pub struct BindingImage {
     current: bool,
 }
 
-impl BindingImage {
+impl LayerImage {
     fn playhead(&self, clock_sec: f64) -> f64 {
         clock_sec * self.rate as f64 + self.offset_sec
     }
@@ -125,7 +125,7 @@ pub enum Carry<'a> {
     Fresh,
     /// The plan this one replaces on the **same leg** (any scene edit,
     /// effect save, identity change, headless hot-reload): a clip it
-    /// already plays for the same binding + file is handed on as-is — no
+    /// already plays for the same layer + file is handed on as-is — no
     /// reopen, no black frame, no texture swap — with its playhead held
     /// continuous across a rate change.
     Replace(&'a PassPlan),
@@ -144,15 +144,15 @@ impl<'a> Carry<'a> {
     }
 }
 
-/// §5.2 pick state for one binding. All member passes stay in the plan;
+/// §5.2 pick state for one layer. All member passes stay in the plan;
 /// a re-pick only flips `active` flags — no plan rebuild, no GPU work.
-/// The choice is `hash(binding_id, cycle) % members`: a pure function of
+/// The choice is `hash(layer_id, cycle) % members`: a pure function of
 /// transport time, so runs are deterministic and the §5.6 design leg picks
-/// the same layer its promote will.
+/// the same region its promote will.
 pub struct PickGroup {
-    /// For diagnostics only — the choice hashes `binding_seed`, not this.
-    binding_id: String,
-    binding_seed: u32,
+    /// For diagnostics only — the choice hashes `pick_seed`, not this.
+    layer_id: String,
+    pick_seed: u32,
     /// `None` = `random_static` (cycle pinned to 0, picked on first tick).
     rate: Option<PickRate>,
     /// Indices into `layer_passes` (post z-sort), in resolved-selection order.
@@ -166,15 +166,15 @@ pub struct PassPlan {
     pub layer_passes: Vec<LayerPass>,
     pub picks: Vec<PickGroup>,
     pub clear_color: wgpu::Color,
-    /// C5 image inputs, one per binding that opened one. Owned by the plan
+    /// C5 image inputs, one per layer that opened one. Owned by the plan
     /// so they travel through the promote pointer swap with it.
-    pub images: Vec<BindingImage>,
-    /// Non-fatal build problems (an image that failed to open: that binding
+    pub images: Vec<LayerImage>,
+    /// Non-fatal build problems (an image that failed to open: that layer
     /// draws nothing, the rest of the plan plays). Surfaced by `Core` in the
     /// apply reply + `hot_reload`.
     pub warnings: Vec<String>,
     /// This plan's leg transport time at the last tick — the C5 playhead
-    /// clock (× each binding's rate).
+    /// clock (× each layer's rate).
     clock_sec: f64,
     /// Every clip a drawing pass samples shows its playhead frame (last
     /// tick). Promote waits on this so a TAKE never projects a stale or
@@ -244,15 +244,15 @@ impl PassPlan {
         let clock_sec = carry.plan().map_or(0.0, |p| p.clock_sec);
         let mut passes: Vec<LayerPass> = Vec::new();
         let mut picks: Vec<PickGroup> = Vec::new();
-        let mut images: Vec<BindingImage> = Vec::new();
+        let mut images: Vec<LayerImage> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
 
         // One uniform buffer for the whole plan (see `uniforms`), sized up
-        // front: slot 0 + one slot per resolved layer.
+        // front: slot 0 + one slot per resolved region.
         let uniform_stride = uniform_stride(gpu);
         let mut pass_count = 0usize;
-        for binding in &scene.bindings {
-            pass_count += resolve_selector(&binding.select, pack)?.len();
+        for layer in &scene.layers {
+            pass_count += resolve_selector(&layer.select, pack)?.len();
         }
         let mut uniform_bytes = vec![0u8; uniform_stride * (pass_count + 1)];
         write_slot(
@@ -269,16 +269,16 @@ impl PassPlan {
         });
 
         // C5 — every image this plan opens afresh, opened up front and in
-        // parallel (per binding index; the loop below takes them in order,
+        // parallel (per layer index; the loop below takes them in order,
         // so warnings stay deterministic).
         let mut opened = open_new_images(gpu, scene, registry, scene_dir, carry, clock_sec);
 
-        for (bi, binding) in scene.bindings.iter().enumerate() {
-            let def = resolve_effect_def(binding, registry)?;
+        for (bi, layer) in scene.layers.iter().enumerate() {
+            let def = resolve_effect_def(layer, registry)?;
             let (pipeline_key, effect_id) = ensure_pipeline(gpu, &def)?;
             let bounds = def.bounds;
-            let resolved = EffectBinding::from_params(def, &binding.params)
-                .map_err(|e| anyhow!("binding {:?}: {e:#}", binding.id))?;
+            let resolved = LayerEffect::from_params(def, &layer.params)
+                .map_err(|e| anyhow!("layer {:?}: {e:#}", layer.id))?;
 
             let scalar_names: Vec<String> = resolved
                 .def
@@ -290,10 +290,12 @@ impl PassPlan {
                 })
                 .collect();
 
-            let slices = resolve_selector(&binding.select, pack)?;
+            let slices = resolve_selector(&layer.select, pack)?;
             let sibling_count = slices.len() as u32;
+            // G4: `merge` on one member is a no-op — it keeps its own frame.
+            let merged = (layer.select.merge && slices.len() > 1).then(|| merged_surface(pack, &slices));
 
-            // C5 — open the binding's image once; every resolved layer
+            // C5 — open the layer's image once; every resolved region
             // samples the same texture, each placed in its own box. A bad
             // clip is a warning, never a plan failure. A clip the
             // predecessor already plays keeps its position (and, on the same
@@ -301,7 +303,7 @@ impl PassPlan {
             let image = resolved.image.as_ref().and_then(|param| {
                 let path = scene_dir.join(&param.clip);
                 let (prev, offset_sec, playhead) =
-                    image_target(carry, &binding.id, &path, param.rate, clock_sec);
+                    image_target(carry, &layer.id, &path, param.rate, clock_sec);
                 let source = match (carry, prev) {
                     (Carry::Replace(_), Some(i)) => Ok(Arc::clone(&i.source)),
                     _ => opened[bi]
@@ -315,8 +317,8 @@ impl PassPlan {
                             let s = source.lock().unwrap_or_else(|e| e.into_inner());
                             (s.encoding(), s.size(), s.is_current(playhead, 0.0))
                         };
-                        images.push(BindingImage {
-                            binding_id: binding.id.clone(),
+                        images.push(LayerImage {
+                            layer_id: layer.id.clone(),
                             path,
                             source,
                             rate: param.rate,
@@ -328,33 +330,33 @@ impl PassPlan {
                     }
                     Err(e) => {
                         warnings.push(format!(
-                            "binding {:?}: image {:?} not loaded, binding draws nothing: {e:#}",
-                            binding.id, param.clip
+                            "layer {:?}: image {:?} not loaded, layer draws nothing: {e:#}",
+                            layer.id, param.clip
                         ));
                         None
                     }
                 }
             });
 
-            // §5.2 pick — one group per picked binding. Members start
+            // §5.2 pick — one group per picked layer. Members start
             // inactive; the first tick() runs the initial pick.
-            let pick_group = match &binding.select.pick {
+            let pick_group = match &layer.select.pick {
                 Some(pick) => {
                     let rate = match pick.mode {
                         PickMode::RandomEach => {
                             // rate presence is enforced at scene parse.
                             let raw = pick.rate.as_ref().ok_or_else(|| {
-                                anyhow!("binding {:?}: pick.rate missing", binding.id)
+                                anyhow!("layer {:?}: pick.rate missing", layer.id)
                             })?;
                             Some(PickRate::parse(raw).map_err(|e| {
-                                anyhow!("binding {:?}: {e:#}", binding.id)
+                                anyhow!("layer {:?}: {e:#}", layer.id)
                             })?)
                         }
                         PickMode::RandomStatic => None,
                     };
                     picks.push(PickGroup {
-                        binding_id: binding.id.clone(),
-                        binding_seed: fnv1a(&binding.id),
+                        layer_id: layer.id.clone(),
+                        pick_seed: fnv1a(&layer.id),
                         rate,
                         pass_indices: Vec::new(),
                         last_cycle: None,
@@ -364,16 +366,19 @@ impl PassPlan {
                 None => None,
             };
 
-            for (layer_index, slice) in slices.iter().copied().enumerate() {
-                let z = pack.manifest.layers[slice as usize].z;
+            for (region_index, slice) in slices.iter().copied().enumerate() {
+                let z = pack.manifest.regions[slice as usize].z;
                 let geom = pack.geoms[slice as usize];
-                let identity = LayerIdentity {
-                    layer_seed: seed01(&pack.manifest.layers[slice as usize].id),
-                    layer_index: layer_index as u32,
-                    layer_count: sibling_count,
-                    centroid_uv: geom.centroid_uv,
-                    bbox_uv: geom.bbox_uv,
-                };
+                let (identity, region_box) = merged.unwrap_or_else(|| {
+                    let identity = RegionIdentity {
+                        region_seed: seed01(&pack.manifest.regions[slice as usize].id),
+                        region_index: region_index as u32,
+                        region_count: sibling_count,
+                        centroid_uv: geom.centroid_uv,
+                        bbox_uv: geom.bbox_uv,
+                    };
+                    (identity, geom.region_box_uv())
+                });
                 let canvas = (gpu.composite_width, gpu.composite_height);
                 let scissor = match bounds {
                     Bounds::Region => Some(region_scissor(
@@ -384,7 +389,7 @@ impl PassPlan {
                     Bounds::Canvas => None,
                 };
                 let pass_image = image.map(|(i, placement, encoding, size)| {
-                    (i, image_box(placement, &geom, size, canvas), encoding)
+                    (i, image_box(placement, region_box, size, canvas), encoding)
                 });
                 let mut initial = LayerParamsGpu::build(
                     slice,
@@ -403,7 +408,7 @@ impl PassPlan {
                 let source = image.map(|(i, ..)| images[i].source());
                 let bind_group = layer_bind_group(
                     gpu,
-                    &format!("layer bg [{} slice {}]", binding.id, slice),
+                    &format!("layer bg [{} slice {}]", layer.id, slice),
                     slot_binding(&uniforms, 0, uniform_stride, std::mem::size_of::<FrameStateGpu>()),
                     slot_binding(&uniforms, slot, uniform_stride, std::mem::size_of::<LayerParamsGpu>()),
                     source.as_ref().map(|s| s.view()),
@@ -411,7 +416,7 @@ impl PassPlan {
                 drop(source);
 
                 passes.push(LayerPass {
-                    binding_id: binding.id.clone(),
+                    layer_id: layer.id.clone(),
                     pipeline_key: pipeline_key.clone(),
                     effect_id,
                     slice,
@@ -433,7 +438,7 @@ impl PassPlan {
             }
         }
 
-        // Stable z-order; binding order breaks ties.
+        // Stable z-order; layer order breaks ties.
         passes.sort_by(|a, b| a.z.cmp(&b.z));
 
         // Pick groups address passes by post-sort index. The stable sort
@@ -466,10 +471,10 @@ impl PassPlan {
     }
 
     /// Evaluate every driver-bound scalar against the current transport +
-    /// audio state and write the result + per-binding colours into each
+    /// audio state and write the result + per-layer colours into each
     /// drawing pass's uniform slot. `&mut` because §5.2 pick state (active
     /// flags, cycle counters) advances here. The §5.5 override table wins
-    /// over the scene-authored value wherever a (binding, param) entry
+    /// over the scene-authored value wherever a (layer, param) entry
     /// exists.
     ///
     /// `upload` = this leg renders this frame. Clock, picks, faders and
@@ -481,14 +486,14 @@ impl PassPlan {
     pub fn tick(&mut self, gpu: &GpuContext, ctx: &FrameContext, overrides: &ParamOverrides, upload: bool) {
         let prev_clock = std::mem::replace(&mut self.clock_sec, ctx.elapsed_sec as f64);
         // §5.2 picks — re-roll when a group's cycle counter changes. The
-        // choice is stateless (pure hash of binding id + cycle), so there's
+        // choice is stateless (pure hash of layer id + cycle), so there's
         // no RNG to seed or persist.
         let mut changes: Vec<(usize, usize)> = Vec::new();
         for (gi, group) in self.picks.iter_mut().enumerate() {
             let cycle = group.rate.as_ref().map(|r| r.cycle(ctx)).unwrap_or(0);
             if group.last_cycle != Some(cycle) {
                 group.last_cycle = Some(cycle);
-                changes.push((gi, pick_choice(group.binding_seed, cycle, group.pass_indices.len())));
+                changes.push((gi, pick_choice(group.pick_seed, cycle, group.pass_indices.len())));
             }
         }
         for (gi, choice) in changes {
@@ -498,8 +503,8 @@ impl PassPlan {
             }
             if let Some(&pi) = indices.get(choice) {
                 log::debug!(
-                    "pick[{}]: cycle {:?} -> layer {:?} ({}/{})",
-                    self.picks[gi].binding_id,
+                    "pick[{}]: cycle {:?} -> region {:?} ({}/{})",
+                    self.picks[gi].layer_id,
                     self.picks[gi].last_cycle,
                     self.layer_passes[pi].slice,
                     choice + 1,
@@ -508,14 +513,14 @@ impl PassPlan {
             }
             self.picks[gi].pass_indices = indices;
         }
-        // Operator layer faders. Solo is plan-wide: any soloed binding
-        // silences every binding that isn't.
+        // Operator layer faders. Solo is plan-wide: any soloed layer
+        // silences every layer that isn't.
         let any_solo = self
             .layer_passes
             .iter()
-            .any(|p| layer_flag(overrides, &p.binding_id, LAYER_SOLO));
+            .any(|p| layer_flag(overrides, &p.layer_id, LAYER_SOLO));
         for pass in &mut self.layer_passes {
-            pass.opacity = layer_opacity(overrides, &pass.binding_id, any_solo);
+            pass.opacity = layer_opacity(overrides, &pass.layer_id, any_solo);
         }
 
         // Per image: does any drawing pass sample it this frame (once per
@@ -590,7 +595,7 @@ impl PassPlan {
                 *out = pass
                     .scalar_names
                     .get(i)
-                    .and_then(|name| overrides.get(&pass.binding_id, name))
+                    .and_then(|name| overrides.get(&pass.layer_id, name))
                     .unwrap_or_else(|| s.eval(ctx));
             }
             let mut params = LayerParamsGpu::build(
@@ -739,21 +744,21 @@ impl PassPlan {
 
     /// Draw the passes `keep` admits into an open composite pass.
     fn draw_passes(&self, gpu: &GpuContext, pass: &mut wgpu::RenderPass<'_>, keep: impl Fn(&LayerPass) -> bool) {
-        // Avoid redundant pipeline switches when consecutive layers share one.
+        // Avoid redundant pipeline switches when consecutive passes share one.
         let mut bound: Option<&str> = None;
         // Region passes shade only their mask's box (§2.4 output bounds);
         // the render pass starts with the full-target scissor.
         let (cw, ch) = (gpu.composite_width, gpu.composite_height);
         let full = [0, 0, cw, ch];
         let mut scissor = full;
-        for layer in &self.layer_passes {
-            if !layer.active || layer.opacity <= 0.0 || !keep(layer) {
+        for lp in &self.layer_passes {
+            if !lp.active || lp.opacity <= 0.0 || !keep(lp) {
                 // Picked out this cycle (§5.2) — the pass stays in the plan
                 // so re-picking is a flag flip, but it draws nothing. A
                 // faded-out/muted layer likewise costs no GPU work.
                 continue;
             }
-            let rect = layer.scissor.map_or(full, |[x, y, w, h]| {
+            let rect = lp.scissor.map_or(full, |[x, y, w, h]| {
                 let (x, y) = (x.min(cw), y.min(ch));
                 [x, y, w.min(cw - x), h.min(ch - y)]
             });
@@ -761,7 +766,7 @@ impl PassPlan {
                 // All-zero mask: nothing to light.
                 continue;
             }
-            let pipeline = match gpu.pipeline_cache.get(&layer.pipeline_key) {
+            let pipeline = match gpu.pipeline_cache.get(&lp.pipeline_key) {
                 Some(p) => p,
                 None => {
                     // Pipeline went missing (effect removed). Skip the
@@ -770,34 +775,34 @@ impl PassPlan {
                     continue;
                 }
             };
-            if bound != Some(layer.pipeline_key.as_str()) {
+            if bound != Some(lp.pipeline_key.as_str()) {
                 pass.set_pipeline(pipeline);
-                bound = Some(layer.pipeline_key.as_str());
+                bound = Some(lp.pipeline_key.as_str());
             }
             if rect != scissor {
                 pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
                 scissor = rect;
             }
-            pass.set_bind_group(0, &layer.bind_group, &[]);
+            pass.set_bind_group(0, &lp.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
     }
 
-    /// Render one binding's passes alone (as of the last tick) into a fresh
+    /// Render one layer's passes alone (as of the last tick) into a fresh
     /// composite-sized texture — the effect library's thumbnail. Returns the
     /// texture and the pixel rect `[x, y, w, h]` its passes cover, or `None`
-    /// when the binding draws nothing right now (muted, faded, picked out,
+    /// when the layer draws nothing right now (muted, faded, picked out,
     /// or not in this plan).
-    pub fn render_binding_alone(
+    pub fn render_layer_alone(
         &self,
         gpu: &GpuContext,
-        binding: &str,
+        layer: &str,
     ) -> Option<(wgpu::Texture, [u32; 4])> {
         let (cw, ch) = (gpu.composite_width, gpu.composite_height);
         let drawn: Vec<&LayerPass> = self
             .layer_passes
             .iter()
-            .filter(|p| p.binding_id == binding && p.active && p.opacity > 0.0)
+            .filter(|p| p.layer_id == layer && p.active && p.opacity > 0.0)
             .collect();
         if drawn.is_empty() {
             return None;
@@ -818,7 +823,7 @@ impl PassPlan {
             return None;
         }
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("binding thumbnail target"),
+            label: Some("layer thumbnail target"),
             size: wgpu::Extent3d {
                 width: cw,
                 height: ch,
@@ -835,11 +840,11 @@ impl PassPlan {
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("binding thumbnail encoder"),
+                label: Some("layer thumbnail encoder"),
             });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("binding thumbnail pass"),
+                label: Some("layer thumbnail pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
@@ -852,7 +857,7 @@ impl PassPlan {
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
-            self.draw_passes(gpu, &mut pass, |p| p.binding_id == binding);
+            self.draw_passes(gpu, &mut pass, |p| p.layer_id == layer);
         }
         gpu.queue.submit(std::iter::once(encoder.finish()));
         Some((texture, [x0, y0, x1 - x0, y1 - y0]))
@@ -865,16 +870,16 @@ impl PassPlan {
         self.layer_passes.iter().map(|p| p.pipeline_key.as_str())
     }
 
-    /// Snapshot every scalar param across the plan's bindings for the
-    /// `drivers` telemetry channel. Slices belonging to the same binding
-    /// share params, so rows are deduped by binding id. §5.5 overrides are
+    /// Snapshot every scalar param across the plan's layers for the
+    /// `drivers` telemetry channel. Slices belonging to the same layer
+    /// share params, so rows are deduped by layer id. §5.5 overrides are
     /// reported as the live value (matching what the shader receives), with
     /// `overridden` flagged so the UI can mark the row.
     pub fn driver_rows(&self, ctx: &FrameContext, overrides: &ParamOverrides) -> Vec<DriverRow> {
         let mut seen = std::collections::HashSet::new();
         let mut rows = Vec::new();
         for pass in &self.layer_passes {
-            if !seen.insert(pass.binding_id.as_str()) {
+            if !seen.insert(pass.layer_id.as_str()) {
                 continue;
             }
             for (i, scalar) in pass.scalars.iter().enumerate() {
@@ -883,9 +888,9 @@ impl PassPlan {
                     .get(i)
                     .cloned()
                     .unwrap_or_else(|| format!("param_{i}"));
-                let over = overrides.get(&pass.binding_id, &name);
+                let over = overrides.get(&pass.layer_id, &name);
                 rows.push(DriverRow {
-                    binding_id: pass.binding_id.clone(),
+                    layer_id: pass.layer_id.clone(),
                     param_name: name,
                     source: scalar.describe(),
                     value: over.unwrap_or_else(|| scalar.eval(ctx)),
@@ -906,25 +911,25 @@ pub const LAYER_OPACITY: &str = "@opacity";
 pub const LAYER_MUTE: &str = "@mute";
 pub const LAYER_SOLO: &str = "@solo";
 
-fn layer_flag(overrides: &ParamOverrides, binding: &str, key: &str) -> bool {
-    overrides.get(binding, key).is_some_and(|v| v > 0.5)
+fn layer_flag(overrides: &ParamOverrides, layer: &str, key: &str) -> bool {
+    overrides.get(layer, key).is_some_and(|v| v > 0.5)
 }
 
-/// Effective fader for one binding: `@opacity` (default 1, clamped 0..1),
-/// zeroed by `@mute`, or by another binding's `@solo` when this one isn't.
-pub(crate) fn layer_opacity(overrides: &ParamOverrides, binding: &str, any_solo: bool) -> f32 {
-    if layer_flag(overrides, binding, LAYER_MUTE)
-        || (any_solo && !layer_flag(overrides, binding, LAYER_SOLO))
+/// Effective fader for one layer: `@opacity` (default 1, clamped 0..1),
+/// zeroed by `@mute`, or by another layer's `@solo` when this one isn't.
+pub(crate) fn layer_opacity(overrides: &ParamOverrides, layer: &str, any_solo: bool) -> f32 {
+    if layer_flag(overrides, layer, LAYER_MUTE)
+        || (any_solo && !layer_flag(overrides, layer, LAYER_SOLO))
     {
         return 0.0;
     }
     overrides
-        .get(binding, LAYER_OPACITY)
+        .get(layer, LAYER_OPACITY)
         .map(|v| v.clamp(0.0, 1.0))
         .unwrap_or(1.0)
 }
 
-/// Pixel scissor `[x, y, w, h]` on a `canvas_px` composite for a layer whose
+/// Pixel scissor `[x, y, w, h]` on a `canvas_px` composite for a region whose
 /// mask is non-zero only inside `support_uv` (on a `mask_px` atlas).
 ///
 /// Provably lossless for an effect scaled by its `mask` argument: the
@@ -949,22 +954,61 @@ pub(crate) fn region_scissor(support_uv: [f32; 4], mask_px: (u32, u32), canvas_p
     [x, y, w, h]
 }
 
+/// The one surface a `merge: true` layer's passes share (each keeps its own
+/// mask slice, scissor and `z`): the identity every pass reads, and the box a
+/// `placement: "region"` clip lands in. So one shader or clip spans the members
+/// instead of restarting in each.
+fn merged_surface(pack: &LoadedPack, slices: &[u32]) -> (RegionIdentity, [f32; 4]) {
+    let mut ids: Vec<&str> = slices
+        .iter()
+        .map(|&s| pack.manifest.regions[s as usize].id.as_str())
+        .collect();
+    ids.sort_unstable();
+
+    let mut bbox_uv = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let (mut weight, mut cx, mut cy) = (0.0f64, 0.0f64, 0.0f64);
+    for &s in slices {
+        let geom = &pack.geoms[s as usize];
+        let [x0, y0, x1, y1] = geom.bbox_uv;
+        bbox_uv = [bbox_uv[0].min(x0), bbox_uv[1].min(y0), bbox_uv[2].max(x1), bbox_uv[3].max(y1)];
+        let w = pack.mask_weights[s as usize];
+        weight += w;
+        cx += geom.centroid_uv[0] as f64 * w;
+        cy += geom.centroid_uv[1] as f64 * w;
+    }
+    let centroid_uv = if weight > 0.0 {
+        [(cx / weight) as f32, (cy / weight) as f32]
+    } else {
+        // All-zero masks: nothing draws, any point in the union will do.
+        [(bbox_uv[0] + bbox_uv[2]) * 0.5, (bbox_uv[1] + bbox_uv[3]) * 0.5]
+    };
+    let identity = RegionIdentity {
+        region_seed: seed01(&ids.join(",")),
+        region_index: 0,
+        region_count: 1,
+        centroid_uv,
+        bbox_uv,
+    };
+    (identity, pack.group_box_uv(slices))
+}
+
 /// C5 placement rect (uv) for one pass. The target box is the whole canvas,
-/// or the layer's own padded `source_box` (C4; `bbox` when the pack has
-/// none) so one clip fits whichever region it is bound to. The image is
+/// or `region_box`: the region's own padded `source_box` (C4; `bbox` when the
+/// pack has none), or a merged surface's shared box, so one clip fits whichever
+/// region it is bound to. The image is
 /// then fit into the box uniformly and centred — "contain", never stretched
 /// (the D8 rule: a clip rendered at a model's native aspect is close to, not
 /// exactly, its box; contain is the exact inverse of the model's
 /// cover-crop). Outside the fitted rect `sample_image` is transparent.
 fn image_box(
     placement: ImagePlacement,
-    geom: &crate::pack::LayerGeom,
+    region_box: [f32; 4],
     image_px: (u32, u32),
     canvas_px: (u32, u32),
 ) -> [f32; 4] {
     let target = match placement {
         ImagePlacement::Canvas => [0.0, 0.0, 1.0, 1.0],
-        ImagePlacement::Region => geom.region_box_uv(),
+        ImagePlacement::Region => region_box,
     };
     contain_uv(target, image_px, canvas_px)
 }
@@ -987,16 +1031,16 @@ fn contain_uv(target: [f32; 4], image_px: (u32, u32), canvas_px: (u32, u32)) -> 
 
 /// Shared by plan build and the §5.6 probe pre-analysis (which needs to know
 /// which pipelines a scene would pull in before building anything).
-pub(crate) fn resolve_effect_def(binding: &BindingSpec, registry: &EffectRegistry) -> Result<EffectDef> {
-    match &binding.effect {
+pub(crate) fn resolve_effect_def(layer: &LayerSpec, registry: &EffectRegistry) -> Result<EffectDef> {
+    match &layer.effect {
         EffectRef::Named(name) => registry.resolve_named(name),
         EffectRef::Inline(spec) => {
             // serde gives us a generic value; convert via the inline spec type.
             let inline_spec: InlineEffectSpec =
                 serde_json::from_value(spec.clone()).map_err(|e| {
                     anyhow!(
-                        "binding {:?}: invalid inline effect spec ({e})",
-                        binding.id
+                        "layer {:?}: invalid inline effect spec ({e})",
+                        layer.id
                     )
                 })?;
             registry.resolve_inline(&inline_spec)
@@ -1004,27 +1048,27 @@ pub(crate) fn resolve_effect_def(binding: &BindingSpec, registry: &EffectRegistr
     }
 }
 
-/// What a binding's image inherits from `carry`'s plan: the predecessor's
-/// image for the same binding + file (if any), the playhead offset that
+/// What a layer's image inherits from `carry`'s plan: the predecessor's
+/// image for the same layer + file (if any), the playhead offset that
 /// keeps its position, and the playhead now.
 fn image_target<'p>(
     carry: Carry<'p>,
-    binding_id: &str,
+    layer_id: &str,
     path: &Path,
     rate: f32,
     clock_sec: f64,
-) -> (Option<&'p BindingImage>, f64, f64) {
+) -> (Option<&'p LayerImage>, f64, f64) {
     let prev = carry
         .plan()
-        .and_then(|p| p.images.iter().find(|i| i.binding_id == binding_id && i.path == path));
+        .and_then(|p| p.images.iter().find(|i| i.layer_id == layer_id && i.path == path));
     let offset_sec = prev.map_or(0.0, |i| i.playhead(clock_sec) - clock_sec * rate as f64);
     (prev, offset_sec, clock_sec * rate as f64 + offset_sec)
 }
 
 /// C5: open, in parallel, every image `PassPlan::build` would otherwise
-/// open one by one on the render thread — each binding's image that its
-/// `carry` doesn't hand on as a live stream. Indexed by binding; `None` for
-/// a binding with nothing to open (or whose effect/params don't resolve —
+/// open one by one on the render thread — each layer's image that its
+/// `carry` doesn't hand on as a live stream. Indexed by layer; `None` for
+/// a layer with nothing to open (or whose effect/params don't resolve —
 /// `build` reports that, or falls back to opening in line).
 fn open_new_images(
     gpu: &GpuContext,
@@ -1034,14 +1078,14 @@ fn open_new_images(
     carry: Carry<'_>,
     clock_sec: f64,
 ) -> Vec<Option<Result<ImageSource>>> {
-    let mut slots: Vec<Option<Result<ImageSource>>> = scene.bindings.iter().map(|_| None).collect();
+    let mut slots: Vec<Option<Result<ImageSource>>> = scene.layers.iter().map(|_| None).collect();
     let mut jobs: Vec<(usize, (PathBuf, f64))> = Vec::new();
-    for (bi, binding) in scene.bindings.iter().enumerate() {
-        let Ok(def) = resolve_effect_def(binding, registry) else { continue };
-        let Ok(resolved) = EffectBinding::from_params(def, &binding.params) else { continue };
+    for (bi, layer) in scene.layers.iter().enumerate() {
+        let Ok(def) = resolve_effect_def(layer, registry) else { continue };
+        let Ok(resolved) = LayerEffect::from_params(def, &layer.params) else { continue };
         let Some(param) = resolved.image else { continue };
         let path = scene_dir.join(&param.clip);
-        let (prev, _, playhead) = image_target(carry, &binding.id, &path, param.rate, clock_sec);
+        let (prev, _, playhead) = image_target(carry, &layer.id, &path, param.rate, clock_sec);
         if !matches!((carry, prev), (Carry::Replace(_), Some(_))) {
             jobs.push((bi, (path, playhead)));
         }
@@ -1090,7 +1134,7 @@ fn phase01(t: f32) -> f32 {
 }
 
 /// FNV-1a 32-bit. Used instead of `DefaultHasher` because the seed must be
-/// stable across runs, builds, and std versions — layer_seed and pick
+/// stable across runs, builds, and std versions — region_seed and pick
 /// choices are part of the deterministic-replay contract (§5.2).
 fn fnv1a(s: &str) -> u32 {
     let mut h: u32 = 0x811c9dc5;
@@ -1101,20 +1145,20 @@ fn fnv1a(s: &str) -> u32 {
     h
 }
 
-/// Stable per-layer random in [0, 1) from a layer id.
+/// Stable per-region random in [0, 1) from a region id.
 fn seed01(id: &str) -> f32 {
     // 24-bit mantissa-safe fraction: exact in f32, uniform enough.
     (fnv1a(id) >> 8) as f32 / (1u32 << 24) as f32
 }
 
-/// The §5.2 pick function: member index for (binding, cycle). splitmix64
+/// The §5.2 pick function: member index for (layer, cycle). splitmix64
 /// finalizer decorrelates consecutive cycles so "every 4 bars pick a new
 /// leaf" doesn't walk a visible pattern.
-fn pick_choice(binding_seed: u32, cycle: u64, member_count: usize) -> usize {
+fn pick_choice(pick_seed: u32, cycle: u64, member_count: usize) -> usize {
     if member_count <= 1 {
         return 0;
     }
-    let mut z = ((binding_seed as u64) << 32) ^ cycle;
+    let mut z = ((pick_seed as u64) << 32) ^ cycle;
     z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -1128,7 +1172,7 @@ pub(crate) mod tests {
     use crate::drivers::SliderBank;
     use crate::osc::AudioFeatures;
 
-    /// A one-layer 64×32 pack in a fresh temp dir.
+    /// A one-region 64×32 pack in a fresh temp dir.
     fn test_pack() -> LoadedPack {
         let dir = std::env::temp_dir().join(format!(
             "wzrd-compositor-test-{}-{:?}",
@@ -1141,7 +1185,7 @@ pub(crate) mod tests {
             .unwrap();
         std::fs::write(
             dir.join("pack.json"),
-            r#"{"version":1,"projector_resolution":[64,32],"layers":[{"id":"a","mask":"a.png"}]}"#,
+            r#"{"version":1,"projector_resolution":[64,32],"regions":[{"id":"a","mask":"a.png"}]}"#,
         )
         .unwrap();
         LoadedPack::load(&dir).unwrap()
@@ -1158,7 +1202,7 @@ pub(crate) mod tests {
     fn clip_scene(file: &str, rate: f32) -> SceneFile {
         let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(file);
         SceneFile::parse(&format!(
-            r#"{{"version":1,"pack":"pack","bindings":[{{"id":"c","select":{{"id":"a"}},
+            r#"{{"version":1,"pack":"pack","layers":[{{"id":"c","select":{{"region":"a"}},
                "effect":"videoClip","params":{{"image":{{"clip":{clip:?},"rate":{rate}}}}}}}]}}"#
         ))
         .unwrap()
@@ -1203,7 +1247,7 @@ pub(crate) mod tests {
         assert!((c.images[0].playhead(1.0) - 1.0).abs() < 1e-9);
         assert!(c.images[0].current);
 
-        // A different file on the binding is a new clip: its own stream on
+        // A different file on the layer is a new clip: its own stream on
         // the stateless playhead (clock × rate), still current at once.
         let d = PassPlan::build(&mut gpu, &pack, &clip_scene("hap_q.mov", 2.0), &registry, dir, Carry::Replace(&b)).unwrap();
         assert!(!Arc::ptr_eq(&b.images[0].source, &d.images[0].source));
@@ -1356,7 +1400,7 @@ pub(crate) mod tests {
         mask("empty", &|_, _| 0);
         std::fs::write(
             dir.join("pack.json"),
-            r#"{"version":1,"projector_resolution":[128,64],"layers":[
+            r#"{"version":1,"projector_resolution":[128,64],"regions":[
                 {"id":"soft","mask":"soft.png","tags":["t"]},
                 {"id":"edge","mask":"edge.png","tags":["t"]},
                 {"id":"diag","mask":"diag.png","tags":["t"]},
@@ -1414,7 +1458,7 @@ pub(crate) mod tests {
             let scene = SceneFile::parse(
                 &serde_json::json!({
                     "version": 1, "pack": "pack",
-                    "bindings": [{ "id": "b", "select": { "tag": "t" }, "effect": name, "params": params }]
+                    "layers": [{ "id": "b", "select": { "group": "t" }, "effect": name, "params": params }]
                 })
                 .to_string(),
             )
@@ -1442,6 +1486,139 @@ pub(crate) mod tests {
         assert!(bounded + 1 >= cases.len(), "only {bounded}/{} effects region-bounded", cases.len());
     }
 
+    /// A 128×128 pack: `tl` lights the top-left quadrant at half value, `br`
+    /// the bottom-right one at full value. The `whole` group's union is the
+    /// canvas, itself a native aspect, so its box is exactly the canvas.
+    fn merge_fixture(name: &str) -> (PathBuf, LoadedPack) {
+        let dir = std::env::temp_dir().join(format!("wzrd-merge-test-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let quadrant = |file: &str, lit: u8, x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
+            image::GrayImage::from_fn(128, 128, |px, py| {
+                image::Luma([if x.contains(&px) && y.contains(&py) { lit } else { 0 }])
+            })
+            .save(dir.join(file))
+            .unwrap();
+        };
+        quadrant("tl.png", 128, 0..64, 0..64);
+        quadrant("br.png", 255, 64..128, 64..128);
+        image::RgbaImage::from_fn(32, 32, |x, _| image::Rgba([(x * 8) as u8, 255 - (x * 8) as u8, 60, 255]))
+            .save(dir.join("gradient.png"))
+            .unwrap();
+        std::fs::write(
+            dir.join("pack.json"),
+            serde_json::json!({
+                "version": 1, "projector_resolution": [128, 128],
+                "regions": [
+                    { "id": "br", "mask": "br.png", "z": 2 },
+                    { "id": "tl", "mask": "tl.png", "z": 1 }
+                ],
+                "groups": [
+                    { "id": "whole", "members": ["tl", "br"] },
+                    { "id": "one", "members": ["tl"] }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let pack = LoadedPack::load(&dir).unwrap();
+        (dir, pack)
+    }
+
+    fn clip_layer(select: serde_json::Value, placement: &str) -> SceneFile {
+        SceneFile::parse(
+            &serde_json::json!({
+                "version": 1, "pack": "pack",
+                "layers": [{ "id": "b", "select": select, "effect": "videoClip",
+                    "params": { "image": { "clip": "gradient.png", "placement": placement } } }]
+            })
+            .to_string(),
+        )
+        .unwrap()
+    }
+
+    /// G4: every pass of a merged layer reads the same frame (union bbox,
+    /// area-weighted centroid, joint seed, index 0 of 1, shared image box) but
+    /// still masks and scissors to its own region, in its own `z` order. On
+    /// one member it changes nothing.
+    #[test]
+    fn merged_passes_share_a_frame_but_keep_own_slice_and_scissor() {
+        let (dir, pack) = merge_fixture("frame");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let group = serde_json::json!({ "group": "whole", "merge": true });
+        let plan = PassPlan::build(&mut gpu, &pack, &clip_layer(group, "region"), &registry, &dir, Carry::Fresh).unwrap();
+
+        let [tl, br] = [&plan.layer_passes[0], &plan.layer_passes[1]];
+        assert_eq!((tl.slice, tl.z, br.slice, br.z), (1, 1, 0, 2));
+        assert_eq!(tl.scissor, Some([0, 0, 66, 66]));
+        assert_eq!(br.scissor, Some([62, 62, 66, 66]));
+        for pass in [tl, br] {
+            let id = pass.identity;
+            assert_eq!(id.region_seed, seed01("br,tl"), "sorted member ids, whatever the group's order");
+            assert_eq!((id.region_index, id.region_count), (0, 1));
+            assert_eq!(id.bbox_uv, [0.0, 0.0, 1.0, 1.0]);
+            // Own centroids 31.5 and 95.5 of 128; `br` holds 255/383 of the
+            // mask weight.
+            let centroid = (31.5 + 64.0 * 255.0 / 383.0) / 128.0;
+            assert!((id.centroid_uv[0] - centroid).abs() < 1e-5, "{:?}", id.centroid_uv);
+            assert!((id.centroid_uv[1] - centroid).abs() < 1e-5, "{:?}", id.centroid_uv);
+            assert_eq!(pass.image.unwrap().1, [0.0, 0.0, 1.0, 1.0]);
+            assert_eq!(pass.sibling_count, 2, "the rack's affects count stays the region count");
+        }
+
+        // One member: exactly the plain layer.
+        let merged = serde_json::json!({ "group": "one", "merge": true });
+        let plain = serde_json::json!({ "group": "one" });
+        let merged = PassPlan::build(&mut gpu, &pack, &clip_layer(merged, "region"), &registry, &dir, Carry::Fresh).unwrap();
+        let plain = PassPlan::build(&mut gpu, &pack, &clip_layer(plain, "region"), &registry, &dir, Carry::Fresh).unwrap();
+        let (a, b) = (&merged.layer_passes[0], &plain.layer_passes[0]);
+        assert_eq!(a.identity.region_seed, seed01("tl"));
+        assert_eq!(a.identity.region_seed, b.identity.region_seed);
+        assert_eq!(a.identity.bbox_uv, b.identity.bbox_uv);
+        assert_eq!(a.image.unwrap().1, b.image.unwrap().1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The point of `merge`: a region-placed clip spans the union. With a group
+    /// box equal to the canvas, the merged composite must be bit-identical to
+    /// the same masks showing that clip placed on the whole canvas — and not
+    /// the per-region placement, where the clip restarts in each member.
+    #[test]
+    fn a_merged_clip_shows_one_image_across_the_union() {
+        let (dir, pack) = merge_fixture("clip");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = FrameContext {
+            elapsed_sec: 0.0,
+            bpm: 120.0,
+            beat_offset: 0.0,
+            audio: &audio,
+            sliders: &sliders,
+            audio_listen: 1.0,
+        };
+        let mut composite = |select: serde_json::Value, placement: &str| {
+            let scene = clip_layer(select, placement);
+            let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+            assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+            plan.tick(&gpu, &ctx, &overrides, true);
+            render_composite(&gpu, &plan)
+        };
+        let merged = composite(serde_json::json!({ "group": "whole", "merge": true }), "region");
+        let on_canvas = composite(serde_json::json!({ "group": "whole" }), "canvas");
+        let per_region = composite(serde_json::json!({ "group": "whole" }), "region");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(merged.iter().any(|&b| b != 0), "the clip lit nothing");
+        assert!(merged == on_canvas, "a merged clip must be one image across the union");
+        assert!(merged != per_region, "not vacuous: separate placement restarts the clip per region");
+    }
+
     #[test]
     fn region_scissor_pads_for_the_filter_and_clamps() {
         // Same-size atlas: support texels [10, 20) x [4, 8) → ±2 px.
@@ -1467,7 +1644,7 @@ pub(crate) mod tests {
         o.set("a", LAYER_MUTE, 1.0);
         assert_eq!(layer_opacity(&o, "a", false), 0.0);
         o.clear("a", LAYER_MUTE);
-        // Another binding soloed silences this one; soloing it restores it.
+        // Another layer soloed silences this one; soloing it restores it.
         assert_eq!(layer_opacity(&o, "a", true), 0.0);
         o.set("a", LAYER_SOLO, 1.0);
         assert_eq!(layer_opacity(&o, "a", true), 1.0);
@@ -1475,7 +1652,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fnv1a_is_stable() {
-        // Pinned value — if this changes, every scene's layer_seed and pick
+        // Pinned value — if this changes, every scene's region_seed and pick
         // history changes with it. Do not "fix" the constant; fix the code.
         assert_eq!(fnv1a("leaf_01"), 0xd237_6961);
     }

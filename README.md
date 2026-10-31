@@ -4,7 +4,7 @@ Only the *changing* regions get projected — unchanged areas stay dark and merg
 
 Three parts:
 
-1. **Offline Python toolkit** (`wzrd/`) — turns a photo of your surface + generated animations into a **layer pack** (`pack.json` + masks + surface). → [CLI modules](#offline-toolkit--cli-modules)
+1. **Offline Python toolkit** (`wzrd/`) — turns a photo of your surface + generated animations into a **pack** (`pack.json` + masks + surface). → [CLI modules](#offline-toolkit--cli-modules)
 2. **Realtime engine** (`render-core/`, Rust + wgpu) — plays that pack on a projector, audio-reactive, with WGSL effects that hot-reload on save.
 3. **Control shell** (`wzrd-app/`, Tauri) — the human authoring UI; runs the engine **in-process** (one app, one process).
 
@@ -20,7 +20,7 @@ uv sync --extra islands --extra mcp --extra engine   # everything
 #                       uv sync --extra islands (color-region extraction)
 # plain pip fallback:   pip install -e ".[islands,mcp,engine]"
 
-uv run python test.py layerpack   # builds test_results/layerpack/pack/ — the pack the sample scene points at
+uv run python test.py pack   # builds test_results/layerpack/pack/ — the pack the sample scene points at
 ```
 
 Also needed: **Rust via [rustup](https://rustup.rs)** for the engine (`rust-toolchain.toml` pins the version; rustup installs it on first build), **pnpm** for the shell, **FFmpeg** for video I/O. Python 3.10+.
@@ -38,7 +38,7 @@ cd render-core && cargo run -- --scene examples/phase3_smoke.scene.json --window
 
 | | GUI shell (`wzrd-app`) | Headless engine (`render-core`) |
 |---|---|---|
-| Gives you | Prepare/Perform/Debug routes, Monaco editor, mask overlays, binding inspector, deck (LIVE⇄DESIGN), telemetry | A single projector window, file-watcher hot-reload |
+| Gives you | Prepare/Perform/Debug routes, Monaco editor, mask overlays, layer inspector, deck (LIVE⇄DESIGN), telemetry | A single projector window, file-watcher hot-reload |
 | Control surface | always binds `ws://127.0.0.1:9123` | only with `--ws-addr 127.0.0.1:9123` |
 | Engine build | none — `render-core` links in as a library | `cargo run` / `cargo build --release` |
 
@@ -99,15 +99,15 @@ Restart the engine as often as you like in either case — the tools re-dial on 
 
 | Say | Tool | What comes back |
 |---|---|---|
-| "what's on the surface right now?" | `get_scene_context` | digest: layers with labels/groups, bindings with resolved targets, effects, live driver values, status header + recent changes |
+| "what's on the surface right now?" | `get_scene_context` | digest: regions with labels/groups, layers with resolved targets, effects, live driver values, status header + recent changes |
 | "call the big center region 'trunk'" | `set_labels` / `set_groups` | writes the `identity.json` sidecar — "the trunk" resolves from then on |
-| "make the trunk pulse purple on the bass" | `upsert_binding` / `upsert_effect` | naga diagnostics or a probe verdict (green/yellow/red) **plus a thumbnail of the design composite**, so the agent self-corrects without you refereeing |
+| "make the trunk pulse purple on the bass" | `upsert_layer` / `upsert_effect` | naga diagnostics or a probe verdict (green/yellow/red) **plus a thumbnail of the design composite**, so the agent self-corrects without you refereeing |
 | "show me what it looks like" | `get_preview` | one design-leg JPEG |
 
 **Your seat (the Tauri UI):**
 
 - Keep the DeckBar preview toggle on **DESIGN** — that's where the agent's work shows. The projector (LIVE) is untouched.
-- Agent edits reverse-sync into the UI automatically (bindings, labels, groups) — no reload.
+- Agent edits reverse-sync into the UI automatically (layers, labels, groups) — no reload.
 - An amber **ADOPT AGENT SCENE · rN** button appears in the TopBar. Clicking it is the *only* thing that writes agent work into `scene.json`. Until then the durable copy lives at `<scene_dir>/.wzrd/scene_agent_latest.json`, rewritten on every agent apply.
 - When the design preview looks right, hit **PROMOTE** in the DeckBar. There is no agent promote tool, ever.
 
@@ -154,8 +154,8 @@ python -m wzrd.islands input.png -o regions/ --max-colors 6 --surface surface.pn
 # Lit (+ ambient) photo → rectified lit crop, dark surface, aligned ambient
 python -m wzrd.prepare_surface lit.jpg ambient.jpg --size 1376x768 -o surfaces/
 
-# Author the layer pack the realtime engine consumes
-python -m wzrd.layerpack masks_dir/ --surface surface.png --tags tags.json -o pack/
+# Author the pack the realtime engine consumes
+python -m wzrd.pack masks_dir/ --surface surface.png --tags tags.json -o pack/
 ```
 
 Smoke tests: `python test.py --all`, or a subset: `python test.py subtract_frame darken`. Assets in `test_imgs/`, outputs in `test_results/`.
@@ -212,7 +212,7 @@ steps chain path-to-path:
 projects/<name>/
   scene.json          engine entry point   ← `pack` resolves relative to here
   effects/            project-local WGSL   ← render-core looks here by default
-  packs/<pack>/       layer packs (pack.json + masks/ + references/)
+  packs/<pack>/       packs (pack.json + masks/ + references/)
   surfaces/           prepared surfaces + alignment aid videos
   generated/          model outputs (FAL, …)
   video/              background-subtracted video
@@ -223,7 +223,7 @@ projects/<name>/
 Shows are created in the app (project menu → New show…, the Show setup
 wizard); an agent passes `project="my_gig"` on each call, and without it works
 on the show open in the app (fallback `WZRD_PROJECT`, then `default`). A project folder *is* a scene
-directory, so `build_layerpack` output is loadable by the engine as-is:
+directory, so `build_pack` output is loadable by the engine as-is:
 `cargo run -- --scene projects/my_gig/scene.json`.
 
 Remote model calls (FAL) download their results into the project. Local paths
@@ -235,7 +235,7 @@ it gets pointed at a self-owned bucket.
 
 - **Per-tool toggles** live in `wzrd_mcp/tools_config.json` (enabled flag + timeout).
 - **Skills (progressive disclosure):** the server's always-on instructions stay short; workflows (venue run sheet, projection story, region animation, live engine) and prompt craft (Nano Banana, image→video, TextureFlow) load on demand — the agent calls `load_skill`, Claude Code also lists them as `skill://` resources and `/mcp__wzrd__<workflow>` prompts. Source: `wzrd_mcp/skills/`; design: `docs/reference/mcp-server.md`.
-- **Engine tools** (`get_scene_context`, `upsert_binding`, `upsert_effect`, `set_groups`/`set_labels`, `get_preview`, …) need the `engine` extra → `websockets`. They only register when `websockets` is installed (toggles in `tools_config.json`), so the Modal image structurally can't carry them. Usage: [§3 above](#3-ai-scene-authoring-claude-desktop-or-claude-code--running-engine).
+- **Engine tools** (`get_scene_context`, `upsert_layer`, `upsert_effect`, `set_groups`/`set_labels`, `get_preview`, …) need the `engine` extra → `websockets`. They only register when `websockets` is installed (toggles in `tools_config.json`), so the Modal image structurally can't carry them. Usage: [§3 above](#3-ai-scene-authoring-claude-desktop-or-claude-code--running-engine).
 - **Claude Code:** the repo's `.mcp.json` registers it — sessions started here connect when the hub is up (start `wzrd` first, else `/mcp` → reconnect).
 - **Register in Claude Desktop:** stdio, no running server needed — [see below](#connecting-claude-desktop).
 - **Browse/test tools interactively:** `npx @modelcontextprotocol/inspector` → open http://localhost:5173, transport **Streamable HTTP**, URL `http://localhost:8787/mcp`, Connect.
@@ -297,7 +297,7 @@ Click the **/** ("Add files, connectors, and more") indicator by the message box
 | "what regions does this show have?" | `show_info` | nothing |
 | "render a slow ember loop for the left tower" | `texture_flow` (skill `textureflow`) | `region=` from `show_info` |
 | "what's on the surface right now?" | `get_scene_context` | engine running ↓ |
-| "make the trunk pulse purple on the bass" | `upsert_binding` / `upsert_effect` | engine running ↓ |
+| "make the trunk pulse purple on the bass" | `upsert_layer` / `upsert_effect` | engine running ↓ |
 
 Show setup (photos → surface → regions → pack) is the app's, not the agent's: those steps run as app-only tools the agent never sees ([mcp-server.md](docs/reference/mcp-server.md) "Agent surface vs the app").
 

@@ -11,7 +11,7 @@
 //!
 //! Contents: projector calibration (moved out of scene.json — calibration is
 //! per-venue while a scene is per-artwork), the §5.4 masters, `ui.slider`
-//! values, and the §5.5 per-binding param overrides.
+//! values, and the §5.5 per-layer param overrides.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,7 +40,7 @@ pub struct SessionFile {
     pub crossfade: Option<f32>,
     /// `ui.slider` values by slider name (the SliderBank snapshot).
     pub params: BTreeMap<String, f32>,
-    /// §5.5 per-binding scalar overrides: binding id → param name → value.
+    /// §5.5 per-layer scalar overrides: layer id → param name → value.
     pub overrides: BTreeMap<String, BTreeMap<String, f32>>,
     /// §5.6 pre-flight probe thresholds A < B (ms). Venue state — they
     /// describe *this GPU + projector*, not a scene — so they live here.

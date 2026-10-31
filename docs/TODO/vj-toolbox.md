@@ -145,7 +145,7 @@ turns into buttons):
    for `max_colors` / `min_area_fraction` / `delta_e_threshold` re-run it.
 5. **Name + group**: rename regions, multi-select → group (roadmap §5.13 UI
    half, built here, reusable from Prepare).
-6. **Build** pack + starter scene (`build_layerpack`, which writes both —
+6. **Build** pack + starter scene (`build_pack`, which writes both —
    gig package P4), the engine re-roots onto the project (gig package A1),
    hand off to Align.
 

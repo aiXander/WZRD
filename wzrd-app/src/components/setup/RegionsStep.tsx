@@ -1,17 +1,22 @@
 // Step 5 — Regions: the colour map → one binary mask per region
 // (`extract_color_regions` into regions/<run>/), named here, then
-// `build_layerpack` into packs/ — which also writes a starter scene.json when
-// the show has none, so the show can be opened in the engine.
+// `build_pack` into packs/ — which also writes a starter scene.json when
+// the show has none (else points its scene at the new pack), and opens the show.
+//
+// `edit_regions` fixes what the model got wrong, region by region: merge into
+// another, fill holes, split into pieces, remove. Each edit makes new files, so
+// undo just goes back to the previous result.
 //
 // The last extract per show is kept in state/setup.ts, so jumping between
 // steps doesn't lose ids and labels you typed.
 
 import { useEffect, useRef, useState } from 'react';
 import { mediaUrl } from '../../api/hub';
-import { runTool, type ProjectInfo, type RegionsResult } from '../../api/project';
+import { runTool, type ExtractedRegion, type ProjectInfo, type RegionsEdit, type RegionsResult } from '../../api/project';
 import { openProject } from '../../state/actions';
 import { showName } from '../../state/hub';
 import { refreshProjectInfo } from '../../state/projectAssets';
+import { settleCommits } from '../../state/sceneCommit';
 import {
   REGIONS_DEFAULTS,
   closeSetup,
@@ -22,6 +27,7 @@ import {
   type RegionsSettings,
 } from '../../state/setup';
 import { useStore } from '../../state/store';
+import { Popover } from '../../ui/Popover';
 import { Btn } from '../../ui/primitives';
 import { AssetPicker } from '../../ui/media/AssetPicker';
 import { Field, Img, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, StepBody, StepCommit, tweakKey, useStaleSegmentation } from './common';
@@ -32,10 +38,11 @@ const FALLBACK = ['#ff4a52', '#3cc8ff', '#3ee08f', '#ffb02e', '#b48cff', '#ff7ad
 export function RegionsStep({ info }: { info: ProjectInfo }) {
   const project = info.project;
   const d = useSetup((s) => regionsDraft(s, project));
-  const [busy, setBusy] = useState<'extract' | 'build' | null>(null);
+  const [busy, setBusy] = useState<'extract' | 'edit' | 'build' | 'open' | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [armOpen, setArmOpen] = useState(false);
+  const [armExtract, setArmExtract] = useState(false);
   const set = (p: Parameters<typeof patchRegions>[1]) => patchRegions(project, p);
   const setS = (p: Partial<RegionsSettings>) => set({ settings: { ...d.settings, ...p } });
 
@@ -49,6 +56,8 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
 
   const extract = async () => {
     if (!seg) return;
+    if (d.undo.length && !armExtract) return setArmExtract(true);
+    setArmExtract(false);
     setBusy('extract');
     setErr(null);
     try {
@@ -62,11 +71,89 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
       const keep = d.ids.length === r.regions.length;
       set({
         result: r,
+        undo: [],
         resultKey: inputsKey,
         ids: keep ? d.ids : r.regions.map((_, i) => `region_${i + 1}`),
         labels: keep ? d.labels : r.regions.map(() => ''),
         built: null,
       });
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** Runs one edit on the run; `follow` says what the ids and labels become,
+   *  given how many regions it added (a merge or a remove: below zero). */
+  const editRegions = async (op: string, masks: string[], follow: (added: number) => { ids: string[]; labels: string[] }) => {
+    if (!d.result) return;
+    setBusy('edit');
+    setErr(null);
+    setArmExtract(false);
+    try {
+      const r = await runTool<RegionsEdit>('edit_regions', {
+        regions_dir: d.result.regions_dir,
+        op,
+        masks,
+        ...(surface ? { surface_image: surface } : {}),
+        project,
+      });
+      if (!r.changed) {
+        useStore.getState().toast(op === 'split' ? 'This region is already one piece' : 'No holes to fill in this region', 'info');
+        return;
+      }
+      const { changed: _, ...result } = r;
+      set({
+        result,
+        undo: [...d.undo, { result: d.result, ids: d.ids, labels: d.labels }],
+        ...follow(result.regions.length - regions.length),
+        built: null,
+      });
+      setHover(null);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const without = (i: number) => () => ({ ids: d.ids.filter((_, j) => j !== i), labels: d.labels.filter((_, j) => j !== i) });
+  const mergeInto = (source: number, target: number) =>
+    editRegions('merge', [regions[target].region_mask, regions[source].region_mask], without(source));
+  const fillHoles = (i: number) => editRegions('fill_holes', [regions[i].region_mask], () => ({ ids: d.ids, labels: d.labels }));
+  const removeRegion = (i: number) => editRegions('remove', [regions[i].region_mask], without(i));
+  // The biggest piece keeps the id and label; the others get id_2, id_3…
+  const splitRegion = (i: number) =>
+    editRegions('split', [regions[i].region_mask], (added) => {
+      const taken = new Set(d.ids);
+      const fresh: string[] = [];
+      for (let n = 2; fresh.length < added; n++) {
+        const id = `${d.ids[i]}_${n}`;
+        if (!taken.has(id)) fresh.push(id);
+      }
+      return {
+        ids: [...d.ids.slice(0, i + 1), ...fresh, ...d.ids.slice(i + 1)],
+        labels: [...d.labels.slice(0, i + 1), ...fresh.map(() => ''), ...d.labels.slice(i + 1)],
+      };
+    });
+
+  const undo = async () => {
+    const prev = d.undo[d.undo.length - 1];
+    if (!prev) return;
+    setBusy('edit');
+    setErr(null);
+    setArmExtract(false);
+    try {
+      // islands.json has to agree: the build reads each mask's box from it.
+      await runTool('edit_regions', {
+        regions_dir: prev.result.regions_dir,
+        op: 'restore',
+        masks: prev.result.regions.map((r) => r.region_mask),
+        project,
+      });
+      set({ result: prev.result, ids: prev.ids, labels: prev.labels, undo: d.undo.slice(0, -1), built: null });
+      setHover(null);
     } catch (e) {
       setErr(String(e));
     } finally {
@@ -80,29 +167,39 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
   const idsOk = regions.length > 0 && idProblems.every((p) => !p);
   const packName = slugId(d.packName);
 
-  const build = async () => {
+  const isOpen = showName() === project;
+
+  const build = async (thenOpen: boolean) => {
     if (!d.result || !idsOk) return;
     setBusy('build');
     setErr(null);
     try {
-      const layers: Record<string, { label: string }> = {};
+      // This show on the wall: its last edit lands before the build repoints
+      // scene.json, not over it.
+      if (isOpen) await settleCommits();
+      const labels: Record<string, { label: string }> = {};
       d.ids.forEach((id, i) => {
         const label = d.labels[i]?.trim();
-        if (label) layers[id] = { label };
+        if (label) labels[id] = { label };
       });
-      const r = await runTool<{ pack_dir: string; layer_count: number; note?: string; scene_json?: string }>('build_layerpack', {
+      const r = await runTool<{ pack_dir: string; region_count: number; note?: string; scene_json?: string }>('build_pack', {
         masks: regions.map((x) => x.region_mask),
         mask_ids: d.ids,
         ...(surface ? { surface_image: surface } : {}),
         ...(info.assets.surface_lit?.exists ? { surface_lit_image: info.assets.surface_lit.path } : {}),
         ...(capture ? { source_capture: capture.path } : {}),
-        ...(Object.keys(layers).length ? { tags: { layers } } : {}),
+        ...(Object.keys(labels).length ? { tags: { regions: labels } } : {}),
         ...(packName ? { pack_name: packName } : {}),
         project,
       });
-      set({ built: { pack_dir: r.pack_dir, layer_count: r.layer_count, note: r.note, scene_json: r.scene_json } });
+      set({ built: { pack_dir: r.pack_dir, region_count: r.region_count, note: r.note, scene_json: r.scene_json } });
       await refreshProjectInfo(project);
-      useStore.getState().toast(`Built a ${r.layer_count}-layer pack`, 'ok');
+      useStore.getState().toast(`Built a ${r.region_count}-region pack`, 'ok');
+      // With a note the scene couldn't take the pack: opening would show the old one.
+      if (thenOpen && !r.note && r.scene_json) {
+        setBusy('open');
+        if (await openProject(r.scene_json)) closeSetup();
+      }
     } catch (e) {
       setErr(String(e));
     } finally {
@@ -110,11 +207,9 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
     }
   };
 
-  const isOpen = showName() === project;
   const openShow = async () => {
     if (!armOpen) return setArmOpen(true);
-    await openProject(info.scene_path);
-    closeSetup();
+    if (await openProject(info.scene_path)) closeSetup();
   };
 
   const closeBtn = info.has_scene ? (
@@ -131,18 +226,20 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
             <StepCommit
               label={armOpen ? 'Click again: the wall goes dark a moment' : `${isOpen ? 'Reopen' : 'Open'} ${project} →`}
               armed={armOpen}
-              locks={<>the {d.built.layer_count}-layer pack, built. Loads it in the engine</>}
+              locks={<>the {d.built.region_count}-region pack, built. Loads it in the engine</>}
               secondary={closeBtn}
               onCommit={openShow}
             />
           ) : (
             <StepCommit
-              label={`Build layer pack${regions.length ? ` (${regions.length})` : ''} →`}
-              busy={busy === 'build'}
-              busyLabel="Building…"
+              label={`Build${regions.length ? ` ${regions.length} regions` : ''} & open →`}
+              busy={busy === 'build' || busy === 'open'}
+              busyLabel={busy === 'open' ? 'Opening…' : 'Building…'}
               blocked={
                 busy === 'extract'
                   ? 'Extracting…'
+                  : busy === 'edit'
+                  ? 'Editing regions…'
                   : !d.result
                   ? seg
                     ? '↻ Extract the regions first (right panel)'
@@ -152,13 +249,28 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                   : null
               }
               warn={tweaked ? "Your latest tweaks aren't extracted yet: this builds the regions on screen" : null}
-              locks={<>{regions.length} regions into {packName ? `packs/${packName}/` : 'a timestamped pack'}</>}
-              secondary={closeBtn}
-              onCommit={build}
+              locks={<>{regions.length} regions, then opens {project}</>}
+              secondary={
+                <>
+                  {closeBtn}
+                  <Btn
+                    size="lg"
+                    tone="ghost"
+                    className="shrink-0"
+                    disabled={!d.result || !idsOk || !!busy}
+                    title="Build the pack and keep the open show on the wall"
+                    onClick={() => build(false)}
+                  >
+                    Build only
+                  </Btn>
+                </>
+              }
+              onCommit={() => build(true)}
             />
           )}
           {staleMap && <Note tone="warn">{STALE_SEGMENTATION}</Note>}
           {err && <Note tone="bad">{err}</Note>}
+          {d.built?.note && <Note tone="warn">{d.built.note}</Note>}
           {!d.result ? (
             <Note>
               {seg ? '↻ Extract regions in the right panel splits the map into one mask per colour.' : 'Pin a segmentation map in the previous step (or pick one in the right panel).'}
@@ -169,8 +281,17 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                 Overview
               </SectionTitle>
               <Overview surface={surface} regions={d.result} hover={hover} />
-              <SectionTitle right={<span className="text-[10px] text-fg3">ids are what scenes and clips target — keep them stable</span>}>
-                Name the regions
+              <SectionTitle
+                right={
+                  <>
+                    <span className="text-[10px] text-fg3">ids are what scenes and clips target — keep them stable</span>
+                    <Btn size="xs" disabled={!d.undo.length || !!busy} onClick={undo} title="Undo the last merge, fill, split or remove">
+                      ↶ Undo{d.undo.length ? ` (${d.undo.length})` : ''}
+                    </Btn>
+                  </>
+                }
+              >
+                Name and fix the regions
               </SectionTitle>
               <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
                 {regions.map((r, i) => {
@@ -180,8 +301,9 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                       key={r.region_mask}
                       onMouseEnter={() => setHover(i)}
                       onMouseLeave={() => setHover((h) => (h === i ? null : h))}
-                      className={'flex gap-2 p-2 rounded-md border bg-panel2/50 ' + (hover === i ? 'border-line2' : 'border-line')}
+                      className={'flex flex-col gap-1.5 p-2 rounded-md border bg-panel2/50 ' + (hover === i ? 'border-line2' : 'border-line')}
                     >
+                      <div className="flex gap-2">
                       {/* The region's shape in its colour: colour fill × the (white-on-black) crop mask. */}
                       <div
                         className="relative w-[72px] h-[72px] shrink-0 rounded overflow-hidden border border-line isolate"
@@ -196,6 +318,17 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                           <span className="num text-[10px] text-fg3">
                             {r.area_fraction != null ? `${(r.area_fraction * 100).toFixed(1)} %` : ''}
                           </span>
+                          <div className="flex-1" />
+                          <Btn
+                            size="xs"
+                            square
+                            tone="ghost"
+                            disabled={!!busy || regions.length < 2}
+                            onClick={() => removeRegion(i)}
+                            title="Remove this region (that part of the surface stays dark)"
+                          >
+                            ✕
+                          </Btn>
                         </div>
                         <input
                           value={d.ids[i] ?? ''}
@@ -223,6 +356,18 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                         />
                         {idProblems[i] && <span className="text-[9px] text-bad">{idProblems[i]}</span>}
                       </div>
+                      </div>
+                      <RegionActions
+                        index={i}
+                        regions={regions}
+                        ids={d.ids}
+                        labels={d.labels}
+                        disabled={!!busy}
+                        onHover={setHover}
+                        onMerge={(target) => mergeInto(i, target)}
+                        onFill={() => fillHoles(i)}
+                        onSplit={() => splitRegion(i)}
+                      />
                     </div>
                   );
                 })}
@@ -240,10 +385,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
               </div>
               {d.built && (
                 <Note tone={d.built.note ? 'warn' : 'ok'}>
-                  <div>
-                    Built <b>{d.built.layer_count}</b> layers into <span className="text-fg2">{d.built.pack_dir}</span>.
-                  </div>
-                  {d.built.note && <div className="mt-1">{d.built.note}</div>}
+                  Built <b>{d.built.region_count}</b> regions into <span className="text-fg2">{d.built.pack_dir}</span>.
                 </Note>
               )}
             </>
@@ -252,7 +394,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
       }
       retry={
         <RetryBtn
-          label={d.result ? 'Extract again' : 'Extract regions'}
+          label={armExtract ? `Click again: drops your ${d.undo.length} edit${d.undo.length > 1 ? 's' : ''}` : d.result ? 'Extract again' : 'Extract regions'}
           busy={busy === 'extract'}
           busyLabel="Extracting…"
           highlight={!d.result || tweaked}
@@ -329,6 +471,79 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
         </>
       }
     />
+  );
+}
+
+/** A region card's fixes. "Merge into" lists the other regions; hovering one
+ *  singles it out on the overview, so you can see where this one is going. */
+function RegionActions({
+  index,
+  regions,
+  ids,
+  labels,
+  disabled,
+  onHover,
+  onMerge,
+  onFill,
+  onSplit,
+}: {
+  index: number;
+  regions: ExtractedRegion[];
+  ids: string[];
+  labels: string[];
+  disabled: boolean;
+  onHover: (i: number | null) => void;
+  onMerge: (target: number) => void;
+  onFill: () => void;
+  onSplit: () => void;
+}) {
+  const [menu, setMenu] = useState(false);
+  const anchor = useRef<HTMLSpanElement | null>(null);
+  return (
+    <div className="flex items-center gap-1">
+      <span ref={anchor} className="inline-flex">
+        <Btn size="xs" disabled={disabled || regions.length < 2} onClick={() => setMenu((m) => !m)} title="Add this region to another one: this card goes, that region grows">
+          Merge into ▾
+        </Btn>
+      </span>
+      <Btn size="xs" disabled={disabled} onClick={onFill} title="Fill the gaps this region surrounds. Never takes pixels from another region">
+        Fill holes
+      </Btn>
+      <Btn size="xs" disabled={disabled} onClick={onSplit} title="Make each disconnected piece of this region its own region">
+        Split
+      </Btn>
+      {menu && (
+        <Popover
+          anchor={anchor.current}
+          width={220}
+          onClose={() => {
+            setMenu(false);
+            onHover(null);
+          }}
+        >
+          <div className="label px-1 pb-1.5">Add {ids[index]} to</div>
+          <div className="flex flex-col gap-0.5 max-h-[40vh] overflow-auto">
+            {regions.map((r, j) =>
+              j === index ? null : (
+                <button
+                  key={r.region_mask}
+                  onMouseEnter={() => onHover(j)}
+                  onClick={() => {
+                    setMenu(false);
+                    onMerge(j);
+                  }}
+                  className="flex items-center gap-2 px-1.5 py-1 rounded text-left text-[11px] hover:bg-panel2"
+                >
+                  <span className="w-3 h-3 rounded-sm border border-line2 shrink-0" style={{ background: r.color ?? FALLBACK[j % FALLBACK.length] }} />
+                  <span className="font-mono truncate">{ids[j]}</span>
+                  {labels[j] && <span className="text-fg3 truncate">{labels[j]}</span>}
+                </button>
+              )
+            )}
+          </div>
+        </Popover>
+      )}
+    </div>
   );
 }
 

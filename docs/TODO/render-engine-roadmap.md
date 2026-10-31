@@ -282,7 +282,7 @@ writes the sidecar, not the scene. Built as the "name + group" step of the
 Site room ([vj-toolbox.md](vj-toolbox.md) phase 5), reusable from Prepare.
 
 Non-goals: no group nesting, no per-group colour/metadata beyond membership,
-no offline `wzrd.layerpack` group-reconciliation (that rides the broader
+no offline `wzrd.pack` group-reconciliation (that rides the broader
 identity-table re-import work in §2.2).
 
 ### 5.14 Alignment layer: the n-point output warp — LANDED (2026-08-12)
@@ -343,7 +343,7 @@ v1 D5 decision always allowed (reference §7 rejects a DAG, not this).
   param)`; a reserved per-stage `@bypass` override (like `@mute`, reference
   §2.5) toggles a stage with zero rebuild. Content-hashed pipeline keys,
   probe and the cross-leg GC (reference §2.6) apply per stage unchanged.
-- **MCP:** `upsert_binding` accepts the chain form; `get_scene_context`
+- **MCP:** `upsert_layer` accepts the chain form; `get_scene_context`
   digests it. Skill `live-engine` teaches source vs filter.
 
 Gate: a region-placed clip → kaleido → strobe chain on 7 regions at 60 fps

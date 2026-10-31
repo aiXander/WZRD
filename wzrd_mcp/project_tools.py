@@ -24,7 +24,7 @@ async def set_project(
     """Create or open a show (a project folder) and report it; lock a new show's canvas.
 
     A show is one self-contained folder holding one venue's set — surfaces,
-    region masks, layer packs, and the engine's scene.json + effects/ — so
+    region masks, packs, and the engine's scene.json + effects/ — so
     the realtime engine loads it straight off disk. The canvas is the pixel
     frame every surface, segmentation map, mask and pack is authored in: a
     Nano Banana native size, locked once, never changed afterwards.
@@ -108,18 +108,19 @@ async def import_photos(
 
 @tool(title="Show info", tags={"project"}, read_only=True, idempotent=True, project_arg=True)
 async def show_info(region: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
-    """The show: its canvas, regions (ids for region=, with the box their clips play in), named assets (pass any as "asset:<name>") and folder map.
+    """The show: its canvas, regions (ids for region=, with the box their clips play in), groups (several regions as one surface: region="group:<id>", with members and box), named assets (pass any as "asset:<name>") and folder map.
 
     The operator sets a show up in the app (photos, surface, regions, pack);
     this is how you read the result.
 
     Args:
-        region: A region id: also return its render inputs — `mask` (white = the region) and `shape` (the surface, black outside the region), both cut to its box, so a render at that aspect lands back on the region exactly.
+        region: A region id or "group:<group id>": also return its render inputs — `mask` (white = the region; a group: all its members) and `shape` (the surface, black outside that), both cut to its box, so a render at that aspect lands back on the target exactly.
     """
     from . import assets, provenance
 
     info = await asyncio.to_thread(project.describe)
-    out = {**info, "regions": await asyncio.to_thread(provenance.regions), "roles": assets.ROLES}
+    out = {**info, "regions": await asyncio.to_thread(provenance.regions),
+           "groups": await asyncio.to_thread(provenance.groups), "roles": assets.ROLES}
     if region:
         out["region_inputs"] = await asyncio.to_thread(provenance.region_inputs, region)
     return out

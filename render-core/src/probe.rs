@@ -85,7 +85,11 @@ const BATCH_TARGET: Duration = Duration::from_micros(2000);
 
 /// Per-iteration probe budget — how much render-loop time a `step` call may
 /// consume before yielding back to the live frame.
-const STEP_BUDGET: Duration = Duration::from_micros(3500);
+pub const STEP_BUDGET: Duration = Duration::from_micros(3500);
+/// The same for the background warm-up (`Core::step_warm`), which only tests
+/// while the projector output isn't on screen, so it can take more of a frame
+/// and finish sooner. The preview keeps its frames.
+pub const WARM_STEP_BUDGET: Duration = Duration::from_micros(8000);
 
 // ---------- thresholds ----------
 
@@ -176,7 +180,7 @@ impl Band {
         }
     }
 
-    fn classify(predicted_ms: f32, a_ms: f32, b_ms: f32) -> Self {
+    pub(crate) fn classify(predicted_ms: f32, a_ms: f32, b_ms: f32) -> Self {
         if predicted_ms < a_ms {
             Band::Green
         } else if predicted_ms <= b_ms {
@@ -220,14 +224,22 @@ pub struct SessionResult {
 /// label, and a fully-built pessimistic uniform payload.
 pub struct ProbeItemSpec {
     pub key: String,
+    /// Where the pipeline under test sits in `pipeline_cache`: a holding key,
+    /// because a pipeline under the real `key` means "cleared to enter".
+    pub cache_key: String,
     pub label: String,
     pub layer_params: LayerParamsGpu,
+    /// Read back a JPEG for the verdict (a blocking readback; the background
+    /// warm-up has no reader for it, so it skips the cost).
+    pub thumbnail: bool,
 }
 
 struct ProbeItem {
     key: String,
+    cache_key: String,
     label: String,
     calibration: bool,
+    thumbnail: bool,
     frames_total: u32,
     frames_done: u32,
     /// Draws per measured frame — grown during warmup, then fixed.
@@ -252,6 +264,11 @@ pub struct ProbeSession {
     /// full_px / probe_px — the fragment-cost scale factor.
     ratio: f32,
     frame_buf: wgpu::Buffer,
+    /// The fixed per-frame floor as last known (a calibration item in this
+    /// session replaces it). Batching targets time above it: on a loaded
+    /// machine the floor alone can pass `BATCH_TARGET`, a cheap shader would
+    /// never batch, and its timer noise would be scaled by the pixel ratio.
+    floor_ms: f32,
 }
 
 impl ProbeSession {
@@ -264,6 +281,7 @@ impl ProbeSession {
         full_h: u32,
         specs: Vec<ProbeItemSpec>,
         calibrate: bool,
+        floor_ms: f32,
     ) -> Self {
         let probe_w = (full_w / 2).max(1);
         let probe_h = (full_h / 2).max(1);
@@ -300,14 +318,16 @@ impl ProbeSession {
                 &frame_buf,
                 ProbeItemSpec {
                     key: PROBE_NULL_KEY.to_string(),
+                    cache_key: PROBE_NULL_KEY.to_string(),
                     label: "calibration".to_string(),
+                    thumbnail: false,
                     layer_params: LayerParamsGpu::build(
                         0,
                         0,
-                        &crate::gpu::LayerIdentity {
-                            layer_seed: 0.0,
-                            layer_index: 0,
-                            layer_count: 1,
+                        &crate::gpu::RegionIdentity {
+                            region_seed: 0.0,
+                            region_index: 0,
+                            region_count: 1,
                             centroid_uv: [0.5, 0.5],
                             bbox_uv: [0.0, 0.0, 1.0, 1.0],
                         },
@@ -331,6 +351,7 @@ impl ProbeSession {
             probe_h,
             ratio,
             frame_buf,
+            floor_ms,
         }
     }
 
@@ -354,8 +375,10 @@ impl ProbeSession {
         );
         ProbeItem {
             key: spec.key,
+            cache_key: spec.cache_key,
             label: spec.label,
             calibration,
+            thumbnail: spec.thumbnail,
             frames_total: if calibration {
                 CALIBRATION_FRAMES
             } else {
@@ -371,10 +394,18 @@ impl ProbeSession {
         }
     }
 
-    /// Pipeline keys under test — kept alive by the §5.6 pipeline GC while
-    /// the session is in flight.
+    /// Cache keys under test — kept alive by the §5.6 pipeline GC while the
+    /// session is in flight.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
-        self.items.iter().map(|i| i.key.as_str())
+        self.items.iter().map(|i| i.cache_key.as_str())
+    }
+
+    /// `(real key, holding key)` of each pipeline under test (no calibration).
+    pub fn probed(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.items
+            .iter()
+            .filter(|i| !i.calibration)
+            .map(|i| (i.key.as_str(), i.cache_key.as_str()))
     }
 
     /// Run probe frames until the per-iteration budget is spent. Returns
@@ -384,19 +415,23 @@ impl ProbeSession {
         &mut self,
         gpu: &GpuContext,
         mut timer: Option<&mut crate::gpu_timing::GpuTimer>,
+        budget: Duration,
     ) -> bool {
         let slice_start = Instant::now();
-        while slice_start.elapsed() < STEP_BUDGET {
+        while slice_start.elapsed() < budget {
             let Some(item) = self.items.get_mut(self.current) else {
                 return true;
             };
             if item.frames_done >= item.frames_total {
                 item.p95_ms = Some(p95(&item.samples));
-                if !item.calibration {
+                if item.calibration {
+                    self.floor_ms = item.p95_ms.unwrap_or(self.floor_ms);
+                }
+                if item.thumbnail {
                     // The pipeline blends additively, so a batched frame is
                     // `draws`× too bright: re-render one draw for the picture.
                     if item.draws > 1 {
-                        if let Some(pipeline) = gpu.pipeline_cache.get(&item.key) {
+                        if let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) {
                             draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, 1, None);
                         }
                     }
@@ -410,10 +445,10 @@ impl ProbeSession {
                 self.current += 1;
                 continue;
             }
-            let Some(pipeline) = gpu.pipeline_cache.get(&item.key) else {
+            let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) else {
                 // Should be unreachable (the caller compiled before probing);
                 // treat as a zero-cost item rather than wedging the session.
-                log::warn!("probe: pipeline {} vanished from cache — skipping", item.key);
+                log::warn!("probe: pipeline {} vanished from cache — skipping", item.cache_key);
                 item.frames_done = item.frames_total;
                 continue;
             };
@@ -442,7 +477,10 @@ impl ProbeSession {
             let elapsed = t0.elapsed();
             if item.frames_done >= PROBE_WARMUP {
                 item.samples.push(elapsed.as_secs_f32() * 1000.0);
-            } else if !item.calibration && item.draws < MAX_DRAWS && elapsed < BATCH_TARGET {
+            } else if !item.calibration
+                && item.draws < MAX_DRAWS
+                && elapsed.as_secs_f32() * 1000.0 < self.floor_ms + BATCH_TARGET.as_secs_f32() * 1000.0
+            {
                 item.draws *= 2;
             }
             item.frames_done += 1;

@@ -8,13 +8,15 @@ metadata:
 # Region animation
 
 The operator splits the surface into regions in the app's Show setup
-(segmentation map → regions → layer pack). You animate them.
+(segmentation map → regions → pack). You animate them.
 
 ## Steps
 
 1. **Regions** — `show_info()` lists them: `id` (what `region=` takes),
-   `label`, `tags`, `source_box` (the box the engine plays the region's clips
-   in). No regions → the operator runs Show setup's Regions step first.
+   `label`, `source_box` (the box the engine plays the region's clips in), and
+   `groups`: renders can target several regions as one with
+   `region="group:<id>"`, everywhere below. No regions → the operator runs Show
+   setup's Regions step first.
 2. **A region's inputs** — `show_info(region=<id>)` adds `region_inputs`:
    `mask` (white = the region) and `shape` (the surface, black outside the
    region), both cut to its box.
@@ -26,8 +28,8 @@ The operator splits the surface into regions in the app's Show setup
    across regions = coherence; a different one = contrast. Run regions in
    parallel (≤6).
 4. **Play it** — the engine places each clip in its region's box and the
-   layer mask cuts the shape: skill `live-engine` binds clips and effects to
-   those layers.
+   region's mask cuts the shape: skill `live-engine` puts clips and effects on
+   those regions.
 
 Done when every region has its clip(s). Fewer, larger regions give bolder
 animation; more regions give finer control.

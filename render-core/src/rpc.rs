@@ -136,18 +136,18 @@ pub enum Command {
     },
     /// Rename a project-local effect's folder. Scenes still naming `from`
     /// keep building (the registry keeps the old definition until restart);
-    /// the caller rewrites its bindings.
+    /// the caller rewrites its layers.
     EffectRename {
         from: String,
         to: String,
         actor: Actor,
         reply: Sender<Result<Value, String>>,
     },
-    /// Render one design binding alone (current params, no surface photo),
+    /// Render one design layer alone (current params, no surface photo),
     /// crop to its regions and save `<effects>/<effect>/preview.jpg` — the
     /// effect library's thumbnail.
     EffectThumbnail {
-        binding: String,
+        layer: String,
         width: Option<u32>,
         reply: Sender<Result<Value, String>>,
     },
@@ -268,8 +268,8 @@ pub struct RpcContext {
     /// §5.4 **live-leg** masters — written inline by `master.set`, same
     /// latency contract as the slider bank.
     pub masters: Arc<Masters>,
-    /// §5.5 **live-leg** per-binding scalar overrides — written inline by
-    /// the `param.set {binding, param, value}` form.
+    /// §5.5 **live-leg** per-layer scalar overrides — written inline by
+    /// the `param.set {layer, param, value}` form.
     pub overrides: Arc<ParamOverrides>,
     /// §5.6 full-control-switch: the design leg's own control state. On
     /// single-leg (headless) runs these alias the live Arcs, so the `leg`
@@ -304,19 +304,19 @@ pub struct PackInfo {
     pub pack_dir: String,
     pub width: u32,
     pub height: u32,
-    pub layers: Vec<LayerInfo>,
+    pub regions: Vec<RegionInfo>,
+    pub region_count: u32,
     pub groups: Vec<GroupInfo>,
     /// The pack carries `surface_lit`, so `PreviewParams::surface_lit` works.
     pub has_surface_lit: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct LayerInfo {
+pub struct RegionInfo {
     pub id: String,
     pub slice: u32,
     pub mask_path: String,
     pub label: Option<String>,
-    pub tags: Vec<String>,
     pub bbox: Option<[i32; 4]>,
     /// Gig plan C4 — the padded box region clips are placed in (absent →
     /// clips use `bbox`).
@@ -330,22 +330,24 @@ pub struct LayerInfo {
 pub struct GroupInfo {
     pub id: String,
     pub members: Vec<String>,
+    /// The box the group's clips are rendered for and placed in
+    /// ([`LoadedPack::group_box`]).
+    pub source_box: [i32; 4],
 }
 
 impl PackInfo {
     pub fn from_pack(pack: &LoadedPack) -> Self {
-        let layers = pack
+        let regions = pack
             .manifest
-            .layers
+            .regions
             .iter()
             .enumerate()
-            .map(|(i, l)| LayerInfo {
+            .map(|(i, l)| RegionInfo {
                 id: l.id.clone(),
                 slice: i as u32,
                 mask_path: l.mask.clone(),
                 // §5.13 — identity-sidecar label override wins.
                 label: pack.merged_label(i),
-                tags: l.tags.clone(),
                 bbox: l.bbox,
                 source_box: l.source_box,
                 centroid: l.centroid,
@@ -358,13 +360,15 @@ impl PackInfo {
             .map(|g| GroupInfo {
                 id: g.id.clone(),
                 members: g.members.clone(),
+                source_box: pack.group_box(&pack.group_to_slices[&g.id]),
             })
             .collect();
         Self {
             pack_dir: pack.pack_dir.display().to_string(),
             width: pack.atlas_width,
             height: pack.atlas_height,
-            layers,
+            regions,
+            region_count: pack.region_count,
             groups,
             has_surface_lit: pack.manifest.surface_lit.is_some(),
         }
@@ -491,8 +495,8 @@ pub fn dispatch(
                 .map_err(|e| RpcError::message(format!("params: {e}")))?;
             if p.groups.is_none() && p.labels.is_none() {
                 return Err(RpcError::message(
-                    "identity.setGroups takes { groups?: { id: [layerIds] | null }, \
-                     labels?: { layerId: label | null } } — provide at least one",
+                    "identity.setGroups takes { groups?: { id: [regionIds] | null }, \
+                     labels?: { regionId: label | null } } — provide at least one",
                 ));
             }
             let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
@@ -837,8 +841,8 @@ pub fn dispatch(
         // re-prompting"). Two addressing forms, both zero-rebuild:
         //   { name, value }            → named ui.slider (scene-authored
         //                                shared knob, SliderBank)
-        //   { binding, param, value }  → §5.5 override of any scalar param
-        //                                on a binding — const or driver
+        //   { layer, param, value }  → §5.5 override of any scalar param
+        //                                on a layer — const or driver
         //                                output alike; value: null clears.
         // §5.6 full-control-switch: each leg owns its knobs. Optional
         // `leg: "design"` (default) | "live" picks the target; the UI passes
@@ -850,7 +854,7 @@ pub fn dispatch(
                 #[serde(default)]
                 name: Option<String>,
                 #[serde(default)]
-                binding: Option<String>,
+                layer: Option<String>,
                 #[serde(default)]
                 param: Option<String>,
                 #[serde(default)]
@@ -870,7 +874,7 @@ pub fn dispatch(
                 LegSel::Live => (&ctx.sliders, &ctx.overrides),
                 LegSel::Design => (&ctx.design_sliders, &ctx.design_overrides),
             };
-            match (p.name, p.binding, p.param) {
+            match (p.name, p.layer, p.param) {
                 (Some(name), None, None) => {
                     let value = p.value.ok_or_else(|| {
                         RpcError::message("slider form requires `value`")
@@ -880,25 +884,25 @@ pub fn dispatch(
                     session::touch(&ctx.session_dirty);
                     Ok(json!({ "ok": true, "name": name, "value": value, "leg": leg.as_str() }))
                 }
-                (None, Some(binding), Some(param)) => {
+                (None, Some(layer), Some(param)) => {
                     match p.value {
-                        Some(v) => overrides.set(&binding, &param, v),
+                        Some(v) => overrides.set(&layer, &param, v),
                         None => {
-                            overrides.clear(&binding, &param);
+                            overrides.clear(&layer, &param);
                         }
                     }
                     ctx.perf.knob_written();
                     session::touch(&ctx.session_dirty);
                     Ok(json!({
                         "ok": true,
-                        "binding": binding,
+                        "layer": layer,
                         "param": param,
                         "value": p.value,
                         "leg": leg.as_str(),
                     }))
                 }
                 _ => Err(RpcError::message(
-                    "param.set takes either { name, value } or { binding, param, value } \
+                    "param.set takes either { name, value } or { layer, param, value } \
                      (value: null clears an override; optional leg: \"design\" | \"live\")",
                 )),
             }
@@ -927,9 +931,9 @@ pub fn dispatch(
                 .map(|(k, v)| (k, json!(v)))
                 .collect();
             let mut overrides = serde_json::Map::new();
-            for (binding, param, value) in table.snapshot() {
+            for (layer, param, value) in table.snapshot() {
                 overrides
-                    .entry(binding)
+                    .entry(layer)
                     .or_insert_with(|| json!({}))
                     .as_object_mut()
                     .expect("override entry is object")
@@ -1129,7 +1133,7 @@ pub fn dispatch(
         "effect.thumbnail" => {
             #[derive(Deserialize)]
             struct Params {
-                binding: String,
+                layer: String,
                 #[serde(default)]
                 width: Option<u32>,
             }
@@ -1138,7 +1142,7 @@ pub fn dispatch(
             let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
             cmd_tx
                 .send(EngineCommand::new(Command::EffectThumbnail {
-                    binding: p.binding,
+                    layer: p.layer,
                     width: p.width,
                     reply: reply_tx,
                 }))
@@ -1235,8 +1239,8 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
                 }
             }
         }
-        Command::EffectThumbnail { binding, width, reply } => {
-            let _ = reply.send(core.cmd_effect_thumbnail(&binding, width).map_err(|e| format!("{e:#}")));
+        Command::EffectThumbnail { layer, width, reply } => {
+            let _ = reply.send(core.cmd_effect_thumbnail(&layer, width).map_err(|e| format!("{e:#}")));
         }
         Command::IdentitySet {
             groups,
@@ -1491,5 +1495,38 @@ pub mod parking_lot_lite {
                 .as_ref()
                 .map(|s| (**s).clone())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wire shape the hub and the UI build against: every group carries its
+    /// box, tags are gone (folded into groups), an empty group isn't served.
+    #[test]
+    fn pack_info_serves_groups_with_their_box_and_no_region_tags() {
+        let (dir, mut pack) = crate::pack::tests::fixture_pack(
+            "info",
+            json!({
+                "version": 1, "projector_resolution": [1376, 768],
+                "regions": [
+                    { "id": "a", "mask": "a.png", "tags": ["t"], "bbox": [100, 100, 200, 200], "centroid": [150, 150] },
+                    { "id": "b", "mask": "b.png", "tags": ["gone"], "bbox": [200, 100, 300, 200], "centroid": [250, 150] }
+                ],
+                "groups": [{ "id": "t", "members": ["b"] }]
+            }),
+        );
+        std::fs::remove_dir_all(dir).ok();
+        let removal = BTreeMap::from([("gone".to_string(), None)]);
+        pack.apply_identity_delta(Some(removal), None).unwrap();
+
+        let info = serde_json::to_value(PackInfo::from_pack(&pack)).unwrap();
+        assert_eq!(
+            info["groups"],
+            json!([{ "id": "t", "members": ["b", "a"], "source_box": [100, 94, 300, 206] }])
+        );
+        assert!(info["regions"][0].get("tags").is_none());
+        assert_eq!(info["regions"][0]["id"], "a");
     }
 }

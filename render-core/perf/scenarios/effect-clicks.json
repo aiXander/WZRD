@@ -1,0 +1,40 @@
+{
+  "description": "Clicking effects (every 0.5 s, four library effects, one region) after the background warm-up has prepared them all: the click must apply in about a frame with no probe, and the output must not stall. Guards render-engine.md \u00a72.6 'preparing effects'.",
+  "scene": "../scenes/fabric7/click-hueShift.scene.json",
+  "paced": true,
+  "warm_effects": true,
+  "warmup_frames": 1200,
+  "frames": 600,
+  "timeline": [
+    {
+      "at_frame": 1260,
+      "every_frames": 30,
+      "count": 16,
+      "method": "scene.load",
+      "params": {
+        "json": {
+          "$alt": [
+            {
+              "$scene": "../scenes/fabric7/click-hueShift.scene.json"
+            },
+            {
+              "$scene": "../scenes/fabric7/click-kaleido.scene.json"
+            },
+            {
+              "$scene": "../scenes/fabric7/click-mirror.scene.json"
+            },
+            {
+              "$scene": "../scenes/fabric7/click-pixelate.scene.json"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "gate": {
+    "steady": true,
+    "resources_flat": true,
+    "runs": 1,
+    "gpu": false
+  }
+}

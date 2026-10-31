@@ -59,6 +59,8 @@ ESTIMATORS: dict[str, Callable[[dict], float]] = {}
 _tasks: dict[str, asyncio.Task] = {}
 _cancellers: dict[str, Callable[[], Awaitable[Any]]] = {}
 _submitted: dict[str, asyncio.Event] = {}
+# job → when each of its waits began (a `num_images=4` call waits up to four times over).
+_net_waits: dict[str, list[float]] = {}
 
 # Bumped on every job change; `/api/jobs` long-polls on it.
 _version = 0
@@ -144,6 +146,22 @@ def adopt(job: str) -> None:
     _bump()
 
 
+def net_wait_begin() -> None:
+    """The running job is sitting out a network outage (`netwait`); `/api/jobs` shows `net_wait_s`."""
+    if job := current_job.get():
+        _net_waits.setdefault(job, []).append(time.time())
+        _bump()
+
+
+def net_wait_end() -> None:
+    job = current_job.get()
+    if job and job in _net_waits:
+        _net_waits[job].pop()
+        if not _net_waits[job]:
+            del _net_waits[job]
+        _bump()
+
+
 def _alive(pid: int) -> bool:
     if pid == os.getpid():
         return True
@@ -185,6 +203,8 @@ def _job_dict(row: Any) -> dict:
     }
     if st in ("running", "queued"):
         out["elapsed_s"] = round(time.time() - row["started"], 1)
+        if row["id"] in _net_waits:
+            out["net_wait_s"] = round(time.time() - min(_net_waits[row["id"]]), 1)
     if row["tool"] == "texture_flow":
         out.update(_tf_fields(row, st, out["args"]))
         if st in ("running", "queued"):

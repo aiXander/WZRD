@@ -36,18 +36,19 @@ import asyncio
 import json
 import os
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 
-from . import jobs
+from . import jobs, netwait
 from ._keepalive import with_keepalive
 from ._log import log_progress
 
 HEALTH_TIMEOUT_S = 2.0
 POLL_WAIT_S = 1  # long-poll window per status request (contract 0-60): ≈ 1 s so step ticks reach the bar
-LOST_AFTER_S = 60.0  # a mid-job outage longer than this fails the call
+LOST_AFTER_S = netwait.POLL_BUDGET_S  # a mid-job outage longer than this fails the call
 _TERMINAL = ("done", "error", "cancelled")
 
 
@@ -276,11 +277,18 @@ async def collect(job_id: str, ctx: Optional[Context], job: Optional[str] = None
             raise ToolError(f"local TextureFlow job {job_id} failed: {st.get('error')}")
 
         hooks.phase("downloading")
-        r = await c.get(f"/v1/jobs/{job_id}/result")
+        # The desktop keeps a finished job's result: an outage here only delays fetching it.
+        parsed = urlparse(url)
+        async def fetch(path: str) -> httpx.Response:
+            return await netwait.through_outages(
+                lambda: c.get(path), host=parsed.hostname or "", port=parsed.port or 80,
+                tool="texture_flow", free=True,
+            )
+        r = await fetch(f"/v1/jobs/{job_id}/result")
         _check(r, url, f"result of job {job_id}")
         res = r.json()
         for name, out in list(res["outputs"].items()):
-            f = await c.get(out["url"])
+            f = await fetch(out["url"])
             _check(f, url, f"download of {name}")
             res["outputs"][name] = {"filename": out["filename"], "bytes": f.content,
                                     "mime": out.get("mime") or f.headers.get("content-type")}

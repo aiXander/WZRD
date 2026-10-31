@@ -419,6 +419,117 @@ def crop_island_as_mask(
     return mask
 
 
+def _write_region(
+    full_mask: np.ndarray,
+    index: int,
+    color_hex: str,
+    output_dir: Path,
+    surface_img: Optional[np.ndarray],
+    output_min_size: Optional[int],
+    standardize_output_aspect: bool,
+) -> Dict:
+    """Write one region's files (full mask, tight crop, surface crop) and return
+    its `islands.json` entry: everything derived from the mask, bbox included."""
+    ys, xs = np.where(full_mask > 0)
+    x_min, y_min = int(xs.min()), int(ys.min())
+    width, height = int(xs.max()) - x_min + 1, int(ys.max()) - y_min + 1
+    area_pixels = int(np.count_nonzero(full_mask))
+    total_pixels = full_mask.shape[0] * full_mask.shape[1]
+
+    # --- Primary output: full-resolution mask ---
+    mask_filename = f"region_mask_{index:03d}_color_{color_hex}.webp"
+    cv2.imwrite(str(output_dir / mask_filename), full_mask, [cv2.IMWRITE_WEBP_QUALITY, 90])
+
+    # Round source crop dimensions down to multiples of 8
+    crop_w = (width // 8) * 8
+    crop_h = (height // 8) * 8
+
+    region_info = {
+        'region_mask': mask_filename,
+        'source_box': {
+            'x': x_min,
+            'y': y_min,
+            'width': int(crop_w) if crop_w >= 8 else int(width),
+            'height': int(crop_h) if crop_h >= 8 else int(height),
+        },
+        'area_pixels': area_pixels,
+        'area_fraction': round(area_pixels / total_pixels, 5),
+        'color': f"#{color_hex}",
+    }
+
+    # --- Secondary aid output: tight crop (rescaled) ---
+    if output_min_size is not None and crop_w >= 8 and crop_h >= 8:
+        crop = full_mask[y_min:y_min+crop_h, x_min:x_min+crop_w].copy()
+
+        out_w, out_h = crop_w, crop_h
+        min_dim = min(crop_w, crop_h)
+        if min_dim > 0:
+            scale = output_min_size / min_dim
+            out_w = int(round(crop_w * scale))
+            out_h = int(round(crop_h * scale))
+
+        # Ensure dimensions are multiples of 8
+        out_w = max(8, (out_w // 8) * 8)
+        out_h = max(8, (out_h // 8) * 8)
+
+        # --- Aspect ratio standardization ---
+        if standardize_output_aspect:
+            aw, ah = _closest_standard_aspect(out_w, out_h)
+            std_w, std_h = _padded_dims(out_w, out_h, aw, ah, multiple=8)
+        else:
+            std_w, std_h = out_w, out_h
+
+        if (out_w, out_h) != (crop_w, crop_h):
+            crop = cv2.resize(crop, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+            _, crop = cv2.threshold(crop, 127, 255, cv2.THRESH_BINARY)
+
+        # Pad mask crop to standardized dimensions (black padding)
+        if (std_w, std_h) != (out_w, out_h):
+            crop = _center_pad(crop, std_w, std_h, pad_value=0)
+
+        crop_filename = f"region_crop_{index:03d}_color_{color_hex}.webp"
+        cv2.imwrite(str(output_dir / crop_filename), crop, [cv2.IMWRITE_WEBP_QUALITY, 90])
+        region_info['crop_filename'] = crop_filename
+        if standardize_output_aspect and (std_w, std_h) != (out_w, out_h):
+            region_info['standard_aspect'] = aspect_name(aw, ah)
+
+        # Surface crop (same bbox / scale as the mask crop)
+        if surface_img is not None:
+            if standardize_output_aspect and (std_w, std_h) != (out_w, out_h):
+                # Compute expanded source box and extend from source
+                src_scale = min_dim / output_min_size if output_min_size > 0 else 1.0
+                src_target_w = int(round(std_w * src_scale))
+                src_target_h = int(round(std_h * src_scale))
+                surface_crop = _extend_surface_crop(
+                    surface_img, x_min, y_min, crop_w, crop_h,
+                    src_target_w, src_target_h,
+                )
+                surface_crop = cv2.resize(surface_crop, (std_w, std_h), interpolation=cv2.INTER_LINEAR)
+            else:
+                surface_crop = surface_img[y_min:y_min+crop_h, x_min:x_min+crop_w].copy()
+                if (out_w, out_h) != (crop_w, crop_h):
+                    surface_crop = cv2.resize(surface_crop, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+            surface_filename = f"region_crop_{index:03d}_color_{color_hex}_surface.webp"
+            cv2.imwrite(str(output_dir / surface_filename), surface_crop, [cv2.IMWRITE_WEBP_QUALITY, 90])
+            region_info['surface_filename'] = surface_filename
+
+        # Update source_box to reflect padded dimensions for reprojection
+        if standardize_output_aspect and (std_w, std_h) != (out_w, out_h):
+            src_scale = min_dim / output_min_size if output_min_size > 0 else 1.0
+            src_std_w = int(round(std_w * src_scale))
+            src_std_h = int(round(std_h * src_scale))
+            extra_w = src_std_w - crop_w
+            extra_h = src_std_h - crop_h
+            region_info['source_box'] = {
+                'x': x_min - extra_w // 2,
+                'y': y_min - extra_h // 2,
+                'width': src_std_w,
+                'height': src_std_h,
+            }
+
+    return region_info
+
+
 def extract_color_regions(
     image: Union[np.ndarray, str, Path],
     output_dir: Union[str, Path],
@@ -564,131 +675,25 @@ def extract_color_regions(
 
         if merge_same_color:
             # Treat all pixels of this color as a single region
-            blobs: List[Tuple[np.ndarray, int, int, int, int, int]] = []
-            area_pixels = int(np.count_nonzero(mask))
-            if area_pixels < min_area_pixels:
-                continue
-            ys, xs = np.where(mask > 0)
-            x_min, y_min = int(xs.min()), int(ys.min())
-            x_max, y_max = int(xs.max()), int(ys.max())
-            width = x_max - x_min + 1
-            height = y_max - y_min + 1
-            blobs.append((mask, area_pixels, x_min, y_min, width, height))
+            blobs = [mask] if np.count_nonzero(mask) >= min_area_pixels else []
         else:
             # Connected components — each spatial blob is its own island
             num_cc, cc_labels, cc_stats, _ = cv2.connectedComponentsWithStats(
                 mask, connectivity=8
             )
-            blobs = []
-            for cc_id in range(1, num_cc):
-                area_pixels = int(cc_stats[cc_id, cv2.CC_STAT_AREA])
-                if area_pixels < min_area_pixels:
-                    continue
-                full_mask = (cc_labels == cc_id).astype(np.uint8) * 255
-                blobs.append((
-                    full_mask, area_pixels,
-                    int(cc_stats[cc_id, cv2.CC_STAT_LEFT]),
-                    int(cc_stats[cc_id, cv2.CC_STAT_TOP]),
-                    int(cc_stats[cc_id, cv2.CC_STAT_WIDTH]),
-                    int(cc_stats[cc_id, cv2.CC_STAT_HEIGHT]),
-                ))
+            blobs = [
+                (cc_labels == cc_id).astype(np.uint8) * 255
+                for cc_id in range(1, num_cc)
+                if cc_stats[cc_id, cv2.CC_STAT_AREA] >= min_area_pixels
+            ]
 
-        for full_mask, area_pixels, x_min, y_min, width, height in blobs:
+        for full_mask in blobs:
             color_hex = f"{color[2]:02x}{color[1]:02x}{color[0]:02x}"  # BGR to RGB hex
             region_counter += 1
-
-            # --- Primary output: full-resolution mask ---
-            mask_filename = f"region_mask_{region_counter:03d}_color_{color_hex}.webp"
-            cv2.imwrite(str(output_dir / mask_filename), full_mask, [cv2.IMWRITE_WEBP_QUALITY, 90])
-
-            # Round source crop dimensions down to multiples of 8
-            crop_w = (width // 8) * 8
-            crop_h = (height // 8) * 8
-
-            region_info = {
-                'region_mask': mask_filename,
-                'source_box': {
-                    'x': x_min,
-                    'y': y_min,
-                    'width': int(crop_w) if crop_w >= 8 else int(width),
-                    'height': int(crop_h) if crop_h >= 8 else int(height),
-                },
-                'area_pixels': area_pixels,
-                'area_fraction': round(area_pixels / total_pixels, 5),
-                'color': f"#{color_hex}",
-            }
-
-            # --- Secondary aid output: tight crop (rescaled) ---
-            if output_min_size is not None and crop_w >= 8 and crop_h >= 8:
-                crop = full_mask[y_min:y_min+crop_h, x_min:x_min+crop_w].copy()
-
-                out_w, out_h = crop_w, crop_h
-                min_dim = min(crop_w, crop_h)
-                if min_dim > 0:
-                    scale = output_min_size / min_dim
-                    out_w = int(round(crop_w * scale))
-                    out_h = int(round(crop_h * scale))
-
-                # Ensure dimensions are multiples of 8
-                out_w = max(8, (out_w // 8) * 8)
-                out_h = max(8, (out_h // 8) * 8)
-
-                # --- Aspect ratio standardization ---
-                if standardize_output_aspect:
-                    aw, ah = _closest_standard_aspect(out_w, out_h)
-                    std_w, std_h = _padded_dims(out_w, out_h, aw, ah, multiple=8)
-                else:
-                    std_w, std_h = out_w, out_h
-
-                if (out_w, out_h) != (crop_w, crop_h):
-                    crop = cv2.resize(crop, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
-                    _, crop = cv2.threshold(crop, 127, 255, cv2.THRESH_BINARY)
-
-                # Pad mask crop to standardized dimensions (black padding)
-                if (std_w, std_h) != (out_w, out_h):
-                    crop = _center_pad(crop, std_w, std_h, pad_value=0)
-
-                crop_filename = f"region_crop_{region_counter:03d}_color_{color_hex}.webp"
-                cv2.imwrite(str(output_dir / crop_filename), crop, [cv2.IMWRITE_WEBP_QUALITY, 90])
-                region_info['crop_filename'] = crop_filename
-                if standardize_output_aspect and (std_w, std_h) != (out_w, out_h):
-                    region_info['standard_aspect'] = aspect_name(aw, ah)
-
-                # Surface crop (same bbox / scale as the mask crop)
-                if surface_img is not None:
-                    if standardize_output_aspect and (std_w, std_h) != (out_w, out_h):
-                        # Compute expanded source box and extend from source
-                        src_scale = min_dim / output_min_size if output_min_size > 0 else 1.0
-                        src_target_w = int(round(std_w * src_scale))
-                        src_target_h = int(round(std_h * src_scale))
-                        surface_crop = _extend_surface_crop(
-                            surface_img, x_min, y_min, crop_w, crop_h,
-                            src_target_w, src_target_h,
-                        )
-                        surface_crop = cv2.resize(surface_crop, (std_w, std_h), interpolation=cv2.INTER_LINEAR)
-                    else:
-                        surface_crop = surface_img[y_min:y_min+crop_h, x_min:x_min+crop_w].copy()
-                        if (out_w, out_h) != (crop_w, crop_h):
-                            surface_crop = cv2.resize(surface_crop, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
-                    surface_filename = f"region_crop_{region_counter:03d}_color_{color_hex}_surface.webp"
-                    cv2.imwrite(str(output_dir / surface_filename), surface_crop, [cv2.IMWRITE_WEBP_QUALITY, 90])
-                    region_info['surface_filename'] = surface_filename
-
-                # Update source_box to reflect padded dimensions for reprojection
-                if standardize_output_aspect and (std_w, std_h) != (out_w, out_h):
-                    src_scale = min_dim / output_min_size if output_min_size > 0 else 1.0
-                    src_std_w = int(round(std_w * src_scale))
-                    src_std_h = int(round(std_h * src_scale))
-                    extra_w = src_std_w - crop_w
-                    extra_h = src_std_h - crop_h
-                    region_info['source_box'] = {
-                        'x': x_min - extra_w // 2,
-                        'y': y_min - extra_h // 2,
-                        'width': src_std_w,
-                        'height': src_std_h,
-                    }
-
-            all_regions.append(region_info)
+            all_regions.append(_write_region(
+                full_mask, region_counter, color_hex, output_dir,
+                surface_img, output_min_size, standardize_output_aspect,
+            ))
 
     # Save metadata - minimal info needed for reconstruction
     metadata = {
@@ -701,6 +706,161 @@ def extract_color_regions(
         json.dump(metadata, f, indent=2)
 
     return all_regions, output_dir
+
+
+# A crumb under this share of the canvas isn't its own piece on a split.
+SPLIT_MIN_PIECE_FRACTION = 0.001
+RegionEdit = Literal["merge", "fill_holes", "split", "remove", "restore"]
+
+
+def fill_region_holes(mask: np.ndarray, others: np.ndarray) -> np.ndarray:
+    """*mask* with its holes filled: never taking a pixel another region holds.
+
+    A hole is a patch of unclaimed pixels (in neither *mask* nor *others*) of
+    which *mask* makes up at least half the outline. So it needn't be fully
+    enclosed: a bite at the canvas edge, or against a neighbour, counts. The sky
+    around a wall doesn't, whatever it touches.
+    """
+    region = mask > 0
+    free = ~(region | (others > 0))
+    count, labels = cv2.connectedComponents(free.astype(np.uint8), connectivity=4)
+    if count <= 1:
+        return mask
+    # Outline per patch: its pixel edges against anything else, canvas border
+    # included; `hugged` = those against this region.
+    outline = np.zeros(count, dtype=np.int64)
+    hugged = np.zeros(count, dtype=np.int64)
+    padded_labels = np.pad(labels, 1)
+    padded_region = np.pad(region, 1)
+    inner = padded_labels[1:-1, 1:-1]
+    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        beyond = padded_labels[1 + dy:padded_labels.shape[0] - 1 + dy, 1 + dx:padded_labels.shape[1] - 1 + dx]
+        beyond_region = padded_region[1 + dy:padded_labels.shape[0] - 1 + dy, 1 + dx:padded_labels.shape[1] - 1 + dx]
+        edge = (inner > 0) & (beyond != inner)
+        outline += np.bincount(inner[edge], minlength=count)
+        hugged += np.bincount(inner[edge & beyond_region], minlength=count)
+    holes = np.flatnonzero(hugged * 2 >= outline)
+    holes = holes[holes > 0]
+    filled = region | np.isin(labels, holes)
+    return filled.astype(np.uint8) * 255
+
+
+def split_region(mask: np.ndarray) -> List[np.ndarray]:
+    """*mask*'s disconnected pieces, biggest first. Crumbs join the nearest piece,
+    so together the pieces are exactly *mask*."""
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    min_area = int(mask.size * SPLIT_MIN_PIECE_FRACTION)
+    order = sorted(range(1, count), key=lambda i: -stats[i, cv2.CC_STAT_AREA])
+    pieces = [i for i in order if stats[i, cv2.CC_STAT_AREA] >= min_area] or order[:1]
+    crumbs = [i for i in order if i not in pieces]
+    out = [(labels == i).astype(np.uint8) * 255 for i in pieces]
+    if crumbs:
+        nearest = np.argmin([cv2.distanceTransform(255 - p, cv2.DIST_L2, 3) for p in out], axis=0)
+        for i in crumbs:
+            crumb = labels == i
+            out[int(np.bincount(nearest[crumb]).argmax())][crumb] = 255
+    return out
+
+
+def edit_regions(
+    regions_dir: Union[str, Path],
+    op: RegionEdit,
+    masks: List[str],
+    surface: Optional[Union[str, Path]] = None,
+    output_min_size: Optional[int] = 512,
+    standardize_output_aspect: bool = True,
+) -> Tuple[List[Dict], bool]:
+    """Change an extracted run's regions by hand; returns (regions, changed).
+
+    *masks* are `region_mask` names in the run's `islands.json`, which always
+    lists the current regions. An edited region gets new files, with all its
+    derived data (box, crops, area) redone. The old entry moves to the file's
+    `retired` list and its files stay, so ``restore`` can undo any edit and a
+    webview never shows a cached image.
+
+    - ``merge``: ``[target, source, ...]``: the target takes in the sources, keeping its colour and place.
+    - ``fill_holes``: ``[mask]``: see `fill_region_holes`.
+    - ``split``: ``[mask]``: its pieces replace it where it stood, biggest first.
+    - ``remove``: ``[mask, ...]``.
+    - ``restore``: every mask of an earlier state, in order; no files are written.
+    """
+    output_dir = Path(regions_dir)
+    meta_path = output_dir / "islands.json"
+    with open(meta_path) as f:
+        meta = json.load(f)
+    current: List[Dict] = meta["regions"]
+    known = {r["region_mask"]: r for r in current + meta.get("retired", [])}
+    names = [Path(m).name for m in masks]
+    unknown = [n for n in names if n not in known]
+    if unknown or not names:
+        raise ValueError(f"not a region of this run: {unknown or 'no masks given'}")
+    if op != "restore" and (missing := [n for n in names if n not in {r["region_mask"] for r in current}]):
+        raise ValueError(f"not a current region: {missing}")
+    if op == "merge" and len(set(names)) < 2:
+        raise ValueError("merge needs a target and at least one other region")
+    if op == "remove" and len(set(names)) >= len(current):
+        raise ValueError("can't remove every region")
+
+    def load(name: str) -> np.ndarray:
+        img = cv2.imread(str(output_dir / name), cv2.IMREAD_GRAYSCALE)
+        if img is None:
+            raise FileNotFoundError(f"can't read {output_dir / name}")
+        return (img > 127).astype(np.uint8) * 255
+
+    def write(mask: np.ndarray, like: Dict) -> Dict:
+        nonlocal next_index
+        entry = _write_region(mask, next_index, like["color"].lstrip("#"), output_dir, surface_img,
+                              output_min_size, standardize_output_aspect)
+        next_index += 1
+        return entry
+
+    surface_img = None
+    if surface is not None and op in ("merge", "fill_holes", "split"):
+        surface_img = cv2.imread(str(surface), cv2.IMREAD_COLOR)
+        if surface_img is None:
+            raise FileNotFoundError(f"Could not load surface image: {surface}")
+    next_index = 1 + max(int(n.split("_")[2]) for n in known)
+
+    target = next((r for r in current if r["region_mask"] == names[0]), None)
+    replaced: List[Dict] = []
+    if op == "restore":
+        regions = [known[n] for n in names]
+    elif op == "remove":
+        regions = [r for r in current if r["region_mask"] not in names]
+    else:
+        mask = load(names[0])
+        if op == "merge":
+            for name in names[1:]:
+                mask = cv2.bitwise_or(mask, load(name))
+            replaced = [write(mask, target)]
+        elif op == "fill_holes":
+            others = np.zeros_like(mask)
+            for r in current:
+                if r is not target:
+                    others = cv2.bitwise_or(others, load(r["region_mask"]))
+            filled = fill_region_holes(mask, others)
+            if np.array_equal(filled, mask):
+                return current, False
+            replaced = [write(filled, target)]
+        else:
+            pieces = split_region(mask)
+            if len(pieces) < 2:
+                return current, False
+            replaced = [write(p, target) for p in pieces]
+        gone = set(names[1:]) if op == "merge" else set()
+        regions = []
+        for r in current:
+            if r is target:
+                regions += replaced
+            elif r["region_mask"] not in gone:
+                regions.append(r)
+
+    in_use = {r["region_mask"] for r in regions}
+    meta["regions"] = regions
+    meta["retired"] = [r for r in {**known, **{r["region_mask"]: r for r in replaced}}.values() if r["region_mask"] not in in_use]
+    with open(meta_path, "w") as f:
+        json.dump(meta, f, indent=2)
+    return regions, True
 
 
 def reassemble_regions(

@@ -2,15 +2,15 @@
 
 For each effect in `library/effects/` (or the names given):
 
-- **probe** — one engine; `effect.upsert` (naga) → `scene.load` binding it on
+- **probe** — one engine; `effect.upsert` (naga) → `scene.load` using it on
   the design leg → `effect.upsert` again, whose reply carries the pre-flight
   probe verdict + thumbnail (docs/reference/render-engine.md §2.6/§2.7).
 - **run** — per effect a cold boot of `--bench` with the effect on one clip per
-  layer (≤ 7 layers, clips round-robin from its `generated/*.mov`): `perf`
+  region (≤ 7 regions, clips round-robin from its `generated/*.mov`): `perf`
   frame-interval p95 over 10 s (live leg only, then with the design leg awake
   via a `preview` subscription), then an 8 s 60 fps screen recording of the
   engine window → `wzrd.check_frames` flash rate.
-- **preview** — per effect a cold boot of a one-layer canvas scene playing
+- **preview** — per effect a cold boot of a one-region canvas scene playing
   `--preview-clip`, window screenshot → `library/effects/<name>/preview.jpg`.
 
 The engine window must be VISIBLE and IN FRONT for run/preview: macOS throttles
@@ -69,12 +69,12 @@ def bench_scene(project: Path, fx: str) -> dict:
     clips = sorted((project / "generated").glob("*.mov"))
     if not clips:
         raise SystemExit(f"{project}/generated has no .mov clips")
-    binds = []
-    for i, layer in enumerate(pack["layers"][:MAX_CLIPS]):
+    layers = []
+    for i, region in enumerate((pack.get("regions") or pack["layers"])[:MAX_CLIPS]):  # layers = an old pack's spelling
         clip = clips[i % len(clips)].relative_to(project).as_posix()
-        binds.append({"id": f"clip_{layer['id']}", "select": {"id": layer["id"]}, "effect": fx,
-                      "params": {"image": {"clip": clip}}})
-    return {"version": 1, "pack": f"packs/{pack_dir}", "transport": {"bpm": 120}, "bindings": binds, "post": []}
+        layers.append({"id": f"clip_{region['id']}", "select": {"region": region["id"]}, "effect": fx,
+                       "params": {"image": {"clip": clip}}})
+    return {"version": 1, "pack": f"packs/{pack_dir}", "transport": {"bpm": 120}, "layers": layers, "post": []}
 
 
 def projector_res(project: Path) -> tuple[int, int]:
@@ -84,7 +84,7 @@ def projector_res(project: Path) -> tuple[int, int]:
 
 
 def make_preview_project(clip: Path, root: Path) -> Path:
-    """One full-frame layer at 1024×768, the clip placed on the canvas."""
+    """One full-frame region at 1024×768, the clip placed on the canvas."""
     from PIL import Image
 
     proj = root / "fx_preview"
@@ -95,16 +95,17 @@ def make_preview_project(clip: Path, root: Path) -> Path:
     Image.new("L", (1024, 768), 255).save(proj / "packs" / "full" / "masks" / "000_full.png")
     (proj / "packs" / "full" / "pack.json").write_text(json.dumps({
         "version": 1, "projector_resolution": [1024, 768], "source_capture": None, "surface": None,
-        "groups": [], "layers": [{"id": "full", "mask": "masks/000_full.png", "label": "full",
-                                  "tags": ["full"], "bbox": [0, 0, 1024, 768], "source_box": [0, 0, 1024, 768],
-                                  "centroid": [512, 384], "area_px": 786432, "parent": None, "z": 0}]}))
+        "groups": [{"id": "full", "members": ["full"]}], "region_count": 1,
+        "regions": [{"id": "full", "mask": "masks/000_full.png", "label": "full",
+                     "bbox": [0, 0, 1024, 768], "source_box": [0, 0, 1024, 768],
+                     "centroid": [512, 384], "area_px": 786432, "parent": None, "z": 0}]}))
     os.symlink(clip.resolve(), proj / "generated" / "preview.mov")
     return proj
 
 
 def preview_scene(fx: str) -> dict:
     return {"version": 1, "pack": "packs/full", "transport": {"bpm": 120}, "post": [],
-            "bindings": [{"id": "clip", "select": {"id": "full"}, "effect": fx,
+            "layers": [{"id": "clip", "select": {"region": "full"}, "effect": fx,
                           "params": {"image": {"clip": "generated/preview.mov", "placement": "canvas"}}}]}
 
 

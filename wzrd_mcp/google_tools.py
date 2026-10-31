@@ -24,7 +24,7 @@ from google import genai
 from google.genai import errors, types
 from PIL import Image
 
-from . import jobs, library, project, provenance
+from . import jobs, library, netwait, project, provenance
 from ._keepalive import with_keepalive
 from ._log import log_progress
 from .file_io import resolve_input_async
@@ -42,6 +42,8 @@ _VERTEX_PROJECT_DEFAULT = "gen-lang-client-0837456283"
 _MAX_REFS = 14
 _REF_MAX_SIDE = 2048  # larger refs are shrunk in memory: payload size costs latency
 _FILTER_RETRIES = 2
+_ATTEMPT_TIMEOUT_MS = 300_000  # slowest real render so far: 92 s at 1K (library.db, 2026-10-31)
+_HOSTS = {"gemini": "generativelanguage.googleapis.com", "vertex": "aiplatform.googleapis.com"}
 
 # Finish/block reasons that mean "a content filter fired". Often flaky, so retried.
 _FILTER_REASONS = {
@@ -69,8 +71,10 @@ class _NoImage(Exception):
 @functools.cache
 def _client() -> tuple[genai.Client, str]:
     """(client, backend name). Gemini API key first, Vertex as the fallback."""
-    # The SDK retries 408/429/5xx and httpx transport errors with backoff.
-    http = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=4))
+    # The SDK retries 408/429/5xx with backoff; connection failures are ours (`netwait`, its aiohttp
+    # path only retries a failed connect once). Without a timeout, a socket that died silently
+    # (wifi dropped mid-request) would hang the job forever.
+    http = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=4), timeout=_ATTEMPT_TIMEOUT_MS)
     if key := os.getenv("GEMINI_API_KEY"):
         return genai.Client(api_key=key, http_options=http), "gemini"
     if key := os.getenv("VERTEX_API_KEY"):
@@ -152,15 +156,16 @@ def _est_usd(resp: types.GenerateContentResponse) -> float:
 
 
 async def _generate_one(
-    client: genai.Client, contents: list[types.Part], config: types.GenerateContentConfig,
+    client: genai.Client, contents: list[types.Part], config: types.GenerateContentConfig, host: str,
 ) -> tuple[types.Blob, float]:
     """One image. Content-filter misses are retried immediately (they're often
-    flaky); transport retries happen inside the SDK."""
+    flaky); a network outage is waited out and the request sent again."""
     spent = 0.0
     for attempt in range(_FILTER_RETRIES + 1):
         try:
-            resp = await client.aio.models.generate_content(
-                model=_MODEL, contents=contents, config=config,
+            resp = await netwait.through_outages(
+                lambda: client.aio.models.generate_content(model=_MODEL, contents=contents, config=config),
+                host=host, tool="nano_banana",
             )
         except errors.APIError as exc:
             if exc.code in (401, 403):
@@ -231,7 +236,7 @@ async def nano_banana(
         enable_web_search: Use Google Search grounding for current events or real-world references.
         seed: Random seed (0-2147483647). It nudges the composition but does not reproduce an image exactly.
         thinking_level: How much the model reasons before drawing. "minimal" (~30% faster, fine for simple edits), "medium" (default), or "high".
-        region: Optional pack layer id this output is made for (e.g. "pillar_left"). Recorded in the render's record with that layer's box (resolved against this call's project).
+        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against this call's project).
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
     """
     image_urls = image_urls or []
@@ -266,7 +271,7 @@ async def nano_banana(
     log_progress("nano_banana", f"Calling Google ({backend}, {_MODEL}) × {num_images}…")
     results = await with_keepalive(
         asyncio.gather(
-            *(_generate_one(client, contents, config) for _ in range(num_images)),
+            *(_generate_one(client, contents, config, _HOSTS[backend]) for _ in range(num_images)),
             return_exceptions=True,
         ),
         ctx, "Google",

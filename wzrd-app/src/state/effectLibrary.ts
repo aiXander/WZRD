@@ -24,7 +24,7 @@ import {
   readEffect,
 } from '../api/ipc';
 import { commitSceneMutation } from './sceneCommit';
-import { parseScene, prettify, type Binding } from './scene';
+import { parseScene, prettify, type Layer } from './scene';
 import { useStore, type Catalog, type Store } from './store';
 
 export type EffectGroup = { id: string; name: string; collapsed?: boolean; effects: string[] };
@@ -174,7 +174,7 @@ export function toEffectId(display: string): string {
 }
 
 function layersUsing(json: string, name: string): string[] {
-  return (parseScene(json)?.bindings ?? []).filter((b: Binding) => b.effect === name).map((b) => b.id);
+  return (parseScene(json)?.layers ?? []).filter((b: Layer) => b.effect === name).map((b) => b.id);
 }
 
 function liveBlock(name: string): boolean {
@@ -198,7 +198,7 @@ export async function renameEffect(from: string, display: string) {
   // resolvable until then, so nothing goes dark in between).
   if (layersUsing(useStore.getState().sceneJson, from).length) {
     commitSceneMutation((s) => {
-      for (const b of s.bindings ?? []) if (b.effect === from) b.effect = to;
+      for (const b of s.layers ?? []) if (b.effect === from) b.effect = to;
       return s;
     });
   }
@@ -266,7 +266,7 @@ async function refreshCatalogAndFiles() {
 export function layerFor(name: string): string | null {
   const st = useStore.getState();
   const using = layersUsing(st.sceneJson, name);
-  if (st.selectedBindingId && using.includes(st.selectedBindingId)) return st.selectedBindingId;
+  if (st.selectedLayerId && using.includes(st.selectedLayerId)) return st.selectedLayerId;
   return using[0] ?? null;
 }
 
@@ -298,7 +298,7 @@ export function scheduleAutoThumbs() {
   const st = useStore.getState();
   const { thumbs, docFor } = useEffectLibrary.getState();
   if (!docFor) return;
-  for (const b of parseScene(st.sceneJson)?.bindings ?? []) {
+  for (const b of parseScene(st.sceneJson)?.layers ?? []) {
     const name = b.effect;
     if (typeof name !== 'string' || st.catalog[name]?.kind !== 'user' || thumbs[name]) continue;
     const key = `${docFor}\u0000${name}`;

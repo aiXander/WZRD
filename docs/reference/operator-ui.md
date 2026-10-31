@@ -37,7 +37,7 @@ Every scalar now uses the effect descriptor's `min`/`max` (`LayerParams.tsx
 | Room | What it's for | Key files |
 |---|---|---|
 | **Studio** | Make, browse and label content (studio plan A2): library roots + folder tree, a folder grid of static thumbs, the preview monitor + the focused item's record and labels, the style tray. Full map: "Studio + the hub" below. | `Studio.tsx`, `components/studio/*`, `state/studio.ts` |
-| **Prepare** | Build looks on DESIGN: layer list + region list, the surface map (a **surface** shine-through slider, "Show regions" switch), inspector (target, the grouped **effect picker** — see below, dials; Duplicate / Delete / deselect × in its header), bottom drawer = **clip decks** or code (Monaco, lazy). Entering it switches hands to DESIGN. Two-click layer creation: pick a region → "+ New"/"Light it up". | `Prepare.tsx`, `LayerList.tsx` (layer + region lists), `LayerInspector.tsx`, `SurfaceMap.tsx`, `ClipGrid.tsx`, `LayerParams.tsx mode="author"`, `MonacoPanel.tsx` |
+| **Prepare** | Build looks on DESIGN: layer list + region list (a **Groups** section above the regions), the surface map (a **surface** shine-through slider, "Show regions" switch), inspector ("Lights up" Region | Group | All, Members, the grouped **effect picker** — see below, dials; Duplicate / Delete / deselect × in its header), bottom drawer = **clip decks** or code (Monaco, lazy). Entering it switches hands to DESIGN. Two-click layer creation: pick a region → "+ New"/"Light it up". | `Prepare.tsx`, `LayerList.tsx` (layer + region lists), `LayerInspector.tsx`, `SurfaceMap.tsx`, `ClipGrid.tsx`, `LayerParams.tsx mode="author"`, `MonacoPanel.tsx` |
 | **Align** | §2.8 warp; side panel with the "projector bumped?" recovery hint, test patterns, background (lit-background warning). | `Align.tsx`, `WarpCanvas.tsx`, `state/alignment.ts` |
 | **Perform** | The booth: monitor (native preview, deck-coloured frame, PREVIEW/PROGRAM label), a slim looks strip + auto-pilot under it, one mixer panel with a Layers \| Clips tab (`MixerPanel`, tab in localStorage `wzrd.perform.mixerTab`; only the visible tab mounts, so the clip poll runs only on Clips), selected layer's dials, deck panel (switch, cue monitor, TAKE/CUT/PULL, FADE, BAR/NOW), masters + BLACK/FLASH/FREEZE + room audio. | `Perform.tsx`, `DeckPanel.tsx`, `LayerStack.tsx`, `ClipGrid.tsx compact`, `LayerParams.tsx`, `LooksBank.tsx`, `MastersPanel.tsx` |
 | **Debug** | Engine internals (unchanged content, restyled), plus the plain "Performance (frame profiler)" readout of the `perf` / `perf_spike` channels — headroom, stage p95 table, threads, clips, last spike ([render-engine.md](render-engine.md) §2.9). | `Debug.tsx` |
@@ -106,6 +106,14 @@ scene — the crash recovery.
   rename (no half fork); an existing name refuses. Then it opens the fork
   (same scene file name). Like any open, both legs boot from the saved
   scene, so the fork's wall = the design that was on screen.
+- **Delete** — hover ✕ on a project row → one confirm modal →
+  `projects.rs::project_delete` moves the folder to the macOS Trash. Only a
+  closed `scene.json` show directly under the projects root (`deletable_dir`):
+  a recent scene elsewhere shares its folder with non-show files, so it gets
+  no ✕. Forks reference clips by absolute path into their original, so
+  deleting the original loses them (the modal says so). The modal lives in
+  `ProjectMenu`, outside the popover, which closes on any outside press and
+  paints above modals.
 - **Auto-save snapshot** — project menu row (switch, age, two-click Restore;
   Restore also on the engine-down banner), `autosave.rs`, on by default
   (`settings.json` `autosave`). Every 120 s, if the show changed, one file:
@@ -177,34 +185,39 @@ engine restart.
 ## Clip decks (studio plan D1, 2026-10-15; was the gig's clip grid)
 
 Resolume's clip stacks, per show, in `<project>/decks.json` (contract L6:
-`{"schema":1,"active":name,"decks":[{"name","rows":{region|"_unassigned":
-[{path,id,fp}|null…]}}]}`). Slots reference **library files in place by
+`{"schema":1,"active":name,"decks":[{"name","rows":{target|"_unassigned":
+[{path,id,fp}|null…]}}]}`, a target = `<region id>` | `group:<id>`). Slots reference **library files in place by
 absolute path** (+ render id + fingerprint for Relink) — a clip from
 another show's folder plays without a copy. One deck is shown at a time;
 **switching decks never changes what plays**. `ClipGrid.tsx` (Prepare's
 drawer, Perform's compact Clips tab) + `state/decks.ts` + shell
 `src-tauri/src/decks.rs`.
 
-- **Rows = the pack's regions + Unassigned; each row is a radio group**
-  (one clip per region on DESIGN). Leading ■ = NONE/STOP. Click a slot =
-  `state/clips.ts::bindClip(absPath, region)` (sets `params.image.clip` on
-  the region's first `image`-input binding, else appends `clip_<region>`
-  with `videoClip`, via `commitSceneMutation`); click the playing one or ■
-  = `stopClip` (a `videoClip` binding is removed, any other effect just
+- **Rows = targets: the pack's groups (`group:<id>`), then regions, then
+  Unassigned; each row is a radio group** (one clip per target on DESIGN).
+  Rows are independent: a group's clip and a member region's own clip play
+  at once and add up (stopping the whole group because one window got a
+  clip would leave the others dark). Leading ■ = NONE/STOP. Click a slot =
+  `state/clips.ts::bindClip(absPath, target)` (sets `params.image.clip` on
+  the target's first `image`-input layer, else appends `clip_<target>`
+  with `videoClip`, via `commitSceneMutation`; on a group the layer is
+  exactly that group + `merge: true`); click the playing one or ■
+  = `stopClip` (a `videoClip` layer is removed, any other effect just
   loses `image`). TAKE as usual. DESIGN = design-colour ring, LIVE = red
   top bar (`clipsByRegion` over both legs; relative C5 paths are made
   absolute by `absClip` before comparing).
 - **Deck tabs:** create (+), rename (double-click), reorder (drag),
   delete (✕ then "delete?" within 2.5 s; full grid only; a show keeps ≥ 1).
 - **Filling:** Studio "+ Deck" button / `D` key (the selection, each into
-  its render's region row if this pack has it, else Unassigned; a non-HAP
+  its render's target row if this pack has it, else Unassigned; a non-HAP
   video queues `to_hap` and the slot points at the predicted `.mov`, so it
   shows missing until the job lands); the **INCOMING strip** = the newest
   playable renders whose `project` is this show and that aren't in the
   active deck (`library_incoming`, polled 4 s) — click = add + play on
   DESIGN, drag = file on a row (agents can't file clips — curation is the
   operator's). Drag a
-  slot to another row / slot to re-file; ✕ on hover removes it (the file
+  slot to another row / slot to re-file (all deck drags — slot, incoming,
+  deck tab — are pointer drags, `ui/media/pathDrag.ts`); ✕ on hover removes it (the file
   stays).
 - **One writer, several seats.** Only the app writes it, the whole doc with
   a compare-and-swap on the file's mtime (`decks_write {doc, baseMtimeMs}` →
@@ -478,7 +491,10 @@ another seat or the wizard shows up live; after an app-side pin call
 ## Show setup wizard (`components/setup/`, show-setup W1, 2026-10-16)
 
 The venue-day steps before anything renders, as one `Modal`
-(`SetupWizard.tsx`, mounted once in `App.tsx` as `SetupHost`). Entry
+(`SetupWizard.tsx`, mounted once in `App.tsx` as `SetupHost`). **New show** goes through `state/setup.ts::startNewShow`: everything in a show
+autosaves, so the only thing it can ask about is a scene edit the engine refused
+(`sceneDirty` after `settleCommits`, never on disk by design); there's no "save"
+to offer, only go back or continue. Entry
 points: project menu **New show…** / **Show setup…**, ⚙ Setup → **Show
 setup**. State: `state/setup.ts` — `openSetup({project?, step?, newShow?})`
 / `closeSetup()`, the wizard's **own `project`** (default = the open show;
@@ -496,7 +512,7 @@ button pinned at the bottom) and `TweakBox` for a control that must sit on the
 work (the crop on the photo). Green → = lock in: exactly one `StepCommit` per
 step, portalled into the footer (`CommitSlot`), always bottom-right, named per
 step (Make show / Use these photos / Lock in this crop / Lock in this map /
-Build layer pack → Open show), with a line beside it saying what it locks in or
+Build & open), with a line beside it saying what it locks in or
 what's missing. Keep this split when adding a control: nothing that moves on
 goes in the panel, and no second way to pin (galleries here run `allowPin={false}`,
 a click chooses and `selectTone="ok"` rings the choice green). `tweakKey`
@@ -509,12 +525,12 @@ warns when a lock-in would ignore tweaks not run yet.
 | Photos | `PhotosStep.tsx` | slots **Lit** / **Ambient**, either alone is enough (a single daylight photo goes in Ambient and gets a crop rectangle in Surface): Finder drop (`useFileDrop`; drops go to the targeted slot, two files = lit + ambient), Choose file…, Newest from Downloads (`import_photos` without paths, count 1), or the `captures/` gallery → `import_photos {conform: false}` + `pinAsset(photo_lit \| photo_ambient)`. **Project white** = `setTestPattern('white')` on the open show's output (hint + display buttons while OUTPUT is off); turned off when the step unmounts (leave the step / close the wizard) |
 | Surface | `SurfaceStep.tsx`, `QuadEditor.tsx` | the photo (`photo_lit`, else `photo_ambient`) in one of two framings: **Find the projector's light** = a free 4-corner quad over the detected throw (18 px grab radius, ⇧ = ¼ speed, a 4× loupe while dragging, arrow keys nudge a clicked corner; corners sent only when moved by hand), or **Crop a rectangle** (`lockAspect`) = a straight rectangle locked to the canvas shape, so nothing stretches — the only framing when just Ambient is pinned, and what a failed detection offers. Both call `rectifySurface`; a crop is plain manual `corners`, so a trial reloads as a crop when its manual corners have straight sides. **The run on screen is the run in use:** a fresh run or a clicked trial pins `surface_lit` + `surface` (+ `surface_ambient`, unpinned if the run has none) and clears Segmentation's picked input. The later steps read the pins, so without this a re-run silently fed them the previous crop; **Lock in this crop** re-pins the run if anything moved those pins, then moves on. **Trials** = `surfaces/` filtered to `*_surface.png`; a click reloads outputs, settings and corners from `libraryRecord(id).record.args` |
 | Segmentation | `SegmentationStep.tsx` | input `AssetPicker` (default `surface_lit`); `useStaleSegmentation` (`common.tsx`) warns here and in Regions when the pinned map's record shows it was rendered from another crop, because its regions won't line up; prompt = a fork of `listPrompts('segmentation', project)` (show scope first, then WZRD), `{n_regions}` from the stepper via `fillPrompt`, Save to project / Save to WZRD (`NamePrompt` → `savePrompt`), Reset; count 1–8, 1K/2K, thinking minimal/medium; estimate + spend-cap confirm exactly like the Render panel; **Generate** → `startRender('nano_banana', {…, aspect_ratio: 'auto', dest: <show>/segmentation}, count)`; a `MediaGallery` of that folder shows the job tiles; click chooses a map (`SegDraft.picked`), **Lock in this map** pins `segmentation` and, if the map changed, drops the old region extract |
-| Regions | `RegionsStep.tsx` | `segmentation` + `surface` pickers, the `extract_color_regions` sliders → `runTool` → an overview (surface + every mask tinted in its colour, hover a card to single one out — canvas compositing only, never `getImageData`: media URLs are another origin, the canvas is tainted) + a card per region (shape swatch, area %, **id** slug-unique, label) → **Build layer pack** = `runTool('build_layerpack', {masks, mask_ids, surface_image, surface_lit_image, source_capture: photo_lit, tags: {layers: {id: {label}}}, pack_name})`; result note, then the footer button becomes **Open show** (two clicks, `actions.ts::openProject(info.scene_path)`) until an id, label or pack name changes |
+| Regions | `RegionsStep.tsx` | `segmentation` + `surface` pickers, the `extract_color_regions` sliders → `runTool` → an overview (surface + every mask tinted in its colour, hover a card to single one out — canvas compositing only, never `getImageData`: media URLs are another origin, the canvas is tainted) + a card per region (shape swatch, area %, **id** slug-unique, label) → per card **Merge into ▾** (hovering a target singles it out on the overview), **Fill holes**, **Split**, **✕**, plus **↶ Undo** (each `runTool('edit_regions', …)`; undo goes back to a snapshot in the draft and calls `restore`; **Extract again** asks a second click once there are edits) → **Build & open** = `runTool('build_layerpack', {masks, mask_ids, surface_image, surface_lit_image, source_capture: photo_lit, tags: {layers: {id: {label}}}, pack_name})`; then `openProject` and the wizard closes. **Build only** keeps the open show on the wall (G1's promise for preparing another show mid-gig); then, or when the scene couldn't take the pack (`note`, shown at the top; opening would show the old pack), the footer button is **Open show** (two clicks) until a region, id, label or pack name changes |
 
 ## Mechanisms worth knowing
 
 - **Layer mixer = reserved overrides.** Opacity / mute / solo are §5.5
-  overrides under `@opacity` / `@mute` / `@solo` on the binding (engine
+  overrides under `@opacity` / `@mute` / `@solo` on the layer (engine
   folds them into the per-pass `layer.opacity`, render-engine.md §2.5). So
   they're per leg, zero-rebuild, persisted in `session.json`, copied by
   TAKE/PULL. The store mirrors both legs' override tables
@@ -551,6 +567,27 @@ warns when a lock-in would ignore tweaks not run yet.
   margin round the canvas or Esc (`actions.ts::clearSelection`) clears
   both. Perform's `LayerStack` always re-selects a layer, so Esc only
   deselects in Prepare.
+- **Groups** (Prepare's Groups section, `LayerList.tsx`): ⇧-click regions
+  (map or list) to build a set, then "Group N regions…" names one. With a
+  group row selected, ⇧-click toggles membership. Written through
+  `identity.setGroups` to `identity.json`, like region names. Rename and
+  delete refuse while LIVE names the group; delete also refuses while a design
+  layer does (toast names them); rename rewrites design selectors and deck row
+  keys, not looks. Inspector **Lights up** = Region | Group | All; **Members** =
+  Each separately | As one (`merge: true`, clears `pick`) | One / 4 bars | One
+  (a pick mode clears `merge`). A member edit on a group LIVE uses leaves
+  the scene JSON unchanged, so it sets `store.groupsPending`, which arms TAKE. Studio's Render panel "Made for" lists groups too; size and
+  auto-crops follow the group's box.
+- **Old scenes** are normalised at the one parse point
+  (`state/scene.ts::parseScene`: `bindings` → `layers`, selector `id`/`tag` →
+  `region`/`group`), so `designDiffers` and every mutation only see new keys.
+- **Region rename** (`actions.ts::renameRegion`, the ✎ on Prepare's region
+  rows; double-click stays "new layer here"): writes the label through
+  `identity.setGroups` to the pack's `identity.json`, not `sceneCommit` — a
+  name is pack identity, not scene content, and the id everything points at
+  never changes. A rebuilt pack is a new folder, so it starts without those
+  names. `ui`-actor changes aren't re-pulled (`App.tsx`), so the caller
+  applies the reply's `pack` itself.
 - **Code drawer saves per file** (`MonacoPanel.tsx`): ⌘S in the editor /
   the Save button saves the *open tab* — a shader through `effectUpsert`
   (engine validates before writing; red strip with line-mapped errors,
@@ -604,10 +641,10 @@ warns when a lock-in would ignore tweaks not run yet.
   **surface** slider (`ui/SurfaceSlider.tsx`; three values — Prepare,
   Perform DESIGN, Perform LIVE — in `localStorage wzrd.surface.<view>`,
   defaults 0.5 / 0 / 0) → `PreviewParams.surface`, the engine's physical
-  shine-through model (`render-engine.md` §1b). Prepare also has a **Lit |
-  Dark** switch (`useSurfacePhoto`, default Lit → `PreviewParams.surface_lit`):
-  the dark surface is too dim to author on; a pack without the bright crop
-  says "Dark only" until it's rebuilt. The slider replaced Prepare's
+  shine-through model (`render-engine.md` §1b). Prepare also has a **dark ↔ lit**
+  fader (`useSurfaceLit`, default lit → `PreviewParams.surface_lit`, baked once per
+  value by the engine): the dark surface is too dim to author on; a pack without the
+  bright crop says "Dark only" until it's rebuilt. The slider replaced Prepare's
   PHOTO / LIGHT / BOTH tabs (2026-10-25) and Align's `WarpCanvas` (the
   program view — the projector's exact output incl. local corrections,
   dimmed 0.55, over the projector rect). The mode is resolved once at boot
@@ -660,6 +697,16 @@ warns when a lock-in would ignore tweaks not run yet.
 
 `scripts/brand_assets.py <source.png>` regenerates all of them from one flat-colour additive image: `public/wzrd-logo.svg` (TopBar), `wzrd-logo.webp`, `favicon.*`, `src-tauri/icons/*`, and it keeps the source in `brand/`. Tauri embeds the icons at compile time, so a new Dock icon needs a rebuild. In `tauri dev`, macOS takes the Dock icon from the first `.icns` in `tauri.conf.json`'s `bundle.icon`, and the window icon from the first `.png`; `icon.png` is listed first because it's the largest.
 
+## Effect clicks and the main thread
+
+A click on an effect card pushes with `commitSceneMutationNow` (no 150 ms
+debounce: nothing to collapse). A plain `#[tauri::command]` runs on the **main
+thread**, so one that waits on the engine freezes the whole webview; commands
+whose reply can defer through a design apply (`scene_load`, `scene_reload`,
+`effect_upsert`/`remove`/`rename`) are `#[tauri::command(async)]`. Those no
+longer run in strict arrival order, so anything that must follow an apply
+awaits it (`commitSceneNow`), never just calls next.
+
 ## Browser bridge (dev harness)
 
 The same Vite build runs in a plain browser: `src/api/transport.ts` picks
@@ -678,8 +725,8 @@ reconnect → hydrate. Use it to drive and screenshot the UI with browser
 tooling while `pnpm tauri dev` runs. Two seats are independent: edits from
 one aren't mirrored into the other's store (both declare actor `ui`).
 Browser-tooling traps (Claude in Chrome): CDP's synthetic mouse drag
-doesn't fire HTML5 drag-and-drop — exercise the deck grid's drop handlers
-with dispatched `DragEvent`s; and the screenshot's coordinate frame can
+doesn't fire HTML5 drag-and-drop (deck drags are pointer drags, so they work,
+but only Chrome has exercised them, not the shell's webview); and the screenshot's coordinate frame can
 differ from the page's CSS viewport (seen: 1456 vs 1543 px), so
 coordinate clicks miss — click via element refs (`find`). In dev, the
 modules are importable from the page (`await import('/src/state/store.ts')`)
@@ -702,7 +749,7 @@ window (underlay included) even when it is covered.
 - **HTML5 drag-and-drop doesn't work inside the shell.** Tauri's native
   drag-drop stays on (Finder drops into show setup, `useFileDrop.ts`), and
   on macOS WKWebView it swallows in-page HTML5 drags — `drop` never reaches
-  the page (the grid → tray drag silently did nothing, found 2026-10-24).
+  the page (the grid → tray drag silently did nothing).
   Drag between panels with `ui/media/pathDrag.ts` (pointer events), and
   never set `draggable` on a pointer-drag source: a native drag session
   would cancel the pointer stream.

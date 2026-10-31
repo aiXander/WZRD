@@ -119,7 +119,7 @@ export function DebugRoute() {
           <Stat label="frame p50" value={frameStats ? `${frameStats.frame_time_ms_p50.toFixed(2)} ms` : '—'} />
           <Stat label="frame p95" value={frameStats ? `${frameStats.frame_time_ms_p95.toFixed(2)} ms` : '—'} />
           <Stat label="frame p99" value={frameStats ? `${frameStats.frame_time_ms_p99.toFixed(2)} ms` : '—'} />
-          <Stat label="mask slices" value={frameStats?.mask_slice_count ?? pack?.layers.length ?? '—'} />
+          <Stat label="mask slices" value={frameStats?.mask_slice_count ?? pack?.regions.length ?? '—'} />
           <Stat label="pipelines" value={frameStats?.pipeline_count ?? '—'} />
           <Stat label="passes" value={frameStats?.pass_count ?? '—'} />
         </div>
@@ -133,7 +133,7 @@ export function DebugRoute() {
         <table className="w-full text-xs">
           <thead>
             <tr className="text-fg3 text-left">
-              <th>binding</th>
+              <th>layer</th>
               <th>param</th>
               <th>source</th>
               <th className="text-right">value</th>
@@ -141,8 +141,8 @@ export function DebugRoute() {
           </thead>
           <tbody>
             {drivers.map((d) => (
-              <tr key={`${d.binding_id}::${d.param_name}`} className="border-t border-line">
-                <td>{d.binding_id}</td>
+              <tr key={`${d.layer_id}::${d.param_name}`} className="border-t border-line">
+                <td>{d.layer_id}</td>
                 <td>{d.param_name}</td>
                 <td className="text-fg2">{d.source}</td>
                 <td className="text-right font-mono">{d.value.toFixed(3)}</td>

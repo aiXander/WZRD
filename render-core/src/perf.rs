@@ -164,19 +164,22 @@ pub enum GpuPass {
     Final,
     /// Native preview blit (its own submit).
     Preview,
+    /// The preview's dark↔lit wall photo bake (slider-triggered, its own submit).
+    PhotoBake,
     /// §5.6 pre-flight probe frames (their own submits) — must stay last:
     /// its query pairs follow the fixed passes.
     Probe,
 }
 
 impl GpuPass {
-    pub const COUNT: usize = 6;
+    pub const COUNT: usize = 7;
     pub const ALL: [GpuPass; GpuPass::COUNT] = [
         GpuPass::WarpBake,
         GpuPass::CompositeLive,
         GpuPass::CompositeDesign,
         GpuPass::Final,
         GpuPass::Preview,
+        GpuPass::PhotoBake,
         GpuPass::Probe,
     ];
 
@@ -187,6 +190,7 @@ impl GpuPass {
             GpuPass::CompositeDesign => "composite.design",
             GpuPass::Final => "final",
             GpuPass::Preview => "preview",
+            GpuPass::PhotoBake => "photo_bake",
             GpuPass::Probe => "probe",
         }
     }

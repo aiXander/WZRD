@@ -146,6 +146,8 @@ export type Job = {
   session: string | null;
   elapsed_s?: number;
   eta_s?: number | null;
+  /** Set while the job sits out a network outage (seconds so far); it resumes by itself. */
+  net_wait_s?: number;
   /** texture_flow only: the lane it sits in. */
   backend?: TfBackend | null;
   /** 0-based position in its lane while queued, else null. */

@@ -1,6 +1,6 @@
 // Example project-local user effect (D15).
 //
-// Slowly drifts a colour wash across the layer, modulated by an `amount`
+// Slowly drifts a colour wash across the region, modulated by an `amount`
 // scalar (typically wired to an audio band). Demonstrates the user-effect
 // contract:
 //

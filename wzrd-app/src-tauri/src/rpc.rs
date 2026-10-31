@@ -10,6 +10,9 @@ use tauri::State;
 
 use crate::AppState;
 
+// A plain `#[tauri::command]` runs on the main thread, so it blocks the whole
+// webview while it waits. Commands whose reply can wait on a design apply (a
+// shader compile + probe, up to about a second) are `command(async)` instead.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 const LONG_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -26,6 +29,23 @@ pub fn pack_info(state: State<AppState>) -> Result<Value, String> {
     state
         .engine()?
         .request("pack.info", json!({}), DEFAULT_TIMEOUT)
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// §5.13 — per-key delta into the pack's `identity.json` (region names, groups).
+#[tauri::command]
+pub fn identity_set(
+    state: State<AppState>,
+    groups: Option<Value>,
+    labels: Option<Value>,
+) -> Result<Value, String> {
+    state
+        .engine()?
+        .request(
+            "identity.setGroups",
+            json!({ "groups": groups, "labels": labels }),
+            DEFAULT_TIMEOUT,
+        )
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -73,7 +93,7 @@ pub fn param_list(state: State<AppState>, leg: Option<String>) -> Result<Value, 
         .map_err(|e| format!("{e:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn scene_load(state: State<AppState>, json_text: String) -> Result<Value, String> {
     state
         .engine()?
@@ -81,7 +101,7 @@ pub fn scene_load(state: State<AppState>, json_text: String) -> Result<Value, St
         .map_err(|e| format!("{e:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn scene_reload(state: State<AppState>) -> Result<Value, String> {
     state
         .engine()?
@@ -109,14 +129,14 @@ pub fn param_set(
         .map_err(|e| format!("{e:#}"))
 }
 
-/// §5.5 live per-binding override — `param.set { binding, param, value }`.
+/// §5.5 live per-layer override — `param.set { layer, param, value }`.
 /// `value: None` clears the override (the param falls back to its scene
 /// value / driver next frame). Zero rebuild, persisted via the session
 /// sidecar. §5.6: per-leg via `leg`.
 #[tauri::command]
 pub fn param_override(
     state: State<AppState>,
-    binding: String,
+    layer: String,
     param: String,
     value: Option<f64>,
     leg: Option<String>,
@@ -125,7 +145,7 @@ pub fn param_override(
         .engine()?
         .request(
             "param.set",
-            json!({ "binding": binding, "param": param, "value": value, "leg": leg }),
+            json!({ "layer": layer, "param": param, "value": value, "leg": leg }),
             DEFAULT_TIMEOUT,
         )
         .map_err(|e| format!("{e:#}"))
@@ -319,7 +339,7 @@ pub fn wgsl_validate(state: State<AppState>, source: String) -> Result<Value, St
         .map_err(|e| format!("{e:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn effect_upsert(
     state: State<AppState>,
     name: String,
@@ -340,7 +360,7 @@ pub fn effect_upsert(
         .map_err(|e| format!("{e:#}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn effect_remove(state: State<AppState>, name: String) -> Result<Value, String> {
     state
         .engine()?
@@ -348,8 +368,8 @@ pub fn effect_remove(state: State<AppState>, name: String) -> Result<Value, Stri
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Rename a project effect's folder (the caller rewrites bindings after).
-#[tauri::command]
+/// Rename a project effect's folder (the caller rewrites layers after).
+#[tauri::command(async)]
 pub fn effect_rename(state: State<AppState>, from: String, to: String) -> Result<Value, String> {
     state
         .engine()?
@@ -359,10 +379,10 @@ pub fn effect_rename(state: State<AppState>, from: String, to: String) -> Result
 
 /// Render one design layer alone and save it as its effect's `preview.jpg`.
 #[tauri::command]
-pub fn effect_thumbnail(state: State<AppState>, binding: String) -> Result<Value, String> {
+pub fn effect_thumbnail(state: State<AppState>, layer: String) -> Result<Value, String> {
     state
         .engine()?
-        .request("effect.thumbnail", json!({ "binding": binding }), LONG_TIMEOUT)
+        .request("effect.thumbnail", json!({ "layer": layer }), LONG_TIMEOUT)
         .map_err(|e| format!("{e:#}"))
 }
 

@@ -1,8 +1,8 @@
-//! Layer-pack loader.
+//! Pack loader.
 //!
-//! Reads a pack directory written by `wzrd.layerpack` (Python) — the
-//! offline ↔ runtime data contract (§4.1, D3). Layer masks land in a single
-//! `Texture2DArray<R8>` (D4), keyed by stable semantic `id` so scene bindings
+//! Reads a pack directory written by `wzrd.pack` (Python) — the
+//! offline ↔ runtime data contract (§4.1, D3). Region masks land in a single
+//! `Texture2DArray<R8>` (D4), keyed by stable semantic `id` so scene layers
 //! survive re-shoots and re-segmentations (D7).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,7 +13,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 /// Hard cap from D4 — `Texture2DArray<R8>` slice budget.
-pub const MAX_LAYERS: usize = 256;
+pub const MAX_REGIONS: usize = 256;
 
 /// Schema version this loader understands. Refuses unknown majors.
 pub const PACK_VERSION: u32 = 1;
@@ -34,18 +34,21 @@ pub struct PackManifest {
     /// The bright crop `surface` was darkened from: the preview's lit view.
     #[serde(default)]
     pub surface_lit: Option<String>,
-    pub layers: Vec<LayerEntry>,
+    #[serde(alias = "layers")]
+    pub regions: Vec<RegionEntry>,
     #[serde(default)]
     pub groups: Vec<GroupEntry>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[allow(dead_code)]
-pub struct LayerEntry {
+pub struct RegionEntry {
     pub id: String,
     pub mask: String,
     #[serde(default)]
     pub label: Option<String>,
+    /// Old data: each tag is membership of the group of that id, folded into
+    /// `PackManifest::groups` at load (nothing else reads this).
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -85,10 +88,11 @@ pub const IDENTITY_VERSION: u32 = 1;
 #[serde(default)]
 pub struct IdentityFile {
     pub version: u32,
-    /// Group id → member layer ids. A group with the same id as a pack
-    /// group *replaces* it in the merged view.
+    /// Group id → member region ids. A group with the same id as a pack
+    /// group *replaces* it in the merged view; `[]` is a tombstone (a pack
+    /// group the operator deleted stays gone).
     pub groups: BTreeMap<String, Vec<String>>,
-    /// Layer id → human label. Overrides the pack manifest's `label`.
+    /// Region id → human label. Overrides the pack manifest's `label`.
     pub labels: BTreeMap<String, String>,
 }
 
@@ -106,12 +110,12 @@ pub fn identity_path(pack_dir: &Path) -> PathBuf {
     pack_dir.join("identity.json")
 }
 
-/// Per-layer spatial identity in uv space (§5.2). Sourced from the manifest
-/// (`wzrd.layerpack` writes pixel-space `bbox`/`centroid`) or computed from
+/// Per-region spatial identity in uv space (§5.2). Sourced from the manifest
+/// (`wzrd.pack` writes pixel-space `bbox`/`centroid`) or computed from
 /// the mask bytes at load when the manifest omits them — computed here
 /// because `mask_atlas` is dropped after GPU upload.
 #[derive(Debug, Clone, Copy)]
-pub struct LayerGeom {
+pub struct RegionGeom {
     /// Weighted mask centroid, uv space.
     pub centroid_uv: [f32; 2],
     /// (min_x, min_y, max_x, max_y), uv space, max-exclusive like the
@@ -122,13 +126,13 @@ pub struct LayerGeom {
     /// Box of every **non-zero** mask texel (uv, max-exclusive) — always
     /// measured from the mask bytes, never from the manifest, because
     /// `bbox` is thresholded at 128 and a soft edge reaches past it. The
-    /// compositor scissors the layer's pass to this box (padded for the
+    /// compositor scissors the region's pass to this box (padded for the
     /// linear mask filter): outside it the mask samples exactly 0. An
     /// all-zero mask has a zero-area box (the pass draws nothing).
     pub support_uv: [f32; 4],
 }
 
-impl LayerGeom {
+impl RegionGeom {
     /// Where a `placement: "region"` image lands: the padded source box,
     /// else the tight bbox.
     pub fn region_box_uv(&self) -> [f32; 4] {
@@ -136,7 +140,49 @@ impl LayerGeom {
     }
 }
 
-/// In-memory layer pack ready for upload to the GPU.
+/// The aspects a generator can render at, in `wzrd/utils.py::NANO_BANANA_SIZES`
+/// order (the order decides ties). [`native_aspect_box`] uses them.
+const NANO_BANANA_SIZES: [(i64, i64); 10] = [
+    (1024, 1024),
+    (848, 1264),
+    (1264, 848),
+    (896, 1200),
+    (1200, 896),
+    (928, 1152),
+    (1152, 928),
+    (768, 1376),
+    (1376, 768),
+    (1584, 672),
+];
+
+/// Pad a pixel box, centred, to the closest generator-native aspect (the first
+/// size that adds the fewest pixels) so a render at that size fills it. May
+/// reach past the canvas. Implemented twice: Python's `provenance.groups` must
+/// agree, including the f64 aspect compare and the shared test vectors.
+pub fn native_aspect_box(union: [i32; 4]) -> [i32; 4] {
+    let [x0, y0, x1, y1] = union.map(i64::from);
+    let (w, h) = (x1 - x0, y1 - y0);
+    if w <= 0 || h <= 0 {
+        return union;
+    }
+    let mut best: Option<(i64, i64, i64)> = None;
+    for (aw, ah) in NANO_BANANA_SIZES {
+        let (nw, nh) = if w as f64 / h as f64 >= aw as f64 / ah as f64 {
+            (w, (w * ah + aw - 1) / aw)
+        } else {
+            ((h * aw + ah - 1) / ah, h)
+        };
+        let padding = nw * nh - w * h;
+        if best.map_or(true, |(p, ..)| padding < p) {
+            best = Some((padding, nw, nh));
+        }
+    }
+    let (_, nw, nh) = best.expect("the size table is not empty");
+    let (bx, by) = (x0 - (nw - w) / 2, y0 - (nh - h) / 2);
+    [bx, by, bx + nw, by + nh].map(|v| v as i32)
+}
+
+/// In-memory pack ready for upload to the GPU.
 pub struct LoadedPack {
     /// Where the pack was loaded from — kept for hot-reload diagnostics.
     #[allow(dead_code)]
@@ -150,21 +196,23 @@ pub struct LoadedPack {
     pub mask_atlas: Vec<u8>,
     pub atlas_width: u32,
     pub atlas_height: u32,
-    pub layer_count: u32,
-    /// Slice-indexed spatial identity (parallel to `manifest.layers`).
-    pub geoms: Vec<LayerGeom>,
+    pub region_count: u32,
+    /// Slice-indexed spatial identity (parallel to `manifest.regions`).
+    pub geoms: Vec<RegionGeom>,
+    /// Sum of each slice's mask values (parallel to `manifest.regions`): how
+    /// much of a merged surface a member is, measured here because
+    /// `mask_atlas` is dropped after GPU upload and `area_px` is optional.
+    pub mask_weights: Vec<f64>,
     /// Map from semantic id → slice index.
     pub id_to_slice: HashMap<String, u32>,
-    /// Map from tag → list of slice indices that carry that tag.
-    pub tag_to_slices: HashMap<String, Vec<u32>>,
     /// Map from group id → list of slice indices. Built from the **merged**
     /// group view (§5.13: identity sidecar over pack manifest).
     pub group_to_slices: HashMap<String, Vec<u32>>,
     /// §5.13 identity sidecar contents (empty when no `identity.json`).
     pub identity: IdentityFile,
-    /// Merged group view: pack manifest groups with identity groups laid
-    /// over them (same id replaces, new ids append). What `pack.info` and
-    /// selector resolution see.
+    /// Merged group view: pack manifest groups (with folded tags) and identity
+    /// groups laid over them (same id replaces, new ids append). Empty groups
+    /// never get here. What `pack.info` and selector resolution see.
     pub merged_groups: Vec<GroupEntry>,
 }
 
@@ -177,7 +225,7 @@ impl LoadedPack {
         let manifest_path = pack_dir.join("pack.json");
         let raw = if manifest_path.exists() {
             fs::read_to_string(&manifest_path)
-                .with_context(|| format!("reading layer-pack manifest {}", manifest_path.display()))?
+                .with_context(|| format!("reading pack manifest {}", manifest_path.display()))?
         } else {
             let legacy = pack_dir.join("scene.json");
             if legacy.exists() {
@@ -187,32 +235,32 @@ impl LoadedPack {
                     pack_dir.display()
                 );
                 fs::read_to_string(&legacy)
-                    .with_context(|| format!("reading legacy layer-pack manifest {}", legacy.display()))?
+                    .with_context(|| format!("reading legacy pack manifest {}", legacy.display()))?
             } else {
                 bail!(
-                    "no layer-pack manifest found in {} (expected pack.json)",
+                    "no pack manifest found in {} (expected pack.json)",
                     pack_dir.display()
                 );
             }
         };
-        let manifest: PackManifest = serde_json::from_str(&raw)
-            .with_context(|| format!("parsing layer-pack manifest under {}", pack_dir.display()))?;
+        let mut manifest: PackManifest = serde_json::from_str(&raw)
+            .with_context(|| format!("parsing pack manifest under {}", pack_dir.display()))?;
 
         if manifest.version != PACK_VERSION {
             bail!(
-                "layer-pack version {} unsupported (this build expects {})",
+                "pack version {} unsupported (this build expects {})",
                 manifest.version,
                 PACK_VERSION
             );
         }
-        if manifest.layers.is_empty() {
-            bail!("layer pack at {} has no layers", pack_dir.display());
+        if manifest.regions.is_empty() {
+            bail!("pack at {} has no regions", pack_dir.display());
         }
-        if manifest.layers.len() > MAX_LAYERS {
+        if manifest.regions.len() > MAX_REGIONS {
             bail!(
-                "layer pack has {} layers but the Texture2DArray cap is {} (D4)",
-                manifest.layers.len(),
-                MAX_LAYERS
+                "pack has {} regions but the Texture2DArray cap is {} (D4)",
+                manifest.regions.len(),
+                MAX_REGIONS
             );
         }
         let [pw, ph] = manifest.projector_resolution;
@@ -223,21 +271,21 @@ impl LoadedPack {
         // Check duplicate ids up-front for a clean error rather than HashMap
         // silently overwriting.
         let mut seen: HashSet<&str> = HashSet::new();
-        for layer in &manifest.layers {
-            if !seen.insert(layer.id.as_str()) {
-                bail!("duplicate layer id {:?} in pack manifest", layer.id);
+        for region in &manifest.regions {
+            if !seen.insert(region.id.as_str()) {
+                bail!("duplicate region id {:?} in pack manifest", region.id);
             }
         }
 
-        let layer_count = manifest.layers.len() as u32;
+        let region_count = manifest.regions.len() as u32;
         let slice_pixels = (pw as usize) * (ph as usize);
-        let mut atlas = vec![0u8; slice_pixels * manifest.layers.len()];
-        let mut geoms: Vec<LayerGeom> = Vec::with_capacity(manifest.layers.len());
+        let mut atlas = vec![0u8; slice_pixels * manifest.regions.len()];
+        let mut geoms: Vec<RegionGeom> = Vec::with_capacity(manifest.regions.len());
         let mut id_to_slice: HashMap<String, u32> = HashMap::new();
-        let mut tag_to_slices: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut mask_weights: Vec<f64> = Vec::with_capacity(manifest.regions.len());
 
-        for (idx, layer) in manifest.layers.iter().enumerate() {
-            let mask_path = pack_dir.join(&layer.mask);
+        for (idx, region) in manifest.regions.iter().enumerate() {
+            let mask_path = pack_dir.join(&region.mask);
             let img = image::open(&mask_path)
                 .with_context(|| format!("opening mask {}", mask_path.display()))?
                 .into_luma8();
@@ -255,8 +303,8 @@ impl LoadedPack {
             let offset = idx * slice_pixels;
             atlas[offset..offset + slice_pixels].copy_from_slice(img.as_raw());
 
-            let mut geom = match (layer.bbox, layer.centroid) {
-                (Some(b), Some(c)) => LayerGeom {
+            let mut geom = match (region.bbox, region.centroid) {
+                (Some(b), Some(c)) => RegionGeom {
                     centroid_uv: [c[0] / pw as f32, c[1] / ph as f32],
                     bbox_uv: box_uv(b, pw, ph),
                     source_box_uv: None,
@@ -265,25 +313,24 @@ impl LoadedPack {
                 _ => geom_from_mask(&atlas[offset..offset + slice_pixels], pw, ph),
             };
             geom.support_uv = support_uv(&atlas[offset..offset + slice_pixels], pw, ph);
-            geom.source_box_uv = match layer.source_box {
+            geom.source_box_uv = match region.source_box {
                 Some(b) if b[2] > b[0] && b[3] > b[1] => Some(box_uv(b, pw, ph)),
                 // Lenient: a malformed box is an authoring bug, but not one
                 // worth refusing a show over — region clips fall back to bbox.
                 Some(b) => {
                     log::warn!(
-                        "layer {:?}: source_box {b:?} is empty or inverted — region clips use its bbox",
-                        layer.id
+                        "region {:?}: source_box {b:?} is empty or inverted — region clips use its bbox",
+                        region.id
                     );
                     None
                 }
                 None => None,
             };
             geoms.push(geom);
+            let slice = &atlas[offset..offset + slice_pixels];
+            mask_weights.push(slice.iter().map(|&v| v as u64).sum::<u64>() as f64);
 
-            id_to_slice.insert(layer.id.clone(), idx as u32);
-            for tag in &layer.tags {
-                tag_to_slices.entry(tag.clone()).or_default().push(idx as u32);
-            }
+            id_to_slice.insert(region.id.clone(), idx as u32);
         }
 
         // Pack-manifest groups are machine-authored — strict.
@@ -291,7 +338,7 @@ impl LoadedPack {
             for member in &group.members {
                 if !id_to_slice.contains_key(member) {
                     bail!(
-                        "group {:?} references unknown layer id {:?}",
+                        "group {:?} references unknown region id {:?}",
                         group.id,
                         member
                     );
@@ -299,8 +346,10 @@ impl LoadedPack {
             }
         }
 
+        fold_tags_into_groups(&mut manifest);
+
         // §5.13 identity sidecar — human-authored, loaded leniently: a stale
-        // entry (layer id gone after a re-segmentation) warns and is skipped
+        // entry (region id gone after a re-segmentation) warns and is skipped
         // rather than refusing to boot.
         let identity = match load_identity(&identity_path(pack_dir)) {
             Ok(i) => i,
@@ -319,10 +368,10 @@ impl LoadedPack {
             mask_atlas: atlas,
             atlas_width: pw,
             atlas_height: ph,
-            layer_count,
+            region_count,
             geoms,
+            mask_weights,
             id_to_slice,
-            tag_to_slices,
             group_to_slices: HashMap::new(),
             identity,
             merged_groups: Vec::new(),
@@ -332,8 +381,9 @@ impl LoadedPack {
     }
 
     /// Rebuild `merged_groups` + `group_to_slices` from the pack manifest
-    /// with the identity sidecar laid over it. Lenient: identity entries
-    /// referencing unknown layer ids warn and drop (stale sidecar after a
+    /// with the identity sidecar laid over it. A group left empty (a
+    /// tombstone, every member gone) doesn't exist. Lenient: identity entries
+    /// referencing unknown region ids warn and drop (stale sidecar after a
     /// re-shoot must not take the engine down) — the strict validation for
     /// *new* writes lives in [`LoadedPack::apply_identity_delta`].
     pub fn recompute_identity_merge(&mut self) {
@@ -345,7 +395,7 @@ impl LoadedPack {
                     let known = self.id_to_slice.contains_key(m.as_str());
                     if !known {
                         log::warn!(
-                            "identity.json group {:?} references unknown layer id {:?} — skipped",
+                            "identity.json group {:?} references unknown region id {:?} — skipped",
                             gid,
                             m
                         );
@@ -362,10 +412,11 @@ impl LoadedPack {
                 }),
             }
         }
+        merged.retain(|g| !g.members.is_empty());
         for id in self.identity.labels.keys() {
             if !self.id_to_slice.contains_key(id.as_str()) {
                 log::warn!(
-                    "identity.json labels unknown layer id {:?} — skipped",
+                    "identity.json labels unknown region id {:?} — skipped",
                     id
                 );
             }
@@ -384,29 +435,61 @@ impl LoadedPack {
         self.group_to_slices = group_to_slices;
     }
 
-    /// Effective human label for the layer at `slice`: identity sidecar
+    /// Where `slice`'s clips are placed, in pack pixels: its valid `source_box`,
+    /// else the bbox placement falls back to.
+    fn placement_box_px(&self, slice: usize) -> [i32; 4] {
+        match self.manifest.regions[slice].source_box {
+            Some(b) if b[2] > b[0] && b[3] > b[1] => b,
+            _ => {
+                let [x0, y0, x1, y1] = self.geoms[slice].bbox_uv;
+                let (w, h) = (self.atlas_width as f32, self.atlas_height as f32);
+                [x0 * w, y0 * h, x1 * w, y1 * h].map(|v| v.round() as i32)
+            }
+        }
+    }
+
+    /// A set of slices' shared clip box, in pack pixels: the union of their
+    /// placement boxes padded by [`native_aspect_box`], so a render made for
+    /// the set fills it.
+    pub fn group_box(&self, slices: &[u32]) -> [i32; 4] {
+        let union = slices
+            .iter()
+            .map(|&s| self.placement_box_px(s as usize))
+            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+            .unwrap_or([0; 4]);
+        native_aspect_box(union)
+    }
+
+    /// [`Self::group_box`] in uv.
+    pub fn group_box_uv(&self, slices: &[u32]) -> [f32; 4] {
+        box_uv(self.group_box(slices), self.atlas_width, self.atlas_height)
+    }
+
+    /// Effective human label for the region at `slice`: identity sidecar
     /// override first, pack manifest `label` second.
     pub fn merged_label(&self, slice: usize) -> Option<String> {
-        let layer = self.manifest.layers.get(slice)?;
+        let region = self.manifest.regions.get(slice)?;
         self.identity
             .labels
-            .get(&layer.id)
+            .get(&region.id)
             .cloned()
-            .or_else(|| layer.label.clone())
+            .or_else(|| region.label.clone())
     }
 
     /// §5.13 `identity.setGroups` — merge a delta into the identity sidecar.
     /// Per-key semantics: `Some(members)` sets that group / label,
     /// `None` (JSON `null`) removes it; empty member lists also remove the
-    /// group. Strict: unknown layer ids are prescriptive errors (this is the
-    /// agent/UI self-correction surface). Returns a one-line change summary.
+    /// group. Removing a group the manifest has (declared or a folded tag)
+    /// stores a `[]` tombstone so it stays gone. Strict: unknown region ids are
+    /// prescriptive errors (this is the agent/UI self-correction surface).
+    /// Returns a one-line change summary.
     pub fn apply_identity_delta(
         &mut self,
         groups: Option<BTreeMap<String, Option<Vec<String>>>>,
         labels: Option<BTreeMap<String, Option<String>>>,
     ) -> Result<String> {
         let known_ids = || -> Vec<&str> {
-            self.manifest.layers.iter().map(|l| l.id.as_str()).collect()
+            self.manifest.regions.iter().map(|l| l.id.as_str()).collect()
         };
         let mut summary: Vec<String> = Vec::new();
         if let Some(groups) = groups {
@@ -416,7 +499,7 @@ impl LoadedPack {
                         for m in &members {
                             if !self.id_to_slice.contains_key(m.as_str()) {
                                 bail!(
-                                    "unknown layer id {:?} in group {:?}; layer ids: {:?}",
+                                    "unknown region id {:?} in group {:?}; region ids: {:?}",
                                     m,
                                     gid,
                                     known_ids()
@@ -427,8 +510,13 @@ impl LoadedPack {
                         self.identity.groups.insert(gid, members);
                     }
                     _ => {
-                        if self.identity.groups.remove(&gid).is_some() {
+                        if self.group_to_slices.contains_key(&gid) {
                             summary.push(format!("-group {gid}"));
+                        }
+                        if self.manifest.groups.iter().any(|g| g.id == gid) {
+                            self.identity.groups.insert(gid, Vec::new());
+                        } else {
+                            self.identity.groups.remove(&gid);
                         }
                     }
                 }
@@ -438,7 +526,7 @@ impl LoadedPack {
             for (id, label) in labels {
                 if !self.id_to_slice.contains_key(id.as_str()) {
                     bail!(
-                        "unknown layer id {:?} in labels; layer ids: {:?}",
+                        "unknown region id {:?} in labels; region ids: {:?}",
                         id,
                         known_ids()
                     );
@@ -477,6 +565,23 @@ impl LoadedPack {
     }
 }
 
+/// A tag is membership of the group of that id: union each region's tags into
+/// the manifest's groups, declared groups first, then new ids as first seen.
+fn fold_tags_into_groups(manifest: &mut PackManifest) {
+    let PackManifest { regions, groups, .. } = manifest;
+    for region in regions.iter() {
+        for tag in &region.tags {
+            let at = groups.iter().position(|g| g.id == *tag).unwrap_or_else(|| {
+                groups.push(GroupEntry { id: tag.clone(), members: Vec::new() });
+                groups.len() - 1
+            });
+            if !groups[at].members.contains(&region.id) {
+                groups[at].members.push(region.id.clone());
+            }
+        }
+    }
+}
+
 fn load_identity(path: &Path) -> Result<IdentityFile> {
     if !path.exists() {
         return Ok(IdentityFile::default());
@@ -505,10 +610,10 @@ fn box_uv(b: [i32; 4], pw: u32, ph: u32) -> [f32; 4] {
     ]
 }
 
-/// Mirror of `wzrd.layerpack._bbox_and_centroid`: bbox on the thresholded
+/// Mirror of `wzrd.pack._bbox_and_centroid`: bbox on the thresholded
 /// binary mask (>=128), centroid weighted by pixel value (stabler for soft
 /// masks). Empty mask falls back to full-frame bbox + center, like Python.
-fn geom_from_mask(mask: &[u8], width: u32, height: u32) -> LayerGeom {
+fn geom_from_mask(mask: &[u8], width: u32, height: u32) -> RegionGeom {
     let (w, h) = (width as usize, height as usize);
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
     let (mut wsum, mut cx, mut cy) = (0.0f64, 0.0f64, 0.0f64);
@@ -530,14 +635,14 @@ fn geom_from_mask(mask: &[u8], width: u32, height: u32) -> LayerGeom {
         }
     }
     if x0 == usize::MAX || wsum == 0.0 {
-        return LayerGeom {
+        return RegionGeom {
             centroid_uv: [0.5, 0.5],
             bbox_uv: [0.0, 0.0, 1.0, 1.0],
             source_box_uv: None,
             support_uv: FULL_UV,
         };
     }
-    LayerGeom {
+    RegionGeom {
         centroid_uv: [
             (cx / wsum / width as f64) as f32,
             (cy / wsum / height as f64) as f32,
@@ -557,7 +662,7 @@ fn geom_from_mask(mask: &[u8], width: u32, height: u32) -> LayerGeom {
 pub const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// Box of every non-zero texel in one mask slice, uv, max-exclusive; a
-/// zero-area box for an all-zero mask. See [`LayerGeom::support_uv`].
+/// zero-area box for an all-zero mask. See [`RegionGeom::support_uv`].
 fn support_uv(mask: &[u8], width: u32, height: u32) -> [f32; 4] {
     let w = width as usize;
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
@@ -584,8 +689,151 @@ fn support_uv(mask: &[u8], width: u32, height: u32) -> [f32; 4] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A pack on disk with one fully lit mask per region, loaded. Returns its
+    /// folder for the caller to remove.
+    pub(crate) fn fixture_pack(name: &str, manifest: serde_json::Value) -> (PathBuf, LoadedPack) {
+        let dir = std::env::temp_dir().join(format!("wzrd-pack-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [w, h] = [&manifest["projector_resolution"][0], &manifest["projector_resolution"][1]]
+            .map(|v| v.as_u64().unwrap() as u32);
+        let regions = manifest.get("regions").or_else(|| manifest.get("layers")).unwrap();
+        for region in regions.as_array().unwrap() {
+            image::GrayImage::from_pixel(w, h, image::Luma([255]))
+                .save(dir.join(region["mask"].as_str().unwrap()))
+                .unwrap();
+        }
+        std::fs::write(dir.join("pack.json"), manifest.to_string()).unwrap();
+        let pack = LoadedPack::load(&dir).unwrap();
+        (dir, pack)
+    }
+
+    /// Old pack files load forever: `layers` reads as `regions`. `layer_count`
+    /// was never read (the engine counts the list), so it needs no serde alias:
+    /// this pins that a file carrying it, under either spelling, still loads.
+    #[test]
+    fn old_and_new_pack_keys_load_the_same_regions() {
+        for (list, count) in [("layers", "layer_count"), ("regions", "region_count")] {
+            let (dir, pack) = fixture_pack(
+                &format!("keys-{list}"),
+                serde_json::json!({
+                    "version": 1, "projector_resolution": [8, 4],
+                    list: [{ "id": "a", "mask": "a.png" }, { "id": "b", "mask": "b.png" }],
+                    count: 2
+                }),
+            );
+            std::fs::remove_dir_all(dir).ok();
+            assert_eq!(pack.region_count, 2, "{list}");
+            assert_eq!(pack.manifest.regions[1].id, "b", "{list}");
+        }
+    }
+
+    /// The box-rule vectors shared with Python (`test.py`): both languages
+    /// assert them, so the two implementations can't drift.
+    #[test]
+    fn native_aspect_box_matches_the_shared_vectors() {
+        for (union, expected) in [
+            ([100, 100, 300, 200], [100, 94, 300, 206]),
+            ([0, 0, 1376, 768], [0, 0, 1376, 768]),
+            ([10, 20, 110, 520], [-80, 20, 200, 520]),
+            ([-40, 50, 900, 130], [-40, -109, 900, 290]),
+            ([200, 200, 333, 333], [200, 200, 333, 333]),
+        ] {
+            assert_eq!(native_aspect_box(union), expected, "union {union:?}");
+        }
+    }
+
+    /// A group's box unions each member's `source_box`, else its `bbox` (also
+    /// when the `source_box` is malformed), before the aspect padding.
+    #[test]
+    fn group_box_unions_placement_boxes_with_bbox_fallback() {
+        let (dir, pack) = fixture_pack(
+            "group-box",
+            serde_json::json!({
+                "version": 1, "projector_resolution": [1376, 768],
+                "regions": [
+                    { "id": "a", "mask": "a.png", "bbox": [120, 120, 140, 140], "centroid": [130, 130],
+                      "source_box": [100, 100, 200, 200] },
+                    { "id": "b", "mask": "b.png", "bbox": [250, 110, 300, 190], "centroid": [275, 150] },
+                    { "id": "c", "mask": "c.png", "bbox": [150, 120, 160, 130], "centroid": [155, 125],
+                      "source_box": [900, 900, 10, 10] }
+                ],
+                "groups": [{ "id": "g", "members": ["a", "b", "c"] }]
+            }),
+        );
+        std::fs::remove_dir_all(dir).ok();
+        // Union [100, 100, 300, 200] → the first shared vector.
+        assert_eq!(pack.group_box(&pack.group_to_slices["g"]), [100, 94, 300, 206]);
+        assert_eq!(
+            pack.group_box_uv(&[0]),
+            [100.0 / 1376.0, 100.0 / 768.0, 200.0 / 1376.0, 200.0 / 768.0]
+        );
+    }
+
+    /// G1: tags become groups, unioned with a pack group of the same id.
+    #[test]
+    fn tags_fold_into_groups_unioned_with_declared_ones() {
+        let (dir, pack) = fixture_pack(
+            "fold",
+            serde_json::json!({
+                "version": 1, "projector_resolution": [8, 4],
+                "regions": [
+                    { "id": "a", "mask": "a.png", "tags": ["both", "only_tag"] },
+                    { "id": "b", "mask": "b.png", "tags": ["both"] },
+                    { "id": "c", "mask": "c.png" }
+                ],
+                "groups": [{ "id": "both", "members": ["c", "b"] }]
+            }),
+        );
+        std::fs::remove_dir_all(dir).ok();
+        let members = |id: &str| {
+            pack.merged_groups.iter().find(|g| g.id == id).unwrap().members.clone()
+        };
+        assert_eq!(members("both"), ["c", "b", "a"]);
+        assert_eq!(members("only_tag"), ["a"]);
+    }
+
+    /// G3: a deleted manifest group or folded tag stays gone across a reload
+    /// (a `[]` tombstone), can be re-created, and a group only the sidecar
+    /// held leaves no trace.
+    #[test]
+    fn removing_a_manifest_group_leaves_a_tombstone_that_survives_reload() {
+        let (dir, mut pack) = fixture_pack(
+            "tombstone",
+            serde_json::json!({
+                "version": 1, "projector_resolution": [8, 4],
+                "regions": [
+                    { "id": "a", "mask": "a.png", "tags": ["tag"] },
+                    { "id": "b", "mask": "b.png" }
+                ],
+                "groups": [{ "id": "declared", "members": ["a", "b"] }]
+            }),
+        );
+        let delta = |pairs: &[(&str, Option<Vec<String>>)]| {
+            Some(pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<BTreeMap<_, _>>())
+        };
+        pack.apply_identity_delta(
+            delta(&[("mine", Some(vec!["a".into()])), ("declared", None), ("tag", Some(vec![]))]),
+            None,
+        )
+        .unwrap();
+        pack.apply_identity_delta(delta(&[("mine", None)]), None).unwrap();
+        pack.save_identity().unwrap();
+
+        let stored: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(identity_path(&dir)).unwrap()).unwrap();
+        assert_eq!(stored["groups"], serde_json::json!({ "declared": [], "tag": [] }));
+        let reloaded = LoadedPack::load(&dir).unwrap();
+        assert!(reloaded.merged_groups.is_empty(), "{:?}", reloaded.merged_groups);
+        assert!(reloaded.group_to_slices.is_empty());
+
+        // Setting members again brings it back.
+        pack.apply_identity_delta(delta(&[("declared", Some(vec!["b".into()]))]), None).unwrap();
+        assert_eq!(pack.group_to_slices["declared"], vec![1]);
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     /// C4: a valid `source_box` becomes the region placement rect; an
     /// inverted one is dropped (warned) and region clips fall back to bbox.
@@ -601,7 +849,7 @@ mod tests {
         let manifest = serde_json::json!({
             "version": 1,
             "projector_resolution": [8, 4],
-            "layers": [
+            "regions": [
                 { "id": "a", "mask": "masks/a.png", "bbox": [2, 1, 4, 3], "centroid": [3, 2],
                   "source_box": [0, 0, 6, 4] },
                 { "id": "b", "mask": "masks/b.png", "bbox": [2, 1, 4, 3], "centroid": [3, 2],
@@ -656,8 +904,8 @@ mod tests {
             source_capture: None,
             surface: None,
             surface_lit: None,
-            layers: vec![
-                LayerEntry {
+            regions: vec![
+                RegionEntry {
                     id: "a".into(),
                     mask: "a.png".into(),
                     label: Some("packlabel-a".into()),
@@ -669,7 +917,7 @@ mod tests {
                     parent: None,
                     z: 0,
                 },
-                LayerEntry {
+                RegionEntry {
                     id: "b".into(),
                     mask: "b.png".into(),
                     label: None,
@@ -696,10 +944,10 @@ mod tests {
             mask_atlas: Vec::new(),
             atlas_width: 4,
             atlas_height: 4,
-            layer_count: 2,
+            region_count: 2,
             geoms: Vec::new(),
+            mask_weights: Vec::new(),
             id_to_slice,
-            tag_to_slices: HashMap::new(),
             group_to_slices: HashMap::new(),
             identity: IdentityFile::default(),
             merged_groups: Vec::new(),
@@ -728,13 +976,13 @@ mod tests {
         // Pack label survives where identity has no override.
         assert_eq!(pack.merged_label(0), Some("packlabel-a".to_string()));
 
-        // Null removes the identity group; the pack group's own membership
-        // returns.
+        // Null removes the group outright (a pack group too: see the
+        // tombstone test).
         let mut rm = BTreeMap::new();
         rm.insert("packgroup".to_string(), None);
         rm.insert("canopy".to_string(), None);
         pack.apply_identity_delta(Some(rm), None).unwrap();
-        assert_eq!(pack.group_to_slices["packgroup"], vec![0]);
+        assert!(!pack.group_to_slices.contains_key("packgroup"));
         assert!(!pack.group_to_slices.contains_key("canopy"));
     }
 
@@ -745,7 +993,7 @@ mod tests {
         groups.insert("g".to_string(), Some(vec!["nope".into()]));
         let err = pack.apply_identity_delta(Some(groups), None).unwrap_err();
         let msg = format!("{err:#}");
-        assert!(msg.contains("unknown layer id"), "{msg}");
+        assert!(msg.contains("unknown region id"), "{msg}");
         assert!(msg.contains("\"a\""), "prescriptive: lists known ids — {msg}");
     }
 

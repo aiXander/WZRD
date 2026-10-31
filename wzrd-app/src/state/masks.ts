@@ -73,24 +73,24 @@ function build(img: HTMLImageElement, w: number, h: number, hue: number): MaskAs
 
 export function ensureMasks(pack: PackInfo | null) {
   if (!pack) return;
-  const key = `${pack.pack_dir}|${pack.layers.map((l) => l.mask_path).join(',')}`;
+  const key = `${pack.pack_dir}|${pack.regions.map((r) => r.mask_path).join(',')}`;
   if (key === packKey) return;
   packKey = key;
   assets = {};
   surface = null;
   surfaceLit = null;
   bump();
-  pack.layers.forEach(async (layer, i) => {
+  pack.regions.forEach(async (region, i) => {
     try {
-      const b64 = await readMaskPng(layer.mask_path);
+      const b64 = await readMaskPng(region.mask_path);
       const img = new Image();
       img.src = `data:image/png;base64,${b64}`;
       await img.decode().catch(() => {});
       if (packKey !== key) return;
-      assets[layer.id] = build(img, pack.width, pack.height, hueForIndex(i));
+      assets[region.id] = build(img, pack.width, pack.height, hueForIndex(i));
       bump();
     } catch (e) {
-      console.warn('mask load', layer.id, e);
+      console.warn('mask load', region.id, e);
     }
   });
   // The photographed surface (pack.json `surface`, conventionally surface.png).
@@ -140,7 +140,7 @@ export function useMaskVersion(): number {
 
 /** Topmost region under a uv point. */
 export function pickRegion(pack: PackInfo, u: number, v: number): string | null {
-  const ordered = [...pack.layers].sort((a, b) => a.z - b.z);
+  const ordered = [...pack.regions].sort((a, b) => a.z - b.z);
   for (let i = ordered.length - 1; i >= 0; i--) {
     const a = assets[ordered[i].id];
     if (!a) continue;

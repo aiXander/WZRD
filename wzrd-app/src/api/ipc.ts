@@ -5,12 +5,11 @@
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { call as invoke, listenEvent } from './transport';
 
-export type PackLayer = {
+export type Region = {
   id: string;
   slice: number;
   mask_path: string;
   label: string | null;
-  tags: string[];
   bbox: [number, number, number, number] | null;
   /** The padded box the engine fits a region's clips into (C4); absent → `bbox`. */
   source_box?: [number, number, number, number] | null;
@@ -18,12 +17,20 @@ export type PackLayer = {
   z: number;
 };
 
+/** A named set of regions: manifest groups + old tags + `identity.json`, merged by the engine. */
+export type PackGroup = {
+  id: string;
+  members: string[];
+  /** The members' placement boxes united and padded to a Nano Banana aspect (pack pixels). */
+  source_box?: [number, number, number, number] | null;
+};
+
 export type PackInfo = {
   pack_dir: string;
   width: number;
   height: number;
-  layers: PackLayer[];
-  groups: { id: string; members: string[] }[];
+  regions: Region[];
+  groups: PackGroup[];
   /** The pack carries the bright crop (`surface_lit.png`): the preview can show it. */
   has_surface_lit?: boolean;
 };
@@ -236,7 +243,7 @@ export type ChangeEntry = {
   rev: number;
   ts_ms: number;
   actor: 'ui' | 'agent' | 'system';
-  facet: 'bindings' | 'effects' | 'layers';
+  facet: 'layers' | 'effects' | 'regions';
   summary: string;
 };
 
@@ -244,6 +251,11 @@ export type ChangeEntry = {
 
 export const engineStatus = () => invoke<EngineStatus>('engine_status');
 export const packInfo = () => invoke<PackInfo>('pack_info');
+/** Per-key delta into the pack's `identity.json` (`null` removes); replies with the merged pack. */
+export const identitySet = (delta: {
+  groups?: Record<string, string[] | null>;
+  labels?: Record<string, string | null>;
+}) => invoke<{ pack: PackInfo; epoch: number; rev: number }>('identity_set', delta);
 export const sceneGetState = (leg?: 'live' | 'design') =>
   invoke<{ json: string; leg: string; epoch: number; rev: number }>('scene_get_state', {
     leg: leg ?? null,
@@ -332,16 +344,16 @@ export type LegName = 'live' | 'design';
 export const paramSet = (name: string, value: number, leg?: LegName) =>
   invoke<unknown>('param_set', { name, value, leg: leg ?? null });
 /**
- * §5.5 live per-binding override — pins any scalar param (const or
+ * §5.5 live per-layer override — pins any scalar param (const or
  * driver-bound) without a rebuild; `null` clears it. Persisted in the
  * session sidecar, never written into scene.json. §5.6: per-leg.
  */
 export const paramOverride = (
-  binding: string,
+  layer: string,
   param: string,
   value: number | null,
   leg?: LegName
-) => invoke<unknown>('param_override', { binding, param, value, leg: leg ?? null });
+) => invoke<unknown>('param_override', { layer, param, value, leg: leg ?? null });
 /**
  * §5.4 masters — brightness | speed | saturation | audioListen.
  * §5.6: per-leg; the deck toggle picks which leg your faders drive.
@@ -357,12 +369,12 @@ export const effectUpsert = (name: string, wgsl: string, descriptor: unknown | n
   invoke<unknown>('effect_upsert', { name, wgsl, descriptor });
 export const effectRemove = (name: string) =>
   invoke<unknown>('effect_remove', { name });
-/** Rename a project effect's folder; bindings naming `from` are the caller's to rewrite. */
+/** Rename a project effect's folder; layers naming `from` are the caller's to rewrite. */
 export const effectRename = (from: string, to: string) =>
   invoke<unknown>('effect_rename', { from, to });
 /** Render one design layer alone and save it as its effect's `preview.jpg`. */
-export const effectThumbnail = (binding: string) =>
-  invoke<{ ok: boolean; effect: string; path: string }>('effect_thumbnail', { binding });
+export const effectThumbnail = (layer: string) =>
+  invoke<{ ok: boolean; effect: string; path: string }>('effect_thumbnail', { layer });
 /** `{effect name: JPEG data URL}` for every project effect with a thumbnail. */
 export const effectThumbs = () => invoke<Record<string, string>>('effect_thumbs');
 /** The effect picker's groups (`<effects>/library.json`), or null. */
@@ -399,9 +411,9 @@ export type PreviewParams = {
   /** Surface shine-through 0..1 (replaces the two weights when set): the
    *  engine's physical approximation of the light on the photographed wall. */
   surface?: number;
-  /** Show the pack's bright crop as the wall instead of the darkened surface;
-   *  at surface 1 it shows in full. No such photo in the pack = ignored. */
-  surface_lit?: boolean;
+  /** The wall photo, 0..1: from the darkened surface to the pack's bright crop
+   *  (shown in full at surface 1). No such photo in the pack = stays dark. */
+  surface_lit?: number;
 };
 /**
  * Place the native (lossless, full-rate) preview over a measured layout slot
@@ -447,6 +459,8 @@ export type ProjectEntry = {
   current: boolean;
   /** Under the projects root (vs. a recent scene elsewhere). */
   in_root: boolean;
+  /** A closed show folder directly under the projects root. */
+  deletable: boolean;
 };
 /** The open project + whether its engine runs (and why not). */
 export type ProjectInfo = {
@@ -466,6 +480,8 @@ export const projectOpen = (scenePath: string) =>
   invoke<ProjectInfo>('project_open', { scenePath });
 /** Re-boot the engine on the current scene — crash recovery. */
 export const engineRestart = () => invoke<ProjectInfo>('engine_restart');
+/** Move a closed show's folder to the Trash. */
+export const projectDelete = (scenePath: string) => invoke<void>('project_delete', { scenePath });
 /** Fork the open show into a sibling folder `name` and open the fork
  *  (studio D2): scene, effects, decks, looks, session, alignment, pack;
  *  clips stay referenced. */

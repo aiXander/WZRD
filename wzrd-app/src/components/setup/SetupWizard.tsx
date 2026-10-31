@@ -3,7 +3,7 @@
 // modal, opened from the project menu ("New show…", "Show setup…") and ⚙
 // Setup. It works on its own show (state/setup.ts `project`, default = the
 // open one) and passes `project=` on every hub call; the engine keeps playing
-// the open show. Steps are freely clickable; a step shows ✓ once its assets
+// the open show until the Regions step's Build & open. Steps are freely clickable; a step shows ✓ once its assets
 // are pinned (the hub's `<project>/assets.json`, polled, so an agent's pins
 // show up too). Each step puts its own lock-in button in the footer
 // (common.tsx `StepCommit`, portalled into `CommitSlot`).
@@ -12,7 +12,7 @@ import { useEffect, useState } from 'react';
 import type { ProjectInfo } from '../../api/project';
 import { ensureHub, showName, useHub } from '../../state/hub';
 import { useProjectInfo } from '../../state/projectAssets';
-import { SETUP_STEPS, closeSetup, setSetupStep, useSetup, type SetupStep } from '../../state/setup';
+import { SETUP_STEPS, answerUnsavedPrompt, closeSetup, setSetupStep, useSetup, type SetupStep } from '../../state/setup';
 import { Btn } from '../../ui/primitives';
 import { Modal } from '../../ui/media/Modal';
 import { CommitSlot, Note, Spinner } from './common';
@@ -25,7 +25,40 @@ import { SurfaceStep } from './SurfaceStep';
 /** Mounted once in App.tsx. */
 export function SetupHost() {
   const open = useSetup((s) => s.open);
-  return open ? <SetupWizard /> : null;
+  const unsaved = useSetup((s) => s.unsavedPrompt);
+  return (
+    <>
+      {open && <SetupWizard />}
+      {unsaved && <UnsavedPrompt />}
+    </>
+  );
+}
+
+/** Asked before a new show when the open show's last edit isn't on disk: the
+ *  engine refused it, so there's nothing to save it as. */
+function UnsavedPrompt() {
+  const name = showName();
+  return (
+    <Modal
+      title="Unsaved edit"
+      onClose={() => answerUnsavedPrompt(false)}
+      width={460}
+      height="auto"
+      footer={
+        <div className="flex-1 flex items-center justify-end gap-2">
+          <Btn onClick={() => answerUnsavedPrompt(true)}>Continue without it</Btn>
+          <Btn tone="deck" active onClick={() => answerUnsavedPrompt(false)}>
+            Go back and fix it
+          </Btn>
+        </div>
+      }
+    >
+      <p className="p-4 text-[12px] leading-snug text-fg2">
+        The engine refused your last scene edit{name ? <> in <b className="text-fg">{name}</b></> : null}, so it can't be saved. The saved show is
+        safe, but the new show will open in its place at the end of setup and that edit will be gone.
+      </p>
+    </Modal>
+  );
 }
 
 function stepDone(step: SetupStep, info: ProjectInfo | null): boolean {

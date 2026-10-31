@@ -1,16 +1,16 @@
 //! Image inputs for effects (gig plan C5, roadmap §5.9): the texture behind
-//! a binding's `image` param, sampled in WGSL via `sample_image(uv)`.
+//! a layer's `image` param, sampled in WGSL via `sample_image(uv)`.
 //!
 //! Two sources: a **still** (PNG/JPEG, uploaded once) and a **HAP clip**
 //! (`.mov`, decoded on its own thread). A source is opened once per (plan,
-//! binding) at plan build and owned by the plan, so it travels with the
+//! layer) at plan build and owned by the plan, so it travels with the
 //! plan through the §2.6 promote pointer swap — a clip never reopens or
 //! jumps at TAKE — and a rebuild of the same leg hands it on to the new
 //! plan (`compositor::Carry::Replace`), so a scene edit never reopens it
 //! either. A clip opens with the frame at its playhead already in the
 //! texture, so even a fresh one never shows black or frame 0 first.
 //! Opening never fails the plan: a missing, unreadable or non-HAP file
-//! becomes a per-binding warning and that binding samples transparent
+//! becomes a per-layer warning and that layer samples transparent
 //! black.
 //!
 //! **The staging-ring invariant (§5.9).** Each clip stream owns a ring of

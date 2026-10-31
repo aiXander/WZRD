@@ -34,8 +34,9 @@ kasbah case (share of wall pixels changed: FAL 0.12, Google 0.12–0.16).
   (`VERTEX_API_KEY`, project `GOOGLE_CLOUD_PROJECT` defaulting to
   `gen-lang-client-0837456283`, `location="global"`). Keys are passed
   explicitly: the SDK's env auto-detection would let `GOOGLE_API_KEY` win.
-  Transport retries (408/429/5xx, httpx errors) are the SDK's own
-  `HttpRetryOptions`.
+  408/429/5xx retries are the SDK's `HttpRetryOptions`; connection failures
+  are `netwait` ([mcp-server.md](mcp-server.md), "Network outages"), because
+  the SDK's aiohttp path retries a failed connect only once.
 - `_contents()` — per ref, a `"image_N:"` text part (1-based) then the image
   bytes; prompt last. Refs > 2048 px or not JPEG/PNG/WebP are shrunk and
   re-encoded to JPEG in memory, never on disk.
@@ -122,7 +123,8 @@ added.
 defaults to the one nearest the start frame (a tall region keyframe stays
 tall) instead of a fixed 16:9.
 
-`fal_tools.py` plumbing: `_fal_subscribe` (retry/backoff + keepalive),
+`fal_tools.py` plumbing: `_fal_subscribe` (submit once, poll that request
+through outages, re-submit only on rate limits and 5xx + keepalive),
 `_to_fal_url` (uploads local inputs to FAL's CDN just in time — FAL's workers
 can't read this disk), `_run_fal_tool` (downloads results into the project's
 `generated/`).

@@ -251,7 +251,7 @@ export default function App() {
             // operator's explicit "Adopt".
             const entry = frame.payload as ChangeEntry;
             if (entry.actor === 'ui') break;
-            if (entry.facet === 'layers') {
+            if (entry.facet === 'regions') {
               packInfo()
                 .then((p) => useStore.getState().setPack(p))
                 .catch((e) => console.warn('changes re-sync pack_info:', e));
