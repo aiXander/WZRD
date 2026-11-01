@@ -274,7 +274,7 @@ impl<'a> OpenGpu<'a> {
 }
 
 /// Positional read (`pread` on unix: no shared seek cursor, one syscall).
-fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+pub(crate) fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileExt;

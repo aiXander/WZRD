@@ -108,6 +108,9 @@ pub struct LayerImage {
     /// The texture shows the playhead frame (set in `tick`): passes bind
     /// it only then, so a stream waking from idle never flashes old frames.
     current: bool,
+    /// The deck row this layer is aimed at exactly (a region id or
+    /// `group:<id>`, the app's `targetOfSelect`), for `clip.energy`.
+    target: Option<String>,
 }
 
 impl LayerImage {
@@ -214,6 +217,56 @@ pub struct PassPlan {
     /// The last tick wrote `uniform_bytes` + uploaded them (`upload` was
     /// set) — so `encode_uploads` may patch a slot's bind flag on top.
     uniforms_fresh: bool,
+    /// Every `clip.energy` param of this plan and what feeds it.
+    clip_follows: Vec<PlanFollow>,
+}
+
+/// A `clip.energy` param and the clip on its target (`None` = nothing plays
+/// there, the param reads 0).
+struct PlanFollow {
+    follow: crate::drivers::ClipFollow,
+    source: Option<(usize, Arc<crate::clip_envelope::ClipEnvelope>)>,
+}
+
+/// What a selector is exactly aimed at, as the deck names it.
+fn deck_target(select: &crate::scene::SelectorSpec) -> Option<String> {
+    match (&select.region, &select.group) {
+        (Some(region), _) => Some(region.clone()),
+        (None, Some(group)) if select.merge => Some(format!("group:{group}")),
+        _ => None,
+    }
+}
+
+/// Wire each `clip.energy` param to the clip its target plays. A target the
+/// pack doesn't have is a mistake worth a warning; one that just isn't playing
+/// a clip right now is normal (the operator stopped it).
+fn plan_follows(passes: &[LayerPass], images: &[LayerImage], pack: &LoadedPack, warnings: &mut Vec<String>) -> Vec<PlanFollow> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for pass in passes {
+        // Every region of a layer holds the same driver: one entry per layer.
+        if !seen.insert(pass.layer_id.as_str()) {
+            continue;
+        }
+        for follow in pass.scalars.iter().filter_map(ScalarValue::clip_follow) {
+            let known = match follow.target.strip_prefix("group:") {
+                Some(group) => pack.group_to_slices.contains_key(group),
+                None => pack.manifest.regions.iter().any(|r| r.id == follow.target),
+            };
+            if !known {
+                warnings.push(format!(
+                    "layer {:?}: clip.energy target {:?} isn't a region or group of this pack, it reads 0",
+                    pass.layer_id, follow.target
+                ));
+            }
+            let source = images
+                .iter()
+                .position(|i| i.target.as_deref() == Some(follow.target.as_str()) && i.source().is_clip())
+                .map(|i| (i, crate::clip_envelope::envelope_for(&images[i].path)));
+            out.push(PlanFollow { follow: follow.clone(), source });
+        }
+    }
+    out
 }
 
 /// Byte stride between uniform slots: the larger of the two structs,
@@ -344,6 +397,7 @@ impl PassPlan {
                             duration_sec,
                             step_sec: prev.map_or(0.0, |i| i.step_sec),
                             current,
+                            target: deck_target(&layer.select),
                         });
                         Some((images.len() - 1, param.place, encoding, size))
                     }
@@ -476,6 +530,7 @@ impl PassPlan {
         // buffer); per-frame ticks then rewrite only what draws.
         gpu.queue.write_buffer(&uniforms, 0, &uniform_bytes);
         let drawn = vec![false; images.len()];
+        let clip_follows = plan_follows(&passes, &images, pack, &mut warnings);
         Ok(Self {
             layer_passes: passes,
             picks,
@@ -486,6 +541,7 @@ impl PassPlan {
             clips_ready: true,
             draws_clips: false,
             uniforms_fresh: false,
+            clip_follows,
             drawn,
             uniforms,
             uniform_bytes,
@@ -594,6 +650,13 @@ impl PassPlan {
         self.clips_ready = ready;
         self.draws_clips = draws_clips;
         self.uniforms_fresh = upload;
+
+        for f in &self.clip_follows {
+            let value = f.source.as_ref().map_or(0.0, |(i, envelope)| {
+                envelope.at(f.follow.feature, self.images[*i].playhead(self.clock_sec))
+            });
+            f.follow.set(value);
+        }
 
         if !upload {
             return;
@@ -1346,6 +1409,90 @@ pub(crate) mod tests {
                "effect":"videoClip","params":{{"image":{{"clip":{clip:?},{image}}}}}}}]}}"#
         ))
         .unwrap()
+    }
+
+    /// `clip.energy` reads the curve at the source layer's own playhead (a rate
+    /// shows up as time running faster), keeps going while the source is muted,
+    /// and reads 0 with nothing on its target. A target the pack doesn't have
+    /// also warns; a stopped clip is normal and doesn't.
+    #[test]
+    fn clip_energy_follows_the_targets_playhead() {
+        let Some(mut gpu) = test_gpu() else {
+            eprintln!("no BC-capable adapter — skipping");
+            return;
+        };
+        let pack = test_pack();
+        let registry = EffectRegistry::new(None);
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = |t: f32| FrameContext {
+            elapsed_sec: t,
+            bpm: 120.0,
+            beat_offset: 0.0,
+            audio: &audio,
+            sliders: &sliders,
+            audio_listen: 1.0,
+        };
+        let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hap.mov");
+        let scene = |target: &str, source: Option<f32>| {
+            let source = source.map_or(String::new(), |rate| {
+                format!(
+                    r#"{{"id":"c","select":{{"region":"a"}},"effect":"videoClip","params":{{"image":{{"clip":{clip:?},"rate":{rate}}}}}}},"#
+                )
+            });
+            SceneFile::parse(&format!(
+                r#"{{"version":1,"pack":"pack","layers":[{source}{{"id":"f","select":{{"region":"a"}},"effect":"flash",
+                   "params":{{"envelope":{{"driver":"clip.energy","target":"{target}"}}}}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let dir = Path::new("/");
+        let envelope = crate::clip_envelope::envelope_for(&clip);
+        let start = std::time::Instant::now();
+        while !envelope.is_ready() {
+            assert!(start.elapsed().as_secs() < 10, "scan never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut build = |s: SceneFile| PassPlan::build(&mut gpu, &pack, &s, &registry, dir, Carry::Fresh).unwrap();
+        let mut normal = build(scene("a", Some(1.0)));
+        let mut fast = build(scene("a", Some(2.0)));
+        let mut silent = build(scene("a", None));
+        let mut wrong = build(scene("nope", Some(1.0)));
+        drop(build);
+        let read = |plan: &PassPlan, ctx: &FrameContext| {
+            let pass = plan.layer_passes.iter().find(|p| p.layer_id == "f").unwrap();
+            pass.scalars[pass.scalar_names.iter().position(|n| n == "envelope").unwrap()].eval(ctx)
+        };
+        let mut distinct = std::collections::HashSet::new();
+        for t in [0.25f32, 0.5, 0.75] {
+            normal.tick(&gpu, &ctx(2.0 * t), &overrides, true);
+            fast.tick(&gpu, &ctx(t), &overrides, true);
+            let (a, b) = (read(&normal, &ctx(2.0 * t)), read(&fast, &ctx(t)));
+            assert!((a - b).abs() < 1e-5, "at {t}: rate 1 reads {a}, rate 2 reads {b}");
+            distinct.insert((a * 1e4) as i32);
+        }
+        assert!(distinct.len() > 1, "not vacuous: the curve moves over the clip");
+
+        // A full-clip loop's raw playhead keeps counting past the clip's end
+        // (2 s here): the second time round reads the same as the first.
+        normal.tick(&gpu, &ctx(0.5), &overrides, true);
+        let first = read(&normal, &ctx(0.5));
+        normal.tick(&gpu, &ctx(4.5), &overrides, true);
+        assert!((first - read(&normal, &ctx(4.5))).abs() < 1e-5, "looped: {first} vs {}", read(&normal, &ctx(4.5)));
+
+        // Muted: its stream doesn't decode, the curve still moves on.
+        overrides.set("c", LAYER_MUTE, 1.0);
+        normal.tick(&gpu, &ctx(0.25), &overrides, true);
+        let muted = read(&normal, &ctx(0.25));
+        overrides.clear("c", LAYER_MUTE);
+        normal.tick(&gpu, &ctx(0.25), &overrides, true);
+        assert_eq!(muted, read(&normal, &ctx(0.25)));
+
+        silent.tick(&gpu, &ctx(0.5), &overrides, true);
+        assert_eq!(read(&silent, &ctx(0.5)), 0.0);
+        assert!(silent.warnings.is_empty(), "{:?}", silent.warnings);
+        wrong.tick(&gpu, &ctx(0.5), &overrides, true);
+        assert_eq!(read(&wrong, &ctx(0.5)), 0.0);
+        assert!(wrong.warnings.iter().any(|w| w.contains("nope")), "{:?}", wrong.warnings);
     }
 
     /// A deck clip's `restart` + trim: triggered, it starts at its in point

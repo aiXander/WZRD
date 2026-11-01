@@ -1,0 +1,11 @@
+{
+  "description": "clips-7 plus one clip.energy driver per clip: what a generator following footage adds (a table lookup per param per tick; the curve scan runs off the render thread).",
+  "scene": "../scenes/clip-energy.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "gate": {
+    "steady": true,
+    "stale": "zero",
+    "media": "clips"
+  }
+}

@@ -101,6 +101,8 @@ WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json pnpm tauri dev
 # WZRD_SCENE is optional: without it the app opens the most recent project; switch
 # projects / restart the engine from the TopBar project menu.
 # Test projects with HAP clips: uv run python wzrd-app/scripts/fixture_projects.py
+# `pnpm tauri dev` only rebuilds on src-tauri/ edits: after a render-core-only change the app keeps the old engine
+# (silent until a scene hits the difference). `touch wzrd-app/src-tauri/src/lib.rs` rebuilds + restarts it.
 # Output window starts OFF (TopBar OUTPUT pill turns it on). WZRD_OUTPUT=window | display:<idx>
 # (or WZRD_DISPLAY=<idx>) turns it on at boot — AFK/fps runs need this.
 # Runs the engine WITH OSC enabled; audio.* layers stay at defaults until the audio server is up.

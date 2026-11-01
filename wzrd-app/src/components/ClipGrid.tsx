@@ -17,23 +17,26 @@
 // Finder files dropped on a row (or a slot of it) import there: anything not
 // playable converts to HAP beside its source, a batch fills consecutive slots.
 // The slot shows "converting" until its file lands. Right-click a slot for the
-// clip's own settings (`ClipSettingsPanel.tsx`).
+// clip's own settings (`ClipSettingsPanel.tsx`). A row's ✦ tile adds a generator:
+// a slot running a shader that makes its own picture, played like any clip.
 //
 // Perform shows a plain row label. Prepare passes `header`, which makes the label
 // the room's list of targets and layers (`TargetHeader.tsx`), and `after`, its
 // row for layers that have no target.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { libraryIncoming, libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
 import type { PackInfo } from '../api/ipc';
-import { bindClip, clipsByTarget, stopClip } from '../state/clips';
+import { bindClip, bindGenerator, clipsByTarget, stopClip } from '../state/clips';
 import {
   UNASSIGNED,
   absClip,
   activeDeck,
+  addGenerator,
   addToDeck,
   createDeck,
   deleteDeck,
+  duplicateGenerator,
   importFiles,
   loadDecks,
   moveDeck,
@@ -50,10 +53,12 @@ import {
 } from '../state/decks';
 import { showName, useHub, useJobsFeed } from '../state/hub';
 import { getMask, useMaskVersion } from '../state/masks';
-import { groupTarget, hueForIndex, prettify, regionName, targetGroup, targetName } from '../state/scene';
+import { useEffectLibrary } from '../state/effectLibrary';
+import { groupTarget, hueForIndex, needsClip, prettify, regionName, targetGroup, targetName } from '../state/scene';
 import { useStore } from '../state/store';
-import { startPathDrag, usePathDrop } from '../ui/media/pathDrag';
+import { EFFECT_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { useFileDrop, type DropPoint } from '../ui/media/useFileDrop';
+import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { ClipSettingsPanel } from './ClipSettingsPanel';
 import { GroupChip } from './LayerStack';
 
@@ -64,13 +69,19 @@ const DECK_DRAG = 'deck:';
 let incomingDrag: LibraryItem | null = null;
 
 /** Drop a dragged slot or incoming render on a row, or at a slot of it. */
+/** Prepare's handler for an effect card dropped on a row. Elsewhere rows take no effects. */
+const EffectDrop = createContext<((target: string, effect: string) => void) | null>(null);
+
 function useSlotDrop(row: string, at?: number) {
+  const onEffect = useContext(EffectDrop);
   return usePathDrop(
     (paths) => {
-      if (incomingDrag) addToDeck([incomingDrag], row, at);
+      if (paths[0].startsWith(EFFECT_DRAG)) onEffect?.(row, paths[0].slice(EFFECT_DRAG.length));
+      else if (incomingDrag) addToDeck([incomingDrag], row, at);
       else moveSlot(paths[0], row, at);
     },
-    (paths) => paths.filter((p) => !p.startsWith(DECK_DRAG))
+    (paths) =>
+      paths.filter((p) => (p.startsWith(EFFECT_DRAG) ? onEffect != null && row !== UNASSIGNED : !p.startsWith(DECK_DRAG)))
   );
 }
 
@@ -124,7 +135,18 @@ function useConversions(): Record<string, Job> {
   }, [jobs]);
 }
 
-export function ClipGrid({ compact = false, header, after }: { compact?: boolean; header?: RowHeader; after?: React.ReactNode }) {
+export function ClipGrid({
+  compact = false,
+  header,
+  after,
+  onEffectDrop,
+}: {
+  compact?: boolean;
+  header?: RowHeader;
+  after?: React.ReactNode;
+  /** An effect card was dropped on a row (or a slot on it). */
+  onEffectDrop?: (target: string, effect: string) => void;
+}) {
   const pack = useStore((s) => s.pack);
   const designJson = useStore((s) => s.sceneJson);
   const liveJson = useStore((s) => s.liveSceneJson);
@@ -159,6 +181,7 @@ export function ClipGrid({ compact = false, header, after }: { compact?: boolean
 
   const inDeck = new Set(Object.values(deck.rows).flatMap((ss) => ss.filter(Boolean).map((s) => s!.path)));
   return (
+    <EffectDrop.Provider value={onEffectDrop ?? null}>
     <div data-deck-grid="" className={'relative flex flex-col min-h-0 h-full' + (fileOverGrid ? ' ring-1 ring-inset ring-deck/50' : '')}>
       {fileOffRow && (
         <div className="absolute right-2 bottom-2 z-10 px-2 py-1 rounded-md bg-raised border border-line2 text-[10px] text-fg2 pointer-events-none">
@@ -170,7 +193,7 @@ export function ClipGrid({ compact = false, header, after }: { compact?: boolean
       <div className="flex-1 min-h-0 overflow-auto">
         {inDeck.size === 0 && (
           <div className="px-3 py-2 text-[11px] text-fg3 leading-snug">
-            This deck is empty. Drop video files from Finder onto a row, add renders from Studio (“+ Deck”), or drag one in from the incoming strip.
+            This deck is empty. Drop video files from Finder onto a row, add renders from Studio (“+ Deck”), drag one in from the incoming strip, or add a shader with a row’s ✦.
           </div>
         )}
         {rows.map((row) => {
@@ -194,6 +217,7 @@ export function ClipGrid({ compact = false, header, after }: { compact?: boolean
         {after}
       </div>
     </div>
+    </EffectDrop.Provider>
   );
 }
 
@@ -210,7 +234,7 @@ function useSlotInfo(doc: ReturnType<typeof useDecks.getState>['doc']): Record<s
     doc?.decks.forEach((d) =>
       Object.values(d.rows).forEach((ss) =>
         ss.forEach((s) => {
-          if (!s) return;
+          if (!s || s.generator) return;
           paths.add(s.path);
           // The source's thumbnail stands in until its HAP lands.
           if (s.source) paths.add(s.source);
@@ -466,6 +490,7 @@ function TargetRow({
             <EmptySlot key={`empty-${i}`} row={row.id} at={i} compact={compact} />
           )
         )}
+        <AddGenerator row={row.id} compact={compact} />
       </div>
     </div>
   );
@@ -487,6 +512,31 @@ export function TargetGlyph({ row, pack, big }: { row: Row; pack: PackInfo | nul
         WebkitMaskSize: '100% 100%',
       }}
     />
+  );
+}
+
+/** Add a generator to a row: any shader that makes its own picture. */
+function AddGenerator({ row, compact }: { row: string; compact: boolean }) {
+  const catalog = useStore((s) => s.catalog);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const names = Object.keys(catalog)
+    .filter((n) => !needsClip(catalog[n]))
+    .sort((a, b) => (catalog[a].kind === catalog[b].kind ? a.localeCompare(b) : catalog[a].kind === 'user' ? -1 : 1));
+  const items: MenuItem[] = [
+    { heading: 'Add a generator' },
+    ...names.map((n) => ({ label: prettify(n), title: catalog[n].description, onClick: () => void addGenerator(n, row) })),
+  ];
+  return (
+    <>
+      <button
+        onClick={(e) => setMenu({ x: e.clientX, y: e.clientY })}
+        title="Add a generator: a shader that makes its own picture, played like a clip"
+        className={'shrink-0 rounded-md border border-dashed border-line text-fg4 hover:text-fg hover:border-line2 ' + (compact ? 'w-[24px] h-[40px] text-[11px]' : 'w-[30px] h-[64px] text-[13px]')}
+      >
+        ✦
+      </button>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={items} onClose={() => setMenu(null)} />}
+    </>
   );
 }
 
@@ -533,7 +583,11 @@ function SlotTile({
   const toast = useStore((s) => s.toast);
   const tile = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const name = info?.name ?? slot.path.split('/').pop();
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const generator = slot.generator ?? null;
+  const generatorThumb = useEffectLibrary((s) => (generator ? s.thumbs[generator] : undefined));
+  const effectGone = useStore((s) => generator != null && !s.catalog[generator]);
+  const name = generator ? `✦ ${prettify(generator)}` : info?.name ?? slot.path.split('/').pop();
   // A job that just finished counts until the deck poll (2 s) sees its file.
   const justDone = conversion?.status === 'done' && Date.now() / 1000 - (conversion.ended ?? 0) < 5;
   const converting = missing && (conversion?.status === 'running' || conversion?.status === 'queued' || justDone);
@@ -543,9 +597,11 @@ function SlotTile({
   }, [missing, justDone]);
   const failed = missing && !converting && !!conversion && conversion.status !== 'done' && !!slot.source;
   const thumb = !missing ? info?.thumb : converting || failed ? sourceInfo?.thumb : null;
+  const thumbUrl = generator ? generatorThumb : thumb ? mediaUrl(thumb) : null;
   const speed = slot.settings?.rate;
   const title = [
     name,
+    generator ? (effectGone ? 'THIS SHADER IS NO LONGER IN THE SHOW' : 'Generator: a shader, no file on disk') : null,
     [info?.tool, info?.created?.replace('T', ' ').slice(0, 16), info?.score != null ? `score ${info.score}` : null]
       .filter(Boolean)
       .join(' · ') || null,
@@ -563,7 +619,7 @@ function SlotTile({
       : onDesign
       ? 'click: stop on DESIGN · drag: move'
       : `click: play on this ${noun(target)} in DESIGN · drag: move`,
-    'right-click: clip settings',
+    generator ? 'right-click: duplicate' : 'right-click: clip settings',
   ]
     .filter(Boolean)
     .join('\n');
@@ -581,6 +637,13 @@ function SlotTile({
         })
       }
       onClick={() => {
+        if (generator) {
+          if (effectGone) return toast(`${prettify(generator)} is no longer in this show`, 'warn');
+          if (!target) return toast('Drag this generator onto a region or group row first', 'warn');
+          if (onDesign) stopClip(target, slot.path);
+          else bindGenerator(slot.path, generator, slot.params ?? {}, target);
+          return;
+        }
         if (converting) return toast('Still converting to HAP', 'info');
         if (failed) return void retryConversion(slot.source!);
         if (missing) return void relinkMissing();
@@ -590,7 +653,8 @@ function SlotTile({
       }}
       onContextMenu={(e) => {
         e.preventDefault();
-        setSettingsOpen(true);
+        if (generator) setMenu({ x: e.clientX, y: e.clientY });
+        else setSettingsOpen(true);
       }}
       title={title}
       aria-pressed={onDesign}
@@ -611,16 +675,16 @@ function SlotTile({
           : 'border-line hover:border-line2')
       }
     >
-      {thumb ? (
+      {thumbUrl ? (
         <img
-          src={mediaUrl(thumb)}
+          src={thumbUrl}
           alt=""
           draggable={false}
           className={'absolute inset-0 w-full h-full object-cover ' + (onDesign || onLive ? '' : 'opacity-60 group-hover:opacity-90')}
         />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center text-[9px] text-fg4 bg-panel2 px-1 text-center">
-          {missing && !converting && !failed ? '⚠ missing' : converting || failed ? '' : 'no preview'}
+          {effectGone ? '⚠ shader gone' : missing && !converting && !failed ? '⚠ missing' : converting || failed ? '' : 'no preview'}
         </div>
       )}
       {(converting || failed) && (
@@ -649,12 +713,15 @@ function SlotTile({
           removeSlot(slot.path);
         }}
         className="absolute top-0 right-0 w-4 h-4 text-[10px] leading-none bg-black/70 text-fg3 hidden group-hover:block hover:text-bad"
-        title="Remove from this deck (the file stays in the library)"
+        title={generator ? 'Remove from this deck (the shader stays in the show)' : 'Remove from this deck (the file stays in the library)'}
       >
         ✕
       </button>
       {!compact && <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate">{name}</span>}
     </div>
+    {menu && generator && (
+      <ContextMenu x={menu.x} y={menu.y} items={[{ label: 'Duplicate', title: 'Another slot with the same dials, to tune as a second look', onClick: () => void duplicateGenerator(slot.path) }]} onClose={() => setMenu(null)} />
+    )}
     {settingsOpen && (
       <ClipSettingsPanel slot={slot} info={info} row={row} anchor={tile.current} onClose={() => setSettingsOpen(false)} />
     )}

@@ -146,7 +146,7 @@ pub fn run(scene_dir: &Path, roots: &[PathBuf], scene: Option<&str>) -> Result<V
     let mut doc = decks::read_in(scene_dir)?["doc"].take();
     for deck in doc["decks"].as_array().into_iter().flatten() {
         for slot in deck["rows"].as_object().into_iter().flat_map(|r| r.values()).flat_map(|v| v.as_array()).flatten() {
-            let Some(p) = slot["path"].as_str() else { continue };
+            let Some(p) = slot["path"].as_str().filter(|_| !decks::is_generator(slot)) else { continue };
             if !Path::new(p).exists() {
                 let m = want.entry(p.to_string()).or_default();
                 m.id = m.id.take().or_else(|| slot["id"].as_str().map(str::to_string));

@@ -47,8 +47,16 @@ Needs the engine running locally (Tauri shell or headless render-core with
   plays one member at a time (`random_static` = one pick at load, no rate).
 - Drivers: `clock.bars(n)`, `clock.beats(n)`, `clock.phase(rate)`,
   `clock.time`, `audio.band(low|mid|high)`, `audio.onset(band, decay)`,
-  `ui.slider(name, default)`; or a constant. Tempo is the scene's static
-  `transport.bpm`; musical energy comes through `audio.*`.
+  `ui.slider(name, default)`, `clip.energy(target, feature)`; or a constant.
+  Tempo is the scene's static `transport.bpm`; musical energy comes through
+  `audio.*`.
+- `{"driver": "clip.energy", "target": "region_1", "feature": "level"}` makes a
+  dial follow another row's clip: `level` is its brightness normalized to that
+  clip's peak, `warmth` how red it is (1 = embers, 0 = gold or white). `target`
+  is a region id or `group:<id>`. It reads that layer's real playhead, so it
+  can't drift; 0 with no clip on the target (and for the first seconds, while a
+  new clip's curve is scanned). Use this to tie a shader to footage, never a
+  second copy of the clip in an `image` input.
 - Built-in effects: `tint`, `hueCycle`, `flash`, `wobble`, `videoClip`; plus
   project-local ones (see the effects list in the context read).
 - `"range": [from, to]` on any driver sweeps the param between the two as
@@ -110,10 +118,18 @@ them in its `effects/` folder; a project only sees what's in that folder
 library needs `cp -R library/effects/<name> <project>/effects/`. Same layer
 shape, `"effect": "kaleido"`, plus its dials.
 
+## Generators: shaders that make their own picture
+
+An effect with no clip `image` input is a generator. The operator plays one from
+a deck slot like a clip (✦ on a row): slot `{"path": "generator:<id>",
+"generator": "<effect>", "params": {...}}`, its layer `gen_<id>`, one per row
+with the clips. They don't appear in the effect picker. So after writing one,
+tell the operator to add it from the row's ✦, and leave it out of `upsert_layer`
+unless they asked to see it now.
+
 ## Writing a WGSL effect
 
-Load skill `shader-craft` first: what makes an effect slow here and what makes
-it look rich. `upsert_effect(name, wgsl, descriptor)` — the body implements
+`upsert_effect(name, wgsl, descriptor)` — the body implements
 `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>` returning premultiplied,
 additive RGBA (black = no light). Available: `state.*` (time, bar/beat phase,
 bpm, audio bands/onsets — already scaled by the operator's audio master),

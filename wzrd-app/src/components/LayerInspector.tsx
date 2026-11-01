@@ -14,6 +14,7 @@ import { useStore, type EffectInput } from '../state/store';
 import { Btn, InlineEdit, Seg } from '../ui/primitives';
 import { EdgeFade } from './EdgeFade';
 import { EffectPicker } from './EffectPicker';
+import { isGeneratorLayer } from '../state/clips';
 import { LayerParams, toHex } from './LayerParams';
 
 /** Scene params for an effect's inputs, keeping values `prev` already has. */
@@ -50,6 +51,28 @@ type MembersMode = 'each' | 'merge' | 'random_each' | 'random_static';
 /** A layer always has an effect; this built-in is "no effect": the clip as is. */
 const PLAIN_CLIP = 'videoClip';
 
+/** Put another effect on a layer: what the operator moved carries over, the rest
+ *  starts at the new effect's defaults. */
+export function switchLayerEffect(id: string, name: string) {
+  const { catalog } = useStore.getState();
+  commitSceneMutationNow((s) => {
+    const b = (s.layers ?? []).find((x: Layer) => x.id === id);
+    if (!b) return s;
+    const was = b.params ?? {};
+    const kept = name === PLAIN_CLIP ? was : movedDials(was, catalog[b.effect]?.inputs ?? []);
+    const inputs = catalog[name]?.inputs ?? [];
+    // An effect that reads the surface by itself isn't a clip player: a clip kept
+    // from the old effect would replace its photo.
+    if (inputs.some((i) => i.type === 'image' && i.default != null)) delete kept.image;
+    b.effect = name;
+    b.params = defaultsFor(inputs, kept);
+    // Drop params the new effect doesn't declare — the engine rejects them.
+    const declared = new Set(inputs.map((i) => i.name));
+    for (const k of Object.keys(b.params)) if (!declared.has(k)) delete b.params[k];
+    return s;
+  });
+}
+
 export function LayerInspector({
   layer,
   layers,
@@ -71,22 +94,7 @@ export function LayerInspector({
   function pick(name: string) {
     if (!layer) return onCreate(name);
     const next = name === current ? PLAIN_CLIP : name;
-    if (next !== current) switchEffect(layer.id, next);
-  }
-
-  function switchEffect(id: string, name: string) {
-    commitSceneMutationNow((s) => {
-      const b = (s.layers ?? []).find((x: Layer) => x.id === id);
-      if (!b) return s;
-      const was = b.params ?? {};
-      const kept = name === PLAIN_CLIP ? was : movedDials(was, catalog[b.effect]?.inputs ?? []);
-      b.effect = name;
-      b.params = defaultsFor(catalog[name]?.inputs ?? [], kept);
-      // Drop params the new effect doesn't declare — the engine rejects them.
-      const declared = new Set((catalog[name]?.inputs ?? []).map((i) => i.name));
-      for (const k of Object.keys(b.params)) if (!declared.has(k)) delete b.params[k];
-      return s;
-    });
+    if (next !== current) switchLayerEffect(layer.id, next);
   }
 
   // An effect with an `image` input samples transparent until a clip is bound,
@@ -101,7 +109,13 @@ export function LayerInspector({
       {layer ? <LayerHeader layer={layer} layers={layers} /> : empty}
 
       <div className="flex-1 min-h-[96px] overflow-auto px-3 py-2">
-        <EffectPicker current={current} onPick={pick} />
+        {layer && isGeneratorLayer(layer.id) ? (
+          <div className="text-[11px] leading-snug text-fg3">
+            <span className="font-semibold text-fg2">{current ? prettify(current) : 'Generator'}</span> is playing from its deck slot. Its dials are below and stay with the slot; click the slot to stop it.
+          </div>
+        ) : (
+          <EffectPicker current={current} onPick={pick} />
+        )}
         {layer && !current && <div className="mt-1.5 text-[11px] text-fg3">Inline WGSL effect — edit it under Code.</div>}
       </div>
 

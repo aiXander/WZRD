@@ -1,0 +1,227 @@
+{
+  "version": 1,
+  "pack": "../../../test_results/layerpack/pack",
+  "transport": {
+    "bpm": 120
+  },
+  "bindings": [
+    {
+      "id": "clip_00",
+      "select": {
+        "id": "main_facade"
+      },
+      "effect": "videoClip",
+      "params": {
+        "image": {
+          "clip": "../.media/clip_0.mov"
+        },
+        "gain": 0.6
+      }
+    },
+    {
+      "id": "clip_01",
+      "select": {
+        "id": "left_tower"
+      },
+      "effect": "videoClip",
+      "params": {
+        "image": {
+          "clip": "../.media/clip_1.mov"
+        },
+        "gain": 0.6
+      }
+    },
+    {
+      "id": "clip_02",
+      "select": {
+        "id": "right_wing"
+      },
+      "effect": "videoClip",
+      "params": {
+        "image": {
+          "clip": "../.media/clip_2.mov"
+        },
+        "gain": 0.6
+      }
+    },
+    {
+      "id": "clip_03",
+      "select": {
+        "id": "base_wall"
+      },
+      "effect": "videoClip",
+      "params": {
+        "image": {
+          "clip": "../.media/clip_3.mov"
+        },
+        "gain": 0.6
+      }
+    },
+    {
+      "id": "clip_04",
+      "select": {
+        "id": "background"
+      },
+      "effect": "videoClip",
+      "params": {
+        "image": {
+          "clip": "../.media/clip_0.mov"
+        },
+        "gain": 0.6
+      }
+    },
+    {
+      "id": "clip_05",
+      "select": {
+        "id": "main_facade"
+      },
+      "effect": "videoClip",
+      "params": {
+        "image": {
+          "clip": "../.media/clip_1.mov"
+        },
+        "gain": 0.6
+      }
+    },
+    {
+      "id": "clip_06",
+      "select": {
+        "id": "left_tower"
+      },
+      "effect": "videoClip",
+      "params": {
+        "image": {
+          "clip": "../.media/clip_2.mov"
+        },
+        "gain": 0.6
+      }
+    },
+    {
+      "id": "follow_0",
+      "select": {
+        "id": "main_facade"
+      },
+      "effect": "flash",
+      "params": {
+        "envelope": {
+          "driver": "clip.energy",
+          "target": "main_facade",
+          "range": [
+            0,
+            0.2
+          ]
+        },
+        "color": "#ffb060"
+      }
+    },
+    {
+      "id": "follow_1",
+      "select": {
+        "id": "left_tower"
+      },
+      "effect": "flash",
+      "params": {
+        "envelope": {
+          "driver": "clip.energy",
+          "target": "left_tower",
+          "range": [
+            0,
+            0.2
+          ]
+        },
+        "color": "#ffb060"
+      }
+    },
+    {
+      "id": "follow_2",
+      "select": {
+        "id": "right_wing"
+      },
+      "effect": "flash",
+      "params": {
+        "envelope": {
+          "driver": "clip.energy",
+          "target": "right_wing",
+          "range": [
+            0,
+            0.2
+          ]
+        },
+        "color": "#ffb060"
+      }
+    },
+    {
+      "id": "follow_3",
+      "select": {
+        "id": "base_wall"
+      },
+      "effect": "flash",
+      "params": {
+        "envelope": {
+          "driver": "clip.energy",
+          "target": "base_wall",
+          "range": [
+            0,
+            0.2
+          ]
+        },
+        "color": "#ffb060"
+      }
+    },
+    {
+      "id": "follow_4",
+      "select": {
+        "id": "background"
+      },
+      "effect": "flash",
+      "params": {
+        "envelope": {
+          "driver": "clip.energy",
+          "target": "background",
+          "range": [
+            0,
+            0.2
+          ]
+        },
+        "color": "#ffb060"
+      }
+    },
+    {
+      "id": "follow_5",
+      "select": {
+        "id": "main_facade"
+      },
+      "effect": "flash",
+      "params": {
+        "envelope": {
+          "driver": "clip.energy",
+          "target": "main_facade",
+          "range": [
+            0,
+            0.2
+          ]
+        },
+        "color": "#ffb060"
+      }
+    },
+    {
+      "id": "follow_6",
+      "select": {
+        "id": "left_tower"
+      },
+      "effect": "flash",
+      "params": {
+        "envelope": {
+          "driver": "clip.energy",
+          "target": "left_tower",
+          "range": [
+            0,
+            0.2
+          ]
+        },
+        "color": "#ffb060"
+      }
+    }
+  ],
+  "post": []
+}

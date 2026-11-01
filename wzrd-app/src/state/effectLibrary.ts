@@ -9,6 +9,7 @@
 // both refuse while the LIVE leg plays the effect (live is never rewritten
 // from here), and rename rewrites the design layers that use it.
 
+import { renameGenerators } from './decks';
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import {
@@ -221,6 +222,7 @@ export async function renameEffect(from: string, display: string) {
   edit((d) => {
     for (const g of d.groups) g.effects = g.effects.map((e) => (e === from ? to : e));
   });
+  void renameGenerators(from, to);
   await refreshCatalogAndFiles();
 }
 

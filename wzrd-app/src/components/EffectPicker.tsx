@@ -1,11 +1,14 @@
-// The inspector's effect cards, structured: a "New" section (project effects
+// The inspector's effect cards — effects that change a clip; shaders that make
+// their own picture are generators and live in the deck (`needsClip`). Structured: a "New" section (project effects
 // no group lists yet — where agent-authored shaders land), the operator's
 // named, foldable groups, then the unfiled built-ins. Right-click a card for
 // Rename / Update thumbnail / Make current settings default / Move to / Delete, a group header for Rename /
-// Delete; cards also drag onto any section. State + disk: state/effectLibrary.ts.
+// Delete; cards drag onto a section to file them, or onto a deck row to put them
+// on that target (the same as clicking the row, then the card; Prepare's
+// `dropEffect`). State + disk: state/effectLibrary.ts.
 
 import { useCallback, useEffect, useState } from 'react';
-import { prettify } from '../state/scene';
+import { needsClip as effectNeedsClip, prettify } from '../state/scene';
 import { useStore, type CostBand } from '../state/store';
 import {
   createGroup,
@@ -24,9 +27,8 @@ import {
 } from '../state/effectLibrary';
 import { searchEffects } from '../state/effectSearch';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
+import { EFFECT_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { Btn } from '../ui/primitives';
-
-const DRAG_TYPE = 'application/x-wzrd-effect';
 
 type Section = { id: string; name: string; effects: string[]; collapsed: boolean; fixed: boolean; accent?: boolean };
 type Menu = { x: number; y: number; items: MenuItem[] };
@@ -38,10 +40,11 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
   const [menu, setMenu] = useState<Menu | null>(null);
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
   const [renamingEffect, setRenamingEffect] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const closeMenu = useCallback(() => setMenu(null), []);
-  const needsClip = (name: string) => catalog[name]?.inputs.some((i) => i.type === 'image' && i.default == null) ?? false;
+  const needsClip = (name: string) => effectNeedsClip(catalog[name]);
+  // A layer already running a generator keeps its card, so it can be seen and turned off.
+  const shown = (name: string) => needsClip(name) || name === current;
 
   // Effects get measured in the background, so catch their cost cues as they land.
   const unmeasured = Object.values(catalog).some((e) => e.kind === 'user' && !e.costBand);
@@ -54,14 +57,14 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
   const filed = new Set(doc?.groups.flatMap((g) => g.effects) ?? []);
   const unfiled = (kind: 'user' | 'builtin') =>
     Object.keys(catalog)
-      .filter((n) => catalog[n].kind === kind && !filed.has(n))
+      .filter((n) => catalog[n].kind === kind && !filed.has(n) && shown(n))
       .sort((a, b) => a.localeCompare(b));
   const sections: Section[] = [
     { id: 'new', name: 'New', effects: unfiled('user'), collapsed: !!doc?.newCollapsed, fixed: true, accent: true },
     ...(doc?.groups ?? []).map((g) => ({
       id: g.id,
       name: g.name,
-      effects: g.effects.filter((n) => catalog[n]),
+      effects: g.effects.filter((n) => catalog[n] && shown(n)),
       collapsed: !!g.collapsed,
       fixed: false,
     })),
@@ -149,25 +152,6 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
     });
   }
 
-  const dropProps = (s: Section) => ({
-    onDragOver: (e: React.DragEvent) => {
-      if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      if (dropTarget !== s.id) setDropTarget(s.id);
-    },
-    onDragLeave: (e: React.DragEvent) => {
-      if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropTarget(null);
-    },
-    onDrop: (e: React.DragEvent) => {
-      const name = e.dataTransfer.getData(DRAG_TYPE);
-      setDropTarget(null);
-      if (!name) return;
-      e.preventDefault();
-      moveEffect(name, s.fixed ? null : s.id);
-    },
-  });
-
   const card = (name: string) => (
     <EffectCard
       key={name}
@@ -240,11 +224,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
         </div>
       )}
       {!searching && sections.map((s) => (
-        <div
-          key={s.id}
-          {...dropProps(s)}
-          className={'rounded-md ' + (dropTarget === s.id ? 'ring-1 ring-design bg-design/5' : '')}
-        >
+        <SectionDrop key={s.id} section={s}>
           <div
             className="group flex items-center gap-1.5 h-6 cursor-pointer select-none"
             onClick={() => renamingGroup !== s.id && toggleGroup(s.id)}
@@ -280,9 +260,22 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
               )}
             </div>
           )}
-        </div>
+        </SectionDrop>
       ))}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
+    </div>
+  );
+}
+
+/** A picker section: an effect card dropped here is filed in it. */
+function SectionDrop({ section, children }: { section: Section; children: React.ReactNode }) {
+  const { dropProps, hovering } = usePathDrop(
+    (paths) => moveEffect(paths[0].slice(EFFECT_DRAG.length), section.fixed ? null : section.id),
+    (paths) => paths.filter((p) => p.startsWith(EFFECT_DRAG))
+  );
+  return (
+    <div {...dropProps} className={'rounded-md ' + (hovering ? 'ring-1 ring-design bg-design/5' : '')}>
+      {children}
     </div>
   );
 }
@@ -318,17 +311,16 @@ function EffectCard({
     <div
       role="button"
       tabIndex={0}
-      draggable={!renaming}
-      onDragStart={(e) => {
-        e.dataTransfer.setData(DRAG_TYPE, name);
-        e.dataTransfer.effectAllowed = 'move';
+      onPointerDown={(e) => {
+        if (renaming) return;
+        startPathDrag(e, () => ({ paths: [EFFECT_DRAG + name], thumb: null, url: thumb, label: prettify(name) }));
       }}
       onClick={() => !renaming && onPick()}
       onKeyDown={(e) => !renaming && (e.key === 'Enter' || e.key === ' ') && onPick()}
       onContextMenu={onMenu}
       title={(description ? description + '\n\n' : '') + (active ? 'Click to turn off · ' : '') + 'Right-click: rename, thumbnail, defaults, move, delete'}
       className={
-        'h-12 rounded-md border pl-1 pr-2 text-left flex items-center gap-2 cursor-pointer min-w-0 ' +
+        'h-12 rounded-md border pl-1 pr-2 text-left flex items-center gap-2 cursor-pointer min-w-0 select-none ' +
         (active ? 'border-design bg-design/10' : 'border-line bg-panel2 hover:border-line2')
       }
     >

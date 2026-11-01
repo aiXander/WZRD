@@ -18,7 +18,7 @@ import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore } fr
 import { nativeUnderlay } from '../api/previewMode';
 import { SurfaceMap } from '../components/SurfaceMap';
 import { ClipGrid, type RowHeader } from '../components/ClipGrid';
-import { GroupHeader, LayerInspector, RegionHeader, defaultsFor } from '../components/LayerInspector';
+import { GroupHeader, LayerInspector, RegionHeader, defaultsFor, switchLayerEffect } from '../components/LayerInspector';
 import { GroupButton, GroupPicksOverlay, StrayLayersRow, TARGET_HEADER_W, TargetHeader, rowOfLayer } from '../components/TargetHeader';
 import { useAutoThumbs } from '../state/effectLibrary';
 import { clearSelection, lastDeletedLayer, setDeck, shiftPickRegion, subscribeLayerUndo, undoDeleteLayer } from '../state/actions';
@@ -89,10 +89,25 @@ export function Prepare() {
       ];
       return s;
     });
+    selectLayerOn(target, id);
+  }
+
+  function selectLayerOn(target: string, id: string) {
+    const group = targetGroup(target);
     setSelected(id);
     setRegion(group != null ? null : target);
     setGroup(group);
     setRegionSet([]);
+  }
+
+  /** An effect card dropped on a deck row: what clicking the row, then the card,
+   *  does. Except that the card already there stays on (a click would toggle it off). */
+  function dropEffect(target: string, effect: string) {
+    const on = layers.filter((b) => rowOfLayer(b, pack) === target);
+    const layer = on.find((b) => b.id === selected) ?? on[0];
+    if (!layer) return createLayer(target, effect);
+    if (layer.effect !== effect) switchLayerEffect(layer.id, effect);
+    selectLayerOn(target, layer.id);
   }
 
   // Map clicks. Empty map / the margin around it (null) clears both selections.
@@ -181,7 +196,7 @@ export function Prepare() {
           {deckOpen && (
             <Pane id="clips" size="30%" min={120} label="Clips">
               <div className="rounded-lg border border-line bg-panel overflow-hidden">
-                <ClipGrid header={header} after={<StrayLayersRow layers={layers} />} />
+                <ClipGrid header={header} after={<StrayLayersRow layers={layers} />} onEffectDrop={dropEffect} />
               </div>
             </Pane>
           )}

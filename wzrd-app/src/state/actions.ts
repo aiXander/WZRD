@@ -48,6 +48,7 @@ import {
   regionName,
   uniqueId,
   type Layer,
+  targetOfSelect,
 } from './scene';
 import { useStore, type Masters, type OverrideTable } from './store';
 
@@ -679,7 +680,7 @@ export function undoDeleteLayer(): boolean {
 export const MOD_SOURCES: {
   id: string;
   label: string;
-  group: 'audio' | 'clock';
+  group: 'audio' | 'clock' | 'clip';
   title: string;
   spec: Record<string, any>;
 }[] = [
@@ -689,6 +690,8 @@ export const MOD_SOURCES: {
   { id: 'low', label: 'Bass', group: 'audio', title: 'Follow the low-band level', spec: { driver: 'audio.band', band: 'low' } },
   { id: 'mid', label: 'Mids', group: 'audio', title: 'Follow the mid-band level', spec: { driver: 'audio.band', band: 'mid' } },
   { id: 'high', label: 'Highs', group: 'audio', title: 'Follow the high-band level', spec: { driver: 'audio.band', band: 'high' } },
+  { id: 'clip_level', label: 'Clip level', group: 'clip', title: 'Follow how bright the clip on another row is (always in sync with it)', spec: { driver: 'clip.energy', feature: 'level' } },
+  { id: 'clip_warmth', label: 'Clip warmth', group: 'clip', title: 'Follow how red the clip on another row is: 1 for embers, 0 for gold or white', spec: { driver: 'clip.energy', feature: 'warmth' } },
   { id: 'tempo', label: 'Tempo', group: 'clock', title: 'A shape locked to the beat grid (beats / bars)', spec: { driver: 'clock.bars', n: 4 } },
   { id: 'free', label: 'Free', group: 'clock', title: 'A shape in seconds, independent of the BPM', spec: { driver: 'clock.phase', rate: 0.125 } },
 ];
@@ -719,6 +722,8 @@ export function modSourceOf(v: any): (typeof MOD_SOURCES)[number] | null {
       ? 'tempo'
       : v.driver === 'clock.phase'
       ? 'free'
+      : v.driver === 'clip.energy'
+      ? (v.feature === 'warmth' ? 'clip_warmth' : 'clip_level')
       : MOD_SOURCES.find((m) => m.spec.driver === v.driver && m.spec.band === v.band)?.id;
   return MOD_SOURCES.find((m) => m.id === id) ?? null;
 }
@@ -739,6 +744,23 @@ export function modShapeOf(v: any): ModShape | null {
 function clockKeys(kind: 'tempo' | 'free', period: number): Record<string, any> {
   if (kind === 'free') return { driver: 'clock.phase', rate: 1 / period };
   return period < 1 ? { driver: 'clock.beats', n: period * 4 } : { driver: 'clock.bars', n: period };
+}
+
+/** Where a new clip modulation listens: a row playing a clip on DESIGN (not
+ *  this layer's own), else the first region. */
+function defaultClipTarget(layer: string): string {
+  const { sceneJson, pack } = useStore.getState();
+  const layers = parseScene(sceneJson)?.layers ?? [];
+  const own = targetOfSelect(layers.find((b) => b.id === layer)?.select);
+  const playing = layers
+    .filter((b) => typeof b.params?.image?.clip === 'string')
+    .map((b) => targetOfSelect(b.select))
+    .find((t) => t != null && t !== own);
+  return playing ?? pack?.regions.find((r) => r.id !== own)?.id ?? pack?.regions[0]?.id ?? '';
+}
+
+export function setModTarget(layer: string, param: string, target: string) {
+  patchMod(layer, param, (prev) => ({ ...prev, target }));
 }
 
 /** Rewrite one modulated param's driver object (no-op if it isn't one). */
@@ -774,8 +796,11 @@ export function modulate(
       let to = current + (hi - current) * 0.75;
       // Already near the top: sweep downward instead of a dead range.
       if (Math.abs(to - current) < span * 0.05) to = current - (current - lo) * 0.75;
-      const range = isDriver(prev) && Array.isArray(prev.range) ? prev.range : [current, to];
+      // A clip's curve already spans 0..1: rest at the dial's bottom, so its dark moments are dark.
+      const fresh = src.group === 'clip' ? [lo, hi] : [current, to];
+      const range = isDriver(prev) && Array.isArray(prev.range) ? prev.range : fresh;
       let spec: Record<string, any> = { ...src.spec };
+      if (src.group === 'clip') spec.target = isDriver(prev) && typeof prev.target === 'string' ? prev.target : defaultClipTarget(layer);
       if (src.group === 'clock') {
         const same = modSourceOf(prev)?.id === src.id;
         const period = same ? modPeriod(prev)! : src.id === 'tempo' ? 4 : 8;

@@ -22,9 +22,10 @@ import {
   setModRange,
   setModRate,
   setModShape,
+  setModTarget,
   type ModShape,
 } from '../state/actions';
-import { isDriver } from '../state/scene';
+import { groupTarget, isDriver, prettify, regionName } from '../state/scene';
 import { useStore } from '../state/store';
 import { Fader, defaultFormat } from '../ui/Fader';
 import { Seg } from '../ui/primitives';
@@ -187,6 +188,11 @@ export function ModEditor({
   const period = modPeriod(driver);
   const range: [number, number] = driver && Array.isArray(driver.range) ? [driver.range[0], driver.range[1]] : [0, 1];
   const pick = (id: string) => modulate(layerId, param, id, current, lo, hi);
+  const pack = useStore((s) => s.pack);
+  const targets = [
+    ...(pack?.regions ?? []).map((r) => ({ id: r.id, label: regionName(pack, r.id) })),
+    ...(pack?.groups ?? []).map((g) => ({ id: groupTarget(g.id), label: prettify(g.id) })),
+  ];
   const fmt = (v: number) => defaultFormat(v, hi - lo || 1);
 
   const srcBtn = (m: (typeof MOD_SOURCES)[number]) => (
@@ -210,6 +216,26 @@ export function ModEditor({
 
       <Section label="Audio">
         <div className="grid grid-cols-3 gap-1">{MOD_SOURCES.filter((m) => m.group === 'audio').map(srcBtn)}</div>
+      </Section>
+      <Section label="Clip">
+        <div className="grid grid-cols-2 gap-1">{MOD_SOURCES.filter((m) => m.group === 'clip').map(srcBtn)}</div>
+        {driver?.driver === 'clip.energy' && (
+          <label className="mt-1 flex items-center gap-1.5 text-[10px] text-fg3">
+            on
+            <select
+              value={driver.target ?? ''}
+              onChange={(e) => setModTarget(layerId, param, e.target.value)}
+              title="The row whose clip this follows. Nothing playing there reads 0."
+              className="h-6 min-w-0 flex-1 rounded-md border border-line bg-panel2 px-1 text-[11px] text-fg"
+            >
+              {targets.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </Section>
       <Section label="Clock">
         <div className="grid grid-cols-2 gap-1">{MOD_SOURCES.filter((m) => m.group === 'clock').map(srcBtn)}</div>

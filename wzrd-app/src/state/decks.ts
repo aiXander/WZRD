@@ -17,20 +17,45 @@
 // - A slot may carry the clip's own `settings` (fit, speed, trim…; written
 //   into the layer when it plays — `clips.ts`) and the `source` video its HAP
 //   is made from. Files dropped on a deck (`importFiles`) get `DROP_DEFAULTS`.
+// - A slot may instead hold a generator: a shader that makes its own picture,
+//   `generator` naming the effect and `params` its dials. Same click rules as a
+//   clip (`clips.ts::bindGenerator`). Its `path` is an identity, not a file
+//   (`generator:<id>`), so moving and removing work as for clips; there is no
+//   file to index, score or relink. While one plays, its layer's params mirror
+//   back here, so the slot keeps how it was last set.
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { call } from '../api/transport';
 import { hubCall, listFolder, type LibraryItem } from '../api/hub';
 import { ensureHub, hubUp, refreshJobs } from './hub';
-import { applyClipSettings, clipsByTarget, stopClip, type ClipSettings } from './clips';
-import { targetExists } from './scene';
+import {
+  applyClipSettings,
+  clipsByTarget,
+  generatorLayerId,
+  generatorPath,
+  isGeneratorLayer,
+  isGeneratorPath,
+  stopClip,
+  type ClipSettings,
+} from './clips';
+import { parseScene, targetExists } from './scene';
 import { commitSceneMutation, settleCommits } from './sceneCommit';
 import { useStore } from './store';
 
 export const UNASSIGNED = '_unassigned';
 
-export type Slot = { path: string; id: string | null; fp: string | null; settings?: ClipSettings; source?: string } | null;
+export type Slot = {
+  path: string;
+  id: string | null;
+  fp: string | null;
+  settings?: ClipSettings;
+  source?: string;
+  /** Set on a generator slot: the effect it runs… */
+  generator?: string;
+  /** …and that effect's dials (a value or a driver), as last set. */
+  params?: Record<string, unknown>;
+} | null;
 export type Deck = { name: string; rows: Record<string, Slot[]> };
 export type DecksDoc = { schema: 1; active: string; decks: Deck[] };
 
@@ -121,6 +146,8 @@ export function useDecksLoader() {
       if (s.project?.scene_path !== prev.project?.scene_path) {
         useDecks.setState({ project: null, doc: null, mtime: null, missing: new Set() });
         loadDecks();
+      } else if (s.sceneJson !== prev.sceneJson) {
+        mirrorGenerators(s.sceneJson);
       }
     });
   }, []);
@@ -144,6 +171,62 @@ export function useDecksLivePoll() {
 
 export function activeDeck(doc: DecksDoc | null): Deck | null {
   return doc?.decks.find((d) => d.name === doc.active) ?? doc?.decks[0] ?? null;
+}
+
+// ---------- generators ----------
+
+let mirrorTimer = 0;
+/** A playing generator's dials, or an agent's edit of them, follow into its
+ *  slot; the write trails a drag. */
+function mirrorGenerators(sceneJson: string) {
+  const playing = (parseScene(sceneJson)?.layers ?? []).filter((b) => isGeneratorLayer(b.id));
+  if (!playing.length) return;
+  window.clearTimeout(mirrorTimer);
+  mirrorTimer = window.setTimeout(() => {
+    const behind = (slot: NonNullable<Slot>) => {
+      const b = playing.find((x) => x.id === generatorLayerId(slot.path));
+      if (!b) return null;
+      const same = slot.generator === b.effect && JSON.stringify(slot.params ?? {}) === JSON.stringify(b.params ?? {});
+      return same ? null : b;
+    };
+    const slots = (d: DecksDoc) => d.decks.flatMap((deck) => Object.values(deck.rows).flat()).filter((s) => s?.generator != null) as NonNullable<Slot>[];
+    const doc = useDecks.getState().doc;
+    if (!doc || !slots(doc).some(behind)) return;
+    void editDecks((d) => {
+      for (const s of slots(d)) {
+        const b = behind(s);
+        if (!b) continue;
+        s.generator = b.effect;
+        s.params = structuredClone(b.params ?? {});
+      }
+    });
+  }, 400);
+}
+
+/** A new generator slot for `effect` on `row`, at the effect's defaults. */
+export function addGenerator(effect: string, row: string, at?: number) {
+  return editDecks((d) => {
+    const deck = activeDeck(d);
+    if (deck) putSlot(deck.rows, row, { path: generatorPath(crypto.randomUUID().slice(0, 8)), id: null, fp: null, generator: effect, params: {} }, at);
+  });
+}
+
+/** Another slot with the same shader and dials: two looks of one generator. */
+export function duplicateGenerator(path: string) {
+  return editDecks((d) => {
+    const deck = activeDeck(d);
+    const hit = deck && findSlot(deck, path);
+    if (!deck || !hit) return;
+    const { generator, params } = hit.slot;
+    putSlot(deck.rows, hit.row, { path: generatorPath(crypto.randomUUID().slice(0, 8)), id: null, fp: null, generator, params: structuredClone(params ?? {}) });
+  });
+}
+
+/** An effect was renamed: slots that aren't playing follow too. */
+export function renameGenerators(from: string, to: string) {
+  return editDecks((d) => {
+    for (const deck of d.decks) for (const s of Object.values(deck.rows).flat()) if (s?.generator === from) s.generator = to;
+  });
 }
 
 // ---------- deck tabs ----------
@@ -366,7 +449,7 @@ async function fillLanded() {
   if (filling || !doc) return;
   const bare = new Set<string>();
   for (const d of doc.decks) {
-    for (const s of Object.values(d.rows).flat()) if (s && !s.fp && !missing.has(s.path)) bare.add(s.path);
+    for (const s of Object.values(d.rows).flat()) if (s && !s.generator && !s.fp && !missing.has(s.path)) bare.add(s.path);
   }
   if (!bare.size) return;
   filling = true;
@@ -552,14 +635,14 @@ export async function relinkMissing(): Promise<void> {
 // ---------- S6 implicit signals ----------
 
 function signal(path: string, kind: 'deck_add' | 'played', seconds?: number) {
-  if (!hubUp()) return;
+  if (!hubUp() || isGeneratorPath(path)) return;
   hubCall('POST', '/api/library/signal', { path, kind, ...(seconds != null ? { seconds } : {}) }).catch(() => {});
 }
 
 /** Absolute form of a layer's `image.clip` (C5 paths may still be
  *  relative to the scene dir in older scenes). */
 export function absClip(clip: string): string {
-  if (clip.startsWith('/')) return clip;
+  if (clip.startsWith('/') || isGeneratorPath(clip)) return clip;
   const dir = useStore.getState().project?.dir ?? '';
   return `${dir.replace(/\/+$/, '')}/${clip}`;
 }

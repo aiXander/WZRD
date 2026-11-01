@@ -18,6 +18,7 @@
 pub mod alignment;
 pub mod app;
 pub mod bench;
+pub mod clip_envelope;
 pub mod compositor;
 pub mod core;
 pub mod drivers;

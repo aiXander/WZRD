@@ -16,6 +16,7 @@ use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::clip_envelope::ClipFeature;
 use crate::osc::{AudioBand, AudioFeatures};
 
 /// Live values for `ui.slider` drivers, keyed by slider name. Written by the
@@ -377,6 +378,15 @@ impl ScalarValue {
         }
     }
 
+    /// The `clip.energy` this value reads, if any: the plan keeps its cell fed.
+    pub fn clip_follow(&self) -> Option<&ClipFollow> {
+        match self {
+            ScalarValue::Driver(DriverSpec::ClipEnergy(f))
+            | ScalarValue::Mapped { driver: DriverSpec::ClipEnergy(f), .. } => Some(f),
+            _ => None,
+        }
+    }
+
     pub fn describe(&self) -> String {
         match self {
             ScalarValue::Const(v) => format!("const({v})"),
@@ -385,6 +395,27 @@ impl ScalarValue {
                 format!("{} → {from}..{to}", driver.describe())
             }
         }
+    }
+}
+
+/// A `clip.energy` driver: the brightness or warmth of what `target` (a region
+/// id or `group:<id>`) plays. The value comes from outside the frame context:
+/// the plan looks it up at the source layer's playhead each tick and leaves it
+/// in `cell`, because playheads are per plan. No clip on the target reads 0.
+#[derive(Debug, Clone)]
+pub struct ClipFollow {
+    pub target: String,
+    pub feature: ClipFeature,
+    cell: Arc<AtomicU32>,
+}
+
+impl ClipFollow {
+    pub fn set(&self, value: f32) {
+        self.cell.store(value.to_bits(), Ordering::Relaxed);
+    }
+
+    fn get(&self) -> f32 {
+        f32::from_bits(self.cell.load(Ordering::Relaxed))
     }
 }
 
@@ -411,6 +442,8 @@ pub enum DriverSpec {
     /// UI slider — reads the live value from the [`SliderBank`] (fed by the
     /// `param.set` RPC); falls back to `default` until first touched.
     UiSlider { name: String, default: f32 },
+    /// What another target's clip is showing right now (see [`ClipFollow`]).
+    ClipEnergy(ClipFollow),
 }
 
 impl DriverSpec {
@@ -434,7 +467,7 @@ impl DriverSpec {
             }
             // These have no cycle to shape — a `shape` here is a mistake
             // worth surfacing, not silently ignoring.
-            "const" | "clock.time" | "audio.band" | "audio.onset" | "ui.slider"
+            "const" | "clock.time" | "audio.band" | "audio.onset" | "ui.slider" | "clip.energy"
                 if v.get("shape").is_some_and(|s| !s.is_null()) =>
             {
                 bail!(
@@ -469,6 +502,21 @@ impl DriverSpec {
                 let default = v.get("default").and_then(Value::as_f64).unwrap_or(0.0) as f32;
                 Ok(Self::UiSlider { name, default })
             }
+            "clip.energy" => {
+                let target = v
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| anyhow!("clip.energy requires `target` (a region id or group:<id>)"))?
+                    .to_string();
+                let feature = match v.get("feature") {
+                    None | Some(Value::Null) => ClipFeature::Level,
+                    Some(f) => f.as_str().and_then(ClipFeature::parse).ok_or_else(|| {
+                        anyhow!("clip.energy `feature` must be {}, got {f}", ClipFeature::NAMES)
+                    })?,
+                };
+                Ok(Self::ClipEnergy(ClipFollow { target, feature, cell: Arc::default() }))
+            }
             other => bail!("unknown driver {other:?}"),
         }
     }
@@ -485,6 +533,7 @@ impl DriverSpec {
             DriverSpec::UiSlider { name, default } => {
                 frame.sliders.get(name).unwrap_or(*default)
             }
+            DriverSpec::ClipEnergy(f) => f.get(),
         }
     }
 
@@ -504,6 +553,10 @@ impl DriverSpec {
                 format!("audio.onset({})", band_name(*band))
             }
             DriverSpec::UiSlider { name, .. } => format!("ui.slider({name})"),
+            DriverSpec::ClipEnergy(f) => match f.feature {
+                ClipFeature::Level => format!("clip.energy({})", f.target),
+                other => format!("clip.energy({} {})", f.target, other.name()),
+            },
         }
     }
 }
@@ -1046,6 +1099,15 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("range"), "{err}");
         assert!(p(serde_json::json!({"driver": "audio.band", "band": "low", "shape": null})).is_ok());
+    }
+
+    #[test]
+    fn clip_energy_needs_a_target_and_a_known_feature() {
+        let p = |v: serde_json::Value| DriverSpec::parse(&v);
+        assert!(p(serde_json::json!({"driver": "clip.energy"})).is_err());
+        assert!(p(serde_json::json!({"driver": "clip.energy", "target": "a", "feature": "loudness"})).is_err());
+        let d = p(serde_json::json!({"driver": "clip.energy", "target": "group:a", "feature": "warmth"})).unwrap();
+        assert_eq!(d.describe(), "clip.energy(group:a warmth)");
     }
 
     #[test]

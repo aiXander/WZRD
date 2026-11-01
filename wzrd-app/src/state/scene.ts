@@ -136,6 +136,12 @@ export function selectForTarget(target: string): { region: string } | { group: s
   return group != null ? { group, merge: true } : { region: target };
 }
 
+/** An effect that needs a clip handed to it changes a picture; any other makes
+ *  its own (a generator): that one lives in the deck, not the effect picker. */
+export function needsClip(entry: { inputs: EffectInput[] } | undefined): boolean {
+  return entry?.inputs.some((i) => i.type === 'image' && i.default == null) ?? false;
+}
+
 /** The target a selector is exactly, or null (a plain group, `all`, …). */
 export function targetOfSelect(select: any): string | null {
   if (typeof select?.region === 'string') return select.region;

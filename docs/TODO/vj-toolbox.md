@@ -227,6 +227,5 @@ clips land NEW in the grid — no terminal window opened.
 
 ## Open questions
 
-- Should decks also hold *effect* slots (Resolume puts generators and
-  clips in the same grid)? Out of the Studio MVP (2026-10-15); decide after
-  the gig, from how the decks felt live.
+- Decks hold generators since 2026-11-01 (`operator-ui.md` "Clip decks"); the
+  T0 descriptor `kind` isn't needed for that (a generator = no clip input).

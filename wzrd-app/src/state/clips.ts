@@ -36,6 +36,26 @@ export type ClipSettings = {
   gain?: number;
 };
 
+/** A generator — a shader that makes its own picture — in a deck slot. Its slot
+ *  path is `generator:<id>`, and while it plays its layer is `gen_<id>`: that
+ *  link is what says which slot is playing, and it keeps the layer's knob
+ *  overrides (keyed by layer id) with the slot between plays. */
+const GENERATOR_PATH = 'generator:';
+const GENERATOR_LAYER = 'gen_';
+export const isGeneratorPath = (p: string) => p.startsWith(GENERATOR_PATH);
+export const isGeneratorLayer = (id: string) => id.startsWith(GENERATOR_LAYER);
+export const generatorPath = (id: string) => GENERATOR_PATH + id;
+export const generatorLayerId = (path: string) => GENERATOR_LAYER + path.slice(GENERATOR_PATH.length);
+const generatorPathOf = (layerId: string) => GENERATOR_PATH + layerId.slice(GENERATOR_LAYER.length);
+
+/** What a layer plays as far as the deck is concerned: a clip's path, a
+ *  generator slot's path, or nothing. */
+function playedBy(b: Layer): string | null {
+  if (isGeneratorLayer(b.id)) return generatorPathOf(b.id);
+  const clip = b.params?.image?.clip;
+  return typeof clip === 'string' ? clip : null;
+}
+
 /** The `image` param for a clip with these settings. */
 function imageParam(clip: string, s: ClipSettings = {}): Record<string, unknown> {
   const { gain: _gain, ...rest } = s;
@@ -49,8 +69,8 @@ export function clipsByTarget(sceneJson: string): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const b of parseScene(sceneJson)?.layers ?? []) {
     const target = targetOfSelect(b.select);
-    const clip = b.params?.image?.clip;
-    if (target != null && typeof clip === 'string') (out[target] ??= []).push(clip);
+    const played = playedBy(b);
+    if (target != null && played != null) (out[target] ??= []).push(played);
   }
   return out;
 }
@@ -72,7 +92,8 @@ export function bindClip(clip: string, target: string, settings?: ClipSettings):
   const hasImage = (b: Layer) => inputsFor(b.effect, catalog).some((i) => i.type === 'image' && i.default == null);
   let id = '';
   commitSceneMutation((s) => {
-    s.layers = s.layers ?? [];
+    // The row is a radio group: a clip replaces a generator too.
+    s.layers = (s.layers ?? []).filter((b: Layer) => !(isGeneratorLayer(b.id) && targetOfSelect(b.select) === target));
     const layer = s.layers.find((b: Layer) => targetOfSelect(b.select) === target && hasImage(b));
     if (layer) {
       const prev = layer.params?.image && typeof layer.params.image === 'object' ? layer.params.image : {};
@@ -109,6 +130,35 @@ export function bindClip(clip: string, target: string, settings?: ClipSettings):
   return id;
 }
 
+/**
+ * Play a generator slot on `target` in DESIGN, replacing whatever the row
+ * played: a `videoClip` layer and other generators go, an author's own clip
+ * effect just loses its clip (same rule as stopClip). The layer starts from the
+ * params the slot remembers.
+ */
+export function bindGenerator(path: string, effect: string, params: Record<string, unknown>, target: string): string {
+  const id = generatorLayerId(path);
+  commitSceneMutation((s) => {
+    const others = ((s.layers ?? []) as Layer[]).filter((b) => b.id !== id);
+    s.layers = others.filter(
+      (b) => !(targetOfSelect(b.select) === target && (isGeneratorLayer(b.id) || (b.effect === 'videoClip' && b.params?.image)))
+    );
+    for (const b of s.layers as Layer[]) {
+      if (targetOfSelect(b.select) === target && b.params?.image?.clip) {
+        const { image: _drop, ...rest } = b.params;
+        b.params = rest;
+      }
+    }
+    s.layers.push({ id, select: selectForTarget(target), effect, params: structuredClone(params) });
+    return s;
+  });
+  const st = useStore.getState();
+  st.setSelectedRegionId(null);
+  st.setSelectedGroupId(null);
+  st.setSelectedLayerId(id);
+  return id;
+}
+
 /** A clip's settings changed: if it plays on `target` on DESIGN, it follows at
  *  once (through sceneCommit, so a slider drag coalesces). The stream carries
  *  over: position holds, nothing restarts. The wall follows at TAKE. */
@@ -132,7 +182,8 @@ export function applyClipSettings(clip: string, target: string, settings: ClipSe
  * Stop what `target` plays on DESIGN — `clip` only, or any clip when
  * omitted (the row's ■ slot). Through sceneCommit like every scene write.
  * "Stop" keeps an author's work: a built-in `videoClip` layer exists only
- * to show its clip, so it goes (the next click recreates it); any other
+ * to show its clip and a generator's layer only to run its slot, so they go
+ * (the next click recreates them); any other
  * effect with an `image` input just loses its `image` param (C5: an absent
  * image samples transparent) and keeps every other setting. Returns how
  * many layers changed. Like bindClip, the wall keeps playing until TAKE.
@@ -140,12 +191,12 @@ export function applyClipSettings(clip: string, target: string, settings: ClipSe
 export function stopClip(target: string, clip?: string): number {
   const st = useStore.getState();
   const hits = (parseScene(st.sceneJson)?.layers ?? []).filter((b) => {
-    const c = b.params?.image?.clip;
-    return targetOfSelect(b.select) === target && typeof c === 'string' && (clip == null || c === clip);
+    const played = playedBy(b);
+    return targetOfSelect(b.select) === target && played != null && (clip == null || played === clip);
   });
   if (hits.length === 0) return 0;
   const ids = new Set(hits.map((b) => b.id));
-  const removed = new Set(hits.filter((b) => b.effect === 'videoClip').map((b) => b.id));
+  const removed = new Set(hits.filter((b) => b.effect === 'videoClip' || isGeneratorLayer(b.id)).map((b) => b.id));
   commitSceneMutation((s) => {
     s.layers = (s.layers ?? []).filter((b: Layer) => !removed.has(b.id));
     for (const b of s.layers as Layer[]) {

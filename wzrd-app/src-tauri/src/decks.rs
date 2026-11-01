@@ -132,11 +132,17 @@ fn migrate(scene_dir: &Path) -> Value {
 }
 
 /// Paths of every slot in `doc` whose file doesn't exist.
+/// A generator slot runs a shader from the show's `effects/`: its `path` is an
+/// identity (`generator:<id>`), not a file, so nothing can go missing or relink.
+pub fn is_generator(slot: &Value) -> bool {
+    slot.get("generator").is_some_and(Value::is_string)
+}
+
 fn missing_paths(doc: &Value) -> Vec<String> {
     let mut out = Vec::new();
     for deck in doc["decks"].as_array().into_iter().flatten() {
         for slots in deck["rows"].as_object().into_iter().flat_map(|m| m.values()) {
-            for s in slots.as_array().into_iter().flatten() {
+            for s in slots.as_array().into_iter().flatten().filter(|s| !is_generator(s)) {
                 if let Some(p) = s.get("path").and_then(Value::as_str) {
                     if !Path::new(p).is_file() && !out.iter().any(|o| o == p) {
                         out.push(p.to_string());
@@ -201,7 +207,7 @@ fn validate(doc: &Value) -> Result<(), String> {
         let rows = d["rows"].as_object().ok_or("decks: `rows` must be an object")?;
         for slots in rows.values() {
             for s in slots.as_array().ok_or("decks: a row must be an array")? {
-                if !s.is_null() && !s.get("path").and_then(Value::as_str).is_some_and(|p| Path::new(p).is_absolute()) {
+                if !s.is_null() && !is_generator(s) && !s.get("path").and_then(Value::as_str).is_some_and(|p| Path::new(p).is_absolute()) {
                     return Err("decks: slot paths must be absolute".into());
                 }
             }
@@ -294,6 +300,9 @@ mod tests {
     fn validate_rejects_relative_paths_and_dup_names() {
         let ok = json!({"schema":1,"active":"A","decks":[{"name":"A","rows":{"_unassigned":[null,{"path":"/x.mov"}]}}]});
         assert!(validate(&ok).is_ok());
+        let generator = json!({"schema":1,"active":"A","decks":[{"name":"A","rows":{"r":[{"path":"generator:ab12","generator":"fire","params":{}}]}}]});
+        assert!(validate(&generator).is_ok());
+        assert!(missing_paths(&generator).is_empty(), "a generator has no file to go missing");
         let rel = json!({"schema":1,"active":"A","decks":[{"name":"A","rows":{"r":[{"path":"x.mov"}]}}]});
         assert!(validate(&rel).is_err());
         let dup = json!({"schema":1,"active":"A","decks":[{"name":"A","rows":{}},{"name":"A","rows":{}}]});
