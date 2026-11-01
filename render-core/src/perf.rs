@@ -1603,7 +1603,7 @@ pub fn wgpu_resources(instance: &wgpu::Instance, backend: wgpu::Backend) -> Valu
     ) {
         return Value::Null;
     }
-    let hub = report.hub_report(backend);
+    let hub = report.hub_report();
     json!({
         "buffers": hub.buffers.num_kept_from_user,
         "textures": hub.textures.num_kept_from_user,
@@ -1998,14 +1998,14 @@ mod tests {
         let (mut cpu, mut all) = ([Duration::ZERO; 2], [Duration::ZERO; 2]);
         for _ in 0..20 {
             rig.frame(None, &mut perf); // warm-up
-            rig.device.poll(wgpu::Maintain::Wait);
+            let _ = rig.device.poll(wgpu::PollType::wait_indefinitely());
         }
         for _ in 0..rounds {
             for (k, timed) in [false, true].into_iter().enumerate() {
                 for _ in 0..per_round {
                     let t = Instant::now();
                     cpu[k] += rig.frame(timed.then_some(&mut timer), &mut perf);
-                    rig.device.poll(wgpu::Maintain::Wait);
+                    let _ = rig.device.poll(wgpu::PollType::wait_indefinitely());
                     all[k] += t.elapsed();
                 }
             }

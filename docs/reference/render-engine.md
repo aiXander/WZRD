@@ -613,7 +613,7 @@ projector.
 **Silent output traps.** The composite is a linear `Rgba16Float`: a negative
 colour stays there and subtracts from the layers beneath it, and a NaN poisons
 the pixel. A hex colour reaches `c_param` as raw byte/255 with no sRGB decode
-(`drivers.rs::parse_hex_color`), so `#808080` displays as `#bcbcbc`. Naga 22
+(`drivers.rs::parse_hex_color`), so `#808080` displays as `#bcbcbc`. Naga
 doesn't enforce derivative uniformity, so `fwidth` after a non-uniform return
 compiles and misbehaves; the spec makes that an error. Authoring craft on top
 of this: skill `shader-craft`.
@@ -865,7 +865,7 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   points at its slot (built once at plan build). `tick` fills a reused CPU
   `Vec<u8>` (drawing passes only — picked-out / opacity-0 passes are
   skipped and rewritten the tick they draw again) and uploads it with
-  **one `write_buffer` per rendered leg**: wgpu-core 22 allocates a staging
+  **one `write_buffer` per rendered leg**: wgpu-core allocates a staging
   buffer per `write_buffer` call, so per-pass writes cost O(passes)
   allocations (40-pass `layers-heavy`: `tick.live` 0.28 → 0.05 ms p95).
   The final-pass and native-preview uniforms are likewise re-uploaded only
@@ -1327,9 +1327,9 @@ budget — the engine doesn't know the projector's refresh; CPU-only when
   samples). How it stays zero-impact, and why each choice:
   - **Sampled, 1 frame in 30 by default** (`--gpu-timing N`, Tauri host
     `WZRD_GPU_TIMING`; `0` = off, `1` = every frame). A timed frame costs the
-    render thread **~73 µs**: wgpu-core 22 encodes a query *reset* (on Metal a
-    blit encoder + fill) ahead of every pass that carries `timestamp_writes`,
-    ~30 µs for the first timed pass + ~10 µs per further pass, plus the
+    render thread at most **~73 µs** (measured when Metal's query reset still
+    opened a blit encoder ahead of every pass with `timestamp_writes`; that
+    reset is a no-op now, so re-measure before quoting it), plus the
     resolve/map. Every-frame timing measurably raised `encode`/`submit` p95
     (~+0.2 ms); 1-in-30 is ~2.4 µs/frame amortised, keeps timed frames < 5 %
     (so they never move `cpu.work` p95), and matches the 2 Hz emit.
@@ -1363,7 +1363,7 @@ budget — the engine doesn't know the projector's refresh; CPU-only when
     span counts the previous frame's tail (the app read `composite.live`
     p95 14.4 ms, `gpu.total` p95 29.8 ms — negative headroom at a steady
     60 fps). Offscreen, `wait_turn` drains before acquire (§2.10); on a
-    window `GpuContext::drain_before_timed_submit` polls `Maintain::Wait`
+    window `GpuContext::drain_before_timed_submit` polls `PollType::wait_indefinitely()`
     right before the main submit (after encoding, so it waits only for
     what's left; charged to `acquire`). Untimed frames never wait. Verified on a
     visible window 2026-10-12: app `gpu.total` p95 7.4 ms at 60 fps,
@@ -1371,12 +1371,9 @@ budget — the engine doesn't know the projector's refresh; CPU-only when
     reads 0.0 (p50 and max).
   - **Metal quirks handled:** a pass with no draws gets no end-of-fragment
     sample (empty composite → dropped for that frame; a frame with nothing
-    sane isn't a sample). **wgpu-hal 22 bug:** Metal `copy_query_results`
-    passes `NSRange::new(start, end)` — end as *length* — so any resolve not
-    starting at query 0 is wrong and overruns. Hence one query set per slot,
-    resolved whole (`0..26`) on Metal; other backends resolve per written
-    pair so Vulkan never reads an unwritten query. Drop the workaround when
-    wgpu is upgraded past the fix.
+    sane isn't a sample). One query set per slot, resolved whole on Metal (one
+    blit rather than one per pair); other backends resolve per written pair
+    so Vulkan never reads an unwritten query.
   - **Read GPU ms knowing the clock.** Apple GPUs downclock when lightly
     loaded: the smoke scene's composite reads ~7.5 ms at 60 fps (GPU ~45 %
     busy) but ~3.4 ms when the engine runs uncapped. At 60 Hz, `gpu.total`
@@ -1620,7 +1617,11 @@ present resumes. Nothing presents the live composite while occluded, so
 or a headless JPEG stream); otherwise only ticks. Its clips idle meanwhile
 and wake (1–2 transparent frames) on the first visible frame. **Any future render-loop refactor must keep the property:
 nothing on the render thread may block on the swapchain of a window that
-might be occluded or throttled.**
+might be occluded or throttled.** wgpu's Metal backend now reads the window's
+occlusion state in `get_current_texture` and returns `Occluded` (`AcquireError`:
+a skipped frame) instead of stalling, which closes the race with a window that
+just got covered. It doesn't replace this rule: Vulkan and the offscreen frames
+that keep the preview live still depend on the host's occlusion tracking.
 
 ### 3.1b App Nap collapsed the frame rate to ~9 fps on focus loss
 
@@ -1806,7 +1807,7 @@ Ranked; none currently show-stopping at 5–20 regions.
    unchanged (the decoder `want` was already sent in `encode_uploads`,
    after acquire); stale stays 0 on `clips-7`/`preview-clips`. The
    occluded path (`render_offscreen_frame`) has no vsync wait and is
-   unchanged. A `SurfaceError` frame now ticks nothing; the next step
+   unchanged. An `AcquireError` frame now ticks nothing; the next step
    integrates the gap. `OutputFrame` owns its view (an `Arc` offscreen) so
    the acquired frame borrows nothing across the tick.
 10. ~~Dev builds drop frames on the preview JPEG~~ — **resolved 2026-10-12**:

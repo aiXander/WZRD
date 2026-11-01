@@ -1011,15 +1011,17 @@ fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindo
 
 /// Copy BC block rows into a mapped staging slot at the padded pitch.
 fn write_slot(slot: &wgpu::Buffer, blocks: &[u8], layout: Layout) {
-    let mut view = slot.slice(..).get_mapped_range_mut();
+    let mut view = slot
+        .slice(..)
+        .get_mapped_range_mut()
+        .expect("staging slot is mapped");
     if layout.row_bytes == layout.padded_row_bytes {
-        view[..blocks.len()].copy_from_slice(blocks);
+        view.slice(..blocks.len()).copy_from_slice(blocks);
     } else {
-        for (dst, src) in view
-            .chunks_exact_mut(layout.padded_row_bytes)
-            .zip(blocks.chunks_exact(layout.row_bytes))
-        {
-            dst[..layout.row_bytes].copy_from_slice(src);
+        let rows = view.len() / layout.padded_row_bytes;
+        for (row, src) in blocks.chunks_exact(layout.row_bytes).take(rows).enumerate() {
+            let at = row * layout.padded_row_bytes;
+            view.slice(at..at + layout.row_bytes).copy_from_slice(src);
         }
     }
 }
@@ -1078,15 +1080,15 @@ impl ClipStream {
     /// Encode the copy of staging slot `slot` into the texture.
     fn encode_copy(&self, encoder: &mut wgpu::CommandEncoder, slot: usize) {
         encoder.copy_buffer_to_texture(
-            wgpu::ImageCopyBuffer {
+            wgpu::TexelCopyBufferInfo {
                 buffer: &self.slots[slot],
-                layout: wgpu::ImageDataLayout {
+                layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(self.layout.padded_row_bytes as u32),
                     rows_per_image: Some(self.layout.block_rows as u32),
                 },
             },
-            wgpu::ImageCopyTexture {
+            wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,

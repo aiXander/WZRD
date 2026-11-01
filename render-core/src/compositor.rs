@@ -204,7 +204,7 @@ pub struct PassPlan {
     /// audioListen), and the buffer travels with the plan through the
     /// promote pointer swap (the bind groups reference it). Filled CPU-side
     /// in `uniform_bytes` and uploaded with **one** `write_buffer` per
-    /// rendered tick — wgpu-core 22 allocates a staging buffer per
+    /// rendered tick — wgpu-core allocates a staging buffer per
     /// `write_buffer` call, so per-pass writes cost O(passes) allocations.
     uniforms: wgpu::Buffer,
     uniform_bytes: Vec<u8>,
@@ -808,7 +808,7 @@ impl PassPlan {
     /// Return consumed clip staging slots to their decoders (re-map). Must
     /// follow the submit that carried [`Self::encode_uploads`]' copies.
     /// Returns whether the plan plays any clip — the caller then drives one
-    /// `Maintain::Poll` per frame (not one per leg) so the re-map callbacks
+    /// `PollType::Poll` per frame (not one per leg) so the re-map callbacks
     /// fire.
     pub fn after_submit(&mut self) -> bool {
         let mut clips = false;
@@ -835,6 +835,7 @@ impl PassPlan {
             label: Some("composite pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target_view,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(self.clear_color),
@@ -843,6 +844,7 @@ impl PassPlan {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes,
         });
         self.draw_passes(gpu, &mut pass, |_| true);
@@ -953,6 +955,7 @@ impl PassPlan {
                 label: Some("layer thumbnail pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(self.clear_color),
@@ -961,6 +964,7 @@ impl PassPlan {
                 })],
                 depth_stencil_attachment: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
                 timestamp_writes: None,
             });
             self.draw_passes(gpu, &mut pass, |p| p.layer_id == layer);
@@ -1634,7 +1638,7 @@ pub(crate) mod tests {
             plan.encode_uploads(&gpu, &mut enc);
             gpu.queue.submit(Some(enc.finish()));
             plan.after_submit();
-            gpu.device.poll(wgpu::Maintain::Wait);
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
             if plan.images[0].current {
                 assert!(bound(&plan), "the slot is patched on the upload frame");
                 assert!(plan.clips_ready());
@@ -1730,9 +1734,9 @@ pub(crate) mod tests {
         plan.encode_composite(gpu, &mut enc, &gpu.composite_view, None);
         enc.copy_texture_to_buffer(
             gpu.composite_texture.as_image_copy(),
-            wgpu::ImageCopyBuffer {
+            wgpu::TexelCopyBufferInfo {
                 buffer: &buf,
-                layout: wgpu::ImageDataLayout {
+                layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(row),
                     rows_per_image: Some(h),
@@ -1742,8 +1746,8 @@ pub(crate) mod tests {
         );
         gpu.queue.submit(Some(enc.finish()));
         buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        gpu.device.poll(wgpu::Maintain::Wait);
-        let bytes = buf.slice(..).get_mapped_range().to_vec();
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let bytes = buf.slice(..).get_mapped_range().expect("buffer is mapped").to_vec();
         bytes
     }
 

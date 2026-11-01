@@ -19,7 +19,7 @@ See `../docs/reference/render-engine.md` for the full design (roadmap in
 
 ## Build
 
-Requires Rust 1.85+ (uses the wgpu 22 / winit 0.30 ecosystem).
+Requires Rust 1.87+ (uses the wgpu 30 / winit 0.30 ecosystem).
 
 ```bash
 cd render-core

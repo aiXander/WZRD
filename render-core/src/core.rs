@@ -16,7 +16,7 @@
 //!
 //! Division of labour with the host:
 //! - Host owns the window: creation, `request_redraw`, reading the inner
-//!   size after a `SurfaceError::Lost`, deciding when to exit.
+//!   size after an `AcquireError::Lost`, deciding when to exit.
 //! - Core owns everything behind the surface, plus the render policies both
 //!   hosts must share identically: the occlusion invariant (§3.1 — never
 //!   touch the swapchain of a possibly-occluded window) and frame pacing.
@@ -2896,7 +2896,7 @@ impl Core {
                 }
             }
             Ok(false) => {}
-            Err(e) => log::warn!("file preview present failed: {e}"),
+            Err(e) => log::warn!("file preview present failed: {e:?}"),
         }
     }
 
@@ -2937,7 +2937,7 @@ impl Core {
         self.last_preview_uniforms = Some((input, uniforms, extra));
         let ts = self.gpu_timer.as_mut().and_then(|t| t.writes(GpuPass::Preview));
         if let Err(e) = gpu.render_preview(input, uniforms, extra, write, ts) {
-            log::warn!("preview present failed: {e}");
+            log::warn!("preview present failed: {e:?}");
         }
     }
 
@@ -3174,7 +3174,7 @@ impl Core {
             }
         }
         if clips {
-            gpu.device.poll(wgpu::Maintain::Poll);
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
         }
     }
 
@@ -3197,7 +3197,7 @@ impl Core {
     }
 
     /// One presented frame (acquire → tick → record → submit → present).
-    /// Must only be called while not occluded. On `SurfaceError::Lost`/
+    /// Must only be called while not occluded. On `AcquireError::Lost`/
     /// `Outdated` the host should query the window's current size and call
     /// [`Core::resize`]; on `OutOfMemory` it should shut down.
     ///
@@ -3206,9 +3206,9 @@ impl Core {
     /// vsync), so the clocks, the promote machine and both legs' driver
     /// eval + uniform upload run *after* it — a knob value read at tick
     /// reaches the GPU within the same frame's encode, not one vsync wait
-    /// later. A `SurfaceError` frame ticks nothing; the next step
+    /// later. An `AcquireError` frame ticks nothing; the next step
     /// integrates the longer gap.
-    pub fn redraw(&mut self) -> Result<(), wgpu::SurfaceError> {
+    pub fn redraw(&mut self) -> Result<(), crate::gpu::AcquireError> {
         let span = self.perf.enter();
         if self.gpu.is_none() || self.plan.is_none() {
             self.step_clocks();
@@ -3216,7 +3216,7 @@ impl Core {
             return Ok(());
         }
         // `acquire` is vsync backpressure, timed even when it errors so a
-        // `SurfaceError` frame's wait still lands somewhere.
+        // `AcquireError` frame's wait still lands somewhere.
         let timed = self.gpu_timer.as_ref().is_some_and(GpuTimer::recording);
         let acquired = self.gpu.as_ref().expect("checked above").acquire_output(timed);
         let span = self.perf.lap(Stage::Acquire, span);
@@ -3247,7 +3247,7 @@ impl Core {
         // 0) §5.14 warp bake — edit-triggered, not per frame, and encoded
         //    into this same encoder so it costs no extra submit. The dirty
         //    flags are consumed *after* the swapchain frame is in hand, so a
-        //    `SurfaceError` bail-out can't swallow a pending rebake.
+        //    `AcquireError` bail-out can't swallow a pending rebake.
         if self.alignment.take_render_dirty() || gpu.warp_needs_bake() {
             gpu.write_warp_uniforms(&self.alignment.bake_uniforms());
             gpu.encode_warp_bake(&mut encoder, timer_writes(&mut self.gpu_timer, GpuPass::WarpBake));

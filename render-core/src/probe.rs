@@ -491,7 +491,7 @@ impl ProbeSession {
                     self.probe_h,
                 )),
             );
-            gpu.device.poll(wgpu::Maintain::Wait);
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
             let t0 = Instant::now();
             let writes = timer
                 .as_deref_mut()
@@ -634,6 +634,7 @@ fn draw_frame(
             label: Some("probe pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -642,6 +643,7 @@ fn draw_frame(
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes,
         });
         pass.set_pipeline(pipeline);
@@ -651,7 +653,7 @@ fn draw_frame(
         }
     }
     gpu.queue.submit(std::iter::once(encoder.finish()));
-    gpu.device.poll(wgpu::Maintain::Wait);
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
 }
 
 fn p95(samples: &[f32]) -> f32 {
@@ -700,15 +702,15 @@ pub(crate) fn read_jpeg(
             label: Some("probe thumbnail encoder"),
         });
     enc.copy_texture_to_buffer(
-        wgpu::ImageCopyTexture {
+        wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
             origin: wgpu::Origin3d { x, y, z: 0 },
             aspect: wgpu::TextureAspect::All,
         },
-        wgpu::ImageCopyBuffer {
+        wgpu::TexelCopyBufferInfo {
             buffer: &buffer,
-            layout: wgpu::ImageDataLayout {
+            layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(bytes_per_row),
                 rows_per_image: Some(h),
@@ -725,12 +727,12 @@ pub(crate) fn read_jpeg(
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |res| {
         let _ = tx.send(res.is_ok());
     });
-    gpu.device.poll(wgpu::Maintain::Wait);
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     if !rx.try_recv().unwrap_or(false) {
         return None;
     }
     let jpeg = {
-        let data = buffer.slice(..).get_mapped_range();
+        let data = buffer.slice(..).get_mapped_range().expect("buffer is mapped");
         crate::telemetry::encode_jpeg_thumbnail(&data, w, h, bytes_per_row, target_w).ok()
     };
     buffer.unmap();

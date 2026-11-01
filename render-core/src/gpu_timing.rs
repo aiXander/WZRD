@@ -106,8 +106,7 @@ struct Slot {
 }
 
 pub struct GpuTimer {
-    /// One query set per slot, so every slot's queries start at index 0
-    /// (the Metal resolve workaround needs that).
+    /// One query set per slot, so a slot resolves whole from index 0 on Metal.
     sets: [wgpu::QuerySet; SLOTS],
     resolve: wgpu::Buffer,
     slots: [Slot; SLOTS],
@@ -222,13 +221,10 @@ impl GpuTimer {
     /// Start of the frame's **main** encoder: resolve the previous frame's
     /// slot into it, then one copy into that slot's readback buffer.
     ///
-    /// **wgpu-hal 22 Metal bug:** `copy_query_results` builds
-    /// `NSRange::new(range.start, range.end)` — the end index passed as the
-    /// *length* — so any resolve not starting at query 0 resolves the wrong
-    /// range and overruns its destination. On Metal the slot is therefore
-    /// resolved whole, `0..QUERIES_PER_SLOT` (length = end, correct), and
-    /// unwritten pairs are ignored via `written`. Elsewhere each written pair
-    /// resolves on its own, so Vulkan never reads a query nobody wrote.
+    /// On Metal the slot resolves whole, `0..QUERIES_PER_SLOT`: one blit
+    /// instead of one per pair; unwritten pairs are ignored via `written`.
+    /// Elsewhere each written pair resolves on its own, so Vulkan never reads
+    /// a query nobody wrote.
     pub fn encode_resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let Some(i) = self.slot_in(SlotState::AwaitResolve) else {
             return;
@@ -330,7 +326,7 @@ impl GpuTimer {
     /// Mapped readback → one [`GpuFrame`] of tick deltas.
     fn read_slot(&self, i: usize) -> GpuFrame {
         let slot = &self.slots[i];
-        let data = slot.readback.slice(..).get_mapped_range();
+        let data = slot.readback.slice(..).get_mapped_range().expect("buffer is mapped");
         let stride = if self.resolve_whole { 2 * wgpu::QUERY_SIZE as u64 } else { PAIR_STRIDE };
         let pair_ticks = |pair: u32| -> Option<(u64, u64)> {
             let at = (pair as u64 * stride) as usize;
@@ -435,15 +431,14 @@ pub(crate) struct Rig {
 #[cfg(test)]
 impl Rig {
     pub fn new() -> Option<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY,
-            ..Default::default()
-        });
+        let instance = crate::gpu::new_instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
-        }))?;
+            apply_limit_buckets: false,
+        }))
+        .ok()?;
         if !adapter.features().contains(GpuTimer::FEATURES) {
             return None;
         }
@@ -454,8 +449,8 @@ impl Rig {
                 required_features: GpuTimer::FEATURES,
                 required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
+                ..Default::default()
             },
-            None,
         ))
         .ok()?;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -485,20 +480,20 @@ impl Rig {
             layout: None,
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: "vs",
+                entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: "fs",
+                entry_point: Some("fs"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
             }),
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         Some(Self { device, queue, backend, view, pipeline })
@@ -509,6 +504,7 @@ impl Rig {
             label: None,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.view,
+                depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -517,6 +513,7 @@ impl Rig {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
+            multiview_mask: None,
             timestamp_writes: ts,
         });
         pass.set_pipeline(&self.pipeline);
@@ -571,7 +568,7 @@ mod tests {
         timer.end_frame(&mut perf); // that pair is never resolved (no main encoder) — dropped
         for _ in 0..12 {
             rig.frame(Some(&mut timer), &mut perf);
-            rig.device.poll(wgpu::Maintain::Wait); // test only: let maps land
+            let _ = rig.device.poll(wgpu::PollType::wait_indefinitely()); // test only: let maps land
         }
         let agg = perf.aggregate(None);
         let gpu = &agg["gpu"];

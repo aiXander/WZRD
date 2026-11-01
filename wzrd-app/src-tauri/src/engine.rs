@@ -38,9 +38,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use render_core::core::{Core, PreviewParams};
+use render_core::gpu::AcquireError;
 use render_core::rpc::{self, EngineCommand, JsonRpcRequest, RpcContext};
 use render_core::telemetry::{is_sticky, ALL_CHANNELS};
-use render_core::wgpu;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
@@ -558,6 +558,30 @@ impl EngineWindows {
     }
 }
 
+/// wgpu's Metal surface is a sublayer it adds to the view's layer, and nothing
+/// removes it when the surface drops. These windows outlive the engine, so
+/// every restart or project switch would stack one more layer, each holding
+/// its last frame. Main thread only.
+#[cfg(target_os = "macos")]
+fn drop_stale_surface_layers(window: &tauri::window::Window) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    let Ok(ns_window) = window.ns_window() else {
+        return;
+    };
+    let nil: *mut AnyObject = std::ptr::null_mut();
+    unsafe {
+        let view: *mut AnyObject = msg_send![ns_window as *mut AnyObject, contentView];
+        let layer: *mut AnyObject = msg_send![view, layer];
+        if !layer.is_null() {
+            let stale: *mut AnyObject = msg_send![layer, sublayers];
+            let count: usize = if stale.is_null() { 0 } else { msg_send![stale, count] };
+            log::debug!("removing {count} stale surface layer(s)");
+            let _: () = msg_send![layer, setSublayers: nil];
+        }
+    }
+}
+
 impl EngineHandle {
     /// Boot an engine on `scene_path` inside this process: build `Core`,
     /// bring up wgpu on the (reused) engine window, attach the preview
@@ -611,6 +635,8 @@ impl EngineHandle {
         let sizes = Arc::clone(&windows.sizes);
         *sizes.last.lock().expect("size lock") = (size.width.max(1), size.height.max(1));
         sizes.pending.lock().expect("size lock").take();
+        #[cfg(target_os = "macos")]
+        drop_stale_surface_layers(&window);
         core.init_gpu(window.clone(), size.width.max(1), size.height.max(1))
             .context("initialising wgpu on the engine window")?;
         log::info!(
@@ -626,6 +652,8 @@ impl EngineHandle {
                 core.attach_preview_surface(view.surface_target(), 320, 180)
             }
             PreviewHost::Window { window, .. } => {
+                #[cfg(target_os = "macos")]
+                drop_stale_surface_layers(window);
                 core.attach_preview_surface(window.clone(), 320, 180)
             }
         };
@@ -889,17 +917,16 @@ fn render_thread(
                         );
                     }
                 }
-                Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                Err(AcquireError::Lost | AcquireError::Outdated) => {
                     let (w, h) = *sizes.last.lock().expect("size lock");
                     core.resize(w, h);
                 }
-                Err(wgpu::SurfaceError::OutOfMemory) => {
-                    log::error!("GPU out of memory — stopping render thread");
-                    core.on_exit();
-                    break;
-                }
-                Err(wgpu::SurfaceError::Timeout) => {
+                Err(AcquireError::Timeout) => {
                     log::warn!("frame timeout, skipping");
+                }
+                Err(AcquireError::Occluded) => {}
+                Err(AcquireError::Validation) => {
+                    log::error!("swapchain validation error, skipping frame");
                 }
             }
         }

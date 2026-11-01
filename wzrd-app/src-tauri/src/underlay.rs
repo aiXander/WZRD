@@ -1,8 +1,8 @@
 //! Native preview underlay (docs/TODO/native-preview-underlay.md, D1): a
 //! plain `NSView` inserted into the main window's view tree directly
 //! *below* the `WKWebView`, with a transparent webview on top. The engine's
-//! preview swapchain renders into it (wgpu turns it into a layer-hosting
-//! view with a `CAMetalLayer`), and every bit of HTML — panels, mask
+//! preview swapchain renders into it (a layer-hosting view whose root is our
+//! own `CAMetalLayer`, which wgpu reuses), and every bit of HTML — panels, mask
 //! outlines, the warp grid, dropdowns — composites over the image.
 //!
 //! Why a sibling view and not the old child window: it moves with the

@@ -46,7 +46,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 
 /// Re-exported so embedding hosts (the Tauri shell) match on
-/// `wgpu::SurfaceError` etc. against the exact wgpu version Core is built
+/// `wgpu` types against the exact wgpu version Core is built
 /// with, without carrying their own dependency pin.
 pub use wgpu;
 

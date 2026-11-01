@@ -88,32 +88,34 @@ impl ShadowDevice {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
-        }))?;
+            apply_limit_buckets: false,
+        }))
+        .ok()?;
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("shader precompile device"),
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::default(),
+                ..Default::default()
             },
-            None,
         ))
         .map_err(|e| log::warn!("shader precompile device failed: {e}"))
         .ok()?;
         let bind_group_layout = create_layer_bind_group_layout(&device);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("layer pipeline layout"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
         });
         Some(Self { _instance: instance, device, _queue: queue, layout })
     }
 
     fn compile(&self, job: &Job) -> Option<String> {
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let built = build_effect_pipeline(&self.device, &self.layout, &job.key, &job.wgsl);
-        let scoped = pollster::block_on(self.device.pop_error_scope());
-        self.device.poll(wgpu::Maintain::Poll);
+        let scoped = pollster::block_on(scope.pop());
+        let _ = self.device.poll(wgpu::PollType::Poll);
         match (built, scoped) {
             (Err(e), _) => Some(format!("{e:#}")),
             (Ok(_), Some(e)) => Some(format!("shader rejected: {e}")),

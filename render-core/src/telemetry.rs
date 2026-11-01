@@ -665,7 +665,7 @@ fn percentiles(samples: &std::collections::VecDeque<f32>) -> (f32, f32, f32) {
 ///    downscales the composite into a 320-px `Rgba8UnormSrgb` thumbnail
 ///    (`gpu::Downscaler`, sRGB encode free on store), copies just that
 ///    (~230 KB at 4:3) into a readback buffer, `map_async`.
-/// 2. *Pending*: each call drives `Maintain::Poll`; returns if unmapped.
+/// 2. *Pending*: each call drives `PollType::Poll`; returns if unmapped.
 /// 3. *Ready*: copy the mapped bytes into a `Vec`, unmap, hand the job to
 ///    the encode worker through a `bounded(1)` channel — busy worker →
 ///    frame dropped (it's a thumbnail). The worker JPEG-encodes and emits.
@@ -750,7 +750,7 @@ impl Readback {
                 let row = (self.width * 4) as usize;
                 let mut pixels = Vec::with_capacity(row * self.height as usize);
                 {
-                    let data = self.buffer.slice(..).get_mapped_range();
+                    let data = self.buffer.slice(..).get_mapped_range().expect("buffer is mapped");
                     for y in 0..self.height as usize {
                         let at = y * self.bytes_per_row as usize;
                         pixels.extend_from_slice(&data[at..at + row]);
@@ -842,7 +842,7 @@ impl PreviewSampler {
         stream: bool,
     ) {
         // Fire any completed map callbacks. Non-blocking.
-        gpu.device.poll(wgpu::Maintain::Poll);
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
 
         if let Some(res) = self.stream.as_ref().and_then(Readback::take) {
             let rb = self.stream.take().expect("checked above");

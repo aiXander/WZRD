@@ -150,9 +150,6 @@ found that constrains PM3/PM4:
 - **Apple GPUs downclock at 60 fps**: the smoke scene's GPU total reads
   ~7.7 ms at 60 Hz and ~3.7 ms uncapped. PM3's uncapped `--bench` is the
   right place for GPU budgets; don't gate on 60 Hz GPU ms.
-- **wgpu-hal 22 Metal resolve bug** (`NSRange` end-as-length) is worked
-  around with a per-slot query set resolved from index 0 — any new resolve
-  site (PM4's per-binding passes) must do the same until wgpu is upgraded.
 - Draw-boundary timing doesn't exist on the M2 (stage-boundary only), so
   per-binding cost still needs PM4's split passes.
 
@@ -253,7 +250,7 @@ doesn't).
 ## 5. Open: the §5.6 probe blocks the render thread (not built)
 
 `ProbeSession::step` (`render-core/src/probe.rs`) times each probe frame
-as wall-clock submit → `device.poll(Maintain::Wait)`, and
+as wall-clock submit → `device.poll(PollType::wait_indefinitely())`, and
 `read_thumbnail` waits the same way. The Wait also drains the live frame
 just submitted, so a probe step shows up as ~10 ms `inbound.probe` and a
 dropped live frame whenever a new shader enters design mid-show.
@@ -264,7 +261,7 @@ the fix changes what is measured and needs a re-calibration pass:
 1. **Timestamps when available.** With `TIMESTAMP_QUERY`, put begin/end
    timestamps on each probe pass (own `QuerySet` + resolve buffer, the
    `GpuTimer` pattern in `gpu_timing.rs`), submit without waiting, and read
-   the samples back with `map_async` + `Maintain::Poll` on later loop
+   the samples back with `map_async` + `PollType::Poll` on later loop
    iterations. Sample = GPU pass time, so the live frame's work no longer
    inflates it; the overhead calibration then measures only fixed GPU
    per-pass cost (expect ~0 — re-derive the default thresholds by probing

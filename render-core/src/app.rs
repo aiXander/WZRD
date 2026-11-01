@@ -18,6 +18,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::core::Core;
+use crate::gpu::AcquireError;
 use crate::Cli;
 
 pub struct WinitHost {
@@ -125,18 +126,18 @@ impl ApplicationHandler for WinitHost {
                 }
                 match self.core.redraw() {
                     Ok(()) => {}
-                    Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                    Err(AcquireError::Lost | AcquireError::Outdated) => {
                         if let Some(window) = self.window.as_ref() {
                             let size = window.inner_size();
                             self.core.resize(size.width, size.height);
                         }
                     }
-                    Err(wgpu::SurfaceError::OutOfMemory) => {
-                        log::error!("GPU out of memory — exiting");
-                        event_loop.exit();
-                    }
-                    Err(wgpu::SurfaceError::Timeout) => {
+                    Err(AcquireError::Timeout) => {
                         log::warn!("frame timeout, skipping");
+                    }
+                    Err(AcquireError::Occluded) => {}
+                    Err(AcquireError::Validation) => {
+                        log::error!("swapchain validation error, skipping frame");
                     }
                 }
             }

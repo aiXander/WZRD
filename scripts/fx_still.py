@@ -7,8 +7,8 @@
 
 Composes `effect_prelude + shader.wgsl + effect_main` exactly as the engine does
 and draws one full-canvas region into a linear float target, so what comes out
-is what the projector gets (minus the warp and masters). wgpu-py's naga is newer
-than the engine's: a pass here doesn't prove the engine compiles it, the
+is what the projector gets (minus the warp and masters). wgpu-py's naga isn't
+the engine's: a pass here doesn't prove the engine compiles it, the
 `region_scissor_is_bit_identical_for_every_shipped_effect` test does.
 
     uv run scripts/fx_still.py sheet gradientMap inkLines --frames a.png b.png --out /tmp/x

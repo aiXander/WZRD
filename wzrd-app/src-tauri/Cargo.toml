@@ -3,7 +3,7 @@ name = "wzrd-app"
 version = "0.1.0"
 description = "Phase 4 Tauri shell for WZRD render-core."
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.87"
 
 [lib]
 name = "wzrd_app_lib"
