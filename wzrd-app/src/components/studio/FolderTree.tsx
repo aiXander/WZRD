@@ -12,6 +12,7 @@ import { IN_TAURI } from '../../api/transport';
 import { useHub } from '../../state/hub';
 import { loadRoots, openDir, revealInTree, short, toggleTree, useStudio } from '../../state/studio';
 import { useStore } from '../../state/store';
+import { Modal } from '../../ui/media/Modal';
 import { Btn } from '../../ui/primitives';
 
 export function FolderTree() {
@@ -67,27 +68,105 @@ export function FolderTree() {
 
 function RootRow({ root, onRemoved }: { root: Root; onRemoved: () => void }) {
   const name = root.home ? 'WZRD media' : root.path.split('/').pop() || root.path;
+  const [removing, setRemoving] = useState(false);
   return (
-    <div className="group/root">
-      <Node path={root.path} name={name} depth={0} title={root.path} />
-      {!root.home && (
-        <button
-          className="hidden group-hover/root:block ml-6 text-[10px] text-fg3 hover:text-bad"
-          onClick={() =>
-            removeRoot(root.path)
-              .then(onRemoved)
-              .catch((e) => useStore.getState().toast(`${e}`, 'bad'))
-          }
-          title="Stop indexing this folder (files are not touched)"
-        >
-          remove from library
-        </button>
+    <>
+      <Node
+        path={root.path}
+        name={name}
+        depth={0}
+        title={root.path}
+        end={
+          // The home and projects roots are permanent: the hub refuses to remove them.
+          !root.home && !root.projects ? (
+            <button
+              className="w-4 h-4 shrink-0 text-[10px] leading-none text-fg3 hover:text-bad"
+              title="Remove from library (files are not touched)"
+              aria-label={`Remove ${name} from library`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setRemoving(true);
+              }}
+            >
+              ✕
+            </button>
+          ) : undefined
+        }
+      />
+      {removing && (
+        <RemoveRootModal root={root} name={name} onRemoved={onRemoved} onClose={() => setRemoving(false)} />
       )}
-    </div>
+    </>
   );
 }
 
-function Node({ path, name, depth, title }: { path: string; name: string; depth: number; title?: string }) {
+function RemoveRootModal({
+  root,
+  name,
+  onRemoved,
+  onClose,
+}: {
+  root: Root;
+  name: string;
+  onRemoved: () => void;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal
+      title={`Remove “${name}” from the library?`}
+      onClose={onClose}
+      width={440}
+      height="auto"
+      closeOnBackdrop
+      footer={
+        <>
+          <div className="flex-1" />
+          <Btn size="sm" disabled={busy} onClick={onClose}>
+            Cancel
+          </Btn>
+          <Btn
+            size="sm"
+            tone="danger"
+            active
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await removeRoot(root.path);
+                onRemoved();
+              } catch (e) {
+                useStore.getState().toast(`${e}`, 'bad');
+              }
+              onClose();
+            }}
+          >
+            {busy ? 'Removing…' : 'Remove'}
+          </Btn>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-2 p-4 text-[12px] leading-snug text-fg2">
+        <p>Studio stops listing this folder. The files stay where they are, and their scores and tags come back if you add the folder again.</p>
+        <p className="text-[10px] text-fg3 break-all">{root.path}</p>
+      </div>
+    </Modal>
+  );
+}
+
+function Node({
+  path,
+  name,
+  depth,
+  title,
+  end,
+}: {
+  path: string;
+  name: string;
+  depth: number;
+  title?: string;
+  end?: React.ReactNode;
+}) {
   const children = useStudio((s) => s.expanded[path]);
   const current = useStudio((s) => s.dir === path);
   const row = useRef<HTMLDivElement | null>(null);
@@ -98,13 +177,17 @@ function Node({ path, name, depth, title }: { path: string; name: string; depth:
     <>
       <div
         ref={row}
+        data-folder-path={path}
         className={
           'flex items-center gap-1 h-6 pr-2 cursor-pointer whitespace-nowrap ' +
           (current ? 'bg-raised text-fg' : 'text-fg2 hover:bg-panel2 hover:text-fg')
         }
         style={{ paddingLeft: 6 + depth * 12 }}
         title={title ?? short(path)}
-        onClick={() => openDir(path)}
+        onClick={() => {
+          openDir(path);
+          toggleTree(path);
+        }}
       >
         <button
           className="w-4 text-fg3 hover:text-fg shrink-0"
@@ -115,7 +198,8 @@ function Node({ path, name, depth, title }: { path: string; name: string; depth:
         >
           {children ? '▾' : '▸'}
         </button>
-        <span className="truncate">{name}</span>
+        <span className="truncate flex-1">{name}</span>
+        {end}
       </div>
       {children?.map((c) => (
         <Node key={c.path} path={c.path} name={c.name} depth={depth + 1} />

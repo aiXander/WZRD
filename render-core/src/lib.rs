@@ -22,6 +22,7 @@ pub mod compositor;
 pub mod core;
 pub mod drivers;
 pub mod effects;
+pub mod feather;
 pub mod gpu;
 pub mod gpu_timing;
 pub mod osc;

@@ -1,0 +1,14 @@
+{
+  "name": "streak",
+  "description": "Fake pixel-sorting: bright pixels smear along one direction in fibres of random length; the darks drop away. Glitch without the previous frames real sorting or datamosh would need.",
+  "audio": "length (audio.band low, range ~[40, 200])",
+  "inputs": [
+    {"name": "image", "type": "image"},
+    {"name": "length", "type": "float", "default": 90, "min": 4, "max": 320, "step": 1, "unit": "px"},
+    {"name": "angle", "type": "float", "default": 0.25, "min": 0, "max": 1, "step": 0.005, "unit": "turns"},
+    {"name": "threshold", "type": "float", "default": 0.25, "min": 0, "max": 1, "step": 0.01},
+    {"name": "fibre", "type": "float", "default": 0.8, "min": 0, "max": 1, "step": 0.01},
+    {"name": "keep", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+  ]
+}

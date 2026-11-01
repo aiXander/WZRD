@@ -7,7 +7,10 @@ way on 2026-10-12 (M2, on battery, 5 agents building in parallel).
 
 - `perf_gate.py` compares against a baseline taken on a quiet machine. With
   load average ~10 it went red on 10 GPU rows (+15–50 %) for changes that
-  cannot touch those passes. A single gate run on a busy machine is noise.
+  cannot touch those passes. It now holds a machine-wide GPU lock and sends
+  each FAIL through its own interleaved second look (NOISE vs confirmed), but
+  that compares against the last passing binary only; to compare two specific
+  builds, or to split effects under ~20 %, use `ab.py`.
 - `scripts/ab.py <out> <rounds> <binA> <binB> <scenario…>` runs the two
   binaries alternately (ABBA) so both eat the same load; read **medians of
   p50s**. 3 rounds separates ≥ 20 % effects; layers-heavy drifts ±10 % on the

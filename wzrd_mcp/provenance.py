@@ -143,7 +143,8 @@ def record_outputs(tool: str, client_args: dict, result: dict, since: float,
     if tool in _NO_RECORD:
         return []
     prov = prov or {}
-    inputs = _inputs(client_args)
+    # `out` names the file this call just wrote: it exists now, but it's no input.
+    inputs = _inputs({k: v for k, v in client_args.items() if k != "out"})
     outputs = _outputs(result, since, inputs)
     if not outputs:
         return []

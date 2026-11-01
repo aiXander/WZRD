@@ -19,7 +19,13 @@
 //   `surface_lit` / `surface` first) whose strength (full spec range; > 0
 //   sends `use_controlnet1` + `controlnet_strength1`, 0 = no ControlNet),
 //   and a `diffusion_mask`; each slot has a × to clear it.
-//   Sent only when set (show-setup M1). Picking a target auto-fills both
+//   Sent only when set (show-setup M1). The shape group also holds Guidance
+//   (`preprocessor1`, which picks the ControlNet weights) and AI strength
+//   (`denoise`; below 1 it starts from the shape image, so it is never sent
+//   without one). The Look group adds the style mapping, base model, density,
+//   loop noise and frame rate. Each of these starts at the recipe's value, else
+//   the spec's default, and is sent only once the operator moves it, so a recipe
+//   keeps its look and the server keeps its defaults. Picking a target auto-fills both
 //   with its crops (`/api/project/region_inputs`: its mask + the show's surface
 //   cut to its padded `source_box`, the box the engine fits the clip into) —
 //   overridable; a slot still holding the auto crop follows the target. Every range / default / step comes
@@ -34,6 +40,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   estimateRender,
+  getRecipe,
   getTextureflowSpec,
   listRecipes,
   mediaUrl,
@@ -80,6 +87,18 @@ const TOOL: Record<Kind, RenderTool> = {
 const num = (p: TfParam | undefined, key: 'default' | 'minimum' | 'maximum' | 'step'): number =>
   Number(p?.[key]);
 
+/** A spec choice as a short name: "SD15/juggernaut_reborn.safetensors" → "juggernaut reborn". */
+const choiceLabel = (c: string) =>
+  c
+    .split('/')
+    .pop()!
+    .replace(/\.safetensors$/, '')
+    .replace(/_?Preprocessor(_aux)?$/, '')
+    .replace(/_/g, ' ');
+
+/** The rate `rife_multiplier` multiplies: output fps = this × the multiplier. */
+const TF_BASE_FPS = 8;
+
 /** A target's box → the TextureFlow output size: its aspect, long side = the
  *  spec's default width, snapped to its step and range. Spec ≥ 2.0.0 sizes
  *  the output (`output_width` / `output_height`); older ones `width` / `height`. */
@@ -107,6 +126,10 @@ export function RenderPanel() {
   const [kind, setKind] = useState<Kind>('flow');
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [recipe, setRecipe] = useState<string>('');
+  /** The chosen recipe's own settings: what the knobs start from. */
+  const [recipeArgs, setRecipeArgs] = useState<Record<string, unknown>>({});
+  /** TextureFlow args the operator moved off their starting value; only these are sent. */
+  const [look, setLook] = useState<Record<string, string | number>>({});
   /** What the render is made for: a region id or `group:<id>`; '' = nothing. */
   const [region, setRegion] = useState<string>('');
   const [tfSpec, setTfSpec] = useState<TfSpec | null>(null);
@@ -147,6 +170,20 @@ export function RenderPanel() {
   }, [hubUp]);
 
   useEffect(() => {
+    if (!recipe || !hubUp) {
+      setRecipeArgs({});
+      return;
+    }
+    let live = true;
+    getRecipe(recipe)
+      .then((r) => live && setRecipeArgs(r.args ?? {}))
+      .catch((e) => console.warn('recipe', e));
+    return () => {
+      live = false;
+    };
+  }, [recipe, hubUp]);
+
+  useEffect(() => {
     const prev = autoRef.current;
     const follow = (cur: string | null, was: string | null | undefined, next: string | null) =>
       cur == null || cur === was ? next : cur;
@@ -173,9 +210,25 @@ export function RenderPanel() {
   }, [region, show, hubUp, kind]);
 
   const P = tfSpec?.parameters;
-  const seconds = secondsSet ?? (kind === 'video' ? 5 : num(P?.n_seconds, 'default'));
-  const motion = motionSet ?? num(P?.motion_scale, 'default');
-  const cnStrength = cnStrengthSet ?? num(P?.controlnet_strength1, 'default');
+  /** Where a knob starts: the recipe's value, else the spec's default. */
+  const startOf = (key: string) => recipeArgs[key] ?? P?.[key]?.default;
+  const seconds = secondsSet ?? (kind === 'video' ? 5 : Number(startOf('n_seconds')));
+  const motion = motionSet ?? Number(startOf('motion_scale'));
+  const cnStrength = cnStrengthSet ?? Number(startOf('controlnet_strength1'));
+  const knob = (key: string) => look[key] ?? startOf(key);
+  const setKnob = (key: string, v: string | number) => {
+    const value = typeof v === 'number' ? Math.round(v * 100) / 100 : v;
+    setLook(({ [key]: _old, ...rest }) => (value === startOf(key) ? rest : { ...rest, [key]: value }));
+  };
+  const pickRecipe = (name: string) => {
+    setRecipe(name);
+    // A recipe is a whole look: the knobs go back to starting from its values.
+    setLook({});
+    setSeconds(null);
+    setMotion(null);
+    setCnStrength(null);
+  };
+  const styleCount = styles.length || recipes.find((r) => r.name === recipe)?.images || 0;
 
   const focused = itemByPath(focus);
   const startFrame = focused?.kind === 'image' ? focused.path : null;
@@ -193,7 +246,10 @@ export function RenderPanel() {
     const common: Record<string, unknown> = region ? { region } : {};
     if (kind === 'flow') {
       if (!P || (!recipe && styles.length === 0)) return null;
-      const a: Record<string, unknown> = { ...common, n_seconds: seconds, motion_scale: motion };
+      const { preprocessor1, denoise, ...freeLook } = look;
+      const a: Record<string, unknown> = { ...common, ...freeLook };
+      if (secondsSet != null) a.n_seconds = secondsSet;
+      if (motionSet != null) a.motion_scale = motionSet;
       if (recipe) a.recipe = recipe;
       if (styles.length) a.images = styles.slice(0, 6);
       const size = sizeFor(regionBox, tfSpec);
@@ -204,7 +260,11 @@ export function RenderPanel() {
       if (controlInput) {
         a.control_input = controlInput;
         // Strength 0 = no ControlNet: the shape only shows through the mask's black areas.
-        if (cnStrength > 0) Object.assign(a, { use_controlnet1: true, controlnet_strength1: Math.round(cnStrength * 100) / 100 });
+        if (cnStrength > 0) {
+          Object.assign(a, { use_controlnet1: true, controlnet_strength1: Math.round(cnStrength * 100) / 100 });
+          if (preprocessor1 != null) a.preprocessor1 = preprocessor1;
+        }
+        if (denoise != null) a.denoise = denoise;
       }
       if (diffusionMask) a.diffusion_mask = diffusionMask;
       a.backend = backend;
@@ -216,7 +276,7 @@ export function RenderPanel() {
     }
     if (!startFrame) return null;
     return { ...common, prompt: prompt.trim(), image_url: startFrame, duration: seconds >= 8 ? '10' : '5' };
-  }, [kind, recipe, styles, region, regionBox, seconds, motion, seed, final, prompt, startFrame, controlInput, cnStrength, diffusionMask, backend, P, tfSpec]);
+  }, [kind, recipe, styles, region, regionBox, seconds, secondsSet, motionSet, look, seed, final, prompt, startFrame, controlInput, cnStrength, diffusionMask, backend, P, tfSpec]);
 
   // The estimate follows the form (debounced).
   const argsKey = JSON.stringify([kind, args, count]);
@@ -284,7 +344,7 @@ export function RenderPanel() {
         {kind === 'flow' && <BackendPick value={backend} onChange={setBackend} />}
         {kind === 'flow' && (
           <Field label="Recipe">
-            <select value={recipe} onChange={(e) => setRecipe(e.target.value)} className="w-full h-7 bg-bg border border-line rounded px-1 text-[12px]">
+            <select value={recipe} onChange={(e) => pickRecipe(e.target.value)} className="w-full h-7 bg-bg border border-line rounded px-1 text-[12px]">
               <option value="">— none (style tray only) —</option>
               {recipes.map((r) => (
                 <option key={r.name} value={r.name} title={r.when_to_use}>
@@ -376,6 +436,40 @@ export function RenderPanel() {
                 className="w-full accent-[rgb(var(--deck))]"
               />
             </Field>
+            <Group label="Look">
+              <ChoiceRow
+                label="Mapping"
+                param={P?.mapping_mode}
+                value={knob('mapping_mode')}
+                onChange={(v) => setKnob('mapping_mode', v)}
+                disabledNote={styleCount === 1 ? 'One style image: nothing to map, add another to use this.' : undefined}
+              />
+              <ChoiceRow label="Model" param={P?.base_model} value={knob('base_model')} onChange={(v) => setKnob('base_model', v)} />
+              <Dial
+                label="density"
+                param={P?.density}
+                value={knob('density')}
+                start={startOf('density')}
+                onChange={(v) => setKnob('density', v)}
+                format={(v) => v.toFixed(2)}
+              />
+              <Dial
+                label="loop noise"
+                param={P?.loop_noise}
+                value={knob('loop_noise')}
+                start={startOf('loop_noise')}
+                onChange={(v) => setKnob('loop_noise', v)}
+                format={(v) => (v > 0 ? v.toFixed(2) : 'off')}
+              />
+              <Dial
+                label="frame rate"
+                param={P?.rife_multiplier}
+                value={knob('rife_multiplier')}
+                start={startOf('rife_multiplier')}
+                onChange={(v) => setKnob('rife_multiplier', v)}
+                format={(v) => `${v * TF_BASE_FPS} fps`}
+              />
+            </Group>
             {show && (
               <>
                 <Group label="Shape input">
@@ -392,13 +486,16 @@ export function RenderPanel() {
                     </DropSlot>
                   </Clearable>
                   <AutoHint auto={auto?.shape} value={controlInput} onUse={setControlInput} region={regionLabel} />
+                  {controlInput && cnStrength > 0 && (
+                    <ChoiceRow label="Guidance" param={P?.preprocessor1} value={knob('preprocessor1')} onChange={(v) => setKnob('preprocessor1', v)} />
+                  )}
                   {controlInput && (
                     <Fader
                       value={cnStrength}
                       min={num(P?.controlnet_strength1, 'minimum')}
                       max={num(P?.controlnet_strength1, 'maximum')}
                       step={num(P?.controlnet_strength1, 'step')}
-                      defaultValue={num(P?.controlnet_strength1, 'default')}
+                      defaultValue={Number(startOf('controlnet_strength1'))}
                       onChange={setCnStrength}
                       label="shape strength"
                       format={(v) => (v > 0 ? v.toFixed(2) : 'off')}
@@ -408,6 +505,16 @@ export function RenderPanel() {
                         'ControlNet: how closely the render follows this image\'s shapes / edges. 0 = off (the image then only ' +
                         'shows through the mask\'s black areas).' + (P?.controlnet_strength1?.description ? '\n\n' + P.controlnet_strength1.description : '')
                       }
+                    />
+                  )}
+                  {controlInput && (
+                    <Dial
+                      label="AI strength"
+                      param={P?.denoise}
+                      value={knob('denoise')}
+                      start={startOf('denoise')}
+                      onChange={(v) => setKnob('denoise', v)}
+                      format={(v) => (v < 1 ? v.toFixed(2) : 'fresh')}
                     />
                   )}
                 </Group>
@@ -589,6 +696,53 @@ function Group({ label, children }: { label: string; children: React.ReactNode }
       <span className="label">{label}</span>
       {children}
     </div>
+  );
+}
+
+/** One spec arg with choices: a short name per choice, and what the current one
+ *  looks like underneath. `disabledNote`: why it can't apply right now. */
+function ChoiceRow({ label, param, value, onChange, disabledNote }: { label: string; param?: TfParam; value: unknown; onChange: (v: string) => void; disabledNote?: string }) {
+  if (!param?.choices) return null;
+  const current = String(value);
+  const note = disabledNote ?? param.choice_notes?.[current];
+  return (
+    <div className="flex flex-col gap-0.5 min-w-0" title={param.description}>
+      <label className="flex items-center gap-2 min-w-0">
+        <span className="w-14 shrink-0 text-[11px] text-fg2">{label}</span>
+        <select
+          value={current}
+          disabled={!!disabledNote}
+          onChange={(e) => onChange(e.target.value)}
+          className="flex-1 min-w-0 h-7 bg-bg border border-line rounded px-1 text-[12px] disabled:opacity-50"
+        >
+          {param.choices.map((c) => (
+            <option key={c} value={c}>
+              {choiceLabel(c)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {note && <span className="text-[10px] text-fg3 leading-snug">{note}</span>}
+    </div>
+  );
+}
+
+/** One numeric spec arg as a small fader; double-click goes back to `start`. */
+function Dial({ label, param, value, start, onChange, format }: { label: string; param?: TfParam; value: unknown; start: unknown; onChange: (v: number) => void; format: (v: number) => string }) {
+  if (!param) return null;
+  return (
+    <Fader
+      value={Number(value)}
+      min={num(param, 'minimum')}
+      max={num(param, 'maximum')}
+      step={num(param, 'step')}
+      defaultValue={Number(start)}
+      onChange={onChange}
+      label={label}
+      format={format}
+      size="sm"
+      title={param.description}
+    />
   );
 }
 

@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "id": "surface",
+      "name": "Surface",
+      "effects": [
+        "surfaceWarp"
+      ]
+    },
+    {
+      "id": "footage",
+      "name": "Stylize footage",
+      "effects": [
+        "filmGrade",
+        "gradientMap",
+        "oilPaint",
+        "inkLines",
+        "toonCel",
+        "isoLines",
+        "solarize",
+        "hueIsolate",
+        "halftone",
+        "engrave",
+        "riso",
+        "glyphs",
+        "stainedGlass",
+        "streak"
+      ]
+    },
+    {
+      "id": "clip-fx",
+      "name": "Clip FX",
+      "effects": [
+        "dither",
+        "edgeGlow",
+        "heat",
+        "hueShift",
+        "kaleido",
+        "lumaKey",
+        "mirror",
+        "noiseDisplace",
+        "pixelate",
+        "posterize",
+        "rgbSplit",
+        "strobeGate",
+        "transform",
+        "vignette",
+        "waveWarp"
+      ]
+    }
+  ]
+}

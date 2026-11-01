@@ -300,7 +300,7 @@ def test_clips():
     """mp4 → HAP .mov the engine accepts (Hap1, sides padded to multiples of 4) + thumb + stills."""
     import subprocess
     import numpy as np
-    from wzrd.clips import extract_frame, thumbnail, to_hap
+    from wzrd.clips import extract_frame, has_alpha, thumbnail, to_hap
     from wzrd.utils import VideoWriter
     out_dir = _result_dir("clips")
     src = os.path.join(out_dir, "clip.mp4")
@@ -316,6 +316,17 @@ def test_clips():
     assert os.path.isfile(thumbnail(src, os.path.join(out_dir, "clip.thumb.jpg")))
     for at in ("first", "last", 0.5):
         assert os.path.isfile(extract_frame(src, at, os.path.join(out_dir, f"f_{at}.png")))
+
+    # A phone video: rotation metadata turns the frame before the pad sees it.
+    rotated = os.path.join(out_dir, "rotated.mov")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-display_rotation", "90", "-i", src, "-c", "copy", rotated], check=True)
+    assert to_hap(rotated, os.path.join(out_dir, "rotated_hap.mov"))["size"] == [116, 204]
+
+    # An alpha source is spotted, so an import keeps its alpha.
+    alpha = os.path.join(out_dir, "alpha.mov")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=red@0.5:s=64x32:r=4:d=1,format=rgba",
+                    "-c:v", "png", alpha], check=True)
+    assert has_alpha(alpha) and not has_alpha(src)
 
 
 def test_mcp():
@@ -1151,7 +1162,10 @@ def _show_setup():
             assert info["canvas"] == [1376, 768], info["canvas"]
             effects = Path(info["layout"]["effects"]["path"])
             shipped = sorted(p.name for p in project.EFFECTS_LIBRARY.iterdir() if p.is_dir())
-            assert shipped and sorted(p.name for p in effects.iterdir()) == shipped
+            assert shipped and sorted(p.name for p in effects.iterdir() if p.is_dir()) == shipped
+            # the picker's groups come along, and file every shipped effect
+            filed = json.loads((effects / "library.json").read_text())["groups"]
+            assert sorted(n for g in filed for n in g["effects"]) == shipped
             shutil.rmtree(effects / shipped[0])
             await call("set_project", {"name": show})
             assert not (effects / shipped[0]).exists()
@@ -1543,6 +1557,161 @@ def test_netwait():
     print("  outage → waits → re-sends → file lands; Kling polls its job, never re-submits")
 
 
+def test_clip_import():
+    """Files dropped on a clip deck: /api/clips/import converts what it must, beside the source, batch-safe."""
+    import asyncio
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    import httpx
+    from wzrd_mcp.server import mcp
+    from wzrd_mcp import jobs
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_import_", dir=_result_dir("clip_import")))
+    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
+    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
+    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    drop = tmp / "drop"
+    drop.mkdir()
+
+    def make(name, *fmt):
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x32:rate=8:d=1",
+                        *fmt, str(drop / name)], check=True)
+        return str(drop / name)
+
+    # Same stem twice, a source that is already a .mov, a HAP, a damaged file, not a video.
+    a_mp4 = make("a.mp4", "-pix_fmt", "yuv420p")
+    a_mkv = make("a.mkv", "-pix_fmt", "yuv420p")
+    b_mov = make("b.mov", "-pix_fmt", "yuv420p")
+    hap = make("ready.mov", "-c:v", "hap")
+    bad = drop / "bad.mp4"
+    bad.write_bytes(os.urandom(4000))
+    txt = drop / "notes.txt"
+    txt.write_text("hi")
+
+    async def run():
+        api = httpx.AsyncClient(transport=httpx.ASGITransport(app=mcp.http_app(transport="streamable-http")),
+                                base_url="http://hub")
+
+        async def drop_files(paths):
+            r = await api.post("/api/clips/import", json={"paths": paths})
+            assert r.status_code == 200, r.text
+            return {Path(e["source"]).name: e for e in r.json()["clips"]}
+
+        async def settled():
+            t_end = time.perf_counter() + 30
+            while any(j["status"] == "running" for j in jobs.recent(50)):
+                assert time.perf_counter() < t_end, "conversions never finished"
+                await asyncio.sleep(0.05)
+
+        got = await drop_files([a_mp4, a_mkv, b_mov, hap, str(bad), str(txt)])
+        # One unreadable file only skips itself.
+        assert got["bad.mp4"]["action"] == got["notes.txt"]["action"] == "skip", got
+        assert got["ready.mov"]["action"] == "ready" and got["ready.mov"]["clip"] == str(drop / "ready.mov"), got
+        # Two sources with one stem get two files; a .mov never overwrites itself.
+        clips = {n: got[n]["clip"] for n in ("a.mp4", "a.mkv", "b.mov")}
+        assert all(got[n]["action"] == "convert" and got[n]["job"] for n in clips), got
+        assert clips == {"a.mp4": str(drop / "a.mov"), "a.mkv": str(drop / "a_2.mov"), "b.mov": str(drop / "b_hap.mov")}, clips
+
+        await settled()
+        assert all(Path(p).is_file() for p in clips.values()), clips
+        assert not [j for j in jobs.recent(50) if j["status"] == "failed"], jobs.recent(50)
+
+        # Dropped again: the HAP is recognised as this source's, no second conversion.
+        again = await drop_files([a_mp4])
+        assert again["a.mp4"]["action"] == "ready" and again["a.mp4"]["clip"] == clips["a.mp4"], again
+
+        # A folder counts as the media directly in it.
+        whole = await drop_files([str(drop)])
+        assert {"a.mp4", "ready.mov", "bad.mp4"} <= set(whole) and "notes.txt" not in whole, whole
+        await settled()
+
+    try:
+        asyncio.run(run())
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_perf_gate():
+    """The gate's coordination, on a fake engine (no GPU): a load that hits the last-green binary too is NOISE, a
+    cost only the new binary has is FAIL, the same binary is never measured twice, a held GPU means no verdict."""
+    import stat
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd-perf-test-"))
+    load_file, runs_file = tmp / "load", tmp / "runs"
+    load_file.write_text("0")
+
+    def fake_engine(name, gpu_ms):
+        # Reads as its own cost + the machine's load. Writes the fields the gate judges.
+        path = tmp / name
+        path.write_text(f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+with open({str(runs_file)!r}, "a") as fh:
+    fh.write({name!r} + chr(10))
+ms = {gpu_ms} + float(Path({str(load_file)!r}).read_text())
+Path(sys.argv[sys.argv.index("--bench-out") + 1]).write_text(json.dumps({{
+    "machine": {{"adapter": "fake-gpu"}},
+    "perf": {{"frame": {{"work": {{"p95": 0.5, "max": 1.0}}}}, "gpu": {{"total": {{"p95": ms}}}}}}, "actions": {{}}}}))
+""")
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+        return path
+
+    def gate(engine, *args):
+        env = {**os.environ, "WZRD_PERF_STATE": str(tmp / "state")}
+        cmd = [sys.executable, "scripts/perf_gate.py", "smoke", "--engine", str(engine), *args]
+        return subprocess.run(cmd, env=env, capture_output=True, text=True)
+
+    def runs():
+        return runs_file.read_text().split() if runs_file.exists() else []
+
+    green = fake_engine("green", 2.0)
+    r = gate(green)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert runs() == ["green", "green"], runs()
+
+    # The same binary again: answered from the stored pass, nothing rendered.
+    r = gate(green)
+    assert r.returncode == 0 and "reused" in r.stdout, r.stdout
+    assert len(runs()) == 2, runs()
+
+    # Over the 8 ms budget, but the last-green binary reads as high under the same load.
+    load_file.write_text("7")
+    r = gate(fake_engine("innocent", 2.5))
+    assert r.returncode == 0 and "NOISE" in r.stdout, r.stdout + r.stderr
+    assert "green" in runs()[2:], runs()
+
+    # Over the budget with the machine quiet, and only on this binary.
+    load_file.write_text("0")
+    r = gate(fake_engine("slow", 9.0))
+    assert r.returncode == 1 and "confirmed" in r.stdout, r.stdout + r.stderr
+
+    # Someone holds the GPU: no verdict rather than a FAIL, and nothing rendered.
+    before = len(runs())
+    holder = subprocess.Popen(
+        [sys.executable, "scripts/perf_lock.py", "run", "--label", "test", "--", "sleep", "30"],
+        env={**os.environ, "WZRD_PERF_STATE": str(tmp / "state")})
+    try:
+        deadline = time.monotonic() + 10
+        while not (tmp / "state" / "gpu.json").exists() or b"sleep" not in (tmp / "state" / "gpu.json").read_bytes():
+            assert time.monotonic() < deadline, "holder never took the lock"
+            time.sleep(0.1)
+        r = gate(fake_engine("blocked", 2.0), "--max-wait", "1")
+        assert r.returncode == 3 and "BUSY" in r.stdout, r.stdout + r.stderr
+        assert len(runs()) == before, runs()
+    finally:
+        holder.terminate()
+        holder.wait()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 TESTS = {    "darken": test_darken,
     "detect": test_detect,
     "align": test_align,
@@ -1554,9 +1723,11 @@ TESTS = {    "darken": test_darken,
     "concat": test_concat,
     "check_frames": test_check_frames,
     "clips": test_clips,
+    "clip_import": test_clip_import,
     "mcp": test_mcp,
     "groups": test_groups,
     "netwait": test_netwait,
+    "perf_gate": test_perf_gate,
     "textureflow": test_textureflow,
 }
 

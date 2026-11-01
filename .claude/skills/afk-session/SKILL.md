@@ -20,7 +20,9 @@ only its conclusions. Scratchpad = `$S` below (your session scratchpad).
    `lsof -i :1420 -i :9123 -i :9124 -i :9177`, and kill **orphans** —
    `pgrep -fl "render-core|wzrd-app"`; a hung `--bench` ignores SIGTERM
    (`sample <pid> 1` it first: the stack is a finding), then `kill -9`.
-   `mkdir $S/gpu.lock` — you hold the GPU until the screen blocks are done.
+   Take the GPU until the screen blocks are done: run
+   `uv run scripts/perf_lock.py run --label "afk screen blocks" -- sleep 10800`
+   in the background (kill it to release).
    Done when: caffeinate runs, ports free, no orphans, lock held.
 
 2. **Fan out read-only auditors** (background, in parallel) while you start
@@ -42,7 +44,7 @@ only its conclusions. Scratchpad = `$S` below (your session scratchpad).
 4. **Dispatch implementers** in git worktrees (`isolation: "worktree"`), one
    per file-disjoint package, with [implementer-brief.md](implementer-brief.md)
    pasted in. They may edit from the start; `touch $S/build_ok` when the
-   timing-sensitive screen blocks are done, `rmdir $S/gpu.lock` after. Route
+   timing-sensitive screen blocks are done, then kill the lock-holding `sleep`. Route
    bugs found on screen to the implementer that owns those files
    (SendMessage). When main moves, tell the still-running ones to
    `git merge main` before committing. Done when: every package reported.
@@ -53,7 +55,8 @@ only its conclusions. Scratchpad = `$S` below (your session scratchpad).
    inherited findings from new ones). Judge with the interleaved A/B in
    [measurement.md](measurement.md), not a single gate run; a regression gets
    a bisect across intermediate builds before anyone "fixes" it. Run the
-   full `perf_gate.py` and `--update-baseline --reason` only on a quiet
+   whole suite (`perf_gate.py --full --why "closing the batch"`) and
+   `--update-baseline --reason` only on a quiet
    machine. Done when: every merged change has a before/after median.
 
 6. **Close out.** Fill the runbook Results and follow each block's "After the

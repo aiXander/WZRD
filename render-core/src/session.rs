@@ -42,9 +42,10 @@ pub struct SessionFile {
     pub params: BTreeMap<String, f32>,
     /// §5.5 per-layer scalar overrides: layer id → param name → value.
     pub overrides: BTreeMap<String, BTreeMap<String, f32>>,
-    /// §5.6 pre-flight probe thresholds A < B (ms). Venue state — they
-    /// describe *this GPU + projector*, not a scene — so they live here.
-    pub probe_thresholds: Option<crate::probe::ProbeThresholdsSnapshot>,
+    /// §5.6 cost thresholds A < B < limit (ms). Venue state — they describe
+    /// *this GPU + projector*, not a scene — so they live here. A new key on
+    /// purpose: `probeThresholds` held the old 8/14 gate in every show's file.
+    pub cost_thresholds: Option<crate::probe::ProbeThresholdsSnapshot>,
 }
 
 impl Default for SessionFile {
@@ -56,7 +57,7 @@ impl Default for SessionFile {
             crossfade: None,
             params: BTreeMap::new(),
             overrides: BTreeMap::new(),
-            probe_thresholds: None,
+            cost_thresholds: None,
         }
     }
 }

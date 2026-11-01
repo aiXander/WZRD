@@ -1,13 +1,18 @@
-// Prepare's inspector for one design layer: name + Duplicate / Delete /
-// deselect in the header (they used to sit under the dials list, out of
-// sight), target ("Lights up"), the grouped effect picker, then the
-// author-mode dials.
+// Prepare's inspector for a picked target, filling the room's full height: a
+// header on top, the grouped effect picker in the middle (scrolls on its own),
+// the author-mode dials docked at the bottom. So the dials are never below the
+// fold, and picking an effect never moves the cards under the cursor.
+//
+// A target with no layer yet shows the same picker: its first card click creates
+// the layer. One component either way, so the picker stays mounted across that
+// click and keeps its scroll position and search.
 
 import { clearSelection, deleteLayer } from '../state/actions';
 import { commitSceneMutation, commitSceneMutationNow } from '../state/sceneCommit';
-import { groupTarget, prettify, regionName, uniqueId, type Layer } from '../state/scene';
+import { prettify, regionName, uniqueId, type Layer } from '../state/scene';
 import { useStore, type EffectInput } from '../state/store';
 import { Btn, InlineEdit, Seg } from '../ui/primitives';
+import { EdgeFade } from './EdgeFade';
 import { EffectPicker } from './EffectPicker';
 import { LayerParams, toHex } from './LayerParams';
 
@@ -24,11 +29,100 @@ export function defaultsFor(inputs: EffectInput[], prev: Record<string, any> = {
   return out;
 }
 
+/** `params` minus the dials still at `inputs`' defaults: only what the operator
+ *  moved carries over an effect switch; the rest starts at the new effect's defaults. */
+function movedDials(params: Record<string, any>, inputs: EffectInput[]): Record<string, any> {
+  const out = { ...params };
+  for (const i of inputs) {
+    const v = params[i.name];
+    const untouched =
+      i.type === 'color'
+        ? (typeof v === 'string' || Array.isArray(v)) && toHex(v) === toHex(i.default)
+        // Tolerance: the engine reports defaults as f32 (0.82 → 0.81999…).
+        : typeof v === 'number' && Math.abs(v - (Number(i.default) || 0)) < 1e-4;
+    if (untouched) delete out[i.name];
+  }
+  return out;
+}
+
 type MembersMode = 'each' | 'merge' | 'random_each' | 'random_static';
 
-export function LayerInspector({ layer, layers }: { layer: Layer; layers: Layer[] }) {
-  const pack = useStore((s) => s.pack);
+/** A layer always has an effect; this built-in is "no effect": the clip as is. */
+const PLAIN_CLIP = 'videoClip';
+
+export function LayerInspector({
+  layer,
+  layers,
+  empty,
+  onCreate,
+}: {
+  layer: Layer | null;
+  layers: Layer[];
+  /** The header while the target has no layer. */
+  empty: React.ReactNode;
+  /** The target has no layer: this effect creates it. */
+  onCreate: (effect: string) => void;
+}) {
   const catalog = useStore((s) => s.catalog);
+  const current = layer && typeof layer.effect === 'string' ? layer.effect : null;
+
+  /** Clicking the active card turns the effect off: the layer falls back to
+   *  the plain clip player, keeping its clip and gain (or dark, with none). */
+  function pick(name: string) {
+    if (!layer) return onCreate(name);
+    const next = name === current ? PLAIN_CLIP : name;
+    if (next !== current) switchEffect(layer.id, next);
+  }
+
+  function switchEffect(id: string, name: string) {
+    commitSceneMutationNow((s) => {
+      const b = (s.layers ?? []).find((x: Layer) => x.id === id);
+      if (!b) return s;
+      const was = b.params ?? {};
+      const kept = name === PLAIN_CLIP ? was : movedDials(was, catalog[b.effect]?.inputs ?? []);
+      b.effect = name;
+      b.params = defaultsFor(catalog[name]?.inputs ?? [], kept);
+      // Drop params the new effect doesn't declare — the engine rejects them.
+      const declared = new Set((catalog[name]?.inputs ?? []).map((i) => i.name));
+      for (const k of Object.keys(b.params)) if (!declared.has(k)) delete b.params[k];
+      return s;
+    });
+  }
+
+  // An effect with an `image` input samples transparent until a clip is bound,
+  // so the layer is silently dark (C5). Say so wherever the panel is scrolled.
+  const missingClip =
+    !!layer &&
+    !!current &&
+    (catalog[current]?.inputs ?? []).some((i) => i.type === 'image' && i.default == null && !layer.params?.[i.name]?.clip);
+
+  return (
+    <div className="flex flex-col h-full min-h-0">
+      {layer ? <LayerHeader layer={layer} layers={layers} /> : empty}
+
+      <div className="flex-1 min-h-[96px] overflow-auto px-3 py-2">
+        <EffectPicker current={current} onPick={pick} />
+        {layer && !current && <div className="mt-1.5 text-[11px] text-fg3">Inline WGSL effect — edit it under Code.</div>}
+      </div>
+
+      {layer && (
+        <div className="shrink-0 max-h-[60%] overflow-auto border-t border-line">
+          <LayerParams mode="author" layerId={layer.id} />
+        </div>
+      )}
+
+      {missingClip && (
+        <div className="shrink-0 px-3 py-2 border-t border-design/40 bg-panel text-[11px] leading-snug text-fg2">
+          <span className="font-semibold text-design">{prettify(current!)} needs a clip.</span> Dark until you click one in the deck. Add clips from Studio with “+ Deck”.
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Name, Duplicate / Delete / deselect, and what the layer lights up. */
+function LayerHeader({ layer, layers }: { layer: Layer; layers: Layer[] }) {
+  const pack = useStore((s) => s.pack);
   const setSelected = useStore((s) => s.setSelectedLayerId);
   const sel = layer.select ?? {};
   const group: string | null = sel.group ?? null;
@@ -55,6 +149,10 @@ export function LayerInspector({ layer, layers }: { layer: Layer; layers: Layer[
     update((b) => {
       b.select = next;
     });
+    // The layer moved: an earlier region or group pick no longer describes it.
+    const st = useStore.getState();
+    st.setSelectedRegionId(null);
+    st.setSelectedGroupId(null);
   }
 
   /** `merge` and `pick` exclude each other (the engine errors on both). */
@@ -65,19 +163,6 @@ export function LayerInspector({ layer, layers }: { layer: Layer; layers: Layer[
       else if (mode === 'random_each') s.pick = { mode, rate: { driver: 'clock.bars', n: 4 } };
       else if (mode === 'random_static') s.pick = { mode };
       b.select = s;
-    });
-  }
-
-  function switchEffect(name: string) {
-    commitSceneMutationNow((s) => {
-      const b = (s.layers ?? []).find((x: Layer) => x.id === layer.id);
-      if (!b) return s;
-      b.effect = name;
-      b.params = defaultsFor(catalog[name]?.inputs ?? [], b.params ?? {});
-      // Drop params the new effect doesn't declare — the engine rejects them.
-      const declared = new Set((catalog[name]?.inputs ?? []).map((i) => i.name));
-      for (const k of Object.keys(b.params)) if (!declared.has(k)) delete b.params[k];
-      return s;
     });
   }
 
@@ -99,135 +184,123 @@ export function LayerInspector({ layer, layers }: { layer: Layer; layers: Layer[
     setSelected(id);
   }
 
-  const current = typeof layer.effect === 'string' ? layer.effect : null;
   const members: MembersMode = sel.merge ? 'merge' : sel.pick?.mode ?? 'each';
-  // An effect with an `image` input samples transparent until a clip is bound,
-  // so the layer is silently dark (C5). Say so wherever the panel is scrolled.
-  const missingClip =
-    !!current &&
-    (catalog[current]?.inputs ?? []).some((i) => i.type === 'image' && !layer.params?.[i.name]?.clip);
 
   return (
-    <div className="flex flex-col">
-      <div className="px-3 pt-3 pb-2 flex flex-col gap-2 border-b border-line">
-        <div className="flex items-center gap-1.5">
-          <InlineEdit value={layer.id} onCommit={rename} className="text-[14px] font-semibold flex-1" />
-          <Btn size="xs" onClick={duplicate} title="Duplicate this layer">
-            Duplicate
-          </Btn>
-          <Btn size="xs" tone="danger" onClick={() => deleteLayer(layer.id)} title="Delete layer (Delete / ⌫) — ⌘Z restores it">
-            Delete
-          </Btn>
-          <Btn size="xs" tone="ghost" square onClick={clearSelection} title="Deselect (Esc)">
-            ×
-          </Btn>
-        </div>
-        <div className="label">Lights up</div>
-        <Seg
-          value={kind}
-          onChange={(k) => setSelect(k)}
-          options={[
-            { id: 'region', label: 'Region' },
-            // An empty selector name is an engine error, so nothing to pick = can't pick.
-            { id: 'group', label: 'Group', disabled: !groups.length, title: groups.length ? undefined : 'This show has no groups — ⇧-click regions to make one' },
-            { id: 'all', label: 'All' },
-          ]}
-        />
-        {kind !== 'all' && (
-          <select
-            value={(kind === 'region' ? sel.region : group) ?? ''}
-            onChange={(e) => setSelect(kind, e.target.value)}
-            className="w-full h-7"
-          >
-            {kind === 'region' &&
-              ids.map((id) => (
-                <option key={id} value={id}>
-                  {regionName(pack, id)}
-                </option>
-              ))}
-            {kind === 'group' &&
-              groups.map((g) => (
-                <option key={g} value={g}>
-                  {prettify(g)}
-                </option>
-              ))}
-          </select>
-        )}
-        {kind !== 'region' && (
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-[11px] text-fg3">Members</span>
-            <Seg
-              size="xs"
-              value={members}
-              onChange={setMembers}
-              options={[
-                { id: 'each', label: 'Each separately', title: 'The effect runs once per member, each with its own box, position and seed' },
-                { id: 'merge', label: 'As one', title: 'One surface: a single clip or shader spans all the members' },
-                { id: 'random_each', label: 'One / 4 bars', title: 'A different random member every 4 bars' },
-                { id: 'random_static', label: 'One', title: 'One random member, fixed' },
-              ]}
-            />
-          </div>
-        )}
+    <div className="px-3 py-2 flex flex-col gap-1.5 border-b border-line shrink-0">
+      <div className="h-[22px] flex items-center gap-1.5">
+        <InlineEdit value={layer.id} onCommit={rename} className="text-[14px] font-semibold flex-1" />
+        <Btn size="xs" onClick={duplicate} title="Duplicate this layer">
+          Duplicate
+        </Btn>
+        <Btn size="xs" tone="danger" onClick={() => deleteLayer(layer.id)} title="Delete layer (Delete / ⌫) — ⌘Z restores it">
+          Delete
+        </Btn>
+        <Btn size="xs" tone="ghost" square onClick={clearSelection} title="Deselect (Esc)">
+          ×
+        </Btn>
       </div>
-
-      <div className="px-3 pt-2.5 pb-3 border-b border-line">
-        <EffectPicker current={current} onPick={switchEffect} />
-        {!current && <div className="mt-1.5 text-[11px] text-fg3">Inline WGSL effect — edit it under Code.</div>}
+      <div className="flex items-center gap-1.5 min-w-0" title="What this layer lights up">
+      <Seg
+        size="xs"
+        value={kind}
+        onChange={(k) => setSelect(k)}
+        options={[
+          { id: 'region', label: 'Region' },
+          // An empty selector name is an engine error, so nothing to pick = can't pick.
+          { id: 'group', label: 'Group', disabled: !groups.length, title: groups.length ? undefined : 'This show has no groups — ⇧-click regions to make one' },
+          { id: 'all', label: 'All' },
+        ]}
+      />
+      {kind !== 'all' && (
+        <select
+          value={(kind === 'region' ? sel.region : group) ?? ''}
+          onChange={(e) => setSelect(kind, e.target.value)}
+          className="flex-1 min-w-0 h-6 text-[11px]"
+        >
+          {kind === 'region' &&
+            ids.map((id) => (
+              <option key={id} value={id}>
+                {regionName(pack, id)}
+              </option>
+            ))}
+          {kind === 'group' &&
+            groups.map((g) => (
+              <option key={g} value={g}>
+                {prettify(g)}
+              </option>
+            ))}
+        </select>
+      )}
       </div>
-
-      <div className="min-h-[200px]">
-        <LayerParams mode="author" layerId={layer.id} />
-      </div>
-
-      {missingClip && (
-        <div className="sticky bottom-0 px-3 py-2 border-t border-design/40 bg-panel text-[11px] leading-snug text-fg2">
-          <span className="font-semibold text-design">{prettify(current!)} needs a clip.</span> It processes video, so this
-          layer stays dark until you click a clip in the deck. Add clips from Studio with “+ Deck”.
+      {kind !== 'region' && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-[11px] text-fg3">Members</span>
+          <Seg
+            size="xs"
+            value={members}
+            onChange={setMembers}
+            options={[
+              { id: 'each', label: 'Each separately', title: 'The effect runs once per member, each with its own box, position and seed' },
+              { id: 'merge', label: 'As one', title: 'One surface: a single clip or shader spans all the members' },
+              { id: 'random_each', label: 'One / 4 bars', title: 'A different random member every 4 bars' },
+              { id: 'random_static', label: 'One', title: 'One random member, fixed' },
+            ]}
+          />
         </div>
       )}
+      {kind === 'region' && typeof sel.region === 'string' && <EdgeFade target={{ region: sel.region }} />}
+      {kind === 'group' && group != null && <EdgeFade target={{ group }} />}
     </div>
   );
 }
 
-/** Inspector body for a selected group with no layer on it. */
-export function GroupInspector({ groupId, onCreate }: { groupId: string; onCreate: (target: string) => void }) {
+/** The header for a target with no layer: its name, whether it's dark, and its
+ *  edge fade (a setting of the target, not of a layer). Same rows as a layer's
+ *  header, so the cards hold still when the first pick creates the layer. */
+function EmptyHeader({ name, status, title, children }: { name: string; status: string; title?: string; children: React.ReactNode }) {
+  return (
+    <div className="px-3 py-2 flex flex-col gap-1.5 border-b border-line shrink-0">
+      <div className="h-[22px] flex items-center gap-1.5">
+        <div className="text-[14px] font-semibold flex-1 truncate">{name}</div>
+        <Btn size="xs" tone="ghost" square onClick={clearSelection} title="Deselect (Esc)">
+          ×
+        </Btn>
+      </div>
+      <div className="h-6 flex items-center text-[11px] text-fg3 min-w-0" title={title ?? status}>
+        <span className="truncate">{status}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** A selected group with no layer on it. */
+export function GroupHeader({ groupId }: { groupId: string }) {
   const pack = useStore((s) => s.pack);
   const members = pack?.groups.find((g) => g.id === groupId)?.members ?? [];
+  const names = members.map((m) => regionName(pack, m)).join(', ');
   return (
-    <div className="p-4 flex flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <div className="text-[13px] font-semibold flex-1 truncate">{prettify(groupId)}</div>
-        <Btn size="xs" tone="ghost" square onClick={clearSelection} title="Deselect (Esc)">
-          ×
-        </Btn>
-      </div>
-      <div className="text-[12px] text-fg3 leading-snug">
-        {members.map((m) => regionName(pack, m)).join(', ')}. No layer lights this group yet.
-      </div>
-      <Btn tone="design" active onClick={() => onCreate(groupTarget(groupId))}>
-        + Light it up
-      </Btn>
-      <div className="text-[11px] text-fg3 leading-snug">⇧-click regions on the map or in the list to add or remove them. Right-click the group’s row to rename or delete it.</div>
-    </div>
+    <EmptyHeader
+      name={prettify(groupId)}
+      status={`${names}. Pick an effect to light them as a group.`}
+      title={`${names}\n⇧-click regions on the map or in the deck to add or remove them. Right-click the group’s row to rename or delete it.`}
+    >
+      <EdgeFade target={{ group: groupId }} />
+    </EmptyHeader>
   );
 }
 
-/** Inspector body for a selected region nothing lights. */
-export function DarkRegionInspector({ regionId, onCreate }: { regionId: string; onCreate: (id: string) => void }) {
+/** A selected region with no layer of its own: dark, or lit only through a
+ *  group or an All layer. */
+export function RegionHeader({ regionId, litBy }: { regionId: string; litBy: string[] }) {
   const pack = useStore((s) => s.pack);
   return (
-    <div className="p-4 flex flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <div className="text-[13px] font-semibold flex-1 truncate">{regionName(pack, regionId)}</div>
-        <Btn size="xs" tone="ghost" square onClick={clearSelection} title="Deselect (Esc)">
-          ×
-        </Btn>
-      </div>
-      <div className="text-[12px] text-fg3 leading-snug">This region is dark — no layer lights it.</div>
-      <Btn tone="design" active onClick={() => onCreate(regionId)}>
-        + Light it up
-      </Btn>
-    </div>
+    <EmptyHeader
+      name={regionName(pack, regionId)}
+      status={litBy.length ? `Lit by ${litBy.join(', ')}. Pick an effect for its own layer.` : 'Dark. Pick an effect to light this region.'}
+    >
+      <EdgeFade target={{ region: regionId }} />
+    </EmptyHeader>
   );
 }

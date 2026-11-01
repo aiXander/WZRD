@@ -1,29 +1,33 @@
 // Prepare — daylight-me's workbench (spec §7: "preparation, not
 // configuration"). Always the DESIGN leg: nothing here touches the wall
-// until TAKE.
+// until TAKE. Laid out for the hands: the surface as big as it can be, every
+// target with its layers and clips in one list, every dial in view.
 //
-//   ┌ layers ┬ surface map (primary) ─────────────┬ inspector ┐
-//   │ regions│                                     │ target    │
-//   │        │                                     │ effect    │
-//   │        │                                     │ dials     │
-//   └────────┴─ drawer: clip grid | code (scene.json + WGSL) ┴┘
+//   ┌ surface map (primary) ───────────────────┬ inspector ┐
+//   │                                          │ target    │
+//   │                                          │ effect    │
+//   ├ deck: a row per target ──────────────────┤           │
+//   │ name, layer chips │ ■ clip clip clip     │ dials     │
+//   └──────────────────────────────────────────┴───────────┘
 //
-// Building a layer is two clicks: a region on the map, an effect card.
-// Putting a rendered clip on a region or group is one: its slot in a clip deck.
+// Building a layer is two clicks: a target (row or map), then its effect card.
+// Putting a rendered clip on a target is one: its slot. The code
+// editor is a window, because it is rarely needed.
 
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { nativeUnderlay } from '../api/previewMode';
 import { SurfaceMap } from '../components/SurfaceMap';
-import { ClipGrid } from '../components/ClipGrid';
-import { LayerList, RegionList } from '../components/LayerList';
-import { DarkRegionInspector, GroupInspector, LayerInspector, defaultsFor } from '../components/LayerInspector';
+import { ClipGrid, type RowHeader } from '../components/ClipGrid';
+import { GroupHeader, LayerInspector, RegionHeader, defaultsFor } from '../components/LayerInspector';
+import { GroupButton, GroupPicksOverlay, StrayLayersRow, TARGET_HEADER_W, TargetHeader, rowOfLayer } from '../components/TargetHeader';
 import { useAutoThumbs } from '../state/effectLibrary';
-import { clearSelection, setDeck, shiftPickRegion } from '../state/actions';
+import { clearSelection, lastDeletedLayer, setDeck, shiftPickRegion, subscribeLayerUndo, undoDeleteLayer } from '../state/actions';
 import { commitSceneMutation } from '../state/sceneCommit';
-import { groupTarget, selectorCovers, targetGroup, targetName, uniqueId, useScene } from '../state/scene';
+import { groupTarget, prettify, regionName, selectorCovers, targetGroup, targetName, uniqueId, useScene } from '../state/scene';
 import { useStore } from '../state/store';
 import { Btn, Panel } from '../ui/primitives';
 import { Pane, Split } from '../ui/layoutSplit';
+import { Modal } from '../ui/media/Modal';
 
 const MonacoPanel = lazy(() => import('../components/MonacoPanel').then((m) => ({ default: m.MonacoPanel })));
 
@@ -44,15 +48,13 @@ export function Prepare() {
   const toast = useStore((s) => s.toast);
   const scene = useScene();
   const layers = scene?.layers ?? [];
-  const [armed, setArmed] = useState(false);
-  const [drawer, setDrawerState] = useState<'clips' | 'code' | null>(() => {
-    const v = localStorage.getItem('wzrd.prepare.drawer');
-    return v === 'code' || v === 'none' ? (v === 'none' ? null : 'code') : 'clips';
-  });
-  const setDrawer = (d: 'clips' | 'code' | null) => {
-    const next = drawer === d ? null : d;
-    localStorage.setItem('wzrd.prepare.drawer', next ?? 'none');
-    setDrawerState(next);
+  const undoable = useSyncExternalStore(subscribeLayerUndo, lastDeletedLayer);
+  const [codeOpen, setCodeOpen] = useState(false);
+  // The deck folds away for the biggest surface; the map still selects.
+  const [deckOpen, setDeckOpenState] = useState(() => localStorage.getItem('wzrd.prepare.drawer') !== 'none');
+  const toggleDeck = () => {
+    localStorage.setItem('wzrd.prepare.drawer', deckOpen ? 'none' : 'clips');
+    setDeckOpenState(!deckOpen);
   };
 
   // Authoring is a DESIGN act — put the hands there on the way in.
@@ -63,13 +65,6 @@ export function Prepare() {
     }
   }, [toast]);
   useEffect(() => () => setHovered(null), [setHovered]);
-  // Esc also disarms "+ New" (the selection half lives in shortcuts.ts).
-  useEffect(() => {
-    if (!armed) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setArmed(false);
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [armed]);
 
   const defaultEffect = useMemo(() => {
     const users = Object.entries(catalog).filter(([, e]) => e.kind === 'user').map(([n]) => n);
@@ -78,7 +73,7 @@ export function Prepare() {
 
   /** A new layer on a region or a group (members lit each separately; the
    *  inspector's Members switch makes it one surface). */
-  function createLayer(target: string) {
+  function createLayer(target: string, effect: string = defaultEffect) {
     const label = targetName(pack, target);
     const id = uniqueId(label, new Set(layers.map((b) => b.id)));
     const group = targetGroup(target);
@@ -88,8 +83,8 @@ export function Prepare() {
         {
           id,
           select: group != null ? { group } : { region: target },
-          effect: defaultEffect,
-          params: defaultsFor(catalog[defaultEffect]?.inputs ?? []),
+          effect,
+          params: defaultsFor(catalog[effect]?.inputs ?? []),
         },
       ];
       return s;
@@ -98,20 +93,18 @@ export function Prepare() {
     setRegion(group != null ? null : target);
     setGroup(group);
     setRegionSet([]);
-    setArmed(false);
   }
 
-  // Map + region-list clicks. Empty map / the margin around it (null)
-  // clears both selections. A new region selects it and the first layer
-  // lighting it (or keeps the current layer if that one covers it too);
-  // re-clicking the selected region steps through its layers and, past the
-  // last, deselects — the pack's full-frame "background" region means
-  // almost every click hits *some* region, so "click again" is the way out.
-  // ⇧-click belongs to the Groups section (actions.ts::shiftPickRegion).
+  // Map clicks. Empty map / the margin around it (null) clears both selections.
+  // A new region selects it and the first layer lighting it (or keeps the
+  // current layer if that one covers it too); re-clicking the selected region
+  // steps through its layers and, past the last, deselects — the pack's
+  // full-frame "background" region means almost every click hits *some* region,
+  // so "click again" is the way out. ⇧-click belongs to groups
+  // (actions.ts::shiftPickRegion).
   function onRegionClick(regionId: string | null, shift = false) {
     if (shift) return regionId ? shiftPickRegion(regionId) : undefined;
     if (!regionId || !pack) return clearSelection();
-    if (armed) return createLayer(regionId);
     setGroup(null);
     setRegionSet([]);
     const region = pack.regions.find((r) => r.id === regionId)!;
@@ -127,15 +120,16 @@ export function Prepare() {
     }
   }
 
-  // A group row works like a region: select it and the first layer on it,
-  // click again to step through them and, past the last, deselect.
-  function onGroupClick(groupId: string) {
-    if (armed) return createLayer(groupTarget(groupId));
-    const on = layers.filter((b) => b.select?.group === groupId);
+  // Row-label clicks work like the map, over the layers whose chips sit on
+  // that row: a region's row doesn't wander off to the group it's in.
+  function onRowClick(target: string, shift: boolean) {
+    const group = targetGroup(target);
+    if (shift && group == null) return shiftPickRegion(target);
+    const on = layers.filter((b) => rowOfLayer(b, pack) === target);
     const i = on.findIndex((b) => b.id === selected);
-    if (groupId !== selectedGroup) {
-      setGroup(groupId);
-      setRegion(null);
+    if (group != null ? group !== selectedGroup : target !== selectedRegion) {
+      setGroup(group);
+      setRegion(group != null ? null : target);
       setRegionSet([]);
       setSelected(i >= 0 ? selected : on[0]?.id ?? null);
     } else if (i + 1 < on.length) {
@@ -145,108 +139,102 @@ export function Prepare() {
     }
   }
 
+  const header: RowHeader = {
+    width: TARGET_HEADER_W,
+    render: (row) => <TargetHeader row={row} layers={layers} onPick={onRowClick} onCreate={createLayer} />,
+  };
+
   const current = layers.find((b) => b.id === selected) ?? null;
-  const darkRegion =
-    !current && selectedRegion && pack && !layers.some((b) => selectorCovers(b.select, pack, pack.regions.find((r) => r.id === selectedRegion)!))
-      ? selectedRegion
-      : null;
+  const pickedRegion = !current && pack ? pack.regions.find((r) => r.id === selectedRegion) ?? null : null;
 
   return (
-    // Outer skeleton = resizable splits (ui/layoutSplit.tsx; unlock in the ⚙
-    // menu, saved per project). Default sizes = the old fixed grid.
-    <Split id="prepare.rows" dir="col" rearrange={false} className="h-full p-2">
-      <Pane id="cols" fill min={240} label="Workbench">
-      <Split id="prepare.cols" dir="row">
-        {/* Left: layers + regions */}
-        <Pane id="left" size="248px" min={180} label="Layers + regions">
-        <Split id="prepare.left" dir="col">
-          <Pane id="layers" fill min={100} label="Layers">
-          <LayerList
-            layers={layers}
-            armed={armed}
-            onNew={() => {
-              if (selectedGroup && !armed) createLayer(groupTarget(selectedGroup));
-              else if (selectedRegion && !armed) createLayer(selectedRegion);
-              else setArmed((a) => !a);
-            }}
-            className="flex-[3]"
-          />
+    // Resizable splits (ui/layoutSplit.tsx; unlock in the ⚙ menu, saved per
+    // project). The inspector runs the full height; the deck sits under the map.
+    <>
+    <Split id="prepare.main" dir="row" className="h-full p-1.5">
+      <Pane id="stage" fill min={480} label="Surface + clips">
+        <Split id="prepare.stage" dir="col" rearrange={false}>
+          <Pane id="surface" fill min={200} label="Surface">
+            <Panel hole={nativeUnderlay()} className="overflow-hidden" bodyClassName="min-h-0 flex flex-col">
+              <SurfaceMap
+                layers={layers}
+                onRegionClick={onRegionClick}
+                overlay={<GroupPicksOverlay />}
+                toolbar={
+                  <>
+                    {undoable && (
+                      <Btn size="xs" tone="ghost" onClick={() => undoDeleteLayer()} title={`Restore “${prettify(undoable)}” (⌘Z)`}>
+                        ↶ Undo
+                      </Btn>
+                    )}
+                    <Btn size="xs" tone="ghost" active={deckOpen} onClick={toggleDeck} title={deckOpen ? 'Hide the deck: the biggest surface' : 'Show the deck'}>
+                      ▦ Clips
+                    </Btn>
+                    <Btn size="xs" tone="ghost" onClick={() => setCodeOpen(true)} title="scene.json + effect shaders">
+                      {'</>'} Code
+                    </Btn>
+                  </>
+                }
+              />
+            </Panel>
           </Pane>
-          <Pane id="regions" size="40%" min={80} label="Regions">
-          <Panel title="Regions" className="flex-[2]" bodyClassName="overflow-auto">
-            <RegionList layers={layers} onPick={onRegionClick} onPickGroup={onGroupClick} onCreate={createLayer} />
-          </Panel>
-          </Pane>
+          {deckOpen && (
+            <Pane id="clips" size="30%" min={120} label="Clips">
+              <div className="rounded-lg border border-line bg-panel overflow-hidden">
+                <ClipGrid header={header} after={<StrayLayersRow layers={layers} />} />
+              </div>
+            </Pane>
+          )}
         </Split>
-        </Pane>
+      </Pane>
 
-        {/* Center: the surface */}
-        <Pane id="surface" fill min={320} label="Surface">
-        <Panel hole={nativeUnderlay()} className="overflow-hidden" bodyClassName="min-h-0 flex flex-col">
-          <div className="flex-1 min-h-0">
-            <SurfaceMap layers={layers} onRegionClick={onRegionClick} armed={armed} />
-          </div>
-          <div className="flex items-center gap-2 h-8 px-2 border-t border-line shrink-0">
-            <Btn size="sm" tone="ghost" active={drawer === 'clips'} onClick={() => setDrawer('clips')} title="Rendered clips per group and region — click one to play it on DESIGN">
-              ▦ Clips
-            </Btn>
-            <Btn size="sm" tone="ghost" active={drawer === 'code'} onClick={() => setDrawer('code')} title="scene.json + effect shaders">
-              {'</>'} Code
-            </Btn>
-            <span className="text-[10px] text-fg4 truncate min-w-0">
-              {drawer === 'clips'
-                ? 'The show’s clip decks, a row per group and region. Click = play it there in DESIGN (one per row) · click again or ■ = stop · drag to re-file · TAKE sends it to the wall.'
-                : 'Plain files: scene.json + effects/*/shader.wgsl. ⌘S (or Save) in the editor saves the open file; a shader save hot-reloads.'}
-            </span>
-          </div>
-        </Panel>
-        </Pane>
-
-        {/* Right: inspector */}
-        <Pane id="inspector" size="340px" min={260} label="Inspector">
-        <Panel title={current ? 'Layer' : 'Inspector'} bodyClassName="overflow-auto">
-          {current ? (
-            <LayerInspector layer={current} layers={layers} />
-          ) : selectedGroup ? (
-            <GroupInspector groupId={selectedGroup} onCreate={createLayer} />
-          ) : darkRegion ? (
-            <DarkRegionInspector regionId={darkRegion} onCreate={createLayer} />
+      <Pane id="inspector" size="340px" min={260} label="Inspector">
+        <Panel bodyClassName="overflow-hidden">
+          {current || selectedGroup || pickedRegion ? (
+            <LayerInspector
+              layer={current}
+              layers={layers}
+              empty={
+                selectedGroup ? (
+                  <GroupHeader groupId={selectedGroup} />
+                ) : pickedRegion ? (
+                  <RegionHeader
+                    regionId={pickedRegion.id}
+                    litBy={layers.filter((b) => selectorCovers(b.select, pack!, pickedRegion)).map((b) => prettify(b.id))}
+                  />
+                ) : null
+              }
+              onCreate={(effect) => createLayer(selectedGroup ? groupTarget(selectedGroup) : pickedRegion!.id, effect)}
+            />
           ) : (
             <div className="p-4 text-[12px] text-fg3 leading-relaxed">
               {regionSet.length ? (
-                <>
-                  {regionSet.length} region{regionSet.length === 1 ? '' : 's'} picked. ⇧-click to add or remove, then “Group…” in the
-                  Regions panel.
-                </>
+                <div className="flex flex-col gap-3">
+                  <div className="text-fg2">{regionSet.map((id) => regionName(pack, id)).join(', ')}</div>
+                  <GroupButton wide />
+                  <div>⇧-click regions, on the map or in the deck, to add or remove them. Esc clears.</div>
+                </div>
               ) : (
                 <>
-                  Pick a layer on the left, or click any region on the surface. Click a selected one again (or Esc) to deselect.
-                  ⇧-click regions to make a group.
+                  {layers.length === 0 && <div className="mb-2 text-fg2">The surface is dark.</div>}
+                  Pick a row in the deck, or click any region on the surface. Click a selected one again (or Esc) to deselect. ⇧-click
+                  regions to make a group.
                 </>
               )}
             </div>
           )}
         </Panel>
-        </Pane>
-      </Split>
       </Pane>
 
-      {drawer === 'code' && (
-        <Pane id="code" size="42%" min={160} label="Code">
-          <div className="rounded-lg border border-line overflow-hidden">
-            <Suspense fallback={<div className="p-3 text-[11px] text-fg3">loading editor…</div>}>
-              <MonacoPanel />
-            </Suspense>
-          </div>
-        </Pane>
-      )}
-      {drawer === 'clips' && (
-        <Pane id="clips" size="34%" min={120} label="Clips">
-          <div className="rounded-lg border border-line bg-panel overflow-hidden">
-            <ClipGrid />
-          </div>
-        </Pane>
-      )}
     </Split>
+    {codeOpen && (
+      // Unsaved edits survive closing this (MonacoPanel's module store).
+      <Modal title="Code" width="min(1280px, 94vw)" height="90vh" onClose={() => setCodeOpen(false)}>
+        <Suspense fallback={<div className="p-3 text-[11px] text-fg3">loading editor…</div>}>
+          <MonacoPanel />
+        </Suspense>
+      </Modal>
+    )}
+    </>
   );
 }

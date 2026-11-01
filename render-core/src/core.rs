@@ -30,10 +30,10 @@ use anyhow::{Context, Result};
 
 use crate::alignment::{self, AlignmentDoc, AlignmentState};
 use crate::compositor::{resolve_effect_def, Carry, PassPlan};
-use crate::drivers::{Crossfade, Masters, ParamOverrides, SliderBank, Transport};
+use crate::drivers::{Crossfade, Masters, ParamOverrides, RateGate, SliderBank, Transport};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot};
 use crate::gpu::{
-    FilePreviewUniforms, FinalPassUniforms, GpuContext, Leg, RegionIdentity, LayerParamsGpu,
+    FilePreviewUniforms, FinalPassUniforms, GpuContext, ImageEncoding, Leg, RegionIdentity, LayerParamsGpu,
     PreviewDraw, PreviewExtraUniforms, PreviewInput,
 };
 use crate::osc::{try_spawn, AudioFeatures, OscListener};
@@ -135,9 +135,10 @@ pub struct PreviewParams {
     /// light reflected off the photographed wall plus the wall under room
     /// light. Each UI view keeps its own value.
     pub surface: Option<f32>,
-    /// The wall photo, 0..1: from the darkened surface (0) to the pack's bright
-    /// crop (`surface_lit`, 1, shown in full at `surface` 1). The mix is baked
-    /// once per value into a cached texture. No such photo = dark.
+    /// How bright the room is, 0..1: from the darkened surface (0) to the pack's
+    /// bright crop (`surface_lit`, 1, shown in full at `surface` 1), without
+    /// changing how the light reflects. The mix is baked once per value into a
+    /// cached texture. No such photo = dark.
     pub surface_lit: f32,
     /// Studio file preview (studio plan P1): show the file opened with
     /// `preview.file` instead of any leg — the shell's `"studio"` slot sets
@@ -299,6 +300,10 @@ pub struct Core {
     probe_thresholds: Arc<ProbeThresholds>,
     probe_overhead_ms: Option<f32>,
     pending_apply: Option<PendingDesignApply>,
+    /// The edge-fade bake running off-thread, and whether another edit came in
+    /// meanwhile ([`Core::request_feather_bake`]).
+    feather_job: Option<crossbeam_channel::Receiver<crate::feather::Baked>>,
+    feather_rebake: bool,
     /// Compiles effect shaders off the render thread (`warm.rs`). Spawned on
     /// the first two-leg use.
     precompiler: Option<Precompiler>,
@@ -375,6 +380,13 @@ pub struct Core {
     /// §5.4 crossfade-time master — engine-wide default promote fade
     /// (seconds), shared with the WS server. Not per leg (see [`Crossfade`]).
     crossfade: Arc<Crossfade>,
+    /// Native preview rate (host-set, `set_preview_max_hz`; the app's UI
+    /// rate) + this frame's verdict. Off in the bench and headless by default.
+    preview_gate: RateGate,
+    preview_due: bool,
+    /// Composites rendered, per leg (the bench reports these as rates).
+    composites_live: u64,
+    composites_design: u64,
 
     /// §5.5 **live-leg** per-layer scalar overrides, shared with the WS
     /// server (`param.set {layer, param, value}`).
@@ -575,7 +587,7 @@ impl Core {
                         overrides.set(layer, param, *value);
                     }
                 }
-                if let Some(pt) = &s.probe_thresholds {
+                if let Some(pt) = &s.cost_thresholds {
                     probe_thresholds.restore(pt);
                 }
                 // §5.6 — both legs boot with the same operator state (the
@@ -707,6 +719,8 @@ impl Core {
             probe_thresholds,
             probe_overhead_ms: None,
             pending_apply: None,
+            feather_job: None,
+            feather_rebake: false,
             precompiler: None,
             verdicts: None,
             effect_warm: EffectWarm::WhileOutputOff,
@@ -735,6 +749,10 @@ impl Core {
             sliders,
             masters,
             crossfade,
+            preview_gate: RateGate::default(),
+            preview_due: false,
+            composites_live: 0,
+            composites_design: 0,
             overrides,
             design_sliders,
             design_masters,
@@ -1267,12 +1285,7 @@ impl Core {
     /// thresholds. A failing one is re-measured, never refused from memory.
     fn passing_verdict(&self, key: &str) -> Option<f32> {
         let predicted = self.verdicts.as_ref()?.predicted_ms(key)?;
-        let band = Band::classify(
-            predicted,
-            self.probe_thresholds.a_ms(),
-            self.probe_thresholds.b_ms(),
-        );
-        (band != Band::Red).then_some(predicted)
+        (self.probe_thresholds.band(predicted) != Band::Red).then_some(predicted)
     }
 
     /// Saved verdicts for the pipelines `scene` brings into the design leg, so
@@ -1285,7 +1298,6 @@ impl Core {
             .and_then(|d| d.plan.as_ref())
             .map(|p| p.pipeline_keys().collect())
             .unwrap_or_default();
-        let (a, b) = (self.probe_thresholds.a_ms(), self.probe_thresholds.b_ms());
         let mut verdicts: Vec<probe::KeyVerdict> = Vec::new();
         for layer in &scene.layers {
             let Ok(def) = resolve_effect_def(layer, &self.registry) else {
@@ -1302,7 +1314,7 @@ impl Core {
                     key: pipeline_key.clone(),
                     label: def.name.clone(),
                     predicted_p95_ms: predicted,
-                    band: Band::classify(predicted, a, b).as_str().to_string(),
+                    band: self.probe_thresholds.band(predicted).as_str().to_string(),
                     thumbnail_b64: None,
                 });
             }
@@ -1313,7 +1325,7 @@ impl Core {
         Some(ProbeReport {
             compiled: true,
             predicted_p95_ms: worst.predicted_p95_ms,
-            band: Band::classify(worst.predicted_p95_ms, a, b).as_str().to_string(),
+            band: self.probe_thresholds.band(worst.predicted_p95_ms).as_str().to_string(),
             thumbnail_b64: None,
             verdicts: verdicts.clone(),
         })
@@ -1432,7 +1444,11 @@ impl Core {
             centroid_uv: geom.centroid_uv,
             bbox_uv: geom.bbox_uv,
         };
-        Ok(LayerParamsGpu::build(slice, 0, &identity, &scalars, &resolved.colors))
+        let params = LayerParamsGpu::build(slice, 0, &identity, &scalars, &resolved.colors);
+        // Price the clip reads: unbound, `sample_image` returns before its
+        // texture read and a clip effect's cue would read falsely cheap.
+        let takes_clip = def.inputs.iter().any(|i| matches!(i, InputSlot::Image { .. }));
+        Ok(if takes_clip { params.with_image([0.0, 0.0, 1.0, 1.0], ImageEncoding::Rgba) } else { params })
     }
 
     /// Finished background compiles: hand them to whoever waits on them.
@@ -1566,11 +1582,7 @@ impl Core {
             .map(|(key, hold)| (key.to_string(), hold.to_string()))
             .collect();
 
-        let result = session.finalize(
-            self.probe_overhead_ms,
-            self.probe_thresholds.a_ms(),
-            self.probe_thresholds.b_ms(),
-        );
+        let result = session.finalize(self.probe_overhead_ms, &self.probe_thresholds);
         if let Some(overhead) = result.measured_overhead_ms {
             log::info!("probe overhead calibrated: {:.3} ms fixed floor per frame", overhead);
             self.probe_overhead_ms = Some(overhead);
@@ -1593,9 +1605,9 @@ impl Core {
 
         if result.worst_band == Band::Red {
             let msg = format!(
-                "probe refused entry: predicted full-res p95 {:.1} ms exceeds threshold B ({:.1} ms)",
+                "too heavy to load: predicted {:.1} ms per frame alone, over the {:.1} ms limit",
                 result.worst_predicted_ms,
-                self.probe_thresholds.b_ms()
+                self.probe_thresholds.limit_ms()
             );
             log::error!("{msg}");
             self.emit_hot(
@@ -1614,9 +1626,9 @@ impl Core {
             return;
         }
 
-        if result.worst_band == Band::Yellow {
+        if result.worst_band == Band::Orange {
             log::warn!(
-                "probe: heavy but doable ({:.1} ms predicted) — swapping into design, flagged",
+                "probe: heavy ({:.1} ms predicted) — swapping into design, flagged",
                 result.worst_predicted_ms
             );
         }
@@ -1723,11 +1735,7 @@ impl Core {
             .probed()
             .map(|(key, hold)| (key.to_string(), hold.to_string()))
             .collect();
-        let result = session.finalize(
-            self.probe_overhead_ms,
-            self.probe_thresholds.a_ms(),
-            self.probe_thresholds.b_ms(),
-        );
+        let result = session.finalize(self.probe_overhead_ms, &self.probe_thresholds);
         if let Some(overhead) = result.measured_overhead_ms {
             let quietest = self.probe_overhead_ms.map_or(overhead, |o| o.min(overhead));
             self.probe_overhead_ms = Some(quietest);
@@ -2062,8 +2070,14 @@ impl Core {
         &mut self,
         groups: Option<std::collections::BTreeMap<String, Option<Vec<String>>>>,
         labels: Option<std::collections::BTreeMap<String, Option<String>>>,
+        feather: Option<std::collections::BTreeMap<String, Option<u32>>>,
+        group_feather: Option<std::collections::BTreeMap<String, Option<u32>>>,
         actor: Actor,
     ) -> Result<serde_json::Value, String> {
+        // An edge fade is not scene content: nothing to re-resolve or to
+        // announce to the design leg. It only needs a bake.
+        let identity_edit = groups.is_some() || labels.is_some();
+        let members_changed = groups.is_some();
         // A scene naming a missing group fails to load, at the next boot too,
         // so dropping one still in use is refused rather than persisted.
         if let Some(delta) = &groups {
@@ -2087,8 +2101,27 @@ impl Core {
             .pack
             .apply_identity_delta(groups, labels)
             .map_err(|e| format!("{e:#}"))?;
+        // After the groups: a rename sets the new id's fade in one write.
+        let fade_edit = feather.is_some() || group_feather.is_some();
+        let fades = self.pack.apply_feather_delta(feather, group_feather);
         if let Err(e) = self.pack.save_identity() {
             log::warn!("identity sidecar write failed: {e:#}");
+        }
+        let fades = fades.map_err(|e| format!("{e:#}"))?;
+        let grouped_fades = !self.pack.identity.group_feather.is_empty() || !self.pack.feather.group_slices.is_empty();
+        if fade_edit || (members_changed && grouped_fades) {
+            self.request_feather_bake();
+        }
+        if !identity_edit {
+            log::info!("identity updated ({fades})");
+            let info = PackInfo::from_pack(&self.pack);
+            self.rpc_ctx.pack.set(info.clone());
+            return Ok(serde_json::json!({
+                "ok": true,
+                "epoch": self.changes.epoch(),
+                "rev": self.changes.rev(),
+                "pack": serde_json::to_value(&info).expect("pack info"),
+            }));
         }
         // Refresh the pack.info snapshot every client reads (§5.13:
         // "writes the sidecar and re-emits pack.info").
@@ -2115,6 +2148,48 @@ impl Core {
             "rev": rev,
             "pack": serde_json::to_value(&info).expect("pack info"),
         }))
+    }
+
+    /// Bake the edge fades `identity.json` now asks for, off the render thread.
+    /// One bake at a time: edits during a bake (a dragged slider) coalesce into
+    /// one more when it lands.
+    fn request_feather_bake(&mut self) {
+        if self.feather_job.is_some() {
+            self.feather_rebake = true;
+            return;
+        }
+        let layout = self.pack.feather_layout();
+        let changes = layout.changes(&self.pack.feather_baked, self.pack.region_count);
+        self.feather_job = Some(crate::feather::spawn_bake(
+            layout,
+            changes,
+            self.pack.mask_paths(),
+            self.pack.atlas_width,
+            self.pack.atlas_height,
+        ));
+    }
+
+    /// A finished bake lands between frames, on both legs at once: an edge fade
+    /// belongs to the surface, like alignment.
+    fn poll_feather_bake(&mut self) {
+        use crossbeam_channel::TryRecvError;
+        let Some(job) = self.feather_job.as_ref() else { return };
+        let done = match job.try_recv() {
+            Ok(done) => Some(done),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => None, // the bake logged why
+        };
+        self.feather_job = None;
+        if let (Some(done), Some(gpu)) = (done, self.gpu.as_mut()) {
+            let grew = crate::gpu::land_feather(gpu, &mut self.pack, done);
+            let design = self.design.as_mut().and_then(|d| d.plan.as_mut());
+            for plan in self.plan.iter_mut().chain(design) {
+                plan.feather_landed(gpu, &self.pack, grew);
+            }
+        }
+        if std::mem::take(&mut self.feather_rebake) {
+            self.request_feather_bake();
+        }
     }
 
     /// §5.6 cross-leg pipeline GC: retain only pipelines referenced by
@@ -2504,7 +2579,10 @@ impl Core {
         ) || (self.preview_visible
             && !self.preview_params.program
             && !self.preview_params.file
-            && self.preview_leg() == Leg::Design)
+            && self.preview_leg() == Leg::Design
+            // Only the preview consumes it, so it renders at the preview's
+            // rate; a clip leg stays per-frame for its decoders' prefetch.
+            && (self.preview_due || plan.draws_clips()))
             || self.jpeg_wants(jpeg_subscribed, plan)
     }
 
@@ -2651,7 +2729,7 @@ impl Core {
             match image::open(&path) {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
-                    gpu.set_surface_photo(rgba.as_raw(), rgba.width(), rgba.height());
+                    gpu.set_surface_photo(rgba.as_raw(), rgba.width(), rgba.height(), &self.pack.coverage);
                     log::info!(
                         "preview surface photo loaded ({}x{})",
                         rgba.width(),
@@ -2666,7 +2744,7 @@ impl Core {
             match image::open(&path) {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
-                    gpu.set_surface_photo_lit(rgba.as_raw(), rgba.width(), rgba.height());
+                    gpu.set_surface_photo_lit(rgba.as_raw(), rgba.width(), rgba.height(), &self.pack.coverage);
                 }
                 Err(e) => log::warn!("lit surface photo {} unreadable: {e}", path.display()),
             }
@@ -2684,6 +2762,17 @@ impl Core {
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.resize_preview(width, height);
         }
+    }
+
+    /// Cap the native preview's rate (`0` = every frame). Also paces a design
+    /// leg only the preview consumes.
+    pub fn set_preview_max_hz(&mut self, hz: u32) {
+        self.preview_gate.set_hz(hz);
+    }
+
+    /// Composites rendered so far, `(live, design)`.
+    pub fn composites_rendered(&self) -> (u64, u64) {
+        (self.composites_live, self.composites_design)
     }
 
     /// Host-reported: present the preview surface each frame while true.
@@ -2747,7 +2836,7 @@ impl Core {
         // Drop the previous stream first: its thread ends on disconnect.
         self.file_preview = None;
         let started = Instant::now();
-        let source = ImageSource::open(gpu, &path, 0.0).map_err(|e| format!("{e:#}"))?;
+        let source = ImageSource::open(gpu, &path, 0.0, crate::video::ClipWindow::FULL).map_err(|e| format!("{e:#}"))?;
         let bind_group = gpu
             .file_preview_bind_group(source.view())
             .ok_or("no native preview attached")?;
@@ -2824,7 +2913,7 @@ impl Core {
     /// Master/Sat faders then did nothing visible while authoring) — then
     /// dim / photo / light weights.
     fn present_preview(&mut self) {
-        if !self.preview_visible {
+        if !self.preview_due {
             return;
         }
         if self.preview_params.file {
@@ -2838,7 +2927,7 @@ impl Core {
         let Some(gpu) = self.gpu.as_ref() else { return };
         let p = self.preview_params;
         let extra = PreviewExtraUniforms::new(p.dim, p.photo_weight, p.light_weight)
-            .with_surface(p.surface, gpu.photo_mean(), gpu.photo_ambient());
+            .with_surface(p.surface, gpu.wall_luma(), gpu.room_gain());
         // Upload only on change (masters, mix, params move rarely).
         let write = !self.last_preview_uniforms.is_some_and(|(i, u, x)| {
             i == input
@@ -3101,6 +3190,12 @@ impl Core {
         self.update_promote();
     }
 
+    /// Does the native preview present this frame? The Studio file monitor is
+    /// exempt from the UI rate: a clip judged there must play at its own.
+    fn preview_is_due(&mut self) -> bool {
+        self.preview_visible && (self.preview_params.file || self.preview_gate.due(Instant::now()))
+    }
+
     /// One presented frame (acquire → tick → record → submit → present).
     /// Must only be called while not occluded. On `SurfaceError::Lost`/
     /// `Outdated` the host should query the window's current size and call
@@ -3128,6 +3223,7 @@ impl Core {
         let frame = acquired?;
         self.step_clocks();
         self.perf.end(Stage::TickLive, span);
+        self.preview_due = self.preview_is_due();
         // Demand after the promote step (it can start/finish a TAKE): an
         // unrendered design leg still ticks (clock, picks) but skips its
         // uniform upload.
@@ -3164,6 +3260,7 @@ impl Core {
             &gpu.composite_view,
             timer_writes(&mut self.gpu_timer, GpuPass::CompositeLive),
         );
+        self.composites_live += 1;
         // 2) Design leg → design composite, only when something consumes it.
         //    An idle design leg asks its clips for nothing, so they decode
         //    nothing.
@@ -3179,6 +3276,7 @@ impl Core {
                         timer_writes(&mut self.gpu_timer, GpuPass::CompositeDesign),
                     );
                     design_rendered = true;
+                    self.composites_design += 1;
                 }
             }
         }
@@ -3259,6 +3357,7 @@ impl Core {
         if self.gpu.is_none() || self.plan.is_none() {
             return;
         }
+        self.preview_due = self.preview_is_due();
         let jpeg_subscribed = self.bus.subscriber_count("preview") > 0;
         let design_demand = self.design_demand(jpeg_subscribed);
         let live_demand = self.live_demand_occluded(jpeg_subscribed);
@@ -3468,6 +3567,7 @@ impl Core {
             self.perf.note_cmd(cmd.cmd.kind(), cmd.queued_at.elapsed());
             rpc::handle(self, cmd);
         }
+        self.poll_feather_bake();
         let span = self.perf.lap(Stage::InboundCmds, span);
 
         let changes = self
@@ -3664,7 +3764,7 @@ impl Core {
             projector_calibration: self.session_calibration,
             masters: Some(self.masters.snapshot()),
             crossfade: Some(self.crossfade.seconds()),
-            probe_thresholds: Some(self.probe_thresholds.snapshot()),
+            cost_thresholds: Some(self.probe_thresholds.snapshot()),
             ..Default::default()
         };
         for (name, value) in self.sliders.snapshot() {
@@ -3680,7 +3780,29 @@ impl Core {
 
     /// §5.5 — serve `effect.describe` from the render thread's registry.
     pub fn describe_effects(&self, name: Option<&str>) -> Result<serde_json::Value> {
-        self.registry.describe(name)
+        let mut described = self.registry.describe(name)?;
+        match described.get_mut("effects").and_then(|e| e.as_array_mut()) {
+            Some(all) => all.iter_mut().for_each(|e| self.add_cost(e)),
+            None => self.add_cost(&mut described),
+        }
+        Ok(described)
+    }
+
+    /// The operator's cost cue, judged per effect: `cost_band` + `cost_ms`, or
+    /// neither until the effect has been measured. Built-ins are cheap by
+    /// construction and never probed.
+    fn add_cost(&self, described: &mut serde_json::Value) {
+        let Some(name) = described.get("name").and_then(|n| n.as_str()) else { return };
+        let Ok(def) = self.registry.resolve_named(name) else { return };
+        match &def.kind {
+            EffectKind::User { pipeline_key, .. } => {
+                if let Some(ms) = self.verdicts.as_ref().and_then(|v| v.predicted_ms(pipeline_key)) {
+                    described["cost_ms"] = serde_json::json!(ms);
+                    described["cost_band"] = serde_json::json!(self.probe_thresholds.band(ms).as_str());
+                }
+            }
+            _ => described["cost_band"] = serde_json::json!("green"),
+        }
     }
 
     /// Control-surface handle for an embedding host (app-collapse Step 2):
@@ -3746,10 +3868,12 @@ impl Core {
 
     pub fn pace_frame(&mut self) {
         let budget = if self.occluded {
-            Some(
-                self.frame_budget
-                    .map_or(Duration::from_millis(33), |b| b.max(Duration::from_millis(33))),
-            )
+            // Nothing reaches the wall, so a leg preview's rate can pace the loop.
+            let mut floor = Duration::from_millis(33);
+            if self.preview_visible && !self.preview_params.file {
+                floor = floor.max(self.preview_gate.interval().unwrap_or_default());
+            }
+            Some(self.frame_budget.map_or(floor, |b| b.max(floor)))
         } else {
             self.frame_budget
         };
@@ -3880,4 +4004,65 @@ fn write_agent_mirror(scene_path: &std::path::Path, raw: &str) -> Result<()> {
 /// on and the frame is sampled.
 fn timer_writes(timer: &mut Option<GpuTimer>, pass: GpuPass) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
     timer.as_mut().and_then(|t| t.writes(pass))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The effect picker's cost dot reads these fields. An effect is rated from
+    /// its own saved verdict, stays unrated until measured, and a built-in is green.
+    #[test]
+    fn describe_rates_each_effect_alone() {
+        let dir = std::env::temp_dir().join(format!("wzrd-cost-cue-{}", std::process::id()));
+        for name in ["light", "heavy", "unmeasured"] {
+            let fx = dir.join("effects").join(name);
+            std::fs::create_dir_all(&fx).unwrap();
+            std::fs::write(
+                fx.join("shader.wgsl"),
+                format!("// {name}\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(mask); }}\n"),
+            )
+            .unwrap();
+            std::fs::write(fx.join("descriptor.json"), r#"{"inputs": []}"#).unwrap();
+        }
+        let pack = concat!(env!("CARGO_MANIFEST_DIR"), "/perf/packs/fabric7");
+        let scene = dir.join("scene.json");
+        std::fs::write(&scene, format!(r#"{{"version": 1, "pack": "{pack}", "layers": []}}"#)).unwrap();
+        let cli = Cli {
+            pack: None,
+            scene,
+            effects: None,
+            display: None,
+            windowed: false,
+            no_osc: true,
+            osc_addr: "127.0.0.1:9000".parse().unwrap(),
+            ws_addr: None,
+            frame_cap_hz: 0,
+            perf: Default::default(),
+            gpu_timing: 0,
+        };
+        let mut core = Core::with_topology(&cli, false).unwrap();
+
+        let key = |name: &str| match core.registry.resolve_named(name).unwrap().kind {
+            EffectKind::User { pipeline_key, .. } => pipeline_key,
+            _ => unreachable!("{name} is a project effect"),
+        };
+        let costs = [(key("light"), 1.0), (key("heavy"), 11.0)];
+        let mut store = VerdictStore::open(&dir, "test-gpu", 1920, 1080);
+        store.record(1.0, costs);
+        core.verdicts = Some(store);
+
+        let all = core.describe_effects(None).unwrap();
+        let of = |name: &str| {
+            let effects = all["effects"].as_array().unwrap();
+            effects.iter().find(|e| e["name"] == name).unwrap().clone()
+        };
+        assert_eq!(of("light")["cost_band"], "green");
+        assert_eq!(of("light")["cost_ms"], 2.0);
+        assert_eq!(of("heavy")["cost_band"], "orange");
+        assert!(of("unmeasured").get("cost_band").is_none());
+        assert_eq!(of("tint")["cost_band"], "green");
+        assert_eq!(core.describe_effects(Some("heavy")).unwrap()["cost_band"], "orange");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

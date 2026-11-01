@@ -135,7 +135,7 @@ fn run(jobs: Receiver<Job>, done: Sender<Compiled>) {
     }
 }
 
-const VERDICTS_VERSION: u32 = 2;
+const VERDICTS_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct VerdictFile {

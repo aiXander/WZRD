@@ -19,10 +19,11 @@ timing-sensitive tests:
 2. **Warm cache:** `cp -Rc <main repo>/render-core/target ./render-core/target`
    (APFS clone, instant; same for `wzrd-app/src-tauri/target` and
    `wzrd-app/node_modules`). Builds run under `nice -n 10`.
-3. **GPU lock:** anything that renders (`--bench`, `perf_gate.py`, the
-   engine, the app, render-core's `cargo test`) runs inside
-   `until mkdir $S/gpu.lock 2>/dev/null; do sleep 5; done` … `rmdir $S/gpu.lock`,
-   released even on failure, held ≤ 4 min at a time.
+3. **GPU lock:** `perf_gate.py` and `ab.py` take the machine-wide lock
+   themselves. Anything else that renders (a direct `--bench`, the engine, the
+   app, render-core's `cargo test`) runs as
+   `uv run <main repo>/scripts/perf_lock.py run --label <package> -- <cmd>`,
+   held ≤ 4 min at a time. `perf_lock.py status` shows who holds it.
 4. Windowless only: no windows, screencapture, osascript, or ports
    1420/9123/9124/9125/9177 — the bench (`--bench`) is your engine.
 
@@ -30,8 +31,9 @@ timing-sensitive tests:
 render thread; no per-frame allocation in paths you touch. Build the
 unmodified binary first and copy it to `$S/<package>-before`, then A/B with
 `.claude/skills/afk-session/scripts/ab.py` (interleaved, medians). Add a bench
-scenario when no scenario covers your cost path. Leave
-`perf_gate.py --update-baseline` to the orchestrator. Update the
+scenario when no scenario covers your cost path. Run only the quick
+check and your scenarios (`perf_gate.py <scenario…>`), never the whole suite;
+leave `perf_gate.py --update-baseline` to the orchestrator. Update the
 `docs/reference/` section whose contract or invariant you changed.
 
 **Before the final commit:** `git merge main` into your branch (same repo),

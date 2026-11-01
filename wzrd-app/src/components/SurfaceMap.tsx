@@ -5,8 +5,8 @@
 // "surface" slider (ui/SurfaceSlider.tsx, Prepare's own value) for how much
 // the real wall shows through — 0 = pure light, higher = the engine's
 // physical approximation (light reflected off the wall + the wall under room
-// light). A dark ↔ lit slider picks the wall photo, anywhere between the
-// darkened surface and the pack's bright crop. Regions paint in their own colour; the selected layer's
+// light). A dark ↔ lit slider sets the room's brightness, from the darkened
+// surface to the pack's bright crop. Regions paint in their own colour; the selected layer's
 // regions glow, the hovered region gets a floating label.
 //
 // With the native underlay the engine composites the backdrop (full-rate,
@@ -32,12 +32,15 @@ const REGIONS_KEY = 'wzrd.prepare.regions';
 export function SurfaceMap({
   layers,
   onRegionClick,
-  armed,
+  toolbar,
+  overlay,
 }: {
   layers: Layer[];
   onRegionClick: (regionId: string | null, shift?: boolean) => void;
-  /** "Click a region to create a layer" mode — crosshair + hint. */
-  armed?: boolean;
+  /** The room's own controls, at the toolbar's right end. */
+  toolbar?: React.ReactNode;
+  /** Floats over the surface (positions itself). */
+  overlay?: React.ReactNode;
 }) {
   const pack = useStore((s) => s.pack);
   const native = nativeUnderlay();
@@ -54,7 +57,7 @@ export function SurfaceMap({
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
   const [surface, setSurface] = useSurfaceAmount('prepare');
-  const [surfaceLit, setSurfaceLit] = useSurfaceLit();
+  const [surfaceLit, setSurfaceLit] = useSurfaceLit('prepare');
   const litAmount = pack?.has_surface_lit ? surfaceLit : 0;
   const [overlays, setOverlaysState] = useState(() => {
     try {
@@ -179,7 +182,7 @@ export function SurfaceMap({
       <div className="flex items-center gap-2 h-9 px-2 border-b border-line shrink-0">
         <SurfaceSlider view="prepare" value={surface} onChange={setSurface} className="w-40 shrink-0" />
         {pack.has_surface_lit ? (
-          <SurfaceLitSlider value={surfaceLit} onChange={setSurfaceLit} className="w-40 shrink-0" />
+          <SurfaceLitSlider view="prepare" value={surfaceLit} onChange={setSurfaceLit} className="w-40 shrink-0" />
         ) : (
           <span
             className="text-[10px] text-fg4 whitespace-nowrap"
@@ -214,13 +217,14 @@ export function SurfaceMap({
           <span className={'num text-[9px] font-semibold w-5 ' + (overlays ? 'text-design' : 'text-fg4')}>{overlays ? 'ON' : 'OFF'}</span>
         </button>
         <div className="flex-1" />
-        <span className="text-[10px] text-fg3">
+        <span className="text-[10px] text-fg3 whitespace-nowrap">
           {pack.regions.length} regions · {pack.width}×{pack.height}
         </span>
+        {toolbar}
       </div>
       <div
         ref={setWrap}
-        className={'relative flex-1 min-h-0 flex items-center justify-center p-3 ' + (native ? '' : 'dim-grid')}
+        className={'relative flex-1 min-h-0 flex items-center justify-center p-1 ' + (native ? '' : 'dim-grid')}
         // A click on the margin around the surface deselects (canvas clicks
         // bubble here too — only the wrapper itself counts).
         onClick={(e) => e.target === e.currentTarget && onRegionClick(null)}
@@ -228,7 +232,7 @@ export function SurfaceMap({
         <NativeSlot params={{ source: 'design', surface, surface_lit: litAmount }} className="relative" style={{ width: box.w, height: box.h }}>
           <canvas
             ref={canvasRef}
-            className={'w-full h-full rounded-md ring-1 ring-line ' + (armed ? 'cursor-crosshair' : 'cursor-pointer')}
+            className="w-full h-full rounded-md ring-1 ring-line cursor-pointer"
             onMouseMove={(e) => {
               const [u, v] = uvOf(e);
               const id = pickRegion(pack, u, v);
@@ -252,8 +256,6 @@ export function SurfaceMap({
                   const c = coveredBy(hover.id);
                   return selectedGroup
                     ? `⇧-click: ${selectedGroup.members.includes(hover.id) ? 'remove from' : 'add to'} ${prettify(selectedGroup.id)}`
-                    : armed
-                    ? 'click to create a layer here'
                     : c.length
                     ? `lit by ${c.map((b) => b.id).join(', ')}`
                     : 'dark — click to give it a layer';
@@ -261,11 +263,7 @@ export function SurfaceMap({
               </div>
             </div>
           )}
-          {armed && (
-            <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 rounded-full bg-design text-black text-[11px] font-semibold px-3 py-1 shadow-lg">
-              Click a region to give it a new layer
-            </div>
-          )}
+          {overlay}
         </NativeSlot>
       </div>
     </div>

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -211,6 +211,45 @@ impl Crossfade {
     /// The promote path speaks milliseconds.
     pub fn ms(&self) -> f32 {
         self.seconds() * 1000.0
+    }
+}
+
+/// Picks which ticks of a faster loop do work: the native preview's rate on
+/// the render loop's display refresh.
+///
+/// A slot is due up to [`Self::TOLERANCE`] early, which absorbs refresh jitter.
+/// A late slot keeps the grid, so 24 Hz on 60 Hz alternates 2, 3 refreshes and
+/// averages 24; an early one re-anchors. A stall restarts the grid.
+#[derive(Default)]
+pub struct RateGate {
+    interval: Option<Duration>,
+    next: Option<Instant>,
+}
+
+impl RateGate {
+    const TOLERANCE: Duration = Duration::from_millis(4);
+
+    /// `0` = always due.
+    pub fn set_hz(&mut self, hz: u32) {
+        let interval = (hz > 0).then(|| Duration::from_secs_f64(1.0 / hz as f64));
+        if interval != self.interval {
+            self.interval = interval;
+            self.next = None;
+        }
+    }
+
+    pub fn interval(&self) -> Option<Duration> {
+        self.interval
+    }
+
+    pub fn due(&mut self, now: Instant) -> bool {
+        let Some(interval) = self.interval else { return true };
+        let next = *self.next.get_or_insert(now);
+        if now + Self::TOLERANCE < next {
+            return false;
+        }
+        self.next = Some(if now > next + interval { now } else { now.min(next) } + interval);
+        true
     }
 }
 
@@ -1038,5 +1077,60 @@ mod tests {
         assert_eq!(ctx.band(AudioBand::Low), 0.0);
         let clock = DriverSpec::ClockPhase { rate: 1.0, shape: Shape::Saw };
         let _ = clock.eval(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod rate_gate_tests {
+    use super::*;
+
+    /// Slots a `hz` gate fires over 60 s of a `display_hz` loop, and the
+    /// longest run of ticks between two of them.
+    fn run(hz: u32, display_hz: f64, jitter_ms: f64) -> (u32, u32) {
+        let mut gate = RateGate::default();
+        gate.set_hz(hz);
+        let t0 = Instant::now();
+        let ticks = (60.0 * display_hz) as u32;
+        let (mut fired, mut gap, mut max_gap) = (0, 0, 0);
+        for i in 0..ticks {
+            let wobble = if i % 2 == 0 { jitter_ms } else { 0.0 };
+            let at = t0 + Duration::from_secs_f64(i as f64 / display_hz + wobble / 1000.0);
+            gap += 1;
+            if gate.due(at) {
+                fired += 1;
+                max_gap = max_gap.max(gap);
+                gap = 0;
+            }
+        }
+        (fired, max_gap)
+    }
+
+    #[test]
+    fn each_rate_averages_its_target_on_an_even_cadence() {
+        // (rate, display, longest gap in refreshes)
+        for (hz, display, longest) in [(24, 60.0, 3), (24, 120.0, 5)] {
+            let (fired, max_gap) = run(hz, display, 0.5);
+            let want = 60 * hz as i32;
+            assert!((fired as i32 - want).abs() <= 2, "{hz} on {display}: fired {fired}, want {want}");
+            assert!(max_gap <= longest, "{hz} on {display}: gap {max_gap} > {longest}");
+        }
+    }
+
+    #[test]
+    fn a_stall_restarts_the_grid_instead_of_bursting() {
+        let mut gate = RateGate::default();
+        gate.set_hz(30);
+        let t0 = Instant::now();
+        assert!(gate.due(t0));
+        let late = t0 + Duration::from_secs(1);
+        assert!(gate.due(late));
+        assert!(!gate.due(late + Duration::from_millis(17)));
+    }
+
+    #[test]
+    fn no_rate_is_always_due() {
+        let mut gate = RateGate::default();
+        let t = Instant::now();
+        assert!(gate.due(t) && gate.due(t));
     }
 }

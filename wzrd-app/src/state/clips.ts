@@ -13,6 +13,35 @@ import { commitSceneMutation } from './sceneCommit';
 import { inputsFor, parseScene, selectForTarget, targetOfSelect, uniqueId, type Layer } from './scene';
 import { useStore } from './store';
 
+/** A deck clip's own settings (the slot's `settings`, `decks.json`). Absent
+ *  keys are the engine's defaults: a render made for this surface, contained
+ *  in its render frame on the stateless playhead. */
+export type ClipSettings = {
+  fit?: 'contain' | 'fill' | 'stretch' | 'original';
+  placement?: 'region' | 'bounds' | 'canvas';
+  /** Playhead rate; negative = reverse, 0 = held on its in point. */
+  rate?: number;
+  loop?: 'loop' | 'bounce';
+  /** Trim, as fractions of the clip. */
+  in?: number;
+  out?: number;
+  /** Start at the in point when triggered, instead of joining the free-running playhead. */
+  restart?: boolean;
+  zoom?: number;
+  /** In units of the placement box. */
+  pan?: [number, number];
+  flip_h?: boolean;
+  flip_v?: boolean;
+  /** The layer's `gain`, set when the clip is triggered. Unset = the layer keeps its own. */
+  gain?: number;
+};
+
+/** The `image` param for a clip with these settings. */
+function imageParam(clip: string, s: ClipSettings = {}): Record<string, unknown> {
+  const { gain: _gain, ...rest } = s;
+  return { clip, placement: 'region', rate: 1, ...rest };
+}
+
 /** target → clip paths its layers play, in one leg's scene. Only layers aimed
  *  exactly at that target count (a plain group layer lights its members one by
  *  one, so it isn't "this row's clip"). */
@@ -32,17 +61,30 @@ export function clipsByTarget(sceneJson: string): Record<string, string[]> {
  * declares an `image` input (keeping its placement/rate), else add
  * `clip_<target>` playing it through the built-in `videoClip`. Returns the
  * layer id. Taking it live stays the operator's TAKE; stopClip is the reverse.
+ *
+ * How it plays is the clip's: `settings`, else the defaults — never what the
+ * previous clip on this row was set to. An author's own effect is the one
+ * exception: a slot with no settings keeps that layer's placement and rate.
  */
-export function bindClip(clip: string, target: string): string {
+export function bindClip(clip: string, target: string, settings?: ClipSettings): string {
   const { catalog } = useStore.getState();
-  const hasImage = (b: Layer) => inputsFor(b.effect, catalog).some((i) => i.type === 'image');
+  // An effect that reads the surface by itself isn't a clip slot: a clip gets its own layer.
+  const hasImage = (b: Layer) => inputsFor(b.effect, catalog).some((i) => i.type === 'image' && i.default == null);
   let id = '';
   commitSceneMutation((s) => {
     s.layers = s.layers ?? [];
     const layer = s.layers.find((b: Layer) => targetOfSelect(b.select) === target && hasImage(b));
     if (layer) {
       const prev = layer.params?.image && typeof layer.params.image === 'object' ? layer.params.image : {};
-      layer.params = { ...(layer.params ?? {}), image: { placement: 'region', rate: 1, ...prev, clip } };
+      const image =
+        settings || layer.effect === 'videoClip'
+          ? imageParam(clip, settings)
+          : { ...imageParam(clip), placement: prev.placement ?? 'region', rate: prev.rate ?? 1 };
+      layer.params = {
+        ...(layer.params ?? {}),
+        image,
+        ...(settings?.gain != null ? { gain: settings.gain } : {}),
+      };
       id = layer.id;
     } else {
       id = uniqueId(`clip_${target}`, new Set(s.layers.map((b: Layer) => b.id)));
@@ -52,15 +94,38 @@ export function bindClip(clip: string, target: string): string {
         select: selectForTarget(target),
         effect: 'videoClip',
         params: {
-          image: { clip, placement: 'region', rate: 1 },
-          ...(gain != null ? { gain: Number(gain) } : {}),
+          image: imageParam(clip, settings),
+          ...(settings?.gain != null ? { gain: settings.gain } : gain != null ? { gain: Number(gain) } : {}),
         },
       });
     }
     return s;
   });
-  useStore.getState().setSelectedLayerId(id);
+  // The clip's row is the selection now, not an earlier region or group pick.
+  const st = useStore.getState();
+  st.setSelectedRegionId(null);
+  st.setSelectedGroupId(null);
+  st.setSelectedLayerId(id);
   return id;
+}
+
+/** A clip's settings changed: if it plays on `target` on DESIGN, it follows at
+ *  once (through sceneCommit, so a slider drag coalesces). The stream carries
+ *  over: position holds, nothing restarts. The wall follows at TAKE. */
+export function applyClipSettings(clip: string, target: string, settings: ClipSettings) {
+  const hit = (b: Layer) => targetOfSelect(b.select) === target && b.params?.image?.clip === clip;
+  if (!parseScene(useStore.getState().sceneJson)?.layers?.some(hit)) return;
+  commitSceneMutation((s) => {
+    for (const b of (s.layers ?? []) as Layer[]) {
+      if (!hit(b)) continue;
+      b.params = {
+        ...b.params,
+        image: imageParam(clip, settings),
+        ...(settings.gain != null ? { gain: settings.gain } : {}),
+      };
+    }
+    return s;
+  });
 }
 
 /**

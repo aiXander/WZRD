@@ -119,6 +119,10 @@ struct Scenario {
     /// monitor playing a clip). Default: no preview.
     #[serde(default)]
     preview: Option<BenchPreview>,
+    /// Native preview rate (`Core::set_preview_max_hz`), as the app sets it.
+    /// Default: every rendered frame.
+    #[serde(default)]
+    preview_hz: u32,
     /// Telemetry channels a bench-side subscriber holds for the whole run
     /// (e.g. `preview` — wakes the JPEG readback + the design composite).
     #[serde(default)]
@@ -261,6 +265,7 @@ pub fn run(args: BenchArgs) -> Result<()> {
         core.set_preview_params(pv.params);
         core.set_preview_visible(true);
     }
+    core.set_preview_max_hz(sc.preview_hz);
     let adapter = core.adapter_info();
     let (ctx, cmd_tx) = core.control_channel();
 
@@ -325,8 +330,10 @@ pub fn run(args: BenchArgs) -> Result<()> {
     let total = warmup + frames;
     let mut resources_start = Value::Null;
     let mut bg_started = vec![false; background.len()];
+    let mut measured_from = (Instant::now(), (0, 0));
     for frame in 0..total {
         if frame == warmup {
+            measured_from = (Instant::now(), core.composites_rendered());
             core.perf_mut().bench_begin(frames);
             resources_start = core.gpu_resources().unwrap_or(Value::Null);
         }
@@ -366,6 +373,12 @@ pub fn run(args: BenchArgs) -> Result<()> {
         }
     }
     let perf = core.perf_mut().bench_report();
+    let measured_s = measured_from.0.elapsed().as_secs_f64().max(1e-3);
+    let (live_now, design_now) = core.composites_rendered();
+    let composite_hz = json!({
+        "live": (live_now - measured_from.1 .0) as f64 / measured_s,
+        "design": (design_now - measured_from.1 .1) as f64 / measured_s,
+    });
     let resources_end = core.gpu_resources().unwrap_or(Value::Null);
 
     // Teardown. Background senders stop, the unsent rest of the timeline is
@@ -429,6 +442,7 @@ pub fn run(args: BenchArgs) -> Result<()> {
         },
         "machine": machine_info(adapter.as_ref(), &scenario_dir),
         "perf": perf,
+        "composite_hz": composite_hz,
         "resources": { "start": resources_start, "end": resources_end },
         "actions": actions,
         "actions_unfinished": unfinished,

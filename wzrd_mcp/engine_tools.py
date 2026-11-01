@@ -78,7 +78,7 @@ _LAYER_SCHEMA = {
         "effect": {"type": "string", "description": "Effect name: built-in (tint, hueCycle, flash, wobble, videoClip) or project-local (author with upsert_effect)."},
         "params": {
             "type": "object",
-            "description": 'Effect inputs: a constant ("#ffffff", 1.2) or a driver, e.g. {"driver": "audio.onset", "band": "low", "decay": 0.15}, {"driver": "clock.bars", "n": 4, "shape": "pingpong", "range": [0.2, 1.0]} (clock shapes: pingpong/sine = smooth, saw = default ramp+jump, ramp_down, square, random), {"driver": "ui.slider", "name": "x", "default": 0.1}. An `image`-type input takes a clip: {"clip": "/abs/library/x.mov", "placement": "region"|"canvas", "rate": 1.0} (an absolute path — library clips — or one relative to the scene dir; HAP .mov or a .png/.jpg still).',
+            "description": 'Effect inputs: a constant ("#ffffff", 1.2) or a driver, e.g. {"driver": "audio.onset", "band": "low", "decay": 0.15}, {"driver": "clock.bars", "n": 4, "shape": "pingpong", "range": [0.2, 1.0]} (clock shapes: pingpong/sine = smooth, saw = default ramp+jump, ramp_down, square, random), {"driver": "ui.slider", "name": "x", "default": 0.1}. An `image`-type input takes a clip: {"clip": "/abs/library/x.mov", "placement": "region"|"bounds"|"canvas", "fit": "contain"|"fill"|"stretch"|"original", "rate": 1.0} (an absolute path — library clips — or one relative to the scene dir; HAP .mov or a .png/.jpg still). Defaults region + contain line a render up with the surface it was made for; bounds + fill makes any other footage cover the rectangle around the target. Also: "loop": "loop"|"bounce", "in"/"out" (trim, fractions), "restart": true, "zoom", "pan": [x, y], "flip_h", "flip_v".',
         },
     },
     "required": ["select", "effect"],
@@ -328,6 +328,8 @@ def _fmt_param(value: Any) -> str:
         # C5 image param: {clip, placement?, rate?}
         rate = value.get("rate", 1)
         extra = f", rate={rate:g}" if isinstance(rate, (int, float)) and rate != 1 else ""
+        if value.get("fit") not in (None, "contain"):
+            extra += f", fit={value['fit']}"
         return f"clip({value['clip']}, {value.get('placement', 'region')}{extra})"
     if isinstance(value, dict) and "driver" in value:
         extras = ",".join(f"{k}={v}" for k, v in value.items() if k != "driver")
@@ -769,9 +771,9 @@ async def upsert_effect(
     engine naga-validates FIRST (a broken shader returns line-mapped
     diagnostics and touches nothing), then re-applies the design scene so
     the new pipeline is pre-flight probed — the reply carries the verdict
-    (green/yellow/red) plus a thumbnail of the design composite: you SEE
-    what you made. Red = refused (predicted frame cost too high) — simplify
-    the shader and retry.
+    (green/yellow/orange, the operator's cost cue for this effect alone, or
+    red) plus a thumbnail of the design composite: you SEE what you made.
+    Red = refused (can't hold 30 fps even alone) — simplify and retry.
 
     `wgsl` is the body only: implement `fn effect(uv: vec2<f32>, mask: f32)
     -> vec4<f32>` (premultiplied RGBA, additive). Available: `state.*`

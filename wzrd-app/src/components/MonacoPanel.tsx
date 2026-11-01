@@ -1,4 +1,4 @@
-// The Code drawer: one Monaco editor over the project's plain files —
+// The Code window (Prepare's modal): one Monaco editor over the project's plain files —
 // scene.json + every effects/<name>/shader.wgsl, one tab (and one Monaco
 // model, so undo never crosses files) each.
 //
@@ -21,7 +21,7 @@
 // captured at mount would save whatever tab was open back then.
 //
 // Unsaved shader edits live in a module store (per project), so closing the
-// drawer or switching rooms never drops them. `wgsl.validate` runs debounced
+// window or switching rooms never drops them. `wgsl.validate` runs debounced
 // while typing and squiggles naga diagnostics into the model.
 
 import './monacoSetup';
@@ -143,7 +143,7 @@ export function MonacoPanel() {
       const r = (await effectUpsert(name, wgsl, null)) as { probe?: { band?: string } | null; warnings?: string[] } | null;
       setBuf(name, (b) => ({ wgsl: b?.wgsl ?? wgsl, saved: wgsl }));
       const band = r?.probe?.band;
-      const warn = r?.warnings?.length ? r.warnings.join('; ') : band === 'yellow' ? 'heavy shader (probe: yellow)' : null;
+      const warn = r?.warnings?.length ? r.warnings.join('; ') : band === 'orange' ? 'heavy shader' : null;
       setStatus({
         tab: k,
         tone: warn ? 'warn' : 'ok',

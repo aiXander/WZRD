@@ -50,7 +50,7 @@ one source (`skill_catalog.py` scans, `skill_tools.py` serves):
   Claude Code lists them as `/mcp__wzrd__<name>`. They only tell the agent
   to load the skill and start.
 
-Current skills: workflows `run-sheet` (gig S1, from a show the operator set
+Current skills: `shader-craft` (guide: what makes a WGSL effect slow here, what makes projected light look rich; API stays in `live-engine`; + `references/cookbook.md`, whose WGSL blocks must compile on the engine's naga, so re-check when wgpu moves); workflows `run-sheet` (gig S1, from a show the operator set
 up in the app's wizard: `show_info` → clip library from recipes per region →
 show checklist; the entry point for a venue day, delegating to the others),
 `projection-story` (the old Mastra agent's keyframe → video → loop flow),
@@ -344,7 +344,7 @@ JSON over `library.py` / `jobs.py`, errors `{error}` with 400/500.
 rename, delete, delete_scored, signal, tags}`, `thumb?id=`, `selection`,
 `jobs` (long-poll on `version`, or `since`), `jobs/item`, `jobs/cancel`,
 `render` (`{tool, args, count}` → each a `wait=false` call of the render
-tool, `by: "app"`), `estimate`, `spend`, `recipes`, the TextureFlow render
+tool, `by: "app"`), `clips/import` (see "Playable clips"), `estimate`, `spend`, `recipes`, the TextureFlow render
 queue (`tf/backends`, `tf/queue`, `tf/modal`, `tf/local`, `jobs/reorder`,
 `jobs/move` — [textureflow.md](textureflow.md) "The render queue"), and for show setup:
 `project` (`?project=` → folder map, assets, roles, canvas choices,
@@ -504,10 +504,21 @@ temp + rename, so the engine playing the old one keeps its inode) but never
 overwrites a foreign file of that name. A DXV `.mov` gets `<stem>_hap.mov`.
 `texture_flow` and `kling_*` run it after download (`hap=True`;
 `attach_clip` sets `variant_of`); `to_hap` does it for any video
-(`region=` files a source that records none). No `.thumb.jpg` is written
+(`region=` files a source that records none). **Files dropped on a clip deck**
+go through `/api/clips/import` → `media_tools.plan_import`: each file is
+ready as it is (a HAP, a still, a source whose HAP is there and newer),
+converts, or skips with a reason, and one bad file only skips itself. Clip
+paths are reserved up front and passed as `to_hap(out=)`, because two sources
+can share a stem (`a.mp4`, `a.mkv`) and the deck must know the path before the
+file exists; `out` is left out of a call's inputs in `record_outputs`, or the
+file it just wrote would read as an input and never get its record (and a
+re-drop would convert again). An alpha source picks `hap_alpha`. Conversions
+queue on `HAP_SLOTS` and run niced, since a batch may land during a show. No `.thumb.jpg` is written
 any more — thumbnails live in the library cache. The ffmpeg side is
 `wzrd/clips.py`: sides padded (centred, black) to multiples of 4, fps and
-frame count kept, audio dropped; codec is a parameter. `extract_frames`
+frame count kept, audio dropped; codec is a parameter. The pad is an expression on
+the frame it receives, not on probed sizes: ffmpeg applies a phone video's
+rotation first, and sizes probed from the stream made the encode fail. `extract_frames`
 pulls stills (`"first"`, `"last"`, seconds, or `count` evenly spaced) into
 the library. HAP is 5–10× an H.264's size: move mp4s, make HAP where it
 plays.

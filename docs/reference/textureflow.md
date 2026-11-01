@@ -54,8 +54,8 @@ a model `summary` and a semver `version`; the deployed `textureflow` serves it f
   2.3.0: `mapping_mode` choice `flow_noise`, args `style_paths` (per-region style sequences) + `style_hold`;
   the tool gains them on the first hub start after the lab deploys it.
 - **Studio:** `GET /api/textureflow/spec` (= `tf_spec.public()`: the loaded spec + `source`, `app`,
-  `target`). `RenderPanel.tsx` reads its knobs' ranges, steps and defaults from it (length, motion, shape
-  strength over its full range, region size snap, whether Draft can send `draft`);
+  `target`). `RenderPanel.tsx` reads its knobs' ranges, steps, defaults and choice notes from it (the curated
+  subset: [operator-ui.md](operator-ui.md) "Render panel"; region size snap, whether Draft can send `draft`);
   until it loads, TextureFlow can't be started.
 - Test: `python test.py textureflow` §9 + `spec_sources` (schema = spec + WZRD args, recipe arg dropped
   with a warning, cache vs snapshot, refresh, fallback app).

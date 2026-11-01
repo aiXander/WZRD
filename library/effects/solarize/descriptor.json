@@ -1,0 +1,14 @@
+{
+  "name": "solarize",
+  "description": "Sabattier / Man Ray: the tone curve folds back, so highlights go dark and outlines appear by themselves. Spread detunes the channels into an oil-slick; phase makes the folds crawl.",
+  "audio": "phase (audio.band low, range ~[0, 0.5])",
+  "inputs": [
+    {"name": "image", "type": "image"},
+    {"name": "folds", "type": "float", "default": 1.6, "min": 0.5, "max": 6, "step": 0.05},
+    {"name": "phase", "type": "float", "default": 0, "min": 0, "max": 2, "step": 0.01},
+    {"name": "spread", "type": "float", "default": 0.08, "min": 0, "max": 0.5, "step": 0.01},
+    {"name": "saturation", "type": "float", "default": 1.1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "speed", "type": "float", "default": 0, "min": -1, "max": 1, "step": 0.01, "unit": "per bar"},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+  ]
+}

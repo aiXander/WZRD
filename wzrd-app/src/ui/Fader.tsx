@@ -157,7 +157,9 @@ export function Fader({
     }
   }
   function nudge(dir: number, fine: boolean) {
-    const v = quant(value + dir * span * (fine ? 0.001 : 0.01));
+    // At least one step: on a coarse dial 1% of the range would snap straight back.
+    const d = span * (fine ? 0.001 : 0.01);
+    const v = quant(value + dir * Math.max(d, step ?? 0));
     onChange(v);
     onCommit?.(v);
   }

@@ -44,8 +44,8 @@ struct LayerParams {
     opacity: f32,
     centroid_uv: vec2<f32>,
     bbox_uv: vec4<f32>,      // (min_x, min_y, max_x, max_y), uv space
-    // 8 scalar slots packed into two vec4s (std140 16-byte alignment).
-    params_f: array<vec4<f32>, 2>,
+    // 24 scalar slots packed into six vec4s (std140 16-byte alignment).
+    params_f: array<vec4<f32>, 6>,
     // 4 colour slots.
     params_c: array<vec4<f32>, 4>,
     // Gig plan C5 image placement: the uv rect the image is stretched into

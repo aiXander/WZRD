@@ -313,6 +313,8 @@ function Section({ label, right, children }: { label: string; right?: React.Reac
 // ---------- scope ----------
 
 const SCOPE_WINDOW_MS = 4000;
+/** The UI's refresh rate (24 Hz, like the telemetry that feeds this scope). */
+const UI_FRAME_MS = 1000 / 24;
 
 /** The last 4 s of the param's actual value, normalised rest (bottom) →
  *  peak (top). Samples arrive with the `drivers` channel (~10 Hz). */
@@ -338,8 +340,11 @@ function Scope({ layerId, param, range }: { layerId: string; param: string; rang
     const rgb = (a: number) => `rgba(${mod.split(/\s+/).join(',')},${a})`;
     const dpr = window.devicePixelRatio || 1;
     let raf = 0;
-    const draw = () => {
+    let lastDraw = 0;
+    const draw = (t: number) => {
       raf = requestAnimationFrame(draw);
+      if (t - lastDraw < UI_FRAME_MS) return;
+      lastDraw = t;
       const w = el.clientWidth;
       const h = el.clientHeight;
       if (el.width !== Math.round(w * dpr)) {

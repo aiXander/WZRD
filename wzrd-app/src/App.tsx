@@ -39,6 +39,7 @@ import { loadLayout } from './ui/layoutStore';
 import { useShortcuts } from './state/shortcuts';
 import { useAutopilotDriver } from './state/autopilot';
 import { HelpOverlay, Toasts, TopBar } from './components/TopBar';
+import { AppContextMenu } from './ui/AppContextMenu';
 import { EngineDownBanner } from './components/ProjectMenu';
 import { SetupHost } from './components/setup/SetupWizard';
 import { Studio } from './routes/Studio';
@@ -305,6 +306,7 @@ export default function App() {
       <HelpOverlay />
       <SetupHost />
       <Toasts />
+      <AppContextMenu />
     </div>
   );
 }

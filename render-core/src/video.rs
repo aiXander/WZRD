@@ -25,7 +25,9 @@
 //! **Playhead (C5):** `(leg transport seconds × rate + offset) rem_euclid
 //! duration` — the offset (owned by the plan) only moves when a rate edit
 //! needs the position held continuous. HAP is all-intra, so any frame is a
-//! free seek.
+//! free seek. A [`ClipWindow`] (trim + bounce) maps that playhead into part
+//! of the clip; frame arithmetic then wraps inside the window, so its seam
+//! prefetches and presents like the end of a whole clip.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -47,6 +49,51 @@ pub const RING_SLOTS: usize = 4;
 /// The slot that carries the frame a clip opens on (see `open_clip`).
 const FIRST_SLOT: usize = 0;
 
+/// The part of a clip a layer plays (fractions of its duration) and how it
+/// repeats. Pure: the raw playhead stays on the plan, this only maps it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipWindow {
+    pub start: f64,
+    pub end: f64,
+    /// Back and forth instead of wrapping.
+    pub bounce: bool,
+}
+
+impl ClipWindow {
+    pub const FULL: Self = Self { start: 0.0, end: 1.0, bounce: false };
+
+    /// The clip time a raw playhead shows. The whole clip passes it through
+    /// (`ClipInfo::frame_at` wraps), which keeps the stateless C5 playhead
+    /// exact for every clip without settings.
+    pub fn map(&self, raw_sec: f64, duration_sec: f64) -> f64 {
+        if *self == Self::FULL {
+            return raw_sec;
+        }
+        let (a, b) = (self.start * duration_sec, self.end * duration_sec);
+        let len = (b - a).max(1e-6);
+        let t = if self.bounce {
+            let p = raw_sec.rem_euclid(2.0 * len);
+            if p < len { p } else { 2.0 * len - p }
+        } else {
+            raw_sec.rem_euclid(len)
+        };
+        // Stay inside: the out point of a whole clip would wrap to frame 0.
+        (a + t).min(b - 1e-6).max(a)
+    }
+
+    /// `[lo, hi)`: the frames of `info` it covers.
+    fn frames(&self, info: &ClipInfo) -> (u32, u32) {
+        let n = info.samples.len() as u32;
+        if self.start <= 0.0 && self.end >= 1.0 {
+            return (0, n);
+        }
+        let d = info.duration_sec();
+        let lo = info.frame_at(self.start * d);
+        let hi = info.frame_at((self.end * d - 1e-6).max(self.start * d)) + 1;
+        (lo.min(n.saturating_sub(1)), hi.clamp(lo + 1, n.max(lo + 1)))
+    }
+}
+
 /// An opened image input.
 pub struct ImageSource {
     kind: SourceKind,
@@ -65,8 +112,8 @@ enum SourceKind {
 impl ImageSource {
     /// Open `path` by extension: `.mov` → HAP clip stream, `.png`/`.jpg` →
     /// still. A clip starts with the frame at `playhead_sec` in its texture.
-    pub fn open(gpu: &GpuContext, path: &Path, playhead_sec: f64) -> Result<Self> {
-        Self::open_with(OpenGpu::of(gpu), path, playhead_sec)
+    pub fn open(gpu: &GpuContext, path: &Path, playhead_sec: f64, window: ClipWindow) -> Result<Self> {
+        Self::open_with(OpenGpu::of(gpu), path, playhead_sec, window)
     }
 
     /// [`Self::open`] for many inputs at once, in parallel — one result per
@@ -75,13 +122,13 @@ impl ImageSource {
     /// clip, which a plan build that brings in many clips (a clip-set
     /// `scene.load`, the design rebuild after a TAKE) used to pay serially
     /// on the render thread. Workers are capped at the core count.
-    pub fn open_many(gpu: &GpuContext, jobs: &[(PathBuf, f64)]) -> Vec<Result<Self>> {
+    pub fn open_many(gpu: &GpuContext, jobs: &[(PathBuf, f64, ClipWindow)]) -> Vec<Result<Self>> {
         let ctx = OpenGpu::of(gpu);
         let workers = std::thread::available_parallelism()
             .map_or(4, |n| n.get())
             .min(jobs.len());
         if workers <= 1 {
-            return jobs.iter().map(|(p, t)| Self::open_with(ctx, p, *t)).collect();
+            return jobs.iter().map(|(p, t, w)| Self::open_with(ctx, p, *t, *w)).collect();
         }
         let next = AtomicUsize::new(0);
         let mut out: Vec<Option<Result<Self>>> = jobs.iter().map(|_| None).collect();
@@ -92,8 +139,8 @@ impl ImageSource {
                         let mut done = Vec::new();
                         loop {
                             let i = next.fetch_add(1, Ordering::Relaxed);
-                            let Some((path, t)) = jobs.get(i) else { break };
-                            done.push((i, Self::open_with(ctx, path, *t)));
+                            let Some((path, t, w)) = jobs.get(i) else { break };
+                            done.push((i, Self::open_with(ctx, path, *t, *w)));
                         }
                         done
                     })
@@ -113,7 +160,7 @@ impl ImageSource {
             .collect()
     }
 
-    fn open_with(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64) -> Result<Self> {
+    fn open_with(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindow) -> Result<Self> {
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
@@ -121,7 +168,7 @@ impl ImageSource {
             .unwrap_or_default();
         match ext.as_str() {
             "png" | "jpg" | "jpeg" => open_still(gpu, path),
-            "mov" => open_clip(gpu, path, playhead_sec),
+            "mov" => open_clip(gpu, path, playhead_sec, window),
             other => bail!(
                 "unsupported image input {:?} (extension {other:?}; expected a HAP .mov, \
                  or a .png / .jpg still)",
@@ -150,16 +197,12 @@ impl ImageSource {
     /// `step_sec` is the playhead's advance per render frame: normal decode
     /// lag (a few frames behind at high rates) stays within tolerance and
     /// never blinks.
-    pub fn is_current(&self, playhead_sec: f64, step_sec: f64) -> bool {
+    pub fn is_current(&self, playhead_sec: f64, step_sec: f64, window: ClipWindow) -> bool {
         match &self.kind {
             SourceKind::Still { .. } => true,
             SourceKind::Clip(c) => c.current.is_some_and(|cur| {
-                near_playhead(
-                    cur,
-                    c.info.frame_at(playhead_sec),
-                    c.info.samples.len() as u32,
-                    step_sec * c.info.fps(),
-                )
+                let (lo, hi) = window.frames(&c.info);
+                near_playhead(cur, c.info.frame_at(playhead_sec), hi - lo, step_sec * c.info.fps())
             }),
         }
     }
@@ -167,9 +210,9 @@ impl ImageSource {
     /// Render thread, before the composite pass that samples this source:
     /// ask for the frame at `playhead_sec` and encode the upload of the
     /// freshest ready one. No-op for stills.
-    pub fn encode_upload(&mut self, encoder: &mut wgpu::CommandEncoder, playhead_sec: f64) {
+    pub fn encode_upload(&mut self, encoder: &mut wgpu::CommandEncoder, playhead_sec: f64, window: ClipWindow) {
         if let SourceKind::Clip(c) = &mut self.kind {
-            c.encode_upload(encoder, playhead_sec);
+            c.encode_upload(encoder, playhead_sec, window);
         }
     }
 
@@ -752,6 +795,8 @@ fn decode_chunked(payload: &[u8], out: &mut Vec<u8>) -> Result<()> {
 struct Want {
     frame: u32,
     step: i32,
+    /// `[lo, hi)`: the frames the layer plays; prefetch wraps inside them.
+    window: (u32, u32),
 }
 
 /// Decoder → render thread: slot `slot` holds frame `frame`, unmapped.
@@ -794,7 +839,7 @@ struct ClipStream {
     current: Option<u32>,
     /// The staging slot holding the frame opened on, not yet copied.
     first_upload: Option<usize>,
-    last_want: Option<(u32, i32)>,
+    last_want: Option<(u32, i32, (u32, u32))>,
     /// Previous call's playhead, to estimate frames per render frame.
     prev_playhead: Option<f64>,
     /// The last [`STEP_HISTORY`] playhead advances (clip frames per render
@@ -808,7 +853,7 @@ struct ClipStream {
     stats: Arc<ClipStats>,
 }
 
-fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64) -> Result<ImageSource> {
+fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindow) -> Result<ImageSource> {
     if !gpu.bc_supported {
         bail!(
             "this GPU adapter has no BC texture compression \
@@ -838,7 +883,7 @@ fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64) -> Result<ImageSo
     // really HAP (or is corrupt) fails the open with a named error instead
     // of playing black forever, and the texture starts on the right frame —
     // no black first frame, no flash of frame 0 before the decoder lands.
-    let start = info.frame_at(playhead_sec);
+    let start = info.frame_at(window.map(playhead_sec, info.duration_sec()));
     let first = info.samples[start as usize];
     let mut raw = vec![0u8; first.size as usize];
     read_at(&file, first.offset, &mut raw)
@@ -1007,7 +1052,11 @@ fn prefetch_step(steps: &[f64; STEP_HISTORY], filled: usize) -> i32 {
             a.min(b).max(a.max(b).min(c))
         }
     };
-    match s.round() as i32 {
+    // Biased down: a 30 fps clip at 24 Hz on a 60 Hz display advances 1, 1.5,
+    // 1, 1.5 frames (the 1.5 reads up to ~1.65 with timing jitter). Stride 1
+    // holds both next frames; stride 2 skips the one it needs next.
+    let r = (s.abs() + 0.25).floor() as i32 * if s < 0.0 { -1 } else { 1 };
+    match r {
         0 if s < 0.0 => -1,
         0 => 1,
         r => r,
@@ -1051,14 +1100,15 @@ impl ClipStream {
         );
     }
 
-    fn encode_upload(&mut self, encoder: &mut wgpu::CommandEncoder, playhead_sec: f64) {
+    fn encode_upload(&mut self, encoder: &mut wgpu::CommandEncoder, playhead_sec: f64, window: ClipWindow) {
         // The frame the clip opened on, staged at open: always first, so a
         // newer frame chosen below lands on top of it.
         if let Some(slot) = self.first_upload.take() {
             self.encode_copy(encoder, slot);
             self.recycle.push(slot);
         }
-        let n = self.info.samples.len() as u32;
+        let (lo, hi) = window.frames(&self.info);
+        let n = hi - lo; // distances wrap inside the window: its seam is a loop seam
         let wanted = self.info.frame_at(playhead_sec);
 
         // Frames advanced per render frame (signed), for the prefetch stride.
@@ -1069,18 +1119,27 @@ impl ClipStream {
         self.prev_playhead = Some(playhead_sec);
         let step = prefetch_step(&self.steps, self.step_i);
         let dir = step.signum();
-        if self.last_want != Some((wanted, step)) {
+        if self.last_want != Some((wanted, step, (lo, hi))) {
             // Bounded and never awaited: a full queue just means the
             // decoder hasn't drained the older wants yet, and only the
             // newest one matters to it.
-            if self.want_tx.try_send(Want { frame: wanted, step }).is_ok() {
-                self.last_want = Some((wanted, step));
+            if self.want_tx.try_send(Want { frame: wanted, step, window: (lo, hi) }).is_ok() {
+                self.last_want = Some((wanted, step, (lo, hi)));
             }
         }
 
         while let Ok(r) = self.ready_rx.try_recv() {
             self.ready.push(r);
         }
+        // Frames prefetched before a trim edit are never wanted again.
+        let recycle = &mut self.recycle;
+        self.ready.retain(|r| {
+            let inside = (lo..hi).contains(&r.frame);
+            if !inside {
+                recycle.push(r.slot);
+            }
+            inside
+        });
         if self.ready.is_empty() || self.current == Some(wanted) {
             self.note_frame(wanted);
             return;
@@ -1239,12 +1298,12 @@ impl Decoder {
             }
             let Some(w) = want else { continue };
 
-            let n = self.info.samples.len() as i64;
+            let (lo, hi) = (w.window.0 as i64, w.window.1 as i64);
             for k in 0..(RING_SLOTS as i64 - 1) {
                 if free.is_empty() {
                     break;
                 }
-                let frame = (w.frame as i64 + k * w.step as i64).rem_euclid(n) as u32;
+                let frame = (lo + (w.frame as i64 - lo + k * w.step as i64).rem_euclid(hi - lo)) as u32;
                 if (k == 0 && self.served == Some(frame)) || self.in_flight.contains(&Some(frame)) {
                     continue;
                 }
@@ -1386,6 +1445,62 @@ mod tests {
     }
 
     #[test]
+    fn a_window_trims_and_bounces_the_playhead() {
+        let info = ClipInfo {
+            fourcc: *b"Hap1",
+            width: 4,
+            height: 4,
+            timescale: 30,
+            duration: 30 * 4,
+            samples: (0..120).map(|i| Sample { offset: 0, size: 0, start: i }).collect(),
+        };
+        let d = info.duration_sec();
+        // The whole clip is untouched, so its playhead stays stateless.
+        assert_eq!(ClipWindow::FULL.map(9.5, d), 9.5);
+        assert_eq!(ClipWindow::FULL.frames(&info), (0, 120));
+
+        // Middle half, 1 s..3 s: wraps at 3 s, reverse wraps to the out point.
+        let w = ClipWindow { start: 0.25, end: 0.75, bounce: false };
+        assert_eq!(w.frames(&info), (30, 90));
+        assert_eq!(info.frame_at(w.map(0.0, d)), 30);
+        assert_eq!(info.frame_at(w.map(1.0, d)), 60);
+        assert_eq!(info.frame_at(w.map(2.0, d)), 30); // the seam
+        assert_eq!(info.frame_at(w.map(-1.0 / 30.0, d)), 89);
+
+        // Bounce turns at both ends and never leaves the window.
+        let b = ClipWindow { bounce: true, ..w };
+        assert_eq!(info.frame_at(b.map(1.0, d)), 60);
+        assert_eq!(info.frame_at(b.map(3.0, d)), 60); // on the way back
+        assert_eq!(info.frame_at(b.map(4.0, d)), 30); // back at the in point
+        for i in 0..1000 {
+            let f = info.frame_at(b.map(i as f64 * 0.01, d));
+            assert!((30..90).contains(&f), "t={} frame {f}", i as f64 * 0.01);
+        }
+
+        // Bounce over the whole clip: the turn must not wrap to frame 0.
+        let whole = ClipWindow { start: 0.0, end: 1.0, bounce: true };
+        assert_eq!(info.frame_at(whole.map(4.0, d)), 119);
+    }
+
+    /// The window's seam is a loop seam: not stale, so a trimmed loop never
+    /// blinks unbound for the frames the decoder needs to land on the in point.
+    #[test]
+    fn a_window_seam_does_not_read_as_stale() {
+        let info = ClipInfo {
+            fourcc: *b"Hap1",
+            width: 4,
+            height: 4,
+            timescale: 30,
+            duration: 30 * 4,
+            samples: (0..120).map(|i| Sample { offset: 0, size: 0, start: i }).collect(),
+        };
+        let (lo, hi) = ClipWindow { start: 0.25, end: 0.75, bounce: false }.frames(&info);
+        assert!(near_playhead(89, 30, hi - lo, 0.5));
+        assert!(!near_playhead(89, 30, 120, 0.5), "against the whole clip it would blink every loop");
+        assert!(!near_playhead(60, 30, hi - lo, 0.5)); // a real gap still does
+    }
+
+    #[test]
     fn near_playhead_tolerates_lag_but_not_an_idle_gap() {
         // 1× at 60 Hz on a 30 fps, 300-frame clip: half a frame per tick.
         assert!(near_playhead(100, 100, 300, 0.5));
@@ -1406,10 +1521,10 @@ mod tests {
             eprintln!("no BC-capable adapter — skipping");
             return;
         };
-        let source = ImageSource::open(&gpu, &fixture("hap.mov"), 1.25).unwrap();
+        let source = ImageSource::open(&gpu, &fixture("hap.mov"), 1.25, ClipWindow::FULL).unwrap();
         let SourceKind::Clip(c) = &source.kind else { panic!("clip expected") };
         assert_eq!(c.current, Some(5)); // 4 fps: 1.25 s → frame 5
-        assert!(source.is_current(1.25, 0.0));
+        assert!(source.is_current(1.25, 0.0, ClipWindow::FULL));
     }
 
     /// Dropping a source ends its decode thread (studio P1 gate: closing
@@ -1421,7 +1536,7 @@ mod tests {
             eprintln!("no BC-capable adapter — skipping");
             return;
         };
-        let source = ImageSource::open(&gpu, &fixture("hap.mov"), 0.0).unwrap();
+        let source = ImageSource::open(&gpu, &fixture("hap.mov"), 0.0, ClipWindow::FULL).unwrap();
         let SourceKind::Clip(c) = &source.kind else { panic!("clip expected") };
         let weak = Arc::downgrade(&c.stats);
         assert!(weak.strong_count() >= 2, "decode thread holds a ref");
@@ -1445,6 +1560,7 @@ mod tests {
             (fixture("missing.mov"), 0.0),
             (fixture("hap_q.mov"), 0.5),
         ];
+        let jobs: Vec<_> = jobs.into_iter().map(|(p, t)| (p, t, ClipWindow::FULL)).collect();
         let out = ImageSource::open_many(&gpu, &jobs);
         assert_eq!(out.len(), 3);
         let frame = |r: &Result<ImageSource>| match &r.as_ref().unwrap().kind {
@@ -1473,6 +1589,8 @@ mod tests {
         assert_eq!(step(&[0.5, 4.0, 4.0]), 4); // real 8× change, two frames in
         assert_eq!(step(&[-0.5, -0.5, -0.5]), -1); // reverse
         assert_eq!(step(&[0.5, -2.0, -2.0]), -2);
+        assert_eq!(step(&[1.0, 1.5, 1.5]), 1); // 30 fps clip at a 24 Hz render rate
+        assert_eq!(step(&[1.65, 1.65, 1.0]), 1);
     }
 
     #[test]

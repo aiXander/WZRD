@@ -248,8 +248,8 @@ export function Studio() {
 }
 
 /** Space / F / Enter / a tile's ⤢: the focused item full-screen, arrows over
- *  the folder's visible items (the cursor and the monitor follow, so closing
- *  leaves them there). Space closes it again. */
+ *  the folder's visible items with the grid's geometry (↑↓ = a row; the cursor
+ *  and the monitor follow, so closing leaves them there). Space closes it again. */
 function StudioLightbox() {
   const path = useStudio((s) => s.lightbox);
   const listing = useStudio((s) => s.listing);
@@ -270,6 +270,7 @@ function StudioLightbox() {
       }}
       onClose={close}
       onSpace={close}
+      rowStep={gridColumns}
       actions={(ref) => (
         <Btn
           size="sm"

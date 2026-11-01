@@ -40,6 +40,7 @@ export const MediaTile = memo(function MediaTile({
   const name = media.name ?? baseName(media.path);
   return (
     <div
+      data-media-path={media.path}
       onClick={onClick}
       onDoubleClick={onOpen}
       title={name}

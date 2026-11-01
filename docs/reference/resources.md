@@ -8,6 +8,13 @@ unless a reference doc says so. Append new entries at the top of the relevant se
 one-or-two-sentence "why we'd care" note — the description should say what it buys *us*, not
 just what the project is.
 
+## Shader craft
+
+- [Inigo Quilez's articles](https://iquilezles.org/articles/), [GM Shaders](https://mini.gmshaders.com/), [Hash Functions for GPU Rendering](https://www.jcgt.org/published/0009/03/02/), [Gjøl on banding](https://pixelmager.github.io/linelight/banding).
+  *Why we'd care:* the sources behind skill `shader-craft`. Shader agent skills we looked at
+  (`web-shaders-agent-kit`, MiniMax `shader-dev`, Shadertoy skills) are catalogues for screens,
+  and their display-space habits are wrong for our linear additive output.
+
 ## Agent tooling
 
 ### Foreman — `~/Documents/GitHub/agent_frameworks/foreman` (local, Xander's own)
@@ -38,3 +45,16 @@ a real surface photo would give a geometric prior for warping and relighting con
 wall — and the albedo/normal outputs are the missing half of "make projected light sit correctly on
 a textured physical surface". Also plausible as a smarter mask/island source than KMeans
 (`wzrd/islands.py`).
+
+## Stylizing footage with shaders (research behind the Stylize footage effects)
+
+- [Kyprianidis, Kang & Döllner: Image and Video Abstraction by Anisotropic Kuwahara Filtering](https://umsl.edu/~kangh/Papers/kang_cgf09.pdf) and [Maxime Heckel: On Crafting Painterly Shaders](https://blog.maximeheckel.com/posts/on-crafting-painterly-shaders): `oilPaint`.
+- [Winnemöller, Kyprianidis & Olsen: XDoG](https://users.cs.northwestern.edu/~sco590/winnemoeller-cag2012.pdf): `inkLines`.
+- [Winnemöller, Olsen & Gooch: Real-Time Video Abstraction](https://research.adobe.com/publication/real-time-video-abstraction): `toonCel`, and soft quantization's temporal coherence.
+- [Acerola's post-processing pipeline](https://github.com/study-game-engines/acerola-post-processing): Kuwahara, DoG and dithering combined; worth reading for the next round.
+- [Stefan Gustavson: WebGL halftone tutorial](https://itn-web.it.liu.se/~stegu76/webglshadertutorial/shadertutorial.html): screen angles and antialiasing for `halftone`.
+- [Surma: Ditherpunk](https://surma.dev/things/ditherpunk/) and [Rune Skovbo Johansen: Surface-Stable Fractal Dithering](https://runevision.com/tech/dither3d): why screen-fixed dither crawls in motion.
+- [Hydra's function list](https://ojack.xyz/hydra-blog/docs/learning/video-synth-basics/): `colorama`, `posterize`, `thresh`; a live-coding VJ's vocabulary (`gradientMap`'s scroll).
+- [Elburz: slit-scan in TouchDesigner](https://derivative.ca/community-post/tutorial/slitscan): needs previous frames, so it waits for feedback.
+
+*Why we'd care:* what to borrow when adding the next footage effect, and what the feedback pass unlocks.

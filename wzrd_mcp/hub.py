@@ -376,6 +376,35 @@ async def _render(request, body):
     return {"jobs": started}
 
 
+@api("/api/clips/import", ("POST",))
+async def _clips_import(request, body):
+    """Video files dropped on a clip deck → playable clips: see what each needs
+    (`media_tools.plan_import`) and start the conversions. Replies with the plan
+    + each converting entry's `job`; the deck points its slots at `clip` now,
+    and a slot lights up when its file lands."""
+    from .media_tools import plan_import
+
+    plan = await _thread(plan_import, [str(p) for p in body["paths"]])
+    t = await mcp.get_tool("to_hap")
+    token = jobs.current_by.set("app")
+    try:
+        for entry in plan:
+            if entry["action"] != "convert":
+                continue
+            if entry["running"]:
+                entry["job"] = entry["running"]
+                continue
+            args = {"video": entry["source"], "codec": entry["codec"], "out": entry["clip"], "wait": False}
+            try:
+                res = await t.run(args)
+                entry["job"] = json.loads(res.content[0].text).get("job")
+            except Exception as exc:  # one bad file must not lose the rest of the batch
+                entry.update(action="skip", clip=None, reason=str(exc))
+    finally:
+        jobs.current_by.reset(token)
+    return {"clips": plan}
+
+
 @api("/api/jobs/item")
 async def _job(request, body):
     return jobs.get(_q(request, "job") or "")

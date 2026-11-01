@@ -94,7 +94,7 @@ export function Split({
     ...(saved ?? []).filter((x) => byId.has(x)),
     ...panes.map((p) => p.props.id).filter((x) => !(saved ?? []).includes(x)),
   ];
-  // A pane appearing/disappearing (Prepare's drawer) or a swap can shift a
+  // A pane appearing/disappearing or a swap can shift a
   // native slot without resizing it.
   const orderKey = order.join(',');
   useEffect(() => notifyLayout(), [orderKey]);

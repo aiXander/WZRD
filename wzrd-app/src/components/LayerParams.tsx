@@ -14,7 +14,7 @@
 // `mode="author"` (Prepare) writes straight into scene.json instead of
 // pinning — authoring is what the scene *is*; pins are how you play it.
 
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { paramSet, type LegName } from '../api/ipc';
 import { useTelemetryDemand } from '../api/telemetryDemand';
 import { pin, setDeck, setModRange, setSceneParam } from '../state/actions';
@@ -33,6 +33,7 @@ import { useStore, type EffectInput } from '../state/store';
 import { Fader } from '../ui/Fader';
 import { RangeFader } from '../ui/RangeFader';
 import { Popover } from '../ui/Popover';
+import { Seg } from '../ui/primitives';
 import { RegionGlyph } from './LayerStack';
 import { ModChip, ModEditor } from './ModEditor';
 
@@ -47,6 +48,7 @@ export function LayerParams({ mode = 'perform', layerId }: { mode?: Mode; layerI
   const json = useStore((s) => (leg === 'live' ? s.liveSceneJson || s.sceneJson : s.sceneJson));
   const scene = useMemo(() => parseScene(json), [json]);
   const id = layerId ?? selected;
+  const pins = useStore((s) => s.overrides[leg][id ?? '']);
   const index = (scene?.layers ?? []).findIndex((b) => b.id === id);
   const layer = index >= 0 ? scene!.layers![index] : null;
 
@@ -92,15 +94,119 @@ export function LayerParams({ mode = 'perform', layerId }: { mode?: Mode; layerI
       <div className="flex-1 min-h-0 overflow-auto p-2.5 flex flex-col gap-1.5">
         {all.length === 0 && <div className="text-[11px] text-fg3 p-1">This effect has no controls.</div>}
         {all.map((input) =>
-          input.type === 'image' ? (
-            <ImageRow key={input.name} value={layer.params?.[input.name]} />
-          ) : input.type === 'color' ? (
-            <ColorRow key={input.name} layer={layer} input={input} editable={structural} />
-          ) : (
-            <ScalarRow key={input.name} layer={layer} input={input} leg={leg} mode={mode} structural={structural} />
+          !shown(input, layer, all, pins) ? null : (
+            <Fragment key={input.name}>
+              {input.ui?.section && (
+                <div className="mt-1.5 first:mt-0 text-[10px] font-semibold uppercase tracking-wider text-fg3">{input.ui.section}</div>
+              )}
+              {input.type === 'image' ? (
+                input.default === 'surface' ? (
+                  <SurfaceBaseRow layer={layer} pack={scene?.pack} editable={structural} />
+                ) : (
+                  <ImageRow value={layer.params?.[input.name]} />
+                )
+              ) : input.type === 'color' ? (
+                <ColorRow layer={layer} input={input} editable={structural} />
+              ) : input.ui?.options ? (
+                <OptionRow layer={layer} input={input} leg={leg} mode={mode} />
+              ) : (
+                <ScalarRow layer={layer} input={input} leg={leg} mode={mode} structural={structural} />
+              )}
+            </Fragment>
           )
         )}
       </div>
+    </div>
+  );
+}
+
+/** A dial's value as the scene holds it (a driven dial reads its default). */
+function sceneNumber(layer: Layer, input: EffectInput): number {
+  const raw = layer.params?.[input.name];
+  return typeof raw === 'number' ? raw : Number(input.default ?? 0) || 0;
+}
+
+/** `ui.show_when`: a dial that means nothing under the other dials' current values. */
+function shown(input: EffectInput, layer: Layer, all: EffectInput[], pins?: Record<string, number>): boolean {
+  return Object.entries(input.ui?.show_when ?? {}).every(([name, values]) => {
+    const other = all.find((i) => i.name === name);
+    return !other || values.includes(Math.round(pins?.[name] ?? sceneNumber(layer, other)));
+  });
+}
+
+/** A mode dial (`ui.options`): named choices, not a fader. Pins while playing, like the faders. */
+function OptionRow({ layer, input, leg, mode }: { layer: Layer; input: EffectInput; leg: LegName; mode: Mode }) {
+  const pinned = useStore((s) => s.overrides[leg][layer.id]?.[input.name]);
+  const value = Math.round(pinned ?? sceneNumber(layer, input));
+  const options = input.ui!.options!;
+  const set = (v: number) => {
+    if (mode === 'author') {
+      if (pinned != null) pin(layer.id, input.name, null, 'design');
+      setSceneParam(layer.id, input.name, v);
+    } else {
+      pin(layer.id, input.name, v, leg);
+    }
+  };
+  return (
+    <div className="flex items-center gap-2 h-[26px] min-w-0">
+      <span className="text-[11px] text-fg2 shrink-0 w-[72px] truncate">{prettify(input.name)}</span>
+      {options.length <= 3 ? (
+        <Seg
+          size="xs"
+          value={String(value)}
+          onChange={(v) => set(Number(v))}
+          options={options.map((label, i) => ({ id: String(i), label }))}
+        />
+      ) : (
+        <select value={value} onChange={(e) => set(Number(e.target.value))} className="flex-1 min-w-0 h-6 text-[11px]">
+          {options.map((label, i) => (
+            <option key={label} value={i}>
+              {label}
+            </option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The base image of an effect that reads the surface by itself: the lit crop
+ * (the default, no scene param) or the darkened surface. Only the lit crop is a
+ * measurement of the wall; the dark one is histogram-processed.
+ */
+function SurfaceBaseRow({ layer, pack, editable }: { layer: Layer; pack?: string; editable: boolean }) {
+  const value = layer.params?.image;
+  const clip: string | null = value && typeof value === 'object' ? value.clip ?? null : null;
+  const dark = pack ? `${pack}/surface.png` : null;
+  const current = !clip ? 'lit' : clip === dark ? 'dark' : 'clip';
+  const set = (v: string) =>
+    setSceneParam(layer.id, 'image', v === 'dark' ? { clip: dark, placement: 'canvas', fit: 'stretch' } : undefined);
+  return (
+    <div className="flex items-center gap-2 h-[26px] min-w-0" title={editable ? undefined : 'The base image is edited on DESIGN'}>
+      <span className="text-[11px] text-fg2 shrink-0 w-[72px]">Photo</span>
+      {current === 'clip' ? (
+        <>
+          <span className="num truncate flex-1 text-[11px] text-fg" title={clip!}>
+            {clip!.split('/').pop()}
+          </span>
+          {editable && (
+            <button className="text-[10px] text-fg3 hover:text-fg" onClick={() => set('lit')}>
+              back to photo
+            </button>
+          )}
+        </>
+      ) : (
+        <Seg
+          size="xs"
+          value={current}
+          onChange={(v) => editable && set(v)}
+          options={[
+            { id: 'lit', label: 'Lit' },
+            { id: 'dark', label: 'Dark', disabled: !dark },
+          ]}
+        />
+      )}
     </div>
   );
 }

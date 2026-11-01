@@ -140,8 +140,8 @@ pub struct LayerParamsGpu {
     pub opacity: f32,
     pub centroid_uv: [f32; 2],
     pub bbox_uv: [f32; 4],
-    /// 8 scalar slots packed as two vec4 lanes.
-    pub params_f: [[f32; 4]; 2],
+    /// 24 scalar slots packed as six vec4 lanes.
+    pub params_f: [[f32; 4]; 6],
     pub params_c: [[f32; 4]; MAX_COLOR_PARAMS],
     /// C5 image placement rect, uv (min_x, min_y, max_x, max_y).
     pub image_box: [f32; 4],
@@ -158,7 +158,7 @@ impl LayerParamsGpu {
         scalars: &[f32],
         colors: &[[f32; 4]],
     ) -> Self {
-        let mut params_f = [[0.0f32; 4]; 2];
+        let mut params_f = [[0.0f32; 4]; 6];
         for (i, v) in scalars.iter().enumerate().take(MAX_SCALAR_PARAMS) {
             params_f[i / 4][i % 4] = *v;
         }
@@ -189,8 +189,10 @@ impl LayerParamsGpu {
         self.image_meta = [
             1.0,
             encoding.as_f32(),
-            1.0 / (x1 - x0).max(1e-6),
-            1.0 / (y1 - y0).max(1e-6),
+            // Signed: a flipped box has its min edge past its max edge, and
+            // `sample_image`'s local coordinate runs backwards over it.
+            1.0 / (x1 - x0).abs().max(1e-6).copysign(x1 - x0),
+            1.0 / (y1 - y0).abs().max(1e-6).copysign(y1 - y0),
         ];
         self
     }
@@ -335,10 +337,10 @@ pub enum PreviewInput {
 }
 
 /// `fs_preview`'s group-1 uniform: `weights` = (dim, photo_weight,
-/// light_weight, _); `surface` = (amount 0..1, the photo's mean linear
-/// luminance, enabled, the wall's own brightness at amount 1) — the physical
-/// shine-through model (`projected_on_surface` in `final_pass.wgsl`), which
-/// replaces the two weights when enabled.
+/// light_weight, _); `surface` = (amount 0..1, the wall's linear luminance
+/// where light lands, enabled, the room photo's gain) — the physical wall model
+/// (`projected_on_surface` in `final_pass.wgsl`), which replaces the two weights
+/// when enabled.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct PreviewExtraUniforms {
@@ -355,27 +357,27 @@ impl PreviewExtraUniforms {
     }
 
     /// Switch to the physical model at `amount` (0 = pure light), with the
-    /// photo's mean luminance as its albedo reference.
-    pub fn with_surface(mut self, amount: Option<f32>, photo_mean: f32, ambient: f32) -> Self {
+    /// wall's luminance as its reflectance reference.
+    pub fn with_surface(mut self, amount: Option<f32>, wall_luma: f32, room_gain: f32) -> Self {
         if let Some(a) = amount {
-            self.surface = [a.clamp(0.0, 1.0), photo_mean.max(1e-3), 1.0, ambient];
+            self.surface = [a.clamp(0.0, 1.0), wall_luma.max(1e-3), 1.0, room_gain];
         }
         self
     }
 }
 
-/// The wall's brightness at surface amount 1, by which photo it is: the dark
-/// surface reads like a dim room; the lit crop is there to see the wall by.
-/// Interpolated with the photos.
-const AMBIENT_DARK_PHOTO: f32 = 0.25;
-const AMBIENT_LIT_PHOTO: f32 = 1.0;
+/// The room photo's gain at dark ↔ lit 0, where the darkened surface should read
+/// as a dim room. It eases to 1 at the lit crop, geometrically like the bake.
+const ROOM_GAIN_DARK: f32 = 0.25;
 
 /// The pack's bright crop (`surface_lit`) and the cached dark↔lit mix the
 /// preview shows: the mix is baked into `target` only when the amount changes,
 /// so at rest a mixed wall costs the same one texture read as a plain photo.
 struct PhotoBlend {
     lit: wgpu::Texture,
-    lit_mean: f32,
+    lit_view: wgpu::TextureView,
+    /// The lit crop's luminance under the regions: the reflectance reference.
+    lit_wall_luma: f32,
     target: wgpu::Texture,
     target_view: wgpu::TextureView,
     uniform: wgpu::Buffer,
@@ -482,7 +484,7 @@ pub struct PreviewTarget {
     buffer: wgpu::Buffer,
     extra_layout: wgpu::BindGroupLayout,
     extra_buffer: wgpu::Buffer,
-    /// Photo + weights; rebuilt when the surface photo changes.
+    /// Dark photo + reflectance + weights; rebuilt when a photo changes.
     extra_bind_group: wgpu::BindGroup,
     /// The same with the baked dark↔lit mix; drawn when `show_blend`.
     extra_bind_group_blend: Option<wgpu::BindGroup>,
@@ -680,7 +682,7 @@ pub struct GpuContext {
     photo_view: wgpu::TextureView,
     /// The photo's mean linear luminance (the shine-through model's albedo
     /// reference); 0.18 until a photo is set.
-    photo_mean: f32,
+    photo_wall_luma: f32,
     /// `set_surface_photo_lit`; None = the pack has no bright crop.
     photo_blend: Option<PhotoBlend>,
     /// `set_preview_lit`: how far the shown wall is from dark (0) to lit (1).
@@ -958,7 +960,7 @@ impl GpuContext {
             preview: None,
             photo_texture,
             photo_view,
-            photo_mean: 0.18,
+            photo_wall_luma: 0.18,
             photo_blend: None,
             photo_lit_amount: 0.0,
             composite_texture,
@@ -1035,45 +1037,49 @@ impl GpuContext {
     /// for the preview's photo weight. Sampled as `Rgba8UnormSrgb`, so the
     /// shader sees linear light. Drops the dark↔lit mix, which reads this
     /// photo: upload the lit one after it.
-    pub fn set_surface_photo(&mut self, rgba: &[u8], width: u32, height: u32) {
+    ///
+    /// `coverage` is `LoadedPack::coverage`: the brightness that matters is the
+    /// wall's where light can land, not a daylit sky's.
+    pub fn set_surface_photo(&mut self, rgba: &[u8], width: u32, height: u32, coverage: &[u8]) {
         let (texture, view) = create_photo_texture(&self.device, &self.queue, width, height, rgba);
         self.photo_texture = texture;
         self.photo_view = view;
-        self.photo_mean = mean_linear_luma(rgba);
+        self.photo_wall_luma = wall_luma(rgba, width, height, coverage);
         self.photo_blend = None;
-        if let Some(pv) = self.preview.as_mut() {
-            pv.extra_bind_group = create_preview_extra_bind_group(
-                &self.device,
-                &pv.extra_layout,
-                &self.photo_view,
-                &pv.extra_buffer,
-            );
-            pv.extra_bind_group_blend = None;
-        }
+        self.rebuild_preview_extra_groups();
     }
 
     /// Upload the pack's bright crop. Both photos stay on the GPU so moving
     /// the preview's dark↔lit slider costs no decode on the render thread.
-    pub fn set_surface_photo_lit(&mut self, rgba: &[u8], width: u32, height: u32) {
+    pub fn set_surface_photo_lit(&mut self, rgba: &[u8], width: u32, height: u32, coverage: &[u8]) {
         let (lit, lit_view) = create_photo_texture(&self.device, &self.queue, width, height, rgba);
-        let blend = create_photo_blend(
+        self.photo_blend = Some(create_photo_blend(
             &self.device,
             &self.photo_view,
             self.photo_texture.size(),
             lit,
-            &lit_view,
-            mean_linear_luma(rgba),
+            lit_view,
+            wall_luma(rgba, width, height, coverage),
             &self.composite_sampler,
+        ));
+        self.rebuild_preview_extra_groups();
+    }
+
+    /// Point the preview's group 1 at the current photos: the room photo is the
+    /// dark one or the baked mix, the reflectance always the lit crop if any.
+    fn rebuild_preview_extra_groups(&mut self) {
+        let Some(pv) = self.preview.as_mut() else { return };
+        let reflectance = self.photo_blend.as_ref().map_or(&self.photo_view, |b| &b.lit_view);
+        pv.extra_bind_group = create_preview_extra_bind_group(
+            &self.device,
+            &pv.extra_layout,
+            &self.photo_view,
+            reflectance,
+            &pv.extra_buffer,
         );
-        if let Some(pv) = self.preview.as_mut() {
-            pv.extra_bind_group_blend = Some(create_preview_extra_bind_group(
-                &self.device,
-                &pv.extra_layout,
-                &blend.target_view,
-                &pv.extra_buffer,
-            ));
-        }
-        self.photo_blend = Some(blend);
+        pv.extra_bind_group_blend = self.photo_blend.as_ref().map(|b| {
+            create_preview_extra_bind_group(&self.device, &pv.extra_layout, &b.target_view, reflectance, &pv.extra_buffer)
+        });
     }
 
     /// How far the preview's wall photo is from dark (0) to lit (1). Takes
@@ -1106,16 +1112,15 @@ impl GpuContext {
         }
     }
 
-    /// The shown photo's mean linear luminance (see `photo_mean`). A linear-
-    /// light mix's mean is exactly the mix of the two means.
-    pub fn photo_mean(&self) -> f32 {
-        let lit_mean = self.photo_blend.as_ref().map_or(self.photo_mean, |b| b.lit_mean);
-        self.photo_mean + (lit_mean - self.photo_mean) * self.shown_lit_amount()
+    /// The reflectance photo's luminance under the regions, so a typical lit
+    /// patch of wall reflects the light 1:1.
+    pub fn wall_luma(&self) -> f32 {
+        self.photo_blend.as_ref().map_or(self.photo_wall_luma, |b| b.lit_wall_luma)
     }
 
-    /// The wall's brightness at surface amount 1, for the shown photo.
-    pub fn photo_ambient(&self) -> f32 {
-        AMBIENT_DARK_PHOTO + (AMBIENT_LIT_PHOTO - AMBIENT_DARK_PHOTO) * self.shown_lit_amount()
+    /// The gain on the shown room photo.
+    pub fn room_gain(&self) -> f32 {
+        ROOM_GAIN_DARK.powf(1.0 - self.shown_lit_amount())
     }
 
     pub fn warp_size(&self) -> (u32, u32) {
@@ -1379,12 +1384,13 @@ impl GpuContext {
             contents: bytemuck::bytes_of(&PreviewExtraUniforms::new(1.0, 0.0, 1.0)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let reflectance = self.photo_blend.as_ref().map_or(&self.photo_view, |b| &b.lit_view);
         let extra_bind_group =
-            create_preview_extra_bind_group(&self.device, &extra_layout, &self.photo_view, &extra_buffer);
+            create_preview_extra_bind_group(&self.device, &extra_layout, &self.photo_view, reflectance, &extra_buffer);
         let extra_bind_group_blend = self
             .photo_blend
             .as_ref()
-            .map(|b| create_preview_extra_bind_group(&self.device, &extra_layout, &b.target_view, &extra_buffer));
+            .map(|b| create_preview_extra_bind_group(&self.device, &extra_layout, &b.target_view, reflectance, &extra_buffer));
         self.preview = Some(PreviewTarget {
             out,
             config,
@@ -1524,7 +1530,7 @@ impl GpuContext {
             });
         let group = match file {
             Some((source, group)) => {
-                source.encode_upload(&mut encoder, playhead_sec);
+                source.encode_upload(&mut encoder, playhead_sec, crate::video::ClipWindow::FULL);
                 Some(group)
             }
             None => None,
@@ -1959,13 +1965,13 @@ fn upload_mask_atlas(
         size: wgpu::Extent3d {
             width: pack.atlas_width,
             height: pack.atlas_height,
-            depth_or_array_layers: pack.region_count,
+            depth_or_array_layers: pack.atlas_layers(),
         },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
 
@@ -1985,7 +1991,7 @@ fn upload_mask_atlas(
         wgpu::Extent3d {
             width: pack.atlas_width,
             height: pack.atlas_height,
-            depth_or_array_layers: pack.region_count,
+            depth_or_array_layers: pack.atlas_layers(),
         },
     );
 
@@ -2003,6 +2009,69 @@ fn upload_mask_atlas(
         ..Default::default()
     });
     (texture, view, sampler)
+}
+
+/// Put a finished edge-fade bake into the atlas and the pack. Returns whether the
+/// atlas grew: plans then call [`crate::compositor::PassPlan::feather_landed`]
+/// either way, to draw from the new slices.
+pub fn land_feather(gpu: &mut GpuContext, pack: &mut LoadedPack, baked: crate::feather::Baked) -> bool {
+    let grew = grow_mask_atlas(gpu, baked.layout.layers);
+    for (slice, bytes) in &baked.slices {
+        write_mask_slice(gpu, *slice, bytes);
+    }
+    pack.feather_commit(baked.layout, baked.applied);
+    grew
+}
+
+/// Grow the mask atlas to `layers` slices, keeping what it holds. The old view
+/// lives on in any bind group still pointing at it until the plans re-point.
+/// It never shrinks.
+fn grow_mask_atlas(gpu: &mut GpuContext, layers: u32) -> bool {
+    let old = gpu.mask_atlas.size();
+    if layers <= old.depth_or_array_layers {
+        return false;
+    }
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mask atlas (Texture2DArray<R8>)"),
+        size: wgpu::Extent3d { depth_or_array_layers: layers, ..old },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: gpu.mask_atlas.usage(),
+        view_formats: &[],
+    });
+    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("mask atlas grow"),
+    });
+    encoder.copy_texture_to_texture(gpu.mask_atlas.as_image_copy(), texture.as_image_copy(), old);
+    gpu.queue.submit([encoder.finish()]);
+    gpu.mask_atlas_view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    gpu.mask_atlas = texture;
+    true
+}
+
+/// Replace one mask atlas slice.
+fn write_mask_slice(gpu: &GpuContext, slice: u32, bytes: &[u8]) {
+    let size = gpu.mask_atlas.size();
+    gpu.queue.write_texture(
+        wgpu::ImageCopyTexture {
+            texture: &gpu.mask_atlas,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x: 0, y: 0, z: slice },
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytes,
+        wgpu::ImageDataLayout {
+            offset: 0,
+            bytes_per_row: Some(size.width),
+            rows_per_image: Some(size.height),
+        },
+        wgpu::Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 },
+    );
 }
 
 /// Stitch prelude + effect body + main into one shader source, run it
@@ -2092,17 +2161,17 @@ mod tests {
 
     /// The Rust struct must byte-match the WGSL `LayerParams` uniform:
     /// 16 (u32 header) + 8 (seed + pad) + 8 (centroid vec2) + 16 (bbox vec4)
-    /// + 32 (params_f) + 64 (params_c) + 16 (image_box) + 16 (image_meta)
-    /// = 176, and 16-aligned throughout.
+    /// + 96 (params_f) + 64 (params_c) + 16 (image_box) + 16 (image_meta)
+    /// = 240, and 16-aligned throughout.
     #[test]
     fn layer_params_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 176);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_box), 144);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_meta), 160);
+        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 240);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_box), 208);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_meta), 224);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, centroid_uv), 24);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, bbox_uv), 32);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_f), 48);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_c), 80);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_c), 144);
     }
 
     /// §5.14 — the bake uniform must byte-match `WarpBake` in
@@ -2647,7 +2716,7 @@ mod tests {
             contents: bytemuck::bytes_of(&PreviewExtraUniforms::new(1.0, 0.0, 1.0)),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let extra_group = create_preview_extra_bind_group(&device, &extra_bgl, &photo_view, &extra_buf);
+        let extra_group = create_preview_extra_bind_group(&device, &extra_bgl, &photo_view, &photo_view, &extra_buf);
         let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("test final uniform"),
             contents: bytemuck::bytes_of(&case.uniforms),
@@ -2756,7 +2825,7 @@ mod tests {
     /// mix would land elsewhere), row 0 staying row 0 (the preview samples it
     /// exactly like the photos, so a flip here would mirror the wall).
     #[test]
-    fn photo_blend_bakes_a_linear_light_mix_without_flipping() {
+    fn photo_blend_bakes_a_geometric_mix_without_flipping() {
         let Some((device, queue)) = test_device() else {
             eprintln!("no GPU device — skipping photo blend case");
             return;
@@ -2773,7 +2842,7 @@ mod tests {
             ..Default::default()
         });
         let mut blend =
-            create_photo_blend(&device, &dark_view, dark_tex.size(), lit_tex, &lit_view, 0.5, &sampler);
+            create_photo_blend(&device, &dark_view, dark_tex.size(), lit_tex, lit_view, 0.5, &sampler);
         encode_photo_blend_bake(&device, &queue, &mut blend, 0.5, None);
 
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2798,7 +2867,9 @@ mod tests {
         let data = slice.get_mapped_range();
 
         let linear_188 = ((188.0f32 / 255.0 + 0.055) / 1.055).powf(2.4);
-        let want_top = srgb(linear_188 * 0.5);
+        // Geometric from the black floor: √(floor · lit), far below the 0.25 a
+        // linear mix would give.
+        let want_top = srgb((linear_188 / 4096.0).sqrt());
         assert!((data[0] as f32 - want_top).abs() <= 1.0, "top row {} want {want_top}", data[0]);
         assert!((data[256] as f32 - 188.0).abs() <= 1.0, "bottom row {} want 188", data[256]);
     }
@@ -2823,6 +2894,16 @@ mod tests {
         assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(Some(2.0), 0.2, 0.25).surface[0], 1.0);
         // sRGB mid-grey (128) is ~0.216 linear.
         assert!((mean_linear_luma(&[128, 128, 128, 255]) - 0.216).abs() < 0.01);
+        // The wall's luminance ignores what no mask covers (a bright sky) and
+        // falls back to the whole frame when the masks cover nothing.
+        let n = crate::pack::COVERAGE_GRID;
+        let (mut photo, mut coverage) = (vec![255u8; n * n * 4], vec![0u8; n * n]);
+        for i in 0..n * n / 2 {
+            photo[i * 4..i * 4 + 3].copy_from_slice(&[128, 128, 128]);
+            coverage[i] = 255;
+        }
+        assert!((wall_luma(&photo, n as u32, n as u32, &coverage) - 0.216).abs() < 0.01);
+        assert!(wall_luma(&photo, n as u32, n as u32, &vec![0u8; n * n]) > 0.5);
     }
 }
 
@@ -3172,6 +3253,16 @@ fn create_preview_pipeline(
                 },
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -3295,6 +3386,7 @@ fn create_preview_extra_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     photo_view: &wgpu::TextureView,
+    reflectance_view: &wgpu::TextureView,
     extra: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -3309,6 +3401,10 @@ fn create_preview_extra_bind_group(
                 binding: 1,
                 resource: extra.as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(reflectance_view),
+            },
         ],
     })
 }
@@ -3320,8 +3416,8 @@ fn create_photo_blend(
     dark_view: &wgpu::TextureView,
     dark_size: wgpu::Extent3d,
     lit: wgpu::Texture,
-    lit_view: &wgpu::TextureView,
-    lit_mean: f32,
+    lit_view: wgpu::TextureView,
+    lit_wall_luma: f32,
     sampler: &wgpu::Sampler,
 ) -> PhotoBlend {
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -3387,7 +3483,7 @@ fn create_photo_blend(
         layout: &layout,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(dark_view) },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(lit_view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&lit_view) },
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
             wgpu::BindGroupEntry { binding: 3, resource: uniform.as_entire_binding() },
         ],
@@ -3429,7 +3525,7 @@ fn create_photo_blend(
         multiview: None,
         cache: None,
     });
-    PhotoBlend { lit, lit_mean, target, target_view, uniform, pipeline, bind_group, baked: None }
+    PhotoBlend { lit, lit_view, lit_wall_luma, target, target_view, uniform, pipeline, bind_group, baked: None }
 }
 
 fn encode_photo_blend_bake(
@@ -3468,19 +3564,37 @@ fn encode_photo_blend_bake(
 
 /// The surface photo as `Rgba8UnormSrgb` (sampling linearizes it).
 /// `rgba` is tightly packed, `width × height × 4` bytes.
-/// Mean linear-light luminance of tightly packed sRGB RGBA8 pixels, sampled
-/// on a sparse grid (a photo is megapixels; the mean needs a few thousand).
-fn mean_linear_luma(rgba: &[u8]) -> f32 {
+/// The photo's mean linear luminance under `coverage` (`LoadedPack::coverage`),
+/// or over the whole frame when the masks cover nothing.
+fn wall_luma(rgba: &[u8], width: u32, height: u32, coverage: &[u8]) -> f32 {
+    let n = crate::pack::COVERAGE_GRID;
+    let (w, h) = (width as usize, height as usize);
+    let (mut sum, mut weight) = (0.0f64, 0.0f64);
+    for (i, &c) in coverage.iter().enumerate() {
+        let (x, y) = ((i % n) * w / n, (i / n) * h / n);
+        let p = &rgba[(y * w + x) * 4..(y * w + x) * 4 + 3];
+        sum += c as f64 * linear_luma(p) as f64;
+        weight += c as f64;
+    }
+    if weight > 0.0 { (sum / weight) as f32 } else { mean_linear_luma(rgba) }
+}
+
+fn linear_luma(p: &[u8]) -> f32 {
     let lin = |c: u8| {
         let c = c as f32 / 255.0;
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     };
+    0.2126 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[2])
+}
+
+/// Mean linear-light luminance of tightly packed sRGB RGBA8 pixels, sampled
+/// on a sparse grid (a photo is megapixels; the mean needs a few thousand).
+fn mean_linear_luma(rgba: &[u8]) -> f32 {
     let px = rgba.len() / 4;
     let step = (px / 4096).max(1);
     let (mut sum, mut n) = (0.0f64, 0u32);
     for i in (0..px).step_by(step) {
-        let p = &rgba[i * 4..i * 4 + 3];
-        sum += (0.2126 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[2])) as f64;
+        sum += linear_luma(&rgba[i * 4..i * 4 + 3]) as f64;
         n += 1;
     }
     if n == 0 { 0.18 } else { (sum / n as f64) as f32 }

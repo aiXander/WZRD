@@ -69,6 +69,24 @@ point is one sitting.
 | B8 | operator-UI sprint 2026-10-14 | ≈ 10 min | the native preview follows resized/swapped panels; Perform layer × deletes |
 | B9 | Studio plan P1/A2 (2026-10-15) | ≈ 6 min | a HAP file plays natively in the Studio monitor while LIVE holds 60 fps; leaving Studio frees its decoder |
 | B10 | groups + merged regions | ≈ 10 min | deck pointer drags work in the Tauri webview; a merged group clip shows on the native preview and the output window; a group-made TextureFlow draft lands aligned in its box |
+| B12 | Stylize footage effects | ≈ 12 min | the 14 footage effects hold 60 fps on seven clips and stay under the flash cap |
+| B11 | clip decks | ≈ 2 min | a real Finder drag highlights and lands on the row under the cursor (native drop coordinates) |
+
+### B12 — Stylize footage effects: fps and flash on screen
+
+**Owner:** the 14 footage effects, [../reference/effects-library.md](../reference/effects-library.md). **Duration:** ≈ 12 min.
+
+**Preconditions:** `projects/fx-bench` (scratch), release build of `render-core`.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    uv run python scripts/fx_gate.py run --bench projects/fx-bench --out test_results/fx_gate_footage filmGrade gradientMap oilPaint inkLines toonCel isoLines solarize hueIsolate halftone engrave riso glyphs stainedGlass streak
+
+**Pass criteria:** per effect in `test_results/fx_gate_footage/run.json`: live `interval_p95` ≤ 17.5 ms, 0 dropped, flashes/s ≤ 2.5. Off-screen already measured: all green on the engine's own probe, all ≤ 3.7 ms for a full 1080p layer.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** record the outcome in effects-library.md's gates section, delete this block. A flash fail on `riso` or `filmGrade` points at their grain; on the rest, report it.
 
 ### B8 — operator-UI sprint (2026-10-14): panel layout × native preview, Perform delete
 
@@ -218,6 +236,30 @@ clip tiles per region, or the draft is offset (box rule drift between
 the cause in operator-ui.md traps.
 
 ---
+
+### B11 — clip decks: a real Finder drop lands on the row under the cursor
+
+**Owner:** clip decks ([operator-ui.md](../reference/operator-ui.md) "Clip decks").
+**Duration:** ≈ 2 min. Everything else about the drop was tested with `tauri://drag-*`
+events emitted in the webview. Those carry a position the test chose, so only this
+checks the native coordinates: wry reports NSView points (read in its source, so
+`useFileDrop` doesn't divide by devicePixelRatio).
+
+**Preconditions:** `pnpm tauri dev` up on a show with at least three rows, Prepare's
+Clips drawer open, a Finder window with three short videos.
+
+**Commands:** needs a real drag (`CGEvent` mouse-down on the Finder selection, drag,
+mouse-up): first hover over each row without releasing and screenshot, then drop on the
+third row.
+
+**Pass criteria:** the highlighted row is always the one under the cursor, at the top and
+bottom of the window and on a Retina and a non-Retina display. The clips land on the third
+row, "converting…" then a thumbnail, `<name>.mov` beside each source.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** delete this block. If the row is off by a factor of 2 or mirrored
+vertically, the fix is in `useFileDrop.ts`.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

@@ -19,7 +19,7 @@ from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.utilities.types import Image
 
-from . import jobs, library, project
+from . import identity, jobs, library, project
 from .file_io import resolve_input_async
 from .server import tool
 
@@ -219,17 +219,18 @@ def clip_path(src: Path) -> Path:
     return Path(library.output_path("to_hap", ".mov", name=src.stem))
 
 
-def make_clip(video: str, codec: str = "hap") -> dict:
+def make_clip(video: str, codec: str = "hap", out: Optional[str] = None) -> dict:
     """Transcode *video* to a HAP `.mov` the engine plays (blocking).
 
     The clip goes beside its source with the same stem (S8: the mp4 stays the
     master, the HAP is a disposable cache); a source in a temp folder (a
     downloaded URL) or an unwritable one sends it to the library instead.
+    *out* overrides that with an exact path (`plan_import` reserved it).
     """
     from wzrd.clips import to_hap
 
     src = Path(video).resolve()
-    mov = clip_path(src)
+    mov = Path(out) if out else clip_path(src)
     info = to_hap(src, mov, codec)
     return {"clip": str(mov), "hap": {k: info[k] for k in ("codec", "size", "padded", "mb")}}
 
@@ -248,8 +249,74 @@ async def attach_clip(result: dict, video_key: str, hap: Union[bool, str]) -> di
     return result
 
 
+#: Conversions running at once: a dropped batch queues here instead of starting
+#: an ffmpeg per file while the engine is playing.
+HAP_SLOTS = max(1, min(4, (os.cpu_count() or 4) // 3))
+_hap_slots: Optional[asyncio.Semaphore] = None
+
+
+def plan_import(paths: list[str]) -> list[dict]:
+    """What dropping *paths* into a clip deck takes, one entry per file (a folder
+    counts as the media files directly in it), in order:
+
+    `{source, clip, action: "ready"|"convert"|"skip", codec, reason, item, running}`.
+    "ready" plays as it is (a HAP, a still, a source whose HAP exists), "convert"
+    needs a `to_hap` job writing exactly `clip`. Clip paths are reserved across
+    the batch and against jobs already running: `a.mp4` + `a.webm` get two files,
+    and a second drop of `a.mp4` joins the conversion it already started.
+    """
+    from wzrd.clips import has_alpha, is_video
+
+    files: list[Path] = []
+    for raw in paths:
+        p = Path(raw).expanduser()
+        if p.is_dir():
+            files += sorted(f for f in p.iterdir() if f.is_file() and not f.name.startswith(".")
+                            and identity.media_kind(f))
+        else:
+            files.append(p)
+
+    converting = {j["args"].get("out"): j["job"] for j in jobs.recent(200, "running")
+                  if j["tool"] == "to_hap" and j["args"].get("out")}
+    taken: set[str] = set()
+    plan: list[dict] = []
+    for p in files:
+        entry: dict = {"source": str(p), "clip": None, "action": "skip", "codec": None, "reason": None,
+                       "item": None, "running": None}
+        plan.append(entry)
+        kind = identity.media_kind(p)
+        if not p.is_file():
+            entry["reason"] = "file not found"
+        elif kind is None:
+            entry["reason"] = "not a video"
+        elif kind == "image" and p.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+            entry["reason"] = "the engine plays stills as PNG or JPEG only"
+        elif kind == "video" and not is_video(p):
+            entry["reason"] = "no readable video in this file"
+        else:
+            src = p.resolve()
+            item = library.index_file(src)
+            entry["item"] = item
+            if not item or item.get("playable"):
+                entry.update(action="ready", clip=str(src))
+                continue
+            mov = clip_path(src)
+            if mov.exists() and _same_render(mov, src) and mov.stat().st_mtime >= src.stat().st_mtime:
+                entry.update(action="ready", clip=str(mov), item=library.index_file(mov) or item)
+                continue
+            n = 2
+            base = mov
+            while str(mov) in taken:
+                mov = base.with_name(f"{base.stem}_{n}.mov")
+                n += 1
+            taken.add(str(mov))
+            entry.update(action="convert", clip=str(mov), running=converting.get(str(mov)),
+                         codec="hap_alpha" if has_alpha(src) else "hap")
+    return plan
+
+
 @tool(title="Video to HAP clip", tags={"content", "engine"}, idempotent=True, project_arg=True, render=True)
-async def to_hap(video: str, codec: str = "hap", region: Optional[str] = None,
+async def to_hap(video: str, codec: str = "hap", region: Optional[str] = None, out: Optional[str] = None,
                  ctx: Optional[Context] = None) -> dict:
     """Make a video playable by the engine: a HAP .mov beside the source (same stem, same render id — labels are shared).
 
@@ -263,15 +330,19 @@ async def to_hap(video: str, codec: str = "hap", region: Optional[str] = None,
         video: Path or URL of the source video.
         codec: "hap" (default, smallest), "hap_q" (better colour, ~2x size) or "hap_alpha".
         region: Region id or "group:<group id>" the clip is for, when the source records none (a stitched or subtracted video).
+        out: Exact output path, instead of beside the source.
     """
+    global _hap_slots
     from .provenance import region_meta
 
     info = region_meta(region) if region else {}  # refuse an unknown id before transcoding
     path = await resolve_input_async(video, suffix=".mp4")
     if job := jobs.current_job.get():  # the HAP lands beside its source, not in dest
-        jobs.update(job, dest=str(clip_path(Path(path).resolve()).parent))
+        jobs.update(job, dest=str(Path(out).parent if out else clip_path(Path(path).resolve()).parent))
     jobs.submitted()  # checks passed: a wait=false caller gets its job id now
-    result = await asyncio.to_thread(make_clip, path, codec)
+    _hap_slots = _hap_slots or asyncio.Semaphore(HAP_SLOTS)
+    async with _hap_slots:
+        result = await asyncio.to_thread(make_clip, path, codec, out)
     result["_provenance"] = {**info, "variant_of": {result["clip"]: path}}
     return {"video": path, **result}
 

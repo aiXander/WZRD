@@ -1,8 +1,8 @@
 # wzrd-app — single-process control shell
 
 The control surface that wraps `render-core` for humans — a Resolume-style
-VJ desk. Two rooms as tabs — **Prepare** (⌘1: surface map, layers, effect
-cards, dials, clip/code drawer) and **Perform** (⌘2: monitor, deck + TAKE,
+VJ desk. Two rooms as tabs — **Prepare** (⌘1: surface map over the clip decks,
+full-height inspector with effect cards + dials, code in a modal) and **Perform** (⌘2: monitor, deck + TAKE,
 looks strip + auto-pilot, Layers|Clips mixer, dials, masters) — with
 **Align** (⌘3, §2.8 output warp, a once-per-gig step) and **Debug** (⌘4) in
 the ⚙ Setup menu, next to the per-project panel-layout lock. How it's organised and why:

@@ -1,5 +1,5 @@
 // Studio's folder grid (A2): static thumbnails (no animated thumbs, no
-// autoplay — S10), score / tag / codec badges, tiles for running jobs that
+// autoplay — S10), score / tag badges + a codec badge on videos, tiles for running jobs that
 // land in this folder (elapsed / ETA), files still being indexed, a score
 // range filter (two thumbs over 0–9; full range = all incl. unrated) and
 // "delete N–M in this folder" (to the trash, like every delete — show-setup
@@ -173,6 +173,7 @@ function Breadcrumb({ dir }: { dir: string | null }) {
           <span key={c.path} className={'flex items-center min-w-0 ' + (last ? 'shrink' : 'shrink-0')}>
             {i > 0 && <span className="text-fg4 px-px">/</span>}
             <button
+              data-folder-path={c.path}
               className={
                 'truncate rounded px-0.5 hover:bg-raised hover:text-fg ' + (last ? 'text-fg' : 'text-fg2')
               }
@@ -217,11 +218,13 @@ const Tile = memo(function Tile({
   draft: DraftBadge;
 }) {
   const [broken, setBroken] = useState(false);
-  const thumb = item.thumb ?? (item.kind === 'image' ? item.path : null);
+  const still = item.kind === 'image';
+  const thumb = item.thumb ?? (still ? item.path : null);
   const tags = [...item.tags, ...item.agent_tags.map((t) => `✦${t}`)];
   return (
     <div
       ref={innerRef}
+      data-media-path={item.path}
       onPointerDown={(e) =>
         startPathDrag(e, () => {
           const st = useStudio.getState();
@@ -257,15 +260,18 @@ const Tile = memo(function Tile({
           {item.score}
         </span>
       )}
-      <span
-        className={
-          'absolute top-1 right-1 text-[9px] font-bold tracking-wider px-1 py-[1px] rounded ' +
-          (item.playable ? 'bg-ok/80 text-black' : 'bg-black/70 text-fg2')
-        }
-        title={item.playable ? 'The engine plays this' : 'Needs Make playable (HAP) before it can go on a deck'}
-      >
-        {(item.codec ?? item.kind ?? '?').toUpperCase().slice(0, 5)}
-      </span>
+      {/* Videos only: whether a clip can go on a deck decides what you do next; a still's format never does. */}
+      {!still && (
+        <span
+          className={
+            'absolute top-1 right-1 text-[9px] font-bold tracking-wider px-1 py-[1px] rounded ' +
+            (item.playable ? 'bg-ok/80 text-black' : 'bg-black/70 text-fg2')
+          }
+          title={item.playable ? 'The engine plays this' : 'Needs Make playable (HAP) before it can go on a deck'}
+        >
+          {(item.codec ?? item.kind ?? '?').toUpperCase().slice(0, 5)}
+        </span>
+      )}
       {draft && (
         <span
           className={
@@ -297,7 +303,10 @@ const Tile = memo(function Tile({
         </span>
       )}
       <button
-        className="absolute top-6 right-1 w-6 h-6 rounded bg-black/75 border border-line2 text-[12px] leading-none text-fg2 hover:text-fg hover:border-fg4 opacity-0 group-hover:opacity-100 transition-opacity"
+        className={
+          'absolute right-1 w-6 h-6 rounded bg-black/75 border border-line2 text-[12px] leading-none text-fg2 hover:text-fg hover:border-fg4 opacity-0 group-hover:opacity-100 transition-opacity ' +
+          (still ? 'top-1' : 'top-6')
+        }
         title="Full-screen (Space / F / Enter)"
         onClick={(e) => {
           e.stopPropagation();
@@ -309,7 +318,10 @@ const Tile = memo(function Tile({
         ⤢
       </button>
       <button
-        className="absolute top-[52px] right-1 w-6 h-6 rounded bg-black/75 border border-line2 text-[11px] leading-none text-fg2 hover:text-fg hover:border-fg4 opacity-0 group-hover:opacity-100 transition-opacity"
+        className={
+          'absolute right-1 w-6 h-6 rounded bg-black/75 border border-line2 text-[11px] leading-none text-fg2 hover:text-fg hover:border-fg4 opacity-0 group-hover:opacity-100 transition-opacity ' +
+          (still ? 'top-8' : 'top-[52px]')
+        }
         title="Copy the full path (the whole selection, one per line, when this tile is selected)"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {

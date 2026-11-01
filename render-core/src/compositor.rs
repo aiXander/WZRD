@@ -20,14 +20,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::drivers::{FrameContext, ParamOverrides, PickRate, ScalarValue};
 use crate::telemetry::DriverRow;
 use crate::effects::{
-    Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImagePlacement,
+    Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImageDefault, ImageFit, ImageParam, ImagePlace, ImagePlacement,
     InlineEffectSpec, MAX_SCALAR_PARAMS,
 };
 use crate::gpu::{
     layer_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
     BUILTIN_PIPELINE_KEY,
 };
-use crate::video::ImageSource;
+use crate::video::{ClipWindow, ImageSource};
 use crate::pack::LoadedPack;
 use crate::scene::{resolve_selector, LayerSpec, EffectRef, PickMode, SceneFile};
 
@@ -38,7 +38,13 @@ pub struct LayerPass {
     pub layer_id: String,
     pub pipeline_key: String,
     pub effect_id: u32,
+    /// The atlas slice this pass draws from: the region's, or its group's
+    /// edge-faded one ([`crate::feather`]). Follows bakes ([`PassPlan::feather_landed`]).
     pub slice: u32,
+    /// The region this pass lights, and the group its layer targets: what
+    /// `slice` is resolved from.
+    region_slice: u32,
+    group: Option<String>,
     pub z: i32,
     /// Resolved per-layer params. Re-evaluated each frame because some
     /// may be driver-bound (clock, audio).
@@ -88,11 +94,15 @@ pub struct LayerImage {
     source: Arc<Mutex<ImageSource>>,
     /// C5 playhead rate.
     pub rate: f32,
-    /// Playhead = leg clock × `rate` + `offset_sec`. Zero for a freshly
-    /// bound clip (the stateless C5 playhead); a rebuild that changes the
-    /// rate moves it so the position holds (a rate slider bends playback,
-    /// never jumps it).
+    /// Raw playhead = leg clock × `rate` + `offset_sec`. Zero for a freshly
+    /// bound clip (the stateless C5 playhead; `restart` starts it at the in
+    /// point instead); a rebuild that changes the rate moves it so the
+    /// position holds (a rate slider bends playback, never jumps it).
     offset_sec: f64,
+    /// Trim + bounce: maps the raw playhead into the clip.
+    window: ClipWindow,
+    /// Clip length, for `window` (0 for a still, which has no playhead).
+    duration_sec: f64,
     /// Playhead advance over the last tick — the staleness tolerance.
     step_sec: f64,
     /// The texture shows the playhead frame (set in `tick`): passes bind
@@ -101,8 +111,12 @@ pub struct LayerImage {
 }
 
 impl LayerImage {
-    fn playhead(&self, clock_sec: f64) -> f64 {
+    fn raw_playhead(&self, clock_sec: f64) -> f64 {
         clock_sec * self.rate as f64 + self.offset_sec
+    }
+
+    fn playhead(&self, clock_sec: f64) -> f64 {
+        self.window.map(self.raw_playhead(clock_sec), self.duration_sec)
     }
 
     fn source(&self) -> MutexGuard<'_, ImageSource> {
@@ -271,7 +285,7 @@ impl PassPlan {
         // C5 — every image this plan opens afresh, opened up front and in
         // parallel (per layer index; the loop below takes them in order,
         // so warnings stay deterministic).
-        let mut opened = open_new_images(gpu, scene, registry, scene_dir, carry, clock_sec);
+        let mut opened = open_new_images(gpu, scene, pack, registry, scene_dir, carry, clock_sec);
 
         for (bi, layer) in scene.layers.iter().enumerate() {
             let def = resolve_effect_def(layer, registry)?;
@@ -300,22 +314,25 @@ impl PassPlan {
             // clip is a warning, never a plan failure. A clip the
             // predecessor already plays keeps its position (and, on the same
             // leg, its very stream — see `Carry`).
-            let image = resolved.image.as_ref().and_then(|param| {
+            let image_param = layer_image(&resolved, pack, &layer.id);
+            let image = image_param.as_ref().and_then(|param| {
                 let path = scene_dir.join(&param.clip);
-                let (prev, offset_sec, playhead) =
-                    image_target(carry, &layer.id, &path, param.rate, clock_sec);
+                let (prev, offset_sec, raw_playhead) =
+                    image_target(carry, &layer.id, &path, param, clock_sec);
                 let source = match (carry, prev) {
                     (Carry::Replace(_), Some(i)) => Ok(Arc::clone(&i.source)),
                     _ => opened[bi]
                         .take()
-                        .unwrap_or_else(|| ImageSource::open(gpu, &path, playhead))
+                        .unwrap_or_else(|| ImageSource::open(gpu, &path, raw_playhead, param.window))
                         .map(|s| Arc::new(Mutex::new(s))),
                 };
                 match source {
                     Ok(source) => {
-                        let (encoding, size, current) = {
+                        let (encoding, size, duration_sec, current) = {
                             let s = source.lock().unwrap_or_else(|e| e.into_inner());
-                            (s.encoding(), s.size(), s.is_current(playhead, 0.0))
+                            let duration_sec = s.clip_timing().map_or(0.0, |(_, _, d)| d);
+                            let playhead = param.window.map(raw_playhead, duration_sec);
+                            (s.encoding(), s.size(), duration_sec, s.is_current(playhead, 0.0, param.window))
                         };
                         images.push(LayerImage {
                             layer_id: layer.id.clone(),
@@ -323,10 +340,12 @@ impl PassPlan {
                             source,
                             rate: param.rate,
                             offset_sec,
+                            window: param.window,
+                            duration_sec,
                             step_sec: prev.map_or(0.0, |i| i.step_sec),
                             current,
                         });
-                        Some((images.len() - 1, param.placement, encoding, size))
+                        Some((images.len() - 1, param.place, encoding, size))
                     }
                     Err(e) => {
                         warnings.push(format!(
@@ -388,11 +407,13 @@ impl PassPlan {
                     )),
                     Bounds::Canvas => None,
                 };
-                let pass_image = image.map(|(i, placement, encoding, size)| {
-                    (i, image_box(placement, region_box, size, canvas), encoding)
+                let pass_image = image.map(|(i, place, encoding, size)| {
+                    (i, image_box(place, region_box, identity.bbox_uv, size, canvas), encoding)
                 });
+                let group = layer.select.group.clone();
+                let draw_slice = pack.feather.draw_slice(group.as_deref(), slice);
                 let mut initial = LayerParamsGpu::build(
-                    slice,
+                    draw_slice,
                     effect_id,
                     &identity,
                     &vec![0.0; resolved.scalars.len()],
@@ -419,7 +440,9 @@ impl PassPlan {
                     layer_id: layer.id.clone(),
                     pipeline_key: pipeline_key.clone(),
                     effect_id,
-                    slice,
+                    slice: draw_slice,
+                    region_slice: slice,
+                    group,
                     z,
                     scalars: resolved.scalars.clone(),
                     scalar_names: scalar_names.clone(),
@@ -468,6 +491,26 @@ impl PassPlan {
             uniform_bytes,
             uniform_stride,
         })
+    }
+
+    /// An edge-fade bake landed: draw from its slices, and if the atlas grew
+    /// re-point the bind groups at the new texture. No rebuild, so nothing a
+    /// plan is playing is touched, and members stay as they were until TAKE.
+    pub fn feather_landed(&mut self, gpu: &GpuContext, pack: &LoadedPack, atlas_grew: bool) {
+        let stride = self.uniform_stride;
+        for pass in &mut self.layer_passes {
+            pass.slice = pack.feather.draw_slice(pass.group.as_deref(), pass.region_slice);
+            if atlas_grew {
+                let source = pass.image.map(|(i, ..)| self.images[i].source());
+                pass.bind_group = layer_bind_group(
+                    gpu,
+                    &format!("layer bg [{} slice {}]", pass.layer_id, pass.slice),
+                    slot_binding(&self.uniforms, 0, stride, std::mem::size_of::<FrameStateGpu>()),
+                    slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
+                    source.as_ref().map(|s| s.view()),
+                );
+            }
+        }
     }
 
     /// Evaluate every driver-bound scalar against the current transport +
@@ -543,7 +586,7 @@ impl PassPlan {
             img.step_sec = (self.clock_sec - prev_clock) * img.rate as f64;
             let playhead = img.playhead(self.clock_sec);
             let source = img.source.lock().unwrap_or_else(|e| e.into_inner());
-            img.current = source.is_current(playhead, img.step_sec);
+            img.current = source.is_current(playhead, img.step_sec, img.window);
             draws_clips |= drawn && source.is_clip();
             drop(source);
             ready &= !drawn || img.current;
@@ -641,8 +684,8 @@ impl PassPlan {
                 let playhead = img.playhead(self.clock_sec);
                 let now_current = {
                     let mut source = img.source();
-                    source.encode_upload(encoder, playhead);
-                    !img.current && source.is_current(playhead, img.step_sec)
+                    source.encode_upload(encoder, playhead, img.window);
+                    !img.current && source.is_current(playhead, img.step_sec, img.window)
                 };
                 if now_current {
                     img.current = true;
@@ -1000,22 +1043,35 @@ fn merged_surface(pack: &LoadedPack, slices: &[u32]) -> (RegionIdentity, [f32; 4
 /// (the D8 rule: a clip rendered at a model's native aspect is close to, not
 /// exactly, its box; contain is the exact inverse of the model's
 /// cover-crop). Outside the fitted rect `sample_image` is transparent.
+///
+/// That is the default. A deck clip that wasn't rendered for this surface
+/// names its own: `bounds` = the target's tight rectangle (`bbox`, a merged
+/// group's union), `fit` = how it resizes into the box, then zoom, pan and
+/// flips on the result. A flip inverts the rect, which `with_image` honours.
 fn image_box(
-    placement: ImagePlacement,
+    place: ImagePlace,
     region_box: [f32; 4],
+    bbox: [f32; 4],
     image_px: (u32, u32),
     canvas_px: (u32, u32),
 ) -> [f32; 4] {
-    let target = match placement {
+    let target = match place.placement {
         ImagePlacement::Canvas => [0.0, 0.0, 1.0, 1.0],
         ImagePlacement::Region => region_box,
+        ImagePlacement::Bounds => bbox,
     };
-    contain_uv(target, image_px, canvas_px)
+    let [x0, y0, x1, y1] = fit_uv(place.fit, target, image_px, canvas_px);
+    let (hw, hh) = ((x1 - x0) * 0.5 * place.zoom, (y1 - y0) * 0.5 * place.zoom);
+    let cx = (x0 + x1) * 0.5 + place.pan[0] * (target[2] - target[0]);
+    let cy = (y0 + y1) * 0.5 + place.pan[1] * (target[3] - target[1]);
+    let (l, r) = if place.flip_h { (cx + hw, cx - hw) } else { (cx - hw, cx + hw) };
+    let (t, b) = if place.flip_v { (cy + hh, cy - hh) } else { (cy - hh, cy + hh) };
+    [l, t, r, b]
 }
 
-/// Fit an `image_px`-sized image uniformly into `target` (uv on a
-/// `canvas_px` canvas), centred. Aspects compare in pixels, not uv.
-fn contain_uv(target: [f32; 4], image_px: (u32, u32), canvas_px: (u32, u32)) -> [f32; 4] {
+/// Resize an `image_px`-sized image into `target` (uv on a `canvas_px`
+/// canvas), centred. Aspects compare in pixels, not uv.
+fn fit_uv(fit: ImageFit, target: [f32; 4], image_px: (u32, u32), canvas_px: (u32, u32)) -> [f32; 4] {
     let [x0, y0, x1, y1] = target;
     let box_w = (x1 - x0) * canvas_px.0 as f32;
     let box_h = (y1 - y0) * canvas_px.1 as f32;
@@ -1023,7 +1079,12 @@ fn contain_uv(target: [f32; 4], image_px: (u32, u32), canvas_px: (u32, u32)) -> 
     if box_w <= 0.0 || box_h <= 0.0 {
         return target;
     }
-    let scale = (box_w / iw).min(box_h / ih);
+    let scale = match fit {
+        ImageFit::Stretch => return target,
+        ImageFit::Contain => (box_w / iw).min(box_h / ih),
+        ImageFit::Fill => (box_w / iw).max(box_h / ih),
+        ImageFit::Original => 1.0,
+    };
     let (fw, fh) = (iw * scale / canvas_px.0 as f32, ih * scale / canvas_px.1 as f32);
     let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
     [cx - fw * 0.5, cy - fh * 0.5, cx + fw * 0.5, cy + fh * 0.5]
@@ -1055,13 +1116,15 @@ fn image_target<'p>(
     carry: Carry<'p>,
     layer_id: &str,
     path: &Path,
-    rate: f32,
+    param: &ImageParam,
     clock_sec: f64,
 ) -> (Option<&'p LayerImage>, f64, f64) {
+    let rate = param.rate;
     let prev = carry
         .plan()
         .and_then(|p| p.images.iter().find(|i| i.layer_id == layer_id && i.path == path));
-    let offset_sec = prev.map_or(0.0, |i| i.playhead(clock_sec) - clock_sec * rate as f64);
+    let fresh = if param.restart { -clock_sec * rate as f64 } else { 0.0 };
+    let offset_sec = prev.map_or(fresh, |i| i.raw_playhead(clock_sec) - clock_sec * rate as f64);
     (prev, offset_sec, clock_sec * rate as f64 + offset_sec)
 }
 
@@ -1073,31 +1136,59 @@ fn image_target<'p>(
 fn open_new_images(
     gpu: &GpuContext,
     scene: &SceneFile,
+    pack: &LoadedPack,
     registry: &EffectRegistry,
     scene_dir: &Path,
     carry: Carry<'_>,
     clock_sec: f64,
 ) -> Vec<Option<Result<ImageSource>>> {
     let mut slots: Vec<Option<Result<ImageSource>>> = scene.layers.iter().map(|_| None).collect();
-    let mut jobs: Vec<(usize, (PathBuf, f64))> = Vec::new();
+    let mut jobs: Vec<(usize, (PathBuf, f64, ClipWindow))> = Vec::new();
     for (bi, layer) in scene.layers.iter().enumerate() {
         let Ok(def) = resolve_effect_def(layer, registry) else { continue };
         let Ok(resolved) = LayerEffect::from_params(def, &layer.params) else { continue };
-        let Some(param) = resolved.image else { continue };
+        let Some(param) = layer_image(&resolved, pack, &layer.id) else { continue };
         let path = scene_dir.join(&param.clip);
-        let (prev, _, playhead) = image_target(carry, &layer.id, &path, param.rate, clock_sec);
+        let (prev, _, playhead) = image_target(carry, &layer.id, &path, &param, clock_sec);
         if !matches!((carry, prev), (Carry::Replace(_), Some(_))) {
-            jobs.push((bi, (path, playhead)));
+            jobs.push((bi, (path, playhead, param.window)));
         }
     }
     if jobs.is_empty() {
         return slots;
     }
-    let (index, jobs): (Vec<usize>, Vec<(PathBuf, f64)>) = jobs.into_iter().unzip();
+    let (index, jobs): (Vec<usize>, Vec<(PathBuf, f64, ClipWindow)>) = jobs.into_iter().unzip();
     for (bi, r) in index.into_iter().zip(ImageSource::open_many(gpu, &jobs)) {
         slots[bi] = Some(r);
     }
     slots
+}
+
+/// What a layer's `image` input reads: the scene's param, else the descriptor's
+/// default. The surface default is an absolute path: the pack need not sit under
+/// the scene dir, and `pack_dir` is relative to the cwd when the scene path is
+/// (`scene_dir.join` keeps an absolute path as it is).
+fn layer_image(resolved: &LayerEffect, pack: &LoadedPack, layer_id: &str) -> Option<ImageParam> {
+    if let Some(param) = &resolved.image {
+        return Some(param.clone());
+    }
+    let wants_surface = resolved.def.inputs.iter().any(|i| {
+        matches!(i, crate::effects::InputSlot::Image { default: Some(ImageDefault::Surface), .. })
+    });
+    if !wants_surface {
+        return None;
+    }
+    let manifest = &pack.manifest;
+    let Some(file) = manifest.surface_lit.as_ref().or(manifest.surface.as_ref()) else {
+        log::warn!("layer {layer_id:?}: reads the surface photo, but its pack has none");
+        return None;
+    };
+    let clip = std::path::absolute(pack.pack_dir.join(file)).ok()?;
+    ImageParam::parse(&serde_json::json!({
+        "clip": clip.to_string_lossy(), "placement": "canvas", "fit": "stretch",
+    }))
+    .map_err(|e| log::warn!("layer {layer_id:?}: surface photo: {e:#}"))
+    .ok()
 }
 
 /// Make sure the pipeline for this effect is compiled. Returns the cache
@@ -1191,6 +1282,46 @@ pub(crate) mod tests {
         LoadedPack::load(&dir).unwrap()
     }
 
+    /// An effect whose image input defaults to the surface draws the pack's lit
+    /// photo over the whole canvas with nothing in the scene, its dark surface if
+    /// the pack has no lit one, and a scene `image` param still wins.
+    #[test]
+    fn surface_default_binds_the_packs_photo() {
+        let Some(mut gpu) = test_gpu() else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("wzrd-surface-default-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        image::GrayImage::from_pixel(64, 32, image::Luma([255])).save(dir.join("a.png")).unwrap();
+        for name in ["surface.png", "surface_lit.png", "other.png"] {
+            image::RgbaImage::from_pixel(16, 16, image::Rgba([9, 9, 9, 255])).save(dir.join(name)).unwrap();
+        }
+        let manifest = |lit: &str| {
+            format!(r#"{{"version":1,"projector_resolution":[64,32],"surface":"surface.png",{lit}"regions":[{{"id":"a","mask":"a.png"}}]}}"#)
+        };
+        let registry = EffectRegistry::new(Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/effects")));
+        let scene = |params: &str| {
+            SceneFile::parse(&format!(
+                r#"{{"version":1,"pack":".","layers":[{{"id":"w","select":{{"region":"a"}},"effect":"surfaceWarp","params":{params}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let mut bound = |manifest_json: String, params: &str| {
+            std::fs::write(dir.join("pack.json"), manifest_json).unwrap();
+            let pack = LoadedPack::load(&dir).unwrap();
+            let plan = PassPlan::build(&mut gpu, &pack, &scene(params), &registry, &dir, Carry::Fresh).unwrap();
+            let name = plan.images[0].path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, plan.layer_passes[0].image.unwrap().1)
+        };
+
+        let canvas = [0.0, 0.0, 1.0, 1.0];
+        assert_eq!(bound(manifest(r#""surface_lit":"surface_lit.png","#), "{}"), ("surface_lit.png".into(), canvas));
+        assert_eq!(bound(manifest(""), "{}"), ("surface.png".into(), canvas));
+        let explicit = r#"{"image":{"clip":"other.png","placement":"canvas","fit":"stretch"}}"#;
+        assert_eq!(bound(manifest(r#""surface_lit":"surface_lit.png","#), explicit).0, "other.png");
+    }
+
     /// Offscreen device for plan/clip tests; `None` (skip) without an
     /// adapter or without BC (HAP) support.
     pub(crate) fn test_gpu() -> Option<GpuContext> {
@@ -1206,6 +1337,61 @@ pub(crate) mod tests {
                "effect":"videoClip","params":{{"image":{{"clip":{clip:?},"rate":{rate}}}}}}}]}}"#
         ))
         .unwrap()
+    }
+
+    fn clip_scene_with(file: &str, image: &str) -> SceneFile {
+        let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(file);
+        SceneFile::parse(&format!(
+            r#"{{"version":1,"pack":"pack","layers":[{{"id":"c","select":{{"region":"a"}},
+               "effect":"videoClip","params":{{"image":{{"clip":{clip:?},{image}}}}}}}]}}"#
+        ))
+        .unwrap()
+    }
+
+    /// A deck clip's `restart` + trim: triggered, it starts at its in point
+    /// wherever the clock is, and is on screen at once (the frame it opens on
+    /// is inside the window). A trim edit never moves it off the running
+    /// stream; TAKE's mirror keeps its position.
+    #[test]
+    fn a_restart_clip_starts_at_its_in_point_and_stays_inside_its_trim() {
+        let Some(mut gpu) = test_gpu() else {
+            eprintln!("no BC-capable adapter — skipping");
+            return;
+        };
+        let pack = test_pack();
+        let registry = EffectRegistry::new(None);
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = |t: f32| FrameContext {
+            elapsed_sec: t,
+            bpm: 120.0,
+            beat_offset: 0.0,
+            audio: &audio,
+            sliders: &sliders,
+            audio_listen: 1.0,
+        };
+        let dir = Path::new("/");
+        // 2 s clip; `a` plays another file first, so the clock is at 7 s when `b` is triggered.
+        let mut a = PassPlan::build(&mut gpu, &pack, &clip_scene("hap.mov", 1.0), &registry, dir, Carry::Fresh).unwrap();
+        a.tick(&gpu, &ctx(7.0), &overrides, true);
+
+        let trimmed = r#""rate":1,"restart":true,"in":0.5,"out":1.0"#;
+        let mut b = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", trimmed), &registry, dir, Carry::Replace(&a)).unwrap();
+        assert!((b.images[0].playhead(7.0) - 1.0).abs() < 1e-6, "in point: {}", b.images[0].playhead(7.0));
+        assert!(b.images[0].current, "opens on a frame inside its window");
+        b.tick(&gpu, &ctx(7.0), &overrides, true);
+        assert!((b.images[0].playhead(7.5) - 1.5).abs() < 1e-6);
+        assert!((b.images[0].playhead(8.0) - 1.0).abs() < 1e-6, "wraps at the out point");
+
+        // Widening the trim on the playing clip: same stream, raw playhead held.
+        let wider = r#""rate":1,"restart":true,"in":0.25,"out":1.0"#;
+        let c = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", wider), &registry, dir, Carry::Replace(&b)).unwrap();
+        assert!(Arc::ptr_eq(&b.images[0].source, &c.images[0].source));
+        assert!((c.images[0].playhead(7.5) - 1.0).abs() < 1e-6, "{}", c.images[0].playhead(7.5));
+
+        // The other leg opens its own stream at the same position.
+        let d = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", wider), &registry, dir, Carry::Mirror(&c)).unwrap();
+        assert!(!Arc::ptr_eq(&c.images[0].source, &d.images[0].source));
+        assert!((d.images[0].playhead(7.5) - c.images[0].playhead(7.5)).abs() < 1e-6);
     }
 
     /// The clip-continuity rule (`Carry`): a same-leg rebuild hands the very
@@ -1317,28 +1503,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn fit_modes_resize_into_the_box() {
+        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-5);
+        let target = [0.0, 0.0, 1.0, 1.0];
+        // A square image in a 2:1 box.
+        assert!(close(fit_uv(ImageFit::Fill, target, (100, 100), (200, 100)), [0.0, -0.5, 1.0, 1.5]));
+        assert!(close(fit_uv(ImageFit::Stretch, target, (100, 100), (200, 100)), target));
+        assert!(close(fit_uv(ImageFit::Original, target, (50, 50), (200, 100)), [0.375, 0.25, 0.625, 0.75]));
+    }
+
+    #[test]
+    fn placement_picks_the_box_and_transforms_apply_after_the_fit() {
+        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-5);
+        let source_box = [0.0, 0.0, 1.0, 1.0];
+        let bbox = [0.25, 0.25, 0.75, 0.75];
+        let place = ImagePlace {
+            placement: ImagePlacement::Bounds,
+            fit: ImageFit::Stretch,
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            flip_h: false,
+            flip_v: false,
+        };
+        let canvas = (100, 100);
+        // `bounds` is the tight rectangle, not the padded render frame.
+        assert!(close(image_box(place, source_box, bbox, (10, 10), canvas), bbox));
+        let region = ImagePlace { placement: ImagePlacement::Region, ..place };
+        assert!(close(image_box(region, source_box, bbox, (10, 10), canvas), source_box));
+        // Zoom around the centre, pan in units of the box.
+        let zoomed = ImagePlace { zoom: 2.0, pan: [0.5, 0.0], ..place };
+        assert!(close(image_box(zoomed, source_box, bbox, (10, 10), canvas), [0.25, 0.0, 1.25, 1.0]));
+        // A flip inverts the rect; `with_image` keeps the scale signed.
+        let flipped = ImagePlace { flip_h: true, ..place };
+        let b = image_box(flipped, source_box, bbox, (10, 10), canvas);
+        assert!(close(b, [0.75, 0.25, 0.25, 0.75]));
+        let gpu = <crate::gpu::LayerParamsGpu as bytemuck::Zeroable>::zeroed().with_image(b, ImageEncoding::Rgba);
+        assert!((gpu.image_meta[2] + 2.0).abs() < 1e-5, "{:?}", gpu.image_meta);
+    }
+
+    #[test]
     fn contain_fits_by_pixel_aspect_and_centres() {
         let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
         // 16:9 clip on a 16:9 canvas fills it exactly.
-        assert!(close(contain_uv([0.0, 0.0, 1.0, 1.0], (1920, 1080), (1920, 1080)), [0.0, 0.0, 1.0, 1.0]));
+        assert!(close(fit_uv(ImageFit::Contain, [0.0, 0.0, 1.0, 1.0], (1920, 1080), (1920, 1080)), [0.0, 0.0, 1.0, 1.0]));
         // Square clip on a 2:1 canvas → pillarboxed, centred.
-        assert!(close(contain_uv([0.0, 0.0, 1.0, 1.0], (100, 100), (200, 100)), [0.25, 0.0, 0.75, 1.0]));
+        assert!(close(fit_uv(ImageFit::Contain, [0.0, 0.0, 1.0, 1.0], (100, 100), (200, 100)), [0.25, 0.0, 0.75, 1.0]));
         // 9:16 clip into a 200×400 px box (on a 400×400 canvas): the box
         // (1:2) is narrower than the clip (0.5625) → full width, height
         // 200 / 0.5625 = 355.6 px, centred.
         let h = 200.0 / 0.5625 / 400.0;
-        let b = contain_uv([0.25, 0.0, 0.75, 1.0], (9, 16), (400, 400));
+        let b = fit_uv(ImageFit::Contain, [0.25, 0.0, 0.75, 1.0], (9, 16), (400, 400));
         assert!(close(b, [0.25, 0.5 - h / 2.0, 0.75, 0.5 + h / 2.0]), "{b:?}");
         // A 100×400 box (1:4) is narrower still → full width, centred.
-        let b = contain_uv([0.0, 0.0, 0.25, 1.0], (9, 16), (400, 400));
+        let b = fit_uv(ImageFit::Contain, [0.0, 0.0, 0.25, 1.0], (9, 16), (400, 400));
         let h = 100.0 / 0.5625 / 400.0;
         assert!(close(b, [0.0, 0.5 - h / 2.0, 0.25, 0.5 + h / 2.0]), "{b:?}");
         // 9:16 clip into a wide 400×200 box → full height, width 112.5 px.
-        let b = contain_uv([0.0, 0.25, 1.0, 0.75], (9, 16), (400, 400));
+        let b = fit_uv(ImageFit::Contain, [0.0, 0.25, 1.0, 0.75], (9, 16), (400, 400));
         let w = 200.0 * 0.5625 / 400.0;
         assert!(close(b, [0.5 - w / 2.0, 0.25, 0.5 + w / 2.0, 0.75]), "{b:?}");
         // Wide clip into a tall box → letterboxed vertically.
-        let b = contain_uv([0.0, 0.0, 0.5, 1.0], (16, 9), (400, 400));
+        let b = fit_uv(ImageFit::Contain, [0.0, 0.0, 0.5, 1.0], (16, 9), (400, 400));
         assert!(close(b, [0.0, 0.5 - 56.25 / 400.0, 0.5, 0.5 + 56.25 / 400.0]), "{b:?}");
     }
 
@@ -1617,6 +1842,116 @@ pub(crate) mod tests {
         assert!(merged.iter().any(|&b| b != 0), "the clip lit nothing");
         assert!(merged == on_canvas, "a merged clip must be one image across the union");
         assert!(merged != per_region, "not vacuous: separate placement restarts the clip per region");
+    }
+
+    /// An edge fade from boot through live edits: `identity.json` at load, then
+    /// a group fade on plans already built (which grows the atlas), then back
+    /// to hard edges. Two touching regions with a 1 px crack between them.
+    #[test]
+    fn edge_fades_reach_running_plans() {
+        let dir = std::env::temp_dir().join(format!("wzrd-fade-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let half = |file: &str, x: std::ops::Range<u32>| {
+            image::GrayImage::from_fn(128, 128, |px, _| image::Luma([if x.contains(&px) { 255 } else { 0 }]))
+                .save(dir.join(file))
+                .unwrap();
+        };
+        half("l.png", 0..63);
+        half("r.png", 64..128);
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 255])).save(dir.join("white.png")).unwrap();
+        std::fs::write(
+            dir.join("pack.json"),
+            serde_json::json!({
+                "version": 1, "projector_resolution": [128, 128],
+                "regions": [{ "id": "l", "mask": "l.png" }, { "id": "r", "mask": "r.png" }],
+                "groups": [{ "id": "both", "members": ["l", "r"] }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("identity.json"), r#"{"version":1,"feather":{"l":16}}"#).unwrap();
+        let mut pack = LoadedPack::load(&dir).unwrap();
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = FrameContext {
+            elapsed_sec: 0.0,
+            bpm: 120.0,
+            beat_offset: 0.0,
+            audio: &audio,
+            sliders: &sliders,
+            audio_listen: 1.0,
+        };
+        let scene = |select: serde_json::Value| {
+            SceneFile::parse(
+                &serde_json::json!({
+                    "version": 1, "pack": "pack",
+                    "layers": [{ "id": "b", "select": select, "effect": "videoClip",
+                        "params": { "image": { "clip": "white.png", "placement": "canvas" } } }]
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let mut build = |gpu: &mut GpuContext, pack: &LoadedPack, select| {
+            PassPlan::build(gpu, pack, &scene(select), &registry, &dir, Carry::Fresh).unwrap()
+        };
+        let mut on_region = build(&mut gpu, &pack, serde_json::json!({ "region": "l" }));
+        let mut on_group = build(&mut gpu, &pack, serde_json::json!({ "group": "both", "merge": true }));
+        // Red channel at mid height (the composite is RGBA16F).
+        let row = |gpu: &GpuContext, plan: &mut PassPlan| {
+            plan.tick(gpu, &ctx, &overrides, true);
+            let bytes = render_composite(gpu, plan);
+            move |x: usize| {
+                let at = (64 * 128 + x) * 8;
+                let bits = u16::from_le_bytes([bytes[at], bytes[at + 1]]) as i32;
+                if bits == 0 {
+                    return 0.0f32;
+                }
+                (1.0 + (bits & 1023) as f32 / 1024.0) * 2f32.powi((bits >> 10) - 15)
+            }
+        };
+
+        // Boot: a region's fade is in the atlas, and a group at 0 uses it.
+        let r = row(&gpu, &mut on_region);
+        let full = r(32);
+        assert!(full > 0.0, "the clip lit nothing");
+        assert!(r(62) < full / 2.0 && r(0) < full / 2.0, "faded at its edge and at the canvas border");
+        assert_eq!(r(80), 0.0, "and only inside its own mask");
+        let g = row(&gpu, &mut on_group);
+        assert!(g(62) < full / 2.0, "a group at 0: members keep their own fades");
+        assert_eq!(g(127), full, "a member with none stays hard");
+
+        // A group fade lands on running plans; the atlas grows for it.
+        let group_fade = |px| Some([("both".to_string(), px)].into_iter().collect());
+        pack.apply_feather_delta(None, group_fade(Some(16))).unwrap();
+        let bake = |pack: &LoadedPack| {
+            let layout = pack.feather_layout();
+            let changes = layout.changes(&pack.feather_baked, pack.region_count);
+            crate::feather::spawn_bake(layout, changes, pack.mask_paths(), 128, 128).recv().unwrap()
+        };
+        let baked = bake(&pack);
+        assert!(crate::gpu::land_feather(&mut gpu, &mut pack, baked), "two more slices");
+        on_region.feather_landed(&gpu, &pack, true);
+        on_group.feather_landed(&gpu, &pack, true);
+        let g = row(&gpu, &mut on_group);
+        assert_eq!((g(62), g(64)), (full, full), "the seam is inside the group's outline: lit");
+        assert!(g(1) < full / 2.0 && g(126) < full / 2.0, "the outline fades");
+        assert!(row(&gpu, &mut on_region)(62) < full / 2.0, "the region alone keeps its own fade");
+
+        // Back to hard edges: raw masks return, no growth.
+        pack.apply_feather_delta(Some([("l".to_string(), None)].into_iter().collect()), group_fade(Some(0))).unwrap();
+        let baked = bake(&pack);
+        assert!(!crate::gpu::land_feather(&mut gpu, &mut pack, baked));
+        on_region.feather_landed(&gpu, &pack, false);
+        on_group.feather_landed(&gpu, &pack, false);
+        let (r, g) = (row(&gpu, &mut on_region), row(&gpu, &mut on_group));
+        assert_eq!((r(0), r(62)), (full, full), "the raw mask is back");
+        assert_eq!((g(0), g(127)), (full, full));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -109,16 +109,25 @@ agents.
   the deck-toggle leg, each with its own leg's brightness/saturation masters (DESIGN was un-mastered until 2026-10-25, so Master/Sat looked dead while authoring);
   Prepare = design + the pack's surface photo; any view may set
   `surface` (0..1), which replaces the legacy additive `photo_weight` /
-  `light_weight` with `projected_on_surface` in `final_pass.wgsl` — a first
-  approximation meant to be refined: albedo ≈ photo ÷ its mean linear luma
-  (`Gpu::photo_mean`, computed at upload), light × mix(1, albedo, amount) +
-  photo × 0.25·amount (the wall under room light). `surface_lit` (0..1) moves the
-  photo from the darkened surface to the pack's bright crop, and with it the mean
-  and the wall weight (0.25 → 1, so amount 1 shows the crop in full). **The mix is
-  cached:** `photo_blend.wgsl` bakes it in linear light into one texture, only when
-  the value changes and the slot presents (`GpuPass::PhotoBake`, bench
-  `prepare-preview`), so `fs_preview` keeps its single photo read and a resting
-  slider costs nothing; 0 draws the dark photo with no bake. Both photos are uploaded
+  `light_weight` with the wall model `projected_on_surface` in `final_pass.wgsl`:
+  `min(light, 1) × mix(1, reflectance ÷ wall luma, surface) + room × surface`, then
+  a hue-keeping roll-off. **Why each piece:** the projector clips overdrive before it
+  reaches the wall. Reflectance is always the bright crop, because the darkened
+  surface is histogram-processed, not a measurement; it is normalised by the crop's
+  luma *under the region masks* (`LoadedPack::coverage`, `Gpu::wall_luma`), because a
+  whole-frame mean is ruled by a daylit sky (kasbah: 0.24 against 0.08 on the wall).
+  So `surface_lit` (0..1) moves only the room term and the projected light reflects
+  identically at every value: the two sliders are independent. The room photo is
+  `dark^(1-t) · lit^t` × gain `0.25^(1-t)`: geometric, because the photos sit stops
+  apart (20× on kasbah) and a linear mix is almost all lit by 10%. Per-channel
+  clipping is rejected: it turned saturated light pale on bright patches, the old
+  model's visible flaw. At `surface` 0 the shader reads no photo, so Perform's default
+  costs less than Prepare. **The room photo is cached:** `photo_blend.wgsl` bakes it
+  into one texture, only when the value changes and the slot presents
+  (`GpuPass::PhotoBake`, bench `prepare-preview`), so a resting slider costs two photo
+  reads and no bake; 0 draws the dark photo with no bake. One cache is enough because
+  one slot presents at a time; Prepare and Perform keep separate values, so changing
+  room rebakes once. Both photos are uploaded
   at attach, because decoding on a slider move would hitch the render thread that
   also feeds the projector. Align = `program: true`, the
   exact projector final pass incl. the real §2.8 warp (LUT indexed by
@@ -254,11 +263,12 @@ not "fix" it to alpha blending.
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |
 | `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames, overhead-calibrated full-res p95 prediction, pessimistic driver values), three-band verdict + JPEG thumbnail. |
 | `compositor.rs` | `PassPlan` — scene → ordered layer passes; per-frame `tick(&mut)` (driver eval → uniforms, §5.2 pick re-rolls via `active` flags); `record_and_submit()` (present path), `render_offscreen()` (occluded path), `driver_rows()` (telemetry snapshot). Owns the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
-| `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset`, `ui.slider`; `SliderBank` (live knob values, written by `param.set`); `Masters` (§5.4 operator globals: brightness/speed/saturation/audioListen, atomics written inline by `master.set`); `Crossfade` (§5.4 engine-wide crossfade-time master — default promote fade in seconds, 0–30 s); `ParamOverrides` (§5.5 per-layer scalar override table); `Transport` (BPM clock — integrates `time += dt·speed` per frame so the speed master bends time instead of jumping it); `PickRate` (§5.2 transport-locked pick cadence). |
+| `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset`, `ui.slider`; `SliderBank` (live knob values, written by `param.set`); `Masters` (§5.4 operator globals: brightness/speed/saturation/audioListen, atomics written inline by `master.set`); `Crossfade` (§5.4 engine-wide crossfade-time master — default promote fade in seconds, 0–30 s); `RateGate` (the native preview's rate, §2.5); `ParamOverrides` (§5.5 per-layer scalar override table); `Transport` (BPM clock — integrates `time += dt·speed` per frame so the speed master bends time instead of jumping it); `PickRate` (§5.2 transport-locked pick cadence). |
 | `session.rs` | §5.3 session sidecar: `SessionFile` load/save (atomic temp+rename), `session_path` (`session.json` next to the scene), the shared dirty stamp the debounced write keys off. |
 | `effects.rs` | Effect registry: built-ins (`tint`, `hueCycle`, `flash`, `wobble`, `videoClip`), project-local + inline WGSL, mtime-based rescan; the `image` input slot + the C5 `ImageParam` parse (§2.4). |
 | `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`) or a HAP clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
 | `scene.rs` | `scene.json` parser + selector resolution. |
+| `feather.rs` | Edge fade (§2.2): atlas slice layout, the fade ramp, the background bake. |
 | `pack.rs` | Pack loader; per-slice uv geometry (`RegionGeom`) from the manifest or the mask bytes (§5.2); §2.2 identity sidecar (`IdentityFile` lenient load/merge, strict `apply_identity_delta`, atomic `save_identity`). |
 | `osc.rs` | UDP OSC sink for `/audio/lmh` + `/audio/onset/*` → lock-free `AudioFeatures` atomics. `OscListener` drop stops + joins the thread, so the port is free on return (an in-process re-root rebinds it, §1b). |
 | `rpc.rs` | JSON-RPC dispatch: inline read-only + live-tuning methods (`param.set` both forms, `master.set`, `hello`, `changes.list`) + queued `EngineCommand`s for mutations — an envelope `{cmd: Command, queued_at}` so the render thread can time `rpc.queue` (`scene.load` incl. `base_rev` CAS, `effect.*`, `identity.setGroups`, `session.save`); `wgsl.validate` with user-source line remapping; §2.7 `Actor` (per-connection identity) + `PackInfoCell` (swappable `pack.info` snapshot). |
@@ -353,26 +363,44 @@ effect input of type `image` takes an object, never a driver:
 { "id": "clip_fabric_left", "select": { "region": "fabric_left" },
   "effect": "videoClip",                       // or any effect declaring an `image` input
   "params": { "image": { "clip": "generated/tf_0412.mov",  // relative to the scene dir
-                         "placement": "region",            // "region" (default) | "canvas"
-                         "rate": 1.0 },                    // playhead rate; negative = reverse
+                         "placement": "region",            // "region" (default) | "bounds" | "canvas"
+                         "fit": "contain",                 // "contain" (default) | "fill" | "stretch" | "original"
+                         "rate": 1.0,                      // playhead rate; negative = reverse
+                         "loop": "loop", "in": 0.0, "out": 1.0,   // "loop" | "bounce"; trim, fractions of the clip
+                         "restart": false,                 // a newly bound clip starts at its in point
+                         "zoom": 1.0, "pan": [0, 0], "flip_h": false, "flip_v": false },
               "gain": 1.0 } }
 ```
 
 - `clip` is a HAP `.mov` (Hap1 / Hap5 / HapY; dimensions multiples of 4)
   or a `.png`/`.jpg` still. Unknown keys / bad placement are load errors.
 - **Placement:** `"region"` targets each resolved region's `source_box`
-  (§2.2; `bbox` fallback), `"canvas"` the whole frame. Either way the image
-  is fit **uniformly, centred ("contain")**, never stretched — transparent
-  outside (gig plan D8: a model's native-aspect render is close to, not
-  exactly, its box; contain is the inverse of the model's cover-crop). One
-  layer over N regions opens the clip once and places it in each region's
-  own box.
+  (§2.2; `bbox` fallback), `"bounds"` its tight `bbox` (a merged group: the
+  union), `"canvas"` the whole frame. One layer over N regions opens the clip
+  once and places it in each region's own box.
+- **Fit:** the default is **uniform, centred, "contain"**, transparent outside
+  (gig plan D8: a model's native-aspect render is close to, not exactly, its
+  box; contain is the inverse of the model's cover-crop, so it lines up with the
+  wall). `region` + `contain` is for renders made for this surface;
+  `bounds` + `fill` is what the decks give any other footage, since padding to a
+  native aspect would waste it. Fit, zoom, pan and flips are all
+  `compositor::image_box`: a rect computed at plan build, with no shader or
+  per-frame cost. A flip is an inverted rect, which `sample_image` handles because
+  `with_image` keeps its scale signed.
 - **Playhead:** `(leg transport seconds × rate + offset) rem_euclid
   duration` — the speed master bends it, promote's clock copy keeps it
   continuous across TAKE, and the stream itself moves into live with the
   plan (it never reopens at TAKE). `offset` is 0 for a newly bound clip
   (stateless) and only moves when a rebuild changes `rate`, so the
   position holds and a rate slider bends playback instead of jumping it.
+  `video::ClipWindow` (trim + bounce) maps that raw playhead into the clip;
+  a full-clip loop passes it through untouched. Frame arithmetic (staleness,
+  prefetch, the ready ring) wraps inside the window, so a trimmed loop's seam
+  behaves like a clip's end. Measure against the whole clip instead and every
+  seam reads as stale, which unbinds the clip and blinks it transparent
+  (`a_window_seam_does_not_read_as_stale`). A trim or fit edit keeps the stream.
+  `restart` only sets the offset of a clip that has no predecessor, so a rebuild
+  or TAKE never restarts it.
 - **Clip continuity (2026-10-12) — no edit restarts a playing clip.**
   Every plan build says what it inherits (`compositor::Carry`):
   `Replace(old)` for a same-leg rebuild (any design `scene.load`, effect
@@ -479,6 +507,35 @@ layers re-resolve. This is what lets surface-language commands ("the
 *trunk*") resolve for the §2.7 authoring MCP. The UI multi-select half of
 §5.13 still trails.
 
+**Edge fade (`crate::feather`).** `identity.json` also holds `feather` (region id
+→ px) and `group_feather` (group id → px), set through the same RPC (`feather`,
+`group_feather`; `null`/0 clears) and served on `pack.info`. Soft edges are
+**baked into the mask atlas**, not computed in a shader, so every effect gets
+them through `mask` / `sample_mask` at no per-frame cost and no shader changes.
+Rules an edit must keep:
+- **Inward only:** a baked slice never exceeds the raw mask, so no light lands
+  outside the shape and `support_uv` scissors stay valid. `support_uv`,
+  `mask_weights` and `coverage` stay measured from the raw masks. The canvas
+  border counts as an edge (the projected image stops there).
+- **Regions bake in place; a group fades its union**, so seams between members
+  stay lit. A member can be in several groups and also lit alone, so a faded
+  group gets one extra atlas slice per member, past `region_count` (grown on
+  demand, capped at `MAX_REGIONS`; over the cap the group warns and uses its
+  members' own fades). Group at 0 = each member's own fade. `LayerPass::slice`
+  is the slice drawn from; `region_slice` is the region lit.
+- **Not scene content, and not per leg:** like alignment, a landed bake reaches
+  both legs at once. It patches running plans (`PassPlan::feather_landed`)
+  rather than rebuilding them, because a live rebuild would also re-resolve group
+  members, which must wait for TAKE. A fade-only write records no design rev.
+- **Why a blurred distance ramp:** a plain distance ramp spikes at corners and
+  shows every bump of a segmented edge. Real neighbouring masks also leave
+  hairline cracks that a union would fade into dark blobs, so a group's union is
+  closed first (`SEAM_CLOSE_PX`). Pinned by `feather::tests` and
+  `compositor::tests::edge_fades_reach_running_plans`.
+- **Off the render thread:** decoding + distance transforms take tens of ms per
+  slice, so edits bake on a worker (`spawn_bake`) that coalesces and lands in
+  `poll_inbound`; only boot bakes inline, in `LoadedPack::load`.
+
 ### 2.3 JSON-RPC surface (WS `--ws-addr`, mirrored 1:1 as Tauri commands)
 
 | Method | Kind | Notes |
@@ -495,13 +552,13 @@ layers re-resolve. This is what lets surface-language commands ("the
 | `preview.setSource {source}` | queued | §2.6 — `"live"` \| `"design"`: which composite the native preview blits (when the slot doesn't pin one). |
 | `preview.file {path \| null}` | queued | Studio monitor (§1b "Studio file preview"): open one HAP `.mov` or PNG/JPEG still (absolute, or relative to the scene dir) for a slot whose params set `file`; `null` closes it. Never touches a leg. Reply `{path, kind: clip\|still, width, height, fps?, frames?, duration_s?, open_ms}`; a non-HAP / unreadable file is an error naming why. |
 | `preview.snapshot {width?}` | queued | JPEG of **exactly what the native preview slot shows** (its `PreviewParams`: program view, photo blend, dim — or the file preview), rendered offscreen; default width = slot drawable capped at 1024. Reply `{encoding, width, height, data_b64, params, leg (`file` in Studio), file?, slot_px}`. Errors when no slot is visible. The agent's way to verify the underlay — webview screenshots can't see it. |
-| `probe.setThresholds {a_ms, b_ms}` | inline | §2.6 probe bands, A < B, ms of predicted full-res p95. Sidecar-persisted (venue state). |
+| `probe.setThresholds {a_ms, b_ms, limit_ms?}` | inline | §2.6 cost bands, A < B < limit, ms of predicted full-res p95. Sidecar-persisted (venue state). |
 | `probe.getThresholds` | inline | Current `{a_ms, b_ms}`. |
 | `effect.upsert {name, wgsl, descriptor?}` | queued | §2.7 verdict-in-reply: naga-validates **before** touching disk (bad WGSL → line-mapped diagnostics in the reply, nothing written), then writes `effects/<name>/`, rescans the registry (so the watcher echo of the self-write dedupes to nothing), and re-applies the design scene — the reply defers through the §2.6 probe and carries verdict + thumbnail + `{epoch, rev}` when the scene binds the effect. |
 | `effect.remove {name}` | queued | Deletes `effects/<name>/` (name must be `[A-Za-z0-9_-]`). The registry **keeps the old definition resolvable until restart** (a scene still naming it keeps building, the live leg never goes dark) but drops it from the `effect.describe` catalog (`EffectRegistry::gone`, recomputed on every rescan from the folder names actually listed — not `Path::exists`, which a case-insensitive disk fools). |
 | `effect.rename {from, to}` | queued | Renames the folder (both names `[A-Za-z0-9_-]`; refuses a taken name, built-ins included; a case-only rename is allowed). Same keep-resolvable semantics as remove: the **caller** rewrites the design layers (the webview does it through `sceneCommit`); live is never rewritten — the UI refuses while live plays it. |
 | `effect.thumbnail {layer, width?}` | queued | The effect library's thumbnail: renders that **design** layer's passes alone (current params, last tick's uniforms) into a scratch composite (`PassPlan::render_layer_alone`), crops to the union of its scissors, JPEG (≤ 320 px default) → `effects/<effect>/preview.jpg` (tmp + rename; the watcher's echo is a no-op — mtimes cover only shader + descriptor). Raw light: no surface photo, masters or warp. Errors for an inline effect, a built-in, or a layer drawing nothing (muted / faded / picked out). One blocking readback on the render thread, like the probe thumbnail (`probe::read_jpeg`, shared). |
-| `effect.describe {name?}` | queued | §5.5 — input descriptors (type, default, `min`/`max`/`step`/`unit`/`widget`) + `bounds` (§2.4) for one effect, or the whole catalog (built-ins included) when `name` is omitted. |
+| `effect.describe {name?}` | queued | §5.5 — input descriptors (type, default, `min`/`max`/`step`/`unit`/`widget`) + `bounds` (§2.4) + the descriptor's `description` for one effect, or the whole catalog (built-ins included) when `name` is omitted. |
 | `wgsl.validate {source}` | inline | naga diagnostics remapped to user-source lines (drives Monaco squiggles). |
 | `telemetry.channels` | inline | The list of live channel names (`telemetry::ALL_CHANNELS`). |
 | `perf.snapshot` | inline | §2.9 — the latest `perf` aggregate (same object as the channel). Errors when started with `--perf off` or before the first aggregate (~0.5 s). |
@@ -545,12 +602,20 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 User code implements `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>`
 (premultiplied RGBA, additive) with access to `state.*` (time, bar/beat
 phase, bpm, audio bands/onsets, resolution), `f_param(N)` / `c_param(N)`
-(8 scalar + 4 colour slots), and `sample_mask(uv)`. `fs_main` multiplies the
+(24 scalar + 4 colour slots), and `sample_mask(uv)`. `fs_main` multiplies the
 effect's output by `layer.opacity` (the operator layer fader, §2.5) — user
 code never has to honour it. The engine composes
 `shaders/effect_prelude.wgsl + body + shaders/effect_main.wgsl` and
 naga-validates before pipeline creation; a bad save never blanks the
 projector.
+
+**Silent output traps.** The composite is a linear `Rgba16Float`: a negative
+colour stays there and subtracts from the layers beneath it, and a NaN poisons
+the pixel. A hex colour reaches `c_param` as raw byte/255 with no sRGB decode
+(`drivers.rs::parse_hex_color`), so `#808080` displays as `#bcbcbc`. Naga 22
+doesn't enforce derivative uniformity, so `fwidth` after a non-uniform return
+compiles and misbehaves; the spec makes that an error. Authoring craft on top
+of this: skill `shader-craft`.
 
 **Output bounds — light outside the region is clipped (perf P1,
 2026-10-12).** The contract was always "scale your output by `mask`"; the
@@ -617,7 +682,7 @@ touching it:
   is the only constructor); unbound passes get a 1×1 transparent dummy.
   `LayerParams` grew `image_box` (uv rect, already contain-fitted) and
   `image_meta` (bound flag, encoding, 1/box width, 1/box height — the
-  reciprocals spare each `sample_image` tap a divide) → 176 bytes, pinned by
+  reciprocals spare each `sample_image` tap a divide) → 240 bytes, pinned by
   `layer_params_layout_matches_wgsl`.
 - **Colour:** stills and plain HAP/HAP Alpha use sRGB texture formats
   (decode to linear on sample); HAP Q's scaled YCoCg sits in a non-sRGB
@@ -646,6 +711,8 @@ touching it:
   unmute or TAKE shows the clip one frame sooner, never a stale one.
   The MCP's `get_preview` one-frame skip predates this and is harmless.
 - **Built-in `videoClip`** = `sample_image(uv) × mask × gain` (gain 0–2).
+- **Descriptor `"default": "surface"`** binds the pack's photo with nothing in the scene
+  (`compositor.rs::layer_image`; [effects-library.md](effects-library.md)).
 - **Decode — the staging-ring invariant (canonical here since §5.9 landed):** one
   decode thread per (plan, layer) stream does all disk I/O + snappy +
   row padding straight into a mapped slot of a 4-slot `MAP_WRITE` ring; the
@@ -735,6 +802,28 @@ and every scene played from that directory shares the physical setup):
   §5.7 (scene.json has no per-layer mixer block yet).
 - The eventual "show file" (playlist + scenes + session) composes these;
   don't build the umbrella before the §5.6 auto-pilot playlist exists.
+
+**UI rate.** In the app the native preview runs at 24 Hz
+(`Core::set_preview_max_hz`, via `drivers::RateGate`) and telemetry batches at the
+same rate (`UI_REFRESH_HZ` in `engine.rs`). A design leg only the preview consumes
+renders at the preview's rate unless it draws clips. That is the real saving: GPU
+busy 36 → 26 % on the smoke scene with a DESIGN monitor. A LIVE monitor saves
+about nothing on the GPU, since its blit is ~0.3 % (bench; WindowServer's share
+isn't visible there). The Studio file monitor is exempt: a clip judged there must
+play at its own rate. Occluded, a leg preview's rate paces the loop.
+
+**No operator FPS target (tried and removed).** Holding frames at a lower target
+only helps when a frame costs roughly 17–26 ms of GPU (30 silk layers, 17.5 ms: 60
+target gives 45.6/s with composite gaps p10/p90 15/34 ms, 30 target gives 30.0/s at
+31/36 ms, but the median knob→submit goes from 14 to 29 ms). At ≥ 30 ms every
+target lands on the same rate. Not worth a hold path in `redraw`; don't re-add it
+without a real show that sits in that band. If one does: hold by re-presenting on
+the display refresh, because sleeping to a cap drifts across the refresh grid and
+stutters.
+
+**`prefetch_step` biases its stride down** (pinned by
+`prefetch_step_ignores_one_outlier`): a fractional advance such as 1, 1.5, 1, 1.5
+needs consecutive frames, and stride 2 skips the one it needs next.
 
 ### 2.6 Two-deck architecture: design/live legs + promote/pull (§5.6, landed 2026-07-12)
 
@@ -856,10 +945,23 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   run to run, and only genuinely heavy noise shaders (`silk` ≈ 6.4 ms) rank
   high. Probe uniforms are **pessimistic**: `audio.*`
   pinned to 1.0, scalars at descriptor `max` where declared — "worst case
-  at this venue", not "cost right now". Verdict vs sidecar thresholds
-  A < B: green passes; **yellow still enters design, flagged** (the §5.11
-  probation window is the live-side net); **red is refused** — the only
-  hard gate — and the previous design plan stays. Result rides `hot_reload`
+  at this venue", not "cost right now".
+  **Each effect is judged alone, never against what is already running**: the
+  gate decides whether it may load at all, and the band is a cue the operator
+  weighs against the live fps. Against sidecar thresholds A < B < limit (default
+  3 / 8 / 33.3 ms, `costThresholds`; the old `probeThresholds` key held an 8/14
+  gate in every show's file and is ignored): green, yellow and **orange enter
+  design** (orange flagged); **red is refused** — it can't hold 30 fps even
+  alone — and the previous design plan stays. `effect.describe` carries each
+  catalog effect's `cost_band` + `cost_ms` from its saved verdict (absent until
+  measured; built-ins are green, never probed). A clip effect is probed with a
+  bound 1×1 image, or `sample_image` returns before its texture read and it
+  rates falsely cheap; that prices the reads' arithmetic, not clip memory traffic.
+  **Probe readings swing with GPU load**, and a saved verdict is never re-measured,
+  so an effect first measured on a busy machine keeps a high cue until edited or
+  until `.wzrd/probe_verdicts.json` is deleted. Probe ms also read about 3× a
+  shader's uncapped GPU time, from the half-res wall-clock scaling.
+  Result rides `hot_reload`
   (`probe` field, incl. a JPEG thumbnail) so the authoring agent
   self-corrects on performance and look. Known residual risk: an
   in-process probe can't contain a shader that *hangs* the device — that's
@@ -1303,7 +1405,7 @@ and interval p95 within run-to-run noise.
 
 ### 2.10 Perf bench + gate: `--bench`, scenarios, `perf_gate.py` (perf-monitor PM3, 2026-10-12)
 
-The regression gate every engine change runs (rule in §6). Three parts:
+The regression check every engine change runs (rule in §6). Three parts:
 
 - **`render-core --bench <scenario.json> --bench-out <report.json>`**
   (`bench.rs`) — a third host beside `WinitHost` and TauriHost: no window,
@@ -1382,6 +1484,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `clips-7` | seven 1080p HAP clips: decode, **stale = 0** | uncapped |
 | `fabric-7` | the gig layout: seven small regions (synthetic `perf/packs/fabric7`) × library waveWarp/edgeGlow on HAP clips — the §2.4 region scissor | uncapped |
 | `take-crossfade` | clip-set swap TAKE every 2 s (scene.load → promote 400 ms) | paced |
+| `ui-rate` | smoke + a DESIGN preview at 24 Hz: live 60/s, design 24/s (`gate.composite_hz`) | paced |
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |
 | `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe | paced |
 | `edit-churn` | 300 × `effect.upsert` + 300 × `scene.load`, single leg: resource counts flat, rebuild ms | uncapped |
@@ -1398,11 +1501,52 @@ so the decoder does real work) that the gate encodes once into
 path adds or extends a scenario in the same change.**
 
 **`scripts/perf_gate.py`** (`uv run`, stdlib only): `cargo build
---release`, builds the example pack if missing, runs each scenario 3×,
+--release`, builds the example pack if missing, runs the scenarios,
 compares with `render-core/perf/baselines/<adapter>__<hostname>.json`
 (committed; `apple-m2__xanders-macbook-pro.json` is the first), prints one
 table (scenario × metric, baseline → now, Δ, verdict), exits 1 on FAIL.
 Budgets and thresholds are named constants at the top of the script.
+Two tiers: the default **quick check** (smoke, clips-7, knob-latency, or the
+named scenarios; 2 runs, paced ones 1 run of at most 300 frames) and `--full`
+(3 full-length runs; without scenario names the whole suite, which needs
+`--why`).
+
+**Sharing the machine with other agents.** Several agents running the whole
+suite at once slowed each other's GPU numbers by 2–3×, read as regressions,
+and sent agents chasing them. Now the gate coordinates by itself, with no
+daemon: state lives in `~/.cache/wzrd-perf/` (outside the repo, so worktrees
+share it; `WZRD_PERF_STATE` moves it), the lock is `scripts/perf_lock.py`.
+
+- **One GPU lock, a `flock`**, so a dead holder can't leave a stale lock. It's
+  taken per scenario, and a full gate pauses when someone waits, so a quick
+  check waits for one scenario at most. `run_bench` runs only under it.
+- **A second lock queues whole-suite gates, taken before the build.** A waiter
+  builds the tree as it is when its turn comes, then reuses what the gate ahead
+  measured on that binary: a pile-up costs at most one extra gate, and it covers
+  everyone's edits.
+- **A pass is stored per binary hash + scenario file + assets** (`ASSET_DIRS`:
+  a shader in `library/effects` isn't in the binary) and re-judged against the
+  current baseline. Only passes are stored. A full pass also answers a quick
+  check, never the other way round. `--fresh` bypasses it.
+- **It measures a private copy of the binary** (`bin/<hash>/`), so another
+  agent's cargo build can't swap it mid-run.
+- **Second look on a FAIL.** The binary and the scenario's last-green binary
+  run interleaved (ABBA) so both eat the same load; a row where the current
+  binary isn't worse than green by the gate's own rules becomes **NOISE**, which
+  doesn't fail the gate. **Why green is only valid with the same scenario and
+  assets hash:** a slower library shader slows both binaries equally and would
+  read as NOISE. Without a comparable green it's a plain re-run, and if the
+  machine was busy any row still high is **UNSURE** (exit 3, no verdict).
+  Crashes, RPC errors, resource growth and rate-cap rows are never downgraded:
+  load doesn't explain them.
+- **`--update-baseline` refuses from a busy machine** (a stray bench, median
+  load > 8, or GPU > 50 % between benches; `--allow-noisy` only when Xander
+  says so), and re-reads the baseline just before writing so a parallel
+  update isn't lost.
+- **Trap: a bench started by hand bypasses all of this.** Wrap it in
+  `perf_lock.py run -- …`, as `ab.py` does per A/B pair. The footer lists
+  renderers it saw outside the lock. `uv run python test.py perf_gate` pins the
+  verdicts, the reuse and BUSY on a fake engine.
 Choices the measurements forced, all on 2026-10-12 with other agents and
 Chrome on the machine:
 
@@ -1425,8 +1569,8 @@ Chrome on the machine:
   `Device::maintain` at INFO, ~180 lines/s, which perturbs the timings;
   `fx_gate.py` does the same). The `log` telemetry channel drops
   `wgpu_core`/`wgpu_hal`/`naga` below Warn whatever `RUST_LOG` says.
-- A failing scenario re-runs once before it fails; > 10 % *and* > 0.3 ms
-  spread prints NOISY. Paced scenarios never judge GPU ms (the GPU
+- > 10 % *and* > 0.3 ms spread prints NOISY. Paced scenarios never judge
+  GPU ms (the GPU
   downclocks at 60 Hz, §2.9). No baseline for the machine → budgets only.
 - `--update-baseline --reason "…"` rewrites the baseline and appends
   `{date, machine, sha, reason, deltas}` to `perf/baselines/history.jsonl`.
@@ -1435,15 +1579,15 @@ Chrome on the machine:
   copy of `smoke`: `gpu.total` p95 2.46 → 8.45 ms, FAIL on budget and
   regression).
 
-A full run takes **~125–145 s** (incl. ~10 s for the capacity search) and
-measures, on the M2 (baseline refreshed 2026-10-12 after the perf pass):
+The quick check takes ~20 s; the whole suite ~5 min (paced scenarios run in
+real time and dominate), and it measures, on the M2 (baseline refreshed 2026-10-12 after the perf pass):
 `gpu.total` p95 smoke 2.3 ms, layers-heavy 2.3, preview-remote 2.7 (4.8
 before the pass), fabric-7 0.8, warp-64 5.6 (the 64-handle rebake is ~4.1
 of it), `knob→submit` p95 ~18 ms (§4 #9; 33.5 before the tick moved), 0
 wgpu objects gained over edit-churn, ≥ 64 clip layers held. GPU p95 rows
 spread up to ~40 % run to run even on a quiet machine, and the baseline
-keeps the best of 3: a lone p95 FAIL gets an interleaved A/B against the
-previous binary before anyone acts on it. Findings it surfaced are §4 #12.
+keeps the best of 3, which is why a FAIL gets its second look before anyone
+acts on it. Findings it surfaced are §4 #12.
 
 ---
 
@@ -1758,13 +1902,15 @@ All **§5.x** references in this doc resolve there (numbering preserved).
   engine. Don't add a third path.
 - **`cargo test` in `render-core/` + `pnpm build` in `wzrd-app/` must pass**
   before declaring a change done. There is no CI; you are the CI.
-- **Run the perf gate.** After any change under `render-core/` or
+- **Run the perf check.** After any change under `render-core/` or
   `wzrd-app/src-tauri/` — or a UI change that subscribes to a high-rate
-  channel — run `uv run scripts/perf_gate.py` (~2 min, windowless — it
-  runs from any shell, nothing needs to be in front) and paste its table
-  into your summary. A FAIL is not done. A cost you added on purpose:
-  add/extend a scenario that covers it, then `--update-baseline --reason
-  "…"`. The webview's own cost is not gated yet (§2.10).
+  channel — run `uv run scripts/perf_gate.py` plus the scenarios your change
+  touches (`--help`; windowless, nothing needs to be in front) and paste its
+  table into your summary. A FAIL is not done; NOISE and exit 3 are not
+  findings. The whole suite is not a routine step (rule in `CLAUDE.md`). A
+  cost you added on purpose: add/extend a scenario that covers it, then
+  `--update-baseline --reason "…"`. The webview's own cost is not gated yet
+  (§2.10).
 - When you change engine RPC or telemetry shapes, update **both** this doc
   (§2.3) and the TS types in `wzrd-app/src/{api/ipc.ts, state/store.ts}`.
 

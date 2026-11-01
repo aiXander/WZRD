@@ -12,11 +12,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::feather::{FeatherLayout, Slot};
+
 /// Hard cap from D4 — `Texture2DArray<R8>` slice budget.
 pub const MAX_REGIONS: usize = 256;
 
 /// Schema version this loader understands. Refuses unknown majors.
 pub const PACK_VERSION: u32 = 1;
+
+/// Cells per axis of [`LoadedPack::coverage`]: plenty for a mean brightness.
+pub const COVERAGE_GRID: usize = 128;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PackManifest {
@@ -94,6 +99,12 @@ pub struct IdentityFile {
     pub groups: BTreeMap<String, Vec<String>>,
     /// Region id → human label. Overrides the pack manifest's `label`.
     pub labels: BTreeMap<String, String>,
+    /// Region id → edge fade in pack pixels ([`crate::feather`]). Absent = hard.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub feather: BTreeMap<String, u32>,
+    /// Group id → edge fade of the group's outline, replacing its members' own.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub group_feather: BTreeMap<String, u32>,
 }
 
 impl Default for IdentityFile {
@@ -102,6 +113,8 @@ impl Default for IdentityFile {
             version: IDENTITY_VERSION,
             groups: BTreeMap::new(),
             labels: BTreeMap::new(),
+            feather: BTreeMap::new(),
+            group_feather: BTreeMap::new(),
         }
     }
 }
@@ -188,7 +201,8 @@ pub struct LoadedPack {
     #[allow(dead_code)]
     pub pack_dir: PathBuf,
     pub manifest: PackManifest,
-    /// One contiguous `width*height*N` R8 buffer, slice-major. Owns the
+    /// One contiguous `width*height*atlas_layers` R8 buffer, slice-major: the
+    /// regions' slices, then the edge-faded group slices. Owns the
     /// mask bytes only until [`crate::gpu::GpuContext::new`] uploads them to
     /// the `Texture2DArray<R8>` — at that point the caller is expected to
     /// drop the Vec (the GPU has the canonical copy). See the post-init
@@ -197,12 +211,22 @@ pub struct LoadedPack {
     pub atlas_width: u32,
     pub atlas_height: u32,
     pub region_count: u32,
+    /// The edge-fade slices the atlas holds now ([`crate::feather`]): the last
+    /// bake that landed, so a plan and the texture it reads always agree.
+    pub feather: FeatherLayout,
+    /// What each faded slice was baked from: what the next bake can skip.
+    pub feather_baked: HashMap<u32, Slot>,
     /// Slice-indexed spatial identity (parallel to `manifest.regions`).
     pub geoms: Vec<RegionGeom>,
     /// Sum of each slice's mask values (parallel to `manifest.regions`): how
     /// much of a merged surface a member is, measured here because
     /// `mask_atlas` is dropped after GPU upload and `area_px` is optional.
     pub mask_weights: Vec<f64>,
+    /// Where the projector's light can land: the union of every mask on a
+    /// [`COVERAGE_GRID`]² uv grid, row-major. The preview's wall model reads the
+    /// photo's brightness under it (`GpuContext::set_surface_photo`). Kept here
+    /// for the same reason as `mask_weights`.
+    pub coverage: Vec<u8>,
     /// Map from semantic id → slice index.
     pub id_to_slice: HashMap<String, u32>,
     /// Map from group id → list of slice indices. Built from the **merged**
@@ -283,6 +307,7 @@ impl LoadedPack {
         let mut geoms: Vec<RegionGeom> = Vec::with_capacity(manifest.regions.len());
         let mut id_to_slice: HashMap<String, u32> = HashMap::new();
         let mut mask_weights: Vec<f64> = Vec::with_capacity(manifest.regions.len());
+        let mut coverage = vec![0u8; COVERAGE_GRID * COVERAGE_GRID];
 
         for (idx, region) in manifest.regions.iter().enumerate() {
             let mask_path = pack_dir.join(&region.mask);
@@ -329,6 +354,7 @@ impl LoadedPack {
             geoms.push(geom);
             let slice = &atlas[offset..offset + slice_pixels];
             mask_weights.push(slice.iter().map(|&v| v as u64).sum::<u64>() as f64);
+            add_coverage(&mut coverage, slice, pw as usize, ph as usize);
 
             id_to_slice.insert(region.id.clone(), idx as u32);
         }
@@ -369,15 +395,104 @@ impl LoadedPack {
             atlas_width: pw,
             atlas_height: ph,
             region_count,
+            feather: FeatherLayout::default(),
+            feather_baked: HashMap::new(),
             geoms,
             mask_weights,
+            coverage,
             id_to_slice,
             group_to_slices: HashMap::new(),
             identity,
             merged_groups: Vec::new(),
         };
         pack.recompute_identity_merge();
+        pack.bake_feather_into_atlas()?;
         Ok(pack)
+    }
+
+    /// Boot's bake: every fade into the CPU atlas, before it goes to the GPU.
+    fn bake_feather_into_atlas(&mut self) -> Result<()> {
+        let layout = self.feather_layout();
+        let slots = layout.changes(&HashMap::new(), self.region_count);
+        let (w, h) = (self.atlas_width as usize, self.atlas_height as usize);
+        let raw = &self.mask_atlas;
+        let slices = crate::feather::bake_slots(&slots, w, h, &mut |s| {
+            Ok(raw[s as usize * w * h..(s as usize + 1) * w * h].to_vec())
+        })?;
+        self.mask_atlas.resize(layout.layers as usize * w * h, 0);
+        for (out, bytes) in slices {
+            self.mask_atlas[out as usize * w * h..(out as usize + 1) * w * h].copy_from_slice(&bytes);
+        }
+        self.feather_commit(layout, slots);
+        Ok(())
+    }
+
+    /// The atlas layout `identity.json` asks for right now.
+    pub fn feather_layout(&self) -> FeatherLayout {
+        FeatherLayout::new(
+            &self.id_to_slice,
+            &self.group_to_slices,
+            &self.identity.feather,
+            &self.identity.group_feather,
+            self.region_count,
+            MAX_REGIONS as u32,
+        )
+    }
+
+    /// `applied` has landed in the atlas: passes may now draw from `layout`.
+    pub fn feather_commit(&mut self, layout: FeatherLayout, applied: Vec<Slot>) {
+        for slot in applied {
+            if slot.px == 0 {
+                self.feather_baked.remove(&slot.out);
+            } else {
+                self.feather_baked.insert(slot.out, slot);
+            }
+        }
+        self.feather_baked.retain(|out, _| *out < layout.layers);
+        self.feather = layout;
+    }
+
+    /// Each region's mask file, by slice.
+    pub fn mask_paths(&self) -> Vec<PathBuf> {
+        self.manifest.regions.iter().map(|r| self.pack_dir.join(&r.mask)).collect()
+    }
+
+    /// Slices of the atlas now in use.
+    pub fn atlas_layers(&self) -> u32 {
+        self.feather.layers.max(self.region_count)
+    }
+
+    /// Per-key delta into the fades (`None` or 0 = hard edges). Strict like
+    /// [`Self::apply_identity_delta`]; a size is capped at the canvas's short
+    /// side, past which nothing changes anyway.
+    pub fn apply_feather_delta(
+        &mut self,
+        regions: Option<BTreeMap<String, Option<u32>>>,
+        groups: Option<BTreeMap<String, Option<u32>>>,
+    ) -> Result<String> {
+        let cap = self.atlas_width.min(self.atlas_height);
+        let mut summary = Vec::new();
+        for (id, px) in regions.into_iter().flatten() {
+            if !self.id_to_slice.contains_key(&id) {
+                bail!("unknown region id {id:?} in feather");
+            }
+            summary.push(format!("feather {id}={}", px.unwrap_or(0)));
+            match px.filter(|&v| v > 0) {
+                Some(v) => self.identity.feather.insert(id, v.min(cap)),
+                None => self.identity.feather.remove(&id),
+            };
+        }
+        for (id, px) in groups.into_iter().flatten() {
+            if !self.group_to_slices.contains_key(&id) {
+                bail!("unknown group id {id:?} in group_feather");
+            }
+            summary.push(format!("feather group:{id}={}", px.unwrap_or(0)));
+            match px.filter(|&v| v > 0) {
+                Some(v) => self.identity.group_feather.insert(id, v.min(cap)),
+                None => self.identity.group_feather.remove(&id),
+            };
+        }
+        Ok(summary.join(", "))
     }
 
     /// Rebuild `merged_groups` + `group_to_slices` from the pack manifest
@@ -513,6 +628,7 @@ impl LoadedPack {
                         if self.group_to_slices.contains_key(&gid) {
                             summary.push(format!("-group {gid}"));
                         }
+                        self.identity.group_feather.remove(&gid);
                         if self.manifest.groups.iter().any(|g| g.id == gid) {
                             self.identity.groups.insert(gid, Vec::new());
                         } else {
@@ -660,6 +776,15 @@ fn geom_from_mask(mask: &[u8], width: u32, height: u32) -> RegionGeom {
 
 /// The whole canvas in uv — the "no bound known" support.
 pub const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+/// Merge one mask slice into `coverage` (see [`LoadedPack::coverage`]).
+fn add_coverage(coverage: &mut [u8], mask: &[u8], width: usize, height: usize) {
+    for (i, cell) in coverage.iter_mut().enumerate() {
+        let x = (i % COVERAGE_GRID) * width / COVERAGE_GRID;
+        let y = (i / COVERAGE_GRID) * height / COVERAGE_GRID;
+        *cell = (*cell).max(mask[y * width + x]);
+    }
+}
 
 /// Box of every non-zero texel in one mask slice, uv, max-exclusive; a
 /// zero-area box for an all-zero mask. See [`RegionGeom::support_uv`].
@@ -879,6 +1004,33 @@ pub(crate) mod tests {
 
     /// The scissor box counts every non-zero texel, not the >=128 bbox: a
     /// soft edge past the thresholded bbox must stay inside it.
+    /// Edge fades survive a restart, reject unknown ids, cap at the canvas, and
+    /// a removed group takes its fade with it.
+    #[test]
+    fn feather_delta_persists_with_identity() {
+        let mut pack = test_pack();
+        let one = |k: &str, v| Some([(k.to_string(), v)].into_iter().collect::<BTreeMap<_, _>>());
+        let dir = std::env::temp_dir().join(format!("wzrd-feather-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        pack.pack_dir = dir.clone();
+
+        pack.apply_feather_delta(one("a", Some(9)), one("packgroup", Some(99))).unwrap();
+        assert!(pack.apply_feather_delta(one("nope", Some(1)), None).is_err());
+        assert!(pack.apply_feather_delta(None, one("nope", Some(1))).is_err());
+        assert_eq!(pack.identity.feather["a"], 4, "capped at the 4 px canvas");
+        pack.save_identity().unwrap();
+        let back = load_identity(&identity_path(&dir)).unwrap();
+        assert_eq!((back.feather["a"], back.group_feather["packgroup"]), (4, 4));
+
+        let mut delta = BTreeMap::new();
+        delta.insert("packgroup".to_string(), None);
+        pack.apply_identity_delta(Some(delta), None).unwrap();
+        assert!(pack.identity.group_feather.is_empty());
+        pack.apply_feather_delta(one("a", Some(0)), None).unwrap();
+        assert!(pack.identity.feather.is_empty(), "0 means hard edges: nothing stored");
+        fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn support_covers_soft_edges_and_empty_masks_have_none() {
         let mut mask = vec![0u8; 8 * 4];
@@ -945,8 +1097,11 @@ pub(crate) mod tests {
             atlas_width: 4,
             atlas_height: 4,
             region_count: 2,
+            feather: FeatherLayout::default(),
+            feather_baked: HashMap::new(),
             geoms: Vec::new(),
             mask_weights: Vec::new(),
+            coverage: Vec::new(),
             id_to_slice,
             group_to_slices: HashMap::new(),
             identity: IdentityFile::default(),

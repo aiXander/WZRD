@@ -1,24 +1,28 @@
 // The inspector's effect cards, structured: a "New" section (project effects
 // no group lists yet — where agent-authored shaders land), the operator's
 // named, foldable groups, then the unfiled built-ins. Right-click a card for
-// Rename / Update thumbnail / Move to / Delete, a group header for Rename /
+// Rename / Update thumbnail / Make current settings default / Move to / Delete, a group header for Rename /
 // Delete; cards also drag onto any section. State + disk: state/effectLibrary.ts.
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { prettify } from '../state/scene';
-import { useStore } from '../state/store';
+import { useStore, type CostBand } from '../state/store';
 import {
   createGroup,
   deleteEffect,
   deleteGroup,
   groupOf,
+  layerFor,
+  makeSettingsDefault,
   moveEffect,
   renameEffect,
   renameGroup,
   toggleGroup,
   updateThumbnail,
   useEffectLibrary,
+  refreshCosts,
 } from '../state/effectLibrary';
+import { searchEffects } from '../state/effectSearch';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { Btn } from '../ui/primitives';
 
@@ -35,7 +39,17 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
   const [renamingEffect, setRenamingEffect] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
   const closeMenu = useCallback(() => setMenu(null), []);
+  const needsClip = (name: string) => catalog[name]?.inputs.some((i) => i.type === 'image' && i.default == null) ?? false;
+
+  // Effects get measured in the background, so catch their cost cues as they land.
+  const unmeasured = Object.values(catalog).some((e) => e.kind === 'user' && !e.costBand);
+  useEffect(() => {
+    if (!unmeasured) return;
+    const timer = setInterval(() => void refreshCosts().catch(() => {}), 4000);
+    return () => clearInterval(timer);
+  }, [unmeasured]);
 
   const filed = new Set(doc?.groups.flatMap((g) => g.effects) ?? []);
   const unfiled = (kind: 'user' | 'builtin') =>
@@ -54,7 +68,27 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
     { id: 'builtin', name: 'Built-in', effects: unfiled('builtin'), collapsed: !!doc?.builtinCollapsed, fixed: true },
   ].filter((s) => !s.fixed || s.effects.length > 0);
 
+  const searching = query.trim().length > 0;
+  const hits = searching
+    ? searchEffects(
+        query,
+        sections.flatMap((s) =>
+          s.effects.map((name) => {
+            const inputs = catalog[name]?.inputs ?? [];
+            return {
+              name,
+              section: s.name,
+              dials: inputs.filter((i) => i.type !== 'image').map((i) => i.name),
+              description: catalog[name]?.description,
+              needsClip: needsClip(name),
+            };
+          }),
+        ),
+      )
+    : [];
+
   function newGroupWith(name?: string) {
+    setQuery(''); // the new group's name field lives in the sections view
     const id = createGroup();
     if (name) moveEffect(name, id);
     setRenamingGroup(id);
@@ -73,9 +107,22 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
           title: 'Snapshot of the layer showing this effect right now — its light alone, no surface photo',
           onClick: () => void updateThumbnail(name).then((ok) => ok && useStore.getState().toast('Thumbnail updated', 'ok')),
         },
-        'separator'
       );
     }
+    const onLayer = !!layerFor(name);
+    items.push(
+      {
+        label: 'Make current settings default',
+        disabled: !user || !onLayer,
+        title: !user
+          ? 'Built-in effects have no file in this show to save defaults into'
+          : onLayer
+            ? 'New layers start this effect at the dials it has right now (this show only)'
+            : 'Put this effect on a layer first: the defaults are that layer\'s dials',
+        onClick: () => void makeSettingsDefault(name),
+      },
+      'separator'
+    );
     items.push({ heading: 'Move to' });
     for (const g of doc?.groups ?? []) items.push({ label: g.name, checked: at === g.id, onClick: () => moveEffect(name, g.id) });
     if (at) items.push({ label: user ? 'New (unsorted)' : 'Built-in', onClick: () => moveEffect(name, null) });
@@ -121,15 +168,78 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
     },
   });
 
+  const card = (name: string) => (
+    <EffectCard
+      key={name}
+      name={name}
+      description={catalog[name]?.description}
+      dials={catalog[name]?.inputs.filter((i) => i.type !== 'image').length ?? 0}
+      needsClip={needsClip(name)}
+      thumb={thumbs[name]}
+      costBand={catalog[name]?.costBand}
+      costMs={catalog[name]?.costMs}
+      active={current === name}
+      renaming={renamingEffect === name}
+      onPick={() => onPick(name)}
+      onMenu={(e) => cardMenu(e, name)}
+      onRenamed={(v) => {
+        setRenamingEffect(null);
+        if (v) void renameEffect(name, v);
+      }}
+    />
+  );
+
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center">
-        <div className="label flex-1">Effect</div>
+      {/* Sticky: the picker scrolls inside the inspector. Pulled over the scroller's top padding so cards can't peek above it. */}
+      <div className="sticky -top-2 z-10 -mt-2 flex items-center gap-1.5 bg-panel pb-1 pt-2">
+        <div className="label">Effect</div>
+        <div className="relative min-w-0 flex-1">
+          <input
+            value={query}
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            placeholder="Search name, look, dial…"
+            aria-label="Search effects"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && query) {
+                e.stopPropagation();
+                setQuery('');
+              }
+              // Enter takes the best hit, but never toggles the running effect off.
+              if (e.key === 'Enter' && hits[0] && hits[0] !== current) onPick(hits[0]);
+            }}
+            className="h-6 w-full rounded border border-line bg-panel2 pl-1.5 pr-5 text-[11px] outline-none placeholder:text-fg4 focus:border-line2"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              title="Clear (Esc)"
+              onClick={() => setQuery('')}
+              className="absolute right-1 top-1/2 -translate-y-1/2 px-0.5 text-[11px] leading-none text-fg3 hover:text-fg1"
+            >
+              ×
+            </button>
+          )}
+        </div>
         <Btn size="xs" tone="ghost" onClick={() => newGroupWith()} title="New group — right-click a card to file it, or drag it onto a group">
           + Group
         </Btn>
       </div>
-      {sections.map((s) => (
+      {searching && (
+        <div className="grid grid-cols-2 gap-1.5 pb-1">
+          {hits.map(card)}
+          {hits.length === 0 && (
+            <div className="col-span-2 rounded-md border border-dashed border-line px-2 py-2 text-[10px] text-fg4">
+              No effect matches “{query.trim()}”
+            </div>
+          )}
+        </div>
+      )}
+      {!searching && sections.map((s) => (
         <div
           key={s.id}
           {...dropProps(s)}
@@ -162,23 +272,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
           </div>
           {!s.collapsed && (
             <div className="grid grid-cols-2 gap-1.5 pb-1">
-              {s.effects.map((name) => (
-                <EffectCard
-                  key={name}
-                  name={name}
-                  dials={catalog[name]?.inputs.filter((i) => i.type !== 'image').length ?? 0}
-                  needsClip={catalog[name]?.inputs.some((i) => i.type === 'image') ?? false}
-                  thumb={thumbs[name]}
-                  active={current === name}
-                  renaming={renamingEffect === name}
-                  onPick={() => onPick(name)}
-                  onMenu={(e) => cardMenu(e, name)}
-                  onRenamed={(v) => {
-                    setRenamingEffect(null);
-                    if (v) void renameEffect(name, v);
-                  }}
-                />
-              ))}
+              {s.effects.map(card)}
               {s.effects.length === 0 && (
                 <div className="col-span-2 rounded-md border border-dashed border-line px-2 py-2 text-[10px] text-fg4">
                   Empty — drag an effect here, or right-click one → Move to
@@ -195,9 +289,12 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
 
 function EffectCard({
   name,
+  description,
   dials,
   needsClip,
   thumb,
+  costBand,
+  costMs,
   active,
   renaming,
   onPick,
@@ -205,9 +302,12 @@ function EffectCard({
   onRenamed,
 }: {
   name: string;
+  description?: string;
   dials: number;
   needsClip: boolean;
   thumb?: string;
+  costBand?: CostBand;
+  costMs?: number;
   active: boolean;
   renaming: boolean;
   onPick: () => void;
@@ -226,7 +326,7 @@ function EffectCard({
       onClick={() => !renaming && onPick()}
       onKeyDown={(e) => !renaming && (e.key === 'Enter' || e.key === ' ') && onPick()}
       onContextMenu={onMenu}
-      title="Right-click: rename, thumbnail, move, delete"
+      title={(description ? description + '\n\n' : '') + (active ? 'Click to turn off · ' : '') + 'Right-click: rename, thumbnail, defaults, move, delete'}
       className={
         'h-12 rounded-md border pl-1 pr-2 text-left flex items-center gap-2 cursor-pointer min-w-0 ' +
         (active ? 'border-design bg-design/10' : 'border-line bg-panel2 hover:border-line2')
@@ -241,7 +341,10 @@ function EffectCard({
         {renaming ? (
           <RenameInput value={prettify(name)} onDone={onRenamed} className="text-[12px] font-medium" />
         ) : (
-          <span className="text-[12px] font-medium truncate">{prettify(name)}</span>
+          <span className="flex items-center gap-1 min-w-0">
+            <CostDot band={costBand} ms={costMs} />
+            <span className="text-[12px] font-medium truncate">{prettify(name)}</span>
+          </span>
         )}
         <span className="text-[9px] text-fg3 truncate" title={needsClip ? 'Processes a clip: shows nothing without one' : undefined}>
           {needsClip && 'needs clip · '}
@@ -250,6 +353,23 @@ function EffectCard({
       </div>
     </div>
   );
+}
+
+const COST_CUES: Record<CostBand, { dot: string; word: string }> = {
+  green: { dot: 'bg-emerald-400', word: 'Light' },
+  yellow: { dot: 'bg-amber-300', word: 'Medium' },
+  orange: { dot: 'bg-orange-700', word: 'Heavy' },
+  red: { dot: 'bg-red-500', word: 'Too heavy to load' },
+};
+
+/** This effect's GPU cost, judged alone: weigh it against the live fps. */
+function CostDot({ band, ms }: { band?: CostBand; ms?: number }) {
+  if (!band) {
+    return <span className="h-1.5 w-1.5 shrink-0 rounded-full border border-line2" title="GPU cost not measured yet" />;
+  }
+  const cue = COST_CUES[band];
+  const cost = ms == null ? '' : `: about ${ms.toFixed(1)} ms per frame at full canvas with dials at max`;
+  return <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${cue.dot}`} title={`${cue.word} on the GPU${cost}`} />;
 }
 
 /** Autofocused one-shot name field: Enter/blur commits, Esc cancels (null). */

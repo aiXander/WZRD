@@ -15,6 +15,8 @@ export type Region = {
   source_box?: [number, number, number, number] | null;
   centroid: [number, number] | null;
   z: number;
+  /** Edge fade in pack pixels (`identity.json`); 0 = hard edges. */
+  feather?: number;
 };
 
 /** A named set of regions: manifest groups + old tags + `identity.json`, merged by the engine. */
@@ -23,6 +25,8 @@ export type PackGroup = {
   members: string[];
   /** The members' placement boxes united and padded to a Nano Banana aspect (pack pixels). */
   source_box?: [number, number, number, number] | null;
+  /** Edge fade of the group's outline in pack pixels; 0 = each member's own. */
+  feather?: number;
 };
 
 export type PackInfo = {
@@ -60,7 +64,7 @@ export type ProbeVerdict = {
   key: string;
   label: string;
   predicted_p95_ms: number;
-  band: 'green' | 'yellow' | 'red';
+  band: 'green' | 'yellow' | 'orange' | 'red';
   thumbnail_b64: string | null;
 };
 
@@ -68,7 +72,7 @@ export type ProbeVerdict = {
 export type ProbeReport = {
   compiled: boolean;
   predicted_p95_ms: number;
-  band: 'green' | 'yellow' | 'red';
+  band: 'green' | 'yellow' | 'orange' | 'red';
   thumbnail_b64: string | null;
   verdicts: ProbeVerdict[];
 };
@@ -83,7 +87,7 @@ export type DeckPayload = {
   two_leg: boolean;
 };
 
-export type ProbeThresholds = { a_ms: number; b_ms: number };
+export type ProbeThresholds = { a_ms: number; b_ms: number; limit_ms: number };
 
 /** Perf-monitor PM1 — p50/p95/max in ms over the engine's last ~300 frames. */
 export type PerfPct = { p50: number; p95: number; max: number };
@@ -255,6 +259,8 @@ export const packInfo = () => invoke<PackInfo>('pack_info');
 export const identitySet = (delta: {
   groups?: Record<string, string[] | null>;
   labels?: Record<string, string | null>;
+  feather?: Record<string, number | null>;
+  groupFeather?: Record<string, number | null>;
 }) => invoke<{ pack: PackInfo; epoch: number; rev: number }>('identity_set', delta);
 export const sceneGetState = (leg?: 'live' | 'design') =>
   invoke<{ json: string; leg: string; epoch: number; rev: number }>('scene_get_state', {
@@ -299,11 +305,11 @@ export const pull = () => invoke<{ ok: boolean }>('pull');
 /** §5.6 — which composite the native preview samples (LIVE ⇄ DESIGN). */
 export const previewSetSource = (source: 'live' | 'design') =>
   invoke<{ ok: boolean; source: string }>('preview_set_source', { source });
-/** §5.6 probe thresholds A < B (ms of predicted full-res p95). */
+/** §5.6 cost thresholds A < B < limit (ms of predicted full-res p95). */
 export const probeGetThresholds = () =>
   invoke<ProbeThresholds>('probe_get_thresholds');
-export const probeSetThresholds = (aMs: number, bMs: number) =>
-  invoke<ProbeThresholds>('probe_set_thresholds', { aMs, bMs });
+export const probeSetThresholds = (aMs: number, bMs: number, limitMs: number) =>
+  invoke<ProbeThresholds>('probe_set_thresholds', { aMs, bMs, limitMs });
 /** §5.14 alignment layer — engine-wide, never per leg, never scene content. */
 export const alignmentGet = () => invoke<AlignmentDoc>('alignment_get');
 /**

@@ -27,8 +27,9 @@ Needs the engine running locally (Tauri shell or headless render-core with
 3. **Edit one thing at a time**: `upsert_layer(id, layer)` /
    `remove_layer(id)`. A CAS rejection means the design moved — re-read and
    call again.
-4. **Read the verdict** in every write reply: probe band green/yellow/red +
-   a thumbnail of the design composite. Red = refused for frame cost:
+4. **Read the verdict** in every write reply: probe band + a thumbnail of the
+   design composite. Green, yellow and orange all load: they're the cost cue
+   the operator sees for that effect. Red = refused, too heavy even alone:
    simplify. No probe ran (cached shaders) → `get_preview` to look.
 5. Report what changed in one or two lines and invite the operator to
    promote when it looks right.
@@ -94,10 +95,14 @@ for the left fabric") to that region.
   the operator's clip grid does the same on click.
 
 **Clip effects**: any effect with an `image` input plays a clip *through*
-it, so the clip responds to the music. The global library has 15
-(`library/effects/`: `kaleido`, `mirror`, `rgbSplit`, `pixelate`,
-`posterize`, `edgeGlow`, `noiseDisplace`, `strobeGate`, `hueShift`,
-`lumaKey`, `heat`, `waveWarp`, `dither`, `vignette`, `transform`); each
+it, so the clip responds to the music. The global library (`library/effects/`)
+has 15 clip FX (`kaleido`, `mirror`, `rgbSplit`, `pixelate`, `posterize`,
+`edgeGlow`, `noiseDisplace`, `strobeGate`, `hueShift`, `lumaKey`, `heat`,
+`waveWarp`, `dither`, `vignette`, `transform`) and 14 that restyle footage which
+looks generic by taking information out (`filmGrade`, `gradientMap`, `oilPaint`,
+`inkLines`, `toonCel`, `isoLines`, `solarize`, `hueIsolate`, `halftone`, `engrave`,
+`riso`, `glyphs`, `stainedGlass`, `streak`). Start a flat clip on `filmGrade` or
+`gradientMap`; a busy or flickering one on `oilPaint` or `toonCel`. Each
 descriptor's `description` and `audio` fields say what it does and which
 dial to put an `audio.*` driver on. A new show starts with a copy of all of
 them in its `effects/` folder; a project only sees what's in that folder
@@ -107,16 +112,17 @@ shape, `"effect": "kaleido"`, plus its dials.
 
 ## Writing a WGSL effect
 
-`upsert_effect(name, wgsl, descriptor)` — the body implements
+Load skill `shader-craft` first: what makes an effect slow here and what makes
+it look rich. `upsert_effect(name, wgsl, descriptor)` — the body implements
 `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>` returning premultiplied,
 additive RGBA (black = no light). Available: `state.*` (time, bar/beat phase,
 bpm, audio bands/onsets — already scaled by the operator's audio master),
-`f_param(N)` (8 floats) / `c_param(N)` (4 colors) in descriptor input order,
+`f_param(N)` (24 floats) / `c_param(N)` (4 colors) in descriptor input order,
 `sample_mask(uv)`, `sample_image(uv)` (the clip of an `image` input, premultiplied, transparent outside its placement box), and per-region identity `region_seed()`, `region_index()`,
 `region_count()`, `region_centroid()`, `region_bbox()` — add `region_seed()` to a
 phase to desync copies across regions. Descriptor:
 `{"inputs": [{"name": "rate", "type": "float", "default": 1.0, "min": 0, "max": 8}, {"name": "tint", "type": "color", "default": "#ffffff"}]}`;
-add `{"name": "image", "type": "image"}` for a clip effect, and follow the
+add `{"name": "image", "type": "image"}` for a clip effect (`"default": "surface"` reads the wall's own photo with no clip: library `surfaceWarp`), and follow the
 library's conventions: read the clip through one `fx_in(uv)` helper, return
 colour × the `mask` argument × a `gain` dial, and black stays black (no light). Copy the nearest
 library effect as a starting point. The engine clips each pass to its region's

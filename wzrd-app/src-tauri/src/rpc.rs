@@ -32,18 +32,20 @@ pub fn pack_info(state: State<AppState>) -> Result<Value, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// §5.13 — per-key delta into the pack's `identity.json` (region names, groups).
+/// §5.13 — per-key delta into the pack's `identity.json` (region names, groups, edge fades).
 #[tauri::command]
 pub fn identity_set(
     state: State<AppState>,
     groups: Option<Value>,
     labels: Option<Value>,
+    feather: Option<Value>,
+    group_feather: Option<Value>,
 ) -> Result<Value, String> {
     state
         .engine()?
         .request(
             "identity.setGroups",
-            json!({ "groups": groups, "labels": labels }),
+            json!({ "groups": groups, "labels": labels, "feather": feather, "group_feather": group_feather }),
             DEFAULT_TIMEOUT,
         )
         .map_err(|e| format!("{e:#}"))
@@ -248,12 +250,12 @@ pub fn probe_get_thresholds(state: State<AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn probe_set_thresholds(state: State<AppState>, a_ms: f64, b_ms: f64) -> Result<Value, String> {
+pub fn probe_set_thresholds(state: State<AppState>, a_ms: f64, b_ms: f64, limit_ms: f64) -> Result<Value, String> {
     state
         .engine()?
         .request(
             "probe.setThresholds",
-            json!({ "a_ms": a_ms, "b_ms": b_ms }),
+            json!({ "a_ms": a_ms, "b_ms": b_ms, "limit_ms": limit_ms }),
             DEFAULT_TIMEOUT,
         )
         .map_err(|e| format!("{e:#}"))

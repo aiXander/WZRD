@@ -1,0 +1,15 @@
+{
+  "name": "stainedGlass",
+  "description": "Voronoi panes: each cell one flat colour from the clip, unlit lead lines between them, lit from the pane's middle. Few cells turn any mush into a graphic.",
+  "audio": "lead (audio.band high, range ~[1.5, 6])",
+  "inputs": [
+    {"name": "image", "type": "image"},
+    {"name": "cells", "type": "float", "default": 38, "min": 4, "max": 80, "step": 1},
+    {"name": "jitter", "type": "float", "default": 0.9, "min": 0, "max": 1, "step": 0.01},
+    {"name": "lead", "type": "float", "default": 2, "min": 0, "max": 12, "step": 0.1, "unit": "px"},
+    {"name": "glow", "type": "float", "default": 0.45, "min": 0, "max": 1, "step": 0.01},
+    {"name": "saturation", "type": "float", "default": 1.3, "min": 0, "max": 2, "step": 0.01},
+    {"name": "drift", "type": "float", "default": 0.25, "min": 0, "max": 2, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+  ]
+}

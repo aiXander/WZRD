@@ -4,11 +4,15 @@
 
 Runs A and B alternately (ABBA order per round) so both see the same machine
 load, then prints the median of each metric per scenario. Use this — not a
-single perf_gate run — to judge a change on a shared or loaded machine.
+single perf_gate run — to judge a change on a shared or loaded machine. Each
+A/B pair holds the machine-wide GPU lock (scripts/perf_lock.py).
 Binaries are absolute paths; scenarios are names under render-core/perf/scenarios/.
 """
 import json, os, statistics as st, subprocess, sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+import perf_lock
 
 out, rounds, A, B, scens = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5:]
 os.makedirs(out, exist_ok=True)
@@ -30,14 +34,15 @@ def pick(d):
 res = {}
 for sc in scens:
     for i in range(rounds):
-        for tag, b in ((("A", A), ("B", B)) if i % 2 == 0 else (("B", B), ("A", A))):
-            f = f"{out}/{sc}-{tag}-{i}.json"
-            try:
-                subprocess.run([b, "--bench", f"perf/scenarios/{sc}.json", "--bench-out", f],
-                               cwd=rc, env=env, timeout=240, capture_output=True)
-                res.setdefault((sc, tag), []).append(pick(json.load(open(f))))
-            except Exception as e:  # a hung/crashed run is a result too
-                print("ERR", sc, tag, e, flush=True)
+        with perf_lock.Lock("gpu").held("ab.py", 1800.0, scenario=sc, k=i + 1, n=rounds):
+            for tag, b in ((("A", A), ("B", B)) if i % 2 == 0 else (("B", B), ("A", A))):
+                f = f"{out}/{sc}-{tag}-{i}.json"
+                try:
+                    subprocess.run([b, "--bench", f"perf/scenarios/{sc}.json", "--bench-out", f],
+                                   cwd=rc, env=env, timeout=240, capture_output=True)
+                    res.setdefault((sc, tag), []).append(pick(json.load(open(f))))
+                except Exception as e:  # a hung/crashed run is a result too
+                    print("ERR", sc, tag, e, flush=True)
     for key in ["work_p95", "gpu_total_p50", "gpu_total_p95", "live_p50", "design_p50",
                 "decode_p95", "decodes", "stale", "knob_p95", "fps"]:
         a = [r[key] for r in res.get((sc, "A"), []) if r.get(key) is not None]

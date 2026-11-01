@@ -1,0 +1,14 @@
+{
+  "name": "halftone",
+  "description": "Print screen in light: dots whose size carries the image. 0 RGB (R/G/B screens at 15°/45°/75°), 1 one screen in the clip's colour, 2 one screen in a tint.",
+  "audio": "size (audio.band low, range ~[8, 16])",
+  "inputs": [
+    {"name": "image", "type": "image"},
+    {"name": "size", "type": "float", "default": 9, "min": 3, "max": 40, "step": 0.5, "unit": "px"},
+    {"name": "mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1},
+    {"name": "angle", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.005, "unit": "turns"},
+    {"name": "curve", "type": "float", "default": 0.95, "min": 0.4, "max": 2.5, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "tint", "type": "color", "default": "#fff1d6"}
+  ]
+}

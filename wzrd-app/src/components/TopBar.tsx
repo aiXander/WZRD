@@ -326,7 +326,7 @@ function Health() {
         className="flex items-center gap-1.5 px-2 xl:px-2.5 h-full text-[11px] text-fg2"
         title={
           fps?.presenting === false
-            ? 'Projector window hidden — engine self-paces offscreen (~30 Hz) by design; the preview stays live.'
+            ? 'Projector window hidden — engine self-paces offscreen (24–30 Hz) by design; the preview stays live.'
             : `Projector frame rate · ${fps?.frame_time_ms.toFixed(1) ?? '–'} ms/frame`
         }
       >

@@ -19,13 +19,14 @@ import { LooksBank } from '../components/LooksBank';
 import { ClipGrid } from '../components/ClipGrid';
 import { useStore } from '../state/store';
 import { Panel, Seg } from '../ui/primitives';
-import { SurfaceSlider, useSurfaceAmount } from '../ui/SurfaceSlider';
+import { SurfaceLitSlider, SurfaceSlider, useSurfaceAmount, useSurfaceLit } from '../ui/SurfaceSlider';
 import { Pane, Split } from '../ui/layoutSplit';
 
 export function Perform() {
   const leg = useStore((s) => s.deck?.preview_source ?? 'design');
-  // DESIGN and LIVE each keep their own surface shine-through.
+  // DESIGN and LIVE each keep their own wall simulation, apart from Prepare's.
   const [surface, setSurface] = useSurfaceAmount(leg);
+  const [surfaceLit, setSurfaceLit] = useSurfaceLit(leg);
   const pack = useStore((s) => s.pack);
   return (
     <Split id="perform.cols" dir="row" className="h-full p-2">
@@ -52,11 +53,12 @@ export function Perform() {
                 </span>
                 <div className="flex-1" />
                 <SurfaceSlider view={leg} value={surface} onChange={setSurface} className="w-32 shrink-0" />
+                {pack?.has_surface_lit && <SurfaceLitSlider view={leg} value={surfaceLit} onChange={setSurfaceLit} className="w-32 shrink-0" />}
                 {pack && <span className="num text-[10px] text-fg3">{pack.width}×{pack.height}</span>}
                 <FpsLabel />
               </div>
               <div className="flex-1 min-h-0 p-2">
-                <NativePreview surface={surface} />
+                <NativePreview surface={surface} surfaceLit={pack?.has_surface_lit ? surfaceLit : 0} />
               </div>
             </section>
           </Pane>

@@ -78,10 +78,10 @@ export function RegionGlyph({
 }
 
 /** A group's small silhouette: its members' masks stacked, each in its own colour. */
-export function GroupChip({ members, pack }: { members: string[]; pack: PackInfo | null }) {
+export function GroupChip({ members, pack, className = 'w-4 h-3' }: { members: string[]; pack: PackInfo | null; className?: string }) {
   useMaskVersion();
   return (
-    <span className="relative w-4 h-3 shrink-0">
+    <span className={'relative shrink-0 ' + className}>
       {members.slice(0, 8).map((id) => {
         const m = getMask(id);
         const i = pack?.regions.findIndex((r) => r.id === id) ?? -1;

@@ -1,0 +1,211 @@
+---
+name: shader-craft
+description: "Writing or reworking a WGSL effect that holds frame rate and looks rich and unusual on a real surface: the engine's light model, a menu of visual structures, what costs what, compile traps. Load before writing an effect; skill live-engine has the API."
+metadata:
+  kind: guide
+---
+
+# Shader craft
+
+What is particular to WZRD, tested on this engine and its compiler. Judgment,
+not rules: a look that earns its cost is worth it. The API (`effect(uv, mask)`,
+`f_param`, `sample_image`, descriptors) is in skill `live-engine`. Compile-tested
+helpers and complete looks to copy: `load_skill("shader-craft", "references/cookbook.md")`.
+
+## The loop
+
+1. **Choose a structure before a colour.** Pick from the menu below and say in
+   one line why it suits this surface. An effect is finished as a concept when it
+   could not be mistaken for tinted noise.
+2. **Write it from the cookbook's helpers**, with a mask early-out and dials with
+   honest `max` values.
+3. **Read the verdict:** `upsert_effect`, on a design layer, for the probe band.
+   A clip effect's thumbnail is always black, so use `get_preview`.
+4. **Look at it at two or more moments** (`get_preview`). Done when all hold:
+   - most of the region is true black: the **floor** reads 0, and about 10–40 % is lit;
+   - the structure survives without audio;
+   - nothing shimmers or hard-clips; hot areas roll toward white;
+   - the band is green, or yellow for a stated reason (one hero layer).
+
+## How light works here
+
+Most shader knowledge comes from Shadertoy, whose output chain differs. Here,
+`effect()` writes into a linear float buffer, layers add, and the final pass
+clamps and sRGB-encodes.
+
+| Shadertoy habit | Here |
+|---|---|
+| `pow(col, 1/2.2)` at the end | Leave it out: the output stage encodes. Adding it washes everything out |
+| A 0–1 ramp as brightness | A linear ramp reads mostly bright. Square it (`x*x`) for an even fade and a darker floor |
+| Cosine palette as published | Those coefficients assume display space. Square the result or it comes out pale (`iq_palette` does) |
+| `c_param` as the picked colour | Hex arrives as raw byte/255 with no sRGB decode, so `#808080` shows as `#bcbcbc`. `c.rgb * c.rgb` restores the picked colour |
+| Glow `pow(0.01/d, 1.2)` or `0.01/d` | The tail never reaches 0 and lights the whole wall as a rectangle (measured 100 % lit; 24 % after the fix). Subtract a floor: `max(glow - 0.12, 0.0)` |
+| Negative colour values get clamped | They stay in the float buffer and **subtract** from the layers beneath, cutting holes. End with `max(col, vec3<f32>(0.0))`; signed noise and wide-gamut Oklab both go negative |
+| NaN is harmless | It poisons that pixel across every layer. Guard `pow`/`sqrt`/`log` of a negative, `normalize(0)` and `x/0` |
+
+## Looking rich
+
+- **Thin light on black.** A filled region is a wash; a line is an event. Tint
+  over warped noise measured 100 % lit and read as fog, the same field with
+  energy shaped and coloured from its warp read 31 % and looked like liquid.
+- **Lines that hold their width.** Divide the distance by the field's own
+  derivative: `d / fwidth(n)` gives a constant-width contour on any slope. `pow(band, 10)`
+  fattens wherever the field flattens. Take `fwidth` before any branch.
+- **Colour from the structure.** Drive hue from the warp's intermediate values
+  (`q`, `length(q)`, a band index), not from a dial alone. Two or three related
+  hues, moving together with energy: hot core toward white, cool edge.
+- **Even colour: Oklch.** A hue sweep in HSV swings wildly in brightness (yellow
+  blazes, blue vanishes); Oklch holds it level at about the same cost as a cosine
+  palette, and its output is already linear.
+- **Roll off, never clip.** `1 - exp(-col)` on the final colour desaturates hot
+  areas the way real light does and leaves room for other layers.
+- **Build in scales, then detune them.** Large slow form, medium drift, fine
+  detail. Rotate and scale octaves by a non-integer (`2.01`, not `2.0`) so their
+  peaks don't line up on a grid.
+- **Compose per region.** `region_bbox()` gives a local 0–1 frame so a form fits
+  its shape; `region_centroid()` anchors blooms; `region_index()/region_count()`
+  make ordered cascades across a group; `region_seed()` desyncs copies. This is
+  what tinted full-frame shaders can't do.
+- **Dither dark gradients, scaled to brightness.** Slow darks band at 8 bits. The
+  usual fixed ±1 step lit half of the true-black pixels in a test ramp and added
+  ~10× the noise in the darks. `dither()` in the cookbook scales with `sqrt(col)`:
+  black stays exactly 0, error fell about 4× against no dither.
+- **Pixels are big.** Fade octaves before they drop under about 3 projector
+  pixels; size lines in pixels with `fwidth`, not in uv.
+
+## Structure menu
+
+Each is a cookbook look. Costs are GPU ms for one full 1080p layer on the M2
+(uncapped, so about ×2 at 60 fps); regions cost their share of that.
+
+| Structure | Cookbook | Reads as | Lit | ms |
+|---|---|---|---|---|
+| Sine-warp turbulence | `liquid-glow`, `filaments` | Liquid, smoke, threads | 36–40 % | 0.7–1.0 |
+| Iso-lines of a warp | `topographic`, `etched-warp` | Maps, wood grain, etched metal | 10–30 % | 0.6–1.1 |
+| Domain warp coloured by its warp | `warp-colour` | Marble, oil, nebula | 30–40 % | 1.2 |
+| Gyroid slice | `gyroid-lines` | Morphing wire, no scroll | 22–33 % | 0.6 |
+| Space folding | `fold-mandala` | Sacred-geometry lace | 13–43 % | 0.7 |
+| Truchet tiles | `truchet-weave` | Woven circuits | 38–51 % | 0.5 |
+| Voronoi edges | `cells` | Cracked glass, cells | 40 % | 1.8 |
+| Log-polar grid | `log-polar-web` | Endless spiral tunnel | 11 % | 0.3 |
+| Derivative-damped noise | `eroded-cloud` | Clouds, eroded rock | 42 % | 0.8 |
+
+Combine them: a menu item's output can be another's domain (gyroid lines through
+turbulence, contours of a warp). Sharper identity usually comes from one strange
+choice pushed hard rather than more layers. For more distance from generic: fold
+the domain before the structure (`abs`, `fract`, polar, log-polar), read a field
+as contours rather than brightness, or use a band index or orbit value as colour.
+
+## Moving with the music
+
+- **Move through the field, don't slide over it.** Scrolling reads as wallpaper.
+  Animate a warp phase, a z-slice (`vec3(xy, t)` through a gyroid), or
+  counter-rotating layers. The surface itself never moves: no global shake.
+- **Time × anything live jumps.** Phase is `time * rate`, so changing `rate` jumps
+  by its change × all elapsed time: an hour in, +0.01 moves 36 radians. That holds
+  for `time * audio` and for a `speed` dial alike. Use a fixed rate and leave speed
+  to the operator's speed master, which bends `state.time` smoothly; have audio
+  offset a phase instead.
+- **Kicks travel.** Rather than flashing the whole region, launch a ring from
+  `region_centroid()` with `state.beat_phase` as its radius and `state.onset_low`
+  as its strength. It reads as far more musical and keeps the room's flash count down.
+- **Shape envelopes.** Fast attack, slow decay: `exp(-k * beat_phase)`. Sines feel
+  like breathing, not hitting. Onsets into brightness or size; `state.audio_*` into
+  density, warp, colour.
+- Sync with `state.bar_phase` / `beat_phase`. It must still look alive in silence:
+  audio adds to a moving base.
+- Hard flashes stay at or below 2.5 per second and in phase across regions.
+  The audience may be lying down looking up.
+
+## Restyling a clip
+
+For an effect that processes footage rather than generating light; complete
+examples are in `library/effects/` (`docs/reference/effects-library.md` has the
+reasoning and each one's measured cost).
+
+- **Generated clips boil.** Read a blur before any threshold, edge or band: a few
+  taps in a ring. A Sobel on raw footage changes about 5× as much as the noise it
+  was given; two rings and a difference of Gaussians about half that.
+- **Compare against a pattern that stays put** (a screen, line set or grid), so noise
+  only breathes the marks. Sample per cell only if the cell is meant to be seen.
+- **Footage sits low.** An S-curve pivoting at 0.5 crushes it; pivot near 0.38.
+- **Neighbour reads clamp into the box, with `min`/`max` of its corners:** a flipped
+  clip's box runs backwards.
+- **Look without the screen:** `uv run scripts/fx_still.py sheet <effect> --frames a.png b.png`,
+  and `check` for the black floor and noise sensitivity.
+
+## Staying fast
+
+Cost = pixels shaded × work per pixel, summed over every layer. **The probe judges your
+effect alone**, at full canvas with worst-case dials and audio, and gives it the cue the
+operator sees beside it in the app. They decide live what fits, against the fps.
+
+| Band | Predicted | Means |
+|---|---|---|
+| Green | under 3 ms | Stacks freely (library effects read 1.4–2.0) |
+| Yellow | 3–8 ms | A few at a time |
+| Orange | 8–33 ms | A hero layer, or a small region |
+| Red | over 33 ms | Refused: can't hold 30 fps even alone |
+
+Heavy is allowed when the look earns it, so spend it knowingly and say the band when you
+report. Readings run high on a busy machine, sometimes a band or two, so re-read a surprising one. Aim for green when an effect will run on many regions. For scale, shader-only cost
+adds up in a line: cookbook looks at full-canvas 1080p ran 8 layers in 4.2 ms and 33 in
+26 ms. While the design leg is awake or during a TAKE both legs shade, so count on double.
+
+**What things cost**, in units of one value-noise call (about 0.1 ms per 2 Mpx,
+measured on the M2; ratios matter, and an NVIDIA GPU will differ):
+
+| Work | Noise calls | | Work | Noise calls |
+|---|---|---|---|---|
+| Value noise (any hash, ±15 %) | 1 | | `sample_image` tap | 0.6 |
+| Gradient or simplex noise | 1.6 | | Cosine or Oklch colour | 0.6 |
+| Dot noise | 1.1 | | `pow`, `atan2` | 0.4 |
+| Gyroid | 0.7 | | `sin`, `length`, `tanh`, `smoothstep` | 0.2 |
+| One turbulence layer | 0.5 | | `exp`, `sqrt`, `fract` | 0.15 |
+| Voronoi 3×3 / offset 2×2 | 5.5 / 3 | | `f_param` | about 0 |
+
+So **swap the noise before you drop the look**: six turbulence layers plus 2 noise
+calls gave a liquid warp for a quarter of `silk`'s classic 20-call fbm warp. Count
+noise calls per pixel; micro-tuning `sin` and `pow` buys nothing.
+
+| Trap | Why | Instead |
+|---|---|---|
+| Multiplied noise | Warps × octaves multiply: a double fbm warp is 5 × 4 = 20 calls | 2 octaves in warp fields, more only on the final read; or turbulence |
+| Loops on a dial | **The probe tests dials at their `max`**, so `octaves` max 12 is priced at 12 | Honest `max`; fix raymarch steps low and exit early |
+| Shading empty pixels | Irregular regions are mostly empty, and a canvas-bound effect shades the frame per region | `if (mask <= 0.0) { return vec4<f32>(0.0); }` first. On a sparse region a 20-call warp fell from 2.16 ms to 0.31 ms on canvas bounds, and from 0.35 to 0.16 ms with region bounds |
+| Going full-canvas | `sample_mask`, an unused `mask`, or `"bounds": "canvas"` drop the region's box | Scale by `mask`; declare `canvas` only when glow must leave the region |
+| Many clip reads | There is no previous-pass buffer, so a wide blur means dozens of taps | A few taps; bake big blurs and glows into the clip |
+
+**Bake what needn't be live.** A look too heavy for real time can be rendered ahead
+(`texture_flow`, then `to_hap`); clip + a light effect often beats any heavy shader.
+
+## Compile traps
+
+The compiler is older than the WGSL spec, so test what the spec allows. These were
+each checked against it:
+
+| Fails to compile | Write |
+|---|---|
+| `const` inside a function | `let`, or `const` at file scope |
+| `max(v, 0.0)`, `clamp(v, 0.0, 1.0)`, `pow(v, 2.0)`, `step(0.5, v)`, `smoothstep(0.0, 1.0, v)` on a vector | Vector arguments: `max(v, vec3<f32>(0.0))`. `mix(a, b, 0.5)` is fine |
+| `v.xy = …` | Assign `v.x` and `v.y` one by one, or rebuild `v` |
+| `s += i` with an integer `i` | `f32(i)` |
+| `atan(y, x)`, `mod()`, `c ? a : b` | `atan2(y, x)`, see `%` below, `select(b, a, c)` (false value first) |
+| Indexing a `let` array by a variable | Declare it `var` |
+| Recursion | A loop |
+
+Compiling but wrong:
+
+- **`%` keeps the sign** (`-0.1 % 0.3` is `-0.1`). For repeats use `fract(x)` or
+  `x - floor(x / m) * m`.
+- **Derivatives after a branch** compile today and return garbage along the branch
+  edge; newer compilers reject them. Compute `fwidth`/`dpdx` before any early
+  return. `sample_image` and `sample_mask` are legal anywhere.
+- **Reversed `smoothstep(0.8, 0.2, x)`** works on Metal but is undefined on some
+  backends: write `1.0 - smoothstep(0.2, 0.8, x)`. Equal edges divide by zero.
+- **Long sets lose float precision.** `state.time` runs for hours, so wrap it
+  before a hash or high-frequency `sin` (`wrap_t` in the cookbook).
+- **Displaced clip reads clamp into `layer.image_box`**, or the box edge pulls in
+  dark seams. Keep `mask` sampled at the output uv, never the displaced one.
+- **`sin(dot(p, …)) * 43758.5` hashes** cost no less than `pcg2d` and show patterns
+  and differ between GPUs. Use the cookbook's.

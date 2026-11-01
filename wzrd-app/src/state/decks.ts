@@ -14,20 +14,23 @@
 //   is mounted the file is re-read every 2 s.
 // - Implicit signals (S6) go to the hub: `deck_add` on add, `played` with
 //   seconds on the wall when a clip leaves LIVE.
+// - A slot may carry the clip's own `settings` (fit, speed, trim…; written
+//   into the layer when it plays — `clips.ts`) and the `source` video its HAP
+//   is made from. Files dropped on a deck (`importFiles`) get `DROP_DEFAULTS`.
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { call } from '../api/transport';
 import { hubCall, listFolder, type LibraryItem } from '../api/hub';
-import { hubUp } from './hub';
-import { clipsByTarget } from './clips';
+import { ensureHub, hubUp, refreshJobs } from './hub';
+import { applyClipSettings, clipsByTarget, stopClip, type ClipSettings } from './clips';
 import { targetExists } from './scene';
 import { commitSceneMutation, settleCommits } from './sceneCommit';
 import { useStore } from './store';
 
 export const UNASSIGNED = '_unassigned';
 
-export type Slot = { path: string; id: string | null; fp: string | null } | null;
+export type Slot = { path: string; id: string | null; fp: string | null; settings?: ClipSettings; source?: string } | null;
 export type Deck = { name: string; rows: Record<string, Slot[]> };
 export type DecksDoc = { schema: 1; active: string; decks: Deck[] };
 
@@ -41,6 +44,8 @@ type DecksState = {
   error: string | null;
   /** Bumped when files were (re)indexed — slot thumbnails refetch. */
   indexed: number;
+  /** Where a Finder drag hovers: a row (and slot), or the grid off any row. */
+  fileOver: { row: string | null; at: number | null } | null;
 };
 
 export const useDecks = create<DecksState>(() => ({
@@ -50,13 +55,14 @@ export const useDecks = create<DecksState>(() => ({
   missing: new Set(),
   error: null,
   indexed: 0,
+  fileOver: null,
 }));
 
 type ReadReply = { doc: DecksDoc; mtime_ms: number | null; missing: string[] };
 
 const toast = (t: string, tone: 'info' | 'warn' | 'bad' | 'ok' = 'info') => useStore.getState().toast(t, tone);
 
-async function loadDecks() {
+export async function loadDecks() {
   const project = useStore.getState().project?.scene_path ?? null;
   if (!project) return;
   try {
@@ -68,9 +74,10 @@ async function loadDecks() {
       if (r.missing.length !== cur.missing.size || r.missing.some((p) => !cur.missing.has(p))) {
         useDecks.setState({ missing: new Set(r.missing) });
       }
-      return;
+    } else {
+      useDecks.setState({ project, doc: r.doc, mtime: r.mtime_ms, missing: new Set(r.missing), error: null });
     }
-    useDecks.setState({ project, doc: r.doc, mtime: r.mtime_ms, missing: new Set(r.missing), error: null });
+    void fillLanded();
   } catch (e) {
     useDecks.setState({ error: String(e) });
   }
@@ -215,31 +222,125 @@ function putSlot(rows: Record<string, Slot[]>, row: string, slot: Slot, at?: num
   else slots.push(slot);
 }
 
+/** How footage that wasn't rendered for its row plays: filling the target's
+ *  rectangle, from its in point when triggered. */
+export const DROP_DEFAULTS: ClipSettings = { fit: 'fill', placement: 'bounds', rate: 1, restart: true };
+
+/** One entry of the hub's `/api/clips/import` reply. */
+type ImportEntry = {
+  source: string;
+  clip: string | null;
+  action: 'ready' | 'convert' | 'skip';
+  reason: string | null;
+  job?: string | null;
+  item: Pick<LibraryItem, 'region' | 'wzrd'> | null;
+};
+
+/** A clip made for this very target keeps the render's frame, which lines up
+ *  with the wall; anything else fills the target. */
+const defaultsFor = (madeFor: string | null | undefined, row: string): ClipSettings | undefined =>
+  madeFor && madeFor === row ? undefined : DROP_DEFAULTS;
+
+/** Video files dropped on a deck → clips in the active deck: `row` (from slot
+ *  `at` on), else each file's own region. The hub converts what isn't playable
+ *  (HAP beside the source; a batch queues) and the slot points at the file that
+ *  job writes, showing "converting" until it lands. A clip already in this deck
+ *  moves to `row` — a file sits in a deck once. */
+export async function importFiles(paths: string[], row?: string, at?: number): Promise<boolean> {
+  if (!hubUp()) await ensureHub();
+  if (!hubUp()) {
+    toast('Importing clips needs the content hub — it is not running', 'bad');
+    return false;
+  }
+  toast(paths.length === 1 ? 'Importing clip…' : `Importing ${paths.length} items…`, 'info');
+  let entries: ImportEntry[];
+  try {
+    entries = (await hubCall<{ clips: ImportEntry[] }>('POST', '/api/clips/import', { paths })).clips;
+  } catch (e) {
+    toast(`Import failed: ${e}`, 'bad');
+    return false;
+  }
+  const good = entries.filter((e) => e.action !== 'skip' && e.clip);
+  const skipped = entries.filter((e) => e.action === 'skip');
+  if (!good.length) {
+    const why = skipped[0]?.reason ?? 'nothing to import';
+    toast(skipped.length === 1 ? `${name(skipped[0].source)}: ${why}` : `Nothing imported — ${why}`, 'warn');
+    return false;
+  }
+  let slots: Slot[];
+  try {
+    slots = await call<Slot[]>('deck_slots', { paths: good.map((e) => e.clip) });
+  } catch (e) {
+    toast(`Add to deck failed: ${e}`, 'bad');
+    return false;
+  }
+  let moved = 0;
+  const ok = await editDecks((d) => {
+    moved = 0; // a retry after a concurrent write runs this again
+    const deck = activeDeck(d);
+    if (!deck) return;
+    slots.forEach((s, i) => {
+      if (!s) return;
+      const e = good[i];
+      const r = row ?? rowFor(e.item?.region);
+      const existing = takeSlot(deck, s.path);
+      if (existing) moved++;
+      const slot = existing ?? {
+        ...s,
+        ...(e.source !== e.clip ? { source: e.source } : {}),
+        ...(defaultsFor(e.item?.region, r) ? { settings: { ...defaultsFor(e.item?.region, r) } } : {}),
+      };
+      putSlot(deck.rows, r, slot, at != null ? at + i : undefined);
+    });
+    trimRows(deck);
+  });
+  if (!ok) return false;
+  refreshJobs(); // the slots read "converting" from the job feed: don't wait for its next poll
+  for (const e of good) signal(e.clip!, 'deck_add');
+  const converting = good.filter((e) => e.action === 'convert').length;
+  const parts = [
+    converting ? `Converting ${converting} to HAP` : `Added ${good.length} clip${good.length === 1 ? '' : 's'}`,
+    moved ? `${moved} already in this deck, moved` : null,
+    skipped.length ? `skipped ${skipped.map((e) => name(e.source)).join(', ')}` : null,
+  ];
+  toast(parts.filter(Boolean).join(' · '), skipped.length ? 'warn' : 'info');
+  return true;
+}
+
+const name = (p: string) => p.split('/').pop() ?? p;
+
+/** Pull a slot out of the deck by path, leaving an empty slot behind. */
+function takeSlot(deck: Deck, path: string): NonNullable<Slot> | null {
+  let found: Slot = null;
+  for (const ss of Object.values(deck.rows)) {
+    const i = ss.findIndex((s) => s?.path === path);
+    if (i >= 0) {
+      found = ss[i];
+      ss[i] = null;
+    }
+  }
+  return found;
+}
+
+function trimRows(deck: Deck) {
+  for (const r of Object.keys(deck.rows)) {
+    while (deck.rows[r].length && deck.rows[r][deck.rows[r].length - 1] == null) deck.rows[r].pop();
+  }
+}
+
 /** Add library files to the active deck — `row` (and slot `at`) or each
- *  file's own region. A non-HAP video can't play: its HAP is made first
- *  (`to_hap` job, S8) and the slot points at the `.mov` that job writes
- *  beside it — it shows as missing until the job lands. Resolves false
- *  when nothing was added. */
+ *  file's own region. A non-HAP video can't play: it goes through the same
+ *  import as a Finder drop. Resolves false when nothing was added. */
 export async function addToDeck(
   items: Pick<LibraryItem, 'path' | 'region' | 'kind' | 'playable'>[],
   row?: string,
   at?: number
 ): Promise<boolean> {
   if (!items.length) return false;
-  const toMake = items.filter((i) => i.kind === 'video' && !i.playable);
-  const paths = items.map((i) => (toMake.includes(i) ? i.path.replace(/\.[^./]+$/, '.mov') : i.path));
-  for (const it of toMake) {
-    if (!hubUp()) {
-      toast('Making a clip playable needs the content hub', 'warn');
-      return false;
-    }
-    await hubCall('POST', '/api/render', { tool: 'to_hap', args: { video: it.path } }).catch((e) =>
-      toast(`Make playable failed: ${e}`, 'bad')
-    );
-  }
+  if (items.some((i) => i.kind === 'video' && !i.playable)) return importFiles(items.map((i) => i.path), row, at);
   let slots: Slot[];
   try {
-    slots = await call<Slot[]>('deck_slots', { paths });
+    slots = await call<Slot[]>('deck_slots', { paths: items.map((i) => i.path) });
   } catch (e) {
     toast(`Add to deck failed: ${e}`, 'bad');
     return false;
@@ -253,11 +354,92 @@ export async function addToDeck(
       if (!already) putSlot(deck.rows, r, s, at != null ? at + i : undefined);
     });
   });
-  if (ok) {
-    if (toMake.length) toast(`Making ${toMake.length} clip${toMake.length === 1 ? '' : 's'} playable — the slot lights up when the HAP lands`, 'info');
-    for (const p of paths) signal(p, 'deck_add');
-  }
+  if (ok) for (const i of items) signal(i.path, 'deck_add');
   return ok;
+}
+
+let filling = false;
+/** Converted files landed: a slot written before its file existed gets the id +
+ *  fingerprint Relink matches on, and the grid refetches thumbnails. */
+async function fillLanded() {
+  const { doc, missing } = useDecks.getState();
+  if (filling || !doc) return;
+  const bare = new Set<string>();
+  for (const d of doc.decks) {
+    for (const s of Object.values(d.rows).flat()) if (s && !s.fp && !missing.has(s.path)) bare.add(s.path);
+  }
+  if (!bare.size) return;
+  filling = true;
+  try {
+    const fresh = await call<Slot[]>('deck_slots', { paths: [...bare] });
+    const byPath = new Map(fresh.filter(Boolean).map((s) => [s!.path, s!]));
+    await editDecks((d) => {
+      for (const deck of d.decks) {
+        for (const slot of Object.values(deck.rows).flat()) {
+          const f = slot && byPath.get(slot.path);
+          if (slot && f) {
+            slot.id = f.id;
+            slot.fp = f.fp;
+          }
+        }
+      }
+    });
+    useDecks.setState((s) => ({ indexed: s.indexed + 1 }));
+  } catch (e) {
+    console.warn('deck slots:', e);
+  } finally {
+    filling = false;
+  }
+}
+
+/** A conversion failed: try the slot's source again. */
+export function retryConversion(source: string) {
+  return importFiles([source]);
+}
+
+// ---------- per-clip settings ----------
+
+const settingWrites = new Map<string, { patch: ClipSettings; replace: boolean; timer: number }>();
+
+function findSlot(deck: Deck, path: string): { row: string; slot: NonNullable<Slot> } | null {
+  for (const [row, ss] of Object.entries(deck.rows)) {
+    const slot = ss.find((s) => s?.path === path);
+    if (slot) return { row, slot };
+  }
+  return null;
+}
+
+/** Change a clip's settings in the active deck. Instant on screen and on DESIGN
+ *  when it plays there; the file write trails a slider drag. `replace` swaps the
+ *  whole set (Reset), anything else merges. */
+export function updateClipSettings(path: string, patch: ClipSettings, replace = false) {
+  const merge = (cur: ClipSettings | undefined) => (replace ? { ...patch } : { ...cur, ...patch });
+  const doc = useDecks.getState().doc;
+  if (!doc) return;
+  const next = structuredClone(doc);
+  const deck = activeDeck(next);
+  const hit = deck && findSlot(deck, path);
+  if (!hit) return;
+  hit.slot.settings = merge(hit.slot.settings);
+  useDecks.setState({ doc: next });
+  if (hit.row !== UNASSIGNED) applyClipSettings(path, hit.row, hit.slot.settings);
+
+  const pending = settingWrites.get(path);
+  if (pending) window.clearTimeout(pending.timer);
+  const all = replace ? { ...patch } : { ...pending?.patch, ...patch };
+  const whole = replace || !!pending?.replace;
+  settingWrites.set(path, {
+    patch: all,
+    replace: whole,
+    timer: window.setTimeout(() => {
+      settingWrites.delete(path);
+      void editDecks((d) => {
+        const a = activeDeck(d);
+        const h = a && findSlot(a, path);
+        if (h) h.slot.settings = whole ? { ...all } : { ...h.slot.settings, ...all };
+      });
+    }, 250),
+  });
 }
 
 /** Drag a slot to another row / position in the same deck. */
@@ -265,23 +447,20 @@ export function moveSlot(path: string, row: string, at?: number) {
   return editDecks((d) => {
     const deck = activeDeck(d);
     if (!deck) return;
-    let slot: Slot = null;
-    for (const ss of Object.values(deck.rows)) {
-      const i = ss.findIndex((s) => s?.path === path);
-      if (i >= 0) {
-        slot = ss[i];
-        ss[i] = null;
-      }
-    }
+    const slot = takeSlot(deck, path);
     if (!slot) return;
-    for (const r of Object.keys(deck.rows)) {
-      while (deck.rows[r].length && deck.rows[r][deck.rows[r].length - 1] == null) deck.rows[r].pop();
-    }
+    trimRows(deck);
     putSlot(deck.rows, row, slot, at);
   });
 }
 
+/** Off the deck means off DESIGN too: a clip still playing here would have no
+ *  tile left to stop it from. The wall follows at TAKE, like any stop. */
 export function removeSlot(path: string) {
+  const held = activeDeck(useDecks.getState().doc)?.rows ?? {};
+  for (const [row, slots] of Object.entries(held)) {
+    if (slots.some((s) => s?.path === path)) stopClip(row, path);
+  }
   return editDecks((d) => {
     const deck = activeDeck(d);
     if (!deck) return;

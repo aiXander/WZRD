@@ -179,6 +179,8 @@ export function DebugRoute() {
                       ? 'bg-emerald-500/20 text-emerald-300'
                       : h.probe.band === 'yellow'
                       ? 'bg-amber-500/20 text-amber-300'
+                      : h.probe.band === 'orange'
+                      ? 'bg-orange-700/30 text-orange-400'
                       : 'bg-red-500/20 text-red-300')
                   }
                   title={h.probe.verdicts
@@ -201,7 +203,7 @@ export function DebugRoute() {
         </div>
       </Panel>
 
-      <Panel title="Pre-flight probe thresholds" defaultOpen>
+      <Panel title="Effect cost thresholds" defaultOpen>
         <ProbeThresholdsPanel />
       </Panel>
 
@@ -268,13 +270,13 @@ export function DebugRoute() {
   );
 }
 
-/// §5.6 — venue-level probe thresholds A < B (predicted full-res p95, ms).
-/// Persisted engine-side in the session sidecar; frame budget @60 Hz is
-/// 16.6 ms. Green < A, yellow A..B (flagged, still enters design), red > B
-/// (refused entry).
+/// §5.6 — venue-level cost thresholds A < B < limit (predicted full-res p95,
+/// ms), each effect judged alone. Persisted engine-side in the session sidecar.
+/// Green < A, yellow A..B, orange B..limit (all allowed), red > limit (refused).
 function ProbeThresholdsPanel() {
   const [a, setA] = useState<string>('');
   const [b, setB] = useState<string>('');
+  const [limit, setLimit] = useState<string>('');
   const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
@@ -282,6 +284,7 @@ function ProbeThresholdsPanel() {
       .then((t) => {
         setA(String(t.a_ms));
         setB(String(t.b_ms));
+        setLimit(String(t.limit_ms));
       })
       .catch((e) => setStatus(String(e)));
   }, []);
@@ -289,14 +292,16 @@ function ProbeThresholdsPanel() {
   function save() {
     const aMs = parseFloat(a);
     const bMs = parseFloat(b);
-    if (!isFinite(aMs) || !isFinite(bMs)) {
+    const limitMs = parseFloat(limit);
+    if (!isFinite(aMs) || !isFinite(bMs) || !isFinite(limitMs)) {
       setStatus('thresholds must be numbers');
       return;
     }
-    probeSetThresholds(aMs, bMs)
+    probeSetThresholds(aMs, bMs, limitMs)
       .then((t) => {
         setA(String(t.a_ms));
         setB(String(t.b_ms));
+        setLimit(String(t.limit_ms));
         setStatus('saved (persists in session.json)');
       })
       .catch((e) => setStatus(String(e)));
@@ -314,11 +319,20 @@ function ProbeThresholdsPanel() {
         <span className="text-fg3">ms</span>
       </label>
       <label className="flex items-center gap-1.5">
-        <span className="text-fg3">B (red above)</span>
+        <span className="text-fg3">B (orange from)</span>
         <input
           className="w-16 bg-bg border border-line2 rounded px-1.5 py-0.5 font-mono"
           value={b}
           onChange={(e) => setB(e.target.value)}
+        />
+        <span className="text-fg3">ms</span>
+      </label>
+      <label className="flex items-center gap-1.5">
+        <span className="text-fg3">Limit (refused above)</span>
+        <input
+          className="w-16 bg-bg border border-line2 rounded px-1.5 py-0.5 font-mono"
+          value={limit}
+          onChange={(e) => setLimit(e.target.value)}
         />
         <span className="text-fg3">ms</span>
       </label>

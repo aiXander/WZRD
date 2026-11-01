@@ -1,0 +1,341 @@
+// surfaceWarp — the surface's own photo, warped, projected back onto the surface,
+// so the wall itself seems to move. Library effect. Audio: `play` does it.
+//
+// The photo binds by itself (`"default": "surface"` in the descriptor: the pack's
+// lit crop, whole canvas, frame for frame with the wall). An `image` param in the
+// scene overrides it (the inspector's Dark, or a clip via an agent); on a clip set
+// `compensate` to 0, it only means something against a photo of the wall.
+//
+// What sells it is `compensate`. A wall lit by a projector shows reflectance ×
+// light, and the lit photo *is* that reflectance (the wall under white light).
+// Projecting the warped photo straight shows the real wall's static detail
+// multiplied with the moving copy: two walls, one of them refusing to move.
+// Projecting warped ÷ rest cancels the real detail wherever the projector has the
+// headroom, leaving only the moved one: at rest that ratio is a flat flood, and any
+// visible detail comes from the warp alone.
+//
+// One signal (`play`) moves one displacement field (`warp`). The field is in
+// aspect-correct canvas-height units, so `amount` is roughly the peak travel as a
+// fraction of the canvas height. All clocks are stateless: a hit's progress comes
+// from the onset envelope itself (1 − envelope), so nothing here needs last frame.
+
+// The one place this effect reads its image.
+fn fx_in(uv: vec2<f32>) -> vec4<f32> {
+    return sample_image(uv);
+}
+
+const TAU: f32 = 6.2831853;
+
+// Mirror-repeats inside the image's box, so a warp never pulls in a black seam.
+fn read_base(uv: vec2<f32>) -> vec3<f32> {
+    let b = layer.image_box;
+    let size = max(b.zw - b.xy, vec2<f32>(1e-6));
+    let l = (uv - b.xy) / size;
+    let m = 1.0 - abs(fract(l * 0.5) * 2.0 - 1.0);
+    return fx_in(b.xy + m * size).rgb;
+}
+
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn hash1(x: f32) -> f32 {
+    return fract(sin(x * 127.1 + 311.7) * 43758.5453);
+}
+
+fn hash3(p: vec3<f32>) -> f32 {
+    var q = fract(p * 0.1031);
+    q += dot(q, q.zyx + 31.32);
+    return fract((q.x + q.y) * q.z);
+}
+
+// Smooth value noise in [-1, 1].
+fn noise1(x: f32) -> f32 {
+    let i = floor(x);
+    let f = x - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(hash1(i), hash1(i + 1.0), u) * 2.0 - 1.0;
+}
+
+fn noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let z0 = mix(
+        mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x),
+        mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x), u.y);
+    let z1 = mix(
+        mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x),
+        mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x), u.y);
+    return mix(z0, z1, u.z) * 2.0 - 1.0;
+}
+
+fn rotate(p: vec2<f32>, a: f32) -> vec2<f32> {
+    let c = cos(a);
+    let s = sin(a);
+    return vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
+}
+
+struct Play {
+    phi: f32,   // animation angle; fields use it in whole multiples, so a loop closes
+    env: f32,   // 0..1 how much of the warp is on right now
+    pose: f32,  // -1..1 for warps with one shape (bulge, zoom, swirl): which way, how far
+    pump: f32,  // 0..1 the same for warps that only go one way (melt)
+    prog: f32,  // 0..1 progress since the last hit
+    shot: bool, // this frame is a one-shot: ripple sends one ring out instead of a train
+};
+
+fn pick3(i: i32, a: f32, b: f32, c: f32) -> f32 {
+    if (i <= 0) { return a; }
+    if (i == 1) { return b; }
+    return c;
+}
+
+fn play_signal(mode: i32, speed: f32, band: i32, decay: f32, seed: f32) -> Play {
+    let bars = state.time * state.bpm / 240.0;
+    let level = pick3(band, state.audio_low, state.audio_mid, state.audio_high);
+    let onset = pick3(band, state.onset_low, state.onset_mid, state.onset_high);
+    var out = Play(0.0, 1.0, 1.0, 1.0, 0.0, false);
+    let loop_phi = TAU * (bars * speed + seed);
+    switch mode {
+        // Auto: free-running and irregular, the tempo wanders and the depth swells.
+        case 0 {
+            let t = bars * speed;
+            out.phi = loop_phi + 1.6 * noise1(t * 0.31 + seed * 37.0);
+            out.env = 0.65 + 0.35 * noise1(t * 0.53 + seed * 53.0 + 9.0);
+            out.pose = noise1(t * 1.1 + seed * 71.0 + 23.0);
+            out.pump = 0.5 + 0.5 * out.pose;
+        }
+        // Loop: exact and periodic, `speed` cycles per bar.
+        case 1 {
+            out.phi = loop_phi;
+            out.pose = sin(loop_phi);
+            out.pump = 0.5 + 0.5 * out.pose;
+        }
+        // Beat: a hit on the musical grid, `speed` hits per bar. Needs no audio.
+        case 2 {
+            let p = fract(bars * speed + seed);
+            out.env = exp(-p * 5.0 / max(decay, 0.05));
+            out.phi = TAU * 1.5 * (1.0 - out.env);
+            out.pose = out.env;
+            out.pump = out.env;
+            out.prog = 1.0 - out.env;
+            out.shot = true;
+        }
+        // Audio: depth follows the band's level, the field keeps drifting at `speed`.
+        case 3 {
+            out.phi = loop_phi;
+            out.env = level;
+            out.pose = level;
+            out.pump = level;
+        }
+        // Hit: each onset fires it, and it dies away over `decay`. Raising the
+        // envelope to 1/decay stretches its time constant, statelessly.
+        case 4 {
+            out.env = pow(max(onset, 1e-4), (1.0 + seed * 2.0) / max(decay, 0.05));
+            if (onset <= 0.0) { out.env = 0.0; }
+            out.phi = TAU * 1.5 * (1.0 - out.env);
+            out.pose = out.env;
+            out.pump = out.env;
+            out.prog = 1.0 - out.env;
+            out.shot = true;
+        }
+        // Manual: `amount` is the fader, ride it by hand. `speed` still drifts the field.
+        default {
+            out.phi = loop_phi;
+        }
+    }
+    return out;
+}
+
+// Displacement in canvas-height units. `p` is centred on the warp's centre,
+// `fh` the height of its frame (the canvas, or one region), `n` the `angle` direction.
+fn field(warp: i32, p: vec2<f32>, pl: Play, amount: f32, scale: f32, fh: f32, n: vec2<f32>, lum: f32) -> vec2<f32> {
+    let side = vec2<f32>(-n.y, n.x);
+    let r = length(p);
+    let radius = 0.55 * fh / scale;
+    let q = p / radius;
+    let blob = exp(-dot(q, q));
+    switch warp {
+        // Bulge: swells toward you around the centre. Peak of q·e^(-q²) is 0.43.
+        case 0 {
+            return -q * blob * pl.pose * amount * 2.33;
+        }
+        // Zoom: the whole frame scales around the centre.
+        case 1 {
+            return -p / (fh * 0.5) * pl.pose * amount;
+        }
+        // Swirl: twists around the centre, fading outward.
+        case 2 {
+            return rotate(p, pl.pose * amount * 8.0 * blob) - p;
+        }
+        // Wobble: jelly, two crossed pairs of sines.
+        case 3 {
+            let f = TAU * scale;
+            let dx = sin(p.y * f + pl.phi) + 0.5 * sin(p.y * f * 1.7 - pl.phi * 2.0 + 1.3);
+            let dy = cos(p.x * f * 1.3 - pl.phi + 0.7) + 0.5 * sin(p.x * f * 2.1 + pl.phi * 2.0);
+            return vec2<f32>(dx, dy) * 0.67 * amount * pl.env;
+        }
+        // Wave: a sine travelling along `angle`, displacing across it.
+        case 4 {
+            return side * sin(dot(p, n) * TAU * scale * 1.5 - pl.phi) * amount * pl.env;
+        }
+        // Ripple: rings from the centre. A hit sends one ring out; otherwise a train.
+        case 5 {
+            // p / (r + 0.08): the rings' direction fades out at the very centre, no pinch.
+            let u = p / (r + 0.08);
+            if (pl.shot) {
+                let x = (r - pl.prog * 1.5 * fh) * scale;
+                return u * sin(x * 28.0) * exp(-x * x * 40.0) * amount * 1.2 * pl.env;
+            }
+            return u * sin(r * TAU * scale * 3.0 - pl.phi) / (1.0 + 2.0 * r) * amount * 0.7 * pl.env;
+        }
+        // Liquid: drifting smooth noise. The orbit in noise space closes the loop.
+        case 6 {
+            let o = vec2<f32>(cos(pl.phi), sin(pl.phi)) * 0.45;
+            let w = vec3<f32>(p * scale * 2.2 + o, 0.5 * sin(pl.phi));
+            let d = vec2<f32>(noise3(w), noise3(w + vec3<f32>(41.7, 13.3, 7.1)));
+            return d * 1.5 * amount * pl.env;
+        }
+        // Melt: columns slide along the drip direction (down at `angle` 0), more at the far end.
+        case 7 {
+            let col = dot(p, n) * scale * 7.0;
+            let h = 0.5 + 0.5 * (noise1(col) * 0.65 + noise1(col * 2.9 + 11.0) * 0.35);
+            let along = clamp(dot(p, side) / fh + 0.5, 0.0, 1.0);
+            return -side * h * h * (0.3 + 0.7 * along) * pl.pump * amount * 4.0;
+        }
+        // Slices: bands across the surface slide along `angle`, each at its own phase.
+        case 8 {
+            let band = floor(dot(p, side) * scale * 12.0);
+            let h = hash1(band + 0.37);
+            let shift = sin(pl.phi + h * TAU) * mix(0.35, 1.0, hash1(band + 7.11));
+            return n * shift * amount * 2.0 * pl.env;
+        }
+        // Blocks: a grid of panels, each pushing in and out around its own centre.
+        case 9 {
+            let cells = scale * 5.0;
+            let cell = floor(p * cells);
+            let h = hash1(cell.x * 13.0 + cell.y * 91.0 + 0.17);
+            let local = p - (cell + 0.5) / cells;
+            let pulse = 0.5 + 0.5 * sin(pl.phi + h * TAU);
+            return -local * clamp(amount * 9.0 * pulse * pl.env, 0.0, 0.9);
+        }
+        // Parallax: brightness as depth, near things slide further. The view orbits;
+        // a hit jolts it along `angle` instead.
+        case 10 {
+            let depth = clamp(sqrt(lum) * 2.0 - 1.0, -1.0, 1.0);
+            var view = vec2<f32>(cos(pl.phi), sin(pl.phi));
+            if (pl.shot) { view = n * pl.pose; }
+            return view * depth * amount * 1.5 * pl.env;
+        }
+        // Shake: the whole surface rattles rigidly, a small turn included. Periodic
+        // sines rather than noise, so a loop still closes.
+        default {
+            let x = sin(pl.phi * 3.0) + 0.5 * sin(pl.phi * 7.0 + 1.0);
+            let y = sin(pl.phi * 4.0 + 2.0) + 0.5 * sin(pl.phi * 9.0);
+            let turn = amount * pl.env * sin(pl.phi * 5.0);
+            return vec2<f32>(x, y) * 0.67 * amount * pl.env + rotate(p, turn) - p;
+        }
+    }
+}
+
+// Luma with the photo's grain gone. Parallax turns luma into travel, so per-pixel
+// noise would scatter the pixels.
+fn blurred_luma(uv: vec2<f32>, aspect: f32) -> f32 {
+    var sum = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let a = f32(i) * TAU / 8.0;
+        let radius = 0.006 + 0.012 * f32(i & 1);
+        sum += luma(read_base(uv + vec2<f32>(cos(a) / aspect, sin(a)) * radius));
+    }
+    return sum / 8.0;
+}
+
+// The base's edit knobs, on the way out, so they shape what the wall receives.
+fn grade(c: vec3<f32>, contrast: f32, saturation: f32, black: f32, gain: f32) -> vec3<f32> {
+    let shaped = pow(max(c, vec3<f32>(0.0)), vec3<f32>(contrast));
+    let coloured = max(mix(vec3<f32>(luma(shaped)), shaped, saturation), vec3<f32>(0.0));
+    let tint = c_param(0u).rgb;
+    let lit = coloured * tint * tint * gain;
+    return max(lit - vec3<f32>(black), vec3<f32>(0.0)) / max(1.0 - black, 0.05);
+}
+
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    let warp = i32(f_param(0u) + 0.5);
+    let amount = f_param(1u);
+    let scale = max(f_param(2u), 0.05);
+    let angle = f_param(3u) / 360.0 * TAU;
+    let centre = vec2<f32>(f_param(4u), f_param(5u));
+    let together = f_param(6u) > 0.5;
+    let pin = f_param(7u);
+    let stagger = f_param(8u);
+    let mode = i32(f_param(9u) + 0.5);
+    let speed = f_param(10u);
+    let band = i32(f_param(11u) + 0.5);
+    let decay = f_param(12u);
+    let shade = f_param(13u);
+    let compensate = f_param(14u);
+    let rest_light = f_param(15u);
+    let contrast = f_param(16u);
+    let saturation = f_param(17u);
+    let black = f_param(18u);
+    let gain = f_param(19u);
+
+    let aspect = state.resolution.x / max(state.resolution.y, 1.0);
+    let pl = play_signal(mode, speed, band, decay, region_seed() * stagger);
+
+    // The frame the warp lives in: the canvas when several regions move as one
+    // surface (so the field runs continuously across their borders), else its region.
+    var frame = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    if (!together || region_count() == 1u) {
+        frame = region_bbox();
+    }
+    let size = max(frame.zw - frame.xy, vec2<f32>(1e-4));
+    let fh = size.y;
+    let p = (uv - (frame.xy + centre * size)) * vec2<f32>(aspect, 1.0);
+
+    let rest = read_base(uv);
+    let lum = luma(rest);
+    var depth_lum = lum;
+    if (warp == 10) {
+        depth_lum = blurred_luma(uv, aspect);
+    }
+    let raw = field(warp, p, pl, amount, scale, fh, vec2<f32>(cos(angle), sin(angle)), depth_lum);
+
+    // Pin: travel fades out toward the frame's edge, so the outline stays attached.
+    var hold = 1.0;
+    if (pin > 0.0) {
+        let e = min(uv - frame.xy, frame.zw - uv) * vec2<f32>(aspect, 1.0);
+        hold = smoothstep(0.0, pin, min(e.x, e.y));
+    }
+
+    // Fake relief: where the warp magnifies the surface reads as closer and brighter,
+    // where it squeezes as a crease. From the unpinned field's slope, or the pin's own
+    // ramp would draw a bevel around the frame. Stay in uniform control flow up to
+    // here (no early return): the derivatives need it.
+    let spread = (dpdx(raw.x) + dpdy(raw.y)) * state.resolution.y;
+    let relief = clamp(1.0 - shade * hold * spread, 0.35, 2.0);
+
+    let src = uv + raw * hold / vec2<f32>(aspect, 1.0);
+    var moved = read_base(src);
+    // One region's warp never drags in what's outside it (sky behind a wall): those
+    // reads stay at rest. Across regions moving as one surface it would cut seams.
+    if (!together || region_count() == 1u) {
+        moved = mix(rest, moved, sample_mask(src));
+    }
+
+    // warped ÷ rest, per channel, with a floor tied to luma so a saturated wall
+    // doesn't blow its weak channels up (and a void doesn't divide by nothing).
+    let floor_c = vec3<f32>(0.015 + 0.25 * lum);
+    let flat_rest = rest / max(rest, floor_c);
+    let flat_moved = moved / max(rest, floor_c);
+    let light = grade(mix(moved, flat_moved, compensate), contrast, saturation, black, gain) * relief;
+    let idle = grade(mix(rest, flat_rest, compensate), contrast, saturation, black, gain);
+
+    // `rest_light` 0: only what the warp changed gets light (a still wall stays dark).
+    // 1: the whole surface stays lit. Either way rolled off, never clipped, hue kept.
+    let out = mix(max(light - idle, vec3<f32>(0.0)), light, rest_light);
+    let peak = max(max(out.r, out.g), out.b);
+    let final_c = out / max(1.0, peak);
+    return vec4<f32>(final_c, min(peak, 1.0)) * mask;
+}

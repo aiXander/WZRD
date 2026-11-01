@@ -184,6 +184,21 @@ pub fn roots() -> Result<Value, String> {
     Ok(Value::Array(out))
 }
 
+/// `roots()` for the webview: flags the projects root, which the hub refuses
+/// to remove, so Studio offers no remove button on it.
+fn roots_for_ui(app: &AppHandle) -> Result<Value, String> {
+    let projects = crate::projects::projects_root(app);
+    let mut out = roots()?;
+    if let Value::Array(rs) = &mut out {
+        for r in rs {
+            if r.get("path").and_then(Value::as_str).is_some_and(|p| Path::new(p) == projects) {
+                r["projects"] = json!(true);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// One render, shaped like the hub's `/api/library/item`: the render row,
 /// its L2 `record`, and every file that carries its id.
 pub fn record(id: &str) -> Result<Value, String> {
@@ -413,6 +428,37 @@ pub fn file_allowed(app: &AppHandle, path: &Path) -> bool {
     allowed_dirs(Some(projects_root)).iter().any(|d| path.starts_with(d))
 }
 
+/// Hand a library file or folder to the OS: its default app (a folder: the
+/// file browser), or with `reveal` the file browser with it selected.
+fn open_in_os(app: &AppHandle, path: &str, reveal: bool) -> Result<Value, String> {
+    let p = Path::new(path);
+    if !file_allowed(app, p) {
+        return Err(format!("{path} is outside the library"));
+    }
+    if !p.exists() {
+        return Err(format!("{path} no longer exists"));
+    }
+    // `open` / `xdg-open` return at once: the launched app outlives this call.
+    #[cfg(target_os = "macos")]
+    let status = {
+        let mut c = std::process::Command::new("open");
+        if reveal {
+            c.arg("-R");
+        }
+        c.arg(p).status()
+    };
+    // xdg-open can't select a file: reveal opens its folder.
+    #[cfg(not(target_os = "macos"))]
+    let status = std::process::Command::new("xdg-open")
+        .arg(if reveal { p.parent().unwrap_or(p) } else { p })
+        .status();
+    match status {
+        Ok(s) if s.success() => Ok(Value::Null),
+        Ok(s) => Err(format!("could not open {path} ({s})")),
+        Err(e) => Err(format!("could not open {path}: {e}")),
+    }
+}
+
 pub fn content_type(path: &Path) -> &'static str {
     match path
         .extension()
@@ -446,7 +492,7 @@ pub async fn library_dir(dir: String) -> Result<Value, String> {
 pub async fn library_roots(app: AppHandle) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         allow_scope(&app);
-        roots()
+        roots_for_ui(&app)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -466,6 +512,13 @@ pub async fn library_tags() -> Result<Value, String> {
         .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn library_open(app: AppHandle, path: String, reveal: bool) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || open_in_os(&app, &path, reveal))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Mirror of `library_dir`'s args for the devport (sync, main thread).
 pub fn devport_dispatch(cmd: &str, a: &Value, app: &AppHandle) -> Option<Result<Value, String>> {
     let s = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
@@ -476,7 +529,7 @@ pub fn devport_dispatch(cmd: &str, a: &Value, app: &AppHandle) -> Option<Result<
         },
         "library_roots" => {
             allow_scope(app);
-            roots()
+            roots_for_ui(app)
         }
         "library_record" => match s("id") {
             Some(id) => record(&id),
@@ -493,6 +546,10 @@ pub fn devport_dispatch(cmd: &str, a: &Value, app: &AppHandle) -> Option<Result<
                 .collect::<Vec<_>>(),
         )
         .map(Value::Array),
+        "library_open" => match s("path") {
+            Some(p) => open_in_os(app, &p, a["reveal"].as_bool().unwrap_or(false)),
+            None => Err("library_open: missing path".into()),
+        },
         _ => return None,
     })
 }

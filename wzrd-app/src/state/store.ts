@@ -103,8 +103,13 @@ export type EffectInput = {
   step?: number | null;
   unit?: string | null;
   widget?: string | null;
+  /** Inspector hints from the descriptor: a named dropdown, a heading above this
+   *  dial, or only show it while another dial has one of these values. */
+  ui?: { options?: string[]; section?: string; show_when?: Record<string, number[]> } | null;
 };
-export type Catalog = Record<string, { kind: string; inputs: EffectInput[] }>;
+/** The cost cue: an effect judged alone. Absent until it has been measured. */
+export type CostBand = 'green' | 'yellow' | 'orange' | 'red';
+export type Catalog = Record<string, { kind: string; description?: string; inputs: EffectInput[]; costBand?: CostBand; costMs?: number }>;
 export type Toast = {
   id: number;
   text: string;

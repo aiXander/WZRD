@@ -44,7 +44,11 @@ export function Monitor() {
   }, [mode, path]);
 
   return (
-    <section className="relative shrink-0 border border-line rounded-lg overflow-hidden" style={{ aspectRatio: '16 / 9' }}>
+    <section
+      data-media-path={path ?? undefined}
+      className="relative shrink-0 border border-line rounded-lg overflow-hidden"
+      style={{ aspectRatio: '16 / 9' }}
+    >
       {mode === 'native' && (
         <NativeSlot id="studio" className="absolute inset-0">
           {err && <div className="absolute bottom-1 left-1 right-1 text-[10px] text-bad bg-black/70 px-1">{err}</div>}

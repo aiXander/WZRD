@@ -1,5 +1,6 @@
 // Full-window viewer over a list of media (show-setup M1): an image or a
-// looping `<video controls>`. Keys: ← → (and ↑ ↓) step · Esc closes (only
+// looping `<video controls>`. Keys: ← → (and ↑ ↓) step — with `rowStep`, ↑ ↓
+// jump that many items and stop at the ends, like a grid · Esc closes (only
 // the lightbox — a Modal under it stays; modalState's layer stack) · F
 // toggles fit / 1:1 (drag pans at 1:1) · Space = play/pause a video, or,
 // with `compareWith`, hold to flip the blend — unless the caller passes
@@ -30,6 +31,7 @@ export function Lightbox({
   compareWith,
   actions,
   onSpace,
+  rowStep,
 }: {
   items: MediaRef[];
   index: number;
@@ -39,6 +41,8 @@ export function Lightbox({
   actions?: (ref: MediaRef) => React.ReactNode;
   /** Space calls this instead of play/pause / compare-flip. */
   onSpace?: () => void;
+  /** The items are a grid behind this viewer: ↑ ↓ move this many items (one row). */
+  rowStep?: () => number;
 }) {
   useModalLock();
   useEscapeLayer(onClose);
@@ -68,8 +72,8 @@ export function Lightbox({
   }, [m?.path]);
 
   // Latest values for the window listeners (registered once).
-  const st = useRef({ i, n: items.length, onIndex, kind, compare: !!compareWith, onSpace });
-  st.current = { i, n: items.length, onIndex, kind, compare: !!compareWith, onSpace };
+  const st = useRef({ i, n: items.length, onIndex, kind, compare: !!compareWith, onSpace, rowStep });
+  st.current = { i, n: items.length, onIndex, kind, compare: !!compareWith, onSpace, rowStep };
 
   useEffect(() => {
     // The key that opened the viewer (Studio's F / Enter) can still reach
@@ -79,7 +83,12 @@ export function Lightbox({
       if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.repeat || performance.now() - openedAt < 200) return;
       const s = st.current;
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && s.rowStep) {
+        e.preventDefault();
+        const row = s.rowStep();
+        const next = Math.max(0, Math.min(s.n - 1, s.i + (e.key === 'ArrowDown' ? row : -row)));
+        if (next !== s.i) s.onIndex(next);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault();
         const d = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
         if (s.n > 1) s.onIndex((s.i + d + s.n) % s.n);
@@ -192,6 +201,7 @@ export function Lightbox({
         </button>
       </header>
       <div
+        data-media-path={m.path}
         className={'relative flex-1 min-h-0 overflow-hidden flex items-center justify-center p-4 ' + (oneToOne ? 'cursor-grab active:cursor-grabbing' : '')}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}

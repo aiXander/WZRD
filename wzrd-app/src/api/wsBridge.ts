@@ -12,7 +12,7 @@ const WS_URL =
 /** Tauri command → engine method + arg reshaping (camelCase → wire names). */
 const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   pack_info: () => ['pack.info', {}],
-  identity_set: (a) => ['identity.setGroups', { groups: a.groups, labels: a.labels }],
+  identity_set: (a) => ['identity.setGroups', { groups: a.groups, labels: a.labels, feather: a.feather, group_feather: a.groupFeather }],
   scene_get_state: (a) => ['scene.getState', { leg: a.leg ?? null }],
   scene_load: (a) => ['scene.load', { json: a.jsonText }],
   scene_reload: () => ['scene.reload', {}],
@@ -34,7 +34,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
     { bpm: a.bpm ?? null, resync: !!a.resync, sync: !!a.sync, leg: a.leg ?? null },
   ],
   probe_get_thresholds: () => ['probe.getThresholds', {}],
-  probe_set_thresholds: (a) => ['probe.setThresholds', { a_ms: a.aMs, b_ms: a.bMs }],
+  probe_set_thresholds: (a) => ['probe.setThresholds', { a_ms: a.aMs, b_ms: a.bMs, limit_ms: a.limitMs }],
   alignment_get: () => ['alignment.get', {}],
   alignment_set: (a) => [
     'alignment.set',
@@ -100,6 +100,7 @@ const SHELL_COMMANDS = new Set([
   'library_record',
   'library_tags',
   'library_items',
+  'library_open',
   'decks_read',
   'decks_write',
   'deck_slots',

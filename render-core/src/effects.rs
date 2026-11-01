@@ -22,11 +22,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::video::ClipWindow;
 use crate::drivers::{parse_color_value, ScalarValue};
 
 /// Maximum scalar / colour slots the per-layer uniform exposes. Anything
 /// past this is just bytes the GPU never reads.
-pub const MAX_SCALAR_PARAMS: usize = 8;
+pub const MAX_SCALAR_PARAMS: usize = 24;
 pub const MAX_COLOR_PARAMS: usize = 4;
 
 /// Effect-id constants for built-ins — must match the switch in
@@ -50,6 +51,9 @@ pub struct ScalarMeta {
     pub unit: Option<String>,
     /// Widget hint: "slider" | "knob" | "toggle". Advisory only.
     pub widget: Option<String>,
+    /// The descriptor's `ui` blob, passed through `effect.describe` untouched
+    /// (`section`, `options`, `show_when`; docs/reference/effects-library.md).
+    pub ui: Option<Value>,
 }
 
 impl ScalarMeta {
@@ -60,6 +64,7 @@ impl ScalarMeta {
             step: Some(step),
             unit: None,
             widget: Some("slider".into()),
+            ui: None,
         }
     }
 }
@@ -81,7 +86,19 @@ pub enum InputSlot {
     },
     /// Gig plan C5 — a texture input (HAP clip or still) read in WGSL via
     /// `sample_image(uv)`. Takes no uniform slot; at most one per effect.
-    Image { name: String },
+    Image {
+        name: String,
+        /// What it reads when the scene binds nothing.
+        default: Option<ImageDefault>,
+    },
+}
+
+/// A descriptor's `"default"` on an `image` input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageDefault {
+    /// The pack's lit surface photo (its darkened surface if it has none),
+    /// whole canvas, frame for frame with the wall.
+    Surface,
 }
 
 impl InputSlot {
@@ -89,7 +106,7 @@ impl InputSlot {
         match self {
             InputSlot::Scalar { name, .. }
             | InputSlot::Color { name, .. }
-            | InputSlot::Image { name } => name,
+            | InputSlot::Image { name, .. } => name,
         }
     }
 
@@ -110,6 +127,7 @@ impl InputSlot {
                 "step": meta.step,
                 "unit": meta.unit,
                 "widget": meta.widget,
+                "ui": meta.ui,
             }),
             InputSlot::Color {
                 name,
@@ -121,10 +139,10 @@ impl InputSlot {
                 "default": default,
                 "widget": widget,
             }),
-            InputSlot::Image { name } => serde_json::json!({
+            InputSlot::Image { name, default } => serde_json::json!({
                 "name": name,
                 "type": "image",
-                "default": null,
+                "default": default.map(|_| "surface"),
             }),
         }
     }
@@ -136,19 +154,56 @@ pub enum ImagePlacement {
     /// Scaled into each resolved region's padded `source_box` (`bbox`
     /// fallback) — one clip reusable across regions. The C5 default.
     Region,
+    /// The target's tight bounding rectangle (a merged group: the union of
+    /// its members') — the frame for footage not rendered for this surface.
+    Bounds,
     /// Full-canvas image, cut by the mask.
     Canvas,
 }
 
+/// How the image is resized into its placement box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFit {
+    /// Uniform, all of it visible (the D8 default: the inverse of a model's
+    /// cover-crop, so a render lines up with its surface).
+    Contain,
+    /// Uniform, the box fully covered; what overflows is cut.
+    Fill,
+    /// Non-uniform: exactly the box.
+    Stretch,
+    /// Unscaled: one image pixel per canvas pixel.
+    Original,
+}
+
+/// Where the image lands: everything that decides its rect. Plan-build maths
+/// only, so none of it costs anything per frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImagePlace {
+    pub placement: ImagePlacement,
+    pub fit: ImageFit,
+    /// Scale of the fitted rect around its centre.
+    pub zoom: f32,
+    /// Shift of the fitted rect, in units of the placement box.
+    pub pan: [f32; 2],
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
 /// The parsed `image` param of a layer (gig plan C5):
-/// `{ "clip": "<path rel. to scene dir>", "placement"?, "rate"? }`.
+/// `{ "clip": "<path rel. to scene dir>", "placement"?, "fit"?, "rate"?,
+/// "loop"?, "in"?, "out"?, "restart"?, "zoom"?, "pan"?, "flip_h"?, "flip_v"? }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageParam {
     pub clip: String,
-    pub placement: ImagePlacement,
+    pub place: ImagePlace,
     /// Playhead rate (stateless: `(leg time × rate) mod duration`). Ignored
     /// for stills.
     pub rate: f32,
+    /// The part of the clip that plays, and how it repeats.
+    pub window: ClipWindow,
+    /// A newly bound clip starts at its in point instead of joining the
+    /// stateless playhead wherever it is.
+    pub restart: bool,
 }
 
 impl ImageParam {
@@ -156,12 +211,19 @@ impl ImageParam {
         let Value::Object(m) = v else {
             bail!(
                 "image param must be an object {{\"clip\": \"generated/x.mov\", \"placement\"?: \
-                 \"region\"|\"canvas\", \"rate\"?: number}}, got {v}"
+                 \"region\"|\"bounds\"|\"canvas\", \"fit\"?: \"contain\"|\"fill\"|\"stretch\"|\"original\", \
+                 \"rate\"?: number, ...}}, got {v}"
             );
         };
         for k in m.keys() {
-            if !matches!(k.as_str(), "clip" | "placement" | "rate") {
-                bail!("image param has no key {k:?}; expected clip / placement / rate");
+            if !matches!(
+                k.as_str(),
+                "clip" | "placement" | "fit" | "rate" | "loop" | "in" | "out" | "restart" | "zoom" | "pan" | "flip_h" | "flip_v"
+            ) {
+                bail!(
+                    "image param has no key {k:?}; expected clip / placement / fit / rate / loop / in / out / \
+                     restart / zoom / pan / flip_h / flip_v"
+                );
             }
         }
         let clip = match m.get("clip") {
@@ -171,20 +233,62 @@ impl ImageParam {
         let placement = match m.get("placement") {
             None | Some(Value::Null) => ImagePlacement::Region,
             Some(Value::String(s)) if s == "region" => ImagePlacement::Region,
+            Some(Value::String(s)) if s == "bounds" => ImagePlacement::Bounds,
             Some(Value::String(s)) if s == "canvas" => ImagePlacement::Canvas,
-            Some(other) => bail!("image placement must be \"region\" or \"canvas\", got {other}"),
+            Some(other) => bail!("image placement must be \"region\", \"bounds\" or \"canvas\", got {other}"),
         };
-        let rate = match m.get("rate") {
-            None | Some(Value::Null) => 1.0,
-            Some(r) => match r.as_f64() {
-                Some(x) if x.is_finite() => x as f32,
-                _ => bail!("image rate must be a finite number, got {r}"),
-            },
+        let fit = match m.get("fit") {
+            None | Some(Value::Null) => ImageFit::Contain,
+            Some(Value::String(s)) if s == "contain" => ImageFit::Contain,
+            Some(Value::String(s)) if s == "fill" => ImageFit::Fill,
+            Some(Value::String(s)) if s == "stretch" => ImageFit::Stretch,
+            Some(Value::String(s)) if s == "original" => ImageFit::Original,
+            Some(other) => bail!("image fit must be \"contain\", \"fill\", \"stretch\" or \"original\", got {other}"),
+        };
+        let number = |key: &str, default: f64| -> Result<f64> {
+            match m.get(key) {
+                None | Some(Value::Null) => Ok(default),
+                Some(r) => match r.as_f64() {
+                    Some(x) if x.is_finite() => Ok(x),
+                    _ => bail!("image {key} must be a finite number, got {r}"),
+                },
+            }
+        };
+        let flag = |key: &str| -> Result<bool> {
+            match m.get(key) {
+                None | Some(Value::Null) => Ok(false),
+                Some(Value::Bool(b)) => Ok(*b),
+                Some(other) => bail!("image {key} must be true or false, got {other}"),
+            }
+        };
+        let rate = number("rate", 1.0)? as f32;
+        let (start, end) = (number("in", 0.0)?, number("out", 1.0)?);
+        if !(0.0 <= start && start < end && end <= 1.0) {
+            bail!("image in/out must be fractions of the clip with 0 <= in < out <= 1, got {start} / {end}");
+        }
+        let bounce = match m.get("loop") {
+            None | Some(Value::Null) => false,
+            Some(Value::String(s)) if s == "loop" => false,
+            Some(Value::String(s)) if s == "bounce" => true,
+            Some(other) => bail!("image loop must be \"loop\" or \"bounce\", got {other}"),
+        };
+        let zoom = number("zoom", 1.0)? as f32;
+        if zoom <= 0.0 {
+            bail!("image zoom must be above 0, got {zoom}");
+        }
+        let pan = match m.get("pan") {
+            None | Some(Value::Null) => [0.0, 0.0],
+            Some(Value::Array(a)) if a.len() == 2 && a.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)) => {
+                [a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(0.0) as f32]
+            }
+            Some(other) => bail!("image pan must be [x, y] in units of the placement box, got {other}"),
         };
         Ok(Self {
             clip,
-            placement,
+            place: ImagePlace { placement, fit, zoom, pan, flip_h: flag("flip_h")?, flip_v: flag("flip_v")? },
             rate,
+            window: ClipWindow { start, end, bounce },
+            restart: flag("restart")?,
         })
     }
 }
@@ -195,6 +299,9 @@ impl ImageParam {
 #[derive(Debug, Clone)]
 pub struct EffectDef {
     pub name: String,
+    /// The descriptor's one-line blurb, passed through `effect.describe` for
+    /// the operator's effect search. The engine itself never reads it.
+    pub description: Option<String>,
     pub kind: EffectKind,
     pub inputs: Vec<InputSlot>,
     /// Where the effect may emit light — decides whether the compositor
@@ -388,7 +495,7 @@ impl LayerEffect {
                     };
                     colors.push(resolved);
                 }
-                InputSlot::Image { name } => {
+                InputSlot::Image { name, .. } => {
                     if let Some(value) = params_obj.and_then(|m| m.get(name)) {
                         if !value.is_null() {
                             image = Some(
@@ -433,6 +540,8 @@ struct DescriptorFile {
     #[allow(dead_code)]
     name: Option<String>,
     #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
     inputs: Vec<DescriptorInput>,
     /// `"region"` | `"canvas"` — see [`Bounds`]; absent = inferred.
     #[serde(default)]
@@ -458,6 +567,9 @@ struct DescriptorInput {
     unit: Option<String>,
     #[serde(default)]
     widget: Option<String>,
+    /// Inspector hints the engine never reads: `section`, `options`, `show_when`.
+    #[serde(default)]
+    ui: Option<Value>,
 }
 
 impl DescriptorInput {
@@ -478,6 +590,7 @@ impl DescriptorInput {
                         step: self.step,
                         unit: self.unit,
                         widget: self.widget,
+                        ui: self.ui,
                     },
                 })
             }
@@ -493,7 +606,14 @@ impl DescriptorInput {
                     widget: self.widget,
                 })
             }
-            "image" => Ok(InputSlot::Image { name: self.name }),
+            "image" => {
+                let default = match self.default.as_ref().filter(|v| !v.is_null()) {
+                    None => None,
+                    Some(Value::String(s)) if s == "surface" => Some(ImageDefault::Surface),
+                    Some(other) => bail!("image input {:?}: default must be \"surface\", got {other}", self.name),
+                };
+                Ok(InputSlot::Image { name: self.name, default })
+            }
             other => bail!("unsupported input type {other:?} for {:?}", self.name),
         }
     }
@@ -691,6 +811,7 @@ impl EffectRegistry {
         let bounds = Bounds::resolve(spec.bounds.as_deref(), &spec.wgsl)?;
         Ok(EffectDef {
             name: spec.name.clone().unwrap_or_else(|| pipeline_key.clone()),
+            description: None,
             kind: EffectKind::User {
                 pipeline_key,
                 wgsl: spec.wgsl.clone(),
@@ -723,6 +844,7 @@ pub struct InlineEffectSpec {
 fn describe_def(def: &EffectDef) -> Value {
     serde_json::json!({
         "name": def.name,
+        "description": def.description,
         "kind": match def.kind {
             EffectKind::BuiltIn { .. } => "builtin",
             EffectKind::User { .. } => "user",
@@ -761,19 +883,20 @@ fn combined_mtime(shader: &Path, descriptor: &Path) -> Option<SystemTime> {
 fn load_user_effect(name: &str, shader_path: &Path, descriptor_path: &Path) -> Result<EffectDef> {
     let wgsl = fs::read_to_string(shader_path)
         .with_context(|| format!("reading {}", shader_path.display()))?;
-    let (inputs, declared_bounds) = if descriptor_path.exists() {
+    let (inputs, declared_bounds, description) = if descriptor_path.exists() {
         let raw = fs::read_to_string(descriptor_path)
             .with_context(|| format!("reading {}", descriptor_path.display()))?;
         let parsed: DescriptorFile = serde_json::from_str(&raw)
             .with_context(|| format!("parsing {}", descriptor_path.display()))?;
-        (parse_inputs(parsed.inputs)?, parsed.bounds)
+        (parse_inputs(parsed.inputs)?, parsed.bounds, parsed.description)
     } else {
-        (Vec::new(), None)
+        (Vec::new(), None, None)
     };
     let bounds = Bounds::resolve(declared_bounds.as_deref(), &wgsl)
         .with_context(|| format!("{}", descriptor_path.display()))?;
     Ok(EffectDef {
         name: name.to_string(),
+        description,
         kind: EffectKind::User {
             // Content-derived (§5.6): an edit yields a fresh key, so the
             // old pipeline survives in the cache for the live leg.
@@ -798,12 +921,14 @@ fn built_in_defs() -> Vec<EffectDef> {
     vec![
         EffectDef {
             name: "tint".into(),
+            description: None,
             kind: EffectKind::BuiltIn { effect_id: TINT },
             bounds: Bounds::Region,
             inputs: vec![color("color", [1.0, 1.0, 1.0, 1.0])],
         },
         EffectDef {
             name: "hueCycle".into(),
+            description: None,
             kind: EffectKind::BuiltIn { effect_id: HUE_CYCLE },
             bounds: Bounds::Region,
             // params_f[0] = phase (driver-supplied, typically clock.bars / clock.phase),
@@ -822,6 +947,7 @@ fn built_in_defs() -> Vec<EffectDef> {
         },
         EffectDef {
             name: "flash".into(),
+            description: None,
             kind: EffectKind::BuiltIn { effect_id: FLASH },
             bounds: Bounds::Region,
             // params_f[0] = envelope (typically audio.onset),
@@ -843,6 +969,7 @@ fn built_in_defs() -> Vec<EffectDef> {
         },
         EffectDef {
             name: "wobble".into(),
+            description: None,
             kind: EffectKind::BuiltIn { effect_id: WOBBLE },
             // Reads the mask at a displaced uv: its edge leaves the region.
             bounds: Bounds::Canvas,
@@ -874,6 +1001,7 @@ fn built_in_defs() -> Vec<EffectDef> {
         },
         EffectDef {
             name: "videoClip".into(),
+            description: None,
             kind: EffectKind::BuiltIn { effect_id: VIDEO_CLIP },
             bounds: Bounds::Region,
             // C5 reference clip player: the `image` input (HAP clip or still)
@@ -881,6 +1009,7 @@ fn built_in_defs() -> Vec<EffectDef> {
             inputs: vec![
                 InputSlot::Image {
                     name: "image".into(),
+                    default: None,
                 },
                 InputSlot::Scalar {
                     name: "gain".into(),
@@ -950,6 +1079,23 @@ mod tests {
         assert!(r.describe(Some("nope")).is_err());
     }
 
+    /// The operator's effect search reads this; nothing errors if it goes missing.
+    #[test]
+    fn describe_carries_the_descriptor_description() {
+        let dir = std::env::temp_dir().join(format!("wzrd_fx_about_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("glow")).unwrap();
+        fs::write(
+            dir.join("glow/shader.wgsl"),
+            "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(mask); }",
+        )
+        .unwrap();
+        fs::write(dir.join("glow/descriptor.json"), r#"{"description": "Soft halo", "inputs": []}"#).unwrap();
+        let r = EffectRegistry::new(Some(dir.clone()));
+        assert_eq!(r.describe(Some("glow")).unwrap()["description"], "Soft halo");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn removed_or_renamed_effect_leaves_catalog_but_stays_resolvable() {
         let dir = std::env::temp_dir().join(format!("wzrd_fx_gone_{}", std::process::id()));
@@ -996,7 +1142,9 @@ mod tests {
         .unwrap();
         let img = b.image.unwrap();
         assert_eq!(img.clip, "generated/a.mov");
-        assert_eq!(img.placement, ImagePlacement::Region); // C5 default
+        assert_eq!(img.place.placement, ImagePlacement::Region); // C5 default
+        assert_eq!(img.place.fit, ImageFit::Contain);
+        assert_eq!((img.window, img.restart), (ClipWindow::FULL, false));
         assert_eq!(img.rate, 1.0);
         assert_eq!(b.scalars.len(), 1); // the image takes no uniform slot
 
@@ -1006,7 +1154,7 @@ mod tests {
         )
         .unwrap();
         let img = b.image.unwrap();
-        assert_eq!((img.placement, img.rate), (ImagePlacement::Canvas, -0.5));
+        assert_eq!((img.place.placement, img.rate), (ImagePlacement::Canvas, -0.5));
 
         assert!(LayerEffect::from_params(def.clone(), &json!({})).unwrap().image.is_none());
         for bad in [
@@ -1024,7 +1172,7 @@ mod tests {
         let one: Vec<DescriptorInput> =
             serde_json::from_value(json!([{ "name": "image", "type": "image" }])).unwrap();
         let slots = parse_inputs(one).unwrap();
-        assert!(matches!(&slots[0], InputSlot::Image { name } if name == "image"));
+        assert!(matches!(&slots[0], InputSlot::Image { name, .. } if name == "image"));
         assert_eq!(slots[0].describe()["type"], "image");
         let two: Vec<DescriptorInput> = serde_json::from_value(json!([
             { "name": "a", "type": "image" },

@@ -13,9 +13,19 @@
 // incoming render) onto a row / slot to file it there; ✕ on hover removes
 // it from the deck (the file stays). A slot whose file is gone shows ⚠ —
 // click it (or "Relink missing" in the project menu) to find it again (D3).
+//
+// Finder files dropped on a row (or a slot of it) import there: anything not
+// playable converts to HAP beside its source, a batch fills consecutive slots.
+// The slot shows "converting" until its file lands. Right-click a slot for the
+// clip's own settings (`ClipSettingsPanel.tsx`).
+//
+// Perform shows a plain row label. Prepare passes `header`, which makes the label
+// the room's list of targets and layers (`TargetHeader.tsx`), and `after`, its
+// row for layers that have no target.
 
-import { useEffect, useMemo, useState } from 'react';
-import { libraryIncoming, libraryItems, mediaUrl, type LibraryItem } from '../api/hub';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { libraryIncoming, libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
+import type { PackInfo } from '../api/ipc';
 import { bindClip, clipsByTarget, stopClip } from '../state/clips';
 import {
   UNASSIGNED,
@@ -24,22 +34,27 @@ import {
   addToDeck,
   createDeck,
   deleteDeck,
+  importFiles,
+  loadDecks,
   moveDeck,
   moveSlot,
   relinkMissing,
   removeSlot,
   renameDeck,
+  retryConversion,
   rowFor,
   setActive,
   useDecks,
   useDecksLivePoll,
   type Slot,
 } from '../state/decks';
-import { showName, useHub } from '../state/hub';
+import { showName, useHub, useJobsFeed } from '../state/hub';
 import { getMask, useMaskVersion } from '../state/masks';
 import { groupTarget, hueForIndex, prettify, regionName, targetGroup, targetName } from '../state/scene';
 import { useStore } from '../state/store';
 import { startPathDrag, usePathDrop } from '../ui/media/pathDrag';
+import { useFileDrop, type DropPoint } from '../ui/media/useFileDrop';
+import { ClipSettingsPanel } from './ClipSettingsPanel';
 import { GroupChip } from './LayerStack';
 
 // Drags are pointer events (pathDrag.ts): HTML5 drops never reach the page in
@@ -59,10 +74,57 @@ function useSlotDrop(row: string, at?: number) {
   );
 }
 
-type Row = { id: string; label: string; hue: number | null; members?: string[] };
+export type Row = { id: string; label: string; hue: number | null; members?: string[] };
+/** Replaces a row's label: `width` px wide, also the incoming strip's label width. */
+export type RowHeader = { width: number; render: (row: Row) => React.ReactNode };
 type SlotInfo = Partial<LibraryItem> & { path: string; exists?: boolean };
 
-export function ClipGrid({ compact = false }: { compact?: boolean }) {
+/** What's under a Finder drag: the deck row and slot (hit-tested, so a hidden
+ *  room's grid never matches), or `row: null` for the grid off any row. */
+function fileTarget(at: DropPoint | null): { row: string | null; at: number | null } | null {
+  const el = at && document.elementFromPoint(at.x, at.y);
+  if (!el?.closest('[data-deck-grid]')) return null;
+  const slot = el.closest<HTMLElement>('[data-deck-slot]')?.dataset.deckSlot;
+  return {
+    row: el.closest<HTMLElement>('[data-deck-row]')?.dataset.deckRow ?? null,
+    at: slot != null ? Number(slot) : null,
+  };
+}
+
+/** Finder files onto the deck grid. The stack in `useFileDrop` lets a dialog's
+ *  own drop zone win over the grid behind it. */
+function useDeckFileDrop() {
+  useFileDrop(
+    (paths, at) => {
+      useDecks.setState({ fileOver: null });
+      const t = fileTarget(at);
+      // Off the grid is no drop; on the grid off a row, each file finds its own.
+      if (t) void importFiles(paths, t.row ?? undefined, t.at ?? undefined);
+    },
+    true,
+    (at) => {
+      const next = fileTarget(at);
+      const cur = useDecks.getState().fileOver;
+      if (next?.row !== cur?.row || next?.at !== cur?.at) useDecks.setState({ fileOver: next });
+    }
+  );
+}
+
+/** The newest conversion writing each file, for its slot's "converting" state. */
+function useConversions(): Record<string, Job> {
+  const jobs = useHub((s) => s.jobs);
+  return useMemo(() => {
+    const out: Record<string, Job> = {};
+    // Newest first: the first job seen for a file is the one that counts.
+    for (const j of jobs) {
+      const clip = j.tool === 'to_hap' ? j.args?.out : null;
+      if (typeof clip === 'string' && !out[clip]) out[clip] = j;
+    }
+    return out;
+  }, [jobs]);
+}
+
+export function ClipGrid({ compact = false, header, after }: { compact?: boolean; header?: RowHeader; after?: React.ReactNode }) {
   const pack = useStore((s) => s.pack);
   const designJson = useStore((s) => s.sceneJson);
   const liveJson = useStore((s) => s.liveSceneJson);
@@ -71,8 +133,13 @@ export function ClipGrid({ compact = false }: { compact?: boolean }) {
   const error = useDecks((s) => s.error);
   useDecksLivePoll();
   useMaskVersion();
+  useJobsFeed();
+  useDeckFileDrop();
   const deck = activeDeck(doc);
   const info = useSlotInfo(doc);
+  const conversions = useConversions();
+  const fileOverGrid = useDecks((s) => s.fileOver != null);
+  const fileOffRow = useDecks((s) => s.fileOver != null && s.fileOver.row == null);
 
   const design = useMemo(() => absMap(clipsByTarget(designJson)), [designJson]);
   const live = useMemo(() => absMap(clipsByTarget(liveJson)), [liveJson]);
@@ -92,13 +159,18 @@ export function ClipGrid({ compact = false }: { compact?: boolean }) {
 
   const inDeck = new Set(Object.values(deck.rows).flatMap((ss) => ss.filter(Boolean).map((s) => s!.path)));
   return (
-    <div className="flex flex-col min-h-0 h-full">
+    <div data-deck-grid="" className={'relative flex flex-col min-h-0 h-full' + (fileOverGrid ? ' ring-1 ring-inset ring-deck/50' : '')}>
+      {fileOffRow && (
+        <div className="absolute right-2 bottom-2 z-10 px-2 py-1 rounded-md bg-raised border border-line2 text-[10px] text-fg2 pointer-events-none">
+          Drop on a row to aim it. Here, each file goes to the row it was made for, else Unassigned.
+        </div>
+      )}
       <DeckTabs compact={compact} />
-      <Incoming compact={compact} inDeck={inDeck} />
+      <Incoming compact={compact} inDeck={inDeck} labelWidth={header?.width} />
       <div className="flex-1 min-h-0 overflow-auto">
         {inDeck.size === 0 && (
           <div className="px-3 py-2 text-[11px] text-fg3 leading-snug">
-            This deck is empty. Add renders from Studio (“+ Deck”) or drag one in from the incoming strip.
+            This deck is empty. Drop video files from Finder onto a row, add renders from Studio (“+ Deck”), or drag one in from the incoming strip.
           </div>
         )}
         {rows.map((row) => {
@@ -111,12 +183,15 @@ export function ClipGrid({ compact = false }: { compact?: boolean }) {
               slots={slots}
               info={info}
               missing={missing}
+              conversions={conversions}
               compact={compact}
+              header={header}
               designClips={design[row.id] ?? []}
               liveClips={live[row.id] ?? []}
             />
           );
         })}
+        {after}
       </div>
     </div>
   );
@@ -132,7 +207,16 @@ function useSlotInfo(doc: ReturnType<typeof useDecks.getState>['doc']): Record<s
   const indexed = useDecks((s) => s.indexed);
   const key = useMemo(() => {
     const paths = new Set<string>();
-    doc?.decks.forEach((d) => Object.values(d.rows).forEach((ss) => ss.forEach((s) => s && paths.add(s.path))));
+    doc?.decks.forEach((d) =>
+      Object.values(d.rows).forEach((ss) =>
+        ss.forEach((s) => {
+          if (!s) return;
+          paths.add(s.path);
+          // The source's thumbnail stands in until its HAP lands.
+          if (s.source) paths.add(s.source);
+        })
+      )
+    );
     return [...paths].sort().join('\n');
   }, [doc]);
   useEffect(() => {
@@ -249,7 +333,7 @@ function DeckTab({ name, index, className, children }: { name: string; index: nu
 /** The newest playable renders made for this show that aren't in the
  *  active deck yet. Click = add to the deck (in its region's row) and play
  *  it there on DESIGN; drag = file it on a row of your choice. */
-function Incoming({ compact, inDeck }: { compact: boolean; inDeck: Set<string> }) {
+function Incoming({ compact, inDeck, labelWidth }: { compact: boolean; inDeck: Set<string>; labelWidth?: number }) {
   const up = useHub((s) => s.status?.state === 'up');
   const pack = useStore((s) => s.pack);
   const project = useStore((s) => s.project?.dir);
@@ -273,7 +357,7 @@ function Incoming({ compact, inDeck }: { compact: boolean; inDeck: Set<string> }
   if (!fresh.length) return null;
   return (
     <div className="flex items-center gap-2 px-2 py-1 border-b border-amber/40 bg-amber/5 shrink-0">
-      <div className={'shrink-0 text-[9px] font-bold tracking-[0.14em] text-amber ' + (compact ? 'w-[92px]' : 'w-[132px]')}>
+      <div className={'shrink-0 text-[9px] font-bold tracking-[0.14em] text-amber ' + (compact ? 'w-[92px]' : 'w-[132px]')} style={{ width: labelWidth }}>
         INCOMING · {fresh.length}
       </div>
       <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto py-0.5">
@@ -314,7 +398,9 @@ function TargetRow({
   slots,
   info,
   missing,
+  conversions,
   compact,
+  header,
   designClips,
   liveClips,
 }: {
@@ -322,37 +408,35 @@ function TargetRow({
   slots: Slot[];
   info: Record<string, SlotInfo>;
   missing: Set<string>;
+  conversions: Record<string, Job>;
   compact: boolean;
+  header?: RowHeader;
   designClips: string[];
   liveClips: string[];
 }) {
   const pack = useStore((s) => s.pack);
-  const mask = row.id !== UNASSIGNED ? getMask(row.id) : undefined;
   const playable = row.id !== UNASSIGNED;
   const { dropProps, hovering } = useSlotDrop(row.id);
+  const fileHere = useDecks((s) => s.fileOver?.row === row.id);
   return (
-    <div {...dropProps} className={'flex items-stretch gap-2 px-2 py-1 border-b border-line/60 hover:bg-panel2/40' + (hovering ? ' ring-1 ring-inset ring-deck' : '')}>
+    <div
+      {...dropProps}
+      data-deck-row={row.id}
+      className={
+        'flex items-stretch gap-2 px-2 py-1 border-b border-line/60 hover:bg-panel2/40 [&:has([data-row-selected])]:bg-design/5' +
+        (hovering || fileHere ? ' ring-1 ring-inset ring-deck bg-deck/5' : '')
+      }
+    >
+      {header ? header.render(row) : (
       <div
         className={'shrink-0 flex items-center gap-1.5 ' + (compact ? 'w-[92px]' : 'w-[132px]')}
         title={row.members ? `Group: one clip across ${row.members.map((m) => regionName(pack, m)).join(', ')}` : undefined}
       >
-        {row.members ? (
-          <GroupChip members={row.members} pack={pack} />
-        ) : row.hue != null ? (
-          <span
-            className="w-4 h-3 shrink-0 rounded-[2px]"
-            style={{
-              background: `hsl(${row.hue} 85% 62%)`,
-              WebkitMaskImage: mask ? `url(${mask.thumb})` : undefined,
-              WebkitMaskSize: '100% 100%',
-            }}
-          />
-        ) : (
-          <span className="w-4 h-3 shrink-0 rounded-[2px] border border-dashed border-fg4" />
-        )}
+        <TargetGlyph row={row} pack={pack} />
         <span className={'truncate ' + (compact ? 'text-[10px]' : 'text-[11px]') + (playable ? ' text-fg' : ' text-fg3')}>{row.label}</span>
         <span className="num text-[9px] text-fg4 ml-auto">{slots.filter(Boolean).length || ''}</span>
       </div>
+      )}
       <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto py-0.5">
         {playable && (slots.some(Boolean) || designClips.length > 0 || liveClips.length > 0) ? (
           <StopSlot target={row.id} compact={compact} playing={designClips.length > 0} liveOnly={designClips.length === 0 && liveClips.length > 0} />
@@ -368,6 +452,8 @@ function TargetRow({
               key={s.path}
               slot={s}
               info={info[s.path]}
+              sourceInfo={s.source ? info[s.source] : undefined}
+              conversion={conversions[s.path]}
               row={row.id}
               at={i}
               target={playable ? row.id : null}
@@ -385,12 +471,33 @@ function TargetRow({
   );
 }
 
+/** A row's silhouette: a group's members stacked, or the region's mask in its colour. */
+export function TargetGlyph({ row, pack, big }: { row: Row; pack: PackInfo | null; big?: boolean }) {
+  useMaskVersion();
+  const size = big ? 'w-8 h-[18px]' : 'w-4 h-3';
+  if (row.members) return <GroupChip members={row.members} pack={pack} className={size} />;
+  if (row.hue == null) return <span className={size + ' shrink-0 rounded-[2px] border border-dashed border-fg4'} />;
+  const mask = getMask(row.id);
+  return (
+    <span
+      className={size + ' shrink-0 rounded-[2px]'}
+      style={{
+        background: `hsl(${row.hue} 85% 62%)`,
+        WebkitMaskImage: mask ? `url(${mask.thumb})` : undefined,
+        WebkitMaskSize: '100% 100%',
+      }}
+    />
+  );
+}
+
 function EmptySlot({ row, at, compact }: { row: string; at: number; compact: boolean }) {
   const { dropProps, hovering } = useSlotDrop(row, at);
+  const fileHere = useDecks((s) => s.fileOver?.row === row && s.fileOver?.at === at);
   return (
     <div
       {...dropProps}
-      className={'shrink-0 rounded-md border border-dashed ' + (hovering ? 'border-deck ' : 'border-line ') + (compact ? 'w-[72px] h-[40px]' : 'w-[114px] h-[64px]')}
+      data-deck-slot={at}
+      className={'shrink-0 rounded-md border border-dashed ' + (hovering || fileHere ? 'border-deck ' : 'border-line ') + (compact ? 'w-[72px] h-[40px]' : 'w-[114px] h-[64px]')}
     />
   );
 }
@@ -398,6 +505,8 @@ function EmptySlot({ row, at, compact }: { row: string; at: number; compact: boo
 function SlotTile({
   slot,
   info,
+  sourceInfo,
+  conversion,
   row,
   at,
   target,
@@ -408,6 +517,8 @@ function SlotTile({
 }: {
   slot: NonNullable<Slot>;
   info?: SlotInfo;
+  sourceInfo?: SlotInfo;
+  conversion?: Job;
   row: string;
   at: number;
   target: string | null;
@@ -417,29 +528,52 @@ function SlotTile({
   onLive: boolean;
 }) {
   const { dropProps, hovering } = useSlotDrop(row, at);
+  const fileHere = useDecks((s) => s.fileOver?.row === row && s.fileOver?.at === at);
   const pack = useStore((s) => s.pack);
   const toast = useStore((s) => s.toast);
+  const tile = useRef<HTMLDivElement | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const name = info?.name ?? slot.path.split('/').pop();
+  // A job that just finished counts until the deck poll (2 s) sees its file.
+  const justDone = conversion?.status === 'done' && Date.now() / 1000 - (conversion.ended ?? 0) < 5;
+  const converting = missing && (conversion?.status === 'running' || conversion?.status === 'queued' || justDone);
+  // The job feed knows first, and keeps running while the page is hidden.
+  useEffect(() => {
+    if (missing && justDone) void loadDecks();
+  }, [missing, justDone]);
+  const failed = missing && !converting && !!conversion && conversion.status !== 'done' && !!slot.source;
+  const thumb = !missing ? info?.thumb : converting || failed ? sourceInfo?.thumb : null;
+  const speed = slot.settings?.rate;
   const title = [
     name,
     [info?.tool, info?.created?.replace('T', ' ').slice(0, 16), info?.score != null ? `score ${info.score}` : null]
       .filter(Boolean)
       .join(' · ') || null,
     info?.region ? `made for ${targetName(pack, info.region)}` : null,
-    missing ? 'FILE MISSING — click to Relink (searches the library for where it went)' : null,
+    converting
+      ? 'Converting to HAP — it lights up when the file lands'
+      : failed
+      ? `CONVERSION FAILED: ${conversion?.error ?? conversion?.status} — click to try again`
+      : missing
+      ? 'FILE MISSING — click to Relink (searches the library for where it went)'
+      : null,
     onDesign ? 'Playing on DESIGN — TAKE sends it to the wall' : onLive ? 'On the wall (LIVE)' : null,
     !target
       ? 'drag onto a region or group row to play it'
       : onDesign
       ? 'click: stop on DESIGN · drag: move'
       : `click: play on this ${noun(target)} in DESIGN · drag: move`,
+    'right-click: clip settings',
   ]
     .filter(Boolean)
     .join('\n');
   const tag = 'px-1 rounded-sm text-[8px] font-bold tracking-wider leading-[12px]';
   return (
+    <>
     <div
       {...dropProps}
+      ref={tile}
+      data-deck-slot={at}
       onPointerDown={(e) =>
         startPathDrag(e, () => {
           incomingDrag = null;
@@ -447,10 +581,16 @@ function SlotTile({
         })
       }
       onClick={() => {
-        if (!target) return toast('Drag this clip onto a region or group row first', 'warn');
+        if (converting) return toast('Still converting to HAP', 'info');
+        if (failed) return void retryConversion(slot.source!);
         if (missing) return void relinkMissing();
+        if (!target) return toast('Drag this clip onto a region or group row first', 'warn');
         if (onDesign) stopClip(target, slot.path);
-        else bindClip(slot.path, target);
+        else bindClip(slot.path, target, slot.settings);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setSettingsOpen(true);
       }}
       title={title}
       aria-pressed={onDesign}
@@ -458,8 +598,12 @@ function SlotTile({
         'group relative shrink-0 rounded-md overflow-hidden border-2 bg-black cursor-pointer ' +
         (compact ? 'w-[72px] h-[40px]' : 'w-[114px] h-[64px]') +
         ' ' +
-        (hovering
+        (hovering || fileHere
           ? 'border-deck'
+          : failed
+          ? 'border-bad/70 border-dashed'
+          : converting
+          ? 'border-deck/60 border-dashed'
           : missing
           ? 'border-amber/70 border-dashed'
           : onDesign
@@ -467,17 +611,27 @@ function SlotTile({
           : 'border-line hover:border-line2')
       }
     >
-      {info?.thumb && !missing ? (
+      {thumb ? (
         <img
-          src={mediaUrl(info.thumb)}
+          src={mediaUrl(thumb)}
           alt=""
           draggable={false}
           className={'absolute inset-0 w-full h-full object-cover ' + (onDesign || onLive ? '' : 'opacity-60 group-hover:opacity-90')}
         />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center text-[9px] text-fg4 bg-panel2 px-1 text-center">
-          {missing ? '⚠ missing' : 'no preview'}
+          {missing && !converting && !failed ? '⚠ missing' : converting || failed ? '' : 'no preview'}
         </div>
+      )}
+      {(converting || failed) && (
+        <div className={'absolute inset-0 flex items-center justify-center bg-black/55 text-[9px] font-medium ' + (failed ? 'text-bad' : 'text-fg2 animate-pulse')}>
+          {failed ? '⚠ failed' : 'converting…'}
+        </div>
+      )}
+      {speed != null && speed !== 1 && !compact && (
+        <span className="absolute top-[3px] left-[3px] num text-[8px] font-bold px-1 rounded-sm bg-black/70 text-fg2">
+          {speed < 0 ? '◀' : ''}×{Math.abs(speed).toFixed(Math.abs(speed) % 1 ? 2 : 0)}
+        </span>
       )}
       {onLive && <span className="absolute inset-x-0 top-0 h-[3px] bg-live" />}
       {(onDesign || onLive) && (
@@ -501,6 +655,10 @@ function SlotTile({
       </button>
       {!compact && <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate">{name}</span>}
     </div>
+    {settingsOpen && (
+      <ClipSettingsPanel slot={slot} info={info} row={row} anchor={tile.current} onClose={() => setSettingsOpen(false)} />
+    )}
+    </>
   );
 }
 

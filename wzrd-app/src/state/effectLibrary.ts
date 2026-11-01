@@ -24,7 +24,7 @@ import {
   readEffect,
 } from '../api/ipc';
 import { commitSceneMutation } from './sceneCommit';
-import { parseScene, prettify, type Layer } from './scene';
+import { isDriver, parseScene, prettify, type Layer } from './scene';
 import { useStore, type Catalog, type Store } from './store';
 
 export type EffectGroup = { id: string; name: string; collapsed?: boolean; effects: string[] };
@@ -52,13 +52,29 @@ export async function loadCatalog() {
   try {
     const res: any = await effectDescribe();
     const next: Catalog = {};
-    for (const e of res?.effects ?? []) next[e.name] = { kind: e.kind, inputs: e.inputs ?? [] };
+    for (const e of res?.effects ?? []) next[e.name] = { kind: e.kind, description: e.description ?? undefined, inputs: e.inputs ?? [], costBand: e.cost_band, costMs: e.cost_ms };
     useStore.getState().setCatalog(next);
   } catch (e) {
     console.warn('effect.describe', e);
     return;
   }
   await Promise.all([loadDoc(), refreshThumbs()]);
+}
+
+/** Refresh only the catalog's cost cues: effects get measured in the background. */
+export async function refreshCosts() {
+  const res: any = await effectDescribe();
+  const cur = useStore.getState().catalog;
+  const next: Catalog = { ...cur };
+  let changed = false;
+  for (const e of res?.effects ?? []) {
+    const had = cur[e.name];
+    if (had && (had.costBand !== e.cost_band || had.costMs !== e.cost_ms)) {
+      next[e.name] = { ...had, costBand: e.cost_band, costMs: e.cost_ms };
+      changed = true;
+    }
+  }
+  if (changed) useStore.getState().setCatalog(next);
 }
 
 async function loadDoc() {
@@ -268,6 +284,47 @@ export function layerFor(name: string): string | null {
   const using = layersUsing(st.sceneJson, name);
   if (st.selectedLayerId && using.includes(st.selectedLayerId)) return st.selectedLayerId;
   return using[0] ?? null;
+}
+
+/** Save what the dials of the layer showing `name` read now as the effect's own
+ *  defaults (`default` in its descriptor.json, this show only), so the next layer
+ *  to pick it starts there. A modulated dial has no one value, so it keeps its old default. */
+export async function makeSettingsDefault(name: string) {
+  const st = useStore.getState();
+  const layerId = layerFor(name);
+  const layer = parseScene(st.sceneJson)?.layers?.find((b: Layer) => b.id === layerId);
+  if (!layer) {
+    toast(`Put ${prettify(name)} on a layer first: the defaults are that layer's dials`, 'warn');
+    return;
+  }
+  const pins = st.overrides.design[layer.id] ?? {};
+  try {
+    const saved = await readEffect(name);
+    const descriptor = saved.descriptor ? JSON.parse(saved.descriptor) : null;
+    const modulated: string[] = [];
+    let count = 0;
+    for (const input of descriptor?.inputs ?? []) {
+      if (input.type === 'image') continue;
+      const value = pins[input.name] ?? layer.params?.[input.name];
+      if (isDriver(value)) modulated.push(prettify(input.name));
+      else if (value !== undefined) {
+        input.default = value;
+        count++;
+      }
+    }
+    if (!count) {
+      toast(`${prettify(name)} has no settings to save`, 'warn');
+      return;
+    }
+    await effectUpsert(name, saved.wgsl, descriptor);
+    await refreshCatalogAndFiles();
+    const kept = modulated.length ? ` ${modulated.join(', ')} ${modulated.length === 1 ? 'is' : 'are'} modulated: old default kept.` : '';
+    toast(`${prettify(name)} defaults saved.${kept}`, 'ok', {
+      action: { label: 'Undo', run: () => void restoreEffect(name, saved, null) },
+    });
+  } catch (e) {
+    toast(`Saving defaults failed: ${e}`, 'bad');
+  }
 }
 
 /** Re-take `name`'s thumbnail from the layer that shows it right now. */

@@ -35,7 +35,7 @@ export function StyleTray() {
           </span>
         )}
         {styles.map((p) => (
-          <div key={p} className="group relative h-12 aspect-square shrink-0 rounded border border-line2 overflow-hidden bg-black" title={p}>
+          <div key={p} data-media-path={p} className="group relative h-12 aspect-square shrink-0 rounded border border-line2 overflow-hidden bg-black" title={p}>
             <img src={mediaUrl(p)} loading="lazy" className="w-full h-full object-cover" draggable={false} />
             <button
               onClick={() => removeStyle(p)}

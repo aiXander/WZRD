@@ -595,6 +595,7 @@ impl EngineHandle {
                 .unwrap_or(render_core::DEFAULT_GPU_TIMING),
         };
         let mut core = Core::new(&cli).context("initialising engine core")?;
+        core.set_preview_max_hz(UI_REFRESH_HZ);
         let (ctx, cmd_tx) = core.control_channel();
         log_bus(&ctx.bus);
 
@@ -789,6 +790,10 @@ impl EngineHandle {
     }
 }
 
+/// How often the operator's screen updates: the native preview and telemetry
+/// batches. The projector output is not tied to it.
+const UI_REFRESH_HZ: u32 = 24;
+
 #[allow(clippy::too_many_arguments)]
 fn render_thread(
     mut core: Core,
@@ -941,8 +946,8 @@ fn telemetry_loop(
     bus: render_core::telemetry::Bus,
     demand: Arc<ChannelDemand>,
 ) {
-    /// ≈ the fastest channel's own rate (audio/transport, 30 Hz).
-    const BATCH: Duration = Duration::from_millis(33);
+    /// The UI's refresh rate: every meter and lamp updates from these batches.
+    const BATCH: Duration = Duration::from_micros(1_000_000 / UI_REFRESH_HZ as u64);
     let mut seen_gen = demand.generation();
     let (sub_id, rx) = bus.subscribe(demand.channels());
     let mut last_status_emit = Instant::now() - Duration::from_secs(1);

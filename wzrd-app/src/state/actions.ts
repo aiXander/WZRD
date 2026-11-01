@@ -14,6 +14,7 @@
 
 import {
   identitySet,
+  packInfo,
   lookDelete,
   lookRead,
   looksList,
@@ -413,10 +414,10 @@ export function clearSelection() {
 
 // ---------- layer delete + undo (design scene edits) ----------
 //
-// Deleting a layer is one click/key (Prepare row ×, inspector, Perform
-// mixer on DESIGN, Delete/⌫), so it must be cheap to take back: each delete
-// stacks the removed layer + its index, ⌘Z (or the Layers panel's Undo)
-// puts the newest back. DESIGN-only like every structural edit — the wall
+// Deleting a layer is one click/key (inspector, Perform mixer on DESIGN,
+// Delete/⌫), so it must be cheap to take back: each delete stacks the removed
+// layer + its index, ⌘Z (or the Undo in Prepare's map toolbar) puts the newest
+// back. DESIGN-only like every structural edit — the wall
 // keeps the layer until TAKE. The stack is per project (resetActionState).
 
 /** Name a region. The engine saves it to the pack's `identity.json`; the
@@ -432,6 +433,52 @@ export async function renameRegion(id: string, label: string): Promise<void> {
   } catch (e) {
     useStore.getState().setPack(before);
     st.toast(`Couldn’t rename the region: ${e}`, 'warn');
+  }
+}
+
+// ---------- edge fades (the pack's `identity.json`, baked into the masks) ----------
+//
+// A setting of the surface, not of a layer or a leg: it reaches the wall straight
+// away on both legs, like alignment, and TAKE has nothing to do with it.
+
+const FADE_SEND_GAP_MS = 50;
+let fadeQueued: { feather: Record<string, number>; groupFeather: Record<string, number> } | null = null;
+let fadeSending = false;
+
+/** A region or group's edge fade in pack pixels; 0 = hard edges (a group: each
+ *  member's own). Safe to call on every slider move: the latest value wins. */
+export function setEdgeFade(target: { region: string } | { group: string }, px: number) {
+  const st = useStore.getState();
+  const pack = st.pack;
+  if (!pack) return;
+  fadeQueued ??= { feather: {}, groupFeather: {} };
+  if ('region' in target) {
+    fadeQueued.feather[target.region] = px;
+    st.setPack({ ...pack, regions: pack.regions.map((r) => (r.id === target.region ? { ...r, feather: px } : r)) });
+  } else {
+    fadeQueued.groupFeather[target.group] = px;
+    st.setPack({ ...pack, groups: pack.groups.map((g) => (g.id === target.group ? { ...g, feather: px } : g)) });
+  }
+  void sendEdgeFades();
+}
+
+async function sendEdgeFades() {
+  if (fadeSending) return;
+  fadeSending = true;
+  try {
+    while (fadeQueued) {
+      const delta = fadeQueued;
+      fadeQueued = null;
+      const r = await identitySet(delta);
+      await new Promise((done) => setTimeout(done, FADE_SEND_GAP_MS));
+      if (!fadeQueued) useStore.getState().setPack(r.pack);
+    }
+  } catch (e) {
+    fadeQueued = null;
+    useStore.getState().toast(`Couldn’t set the edge fade: ${e}`, 'warn');
+    useStore.getState().setPack(await packInfo());
+  } finally {
+    fadeSending = false;
   }
 }
 
@@ -457,9 +504,9 @@ export function shiftPickRegion(id: string) {
 }
 
 /** Write one group delta; the reply carries the merged pack. Toast + false on a refusal. */
-async function writeGroups(groups: Record<string, string[] | null>, failure: string): Promise<boolean> {
+async function writeGroups(groups: Record<string, string[] | null>, failure: string, groupFeather?: Record<string, number>): Promise<boolean> {
   try {
-    const r = await identitySet({ groups });
+    const r = await identitySet({ groups, groupFeather });
     useStore.getState().setPack(r.pack);
     return true;
   } catch (e) {
@@ -522,7 +569,8 @@ export async function renameGroup(from: string, to: string): Promise<void> {
   }
   if (groupOnLive(from)) return;
   const failure = 'Couldn’t rename the group';
-  if (!(await writeGroups({ [to]: group.members }, failure))) return;
+  const fade = group.feather ? { [to]: group.feather } : undefined;
+  if (!(await writeGroups({ [to]: group.members }, failure, fade))) return;
   if (layersOnGroup(useStore.getState().sceneJson, from).length) {
     commitSceneMutation((s) => {
       for (const b of (s.layers ?? []) as Layer[]) if (b.select?.group === from) b.select.group = to;
@@ -553,7 +601,10 @@ export async function deleteGroup(id: string): Promise<void> {
   const now = useStore.getState();
   if (now.selectedGroupId === id) now.setSelectedGroupId(null);
   now.toast(`Deleted group ${prettify(id)}`, 'info', {
-    action: { label: 'Undo', run: () => void writeGroups({ [id]: group.members }, 'Couldn’t restore the group') },
+    action: {
+      label: 'Undo',
+      run: () => void writeGroups({ [id]: group.members }, 'Couldn’t restore the group', group.feather ? { [id]: group.feather } : undefined),
+    },
   });
 }
 

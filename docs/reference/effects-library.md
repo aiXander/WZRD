@@ -13,12 +13,15 @@ and how the gates are run.
 ```
 library/effects/<name>/
   shader.wgsl        # fn effect(uv, mask) -> premultiplied vec4
-  descriptor.json    # inputs with min/max/default/step; + "description", "audio" (engine ignores both)
-  preview.jpg        # 640×480, a real frame of the effect on a TextureFlow clip
+  descriptor.json    # inputs with min/max/default/step; + "description" (the operator's effect search matches it: write the words someone would search for), "audio" (the engine reads neither)
+  preview.jpg        # 640×480, a real frame of the effect on a generated clip
+library/effects/library.json   # the effect picker's groups for a new show
 ```
 
-- **Every new show gets the whole library**, copied when `project.set_project`
-  creates its folder. Curating = adding or improving folders here; existing
+- **Every new show gets the whole library**, folders and picker groups, copied
+  when `project.set_project` creates its folder. A new effect must also be filed
+  in `library.json`, or it lands in the picker's "New" section (`test.py mcp`
+  fails). Curating = adding or improving folders here; existing
   shows never change underneath a venue, and reopening a show doesn't bring
   back what the operator deleted. `effects/` doesn't count as content for the
   canvas lock (`project._has_content`), or a new show could never lock. Pinned
@@ -33,7 +36,7 @@ library/effects/<name>/
   in [mcp-server.md](mcp-server.md) "Style recipes"; `library/midi/` is
   pinned in [../TODO/gig-2026-11-live-video.md](../TODO/gig-2026-11-live-video.md) C6.
 
-## Catalog (15)
+## Catalog (30)
 
 Every effect ends with a `gain` dial (0–2). "Audio" is the dial to put an
 `audio.*` driver on (with a `range`, render-engine.md §2.1). Defaults look
@@ -57,10 +60,80 @@ right with no audio (`--no-osc`).
 | `vignette` | fade toward the clip box edges | `radius` |
 | `transform` | zoom / rotate / spin / pan, mirror-tiled past the edges | `zoom` |
 
+**Stylize footage** (picker group of the same name) exists to take information
+out of generated video that has good colour and motion but looks like slop.
+Each row: GPU ms for one full 1080p layer, measured windowless on the M2 (uncapped,
+HAP 1 / HAP Q), and `noise`, how much output changes per unit of pixel noise added
+to a still frame (no motion; `edgeGlow` reads 5.05, `posterize` 0.88).
+
+| Effect | What it does | Audio dial | ms | noise |
+|---|---|---|---|---|
+| `filmGrade` | black point, S-curve, split tone, halation, grain that leaves black alone | `halation` | 1.0 / 1.4 | 0.70 |
+| `gradientMap` | luma through black → 3 colours; `repeat` folds, `scroll` cycles | `scroll` | 0.4 | 0.68 |
+| `oilPaint` | one-pass anisotropic Kuwahara: flat strokes along the forms | `radius` | 2.7 / 3.7 | 0.64 |
+| `inkLines` | XDoG: 0 lit lines, 1 woodcut, 2 negative | `threshold` | 1.2 / 1.4 | 2.82 |
+| `toonCel` | bilateral blur, soft luma bands, unlit outlines | `outline` | 1.2 / 1.7 | 0.55 |
+| `isoLines` | brightness as a contour map; `drift` marches the lines | `drift` | 0.7 | 3.67 |
+| `solarize` | folded tone curve, detuned per channel | `phase` | 0.3 | 1.30 |
+| `hueIsolate` | one Oklab hue survives; `scroll` sweeps it | `hue` | 0.3 | 0.37 |
+| `halftone` | R/G/B or single-plate spot screen | `size` | 0.5 | 0.40 |
+| `engrave` | line screen; lines swell and bend with brightness | `warp` | 0.6 | 0.48 |
+| `riso` | warm/cool separations as two grainy misregistered inks | `offset` | 0.4 | 0.50 |
+| `glyphs` | ASCII, 5×5 bitmaps on whole projector pixels | `contrast` | 0.8 | 0.39 |
+| `stainedGlass` | Voronoi panes of one colour, unlit lead | `lead` | 1.6 | 0.38 |
+| `streak` | fake pixel-sort: brights drag along one direction in fibres | `length` | 1.1 / 1.2 | 0.76 |
+
+Why these, from how NPR and VJ practice treat footage:
+
+- **Abstract before you threshold.** Edge and band filters on raw generated video
+  amplify its per-frame boil. A pre-blur or an edge-preserving filter first is the
+  fix, which is why `inkLines` reads two blurs instead of Sobel (half `edgeGlow`'s
+  noise) and `toonCel` uses soft bands (Winnemöller's temporal-coherence trick;
+  0.55 against `posterize`'s 0.88).
+- **Fixed screens are stable.** `halftone`, `engrave`, `riso` and `glyphs` compare
+  the clip with a pattern that doesn't move, so boil only breathes the marks.
+  Clip-noise sensitivity ends up well under 1.
+- **Contours are the exception.** A level line travels far for a small brightness
+  change, so `isoLines` is the most boil-sensitive here. On a noisy clip raise `blur`
+  and lower `levels` (`blur=8 levels=6` cut frame-to-frame change by about a third).
+- **Rejected:** a full anisotropic Kuwahara (needs a smoothed structure tensor from
+  earlier passes; a wide 4-tap gradient stands in for it) and CMY plates (light
+  adds, so plates are R/G/B).
+
+**Surface** is one effect, `surfaceWarp`: the wall's own photo warped and projected
+back, so the wall seems to move. It needs no clip (below). Twelve warps (Bulge, Zoom,
+Swirl, Wobble, Wave, Ripple, Liquid, Melt, Slices, Blocks, Parallax, Shake) under one
+`play` signal (Auto, Loop, Beat, Audio, Hit, Manual; `band` picks low/mid/high). About
+1 ms GPU for a full 1080p canvas. Audio needs no driver: `play` reads `state.*` itself.
+
+- **One effect with a `warp` selector, not a warp filter + a base effect.** Chains
+  don't exist yet (roadmap §5.15), and the operator wants everything in one place.
+- **`compensate` is what sells it.** A wall shows reflectance × light, and the lit crop
+  *is* that reflectance. The warped photo alone shows the real wall's static detail
+  multiplied with the moving copy: two walls, one refusing to move. Warped ÷ rest
+  cancels the real detail wherever the projector has headroom, so at rest the light is
+  a flat flood. Its raw output looks like a pale emboss: judge it on the wall, or in
+  Prepare with `surface` up, never on the raw monitor or the thumbnail.
+  On a clip set it to 0; the ratio only means something against a photo of the wall.
+- **`light_at_rest` 0 is WZRD's additive idea:** only what the warp changed gets light,
+  and a still wall stays dark. Needs ambient light on the wall to read.
+- **A hit is stateless.** Progress is `1 − envelope`, and `pow(onset, 1/decay)` stretches
+  the time constant, so no effect state or new engine input was needed.
+- **Silent trap:** one region's warp reads `sample_mask` at the *displaced* uv and keeps
+  rest outside it, so sky can't be dragged onto the wall. That's why the descriptor
+  declares `"bounds": "region"`. Several regions as "One surface" skip this, or it would
+  cut seams at their borders, so they can pull in what's outside the masks.
+- Flash rate (`check_flash`, offscreen, 30 fps): 0.5/s at the defaults and at Beat 8/bar,
+  dark at rest, big amount, 120 and 140 BPM. The warp moves detail, not large areas of light.
+
 Not in the library because they need previous frames: Trails, Delay RGB,
-feedback looks. Those wait for feedback + `post` (roadmap §5.16, toolbox).
+feedback looks, datamosh, slit-scan, temporal denoising. Those wait for feedback +
+`post` (roadmap §5.16, toolbox).
 
 ## Authoring conventions (follow them for new effects)
+
+Light model, cost table and tested code: skill `shader-craft`
+(`wzrd_mcp/skills/shader-craft/`). These are the library's own rules on top.
 
 - **One `image` input, one sampling site.** Every shader defines
   `fn fx_in(uv) -> vec4<f32> { return sample_image(uv); }` and reads the
@@ -85,8 +158,25 @@ feedback looks. Those wait for feedback + `post` (roadmap §5.16, toolbox).
 - **Displacement clamps into the box.** rgbSplit, noiseDisplace and
   waveWarp return 0 for pixels outside the box and clamp displaced reads
   into it — otherwise the box edge pulls in transparent black seams.
+- **A flipped clip's box has its min edge past its max edge** (`flip_h`/`flip_v`,
+  Clip settings), so compare against `min`/`max` of the corners, as the footage
+  effects do (`box_lo`, `box_hi`). No error: the plain `all(uv >= b.xy)` test fails
+  everywhere and the clip goes black. `kaleido`, `mirror`, `noiseDisplace`,
+  `rgbSplit`, `transform`, `vignette` and `waveWarp` still do that.
+- **Marks that carry brightness need a biased edge** so value 0 gives no mark at
+  all: a plain `smoothstep(s - aa, s + aa, v)` lights half a pixel at every dot
+  centre on black (`dots` in `halftone`, `line_at` in `engrave`).
 - **Musical time** is `bars = state.time * state.bpm / 240` (speeds are
   "per bar"); `state.time` follows the leg transport and speed master.
+- **`"default": "surface"` on the `image` input** reads the pack's lit crop (else its
+  dark surface) over the whole canvas with nothing in the scene; a scene `image` param
+  overrides it. Such an input isn't a clip slot: deck clips get their own layer
+  (`clips.ts::bindClip`) and the picker shows no "needs a clip". Pinned by
+  `surface_default_binds_the_packs_photo`.
+- **A dial's `ui` blob is for the inspector, the engine never reads it:** `options`
+  (names for a mode dial, a dropdown instead of a fader), `section` (a heading above the
+  dial), `show_when` (`{"play": [3, 4]}`: only while that dial has one of those values).
+  Use `show_when` once an effect has more dials than one mode uses.
 - **Every dial declares `min`/`max`/`default` (+ `step`, `unit`)** — the
   UI's knobs and the MOD ranges read them through `effect.describe`.
   Mode/toggle dials are floats with `step: 1`.
@@ -100,6 +190,15 @@ feedback looks. Those wait for feedback + `post` (roadmap §5.16, toolbox).
   20–400 BPM even at the worst dials (max 3.0/s; defaults max 2.5/s).
 
 ## Gates and how to re-run them
+
+**`scripts/fx_still.py`** needs no engine, window or screen, so use it while
+writing an effect: it composes prelude + shader + main and renders one region
+offscreen. `sheet` shows source over result, `preview` writes `preview.jpg`,
+`check` prints lit %, black floor (must be 0), frame-to-frame change and noise
+sensitivity. Its compiler is newer than the engine's; what proves the engine
+accepts every shipped effect is `region_scissor_is_bit_identical_for_every_shipped_effect`
+in `compositor.rs`. For GPU cost without a window, a one-layer scenario through
+`render-core --bench` under `scripts/perf_lock.py` reads `perf.gpu.passes`.
 
 `scripts/fx_gate.py` (+ `scripts/winbounds.swift`, compiled on first use)
 drives a release `render-core` over WS on port 9177. `--bench` is a scratch

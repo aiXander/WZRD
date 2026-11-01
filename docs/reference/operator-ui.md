@@ -30,14 +30,16 @@ which never fired mid-drag (pointer events arrive every ~16 ms) — faders only
 "landed" when the hand paused. That was half of "the sliders don't do much";
 the other half was guessed ranges (e.g. `scale: 50` on a 0.5–8 control).
 Every scalar now uses the effect descriptor's `min`/`max` (`LayerParams.tsx
-::rangeFor`, extended to include an out-of-range scene value).
+::rangeFor`, extended to include an out-of-range scene value). A descriptor's `ui` blob
+adds dropdowns, headings and dials that hide by mode ([effects-library.md](effects-library.md));
+visibility follows pins too, because a mode dial pins in Perform like any fader.
 
 ## Rooms (`src/routes/`, ⌘0 Studio · ⌘1 Prepare · ⌘2 Perform; Align ⌘3 + Debug ⌘4 via ⚙)
 
 | Room | What it's for | Key files |
 |---|---|---|
 | **Studio** | Make, browse and label content (studio plan A2): library roots + folder tree, a folder grid of static thumbs, the preview monitor + the focused item's record and labels, the style tray. Full map: "Studio + the hub" below. | `Studio.tsx`, `components/studio/*`, `state/studio.ts` |
-| **Prepare** | Build looks on DESIGN: layer list + region list (a **Groups** section above the regions), the surface map (a **surface** shine-through slider, "Show regions" switch), inspector ("Lights up" Region | Group | All, Members, the grouped **effect picker** — see below, dials; Duplicate / Delete / deselect × in its header), bottom drawer = **clip decks** or code (Monaco, lazy). Entering it switches hands to DESIGN. Two-click layer creation: pick a region → "+ New"/"Light it up". | `Prepare.tsx`, `LayerList.tsx` (layer + region lists), `LayerInspector.tsx`, `SurfaceMap.tsx`, `ClipGrid.tsx`, `LayerParams.tsx mode="author"`, `MonacoPanel.tsx` |
+| **Prepare** | Build looks on DESIGN, laid out for the most surface and every dial in view: the surface map (a **surface** shine-through slider, "Show regions" switch, Undo, Code) over the **clip decks** (▦ Clips folds them away for the biggest surface), whose row labels are the room's one list of targets and layers (see "Prepare's target list"); a full-height inspector ("Lights up" Region \| Group \| All, Members, the grouped **effect picker** that scrolls on its own, dials docked at the bottom so picking an effect never moves the cards; Duplicate / Delete / deselect × in its header); code (Monaco, lazy) in a modal. Entering it switches hands to DESIGN. New layer: click an effect card with a layerless target selected (the inspector shows the picker straight away, and the first card creates the layer), or a row's "+" for a further layer. | `Prepare.tsx`, `TargetHeader.tsx` (row labels, layer chips, group picks), `LayerInspector.tsx`, `SurfaceMap.tsx`, `ClipGrid.tsx`, `LayerParams.tsx mode="author"`, `MonacoPanel.tsx` |
 | **Align** | §2.8 warp; side panel with the "projector bumped?" recovery hint, test patterns, background (lit-background warning). | `Align.tsx`, `WarpCanvas.tsx`, `state/alignment.ts` |
 | **Perform** | The booth: monitor (native preview, deck-coloured frame, PREVIEW/PROGRAM label), a slim looks strip + auto-pilot under it, one mixer panel with a Layers \| Clips tab (`MixerPanel`, tab in localStorage `wzrd.perform.mixerTab`; only the visible tab mounts, so the clip poll runs only on Clips), selected layer's dials, deck panel (switch, cue monitor, TAKE/CUT/PULL, FADE, BAR/NOW), masters + BLACK/FLASH/FREEZE + room audio. | `Perform.tsx`, `DeckPanel.tsx`, `LayerStack.tsx`, `ClipGrid.tsx compact`, `LayerParams.tsx`, `LooksBank.tsx`, `MastersPanel.tsx` |
 | **Debug** | Engine internals (unchanged content, restyled), plus the plain "Performance (frame profiler)" readout of the `perf` / `perf_spike` channels — headroom, stage p95 table, threads, clips, last spike ([render-engine.md](render-engine.md) §2.9). | `Debug.tsx` |
@@ -57,11 +59,14 @@ overlay (`?`), toasts. While the engine is down a red banner under the bar
 
 ## Effect picker: groups, thumbnails, rename/delete (2026-10-26)
 
-The inspector's effect cards (`components/EffectPicker.tsx`; state + disk in `state/effectLibrary.ts`, its only writer; menu `ui/ContextMenu.tsx`).
+The inspector's effect cards (`components/EffectPicker.tsx`; state + disk in `state/effectLibrary.ts`, its only writer; menu `ui/ContextMenu.tsx`). Each card has a tiny **cost dot** (green / yellow / orange; hollow = not measured yet; tooltip gives ms): that effect's GPU cost judged alone (render-engine.md §2.6), so the operator weighs it against the live fps. The picker re-polls `effect.describe` while any effect is unmeasured.
 
+- **Search box** (header row, sticky; matcher `state/effectSearch.ts`): while it has text the sections give way to one flat grid ranked by score, ignoring fold state; Enter takes the top hit (never toggling the running effect off), Esc clears. Every query word must hit the name, section, a dial or the descriptor's `description` (`effect.describe` carries it, built-ins have none). Typos only count when nothing matches without them: tried first-class, "print" ranked oilPaint (one letter from "paint") above halftone.
 - **Sections:** **New** (project effects no group lists — every agent-authored shader lands here until filed; hidden when empty), the operator's named, foldable **groups**, then unfiled **Built-in**. Groups + fold state live in `<effects>/library.json` (`{version, groups:[{id,name,collapsed,effects}], newCollapsed, builtinCollapsed}`; Tauri `effect_library_read/write`, the write names its scene path so a late write after a project switch is dropped). No file yet → seeded with every existing project effect in one "Effects" group, so New starts empty. Lives in `effects/` so Save-as forks carry it.
+- **Click the active card to turn the effect off:** the layer falls back to the built-in `videoClip` (a layer always has an effect), keeping its clip and gain; the effect's other dials are dropped like any effect switch. With no clip the layer goes dark.
 - **Clip effects are dark without a clip:** an effect with an `image` input samples transparent until a clip is bound, with no error. Its card says "needs clip", and a layer using one with no clip gets a notice pinned to the bottom of the inspector.
-- **Right-click a card:** Rename · Update thumbnail · Move to ▸ (groups / New group…) · ✕ Delete (red, no confirm, Undo toast that re-upserts the saved source — the thumbnail isn't restored). Built-ins get Move only. Cards also drag onto any section. Right-click / double-click a group header: rename, delete (its effects fall back to New). New groups go on top.
+- **Right-click a card:** Rename · Update thumbnail · Make current settings default · Move to ▸ (groups / New group…) · ✕ Delete (red, no confirm, Undo toast that re-upserts the saved source — the thumbnail isn't restored). Built-ins get Move only (their defaults item is greyed: no file to save into).
+- **Make current settings default** (`makeSettingsDefault`): writes the dials of the layer showing the effect (selected layer first; design pins count) into the `default`s of its `descriptor.json` through `effect.upsert`, with an Undo toast. So agents and the Fader's double-click see them too. This show's copy only: `library/effects/` and other shows keep theirs. A modulated dial keeps its old default (the toast names it): a descriptor default is one value. **An effect switch carries only dials moved off the old effect's default** (`movedDials`, plus the clip), otherwise `gain`, on all 29 library effects, would never reach a saved default; turning the effect off still keeps everything, as above. Cards also drag onto any section. Right-click / double-click a group header: rename, delete (its effects fall back to New). New groups go on top.
 - **Rename/delete act on the folder** (`effect.rename` / `effect.remove`, render-engine.md §2.3 RPC table). Both refuse while the **live** leg uses the effect; delete also refuses while a design layer uses it (toast names the layers); rename rewrites design bindings via `commitSceneMutation`. Typed names map to ids by `toEffectId` (spaces/other chars → `_`, so `prettify` round-trips). Saved **looks** naming the old effect are not rewritten.
 - **Thumbnails:** `effects/<name>/preview.jpg` (same file the global effects library ships), read as data URLs by `effect_thumbs`. "Update thumbnail" = `effect.thumbnail` on the selected layer if it shows that effect, else the first design layer that does. `useAutoThumbs()` (mounted in Prepare) captures one automatically 1.5 s after a design layer first shows a thumbnail-less project effect — i.e. at the defaults `switchEffect` sets, or the agent's params — once per effect per session.
 
@@ -146,6 +151,13 @@ scene — the crash recovery.
   the embedded `wzrd` tag and registered in `library.db`, a "Main" deck);
   `--add-clip <project> --region <id>` simulates an agent render landing.
 
+## UI refresh rate
+
+The UI refreshes at 24 Hz: native preview, telemetry batches, and the mod scope's
+own draw loop (`UI_REFRESH_HZ` in `engine.rs`, `UI_FRAME_MS` in `ModEditor.tsx`);
+CSS animations stay at display rate. Why and what it saves:
+[render-engine.md](render-engine.md) §2.5.
+
 ## Projector output — the OUTPUT pill (2026-10-15)
 
 Resolume's Output menu: the engine output window is created **hidden** and
@@ -186,11 +198,11 @@ engine restart.
 
 Resolume's clip stacks, per show, in `<project>/decks.json` (contract L6:
 `{"schema":1,"active":name,"decks":[{"name","rows":{target|"_unassigned":
-[{path,id,fp}|null…]}}]}`, a target = `<region id>` | `group:<id>`). Slots reference **library files in place by
+[{path,id,fp,settings?,source?}|null…]}}]}`, a target = `<region id>` | `group:<id>`). Slots reference **library files in place by
 absolute path** (+ render id + fingerprint for Relink) — a clip from
 another show's folder plays without a copy. One deck is shown at a time;
-**switching decks never changes what plays**. `ClipGrid.tsx` (Prepare's
-drawer, Perform's compact Clips tab) + `state/decks.ts` + shell
+**switching decks never changes what plays**. `ClipGrid.tsx` (under Prepare's
+map, Perform's compact Clips tab) + `state/decks.ts` + shell
 `src-tauri/src/decks.rs`.
 
 - **Rows = targets: the pack's groups (`group:<id>`), then regions, then
@@ -210,15 +222,39 @@ drawer, Perform's compact Clips tab) + `state/decks.ts` + shell
   delete (✕ then "delete?" within 2.5 s; full grid only; a show keeps ≥ 1).
 - **Filling:** Studio "+ Deck" button / `D` key (the selection, each into
   its render's target row if this pack has it, else Unassigned; a non-HAP
-  video queues `to_hap` and the slot points at the predicted `.mov`, so it
-  shows missing until the job lands); the **INCOMING strip** = the newest
+  video goes through the Finder-drop import below); the **INCOMING strip** = the newest
   playable renders whose `project` is this show and that aren't in the
   active deck (`library_incoming`, polled 4 s) — click = add + play on
   DESIGN, drag = file on a row (agents can't file clips — curation is the
   operator's). Drag a
   slot to another row / slot to re-file (all deck drags — slot, incoming,
   deck tab — are pointer drags, `ui/media/pathDrag.ts`); ✕ on hover removes it (the file
-  stays).
+  stays) and stops it on DESIGN if it was playing there (`removeSlot` → `stopClip`).
+- **Finder drops** (`ClipGrid.tsx::useDeckFileDrop` → `decks.ts::importFiles`
+  → the hub's `/api/clips/import`, [mcp-server.md](mcp-server.md) "Playable
+  clips"). The row comes from hit-testing the cursor (`data-deck-row`,
+  `data-deck-slot`), not from `usePathDrop`: a native drag sends no pointer
+  events. On a row = that row, consecutive slots; on the grid off a row = each
+  file's own region, else Unassigned; off the grid = ignored; a dialog's
+  `useFileDrop` wins over the grid. The slot is written at once, pointing at the
+  file its job will write, and reads its state from the job feed
+  (`job.args.out === slot.path`): "converting…" over the source's thumbnail →
+  the clip, or "⚠ failed" (click = retry). `fillLanded` gives a slot the id + fp
+  it couldn't have before its file existed, or Relink couldn't find it. A file
+  sits in a deck once, so re-dropping a clip moves it and keeps its settings.
+- **Clip settings** (right-click a slot, `ClipSettingsPanel.tsx`): the slot's
+  `settings` are the clip's own `image` param (fit, frame, speed, loop, trim,
+  trigger, transform; §2.1 of [render-engine.md](render-engine.md)) plus `gain`.
+  `clips.ts::bindClip` writes them when the clip is triggered, so a row's clips
+  never inherit each other's settings; `updateClipSettings` also applies them to
+  a clip playing on DESIGN (it never restarts: the stream carries over) and
+  trails the file write by 250 ms for slider drags. A slot with no settings is a
+  render made for its surface: engine defaults, which line up with the wall.
+  Footage that isn't gets `DROP_DEFAULTS` (fill the target's tight rectangle,
+  restart on trigger), and keeps fitting when moved, because `bounds` is per
+  target. **Level** sets the layer's gain only once touched, so a dial tuned on
+  the layer survives the next trigger. "Loop in N bars" computes a rate at the
+  current BPM; it doesn't follow later tempo changes.
 - **One writer, several seats.** Only the app writes it, the whole doc with
   a compare-and-swap on the file's mtime (`decks_write {doc, baseMtimeMs}` →
   `"changed"` if another seat — webview, browser seat — wrote in between →
@@ -305,11 +341,14 @@ the hub's own side (routes, `library.db` schema, jobs) is
   are optimistic (`pendingLabels` survive a poll until the hub echoes).
 - **The room:** `Split` `studio.cols` = `FolderTree` (roots, lazy tree
   that always reveals the open folder — `revealInTree` expands its
-  ancestors, the row scrolls into view — "+ Add folder…" = a new root
+  ancestors, the row scrolls into view; clicking a row opens the folder
+  and toggles its children, the arrow only toggles; ✕ on an added root
+  removes it after a confirm, none on the home or projects root (the
+  shell's `library_roots` flags the latter) — "+ Add folder…" = a new root
   indexed in place, "Index this folder" = deep index) · `MediaGrid` (a
   **breadcrumb** header: the part above the folder's library root dimmed,
   every segment from the root down opens that folder; static thumbs,
-  score/codec/tag badges, a dashed tile per file still being indexed, a
+  score/tag badges + a codec badge on videos only, a dashed tile per file still being indexed, a
   **job tile** per running job whose `dest` is this folder with
   elapsed/ETA, the **score range slider** — two integer thumbs, double-click
   = full range — and "Delete N–M…" (exactly what the range shows: hub
@@ -360,7 +399,15 @@ the hub's own side (routes, `library.db` schema, jobs) is
   black areas) and **Mask** (→ `diffusion_mask`), each sent only when set, each
   with a × to clear (`Clearable`) (those two rows use a `<div>` group, not
   `Field`'s `<label>` — a label forwards every click inside it to its first
-  button); Draft = the final's settings +
+  button). The shape group adds **Guidance** (`preprocessor1`, which also picks the
+  ControlNet weights; only while strength > 0) and **AI strength** (`denoise`; never sent
+  without a shape input, which would render near-black). **Look** holds Mapping
+  (`mapping_mode`, disabled with one style image), Model (`base_model`), `density`,
+  `loop_noise` and frame rate (`rife_multiplier`, shown as fps). Chosen because each changes
+  the picture a lot at no quality risk; the rest stays agent-only (prompt, steps/upscale
+  args, `nag_scale`, `auto_levels`, `style_*`, `ip_adapter_weight_type`). **Every knob
+  starts at the recipe's value, else the spec's default, and is sent only once moved**, so a
+  recipe keeps its look and the server its defaults; picking a recipe resets them. Draft = the final's settings +
   `draft: true` when the spec has `draft` (≥ 2.2.0: the final's own first pass,
   ≈ half the time), else minimum `n_steps`, no upscale; how many = the `×N` chip by
   Render (`CountPick`, a popover grid 1–12, default 1 — not a native `<select>`, whose
@@ -431,8 +478,9 @@ the hub's own side (routes, `library.db` schema, jobs) is
   early in Studio so T/M/digits never TAKE/mute/select layers): arrows
   move (⇧ extends; ↑↓ step a grid row via `gridColumns()`; the Monitor
   follows), Space / `F` / Enter = full-screen `Lightbox` over the visible
-  items (Space again or Esc closes — Studio passes `onSpace`; any arrow
-  steps prev/next with the cursor and Monitor following; HAP/DXV show
+  items (Space again or Esc closes — Studio passes `onSpace`; arrows move
+  as in the grid — `rowStep={gridColumns}`, so ↑↓ jump a row and stop at the
+  ends — with the cursor and Monitor following; HAP/DXV show
   their thumb — the monitor plays them), `0–9` score, `−`
   clears it, `T` tags (autocomplete from every tag in use, Tab completes),
   `N` notes (⌘Enter), `D` add to the open show's active deck, `U` upscale the
@@ -455,13 +503,13 @@ same everywhere. Exact props live in each file's header.
 | `types.ts` | `MediaRef` (`path` + optional name/kind/thumb/size/`LibraryItem`), `toMediaRef`, `isImagePath`, `kindOf`, `thumbOf`, `sameDir` |
 | `modalState.ts` | `modalOpen()` refcount (`useModalLock`) + the **Esc layer stack** (`useEscapeLayer`) |
 | `Modal.tsx` | portal dialog: title bar + `headerRight`, scrolling body, `footer`; Esc closes, backdrop only with `closeOnBackdrop` |
-| `Lightbox.tsx` | full-window viewer: ← → (↑ ↓) step, Esc, F fit / 1:1 (drag pans), Space = play/pause or hold-to-flip the `compareWith` blend, or the caller's `onSpace` (Studio: close); `actions(ref)` in its top bar |
+| `Lightbox.tsx` | full-window viewer: ← → (↑ ↓) step (with `rowStep`, ↑ ↓ jump a grid row and clamp), Esc, F fit / 1:1 (drag pans), Space = play/pause or hold-to-flip the `compareWith` blend, or the caller's `onSpace` (Studio: close); `actions(ref)` in its top bar |
 | `MediaTile.tsx` | static thumb + name, `badges`, hover ⤢ / ★ / ✕ (each only when its handler is given), ★ asset chips (`pins`), selected ring |
 | `JobTile.tsx` | a running job's tile (elapsed / ETA / ✕ cancel); Studio's `MediaGrid` uses it too |
 | `MediaGallery.tsx` | a folder (`listFolder`, 2 s poll while mounted; hub down = reader, no ★/✕) or fixed `items`; job tiles for jobs whose `dest` is the folder; Lightbox; ★ → `NamePrompt` → `pinAsset`; ✕ → soft delete + Undo |
 | `AssetPicker.tsx` | select-like button → popover: the show's named assets (`suggest` first; unpinned / missing greyed), the newest 24 files in the show's working folders (from `ProjectInfo.layout`), "Choose file…" (Tauri only) |
 | `NamePrompt.tsx` | popover: name field (`^[a-z0-9][a-z0-9_-]{0,47}$`, typed lower-case) + suggestion chips; Enter submits |
-| `useFileDrop.ts` | Finder drops via Tauri's `onDragDropEvent` (absolute paths); a stack — only the newest *enabled* user gets hover + drops; no-op in the browser seat |
+| `useFileDrop.ts` | Finder drops via Tauri's `onDragDropEvent` (absolute paths + cursor position in CSS px: on macOS wry reports NSView points and Tauri only labels them physical, so never divide by devicePixelRatio); a stack — only the newest *enabled* user gets hover + drops; no-op in the browser seat |
 | `RecentlyDeleted.tsx` | "Trash (n)" → popover: thumb, name, folder, "until hh:mm", Restore / Restore all / Empty now (two-click); polls 5 s only while open |
 | `trash.ts` | `softDelete(paths)` = `/api/library/delete` + a toast with **Undo** (restores exactly the `trashed` ids that call returned); `useTrash.version` re-counts the Trash button |
 
@@ -529,6 +577,13 @@ warns when a lock-in would ignore tweaks not run yet.
 
 ## Mechanisms worth knowing
 
+- **Right-click (`ui/AppContextMenu.tsx`).** WebKit's own menu never opens
+  outside text fields and selected text, because its image items (Open in New
+  Window, Download) do nothing in a webview. Tag an element
+  `data-folder-path` / `data-media-path` to give it the folder / file menu;
+  those go through `library_open`, which refuses paths outside the library's
+  allowed dirs. A component with its own menu calls `preventDefault` in
+  `onContextMenu` and wins.
 - **Layer mixer = reserved overrides.** Opacity / mute / solo are §5.5
   overrides under `@opacity` / `@mute` / `@solo` on the layer (engine
   folds them into the per-pass `layer.opacity`, render-engine.md §2.5). So
@@ -556,19 +611,30 @@ warns when a lock-in would ignore tweaks not run yet.
   rest→peak (gradient dim→bright) with the live value riding inside.
   Structure → DESIGN only, like every range/source edit.
 - **Layer delete** (`actions.ts::deleteLayer` / `deleteLayerOnHands`):
-  × on every row (Prepare list, Perform mixer), the inspector header, and
-  Delete/⌫. On LIVE it deletes nothing and moves hands to DESIGN (a
+  × on Perform's mixer rows, the inspector header, and Delete/⌫. On LIVE it deletes nothing and moves hands to DESIGN (a
   structural edit). An in-memory undo stack (20) restores at the old
-  index (⌘Z, the panel's ↶ Undo) — it only undoes layer deletes, it is
+  index (⌘Z, the ↶ Undo in Prepare's map toolbar) — it only undoes layer deletes, it is
   not a scene undo. Cleared on project switch (`resetActionState`).
 - **Selection** (Prepare): clicking a region selects it + the first layer
   lighting it; clicking it again steps through its layers, then
-  deselects; clicking the selected layer row again, an empty map spot, the
+  deselects; clicking the selected layer chip again, an empty map spot, the
   margin round the canvas or Esc (`actions.ts::clearSelection`) clears
   both. Perform's `LayerStack` always re-selects a layer, so Esc only
   deselects in Prepare.
-- **Groups** (Prepare's Groups section, `LayerList.tsx`): ⇧-click regions
-  (map or list) to build a set, then "Group N regions…" names one. With a
+- **Prepare's target list** (`TargetHeader.tsx`, passed to `ClipGrid` as
+  `header`/`after`; Perform's compact grid keeps plain labels): the Layers and
+  Regions panels merged into the deck's row labels, because they listed the same
+  targets. A row's chips are its layers. A layer sits on its target's row however
+  its members light ("each" / "random" group layers are tagged, and can't play the
+  row's clips, which need one surface); layers with no row (`all`, a target the
+  pack lost) get an extra row only while they exist. Row clicks step through that
+  row's own chips, while map clicks step through every layer covering the region
+  (a region's row must not wander off to its group). A clip click only plays or
+  stops, because stopping a plain clip deletes its layer: selecting lives on the
+  label.
+- **Groups** (`TargetHeader.tsx`): ⇧-click regions (map or deck row) to build a
+  set, then "Group N regions…" names one: it floats on the map and fills the
+  inspector, because a toolbar button in the map's corner went unnoticed. With a
   group row selected, ⇧-click toggles membership. Written through
   `identity.setGroups` to `identity.json`, like region names. Rename and
   delete refuse while LIVE names the group; delete also refuses while a design
@@ -578,6 +644,12 @@ warns when a lock-in would ignore tweaks not run yet.
   (a pick mode clears `merge`). A member edit on a group LIVE uses leaves
   the scene JSON unchanged, so it sets `store.groupsPending`, which arms TAKE. Studio's Render panel "Made for" lists groups too; size and
   auto-crops follow the group's box.
+- **Edge fade** (`components/EdgeFade.tsx`, `actions.ts::setEdgeFade`): the slider
+  in Prepare's inspector for the selected region or group (hidden for an All
+  layer, which has no one target). It belongs to the target, not the layer: saved
+  in `identity.json`, and it reaches the wall at once on both legs, so TAKE has
+  nothing to arm. A drag sends latest-wins writes. Group rename and delete's Undo
+  carry the group's fade over by hand. Engine rules: `render-engine.md` §2.2.
 - **Old scenes** are normalised at the one parse point
   (`state/scene.ts::parseScene`: `bindings` → `layers`, selector `id`/`tag` →
   `region`/`group`), so `designDiffers` and every mutation only see new keys.
@@ -588,12 +660,15 @@ warns when a lock-in would ignore tweaks not run yet.
   never changes. A rebuilt pack is a new folder, so it starts without those
   names. `ui`-actor changes aren't re-pulled (`App.tsx`), so the caller
   applies the reply's `pack` itself.
-- **Code drawer saves per file** (`MonacoPanel.tsx`): ⌘S in the editor /
+- **The Code window saves per file** (`MonacoPanel.tsx`): ⌘S in the editor /
   the Save button saves the *open tab* — a shader through `effectUpsert`
   (engine validates before writing; red strip with line-mapped errors,
-  amber on a yellow probe), scene.json through `commitSceneNow`. Dirty ●
+  amber on an orange probe), scene.json through `commitSceneNow`. Dirty ●
   per tab; unsaved shader buffers live in a module store per project, so
-  closing the drawer keeps them. One Monaco model per file (`path`).
+  closing the window keeps them. One Monaco model per file (`path`).
+- **Saving `layoutSplit.tsx` blanks every room until a page reload** (dev only):
+  hot reload gives `Pane` a new identity, so `Split`'s `c.type === Pane` drops every
+  child, with no error.
 - **Panel layout** (`ui/layoutSplit.tsx`, `ui/layoutStore.ts`,
   hand-rolled, no dependency): each `Split` has one `fill` pane; others
   have a CSS default (`'248px'`, `'36%'`) until dragged, then a stored px
@@ -638,12 +713,14 @@ warns when a lock-in would ignore tweaks not run yet.
   (`NativePreview.tsx` — the deck-toggle leg), Prepare's `SurfaceMap`
   (design on the surface photo; the canvas only draws region overlays,
   cleared transparent). Prepare and Perform's monitor each carry a
-  **surface** slider (`ui/SurfaceSlider.tsx`; three values — Prepare,
-  Perform DESIGN, Perform LIVE — in `localStorage wzrd.surface.<view>`,
-  defaults 0.5 / 0 / 0) → `PreviewParams.surface`, the engine's physical
-  shine-through model (`render-engine.md` §1b). Prepare also has a **dark ↔ lit**
-  fader (`useSurfaceLit`, default lit → `PreviewParams.surface_lit`, baked once per
-  value by the engine): the dark surface is too dim to author on; a pack without the
+  **surface** slider and a **dark ↔ lit** fader (`ui/SurfaceSlider.tsx`), tuned
+  independently per view — Prepare, Perform DESIGN, Perform LIVE — in
+  `localStorage wzrd.surface.<view>` and `wzrd.surface.<view>.lit` (surface
+  0.5 / 0 / 0, lit 1 / 0 / 0), so Perform defaults to pure projector output →
+  `PreviewParams.surface` + `surface_lit`, the engine's wall model
+  (`render-engine.md` §1b): surface = how much wall is simulated, dark ↔ lit = only
+  how bright the room is. Prepare defaults lit because the dark surface is too dim to
+  author on. A pack without the
   bright crop says "Dark only" until it's rebuilt. The slider replaced Prepare's
   PHOTO / LIGHT / BOTH tabs (2026-10-25) and Align's `WarpCanvas` (the
   program view — the projector's exact output incl. local corrections,
@@ -804,7 +881,7 @@ window (underlay included) even when it is covered.
 D / L hands · T take · ⇧T cut · P pull · B blackout · F (hold) flash · Z
 freeze · Tab tap · `` ` `` bar line · ↑↓ / 1–9 select layer · M / S mute /
 solo · [ ] opacity · ⇧1–9 cue look (⇧⌥ = GO) · ⌘S save design (inside the
-code drawer: save the open file) · Delete/⌫ delete selected layer · ⌘Z
+Code window: save the open file) · Delete/⌫ delete selected layer · ⌘Z
 restore last deleted layer · Esc deselect (Prepare) · ⌘0 Studio · ⌘1
 Prepare · ⌘2 Perform · ⌘3 Align · ⌘4 Debug · ? help. Studio has its own
 single keys (see "Studio + the hub"); none of the above fire there.

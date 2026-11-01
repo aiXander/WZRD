@@ -433,6 +433,7 @@ pub fn run() {
             library::library_record,
             library::library_tags,
             library::library_items,
+            library::library_open,
             decks::decks_read,
             decks::decks_write,
             decks::deck_slots,

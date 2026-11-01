@@ -101,7 +101,7 @@ export type RenderRecord = {
   files: LibraryItem[];
 };
 
-export type Root = { path: string; home: boolean; added?: string; exists?: boolean };
+export type Root = { path: string; home: boolean; projects?: boolean; added?: string; exists?: boolean };
 
 export type Selection = {
   styles: string[];
@@ -280,6 +280,9 @@ export const libraryItems = (paths: string[]) =>
 /** The newest playable renders made for a show (D1's incoming strip). */
 export const libraryIncoming = (project: string, limit = 24) =>
   call<LibraryItem[]>('library_incoming', { project, limit });
+/** Hand a library file or folder to the OS: its default app (a folder: the
+ *  file browser), or with `reveal` the file browser with it selected. */
+export const openInOs = (path: string, reveal = false) => call<null>('library_open', { path, reveal });
 
 // ---------- library writes (hub only) ----------
 
@@ -355,6 +358,9 @@ export type Recipe = {
   preview?: string | null;
 };
 export const listRecipes = () => hubCall<{ root: string; recipes: Recipe[] }>('GET', '/api/recipes');
+/** One recipe in full: `args` are the TextureFlow settings it renders with by default. */
+export const getRecipe = (name: string) =>
+  hubCall<{ name: string; args?: Record<string, unknown> }>('GET', `/api/recipes?name=${encodeURIComponent(name)}`);
 
 /** One TextureFlow arg as the endpoint publishes it (textureflow-lab `tflab/spec.yaml`). */
 export type TfParam = {
@@ -364,6 +370,8 @@ export type TfParam = {
   maximum?: number;
   step?: number;
   choices?: string[];
+  /** What a choice looks like, per choice (not every choice has one). */
+  choice_notes?: Record<string, string>;
   label?: string;
   description?: string;
 };

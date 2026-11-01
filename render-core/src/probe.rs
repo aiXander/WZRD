@@ -39,10 +39,12 @@
 //!   draws, so a probe frame never costs the live output more than about
 //!   twice the target.
 //!
-//! Verdict: three bands against two operator thresholds A < B (predicted
-//! full-res p95, ms). Green (< A) passes clean; yellow (A..=B) still swaps
-//! into design but is flagged; red (> B) is refused entry entirely — the
-//! only hard gate. Thresholds are venue state: they live in the §5.3
+//! Verdict: each shader is judged alone, never against what else is running.
+//! Three thresholds A < B < limit (predicted full-res p95, ms) give the cost
+//! cue the operator reads: green (< A), yellow (A..B), orange (B..=limit), all
+//! allowed in; whether a heavy one fits tonight is the operator's call, against
+//! the live fps. Red (> limit) can't hold 30 fps even alone and is refused
+//! entry, the only hard gate. Thresholds are venue state: they live in the §5.3
 //! session sidecar, not scene.json, set via `probe.setThresholds`.
 //!
 //! Probe frames are **sequenced between live frames** (`ProbeSession::step`
@@ -93,24 +95,27 @@ pub const WARM_STEP_BUDGET: Duration = Duration::from_micros(8000);
 
 // ---------- thresholds ----------
 
-/// Operator thresholds A < B (ms of predicted full-res p95). Atomics so the
+/// Operator thresholds A < B < limit (ms of predicted full-res p95). Atomics so the
 /// WS thread writes inline (`probe.setThresholds`) and the render thread
 /// reads lock-free, mirroring the §5.4 `Masters` pattern.
 pub struct ProbeThresholds {
     a_ms: AtomicU32,
     b_ms: AtomicU32,
+    limit_ms: AtomicU32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ProbeThresholdsSnapshot {
     pub a_ms: f32,
     pub b_ms: f32,
+    pub limit_ms: f32,
 }
 
 impl Default for ProbeThresholdsSnapshot {
     fn default() -> Self {
-        // Budget at 60 Hz is 16.6 ms; defaults leave live headroom.
-        Self { a_ms: 8.0, b_ms: 14.0 }
+        // Library effects read 1.6–2.2 ms, of which ~1.6 is the fixed floor, so
+        // green is "stacks freely". The limit is a whole 30 fps frame.
+        Self { a_ms: 3.0, b_ms: 8.0, limit_ms: 33.3 }
     }
 }
 
@@ -120,22 +125,27 @@ impl ProbeThresholds {
         Arc::new(Self {
             a_ms: AtomicU32::new(d.a_ms.to_bits()),
             b_ms: AtomicU32::new(d.b_ms.to_bits()),
+            limit_ms: AtomicU32::new(d.limit_ms.to_bits()),
         })
     }
 
-    /// Validate + store. Fails loudly on non-finite / non-positive / A ≥ B.
-    pub fn set(&self, a_ms: f32, b_ms: f32) -> Result<()> {
-        if !a_ms.is_finite() || !b_ms.is_finite() {
+    /// Validate + store. Fails loudly on non-finite / non-positive / out of order.
+    pub fn set(&self, a_ms: f32, b_ms: f32, limit_ms: f32) -> Result<()> {
+        if !a_ms.is_finite() || !b_ms.is_finite() || !limit_ms.is_finite() {
             bail!("thresholds must be finite");
         }
-        if a_ms <= 0.0 || b_ms <= 0.0 || b_ms > 1000.0 {
+        if a_ms <= 0.0 || b_ms <= 0.0 || limit_ms > 1000.0 {
             bail!("thresholds must be in (0, 1000] ms");
         }
         if a_ms >= b_ms {
             bail!("threshold A ({a_ms} ms) must be below B ({b_ms} ms)");
         }
+        if b_ms >= limit_ms {
+            bail!("threshold B ({b_ms} ms) must be below the limit ({limit_ms} ms)");
+        }
         self.a_ms.store(a_ms.to_bits(), Ordering::Relaxed);
         self.b_ms.store(b_ms.to_bits(), Ordering::Relaxed);
+        self.limit_ms.store(limit_ms.to_bits(), Ordering::Relaxed);
         Ok(())
     }
 
@@ -146,17 +156,26 @@ impl ProbeThresholds {
         f32::from_bits(self.b_ms.load(Ordering::Relaxed))
     }
 
+    pub fn limit_ms(&self) -> f32 {
+        f32::from_bits(self.limit_ms.load(Ordering::Relaxed))
+    }
+
     pub fn snapshot(&self) -> ProbeThresholdsSnapshot {
         ProbeThresholdsSnapshot {
             a_ms: self.a_ms(),
             b_ms: self.b_ms(),
+            limit_ms: self.limit_ms(),
         }
     }
 
+    pub fn band(&self, predicted_ms: f32) -> Band {
+        Band::classify(predicted_ms, self.a_ms(), self.b_ms(), self.limit_ms())
+    }
+
     /// Restore from the session sidecar (validated through `set`; a
-    /// hand-edited file can't smuggle A ≥ B in).
+    /// hand-edited file can't smuggle a wrong order in).
     pub fn restore(&self, snap: &ProbeThresholdsSnapshot) {
-        if let Err(e) = self.set(snap.a_ms, snap.b_ms) {
+        if let Err(e) = self.set(snap.a_ms, snap.b_ms, snap.limit_ms) {
             log::warn!("ignoring probe thresholds from session sidecar: {e}");
         }
     }
@@ -168,6 +187,7 @@ impl ProbeThresholds {
 pub enum Band {
     Green,
     Yellow,
+    Orange,
     Red,
 }
 
@@ -176,15 +196,18 @@ impl Band {
         match self {
             Band::Green => "green",
             Band::Yellow => "yellow",
+            Band::Orange => "orange",
             Band::Red => "red",
         }
     }
 
-    pub(crate) fn classify(predicted_ms: f32, a_ms: f32, b_ms: f32) -> Self {
+    pub(crate) fn classify(predicted_ms: f32, a_ms: f32, b_ms: f32, limit_ms: f32) -> Self {
         if predicted_ms < a_ms {
             Band::Green
-        } else if predicted_ms <= b_ms {
+        } else if predicted_ms < b_ms {
             Band::Yellow
+        } else if predicted_ms <= limit_ms {
+            Band::Orange
         } else {
             Band::Red
         }
@@ -490,7 +513,7 @@ impl ProbeSession {
 
     /// Compute verdicts. `stored_overhead_ms` is the caller's remembered
     /// calibration floor; a calibration item in this session supersedes it.
-    pub fn finalize(self, stored_overhead_ms: Option<f32>, a_ms: f32, b_ms: f32) -> SessionResult {
+    pub fn finalize(self, stored_overhead_ms: Option<f32>, thresholds: &ProbeThresholds) -> SessionResult {
         let measured_overhead_ms = self
             .items
             .iter()
@@ -504,7 +527,7 @@ impl ProbeSession {
         for item in self.items.into_iter().filter(|i| !i.calibration) {
             let measured = item.p95_ms.unwrap_or(0.0);
             let predicted = predict(overhead, measured, item.draws, self.ratio);
-            let band = Band::classify(predicted, a_ms, b_ms);
+            let band = thresholds.band(predicted);
             worst_band = worst_band.max(band);
             worst_predicted = worst_predicted.max(predicted);
             log::info!(
@@ -721,13 +744,15 @@ mod tests {
     #[test]
     fn thresholds_validate_and_clamp() {
         let t = ProbeThresholds::new();
-        assert_eq!(t.a_ms(), 8.0);
-        assert_eq!(t.b_ms(), 14.0);
-        assert!(t.set(4.0, 10.0).is_ok());
+        assert_eq!(t.a_ms(), 3.0);
+        assert_eq!(t.b_ms(), 8.0);
+        assert_eq!(t.limit_ms(), 33.3);
+        assert!(t.set(4.0, 10.0, 20.0).is_ok());
         assert_eq!(t.a_ms(), 4.0);
-        assert!(t.set(10.0, 4.0).is_err()); // A must be < B
-        assert!(t.set(f32::NAN, 10.0).is_err());
-        assert!(t.set(-1.0, 10.0).is_err());
+        assert!(t.set(10.0, 4.0, 20.0).is_err()); // A must be < B
+        assert!(t.set(4.0, 30.0, 20.0).is_err()); // B must be < limit
+        assert!(t.set(f32::NAN, 10.0, 20.0).is_err());
+        assert!(t.set(-1.0, 10.0, 20.0).is_err());
         // Failed sets leave the previous values intact.
         assert_eq!(t.a_ms(), 4.0);
         assert_eq!(t.b_ms(), 10.0);
@@ -735,11 +760,12 @@ mod tests {
 
     #[test]
     fn band_classification() {
-        assert_eq!(Band::classify(3.0, 8.0, 14.0), Band::Green);
-        assert_eq!(Band::classify(8.0, 8.0, 14.0), Band::Yellow);
-        assert_eq!(Band::classify(14.0, 8.0, 14.0), Band::Yellow);
-        assert_eq!(Band::classify(14.1, 8.0, 14.0), Band::Red);
-        assert!(Band::Red > Band::Yellow && Band::Yellow > Band::Green);
+        assert_eq!(Band::classify(2.9, 3.0, 8.0, 33.3), Band::Green);
+        assert_eq!(Band::classify(3.0, 3.0, 8.0, 33.3), Band::Yellow);
+        assert_eq!(Band::classify(8.0, 3.0, 8.0, 33.3), Band::Orange);
+        assert_eq!(Band::classify(33.3, 3.0, 8.0, 33.3), Band::Orange);
+        assert_eq!(Band::classify(33.4, 3.0, 8.0, 33.3), Band::Red);
+        assert!(Band::Red > Band::Orange && Band::Orange > Band::Yellow && Band::Yellow > Band::Green);
     }
 
     #[test]
