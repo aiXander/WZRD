@@ -24,12 +24,13 @@ Layout — the fixed folder map (`LAYOUT`, show-setup G4; created lazily)::
       video/              processed video (subtract / reproject / simulate)
       packs/<pack>/       packs (pack.json + masks/ + references/)
       prompts/<kind>/     this show's prompt templates (`prompts.py`, P1)
-      effects/            project-local WGSL effects   <- render-core convention
-                          (a new show starts with a copy of library/effects/)
 
-`packs/` and `effects/` sit next to `scene.json` deliberately: render-core
-resolves a scene's `pack` relative to the scene file and looks for effects in
-`<scene_dir>/effects/`, so a project folder *is* a scene directory.
+`packs/` sits next to `scene.json` deliberately: render-core resolves a scene's
+`pack` relative to the scene file, so a project folder *is* a scene directory.
+Effects aren't in a show: the app runs every show on one library, `~/WZRD/effects`
+(`wzrd-app/src-tauri/src/effects_home.rs`). A show made before that may still hold
+an `effects/` folder, which the app only reads to pick up shaders the library lacks.
+Headless, pass it with `render-core --effects ~/WZRD/effects`.
 
 The project a call resolves against: its `project=` argument, else the show
 open in the app (the Studio selection's `project`, L5), else the
@@ -57,8 +58,6 @@ from datetime import datetime
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-#: The curated shaders every new show starts with (copied, never linked).
-EFFECTS_LIBRARY = _REPO_ROOT / "library" / "effects"
 
 #: Output kind -> subdirectory. Passing an unknown kind just creates that dir.
 SURFACES = "surfaces"
@@ -85,7 +84,6 @@ LAYOUT: dict[str, str] = {
     VIDEO: "processed video (subtraction, reprojection, simulated views)",
     PACKS: "packs the engine loads (pack.json + masks/)",
     PROMPTS: "this show's prompt templates (<kind>/<name>.json)",
-    EFFECTS: "project-local WGSL clip effects",
 }
 
 _DEFAULT_PROJECT = "default"
@@ -132,15 +130,11 @@ def set_project(name: str) -> Path:
     """Make *name* the project for the rest of this call, creating it if needed."""
     call_project.set(slugify(name))
     path = project_dir()
-    is_new = not path.exists()
     path.mkdir(parents=True, exist_ok=True)
     # The folder map is real on disk from the start, so Finder, Studio's
     # tree and the setup wizard all see the same empty slots.
     for kind in LAYOUT:
         (path / kind).mkdir(exist_ok=True)
-    # Only at creation, so reopening a show never undoes a delete or an edit.
-    if is_new and EFFECTS_LIBRARY.is_dir():
-        shutil.copytree(EFFECTS_LIBRARY, path / EFFECTS, dirs_exist_ok=True)
     return path
 
 
@@ -266,8 +260,8 @@ def canvas() -> tuple[int, int] | None:
 
 
 def _has_content(root: Path) -> bool:
-    # Effects don't count: a new show holds the library before its canvas locks,
-    # and shaders aren't authored in canvas pixels.
+    # Effects don't count: an older show holds a copy of the library before its
+    # canvas locks, and shaders aren't authored in canvas pixels.
     return any(
         p.is_file() and not p.name.startswith(".") and p.name != PROJECT_FILE
         and not p.is_relative_to(root / EFFECTS)

@@ -1,9 +1,9 @@
 # wzrd-app — single-process control shell
 
 The control surface that wraps `render-core` for humans — a Resolume-style
-VJ desk. Two rooms as tabs — **Prepare** (⌘1: surface map over the clip decks,
-full-height inspector with effect cards + dials, code in a modal) and **Perform** (⌘2: monitor, deck + TAKE,
-looks strip + auto-pilot, Layers|Clips mixer, dials, masters) — with
+VJ desk. Two show rooms as tabs, one layout where every shared element holds its
+place — **Design** (⌘1: edit the draft: surface map, effect picker, code in a modal)
+and **Live** (⌘2: play the wall: monitor, masters) — with
 **Align** (⌘3, §2.8 output warp, a once-per-gig step) and **Debug** (⌘4) in
 the ⚙ Setup menu, next to the per-project panel-layout lock. How it's organised and why:
 [`../docs/reference/operator-ui.md`](../docs/reference/operator-ui.md).
@@ -13,10 +13,9 @@ is purely additive.
 
 Since the §5.6 two-deck landing (2026-07-12) the shell drives a **two-leg**
 engine: every structural edit made here lands on the *design* leg (the
-projector keeps playing the live leg untouched), and the DESIGN | LIVE
-switch is a **full control switch** — it picks which leg the native preview
-shows *and* which leg the layer faders and knobs drive (the room re-tints:
-cyan DESIGN, red LIVE). Masters deliberately write both legs. **TAKE**
+projector keeps playing the live leg untouched), and **the room decides the
+leg**: it picks which leg the native preview shows *and* which leg the layer
+faders and knobs drive (the room re-tints: cyan Design, red Live). Masters deliberately write both legs. **TAKE**
 (engine verb `promote`) crossfades the projector onto the
 design content (bar-quantized by default) and copies the design tuning
 live — what you previewed is what the crowd gets. **PULL** resets design
@@ -74,12 +73,13 @@ OUTPUT pill; `WZRD_OUTPUT=window` or `WZRD_OUTPUT=display:<idx>` (older:
 `WZRD_SPIKE=panic|device_loss` deliberately crashes the render thread ~5 s
 in (crash-containment test hook).
 
-To auto-start the audio feature server alongside the shell, set
-`WZRD_AUDIO=1` (or pass `--audio` through to the binary:
-`pnpm tauri dev -- -- --audio`). The shell runs `uv run audio-server --open`
-in `~/Documents/GitHub/Realtime_PyAudio_FFT` (override the checkout location
-with `WZRD_AUDIO_DIR`) and kills it on window close. A failed audio spawn is
-logged and non-fatal.
+The TopBar **Audio** lamp starts the audio feature server (the Rust binary in a
+`Realtime_PyAudio_FFT` checkout, FFT off) and opens its page in a new browser
+window. `WZRD_AUDIO=1` or `--audio` (`pnpm tauri dev -- -- --audio`) does the same
+at boot. A server the app started is killed with it. Finding the checkout:
+`WZRD_AUDIO_DIR`, else the folder linked from the lamp's popover (`audio_server_dir`
+in `settings.json`), else the usual code folders. Log:
+`~/WZRD/media/.wzrd/audio-server.log`.
 
 ## Driving it from a browser (dev)
 
@@ -102,16 +102,16 @@ component demands them (`src/api/telemetryDemand.ts` →
 
 | channel | rate | consumer |
 |---|---|---|
-| `preview` | ~15 fps | Perform's cue monitor (sampled ≈1 Hz, full rate on hover); Prepare/Align only in `WZRD_PREVIEW=window` / browser mode |
+| `preview` | ~15 fps | A saved look's thumbnail (one grab); Design/Align only in `WZRD_PREVIEW=window` / browser mode |
 | `hot_reload` | event | top-bar health + Debug history |
 | `audio_freshness` | 1 Hz heartbeat + transitions | top-bar Audio dot |
 | `fps` | 2 Hz | top-bar FPS + Debug render-stats |
 | `frame_stats` | 2 Hz | Debug render-stats |
 | `perf` | 2 Hz | Debug performance readout |
-| `audio` | 30 Hz (when present) | Perform room meters + onset lamps |
+| `audio` | 30 Hz (when present) | Live room meters + onset lamps |
 | `transport` | 30 Hz | top-bar beat lamps + BPM, looks auto-pilot |
 | `drivers` | 10 Hz | live values inside the dials (modulated params) + Debug |
-| `masters` | on change | Perform masters |
+| `masters` | on change | Live masters |
 | `connectivity` | ad-hoc | Debug connectivity |
 | `log` | ad-hoc | Debug log stream |
 | `deck` | transitions + ~10 Hz while a fade ramps | DESIGN/LIVE switch, TAKE progress, room tint |

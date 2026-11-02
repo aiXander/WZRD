@@ -10,7 +10,7 @@
 // dev-only check walks the ancestors on mount and outlines offenders red.
 //
 // Outside the underlay (plain browser, or `WZRD_PREVIEW=window` for every
-// slot but Perform's) the caller renders its own JPEG fallback as
+// slot but the Live monitor) the caller renders its own JPEG fallback as
 // `children`; the slot then pushes nothing.
 
 import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
@@ -30,7 +30,7 @@ export function NativeSlot({
   id?: 'main' | 'studio';
   params?: PreviewParams;
   /** Push this slot to the shell. Defaults to "the underlay is active";
-   *  Perform also passes true in `window` mode (the child window). */
+   *  the Live monitor also passes true in `window` mode (the child window). */
   native?: boolean;
   className?: string;
   style?: CSSProperties;
@@ -39,12 +39,18 @@ export function NativeSlot({
   const ref = useRef<HTMLDivElement | null>(null);
   // Params are a small literal per render; key the effect on their content.
   const paramsKey = JSON.stringify(params ?? {});
+  const paramsNow = useRef(paramsKey);
+  paramsNow.current = paramsKey;
+  const pushNow = useRef<((force?: boolean) => void) | null>(null);
+
+  // New params only re-send: hiding the slot first would blink the image on
+  // every slider step and every Design ⇄ Live switch.
+  useEffect(() => pushNow.current?.(true), [paramsKey]);
 
   useEffect(() => {
     if (!native) return;
     const el = ref.current;
     if (!el) return;
-    const p: PreviewParams = JSON.parse(paramsKey);
     let raf = 0;
     // Last rect sent: the capture-phase scroll listener fires for *any*
     // scrolling element on the page (a layer list, the log), and each push
@@ -68,7 +74,7 @@ export function NativeSlot({
         const key = `${slot.x},${slot.y},${slot.width},${slot.height},${slot.visible}`;
         if (!force && key === last) return;
         last = key;
-        previewSetSlot({ id, ...slot, params: p }).catch(() => {
+        previewSetSlot({ id, ...slot, params: JSON.parse(paramsNow.current) as PreviewParams }).catch(() => {
           last = ''; // retry on the next event
         });
       });
@@ -78,6 +84,7 @@ export function NativeSlot({
     // window's current geometry) and focus (the `window`-mode child window
     // detaches after minimize / display changes; every push re-attaches).
     const onForce = () => push(true);
+    pushNow.current = push;
     push(true);
     const ro = new ResizeObserver(onMove);
     ro.observe(el);
@@ -89,6 +96,7 @@ export function NativeSlot({
     if (previewMode() === 'window') window.addEventListener('focus', onForce);
     if (import.meta.env.DEV && previewMode() === 'underlay') checkHole(el);
     return () => {
+      pushNow.current = null;
       cancelAnimationFrame(raf);
       ro.disconnect();
       window.removeEventListener('resize', onForce);
@@ -97,7 +105,7 @@ export function NativeSlot({
       window.removeEventListener('focus', onForce);
       previewSetSlot({ x: 0, y: 0, width: 0, height: 0, visible: false }).catch(() => {});
     };
-  }, [native, paramsKey, id]);
+  }, [native, id]);
 
   return (
     <div ref={ref} className={className} style={style}>

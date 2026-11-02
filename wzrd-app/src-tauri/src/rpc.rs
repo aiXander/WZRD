@@ -38,14 +38,14 @@ pub fn identity_set(
     state: State<AppState>,
     groups: Option<Value>,
     labels: Option<Value>,
-    feather: Option<Value>,
-    group_feather: Option<Value>,
+    edge_fade: Option<Value>,
+    group_edge_fade: Option<Value>,
 ) -> Result<Value, String> {
     state
         .engine()?
         .request(
             "identity.setGroups",
-            json!({ "groups": groups, "labels": labels, "feather": feather, "group_feather": group_feather }),
+            json!({ "groups": groups, "labels": labels, "edge_fade": edge_fade, "group_edge_fade": group_edge_fade }),
             DEFAULT_TIMEOUT,
         )
         .map_err(|e| format!("{e:#}"))
@@ -286,6 +286,7 @@ pub fn alignment_set(
     flip_h: Option<bool>,
     flip_v: Option<bool>,
     fit: Option<String>,
+    edge_fade: Option<f32>,
 ) -> Result<Value, String> {
     state
         .engine()?
@@ -299,6 +300,7 @@ pub fn alignment_set(
                 "flip_h": flip_h,
                 "flip_v": flip_v,
                 "fit": fit,
+                "edge_fade": edge_fade,
             }),
             DEFAULT_TIMEOUT,
         )

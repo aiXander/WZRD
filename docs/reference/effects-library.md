@@ -1,12 +1,11 @@
 # Effects library — clip effects for the live set
 
-The global library of reusable clip effects (gig plan C6/F1, landed
-2026-10-12). Effects are authored once in `library/effects/` and **copied**
-into a project's `effects/` — a project stays self-contained, never links
-back. The engine side (how an `image` input, `sample_image` and HAP decode
-work) is [render-engine.md](render-engine.md) §2.1/§2.4; this doc covers the
-library: layout, the catalog, the authoring conventions every effect follows,
-and how the gates are run.
+The library of reusable clip effects (gig plan C6/F1). Every show in the app runs on
+one copy of it, `~/WZRD/effects`: shaders, thumbnails, saved defaults and the picker's
+groups, so the Effects tab reads the same in every project. The engine side (how an
+`image` input, `sample_image` and HAP decode work) is
+[render-engine.md](render-engine.md) §2.1/§2.4; this doc covers the library: layout,
+the catalog, the authoring conventions every effect follows, and how the gates are run.
 
 ## Layout and install
 
@@ -15,26 +14,42 @@ library/effects/<name>/
   shader.wgsl        # fn effect(uv, mask) -> premultiplied vec4
   descriptor.json    # inputs with min/max/default/step; + "description" (the operator's effect search matches it: write the words someone would search for), "audio" (the engine reads neither)
   preview.jpg        # 640×480, a real frame of the effect on a generated clip
-library/effects/library.json   # the effect picker's groups for a new show
+library/effects/library.json   # the picker's groups a fresh machine starts with
 ```
 
-- **Every new show gets the whole library**, folders and picker groups, copied
-  when `project.set_project` creates its folder. A new effect must also be filed
-  in `library.json`, or it lands in the picker's "New" section (`test.py mcp`
-  fails). Curating = adding or improving folders here; existing
-  shows never change underneath a venue, and reopening a show doesn't bring
-  back what the operator deleted. `effects/` doesn't count as content for the
-  canvas lock (`project._has_content`), or a new show could never lock. Pinned
-  by `test.py mcp`.
-- **Into an existing show: `cp -R library/effects/<name> <project>/effects/`.**
-  The engine picks it up from `<scene_dir>/effects/` (file watcher, D15). There
-  is no library browser and no MCP tool yet: those are post-gig
-  ([../TODO/vj-toolbox.md](../TODO/vj-toolbox.md) phase 1).
-- `wzrd-app/scripts/fixture_projects.py` copies the whole library into
-  fixture-a/-b on every rebuild.
-- The other C6 folders: `library/recipes/` (TextureFlow style recipes) is
-  in [mcp-server.md](mcp-server.md) "Style recipes"; `library/midi/` is
-  pinned in [../TODO/gig-2026-11-live-video.md](../TODO/gig-2026-11-live-video.md) C6.
+**`library/effects/` is what ships; `~/WZRD/effects` (`WZRD_EFFECTS_ROOT`) is what runs.**
+`wzrd-app/src-tauri/src/effects_home.rs` fills the second from the first before each
+engine boot and hands it to the engine as `Cli::effects`, so rename, delete, defaults,
+`upsert_effect` and thumbnails all act on it with no other code knowing.
+
+- **A new effect** in `library/effects/` reaches the running library on the next boot, in
+  the picker's "New" section. File it in `library.json` too (`test.py mcp` fails
+  otherwise), though that only decides a fresh machine's groups.
+- **Improving a shipped effect does not reach an existing library**: the operator's copy
+  wins, and it may hold their defaults. Change it there too (`upsert_effect`, or edit the
+  file: the watcher hot-reloads).
+- **`.seeded.json` remembers every name ever added**, so a deleted effect stays deleted.
+- **A show's own `effects/` folder is only read to pick up shaders the library lacks.** A
+  same-named copy in an older show is ignored. New shows have no such folder.
+- **Silent trap: rename and delete reach every show.** The picker only refuses while the
+  *open* show uses the effect. A show that still names it opens with no error dialog but
+  stays dark: its scene plan fails, and only the log says why.
+- Autosave's rollback and Save as still copy a show's own `effects/` if it has one. Neither
+  covers the library.
+- **A `.local` file in a show's `effects/` keeps it on that folder**, with its own groups.
+  Test scenes need this (`fixture_projects.py`, `render-core/examples/effects`): they must
+  neither depend on the operator's library nor add to it.
+- **Headless has no library of its own:** `render-core --scene x` reads `<scene_dir>/effects/`
+  unless given `--effects ~/WZRD/effects`. `render-core --bench` and `fx_gate.py` keep
+  their own copies, so gate results don't move with the operator's edits.
+
+### Why one folder
+
+The operator uses one library across shows, and wanted the tab to stop differing per
+project. Pointing the engine at one folder took one line in the shell; syncing per-show
+copies would have needed a merge rule for every edit. **The cost is a show is no longer
+self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
+and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
 ## Catalog (30)
 
@@ -60,7 +75,8 @@ right with no audio (`--no-osc`).
 | `vignette` | fade toward the clip box edges | `radius` |
 | `transform` | zoom / rotate / spin / pan, mirror-tiled past the edges | `zoom` |
 
-**Stylize footage** (picker group of the same name) exists to take information
+**Stylize footage** (`glyphs`, `isoLines`, `stainedGlass`, `streak` and `engrave` ship in the
+picker's **Main** group, the operator's picks; the rest in a folded group of this name) exists to take information
 out of generated video that has good colour and motion but looks like slop.
 Each row: GPU ms for one full 1080p layer, measured windowless on the M2 (uncapped,
 HAP 1 / HAP Q), and `noise`, how much output changes per unit of pixel noise added
@@ -113,7 +129,7 @@ Swirl, Wobble, Wave, Ripple, Liquid, Melt, Slices, Blocks, Parallax, Shake) unde
   multiplied with the moving copy: two walls, one refusing to move. Warped ÷ rest
   cancels the real detail wherever the projector has headroom, so at rest the light is
   a flat flood. Its raw output looks like a pale emboss: judge it on the wall, or in
-  Prepare with `surface` up, never on the raw monitor or the thumbnail.
+  the Design room with `surface` up, never on the raw monitor or the thumbnail.
   On a clip set it to 0; the ratio only means something against a photo of the wall.
 - **`light_at_rest` 0 is WZRD's additive idea:** only what the warp changed gets light,
   and a still wall stays dark. Needs ambient light on the wall to read.
@@ -171,7 +187,7 @@ Light model, cost table and tested code: skill `shader-craft`
 - **`"default": "surface"` on the `image` input** reads the pack's lit crop (else its
   dark surface) over the whole canvas with nothing in the scene; a scene `image` param
   overrides it. Such an input isn't a clip slot: deck clips get their own layer
-  (`clips.ts::bindClip`) and the picker shows no "needs a clip". Pinned by
+  (`clips.ts::playSlot`) and the picker shows no "needs a clip". Pinned by
   `surface_default_binds_the_packs_photo`.
 - **A dial's `ui` blob is for the inspector, the engine never reads it:** `options`
   (names for a mode dial, a dropdown instead of a fader), `section` (a heading above the

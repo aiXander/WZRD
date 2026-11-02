@@ -1,85 +1,61 @@
-// The surface map — the photographed surface with its named regions, the
-// primary visual of the Prepare room (spec §1: "the surface map is primary").
-//
-// Backdrop: the design composite on the photographed surface, with one
-// "surface" slider (ui/SurfaceSlider.tsx, Prepare's own value) for how much
-// the real wall shows through — 0 = pure light, higher = the engine's
-// physical approximation (light reflected off the wall + the wall under room
-// light). A dark ↔ lit slider sets the room's brightness, from the darkened
-// surface to the pack's bright crop. Regions paint in their own colour; the selected layer's
-// regions glow, the hovered region gets a floating label.
+// The surface map: the canvas over the stage's image. Regions paint in their own
+// colour, the selected layer's regions glow, the hovered region gets a floating
+// label. `components/Stage.tsx` owns the frame, the header and the native slot.
 //
 // With the native underlay the engine composites the backdrop (full-rate,
-// lossless — `PreviewParams.surface`) into a `<NativeSlot>` under the page, and
-// the canvas only draws the region overlays, cleared transparent. Without it
-// (browser, `WZRD_PREVIEW=window`) the canvas paints the photo and the
-// ~15 fps JPEG feed itself.
+// lossless — `PreviewParams.surface`) under the page, and this canvas only draws
+// the region overlays, cleared transparent. Without it (browser,
+// `WZRD_PREVIEW=window`) the Design room's canvas paints the photo and the ~15 fps
+// JPEG feed itself (`paint`).
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { nativeUnderlay } from '../api/previewMode';
-import { useAspectFit } from '../ui/useAspectFit';
 import { usePreviewJpegDemand } from '../ui/usePreviewJpegDemand';
 import type { PackInfo } from '../api/ipc';
 import { getMask, getSurface, pickRegion, useMaskVersion } from '../state/masks';
 import { prettify, regionName, regionsOf, selectorCovers, type Layer } from '../state/scene';
 import { useStore } from '../state/store';
-import { SurfaceLitSlider, SurfaceSlider, useSurfaceAmount, useSurfaceLit } from '../ui/SurfaceSlider';
-import { NativeSlot } from './NativeSlot';
-
-/** localStorage key for the "Show regions" switch (per machine). */
-const REGIONS_KEY = 'wzrd.prepare.regions';
 
 export function SurfaceMap({
   layers,
   onRegionClick,
-  toolbar,
   overlay,
+  overlays,
+  paint,
+  surface,
+  litAmount,
+  authoring,
 }: {
   layers: Layer[];
   onRegionClick: (regionId: string | null, shift?: boolean) => void;
-  /** The room's own controls, at the toolbar's right end. */
-  toolbar?: React.ReactNode;
   /** Floats over the surface (positions itself). */
   overlay?: React.ReactNode;
+  /** The "Show regions" switch: tint each region. */
+  overlays: boolean;
+  /** No native image underneath: paint the backdrop into this canvas. */
+  paint: boolean;
+  /** The wall simulation, for the `paint` fallback only. */
+  surface: number;
+  litAmount: number;
+  /** The Design room: selections show and a click on a dark region can light it. */
+  authoring: boolean;
 }) {
   const pack = useStore((s) => s.pack);
-  const native = nativeUnderlay();
-  // Underlay: the engine draws the light beneath — ignore JPEG frames
-  // another consumer may be pulling.
-  const preview = useStore((s) => (native ? null : s.preview));
+  // Native image underneath: ignore JPEG frames another consumer may be pulling.
+  const preview = useStore((s) => (paint ? s.preview : null));
   const selectedLayer = useStore((s) => s.selectedLayerId);
   const hoveredLayer = useStore((s) => s.hoveredLayerId);
-  const selectedRegion = useStore((s) => s.selectedRegionId);
-  const selectedGroup = useStore((s) => pack?.groups.find((g) => g.id === s.selectedGroupId) ?? null);
+  const selectedRegion = useStore((s) => (authoring ? s.selectedRegionId : null));
+  const selectedGroup = useStore((s) => (authoring ? pack?.groups.find((g) => g.id === s.selectedGroupId) ?? null : null));
   const regionSet = useStore((s) => s.regionSet);
   const maskV = useMaskVersion();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
-  const [surface, setSurface] = useSurfaceAmount('prepare');
-  const [surfaceLit, setSurfaceLit] = useSurfaceLit('prepare');
-  const litAmount = pack?.has_surface_lit ? surfaceLit : 0;
-  const [overlays, setOverlaysState] = useState(() => {
-    try {
-      return localStorage.getItem(REGIONS_KEY) !== '0';
-    } catch {
-      return true;
-    }
-  });
-  const setOverlays = (on: boolean) => {
-    setOverlaysState(on);
-    try {
-      localStorage.setItem(REGIONS_KEY, on ? '1' : '0');
-    } catch {
-      /* storage blocked — the toggle still works for this session */
-    }
-  };
   const [img, setImg] = useState<HTMLImageElement | null>(null);
-  usePreviewJpegDemand(!native);
+  usePreviewJpegDemand(paint);
 
   // Decode JPEG frames off the paint path.
   useEffect(() => {
-    if (native || !preview) return;
+    if (!paint || !preview) return;
     let cancelled = false;
     const im = new Image();
     im.src = `data:image/jpeg;base64,${preview.data_b64}`;
@@ -89,17 +65,14 @@ export function SurfaceMap({
     return () => {
       cancelled = true;
     };
-  }, [native, preview]);
-
-  // Fit the canvas to the slot at pack aspect.
-  const box = useAspectFit(wrap, pack ? pack.width / pack.height : 4 / 3);
+  }, [paint, preview]);
 
   // The selected layer's regions glow, plus what a group edit is working on.
   const sel = useMemo(() => {
     const s = byLayer(layers, selectedLayer, pack);
-    for (const id of [...(selectedGroup?.members ?? []), ...regionSet]) s.add(id);
+    for (const id of [...(selectedGroup?.members ?? []), ...(authoring ? regionSet : [])]) s.add(id);
     return s;
-  }, [layers, selectedLayer, pack, selectedGroup, regionSet]);
+  }, [layers, selectedLayer, pack, selectedGroup, regionSet, authoring]);
   // Keyed on the hovered *region*, not the hover object: the tooltip moves
   // with every mousemove, the pack-res canvas only redraws when the region
   // under the pointer changes.
@@ -121,10 +94,10 @@ export function SurfaceMap({
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
-    // Underlay: the engine draws the backdrop beneath; keep the canvas a hole.
-    const dark = native ? null : getSurface();
-    const lit = native ? null : getSurface(true);
-    if (native) {
+    // Something else draws the backdrop beneath: keep the canvas a hole.
+    const dark = paint ? getSurface() : null;
+    const lit = paint ? getSurface(true) : null;
+    if (!paint) {
       ctx.clearRect(0, 0, pack.width, pack.height);
     } else {
       ctx.fillStyle = '#000';
@@ -139,7 +112,7 @@ export function SurfaceMap({
       ctx.globalAlpha = 0.6 * surface * litAmount;
       ctx.drawImage(lit, 0, 0, pack.width, pack.height);
     }
-    if (!native && img) {
+    if (paint && img) {
       // Light adds onto the surface — exactly what the projector does.
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = surface > 0 ? 'lighter' : 'source-over';
@@ -163,9 +136,9 @@ export function SurfaceMap({
     }
     // The photo sliders only reach this canvas in the browser fallback: under
     // the native underlay, moving them must not redraw the overlays.
-  }, [native, pack, img, native ? 0 : surface, native ? 0 : litAmount, overlays, sel, hot, selectedRegion, maskV]);
+  }, [paint, pack, img, paint ? surface : 0, paint ? litAmount : 0, overlays, sel, hot, selectedRegion, maskV]);
 
-  if (!pack) return <div className="p-4 text-[12px] text-fg3">Waiting for the pack…</div>;
+  if (!pack) return null;
 
   const uvOf = (e: React.MouseEvent) => {
     const r = canvasRef.current!.getBoundingClientRect();
@@ -178,61 +151,10 @@ export function SurfaceMap({
     });
 
   return (
-    <div className="flex flex-col h-full min-h-0">
-      <div className="flex items-center gap-2 h-9 px-2 border-b border-line shrink-0">
-        <SurfaceSlider view="prepare" value={surface} onChange={setSurface} className="w-40 shrink-0" />
-        {pack.has_surface_lit ? (
-          <SurfaceLitSlider view="prepare" value={surfaceLit} onChange={setSurfaceLit} className="w-40 shrink-0" />
-        ) : (
-          <span
-            className="text-[10px] text-fg4 whitespace-nowrap"
-            title="This pack was built without the bright crop. Build it again in Show setup → Regions to get the dark ↔ lit slider."
-          >
-            Dark only
-          </span>
-        )}
-        <button
-          role="switch"
-          aria-checked={overlays}
-          onClick={() => setOverlays(!overlays)}
-          className={
-            'h-[26px] pl-1.5 pr-2 rounded-md border flex items-center gap-1.5 text-[11px] ' +
-            (overlays ? 'border-design/60 bg-design/10 text-fg' : 'border-line text-fg3 hover:text-fg hover:border-line2')
-          }
-          title={overlays ? 'Regions are tinted in their colours — click to hide' : 'Regions are hidden — click to tint each in its colour'}
-        >
-          <span
-            className={
-              'relative w-7 h-4 rounded-full transition-colors ' + (overlays ? 'bg-design' : 'bg-panel2 ring-1 ring-inset ring-line2')
-            }
-          >
-            <span
-              className={
-                'absolute top-0.5 left-0.5 w-3 h-3 rounded-full shadow transition-transform ' +
-                (overlays ? 'translate-x-3 bg-black' : 'translate-x-0 bg-fg3')
-              }
-            />
-          </span>
-          Show regions
-          <span className={'num text-[9px] font-semibold w-5 ' + (overlays ? 'text-design' : 'text-fg4')}>{overlays ? 'ON' : 'OFF'}</span>
-        </button>
-        <div className="flex-1" />
-        <span className="text-[10px] text-fg3 whitespace-nowrap">
-          {pack.regions.length} regions · {pack.width}×{pack.height}
-        </span>
-        {toolbar}
-      </div>
-      <div
-        ref={setWrap}
-        className={'relative flex-1 min-h-0 flex items-center justify-center p-1 ' + (native ? '' : 'dim-grid')}
-        // A click on the margin around the surface deselects (canvas clicks
-        // bubble here too — only the wrapper itself counts).
-        onClick={(e) => e.target === e.currentTarget && onRegionClick(null)}
-      >
-        <NativeSlot params={{ source: 'design', surface, surface_lit: litAmount }} className="relative" style={{ width: box.w, height: box.h }}>
+    <>
           <canvas
             ref={canvasRef}
-            className="w-full h-full rounded-md ring-1 ring-line cursor-pointer"
+            className="absolute inset-0 w-full h-full rounded-md ring-1 ring-line cursor-pointer"
             onMouseMove={(e) => {
               const [u, v] = uvOf(e);
               const id = pickRegion(pack, u, v);
@@ -258,15 +180,15 @@ export function SurfaceMap({
                     ? `⇧-click: ${selectedGroup.members.includes(hover.id) ? 'remove from' : 'add to'} ${prettify(selectedGroup.id)}`
                     : c.length
                     ? `lit by ${c.map((b) => b.id).join(', ')}`
-                    : 'dark — click to give it a layer';
+                    : authoring
+                    ? 'dark — click to give it a layer'
+                    : 'dark on the wall';
                 })()}
               </div>
             </div>
           )}
           {overlay}
-        </NativeSlot>
-      </div>
-    </div>
+    </>
   );
 }
 

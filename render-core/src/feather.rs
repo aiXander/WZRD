@@ -1,10 +1,12 @@
 //! Edge fade: a region or group's soft edge, baked into the mask atlas.
 //!
 //! A surface property like a region's name, so it lives in `identity.json`:
-//! `feather` (region id → px) and `group_feather` (group id → px), in pack
-//! pixels. Not an effect and not per leg: every effect reads the atlas through
-//! `mask` / `sample_mask`, so it costs nothing per frame, needs no shader
-//! change, and reaches both legs the moment the bake lands.
+//! `edge_fade` (region id → size) and `group_edge_fade` (group id → size), as a
+//! fraction of `mean(width, height)`, so a pack rebuilt at another size keeps its
+//! look. The bake itself works in pack pixels ([`fade_px`]). Not an effect and
+//! not per leg: every effect reads the atlas through `mask` / `sample_mask`, so
+//! it costs nothing per frame, needs no shader change, and reaches both legs the
+//! moment the bake lands.
 //!
 //! The fade only goes inward: a baked slice is never brighter than the raw
 //! mask, so no light lands outside the shape and every region's scissor (its
@@ -26,6 +28,19 @@ use crossbeam_channel::Receiver;
 /// segmentations). In a group's union those would read as edges and fade into
 /// dark blobs, so gaps up to twice this are closed first.
 const SEAM_CLOSE_PX: f32 = 3.0;
+
+/// Past this a fade is one long gradient over the whole canvas.
+pub const MAX_FADE: f32 = 1.0;
+
+/// A saved fade size in this pack's pixels. Anything above 0 is at least one
+/// texel, and the short side is as far as a distance can reach.
+pub fn fade_px(fraction: f32, width: u32, height: u32) -> u32 {
+    if fraction <= 0.0 {
+        return 0;
+    }
+    let px = fraction * (width + height) as f32 * 0.5;
+    (px.round() as u32).clamp(1, width.min(height).max(1))
+}
 
 /// One atlas slice to bake: `member`'s mask × the fade of `shape`'s union.
 #[derive(Debug, Clone, PartialEq)]
@@ -347,6 +362,15 @@ mod tests {
 
     fn at(m: &[u8], x: usize, y: usize) -> u8 {
         m[y * W + x]
+    }
+
+    #[test]
+    fn a_fade_size_scales_with_the_canvas() {
+        assert_eq!(fade_px(0.0, 1376, 768), 0);
+        assert_eq!(fade_px(0.1, 1376, 768), 107);
+        assert_eq!(fade_px(0.1, 2752, 1536), 214, "twice the canvas, twice the texels");
+        assert_eq!(fade_px(1e-5, 1376, 768), 1, "never rounds away");
+        assert_eq!(fade_px(1.0, 200, 100), 100, "the short side is as far as it goes");
     }
 
     #[test]

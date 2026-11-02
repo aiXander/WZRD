@@ -405,6 +405,35 @@ async def _clips_import(request, body):
     return {"clips": plan}
 
 
+@api("/api/clips/smooth", ("GET", "POST"))
+async def _clips_smooth(request, body):
+    """Frame interpolation for a clip. GET: can this machine do it (the app hides
+    the action if not). POST {path, factor}: a smoothed clip for it, `ready` if the
+    file exists, else its job. The deck swaps its slot over when the file lands."""
+    from wzrd.interpolate import available
+
+    from .media_tools import smooth_path
+
+    if request.method == "GET":
+        ok, why = await _thread(available)
+        return {"available": ok, "reason": why}
+    src = Path(body["path"]).resolve()
+    factor = int(body["factor"])
+    clip = await _thread(smooth_path, src, factor)
+    if clip.exists():
+        return {"clip": str(clip), "action": "ready", "job": None}
+    running = [j["job"] for j in jobs.recent(200, "running") if j["tool"] == "smooth_clip" and j["args"].get("out") == str(clip)]
+    if running:
+        return {"clip": str(clip), "action": "running", "job": running[0]}
+    t = await mcp.local_provider.get_tool("smooth_clip")
+    token = jobs.current_by.set("app")
+    try:
+        res = await t.run({"video": str(src), "factor": factor, "out": str(clip), "wait": False})
+    finally:
+        jobs.current_by.reset(token)
+    return {"clip": str(clip), "action": "running", "job": json.loads(res.content[0].text).get("job")}
+
+
 @api("/api/jobs/item")
 async def _job(request, body):
     return jobs.get(_q(request, "job") or "")

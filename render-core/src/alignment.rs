@@ -107,6 +107,12 @@ pub struct AlignmentDoc {
     /// differs from the projector's. Applied **after** the warp.
     #[serde(deserialize_with = "lenient_fit")]
     pub fit: FitMode,
+    /// How far the projected image takes to fade in from its outer edge, as a
+    /// fraction of `mean(width, height)`, so it reads the same at any output
+    /// resolution. 0 = hard edge. Another property of the install, so it
+    /// survives `alignment.reset` too.
+    #[serde(rename = "edge_fade")]
+    pub edge_fade: f32,
 }
 
 impl Default for AlignmentDoc {
@@ -120,9 +126,14 @@ impl Default for AlignmentDoc {
             flip_h: false,
             flip_v: false,
             fit: FitMode::Stretch,
+            edge_fade: 0.0,
         }
     }
 }
+
+/// Past this the two fades of an axis meet in the middle and the image never
+/// reaches full brightness.
+pub const MAX_EDGE_FADE: f32 = 0.5;
 
 /// Composite → projector aspect policy (the alignment doc's `fit`).
 ///
@@ -332,6 +343,8 @@ pub struct AlignmentPatch {
     /// Validated in `merge` (not by serde) so a bad value gets the same
     /// prescriptive message as every other field.
     pub fit: Option<String>,
+    #[serde(rename = "edge_fade")]
+    pub edge_fade: Option<f32>,
 }
 
 /// One handle in an `alignment.set` payload.
@@ -360,6 +373,7 @@ pub struct FinalPassInputs {
     pub flip_h: bool,
     pub flip_v: bool,
     pub fit: FitMode,
+    pub edge_fade: f32,
 }
 
 /// Shared alignment state: the solved document plus the dirty stamps the
@@ -430,6 +444,7 @@ impl AlignmentState {
             flip_h: s.doc.flip_h,
             flip_v: s.doc.flip_v,
             fit: s.doc.fit,
+            edge_fade: s.doc.edge_fade,
         }
     }
 
@@ -493,8 +508,8 @@ impl AlignmentState {
     /// Identity corners, no points, black background. Leaves `enabled` alone —
     /// resetting the geometry should not silently switch the warp off (or on)
     /// under an operator mid-alignment — and the output transform
-    /// (`flip_h`/`flip_v`/`fit`), which describes the projector, not the
-    /// geometry.
+    /// (`flip_h`/`flip_v`/`fit`/`edge_fade`), which describes the projector,
+    /// not the geometry.
     pub fn reset(&self) -> AlignmentDoc {
         let current = self.doc();
         let doc = AlignmentDoc {
@@ -502,6 +517,7 @@ impl AlignmentState {
             flip_h: current.flip_h,
             flip_v: current.flip_v,
             fit: current.fit,
+            edge_fade: current.edge_fade,
             ..AlignmentDoc::default()
         };
         let solved = solve(doc).expect("identity alignment always solves");
@@ -531,6 +547,7 @@ impl AlignmentState {
             "flip_h": s.doc.flip_h,
             "flip_v": s.doc.flip_v,
             "fit": s.doc.fit.as_str(),
+            "edge_fade": s.doc.edge_fade,
             "weights": s.weights,
             "output": [w, h],
             "points_max": MAX_POINTS,
@@ -569,6 +586,15 @@ fn merge(current: &AlignmentSolution, patch: AlignmentPatch) -> Result<Alignment
                  \"fill\" (keep aspect, crop)"
             )
         })?;
+    }
+    if let Some(f) = patch.edge_fade {
+        if !f.is_finite() || !(0.0..=MAX_EDGE_FADE).contains(&f) {
+            return Err(format!(
+                "edge_fade {f} must be between 0 (hard edge) and {MAX_EDGE_FADE}: \
+                 a fraction of mean(width, height), not pixels"
+            ));
+        }
+        doc.edge_fade = f;
     }
 
     let corners_moved = patch.corners.is_some();
@@ -1380,6 +1406,23 @@ mod tests {
         let doc = state.reset();
         assert_eq!(doc.corners, identity_corners());
         assert!(doc.flip_h && doc.fit == FitMode::Fit);
+    }
+
+    #[test]
+    fn edge_fade_is_an_install_setting() {
+        let old: AlignmentDoc = serde_json::from_str(r#"{"corners":[[0,0],[1,0],[1,1],[0,1]]}"#).unwrap();
+        assert_eq!(old.edge_fade, 0.0, "older files stay hard-edged");
+
+        let state = AlignmentState::identity();
+        state.apply_patch(serde_json::from_str(r#"{"edge_fade":0.05}"#).unwrap()).unwrap();
+        for bad in ["120", "-0.1"] {
+            let patch = serde_json::from_str(&format!(r#"{{"edge_fade":{bad}}}"#)).unwrap();
+            assert!(state.apply_patch(patch).is_err(), "{bad}");
+        }
+        assert_eq!(state.doc().edge_fade, 0.05);
+        assert_eq!(state.reset().edge_fade, 0.05, "reset is about the corners");
+        let saved = serde_json::to_value(state.doc()).unwrap();
+        assert!(saved.get("edge_fade").is_some(), "flat snake_case, like flip_h");
     }
 
     #[test]

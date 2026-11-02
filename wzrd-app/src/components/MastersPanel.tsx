@@ -124,7 +124,7 @@ export function AudioPanel() {
   if (!a || fresh === 'down') {
     return (
       <div className="px-3 py-3 text-[11px] text-fg3 leading-snug">
-        No audio. Start the feature server (<span className="num text-fg2">uv run audio-server</span>) — audio-reactive layers rest at their base value until it’s up.
+        No audio. Click the Audio lamp in the top bar to start the feature server — audio-reactive layers rest at their base value until it’s up.
       </div>
     );
   }

@@ -1,12 +1,15 @@
-// Prepare's inspector for a picked target, filling the room's full height: a
-// header on top, the grouped effect picker in the middle (scrolls on its own),
-// the author-mode dials docked at the bottom. So the dials are never below the
-// fold, and picking an effect never moves the cards under the cursor.
+// The Design room's inspector for a picked target: one header row on top, the
+// grouped effect picker under it (scrolls on its own). What rarely changes (what
+// the layer lights, members, edge fade, duplicate, delete) folds away under the
+// header's ▸, so the cards get the room. The dials live in the shared dock
+// below it (routes/Show.tsx), so they sit where they sit in Live and picking an
+// effect never moves the cards under the cursor.
 //
 // A target with no layer yet shows the same picker: its first card click creates
 // the layer. One component either way, so the picker stays mounted across that
 // click and keeps its scroll position and search.
 
+import { useState } from 'react';
 import { clearSelection, deleteLayer } from '../state/actions';
 import { commitSceneMutation, commitSceneMutationNow } from '../state/sceneCommit';
 import { prettify, regionName, uniqueId, type Layer } from '../state/scene';
@@ -15,7 +18,7 @@ import { Btn, InlineEdit, Seg } from '../ui/primitives';
 import { EdgeFade } from './EdgeFade';
 import { EffectPicker } from './EffectPicker';
 import { isGeneratorLayer } from '../state/clips';
-import { LayerParams, toHex } from './LayerParams';
+import { toHex } from './LayerParams';
 
 /** Scene params for an effect's inputs, keeping values `prev` already has. */
 export function defaultsFor(inputs: EffectInput[], prev: Record<string, any> = {}): Record<string, any> {
@@ -73,12 +76,65 @@ export function switchLayerEffect(id: string, name: string) {
   });
 }
 
+const DETAILS_KEY = 'wzrd.inspector.details';
+
+function readDetailsOpen(): boolean {
+  try {
+    return localStorage.getItem(DETAILS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** The inspector's one header row, with `details` folded under it. The fold is one
+ *  per-machine setting, so it stays put from target to target. */
+function HeaderBar({
+  tabs,
+  name,
+  summary,
+  details,
+}: {
+  tabs: React.ReactNode;
+  name: React.ReactNode;
+  /** What the folded details hold, for the fold button's tooltip. */
+  summary: string;
+  details: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(readDetailsOpen);
+  const toggle = () => {
+    setOpen(!open);
+    try {
+      localStorage.setItem(DETAILS_KEY, open ? '0' : '1');
+    } catch {
+      /* storage blocked — it still works this session */
+    }
+  };
+  return (
+    <div className={'shrink-0 border-b border-line ' + (open ? 'pb-2' : '')}>
+      <div className="h-8 pl-3 pr-2 flex items-center gap-2">
+        <div className="shrink-0">{tabs}</div>
+        <div className="flex-1 min-w-0 flex items-center">{name}</div>
+        <Btn size="xs" tone="ghost" square active={open} onClick={toggle} className="!text-[13px]" title={(open ? 'Fold: ' : 'Show: ') + summary}>
+          {open ? '▾' : '▸'}
+        </Btn>
+        <Btn size="xs" tone="ghost" square onClick={clearSelection} title="Deselect (Esc)">
+          ×
+        </Btn>
+      </div>
+      {open && <div className="px-3 flex flex-col gap-1.5">{details}</div>}
+    </div>
+  );
+}
+
 export function LayerInspector({
+  tabs,
   layer,
   layers,
   empty,
   onCreate,
 }: {
+  /** The room's side switch, which shares the header row. */
+  tabs: React.ReactNode;
   layer: Layer | null;
   layers: Layer[];
   /** The header while the target has no layer. */
@@ -106,9 +162,9 @@ export function LayerInspector({
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {layer ? <LayerHeader layer={layer} layers={layers} /> : empty}
+      {layer ? <LayerHeader tabs={tabs} layer={layer} layers={layers} /> : empty}
 
-      <div className="flex-1 min-h-[96px] overflow-auto px-3 py-2">
+      <div data-drag-scroll className="flex-1 min-h-[96px] overflow-auto px-3 py-2">
         {layer && isGeneratorLayer(layer.id) ? (
           <div className="text-[11px] leading-snug text-fg3">
             <span className="font-semibold text-fg2">{current ? prettify(current) : 'Generator'}</span> is playing from its deck slot. Its dials are below and stay with the slot; click the slot to stop it.
@@ -119,12 +175,6 @@ export function LayerInspector({
         {layer && !current && <div className="mt-1.5 text-[11px] text-fg3">Inline WGSL effect — edit it under Code.</div>}
       </div>
 
-      {layer && (
-        <div className="shrink-0 max-h-[60%] overflow-auto border-t border-line">
-          <LayerParams mode="author" layerId={layer.id} />
-        </div>
-      )}
-
       {missingClip && (
         <div className="shrink-0 px-3 py-2 border-t border-design/40 bg-panel text-[11px] leading-snug text-fg2">
           <span className="font-semibold text-design">{prettify(current!)} needs a clip.</span> Dark until you click one in the deck. Add clips from Studio with “+ Deck”.
@@ -134,8 +184,8 @@ export function LayerInspector({
   );
 }
 
-/** Name, Duplicate / Delete / deselect, and what the layer lights up. */
-function LayerHeader({ layer, layers }: { layer: Layer; layers: Layer[] }) {
+/** Name and deselect; folded under them, what the layer lights up, Duplicate / Delete. */
+function LayerHeader({ tabs, layer, layers }: { tabs: React.ReactNode; layer: Layer; layers: Layer[] }) {
   const pack = useStore((s) => s.pack);
   const setSelected = useStore((s) => s.setSelectedLayerId);
   const sel = layer.select ?? {};
@@ -200,20 +250,15 @@ function LayerHeader({ layer, layers }: { layer: Layer; layers: Layer[] }) {
 
   const members: MembersMode = sel.merge ? 'merge' : sel.pick?.mode ?? 'each';
 
+  const lights = kind === 'all' ? 'all regions' : kind === 'region' ? regionName(pack, sel.region) : prettify(group ?? '');
+
   return (
-    <div className="px-3 py-2 flex flex-col gap-1.5 border-b border-line shrink-0">
-      <div className="h-[22px] flex items-center gap-1.5">
-        <InlineEdit value={layer.id} onCommit={rename} className="text-[14px] font-semibold flex-1" />
-        <Btn size="xs" onClick={duplicate} title="Duplicate this layer">
-          Duplicate
-        </Btn>
-        <Btn size="xs" tone="danger" onClick={() => deleteLayer(layer.id)} title="Delete layer (Delete / ⌫) — ⌘Z restores it">
-          Delete
-        </Btn>
-        <Btn size="xs" tone="ghost" square onClick={clearSelection} title="Deselect (Esc)">
-          ×
-        </Btn>
-      </div>
+    <HeaderBar
+      tabs={tabs}
+      name={<InlineEdit value={layer.id} onCommit={rename} className="text-[12px] font-semibold flex-1 min-w-0" />}
+      summary={`what this layer lights (${lights}), edge fade, duplicate, delete`}
+      details={
+        <>
       <div className="flex items-center gap-1.5 min-w-0" title="What this layer lights up">
       <Seg
         size="xs"
@@ -265,40 +310,49 @@ function LayerHeader({ layer, layers }: { layer: Layer; layers: Layer[] }) {
       )}
       {kind === 'region' && typeof sel.region === 'string' && <EdgeFade target={{ region: sel.region }} />}
       {kind === 'group' && group != null && <EdgeFade target={{ group }} />}
-    </div>
+      <div className="flex items-center justify-end gap-1.5">
+        <Btn size="xs" onClick={duplicate} title="Duplicate this layer">
+          Duplicate
+        </Btn>
+        <Btn size="xs" tone="danger" onClick={() => deleteLayer(layer.id)} title="Delete layer (Delete / ⌫) — ⌘Z restores it">
+          Delete
+        </Btn>
+      </div>
+        </>
+      }
+    />
   );
 }
 
 /** The header for a target with no layer: its name, whether it's dark, and its
- *  edge fade (a setting of the target, not of a layer). Same rows as a layer's
- *  header, so the cards hold still when the first pick creates the layer. */
-function EmptyHeader({ name, status, title, children }: { name: string; status: string; title?: string; children: React.ReactNode }) {
+ *  edge fade (a setting of the target, not of a layer). The same single row as a
+ *  layer's header, so the cards hold still when the first pick creates the layer. */
+function EmptyHeader({ tabs, name, status, title, children }: { tabs: React.ReactNode; name: string; status: string; title?: string; children: React.ReactNode }) {
   return (
-    <div className="px-3 py-2 flex flex-col gap-1.5 border-b border-line shrink-0">
-      <div className="h-[22px] flex items-center gap-1.5">
-        <div className="text-[14px] font-semibold flex-1 truncate">{name}</div>
-        <Btn size="xs" tone="ghost" square onClick={clearSelection} title="Deselect (Esc)">
-          ×
-        </Btn>
-      </div>
-      <div className="h-6 flex items-center text-[11px] text-fg3 min-w-0" title={title ?? status}>
-        <span className="truncate">{status}</span>
-      </div>
-      {children}
-    </div>
+    <HeaderBar
+      tabs={tabs}
+      name={
+        <div className="min-w-0 truncate text-[12px]" title={title ?? status}>
+          <span className="font-semibold">{name}</span> <span className="text-[10px] text-fg3">{status}</span>
+        </div>
+      }
+      summary="edge fade"
+      details={children}
+    />
   );
 }
 
 /** A selected group with no layer on it. */
-export function GroupHeader({ groupId }: { groupId: string }) {
+export function GroupHeader({ tabs, groupId }: { tabs: React.ReactNode; groupId: string }) {
   const pack = useStore((s) => s.pack);
   const members = pack?.groups.find((g) => g.id === groupId)?.members ?? [];
   const names = members.map((m) => regionName(pack, m)).join(', ');
   return (
     <EmptyHeader
+      tabs={tabs}
       name={prettify(groupId)}
-      status={`${names}. Pick an effect to light them as a group.`}
-      title={`${names}\n⇧-click regions on the map or in the deck to add or remove them. Right-click the group’s row to rename or delete it.`}
+      status="Dark"
+      title={`${names}. Pick an effect to light them as a group.\n⇧-click regions on the map or in the deck to add or remove them. Right-click the group’s row to rename or delete it.`}
     >
       <EdgeFade target={{ group: groupId }} />
     </EmptyHeader>
@@ -307,12 +361,14 @@ export function GroupHeader({ groupId }: { groupId: string }) {
 
 /** A selected region with no layer of its own: dark, or lit only through a
  *  group or an All layer. */
-export function RegionHeader({ regionId, litBy }: { regionId: string; litBy: string[] }) {
+export function RegionHeader({ tabs, regionId, litBy }: { tabs: React.ReactNode; regionId: string; litBy: string[] }) {
   const pack = useStore((s) => s.pack);
   return (
     <EmptyHeader
+      tabs={tabs}
       name={regionName(pack, regionId)}
-      status={litBy.length ? `Lit by ${litBy.join(', ')}. Pick an effect for its own layer.` : 'Dark. Pick an effect to light this region.'}
+      status={litBy.length ? `Lit by ${litBy.join(', ')}` : 'Dark'}
+      title={litBy.length ? `Lit by ${litBy.join(', ')}. Pick an effect for its own layer.` : 'Dark. Pick an effect to light this region.'}
     >
       <EdgeFade target={{ region: regionId }} />
     </EmptyHeader>

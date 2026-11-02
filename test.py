@@ -1157,18 +1157,14 @@ def _show_setup():
         async with Client(mcp) as c:
             info = await call("set_project", {"name": show, "canvas": "16:9"})
             assert set(project.LAYOUT) <= set(info["layout"]) and info["assets"] == {}
-            # a new show starts with the effects library and still locks its canvas;
-            # reopening it must not bring back what the operator deleted
             assert info["canvas"] == [1376, 768], info["canvas"]
-            effects = Path(info["layout"]["effects"]["path"])
-            shipped = sorted(p.name for p in project.EFFECTS_LIBRARY.iterdir() if p.is_dir())
-            assert shipped and sorted(p.name for p in effects.iterdir() if p.is_dir()) == shipped
-            # the picker's groups come along, and file every shipped effect
-            filed = json.loads((effects / "library.json").read_text())["groups"]
-            assert sorted(n for g in filed for n in g["effects"]) == shipped
-            shutil.rmtree(effects / shipped[0])
-            await call("set_project", {"name": show})
-            assert not (effects / shipped[0]).exists()
+            # effects aren't in a show: the app runs every show on one library,
+            # seeded from library/effects/, whose groups file every shipped effect
+            assert not (project.project_dir(show) / "effects").exists()
+            shipped_fx = Path(__file__).parent / "library" / "effects"
+            shipped = sorted(p.name for p in shipped_fx.iterdir() if p.is_dir())
+            filed = json.loads((shipped_fx / "library.json").read_text())["groups"]
+            assert shipped and sorted(n for g in filed for n in g["effects"]) == shipped
             photos = (await call("import_photos", {"paths": [os.path.abspath(TEST_NIGHT_IMAGE),
                                                             os.path.abspath(TEST_DAY_IMAGE)],
                                                   "conform": False}))["photos"]
@@ -1636,6 +1632,85 @@ def test_clip_import():
                 os.environ[k] = v
 
 
+def test_clip_smooth():
+    """/api/clips/smooth: N× the frames at the same duration, the source's pixels untouched, a hard cut held, not morphed."""
+    import asyncio
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    import httpx
+    import numpy as np
+    from wzrd.interpolate import available
+    from wzrd_mcp import jobs, library
+    from wzrd_mcp.server import mcp
+
+    if not available()[0]:
+        print(f"  skipped: {available()[1]}")
+        return
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_smooth_", dir=_result_dir("clip_smooth")))
+    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
+    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
+    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    w, h = 320, 180
+    clip = tmp / "cut.mov"  # one second of moving test pattern, then a hard cut to a flat colour
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=24:d=1",
+                    "-f", "lavfi", "-i", f"color=c=white:size={w}x{h}:rate=24:d=0.5",
+                    "-filter_complex", "[0:v]format=yuv420p[a];[1:v]format=yuv420p[b];[a][b]concat=n=2",
+                    "-c:v", "hap", str(clip)], check=True)
+
+    def frames(path):
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             capture_output=True, check=True).stdout
+        return np.frombuffer(raw, "u1").reshape(-1, h, w, 3).astype(float)
+
+    def seconds(path):
+        return float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                     str(path)], capture_output=True, text=True, check=True).stdout)
+
+    async def run():
+        api = httpx.AsyncClient(transport=httpx.ASGITransport(app=mcp.http_app(transport="streamable-http")),
+                                base_url="http://hub")
+        assert (await api.get("/api/clips/smooth")).json()["available"] is True
+        r = await api.post("/api/clips/smooth", json={"path": str(clip), "factor": 4})
+        assert r.status_code == 200, r.text
+        started = r.json()
+        assert started["action"] == "running" and started["job"], started
+        t_end = time.perf_counter() + 120
+        while jobs.get(started["job"])["status"] == "running":
+            assert time.perf_counter() < t_end, "smoothing never finished"
+            await asyncio.sleep(0.05)
+        assert jobs.get(started["job"])["status"] == "done", jobs.get(started["job"])
+        out = Path(started["clip"])
+        assert out == tmp / "cut_smooth4x.mov" and out.is_file(), started
+        # Asked again: the finished file, no second job.
+        again = (await api.post("/api/clips/smooth", json={"path": str(clip), "factor": 4})).json()
+        assert again["action"] == "ready" and again["clip"] == str(out), again
+        return out
+
+    try:
+        out = asyncio.run(run())
+        a, b = frames(clip), frames(out)
+        assert len(b) == len(a) * 4, (len(a), len(b))
+        assert abs(seconds(out) - seconds(clip)) < 0.01, (seconds(out), seconds(clip))
+        # Every 4th frame is the source frame: no colour or brightness shift through the pipe.
+        moving = a[:24]
+        assert np.abs(b[:96:4] - moving).mean() < 3, np.abs(b[:96:4] - moving).mean()
+        # In-betweens differ from both neighbours: it really interpolated.
+        assert np.abs(b[1] - b[0]).mean() > 0.1 and np.abs(b[1] - b[4]).mean() > 0.1
+        # The cut (source frame 23 → 24) holds: the frames before it repeat, then one jump.
+        held = [np.abs(b[i] - b[i + 1]).mean() for i in range(92, 95)]
+        assert max(held) < 0.01, held
+        assert np.abs(b[95] - b[96]).mean() > 50
+        # The same render as far as the library goes: labels are shared.
+        assert library.resolve_id(str(out)) == library.resolve_id(str(clip))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def test_perf_gate():
     """The gate's coordination, on a fake engine (no GPU): a load that hits the last-green binary too is NOISE, a
     cost only the new binary has is FAIL, the same binary is never measured twice, a held GPU means no verdict."""
@@ -1723,6 +1798,7 @@ TESTS = {    "darken": test_darken,
     "concat": test_concat,
     "check_frames": test_check_frames,
     "clips": test_clips,
+    "clip_smooth": test_clip_smooth,
     "clip_import": test_clip_import,
     "mcp": test_mcp,
     "groups": test_groups,

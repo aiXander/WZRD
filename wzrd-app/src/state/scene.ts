@@ -78,7 +78,7 @@ export function canonical(json: string): string {
   }
 }
 
-export function effectName(e: any): string {
+function effectName(e: any): string {
   if (typeof e === 'string') return e;
   if (e && typeof e === 'object' && e.inline) return e.name ? `${e.name}` : 'inline';
   return '?';
@@ -164,22 +164,67 @@ export function regionsOf(layer: Layer | undefined | null, pack: PackInfo | null
   return pack.regions.filter((r) => selectorCovers(layer.select, pack, r));
 }
 
-/** Human description of a selector: "Main facade", "group Tower · as one", "Everything". */
-export function targetLabel(layer: Layer, pack: PackInfo | null): string {
+// ---------- naming a layer ----------
+//
+// One description, used by the Clips rows, the Layers tab and the inspector, so
+// the same layer never reads two ways. A layer is named by where it lights. Its
+// id is only a key: `clip_region_1` may well be running Glyphs with no clip.
+
+/** What a layer is aimed at: "Facade", "Main", "Everything". */
+export function layerTitle(layer: Layer, pack: PackInfo | null): string {
   const s = layer.select ?? {};
-  let base: string;
-  if (s.all) base = 'Everything';
-  else if (s.region != null) base = regionName(pack, s.region);
-  else if (s.group != null) base = `group ${prettify(s.group)}`;
-  else base = '—';
-  if (s.merge) base += ' · as one';
-  if (s.pick) base += s.pick.mode === 'random_each' ? ' · random' : ' · pick one';
-  return base;
+  if (s.all) return 'Everything';
+  if (s.region != null) return regionName(pack, s.region);
+  if (s.group != null) return prettify(s.group);
+  return prettify(layer.id);
 }
 
-/** Human name for a layer — the id is the stable key, this is the label. */
-export function layerTitle(layer: Layer): string {
-  return prettify(layer.id);
+/** How a group layer lights its members; null on anything that isn't a group. */
+export function layerHow(layer: Layer): string | null {
+  const s = layer.select ?? {};
+  if (s.group == null) return null;
+  if (s.merge) return 'as one';
+  if (s.pick) return s.pick.mode === 'random_each' ? 'random' : 'pick one';
+  return 'each';
+}
+
+export function effectLabel(effect: unknown): string {
+  const name = effectName(effect);
+  return name === 'videoClip' ? 'Plain clip' : prettify(name);
+}
+
+/** An effect that needs a clip and has none samples transparent, without an error. */
+export function layerIsDark(layer: Layer, catalog: Record<string, { inputs: EffectInput[] }>): boolean {
+  return inputsFor(layer.effect, catalog).some((i) => i.type === 'image' && i.default == null && !layer.params?.[i.name]?.clip);
+}
+
+/** The clip a layer plays, as a file name without its extension. */
+export function layerClipName(layer: Layer): string | null {
+  const clip = layer.params?.image?.clip;
+  return typeof clip === 'string' ? clip.split('/').pop()!.replace(/\.[^.]+$/, '') : null;
+}
+
+/** The deck row a layer belongs to, or null when it has none (`all`, or a target
+ *  the pack no longer has). */
+export function rowOfLayer(layer: Layer, pack: PackInfo | null): string | null {
+  const s = layer.select ?? {};
+  if (typeof s.region === 'string' && pack?.regions.some((r) => r.id === s.region)) return s.region;
+  if (typeof s.group === 'string' && pack?.groups.some((g) => g.id === s.group)) return groupTarget(s.group);
+  return null;
+}
+
+/** Layers in the order of the Clips rows: groups, then regions, then those with
+ *  no row. Display order only: light adds up, so the scene's order changes nothing. */
+export function layersInRowOrder<T extends Layer>(layers: T[], pack: PackInfo | null): T[] {
+  const rows = [...(pack?.groups ?? []).map((g) => groupTarget(g.id)), ...(pack?.regions ?? []).map((r) => r.id)];
+  const rank = (b: T) => {
+    const row = rowOfLayer(b, pack);
+    return row == null ? rows.length : rows.indexOf(row);
+  };
+  return layers
+    .map((b, i) => ({ b, i, r: rank(b) }))
+    .sort((x, y) => x.r - y.r || x.i - y.i)
+    .map((x) => x.b);
 }
 
 export function isDriver(v: any): v is { driver: string; [k: string]: any } {

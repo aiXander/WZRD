@@ -134,8 +134,8 @@ export function ModChip({
       title={
         disabled
           ? driver
-            ? `Driven by ${long}. Change it on DESIGN.`
-            : 'Modulation is wired on DESIGN.'
+            ? `Driven by ${long}. Change it in the Design room.`
+            : 'Modulation is wired in the Design room.'
           : driver
           ? `Driven by ${long} — click to edit or remove`
           : 'Make this move: route a kick, a band or a clock shape onto it'
@@ -339,8 +339,8 @@ function Section({ label, right, children }: { label: string; right?: React.Reac
 // ---------- scope ----------
 
 const SCOPE_WINDOW_MS = 4000;
-/** The UI's refresh rate (24 Hz, like the telemetry that feeds this scope). */
-const UI_FRAME_MS = 1000 / 24;
+/** The UI's refresh rate (30 Hz, like the telemetry that feeds this scope). */
+const UI_FRAME_MS = 1000 / 30;
 
 /** The last 4 s of the param's actual value, normalised rest (bottom) →
  *  peak (top). Samples arrive with the `drivers` channel (~10 Hz). */

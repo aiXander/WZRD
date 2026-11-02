@@ -4,10 +4,22 @@
 // in the slot at once and, when the clip plays on DESIGN, in the layer too
 // (`decks.ts::updateClipSettings`); the wall follows at TAKE as usual.
 
+import { useEffect, useState } from 'react';
 import type { LibraryItem } from '../api/hub';
 import { openInOs } from '../api/hub';
 import type { ClipSettings } from '../state/clips';
-import { DROP_DEFAULTS, UNASSIGNED, removeSlot, updateClipSettings, type Slot } from '../state/decks';
+import {
+  DROP_DEFAULTS,
+  UNASSIGNED,
+  removeSlot,
+  smoothAvailable,
+  smoothClip,
+  smoothFactor,
+  unsmoothClip,
+  updateClipSettings,
+  useDecks,
+  type Slot,
+} from '../state/decks';
 import { useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
 import { copyPaths } from '../ui/media/copyPath';
@@ -22,6 +34,12 @@ const SPEEDS: [number, string][] = [
   [2, '2×'],
   [4, '4×'],
 ];
+// The Speed fader is log-like so slow motion gets the travel: 0× at the left,
+// 1× dead centre, 4× at the right. A true log can't reach 0 (the hold), hence
+// the shifted exponential. Rounded to 0.001 so ⇧-arrow can still move it.
+const posToSpeed = (p: number) => Math.round(((9 ** p - 1) / 2) * 1000) / 1000;
+const speedToPos = (v: number) => Math.log(2 * v + 1) / Math.log(9);
+const SMOOTH_FACTORS = [2, 4, 8];
 const BARS = [1, 2, 4, 8, 16];
 const BEATS_PER_BAR = 4;
 /** The shortest trim the in/out control allows. */
@@ -62,6 +80,11 @@ export function ClipSettingsPanel({
   onClose: () => void;
 }) {
   const bpm = useStore((s) => s.transport?.design.bpm ?? null);
+  const smoothing = useDecks((d) => d.smoothing[slot.path]);
+  const [canSmooth, setCanSmooth] = useState(false);
+  useEffect(() => {
+    void smoothAvailable().then(setCanSmooth);
+  }, []);
   const s: ClipSettings = slot.settings ?? {};
   const set = (patch: ClipSettings) => updateClipSettings(slot.path, patch);
 
@@ -84,6 +107,18 @@ export function ClipSettingsPanel({
     duration ? `${duration.toFixed(1)} s` : null,
     info?.codec ? info.codec.toUpperCase() : null,
   ].filter(Boolean);
+  // What this clip is now, and what each smoothing would make of the file it came from.
+  const smoothed = slot.original ? smoothFactor(slot.path) : null;
+  const baseFps = info?.fps ? info.fps / (smoothed ?? 1) : null;
+  const baseMb = info?.size ? info.size / 1e6 / (smoothed ?? 1) : null;
+  const smoothTitle = (n: number) =>
+    [
+      `For clips played slowed down: bakes in-between frames into a new clip beside this one${baseFps ? `, ${(baseFps * n).toFixed(0)} fps` : ''}, same length, so speed and trim still mean the same.`,
+      baseFps && speed > 0 ? `${(baseFps * n * speed).toFixed(1)} fps at this speed.` : null,
+      baseMb ? `About ${(baseMb * n >= 1000 ? `${((baseMb * n) / 1000).toFixed(1)} GB` : `${(baseMb * n).toFixed(0)} MB`)} on disk; the original stays.` : null,
+    ]
+      .filter(Boolean)
+      .join(' ');
   // A render made for this very target keeps its render frame; the rest fill.
   const defaults: ClipSettings = info?.region && info.region === row ? {} : DROP_DEFAULTS;
 
@@ -130,14 +165,14 @@ export function ClipSettingsPanel({
         <div className="mt-1 pt-1 border-t border-line flex flex-col gap-1">
           <Fader
             label="Speed"
-            value={speed}
+            value={speedToPos(speed)}
             min={0}
-            max={4}
-            step={0.01}
-            defaultValue={1}
+            max={1}
+            step={0.001}
+            defaultValue={speedToPos(1)}
             size="sm"
-            format={(v) => `${v.toFixed(2)}×`}
-            onChange={(v) => set({ rate: signed(v) })}
+            format={(p) => `${posToSpeed(p).toFixed(2)}×`}
+            onChange={(p) => set({ rate: signed(posToSpeed(p)) })}
           />
           <div className="num text-[10px] text-fg2 px-0.5">{speedReadout(speed, info?.fps)}</div>
           {cycle != null && (
@@ -179,6 +214,40 @@ export function ClipSettingsPanel({
                   </button>
                 ))}
                 <span className="text-[10px] text-fg4 ml-0.5">bars</span>
+              </div>
+            </Row>
+          )}
+          {canSmooth && (
+            <Row label="Smooth">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={!!smoothing}
+                  title="The clip as it was made"
+                  onClick={() => void unsmoothClip(slot)}
+                  className={
+                    'h-[18px] px-1.5 rounded text-[10px] border ' +
+                    (smoothed == null ? 'border-line2 bg-raised text-fg' : 'border-line text-fg3 hover:text-fg')
+                  }
+                >
+                  Off
+                </button>
+                {SMOOTH_FACTORS.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    disabled={!!smoothing}
+                    title={smoothTitle(n)}
+                    onClick={() => void smoothClip(slot, n)}
+                    className={
+                      'h-[18px] px-1.5 rounded text-[10px] border ' +
+                      (smoothing === n ? 'border-deck text-fg animate-pulse' : smoothed === n ? 'border-line2 bg-raised text-fg' : 'border-line text-fg3 hover:text-fg')
+                    }
+                  >
+                    {n}×
+                  </button>
+                ))}
+                {smoothing != null && <span className="text-[10px] text-fg3 ml-0.5">working…</span>}
               </div>
             </Row>
           )}

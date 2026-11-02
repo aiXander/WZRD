@@ -1,13 +1,13 @@
 {
-  "description": "The app's UI rate: a clip-free scene at a 60 Hz present with a DESIGN preview slot at 24 Hz. Live renders every refresh; design, consumed only by the preview, renders at the preview's rate.",
+  "description": "The app's UI rate: a clip-free scene at a 60 Hz present with a DESIGN preview slot at 30 Hz. Live renders every refresh; design, consumed only by the preview, renders at the preview's rate.",
   "scene": "../../examples/phase3_smoke.scene.json",
   "paced": true,
   "warmup_frames": 180,
   "frames": 600,
   "preview": { "size": [960, 540], "params": { "source": "design" } },
-  "preview_hz": 24,
+  "preview_hz": 30,
   "gate": {
     "steady": true,
-    "composite_hz": { "live": [58, 61], "design": [23, 25] }
+    "composite_hz": { "live": [58, 61], "design": [29, 31] }
   }
 }

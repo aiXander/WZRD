@@ -1,9 +1,11 @@
 // The effect picker's library: the engine catalog plus the operator's own
 // structure on top — named, foldable groups (`<effects>/library.json`, this
 // module is its only writer) and per-effect thumbnails (`preview.jpg` in each
-// project effect's folder, rendered by the engine's `effect.thumbnail`).
+// effect's folder, rendered by the engine's `effect.thumbnail`). `<effects>` is
+// one folder every show shares (`src-tauri/src/effects_home.rs`), so none of
+// this is per project: a rename here reaches every show.
 //
-// A project effect no group lists is "new": that is where every effect an
+// An effect no group lists is "new": that is where every effect an
 // agent authors lands until the operator files it. Built-ins nobody filed sit
 // in a fixed "Built-in" section. Rename and delete act on the folder on disk;
 // both refuse while the LIVE leg plays the effect (live is never rewritten
@@ -111,10 +113,28 @@ export async function refreshThumbs() {
   }
 }
 
+let writing = false;
+let writeAgain = false;
+
+/** One write at a time, always of the latest doc: two in flight can land out of
+ *  order, and an older doc would then win on disk ("New group" + its first card). */
 function persist() {
   const { doc, docFor } = useEffectLibrary.getState();
   if (!doc || !docFor) return;
-  effectLibraryWrite(docFor, doc).catch((e) => console.warn('effect_library_write', e));
+  if (writing) {
+    writeAgain = true;
+    return;
+  }
+  writing = true;
+  effectLibraryWrite(docFor, doc)
+    .catch((e) => console.warn('effect_library_write', e))
+    .finally(() => {
+      writing = false;
+      if (writeAgain) {
+        writeAgain = false;
+        persist();
+      }
+    });
 }
 
 function edit(fn: (d: LibraryDoc) => void) {
@@ -167,12 +187,28 @@ export function toggleGroup(id: string) {
   });
 }
 
-/** File `name` under group `to` (`null` = back to New / Built-in). */
-export function moveEffect(name: string, to: string | null) {
+/** File `name` under group `to` (`null` = back to New / Built-in), in front of
+ *  `before` (absent or null = at the end). */
+export function moveEffect(name: string, to: string | null, before: string | null = null) {
+  if (name === before) return;
   edit((d) => {
     for (const g of d.groups) g.effects = g.effects.filter((e) => e !== name);
     const g = to ? d.groups.find((x) => x.id === to) : null;
-    if (g) g.effects.push(name);
+    if (!g) return;
+    const at = before ? g.effects.indexOf(before) : -1;
+    g.effects.splice(at < 0 ? g.effects.length : at, 0, name);
+  });
+}
+
+/** Put group `id` in front of group `before` (null = last). */
+export function moveGroup(id: string, before: string | null) {
+  if (id === before) return;
+  edit((d) => {
+    const g = d.groups.find((x) => x.id === id);
+    if (!g) return;
+    d.groups = d.groups.filter((x) => x.id !== id);
+    const at = before ? d.groups.findIndex((x) => x.id === before) : -1;
+    d.groups.splice(at < 0 ? d.groups.length : at, 0, g);
   });
 }
 
@@ -289,7 +325,7 @@ export function layerFor(name: string): string | null {
 }
 
 /** Save what the dials of the layer showing `name` read now as the effect's own
- *  defaults (`default` in its descriptor.json, this show only), so the next layer
+ *  defaults (`default` in its descriptor.json, for every show), so the next layer
  *  to pick it starts there. A modulated dial has no one value, so it keeps its old default. */
 export async function makeSettingsDefault(name: string) {
   const st = useStore.getState();

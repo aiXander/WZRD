@@ -6,6 +6,7 @@
 //   1b. §2.8 fit (the composite's rect inside warp-source space)
 //   2. §5.6 promote crossfade (live × design lerped by adjust.z)
 //   3. §5.4 output masters (saturation, then brightness)
+//   4. §2.8 edge fade (the light dies out where the image stops)
 //
 // Ordering is the point: alignment describes the physical install, so it sits
 // *outside* both legs and outside the masters — it is never duplicated per leg
@@ -43,6 +44,8 @@ struct FinalPass {
     // §2.8 output transform, flips: (flip_h, flip_v, _, _) as 0/1. Read by
     // `fs_main` only.
     flip: vec4<f32>,
+    // §2.8 edge fade: (width in uv x, width in uv y, _, _); 0 = off.
+    edge: vec4<f32>,
 };
 
 @group(0) @binding(0) var composite_tex: texture_2d<f32>;
@@ -112,12 +115,40 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // regardless of the uniformity of the condition.
         off = textureLoad(warp_lut, dest_px, 0).xy;
     }
-    return shade(fit_uv(dest_uv + off));
+    let s = dest_uv + off;
+    return shade(fit_uv(s), edge_gain(dest_uv, s));
 }
 
-// Everything after the warp lookup: promote mix, test pattern, masters,
-// out-of-source background. Shared by the projector and the preview.
-fn shade(uv: vec2<f32>) -> vec4<f32> {
+// How much light survives at this pixel: 0 where the image stops, 1 from the
+// fade's width inward. `dest` is the raster, `s` warp-source uv.
+//
+// The image stops at whichever comes first of the raster's edge and the
+// content rect's (corners pulled in, letterbox bars). Taking the nearer edge per
+// axis keeps the common case, where the two coincide, one ramp rather than two
+// multiplied. `s` is compared in its own uv, so a keystone scales that side's
+// ramp with the content.
+//
+// The S-curve is shaped in encoded values, then decoded with gamma 2.2 to the
+// linear light this pass writes (the swapchain re-encodes it). What hides an
+// edge is how soft it looks: an S in linear light rises steeply to the eye at
+// its dark end, so matching this softness takes it about three times the width,
+// and that extra width is image lost.
+fn edge_gain(dest: vec2<f32>, s: vec2<f32>) -> f32 {
+    let width = uniforms.edge.xy;
+    if (width.x <= 0.0 || uniforms.pattern.x > 0.5) {
+        return 1.0;
+    }
+    let lo = uniforms.fit.xy;
+    let hi = lo + 1.0 / uniforms.fit.zw;
+    let d = min(min(dest, 1.0 - dest), min(s - lo, hi - s));
+    let t = clamp(d / width, vec2<f32>(0.0), vec2<f32>(1.0));
+    let a = t * t * (3.0 - 2.0 * t);
+    return pow(a.x * a.y, 2.2);
+}
+
+// Everything after the warp lookup: promote mix, test pattern, masters, edge
+// fade, out-of-source background. Shared by the projector and the preview.
+fn shade(uv: vec2<f32>, edge: f32) -> vec4<f32> {
     let inside = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
 
     // Sampled unconditionally (the sampler clamps) so the textureSample
@@ -142,7 +173,12 @@ fn shade(uv: vec2<f32>) -> vec4<f32> {
     // Saturation as a lerp from luma, then brightness. Order matters only for
     // readability — both are linear operations on linear-light values.
     let luma = dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let rgb = mix(vec3<f32>(luma), c.rgb, uniforms.adjust.y) * uniforms.adjust.x;
+    var rgb = mix(vec3<f32>(luma), c.rgb, uniforms.adjust.y) * uniforms.adjust.x;
+    // Clipped first: the projector can't emit overdrive, and fading it would
+    // push the visible ramp toward the edge on the hottest content.
+    if (edge < 1.0) {
+        rgb = min(rgb, vec3<f32>(1.0)) * edge;
+    }
 
     // White test pattern: every pixel the projector can light, at full
     // output — no warp rect, no masters, no background. Decided last so the
@@ -232,8 +268,9 @@ fn fs_preview(in: VsOut) -> @location(0) vec4<f32> {
     }
     // Fit applies here too; the flip does not — the program view shows wall
     // space, like the Align canvas drawn over it.
-    let uv = fit_uv(in.uv + off);
-    let light = shade(uv);
+    let s = in.uv + off;
+    let uv = fit_uv(s);
+    let light = shade(uv, edge_gain(in.uv, s));
     let w = preview.weights;
     let model = preview.surface.z > 0.5;
     // No wall in this view (Perform's default): no photo read at all. A branch

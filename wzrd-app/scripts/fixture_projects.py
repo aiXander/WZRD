@@ -11,9 +11,10 @@ library root). No sidecars. One clip has no region (the "unassigned" row),
 one has no thumbnail (placeholder). A `decks.json` (Studio contract L6)
 puts every HAP into one deck "Main", in its region's row. Every
 library clip effect (`library/effects/`, gig plan C6) is copied into the
-project's `effects/` — a copy, never a link, as a real project gets them —
-plus the generative example effects (`render-core/examples/effects/`) the
-scenes bind one per region.
+project's `effects/`, plus the generative example effects
+(`render-core/examples/effects/`) the scenes bind one per region. A `.local`
+file there keeps the app on this folder instead of the operator's shared library,
+so test runs neither depend on it nor add to it (`src-tauri/src/effects_home.rs`).
 
     uv run python wzrd-app/scripts/fixture_projects.py              # (re)build both
     uv run python wzrd-app/scripts/fixture_projects.py --add-clip fixture-a --region left_tower
@@ -150,6 +151,7 @@ def build(name: str, spec: dict) -> None:
     shutil.copytree(PACK_SRC, project / "packs" / "main")
     shutil.copytree(LIBRARY_FX, project / "effects")
     shutil.copytree(EXAMPLE_FX, project / "effects", dirs_exist_ok=True)
+    (project / "effects" / ".local").touch()
     scene = {"version": 1, "pack": "packs/main", "transport": {"bpm": spec["bpm"]},
              "layers": spec["layers"], "post": []}
     (project / "scene.json").write_text(json.dumps(scene, indent=2))

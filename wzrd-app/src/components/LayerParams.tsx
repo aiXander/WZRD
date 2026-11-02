@@ -11,25 +11,25 @@
 //              Ranges, sources, shapes and rates are structure → DESIGN only.
 // Colours are structure too (scene edits) → DESIGN only.
 //
-// `mode="author"` (Prepare) writes straight into scene.json instead of
-// pinning — authoring is what the scene *is*; pins are how you play it.
+// The Design room writes straight into scene.json instead of pinning —
+// authoring is what the scene *is*; pins are how you play it. A pin that came
+// over from the wall shows amber there too; moving the dial turns it into the scene value.
 
 import { Fragment, useMemo, useState } from 'react';
 import { paramSet, type LegName } from '../api/ipc';
 import { useTelemetryDemand } from '../api/telemetryDemand';
-import { pin, setDeck, setModRange, setSceneParam } from '../state/actions';
+import { editInDesign, pin, setModRange, setSceneParam } from '../state/actions';
 import {
-  layerHue,
-  effectName,
+  effectLabel,
   inputsFor,
   isDriver,
+  layerHow,
   layerTitle,
   parseScene,
   prettify,
-  targetLabel,
   type Layer,
 } from '../state/scene';
-import { useStore, type EffectInput } from '../state/store';
+import { useControlLeg, useStore, type EffectInput } from '../state/store';
 import { Fader } from '../ui/Fader';
 import { RangeFader } from '../ui/RangeFader';
 import { Popover } from '../ui/Popover';
@@ -37,23 +37,20 @@ import { Seg } from '../ui/primitives';
 import { RegionGlyph } from './LayerStack';
 import { ModChip, ModEditor } from './ModEditor';
 
-type Mode = 'perform' | 'author';
-
-export function LayerParams({ mode = 'perform', layerId }: { mode?: Mode; layerId?: string | null }) {
+export function LayerParams() {
   const pack = useStore((s) => s.pack);
   const catalog = useStore((s) => s.catalog);
   const selected = useStore((s) => s.selectedLayerId);
-  const deckLeg = useStore((s) => s.deck?.preview_source ?? 'design');
-  const leg: LegName = mode === 'author' ? 'design' : deckLeg;
+  const leg: LegName = useControlLeg();
   const json = useStore((s) => (leg === 'live' ? s.liveSceneJson || s.sceneJson : s.sceneJson));
   const scene = useMemo(() => parseScene(json), [json]);
-  const id = layerId ?? selected;
+  const id = selected;
   const pins = useStore((s) => s.overrides[leg][id ?? '']);
   const index = (scene?.layers ?? []).findIndex((b) => b.id === id);
   const layer = index >= 0 ? scene!.layers![index] : null;
 
   if (!layer) {
-    return <div className="p-4 text-[12px] text-fg3">Select a layer to play its controls.</div>;
+    return <div className="p-4 text-[12px] text-fg3">Select a layer to see its dials.</div>;
   }
 
   const inputs = inputsFor(layer.effect, catalog);
@@ -66,31 +63,29 @@ export function LayerParams({ mode = 'perform', layerId }: { mode?: Mode; layerI
       type: typeof v === 'string' ? 'color' : v && typeof v === 'object' && 'clip' in v ? 'image' : 'float',
     }));
   const all = [...inputs, ...extras];
-  const hue = layerHue(layer, pack, index);
   const structural = leg === 'design';
 
   return (
     <div className="flex flex-col min-h-0 h-full">
-      {mode === 'perform' && (
-      <div className="flex items-center gap-2.5 px-3 py-2 border-b border-line shrink-0">
-        <RegionGlyph layer={layer} pack={pack} hue={hue} size={28} />
-        <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-semibold truncate">{layerTitle(layer)}</div>
-          <div className="text-[10px] text-fg3 truncate">
-            {targetLabel(layer, pack)} · <span className="text-fg2">{prettify(effectName(layer.effect))}</span>
-          </div>
+      <div className="flex items-center gap-2 h-8 px-2.5 border-b border-line shrink-0">
+        <RegionGlyph layer={layer} pack={pack} size={18} />
+        <div className="min-w-0 flex-1 truncate text-[12px] font-semibold">
+          {layerTitle(layer, pack)}
+          <span className="ml-1.5 text-[10px] font-normal text-fg3">
+            {layerHow(layer) && `${layerHow(layer)} · `}
+            {effectLabel(layer.effect)}
+          </span>
         </div>
         {!structural && (
           <button
-            className="text-[10px] text-design/90 hover:text-design border border-design/30 hover:border-design/60 rounded px-1.5 h-5"
-            title="Effect, colours and modulation are edited on the DESIGN leg (then TAKE). Switch hands to DESIGN."
-            onClick={() => setDeck('design')}
+            className="shrink-0 text-[10px] text-design/90 hover:text-design border border-design/30 hover:border-design/60 rounded px-1.5 h-5"
+            title="Effect, colours and modulation are edited in the Design room, then TAKE. The wall keeps playing."
+            onClick={() => editInDesign(layer.id)}
           >
-            edit in DESIGN
+            edit →
           </button>
         )}
       </div>
-      )}
       <div className="flex-1 min-h-0 overflow-auto p-2.5 flex flex-col gap-1.5">
         {all.length === 0 && <div className="text-[11px] text-fg3 p-1">This effect has no controls.</div>}
         {all.map((input) =>
@@ -108,9 +103,9 @@ export function LayerParams({ mode = 'perform', layerId }: { mode?: Mode; layerI
               ) : input.type === 'color' ? (
                 <ColorRow layer={layer} input={input} editable={structural} />
               ) : input.ui?.options ? (
-                <OptionRow layer={layer} input={input} leg={leg} mode={mode} />
+                <OptionRow layer={layer} input={input} leg={leg} />
               ) : (
-                <ScalarRow layer={layer} input={input} leg={leg} mode={mode} structural={structural} />
+                <ScalarRow layer={layer} input={input} leg={leg} structural={structural} />
               )}
             </Fragment>
           )
@@ -135,12 +130,12 @@ function shown(input: EffectInput, layer: Layer, all: EffectInput[], pins?: Reco
 }
 
 /** A mode dial (`ui.options`): named choices, not a fader. Pins while playing, like the faders. */
-function OptionRow({ layer, input, leg, mode }: { layer: Layer; input: EffectInput; leg: LegName; mode: Mode }) {
+function OptionRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: LegName }) {
   const pinned = useStore((s) => s.overrides[leg][layer.id]?.[input.name]);
   const value = Math.round(pinned ?? sceneNumber(layer, input));
   const options = input.ui!.options!;
   const set = (v: number) => {
-    if (mode === 'author') {
+    if (leg === 'design') {
       if (pinned != null) pin(layer.id, input.name, null, 'design');
       setSceneParam(layer.id, input.name, v);
     } else {
@@ -183,7 +178,7 @@ function SurfaceBaseRow({ layer, pack, editable }: { layer: Layer; pack?: string
   const set = (v: string) =>
     setSceneParam(layer.id, 'image', v === 'dark' ? { clip: dark, placement: 'canvas', fit: 'stretch' } : undefined);
   return (
-    <div className="flex items-center gap-2 h-[26px] min-w-0" title={editable ? undefined : 'The base image is edited on DESIGN'}>
+    <div className="flex items-center gap-2 h-[26px] min-w-0" title={editable ? undefined : 'The base image is edited in the Design room'}>
       <span className="text-[11px] text-fg2 shrink-0 w-[72px]">Photo</span>
       {current === 'clip' ? (
         <>
@@ -243,13 +238,11 @@ function ScalarRow({
   layer,
   input,
   leg,
-  mode,
   structural,
 }: {
   layer: Layer;
   input: EffectInput;
   leg: LegName;
-  mode: Mode;
   structural: boolean;
 }) {
   const raw = layer.params?.[input.name];
@@ -306,28 +299,39 @@ function ScalarRow({
         title={
           structural
             ? 'Drag an end to set rest (left mark) and peak (bright mark); drag the band to move both.'
-            : 'Modulation depth is set on DESIGN.'
+            : 'Modulation depth is set in the Design room.'
         }
       />
     );
-  } else if (mode === 'author' && !modded) {
+  } else if (leg === 'design' && !modded) {
     control = (
       <Fader
-        label={label}
+        label={
+          <>
+            {label}
+            {pinned != null && <span className="ml-1.5 text-amber text-[9px] font-semibold tracking-wider">PINNED</span>}
+          </>
+        }
         value={pinned ?? sceneVal}
         min={min}
         max={hi}
         defaultValue={def}
-        color="rgb(var(--design))"
+        color={pinned != null ? 'rgb(var(--amber))' : 'rgb(var(--design))'}
+        ghost={pinned != null ? sceneVal : null}
         onChange={(v) => {
           if (pinned != null) pin(layer.id, input.name, null, 'design');
           setSceneParam(layer.id, input.name, v);
         }}
-        title={`Scene value. Double-click: effect default (${def}).`}
+        onReset={pinned != null ? () => pin(layer.id, input.name, null, 'design') : undefined}
+        title={
+          pinned != null
+            ? 'Pinned on the draft (it came from the wall). Moving it makes your value the scene value, which reaches the wall on TAKE. Double-click: release the pin.'
+            : `Scene value. Double-click: effect default (${def}).`
+        }
       />
     );
   } else {
-    // Pin path (perform): zero-rebuild live knob on the leg your hands are on.
+    // Pin path: zero-rebuild knob on the room's leg.
     const value = pinned ?? (modded ? liveValue ?? sceneVal : sceneVal);
     control = (
       <Fader
@@ -385,7 +389,7 @@ function ColorRow({ layer, input, editable }: { layer: Layer; input: EffectInput
           'relative flex items-center gap-2 h-[26px] rounded-[5px] border border-line bg-panel2 px-2 ' +
           (editable ? 'hover:border-line2 cursor-pointer' : 'opacity-70')
         }
-        title={editable ? 'Pick a colour' : 'Colours are edited on DESIGN'}
+        title={editable ? 'Pick a colour' : 'Colours are edited in the Design room'}
       >
         <span className="text-[11px] text-fg2 flex-1 truncate">{prettify(input.name)}</span>
         {dark && <span className="text-[9px] text-amber" title="Black adds no light on an additive surface">no light</span>}

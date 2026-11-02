@@ -14,7 +14,6 @@ import {
   pullLive,
   recallLook,
   resyncBeat,
-  setDeck,
   setOpacity,
   take,
   tapTempo,
@@ -24,7 +23,7 @@ import {
   undoDeleteLayer,
 } from './actions';
 import { flushScene } from './sceneCommit';
-import { parseScene } from './scene';
+import { layersInRowOrder, parseScene } from './scene';
 import { useStore, type Route } from './store';
 import { modalOpen } from '../ui/media/modalState';
 
@@ -39,15 +38,15 @@ function typing(e: KeyboardEvent): boolean {
 function legLayers(): string[] {
   const st = useStore.getState();
   const json = controlLeg() === 'live' ? st.liveSceneJson || st.sceneJson : st.sceneJson;
-  return (parseScene(json)?.layers ?? []).map((b) => b.id);
+  return layersInRowOrder(parseScene(json)?.layers ?? [], st.pack).map((b) => b.id);
 }
 
-// ⌘0 Studio · ⌘1 Prepare · ⌘2 Perform = the tab bar (Studio got ⌘0 so the
+// ⌘0 Studio · ⌘1 Design · ⌘2 Live = the tab bar (Studio got ⌘0 so the
 // show rooms keep their keys); ⌘3/⌘4 = the ⚙ menu's rooms.
 const ROUTE_KEYS: Record<string, Route> = {
   '0': 'studio',
-  '1': 'prepare',
-  '2': 'perform',
+  '1': 'design',
+  '2': 'live',
   '3': 'align',
   '4': 'debug',
 };
@@ -77,10 +76,10 @@ export function useShortcuts() {
       }
       if (typing(e)) return;
       if (e.key === 'Escape') {
-        // Help first; otherwise Esc deselects in Prepare (Perform's mixer
-        // always keeps a layer selected, so there it would just jump).
+        // Help first; otherwise Esc deselects in Design (Live always keeps a
+        // layer selected, so there it would just jump).
         if (st.showHelp) st.setShowHelp(false);
-        else if (st.route === 'prepare') clearSelection();
+        else if (st.route === 'design') clearSelection();
         return;
       }
       if (e.key === '?') {
@@ -107,20 +106,22 @@ export function useShortcuts() {
       const ids = legLayers();
       const sel = st.selectedLayerId;
       const idx = sel ? ids.indexOf(sel) : -1;
+      const showRoom = st.route === 'design' || st.route === 'live';
       switch (e.key) {
         case 'd':
         case 'D':
-          return void setDeck('design');
+          return st.setRoute('design');
         case 'l':
         case 'L':
-          return void setDeck('live');
+          return st.setRoute('live');
+        // Only where the deck is on screen: never a silent wall change from Debug.
         case 't':
-          return void take();
+          return showRoom ? void take() : undefined;
         case 'T':
-          return void take({ cut: true });
+          return showRoom ? void take({ cut: true }) : undefined;
         case 'p':
         case 'P':
-          return void pullLive();
+          return showRoom ? void pullLive() : undefined;
         case 'b':
         case 'B':
           return toggleBlackout();
@@ -131,6 +132,10 @@ export function useShortcuts() {
         case 'z':
         case 'Z':
           return toggleFreeze();
+      }
+      // The rest aims at a layer: only in the rooms that show which leg it's on.
+      if (!showRoom) return;
+      switch (e.key) {
         case 'm':
         case 'M':
           if (sel) toggleMute(sel);
@@ -145,7 +150,7 @@ export function useShortcuts() {
           return;
         case 'Delete':
         case 'Backspace':
-          // On LIVE this moves hands to DESIGN instead (actions.ts).
+          // In Live this moves you to the Design room instead (actions.ts).
           if (sel) {
             e.preventDefault();
             deleteLayerOnHands(sel);

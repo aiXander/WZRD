@@ -1,5 +1,7 @@
 # AFK test session — every test that needs the screen, run in one sitting
 
+> Blocks written before 2026-11 say Prepare (now the **Design** room, route `design`) and Perform (now **Live**, route `live`). There is no `setDeck`: the room decides the leg.
+
 > **Status: no blocks queued** (2026-10-12: B1–B7 all passed and are
 > retired; the perf pass was re-verified on screen at 18:10–18:35 —
 > 15 effects at 60 fps, continuity, TAKE fade on the monitor, in-app GPU
@@ -109,7 +111,7 @@ the fixture's scene and layout stay clean.
     source .claude/skills/afk-session/scripts/appenv.sh
     sidebyside
     # 1. Perform: unlock, drag the side column 200 px left, then swap stage/side.
-    room perform
+    room live
     js "import('/src/ui/layoutStore.ts').then(m=>(m.setLayoutLocked(false),'ok'))"
     shot b8-perform-before
     js "(()=>{const e=[...document.querySelectorAll('[class*=cursor-col-resize]')].pop();const r=e.getBoundingClientRect(),o={bubbles:true,pointerId:1,isPrimary:true,buttons:1,clientY:r.top+200};e.dispatchEvent(new PointerEvent('pointerdown',{...o,clientX:r.left+4}));for(const d of [50,100,150,200]){window.dispatchEvent(new PointerEvent('pointermove',{...o,clientX:r.left+4-d}))}window.dispatchEvent(new PointerEvent('pointerup',{...o,buttons:0,clientX:r.left-196}));return 'ok'})()"
@@ -117,11 +119,11 @@ the fixture's scene and layout stay clean.
     js "import('/src/ui/layoutStore.ts').then(m=>(m.setPaneOrder('perform.cols',['side','main']),m.notifyLayout(),'ok'))"
     sleep 1; shot b8-perform-swapped
     # 2. Prepare: resize the left column (the surface map's native slot must follow).
-    room prepare
+    room design
     js "(()=>{const e=[...document.querySelectorAll('[class*=cursor-col-resize]')][0];const r=e.getBoundingClientRect(),o={bubbles:true,pointerId:1,isPrimary:true,buttons:1,clientY:r.top+200};e.dispatchEvent(new PointerEvent('pointerdown',{...o,clientX:r.left+4}));window.dispatchEvent(new PointerEvent('pointermove',{...o,clientX:r.left+124}));window.dispatchEvent(new PointerEvent('pointerup',{...o,buttons:0,clientX:r.left+124}));return 'ok'})()"
     sleep 1; shot b8-prepare-resized
     # 3. Perform delete (DESIGN): rows before / after clicking the first row's ×.
-    room perform
+    room live
     js "document.querySelectorAll('[aria-label^=\"Delete \"]').length" > $B/rows-before.txt
     js "(document.querySelector('[aria-label^=\"Delete \"]').click(), 'ok')"; sleep 2
     js "document.querySelectorAll('[aria-label^=\"Delete \"]').length" > $B/rows-after.txt
@@ -170,7 +172,7 @@ the hub may or may not be running (the app attaches or spawns it).
     rpc preview.snapshot '{"width":480}' > $B/snapshot.txt    # leg must read "file"
     snap > $B/perf-studio.txt                                  # LIVE, engine window presenting
     grep "file preview" $B/app.log > $B/file-preview.log
-    room perform; sleep 3
+    room live; sleep 3
     grep "file preview" $B/app.log >> $B/file-preview.log      # must end with "file preview closed"
     curl -s -X POST localhost:8787/api/roots/remove -d "{\"path\":\"$G\"}" > /dev/null
 
@@ -208,7 +210,7 @@ section, or `identity.setGroups` over the engine WS). The hub is up and
     (cd wzrd-app && WZRD_OUTPUT=window WZRD_SCENE=../projects/fixture-a/scene.json pnpm tauri dev > ../$B/app.log 2>&1 &)
     until grep -q "hub: up" $B/app.log; do sleep 1; done; sleep 5
     source .claude/skills/afk-session/scripts/appenv.sh
-    sidebyside; room prepare
+    sidebyside; room design
     # 1. Pointer drags in the webview: dispatch pointerdown/move/up (from
     #    ui/media/pathDrag.ts) on a deck slot, then on another row's slot, then
     #    on a deck tab; read decks.json back after each.

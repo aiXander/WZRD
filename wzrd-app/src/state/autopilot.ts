@@ -3,8 +3,9 @@
 // look is recalled into DESIGN half a bar *before* the boundary and TAKEn
 // bar-quantized, so every fade starts exactly on the bar line.
 //
-// UI-driven for now: it runs while the app is open (it keeps going across
-// rooms). The engine-side playlist in the roadmap supersedes it.
+// UI-driven for now: it runs while the app is open, across rooms except Design
+// (App.tsx pauses it there, or it would overwrite the draft being edited). The
+// engine-side playlist in the roadmap supersedes it.
 
 import { useEffect } from 'react';
 import { create } from 'zustand';

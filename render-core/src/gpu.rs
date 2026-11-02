@@ -242,6 +242,9 @@ pub struct FinalPassUniforms {
     /// in dest space *before* the LUT lookup, by `fs_main` only — the
     /// program view shows wall space.
     pub flip: [f32; 4],
+    /// §2.8 edge fade: (width in uv x, width in uv y, _, _), 0 = off. See
+    /// [`Self::with_edge_fade`].
+    pub edge: [f32; 4],
 }
 
 impl FinalPassUniforms {
@@ -252,7 +255,19 @@ impl FinalPassUniforms {
             pattern: [0.0, 0.0, 0.0, 0.0],
             fit: [0.0, 0.0, 1.0, 1.0],
             flip: [0.0; 4],
+            edge: [0.0; 4],
         }
+    }
+
+    /// §2.8 edge fade: `fraction` of `mean(w, h)` on a target of `size` px, so
+    /// the ramp is equally wide on both axes and doesn't depend on resolution.
+    pub fn with_edge_fade(mut self, fraction: f32, size: (u32, u32)) -> Self {
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        if fraction > 0.0 && w > 0.0 && h > 0.0 {
+            let px = fraction.min(crate::alignment::MAX_EDGE_FADE) * (w + h) * 0.5;
+            self.edge = [px / w, px / h, 0.0, 0.0];
+        }
+        self
     }
 
     /// §2.8 output transform: mirror flags plus the fit rect from
@@ -2552,6 +2567,107 @@ mod tests {
     /// puts the background quarter on the *right* (the wall-space image,
     /// mirrored as a whole); flipping the composite uv after the warp would
     /// leave it on the left. Rows must be untouched.
+    /// Output px per axis for the edge-fade cases; both multiples of 64.
+    const FADE_OUT: (u32, u32) = (128, 64);
+
+    /// One final pass over the coordinate-coded composite: red rises across x
+    /// and green down y, so the right and bottom edges are the ones that show
+    /// a fade.
+    fn edge_case(uniforms: FinalPassUniforms, preview: bool) -> Option<impl Fn(u32, u32) -> [f32; 3]> {
+        render_final_case(FinalCase {
+            composite: FADE_OUT,
+            lut: FADE_OUT,
+            out: FADE_OUT,
+            preview,
+            bake: WarpBakeUniforms::zeroed(),
+            uniforms,
+        })
+    }
+
+    #[test]
+    fn edge_fade_is_black_at_the_raster_edge_and_clear_past_its_width() {
+        for preview in [false, true] {
+            // 0.25 of mean(128, 64) = 24 px on both axes.
+            let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0).with_warp(false, [0.0; 3]);
+            let plain = uniforms;
+            let faded = uniforms.with_edge_fade(0.25, FADE_OUT);
+            assert_eq!(faded.edge[0], 24.0 / 128.0);
+            assert_eq!(faded.edge[1], 24.0 / 64.0);
+            let (Some(p), Some(f)) = (edge_case(plain, preview), edge_case(faded, preview)) else {
+                eprintln!("no GPU device — skipping edge fade case");
+                return;
+            };
+            let (w, h) = FADE_OUT;
+            // Every outermost pixel reaches black; red rises across x so the
+            // right edge is the informative one, green across y the bottom.
+            for y in [0, h / 2, h - 1] {
+                assert!(f(w - 1, y)[0] < 0.01, "right edge {y}: {:?}", f(w - 1, y));
+            }
+            for x in [0, w / 2, w - 1] {
+                assert!(f(x, h - 1)[1] < 0.01, "bottom edge {x}: {:?}", f(x, h - 1));
+            }
+            // The same px width on both axes, and nothing touched past it.
+            for d in [24u32, 30] {
+                let (x, y) = (w - 1 - d, h / 2);
+                assert!((f(x, y)[0] - p(x, y)[0]).abs() < 0.01, "x inset {d}");
+                let (x, y) = (w / 2, h - 1 - d);
+                assert!((f(x, y)[1] - p(x, y)[1]).abs() < 0.01, "y inset {d}");
+            }
+            // In between it climbs monotonically, and it dims more than a plain
+            // S-curve in linear light would: half way across is well under half
+            // a linear gain, because the ramp is even to the eye, not the meter.
+            let across: Vec<f32> = (0..24).map(|d| f(w - 1 - d, h / 2)[0]).collect();
+            assert!(across.windows(2).all(|a| a[0] <= a[1] + 0.005), "{across:?}");
+            let gain = f(w - 1 - 12, h / 2)[0] / p(w - 1 - 12, h / 2)[0];
+            assert!((0.15..0.35).contains(&gain), "half way: {gain}");
+        }
+    }
+
+    /// The rectangle the audience sees is wherever the light stops: with the
+    /// corners pulled in, or letterboxed, that's the content's own edge.
+    #[test]
+    fn edge_fade_follows_the_content_rect_inside_the_raster() {
+        let (w, _) = FADE_OUT;
+        // Fit: a 4:1 composite on 2:1 output leaves bars above and below.
+        let rect = crate::alignment::fit_rect(crate::alignment::FitMode::Fit, (128, 32), FADE_OUT);
+        let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0)
+            .with_warp(false, [0.0; 3])
+            .with_output_transform(false, false, rect)
+            .with_edge_fade(0.05, FADE_OUT);
+        let Some(px) = render_final_case(FinalCase {
+            composite: (128, 32),
+            lut: FADE_OUT,
+            out: FADE_OUT,
+            preview: false,
+            bake: WarpBakeUniforms::zeroed(),
+            uniforms,
+        }) else {
+            eprintln!("no GPU device — skipping edge fade rect case");
+            return;
+        };
+        // Band is y in [16, 48). Its lower edge is dark though far from the
+        // raster's, and the fade is clear again a ramp (4.8 px) further in.
+        assert!(px(w / 2, 47)[1] < 0.02, "band edge: {:?}", px(w / 2, 47));
+        assert!(px(w / 2, 40)[1] > 0.5, "inside the band: {:?}", px(w / 2, 40));
+    }
+
+    /// The line patterns are for lining the source rect up against the wall and
+    /// white is for photographing the full throw: a fade would hide both.
+    #[test]
+    fn edge_fade_leaves_test_patterns_alone() {
+        for mode in [2.0, 4.0] {
+            let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0)
+                .with_warp(false, [0.0; 3])
+                .with_pattern(mode, 0.05, 8.0)
+                .with_edge_fade(0.25, FADE_OUT);
+            let Some(px) = edge_case(uniforms, false) else {
+                eprintln!("no GPU device — skipping edge fade pattern case");
+                return;
+            };
+            assert!(px(0, 32)[0] > 0.99, "mode {mode}: {:?}", px(0, 32));
+        }
+    }
+
     #[test]
     fn flip_h_mirrors_the_final_pass_before_the_warp() {
         const N: u32 = 64;
@@ -2925,11 +3041,12 @@ mod tests {
 
     #[test]
     fn final_pass_uniform_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<FinalPassUniforms>(), 80);
+        assert_eq!(std::mem::size_of::<FinalPassUniforms>(), 96);
         assert_eq!(std::mem::offset_of!(FinalPassUniforms, background), 16);
         assert_eq!(std::mem::offset_of!(FinalPassUniforms, pattern), 32);
         assert_eq!(std::mem::offset_of!(FinalPassUniforms, fit), 48);
         assert_eq!(std::mem::offset_of!(FinalPassUniforms, flip), 64);
+        assert_eq!(std::mem::offset_of!(FinalPassUniforms, edge), 80);
         // Identity output transform: no flip, unit fit rect.
         assert_eq!(FinalPassUniforms::identity().fit, [0.0, 0.0, 1.0, 1.0]);
         assert_eq!(FinalPassUniforms::identity().flip, [0.0; 4]);

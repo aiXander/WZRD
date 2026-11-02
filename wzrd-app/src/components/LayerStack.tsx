@@ -1,49 +1,50 @@
-// The layer stack — one row per layer, named in surface-language: the
-// region's silhouette in its own colour, "Main facade · flow noise", and a
-// mixer strip (mute, solo, opacity fader) that moves the leg your hands are
-// on. Selecting a row aims the parameter panel at it (spec: "selecting a
-// layer aims everything else").
+// The layer stack — one row per layer, in the Clips tab's row order (light adds
+// up, so the order is only for finding things): where it lights, how, what runs
+// there, and a mixer strip (mute, solo, opacity fader) that moves the leg your
+// hands are on. A group with two layers shows two rows with its name, which is
+// the honest count. Selecting a row aims the parameter panel at it (spec:
+// "selecting a layer aims everything else").
 //
-// Rows come from the control leg's scene: on LIVE you see (and ride) what's
-// on the wall; on DESIGN you see the draft, with NEW / EDITED tags against
-// what's live.
+// Rows come from the room's leg: in Live you see (and ride) what's on the wall;
+// in Design you see the draft, with NEW / EDITED tags against what's live.
 //
 // Each row has a delete × in its title line (on the selected row, on hover
 // otherwise) — away from M/S and the fader so a mid-set grab can't hit it.
-// Deleting is structural, so it's a DESIGN act: on DESIGN it deletes (⌘Z
-// restores), on LIVE the × moves hands to DESIGN instead (the "edit in
-// DESIGN" rule) — the wall keeps the layer until TAKE either way.
+// Deleting is structural, so it's a Design act: there it deletes (⌘Z restores),
+// in Live the × takes you to the Design room instead — the wall keeps the layer
+// until TAKE either way.
 
-import { useEffect, useMemo } from 'react';
+import { useMemo } from 'react';
 import type { PackInfo } from '../api/ipc';
-import { controlLeg, deleteLayerOnHands, MIX, setOpacity, toggleMute, toggleSolo } from '../state/actions';
+import { clearSelection, controlLeg, deleteLayerOnHands, MIX, setOpacity, toggleMute, toggleSolo } from '../state/actions';
 import { getMask, useMaskVersion } from '../state/masks';
 import {
   layerHue,
   canonical,
-  effectName,
+  effectLabel,
   hueForIndex,
   isDriver,
+  layerClipName,
+  layerHow,
+  layerIsDark,
+  layersInRowOrder,
   layerTitle,
   parseScene,
-  prettify,
   regionsOf,
-  targetLabel,
   type Layer,
 } from '../state/scene';
-import { useStore } from '../state/store';
+import { useControlLeg, useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
 
+/** The layer's silhouette, each region in its own colour (as on the Clips rows). */
 export function RegionGlyph({
   layer,
   pack,
-  hue,
   size = 34,
   dim,
 }: {
   layer: Layer;
   pack: PackInfo | null;
-  hue: number;
   size?: number;
   dim?: boolean;
 }) {
@@ -63,7 +64,7 @@ export function RegionGlyph({
             key={r.id}
             className="absolute inset-0"
             style={{
-              background: `hsl(${hue} 85% 62%)`,
+              background: `hsl(${hueForIndex(pack!.regions.indexOf(r))} 85% 62%)`,
               opacity: dim ? 0.3 : 0.95,
               WebkitMaskImage: `url(${m.thumb})`,
               maskImage: `url(${m.thumb})`,
@@ -105,7 +106,7 @@ export function GroupChip({ members, pack, className = 'w-4 h-3' }: { members: s
 }
 
 function useLegScene() {
-  const leg = useStore((s) => s.deck?.preview_source ?? 'design');
+  const leg = useControlLeg();
   const design = useStore((s) => s.sceneJson);
   const live = useStore((s) => s.liveSceneJson);
   return useMemo(
@@ -120,29 +121,28 @@ export function LayerStack() {
   const selected = useStore((s) => s.selectedLayerId);
   const setSelected = useStore((s) => s.setSelectedLayerId);
   const table = useStore((s) => s.overrides[leg]);
+  const catalog = useStore((s) => s.catalog);
   const layers = scene?.layers ?? [];
-
-  // Keep a selection whenever there's anything to select.
-  useEffect(() => {
-    if (layers.length && !layers.some((b) => b.id === selected)) setSelected(layers[0].id);
-  }, [layers, selected, setSelected]);
+  const ordered = useMemo(() => layersInRowOrder(layers, pack), [layers, pack]);
 
   const liveById = useMemo(() => new Map((live?.layers ?? []).map((b) => [b.id, canonical(JSON.stringify(b))])), [live]);
   const anySolo = layers.some((b) => (table[b.id]?.[MIX.solo] ?? 0) > 0.5);
 
-  if (!scene) return <div className="p-3 text-[11px] text-fg3">scene.json doesn’t parse — fix it in Prepare › Code.</div>;
+  if (!scene) return <div className="p-3 text-[11px] text-fg3">scene.json doesn’t parse — fix it in Design › Code.</div>;
   if (!layers.length)
-    return <div className="p-4 text-[12px] text-fg3">No layers yet. Build one in <b className="text-fg2">Prepare</b> (⌘1): pick a region, pick an effect.</div>;
+    return <div className="p-4 text-[12px] text-fg3">No layers yet. Build one in <b className="text-fg2">Design</b> (⌘1): pick a region, pick an effect.</div>;
 
   return (
     <div className="flex flex-col p-1.5 gap-1">
-      {layers.map((b, i) => {
+      {ordered.map((b) => {
         const row = table[b.id] ?? {};
         const opacity = row[MIX.opacity] ?? 1;
         const mute = (row[MIX.mute] ?? 0) > 0.5;
         const solo = (row[MIX.solo] ?? 0) > 0.5;
         const silenced = mute || (anySolo && !solo);
-        const hue = layerHue(b, pack, i);
+        const hue = layerHue(b, pack, layers.indexOf(b));
+        const how = layerHow(b);
+        const clip = layerClipName(b);
         const sel = b.id === selected;
         const modded = Object.values(b.params ?? {}).some(isDriver);
         let tag: string | null = null;
@@ -153,17 +153,19 @@ export function LayerStack() {
         return (
           <div
             key={b.id}
-            onClick={() => setSelected(b.id)}
+            onClick={() => {
+              clearSelection();
+              setSelected(b.id);
+            }}
             className={
-              'group grid grid-cols-[18px_auto_minmax(0,1fr)_auto_minmax(90px,38%)] items-center gap-2 h-11 pl-1.5 pr-2 rounded-md border transition-colors ' +
+              'group grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(90px,38%)] items-center gap-2 h-11 pl-1.5 pr-2 rounded-md border transition-colors ' +
               (sel ? 'bg-raised border-deck/60' : 'bg-panel2/60 border-transparent hover:bg-panel2 hover:border-line')
             }
           >
-            <div className="num text-[10px] text-fg4 text-center">{i + 1}</div>
-            <RegionGlyph layer={b} pack={pack} hue={hue} dim={silenced} />
+            <RegionGlyph layer={b} pack={pack} dim={silenced} />
             <div className={'min-w-0 ' + (silenced ? 'opacity-40' : '')}>
               <div className="flex items-center gap-1.5">
-                <span className="text-[12px] font-medium text-fg truncate">{layerTitle(b)}</span>
+                <span className="text-[12px] font-medium text-fg truncate">{layerTitle(b, pack)}</span>
                 {modded && <span className="text-[9px] font-semibold text-mod" title="audio / clock modulated">∿</span>}
                 {tag && (
                   <span
@@ -171,7 +173,7 @@ export function LayerStack() {
                       'text-[8px] font-bold tracking-wider px-1 rounded-sm ' +
                       (tag === 'NEW' ? 'bg-design/20 text-design' : 'bg-amber/20 text-amber')
                     }
-                    title={tag === 'NEW' ? 'Only in design — TAKE to send it live' : 'Differs from the live version'}
+                    title={tag === 'NEW' ? 'Only in the draft — TAKE to send it to the wall' : 'Differs from what the wall shows'}
                   >
                     {tag}
                   </span>
@@ -183,10 +185,10 @@ export function LayerStack() {
                   }}
                   title={
                     leg === 'live'
-                      ? 'Layers are deleted on DESIGN — click to move hands there'
-                      : 'Delete from DESIGN (Delete / ⌫) — ⌘Z restores it; the wall keeps it until TAKE'
+                      ? 'Layers are deleted in Design — click to go there'
+                      : 'Delete from the draft (Delete / ⌫) — ⌘Z restores it; the wall keeps it until TAKE'
                   }
-                  aria-label={`Delete ${layerTitle(b)}`}
+                  aria-label={`Delete ${layerTitle(b, pack)} ${effectLabel(b.effect)}`}
                   className={
                     'ml-auto w-5 h-5 shrink-0 rounded flex items-center justify-center text-[13px] leading-none focus:opacity-100 ' +
                     (leg === 'live' ? 'text-fg4 hover:text-design hover:bg-design/10 ' : 'text-fg3 hover:text-bad hover:bg-bad/15 ') +
@@ -197,7 +199,14 @@ export function LayerStack() {
                 </button>
               </div>
               <div className="text-[10px] text-fg3 truncate">
-                {targetLabel(b, pack)} · {prettify(effectName(b.effect))}
+                {how && `${how} · `}
+                {effectLabel(b.effect)}
+                {clip && ` · ${clip}`}
+                {layerIsDark(b, catalog) && (
+                  <span className="text-amber" title="This effect changes a clip and has none, so it shows nothing. Click a clip on its row in the Clips tab.">
+                    {' '}· no clip, dark
+                  </span>
+                )}
               </div>
             </div>
             <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>

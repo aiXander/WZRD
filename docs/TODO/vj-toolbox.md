@@ -71,10 +71,11 @@ ten clip effects compile from shared helpers with unchanged output.
 The gig seeds `library/effects/` (contract C6) with ten clip effects; this
 phase makes it a real library.
 
-- **Vendoring, not linking:** projects stay self-contained (a pack must load
-  identically next year, spec §7/§12), so the engine never resolves effects
-  from the library directly — importing copies `library/effects/<name>/`
-  into `<scene_dir>/effects/<name>/`. `_lib/` modules vendor the same way.
+- **Superseded for now: every app show runs on one shared library**, the
+  operator's call (`../reference/effects-library.md`). The design below assumed
+  vendoring, so that a show loads identically next year (spec §7/§12). That
+  guarantee is off for effects until someone brings a per-show freeze back;
+  re-cut T1a's import tool against the shared folder.
 - **Library entry** = the project-local effect format (`shader.wgsl` +
   `descriptor.json`) plus `preview.jpg` (the probe thumbnail the engine
   already renders) and descriptor additions: `kind` (source / filter /

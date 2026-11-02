@@ -105,9 +105,9 @@ agents.
   style — measuring from it lands the image one title bar too high) and
   forwards physical size + `PreviewParams` to the render thread, which
   caps the drawable at composite resolution (the layer's resize gravity
-  scales it). Rooms differ only in `PreviewParams` (`core.rs`): Perform =
+  scales it). Rooms differ only in `PreviewParams` (`core.rs`): Live =
   the deck-toggle leg, each with its own leg's brightness/saturation masters (DESIGN was un-mastered until 2026-10-25, so Master/Sat looked dead while authoring);
-  Prepare = design + the pack's surface photo; any view may set
+  Design = design + the pack's surface photo; any view may set
   `surface` (0..1), which replaces the legacy additive `photo_weight` /
   `light_weight` with the wall model `projected_on_surface` in `final_pass.wgsl`:
   `min(light, 1) × mix(1, reflectance ÷ wall luma, surface) + room × surface`, then
@@ -121,12 +121,12 @@ agents.
   `dark^(1-t) · lit^t` × gain `0.25^(1-t)`: geometric, because the photos sit stops
   apart (20× on kasbah) and a linear mix is almost all lit by 10%. Per-channel
   clipping is rejected: it turned saturated light pale on bright patches, the old
-  model's visible flaw. At `surface` 0 the shader reads no photo, so Perform's default
-  costs less than Prepare. **The room photo is cached:** `photo_blend.wgsl` bakes it
+  model's visible flaw. At `surface` 0 the shader reads no photo, so Live's default
+  costs less than Design. **The room photo is cached:** `photo_blend.wgsl` bakes it
   into one texture, only when the value changes and the slot presents
   (`GpuPass::PhotoBake`, bench `prepare-preview`), so a resting slider costs two photo
   reads and no bake; 0 draws the dark photo with no bake. One cache is enough because
-  one slot presents at a time; Prepare and Perform keep separate values, so changing
+  one slot presents at a time; Design and Live keep separate values, so changing
   room rebakes once. Both photos are uploaded
   at attach, because decoding on a slider move would hitch the render thread that
   also feeds the projector. Align = `program: true`, the
@@ -135,7 +135,7 @@ agents.
   full-rate, zero readback. Ordering upholds §3.1: on show the view is
   unhidden before the engine presents; on hide the engine stops first.
   **Fallback:** `WZRD_PREVIEW=window` restores the old borderless child
-  window ordered *above* the webview (Perform only; Prepare/Align then
+  window ordered *above* the webview (Live only; Design/Align then
   draw the JPEG channel) — the stage escape hatch until the underlay has
   soaked through a gig, then it is deleted
   ([native-preview-underlay.md](../TODO/native-preview-underlay.md) U7).
@@ -199,7 +199,7 @@ agents.
   never in a show).
 - **Known warts:** (1) after an engine crash, SIGTERM is a no-op (the
   signal-hook flag's poller is dead) — quit via Cmd+Q/window close, which
-  still works; (2) the `NativePreview` placeholder div assumes a
+  still works; (2) the `Stage.tsx` slot assumes a
   height-constrained slot when honouring pack aspect; (3) `engine.rs`
   spawns one short-lived helper thread per *queued* RPC so the request
   timeout holds even if the render thread wedges — inline methods dispatch
@@ -508,9 +508,14 @@ layers re-resolve. This is what lets surface-language commands ("the
 *trunk*") resolve for the §2.7 authoring MCP. The UI multi-select half of
 §5.13 still trails.
 
-**Edge fade (`crate::feather`).** `identity.json` also holds `feather` (region id
-→ px) and `group_feather` (group id → px), set through the same RPC (`feather`,
-`group_feather`; `null`/0 clears) and served on `pack.info`. Soft edges are
+**Edge fade (`crate::feather`).** `identity.json` also holds `edge_fade` (region
+id → size) and `group_edge_fade` (group id → size), as a fraction of
+`mean(width, height)` so a pack rebuilt at another size keeps its look; set
+through the same RPC (same names; `null`/0 clears; a value above 1 is refused, it
+can only be a caller still sending pixels) and served on `pack.info`. Older files'
+pixel `feather` / `group_feather` convert at load and are dropped on the next
+write (`pack::tests::pixel_fades_in_old_identity_files_become_fractions`). The
+bake still works in pack pixels (`feather::fade_px`). Soft edges are
 **baked into the mask atlas**, not computed in a shader, so every effect gets
 them through `mask` / `sample_mask` at no per-frame cost and no shader changes.
 Rules an edit must keep:
@@ -564,7 +569,7 @@ Rules an edit must keep:
 | `telemetry.channels` | inline | The list of live channel names (`telemetry::ALL_CHANNELS`). |
 | `perf.snapshot` | inline | §2.9 — the latest `perf` aggregate (same object as the channel). Errors when started with `--perf off` or before the first aggregate (~0.5 s). |
 | `perf.setTrigger {ms}` | inline | §2.9 — spike-capture threshold in ms of frame interval, (0, 10000]; default 2× budget = 33.3. Runtime-only. Returns `{ok, trigger_ms}`. |
-| `param.set {name, value, leg?}` | **inline** | Writes the target leg's `SliderBank` (§2.6 — `leg` default `"design"`; the UI passes the deck toggle's leg); bound `ui.slider` params update next frame. **No rebuild, no disk write — this is the live knob path.** |
+| `param.set {name, value, leg?}` | **inline** | Writes the target leg's `SliderBank` (§2.6 — `leg` default `"design"`; the UI passes the room's leg); bound `ui.slider` params update next frame. **No rebuild, no disk write — this is the live knob path.** |
 | `param.set {layer, param, value, leg?}` | **inline** | §5.5 override form — pins any *scalar* param on a layer (const or driver output alike) in the target leg's override table; `value: null` clears. Same zero-rebuild property; survives plan rebuilds as long as a scalar param with that name exists (the carry-forward rule). |
 | `param.list {leg?}` | inline | `{ sliders, overrides, leg }` — the target leg's knob values + override table (design default). |
 | `transport.set {bpm?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
@@ -572,8 +577,8 @@ Rules an edit must keep:
 | `master.list` | inline | Both legs' masters: `{ live: {...}, design: {...} }`. |
 | `session.save` | queued | §5.3 — write the session sidecar now (also happens debounced after master/knob changes and on SIGTERM/SIGINT/window close). |
 | `alignment.get` | inline | §2.8 — the full document plus `{output: [w,h], points_max, test_pattern}` and the solved `weights` (read-only derived state, so a client can draw the real field without re-solving; never persisted, ignored on input). |
-| `alignment.set {enabled?, background?, corners?, points?, flip_h?, flip_v?, fit?}` | **inline** | §2.8 partial merge, validated (exactly 4 corners; ≤64 points; finite coords; radius > 0; `fit` ∈ `stretch` \| `fit` \| `fill`). Rejects with a prescriptive message and the previous alignment keeps rendering. Two behaviours worth knowing: sending `corners` **alone** carries the extra handles with the content (the engine recomputes their dest positions), and a point with **no `anchor`** is anchored at the current field, so adding a handle doesn't move the image. No `base_rev` CAS — one human editor at a time, last-write-wins is right for a drag. |
-| `alignment.reset` | inline | §2.8 — identity corners, no handles, black background. Leaves `enabled` and the output transform (`flip_h`/`flip_v`/`fit`) alone. |
+| `alignment.set {enabled?, background?, corners?, points?, flip_h?, flip_v?, fit?, edge_fade?}` | **inline** | §2.8 partial merge, validated (exactly 4 corners; ≤64 points; finite coords; radius > 0; `fit` ∈ `stretch` \| `fit` \| `fill`; `edge_fade` 0–0.5). Rejects with a prescriptive message and the previous alignment keeps rendering. Two behaviours worth knowing: sending `corners` **alone** carries the extra handles with the content (the engine recomputes their dest positions), and a point with **no `anchor`** is anchored at the current field, so adding a handle doesn't move the image. No `base_rev` CAS — one human editor at a time, last-write-wins is right for a drag. |
+| `alignment.reset` | inline | §2.8 — identity corners, no handles, black background. Leaves `enabled` and the output transform (`flip_h`/`flip_v`/`fit`/`edge_fade`) alone. |
 | `alignment.setTestPattern {pattern}` | inline | §2.8 — `none` \| `grid` \| `border` \| `corners`, generated in **source** space so it warps with the content, or `white` (the whole raster, unwarped — the lit surface photo). Runtime-only, never persisted. |
 | `telemetry.subscribe {channels}` / `.unsubscribe` | per-conn | |
 
@@ -581,7 +586,7 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 
 | Channel | Rate | Payload |
 |---|---|---|
-| `preview` | ~15 fps | 320px JPEG of a composite, base64 — the **design** composite in two-leg mode (§2.6 blanket leg rule), live headless. **Demand-gated**: captured only while ≥1 subscriber listens. GPU-downscaled (smooth, not point-sampled), encoded off the render thread. Consumers: MCP `get_preview`, the browser build, remote operators, and in the app only Perform's small CUED·DESIGN monitor, which *samples* it (one-shot grabs ≈1 Hz + on design change, full rate only on hover — [operator-ui.md](operator-ui.md)). The shell subscribes only on webview demand (`telemetry_demand`), never by default. Every in-app room view uses the native underlay (§1b). |
+| `preview` | ~15 fps | 320px JPEG of a composite, base64 — the **design** composite in two-leg mode (§2.6 blanket leg rule), live headless. **Demand-gated**: captured only while ≥1 subscriber listens. GPU-downscaled (smooth, not point-sampled), encoded off the render thread. Consumers: MCP `get_preview`, the browser build, remote operators, and in the app only a one-shot grab for a saved look's thumbnail (and the browser seat's picture). The shell subscribes only on webview demand (`telemetry_demand`), never by default. Every in-app room view uses the native underlay (§1b). |
 | `fps` | 2 Hz | Honest throughput (frames/wall-second) + p50 frame time. |
 | `frame_stats` | 2 Hz | p50/p95/p99 + mask-slice / pipeline / pass counts (counts follow the **design** plan in two-leg mode — §2.6). |
 | `drivers` | 10 Hz | Per layer·param: name, source description, live value, affects-count, `overridden` (§5.5 — value then reports the override). Rows come from the **design** plan in two-leg mode. Built only while ≥1 subscriber listens. |
@@ -596,7 +601,7 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 | `deck` | on promote/pull/preview transitions + ~10 Hz while ramping | §2.6 snapshot `{promote: idle\|pending\|ramping, mix, fade_ms, quantize, preview_source, two_leg}` (sticky). |
 | `perf` | 2 Hz | §2.9 — the frame-profiler aggregate (headroom, per-stage p50/p95/max, per-pass GPU p50/p95 (`gpu`, null when GPU timing is off/unsupported), threads, clips, latency, process, telemetry bytes/s). Not sticky. |
 | `perf_spike` | on a frame over the trigger (≤ 1 per 2 s) | §2.9 — that frame ± 5 neighbours with per-stage ms and what ran in each (sticky). |
-| `alignment` | at boot, on every accepted mutation, on output resize | §2.8 — the whole document (incl. `flip_h`, `flip_v`, `fit`) plus `weights` and `{output, points_max, test_pattern, solve_ok}` (sticky, so the Align tab hydrates from `lastPayload` and an external camera script sees the UI's edits). |
+| `alignment` | at boot, on every accepted mutation, on output resize | §2.8 — the whole document (incl. `flip_h`, `flip_v`, `fit`, `edge_fade`) plus `weights` and `{output, points_max, test_pattern, solve_ok}` (sticky, so the Align tab hydrates from `lastPayload` and an external camera script sees the UI's edits). |
 
 ### 2.4 Effect WGSL contract
 
@@ -804,11 +809,13 @@ and every scene played from that directory shares the physical setup):
 - The eventual "show file" (playlist + scenes + session) composes these;
   don't build the umbrella before the §5.6 auto-pilot playlist exists.
 
-**UI rate.** In the app the native preview runs at 24 Hz
+**UI rate.** In the app the native preview runs at 30 Hz
 (`Core::set_preview_max_hz`, via `drivers::RateGate`) and telemetry batches at the
-same rate (`UI_REFRESH_HZ` in `engine.rs`). A design leg only the preview consumes
-renders at the preview's rate unless it draws clips. That is the real saving: GPU
-busy 36 → 26 % on the smoke scene with a DESIGN monitor. A LIVE monitor saves
+same rate (`UI_REFRESH_HZ` in `engine.rs`). 30 rather than 24: it lands on every
+second refresh of a 60 Hz display (24 alternates 2 and 3) and a 30 fps clip shows
+each frame once. A design leg only the preview consumes renders at the preview's
+rate unless it draws clips. That is the real saving: GPU busy fell from 36 to 26 %
+at 24 Hz on the smoke scene with a DESIGN monitor. A LIVE monitor saves
 about nothing on the GPU, since its blit is ~0.3 % (bench; WindowServer's share
 isn't visible there). The Studio file monitor is exempt: a clip judged there must
 play at its own rate. Occluded, a leg preview's rate paces the loop.
@@ -846,8 +853,8 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   promotes land in sync; §5.2 picks are stateless hashes, so the legs pick
   identically). Design's **render passes are demand-gated** (`Core::
   design_demand`, evaluated *before* the tick): every frame when the native
-  preview shows design (deck toggle on DESIGN, or a slot pinning
-  `source: design` like Prepare — never the program view) or a promote is
+  preview shows design (the Design room's slot pinning
+  `source: design` — never the program view) or a promote is
   pending/ramping; when ≥1 `preview` subscriber is the **only** consumer,
   only on JPEG capture frames (`PreviewSampler::capture_due`: interval up,
   nothing in flight — ~15 Hz), unless the design plan draws a clip
@@ -872,7 +879,7 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   when they change (`Core::last_final_uniforms` / `last_preview_uniforms`).
 - **The native preview's LIVE view shows the TAKE.** Its bind group pairs
   the live composite with design as the mix partner and `preview_uniforms`
-  passes the promote `mix`, so Perform's monitor crossfades with the wall
+  passes the promote `mix`, so Live's monitor crossfades with the wall
   (mix 0 outside a promote → live only; same shader, no extra pass).
 - **Promote = crossfade, then pointer swap.** The final pass
   samples both composites and lerps by a `mix` uniform ramped over
@@ -976,18 +983,18 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   `PreviewTarget` samples either composite, each with its own leg's
   brightness/saturation masters — and no §2.8 warp,
   except in Align's program view (§1b). `preview.setSource` flips the leg
-  when the slot doesn't pin one; the UI toggle lives in Perform's deck bar.
-- **The deck toggle is a full control switch (decision revised 2026-07-12,
-  same day it landed).** The original §5.6 design shared one venue-level
+  when the slot doesn't pin one; the UI drives it from the show room (Design / Live), it isn't an operator control.
+- **Each leg owns its control state.** The UI picks the leg by room (no switch since 2026-11: [operator-ui.md](operator-ui.md) "The show frame").
+  (Decision revised the day it landed.) The original §5.6 design shared one venue-level
   `SliderBank`/`ParamOverrides`/masters/transport across both legs
   ("operator knobs aren't scene content"). First real use disproved it:
   setting speed 4 while previewing DESIGN also sped up the show. Now **each
   leg owns its complete control state** — `Transport` (speed bends time, so
   independence requires per-leg clocks), `Masters`, `SliderBank`,
   `ParamOverrides` — and `param.set`/`master.set` take an optional
-  `leg: "design"` (default) | `"live"`; the UI passes the deck toggle's leg
+  `leg: "design"` (default) | `"live"`; the UI passes the room's leg
   on every write, and the `drivers`/`frame_stats` channels follow the
-  toggle too. **Promote copies design's control state (including the design
+  preview source too. **Promote copies design's control state (including the design
   clock) into live at the pointer swap** — what you previewed is exactly
   what goes live, phases and picks included — and design keeps its copies
   (still a copy, not an exchange). **Pull copies live's control state back
@@ -1086,7 +1093,7 @@ projector swapchain only. It is engine-wide, never per leg, never
 duplicated, never copied on promote/pull, and never touched by `scene.load`,
 agent authoring or an effect reload. It is also **not scene content**: no
 MCP tool has a verb for it (same scope rule as §2.5). The native preview
-stays **unwarped** in Perform/Prepare (§2.6 convention — the calibration
+stays **unwarped** in Live/Design (§2.6 convention — the calibration
 warp only reads right on the wall; their bind groups hold a 1×1 zero dummy
 LUT and `render_preview` clears `adjust.w`). Align's **program view** is the
 exception: it runs the projector's own uniforms on the real LUT, indexed by
@@ -1195,6 +1202,30 @@ shows wall space, like the canvas drawn over it. The leg previews pass the
 identity transform. Pinned by GPU tests in `gpu.rs` (`flip_h` before the
 warp puts a translated image's background on the opposite side; letterbox
 bars; program view fit-not-flip).
+
+**Output edge fade.** `edge_fade` on the same document: how far the image takes
+to reach full brightness from where it stops, as a fraction of
+`mean(width, height)` (`FinalPassUniforms::with_edge_fade` turns it into uv
+widths, equal in pixels on both axes). A per-pixel gain in `final_pass.wgsl`'s
+`edge_gain`, so nothing is resampled and the image isn't scaled. Rules an edit must
+keep:
+- **It fades where the light stops, not just the raster:** per axis, the nearer of
+  the raster's edge and the content rect's (warp-source uv inside `fit`), so pulled-in
+  corners and letterbox bars fade too. Per-axis min, not a product of the two, or
+  the unwarped case (both coincide) would get its ramp twice
+  (`gpu::tests::edge_fade_follows_the_content_rect_inside_the_raster`).
+- **The curve is even to the eye:** an S in encoded values, decoded with gamma 2.2,
+  applied to the linear light the pass writes. An S in linear light needs about three
+  times the width for the same soft edge, which is image lost. The mask-atlas region
+  fade can't copy this: its 8-bit linear slices would band at the dark end.
+- **Clipped before it's scaled**, since the projector can't emit the composite's
+  overdrive and fading it would pull the ramp toward the edge on hot content.
+- **Test patterns and `background` stay unfaded:** the line patterns exist to show the
+  source rect's edges and white the full throw; both are install aids
+  (`gpu::tests::edge_fade_leaves_test_patterns_alone`).
+- **The leg monitors show it too**, sized on the composite: with the output off they
+  are the only way to judge the slider. Not in the JPEG `preview` channel or Studio's
+  file preview.
 
 **Control surface.** All three verbs are inline — a drag must not queue
 behind the render thread and none of them rebuild a plan. State lives behind
@@ -1482,13 +1513,13 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `clips-7` | seven 1080p HAP clips: decode, **stale = 0** | uncapped |
 | `fabric-7` | the gig layout: seven small regions (synthetic `perf/packs/fabric7`) × library waveWarp/edgeGlow on HAP clips — the §2.4 region scissor | uncapped |
 | `take-crossfade` | clip-set swap TAKE every 2 s (scene.load → promote 400 ms) | paced |
-| `ui-rate` | smoke + a DESIGN preview at 24 Hz: live 60/s, design 24/s (`gate.composite_hz`) | paced |
+| `ui-rate` | smoke + a DESIGN preview at 30 Hz: live 60/s, design 30/s (`gate.composite_hz`) | paced |
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |
 | `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe | paced |
 | `edit-churn` | 300 × `effect.upsert` + 300 × `scene.load`, single leg: resource counts flat, rebuild ms | uncapped |
 | `preview-remote` | a `preview` subscriber as design's only consumer (JPEG readback; design renders on capture frames only) | uncapped |
 | `preview-clips` | `clips-7` + a `preview` subscriber: a clip-drawing design leg stays per-frame, **stale = 0**, JPEG ≈ 15 Hz | paced |
-| `prepare-preview` | smoke + Prepare's offscreen slot on the wall photo, dark↔lit at 0.5: no `photo_bake` after warmup, `preview` at a plain photo's cost | uncapped |
+| `prepare-preview` | smoke + the Design room's offscreen slot on the wall photo, dark↔lit at 0.5: no `photo_bake` after warmup, `preview` at a plain photo's cost | uncapped |
 | `studio-preview` | `clips-7` on LIVE + the Studio monitor (offscreen 960×540 slot, `file: true`) playing an 8th 1080p HAP clip via `preview.file`: LIVE 60 fps, **stale = 0**, no design leg | paced |
 | `knob-latency` | `param.set` at 100 Hz → knob→submit p95 | paced |
 | `capacity-clips` | info only: largest N clip layers with headroom ≥ 0 and no stale | uncapped |
@@ -1653,7 +1684,7 @@ honesty property; the operator trusts this pill mid-show (design spec §10).
 
 `drivers`, `audio`, `connectivity`, `log`, and the frame-stats counts were
 declared, typed, and consumed by the UI — but no engine code emitted them.
-The Perform/Debug pages looked dead. Emitters now live in
+The Live/Debug pages looked dead. Emitters now live in
 `Core::emit_periodic_telemetry` (drivers 10 Hz, audio 30 Hz, connectivity
 1 Hz) and the `main.rs` tee logger. `FrameStats` counts come from
 `Core::frame_counts()`. Lesson: **a channel isn't done until something emits
@@ -1709,7 +1740,7 @@ Overlays paint in three tiers — hot (pointer, 0.62) / warm (selection,
 coldest-first, so a highlighted region is never buried under an
 overlapping neighbour's wash.
 
-### 3.7 Perform route
+### 3.7 Live route
 
 Superseded by the 2026-10-09 redesign — see [operator-ui.md](operator-ui.md).
 Fixes from this pass that still hold: `read_mask_png` no longer pays a `pack.info`
@@ -1731,7 +1762,7 @@ declared defaults (same-named params carry over), add-param offers only
 declared-but-unset inputs, param type dropdowns are bounded by the
 declared input type, and `select.pick` survives kind changes. Keep any
 future structured editor on this rule; grep `catalog` in
-`routes/Prepare.tsx` (`switchEffect`, `defaultsFor`).
+`components/LayerInspector.tsx` (`switchLayerEffect`, `defaultsFor`).
 
 Second invariant, in `sceneCommit.ts`: **disk only ever receives
 engine-accepted scenes.** A rejected push stays optimistic in webview
@@ -1769,9 +1800,9 @@ Ranked; none currently show-stopping at 5–20 regions.
    collapse — no polling on that path. Replace with blocking reads + a
    wake channel only if profiling ever blames it.
 3. ~~Preview pipeline is a dead end~~ — **resolved locally by the collapse
-   (2026-07-12)**: the Perform hero samples the composite natively (§1b),
+   (2026-07-12)**: the Live stage samples the composite natively (§1b),
    and JPEG capture is demand-gated on subscriber count. The JPEG path
-   remains (deliberately) for remote WS clients and the Prepare canvas
+   remains (deliberately) for remote WS clients and the Design canvas
    underlay; upgrade it to binary WS frames only if remote operation ever
    becomes a primary workflow.
 4. **`thread::sleep` frame pacing.** Works (winit `ControlFlow::Poll` +

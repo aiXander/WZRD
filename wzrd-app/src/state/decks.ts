@@ -6,8 +6,10 @@
 //   shown at a time; switching decks never changes what plays (S19).
 // - Slots reference library files in place by absolute path (+ render id
 //   + fingerprint, which Relink matches on). Nothing is copied.
-// - Click a slot = bind it on DESIGN (`clips.ts::bindClip`, through
+// - Click a slot = play it on DESIGN (`clips.ts::playSlot`, through
 //   sceneCommit); T takes it live as always.
+// - A slot that changes row takes what it plays along (`followRefiled`, in
+//   `editDecks`, so no edit can forget it).
 // - Only the app writes it: whole-doc writes with a compare-and-swap on the
 //   file's mtime — a "changed" reply means another seat (webview, browser
 //   seat) wrote in between: re-read, re-apply, retry once. While a deck grid
@@ -19,7 +21,7 @@
 //   is made from. Files dropped on a deck (`importFiles`) get `DROP_DEFAULTS`.
 // - A slot may instead hold a generator: a shader that makes its own picture,
 //   `generator` naming the effect and `params` its dials. Same click rules as a
-//   clip (`clips.ts::bindGenerator`). Its `path` is an identity, not a file
+//   clip. Its `path` is an identity, not a file
 //   (`generator:<id>`), so moving and removing work as for clips; there is no
 //   file to index, score or relink. While one plays, its layer's params mirror
 //   back here, so the slot keeps how it was last set.
@@ -36,7 +38,9 @@ import {
   generatorPath,
   isGeneratorLayer,
   isGeneratorPath,
-  stopClip,
+  refileSlot,
+  stopSlot,
+  swapClipInScene,
   type ClipSettings,
 } from './clips';
 import { parseScene, targetExists } from './scene';
@@ -51,6 +55,8 @@ export type Slot = {
   fp: string | null;
   settings?: ClipSettings;
   source?: string;
+  /** Set on a smoothed clip: the file it was made from, which "Off" goes back to. */
+  original?: string;
   /** Set on a generator slot: the effect it runs… */
   generator?: string;
   /** …and that effect's dials (a value or a driver), as last set. */
@@ -71,6 +77,8 @@ type DecksState = {
   indexed: number;
   /** Where a Finder drag hovers: a row (and slot), or the grid off any row. */
   fileOver: { row: string | null; at: number | null } | null;
+  /** Slot paths with a smoothing job running → its factor. */
+  smoothing: Record<string, number>;
 };
 
 export const useDecks = create<DecksState>(() => ({
@@ -81,6 +89,7 @@ export const useDecks = create<DecksState>(() => ({
   error: null,
   indexed: 0,
   fileOver: null,
+  smoothing: {},
 }));
 
 type ReadReply = { doc: DecksDoc; mtime_ms: number | null; missing: string[] };
@@ -124,6 +133,7 @@ async function editDecks(op: (d: DecksDoc) => DecksDoc | void): Promise<boolean>
         baseMtimeMs: mtime,
       });
       useDecks.setState({ mtime: w.mtime_ms, missing: new Set(w.missing) });
+      followRefiled(doc, out);
       return true;
     } catch (e) {
       if (String(e) === 'changed' && attempt === 0) {
@@ -136,6 +146,22 @@ async function editDecks(op: (d: DecksDoc) => DecksDoc | void): Promise<boolean>
     }
   }
   return false;
+}
+
+/** The one tie from the deck to the scene: a slot that changed row in the deck
+ *  on show carries what it plays to the new row, whichever edit moved it. An
+ *  edit that keeps a slot's row (or another deck: switching decks never changes
+ *  what plays) has nothing to carry. Taking a slot off the deck is `removeSlot`. */
+function followRefiled(before: DecksDoc, after: DecksDoc) {
+  const was = activeDeck(before);
+  const now = was && after.decks.find((d) => d.name === was.name);
+  if (!was || !now) return;
+  for (const [to, slots] of Object.entries(now.rows)) {
+    for (const slot of slots) {
+      const from = slot && findSlot(was, slot.path)?.row;
+      if (slot && from && from !== to) refileSlot(slot, from, to === UNASSIGNED ? null : to);
+    }
+  }
 }
 
 /** Load each show's decks when it opens (App). */
@@ -525,13 +551,109 @@ export function updateClipSettings(path: string, patch: ClipSettings, replace = 
   });
 }
 
+// ---------- smoothing (bake in-between frames: wzrd/interpolate.py) ----------
+
+let smoothKnown: boolean | null = null;
+/** Can this machine smooth a clip? The panel hides the action if not. Only a
+ *  reply from the hub is remembered: a hub that is down says nothing. */
+export async function smoothAvailable(): Promise<boolean> {
+  if (smoothKnown != null) return smoothKnown;
+  if (!hubUp()) return false;
+  try {
+    smoothKnown = (await hubCall<{ available: boolean }>('GET', '/api/clips/smooth')).available;
+    return smoothKnown;
+  } catch {
+    return false;
+  }
+}
+
+/** The factor a smoothed clip's file was made at (`..._smooth4x.mov`), else null. */
+export function smoothFactor(path: string): number | null {
+  const m = /_smooth(\d+)x\.mov$/.exec(path);
+  return m ? Number(m[1]) : null;
+}
+
+/** Every slot playing `from` in this show becomes `to`, settings kept; a deck that
+ *  already holds `to` keeps its slots as they are (a file sits in a deck once). */
+async function swapSlots(from: string, to: string, original: string | null) {
+  const [fresh] = await call<Slot[]>('deck_slots', { paths: [to] });
+  const ok = await editDecks((d) => {
+    for (const deck of d.decks) {
+      const slots = Object.values(deck.rows).flat();
+      if (slots.some((s) => s?.path === to)) continue;
+      for (const s of slots) {
+        if (s?.path !== from) continue;
+        s.path = to;
+        s.id = fresh?.id ?? null;
+        s.fp = fresh?.fp ?? null;
+        if (original) s.original = original;
+        else delete s.original;
+      }
+    }
+  });
+  if (ok) {
+    swapClipInScene(from, to);
+    useDecks.setState((s) => ({ indexed: s.indexed + 1 }));
+  }
+  return ok;
+}
+
+const JOB_POLL_MS = 2000;
+
+/** Make the smoothed version of a slot's clip, then swap the slot over. It keeps
+ *  playing the current file until then. Always from the original, never from an
+ *  earlier smoothing. Closing the app mid-job loses only the swap: the next click
+ *  finds the finished file. */
+export async function smoothClip(slot: NonNullable<Slot>, factor: number) {
+  const from = slot.path;
+  const original = slot.original ?? slot.path;
+  if (useDecks.getState().smoothing[from]) return;
+  const setRunning = (n: number | null) =>
+    useDecks.setState((s) => {
+      const smoothing = { ...s.smoothing };
+      if (n) smoothing[from] = n;
+      else delete smoothing[from];
+      return { smoothing };
+    });
+  if (!hubUp()) await ensureHub();
+  if (!hubUp()) return toast('Smoothing needs the content hub — it is not running', 'bad');
+  setRunning(factor);
+  try {
+    const r = await hubCall<{ clip: string; action: 'ready' | 'running'; job: string | null }>('POST', '/api/clips/smooth', {
+      path: original,
+      factor,
+    });
+    if (r.job) {
+      refreshJobs();
+      toast(`Smoothing ${name(original)} ${factor}×`, 'info');
+      for (;;) {
+        await new Promise((done) => window.setTimeout(done, JOB_POLL_MS));
+        const job = await hubCall<{ status: string; error: string | null }>('GET', `/api/jobs/item?job=${r.job}`);
+        if (job.status === 'running' || job.status === 'queued') continue;
+        if (job.status === 'cancelled') return;
+        if (job.status !== 'done') return toast(`Smoothing failed: ${job.error ?? job.status}`, 'bad');
+        break;
+      }
+    }
+    if (await swapSlots(from, r.clip, original)) toast(`${name(original)} is now smoothed ${factor}×`, 'ok');
+  } catch (e) {
+    toast(`Smoothing failed: ${e}`, 'bad');
+  } finally {
+    setRunning(null);
+  }
+}
+
+/** Back to the file a smoothed clip was made from. The smoothed file stays. */
+export async function unsmoothClip(slot: NonNullable<Slot>) {
+  if (slot.original) await swapSlots(slot.path, slot.original, null);
+}
+
 /** Drag a slot to another row / position in the same deck. */
 export function moveSlot(path: string, row: string, at?: number) {
   return editDecks((d) => {
     const deck = activeDeck(d);
-    if (!deck) return;
-    const slot = takeSlot(deck, path);
-    if (!slot) return;
+    const slot = deck && takeSlot(deck, path);
+    if (!deck || !slot) return;
     trimRows(deck);
     putSlot(deck.rows, row, slot, at);
   });
@@ -542,15 +664,13 @@ export function moveSlot(path: string, row: string, at?: number) {
 export function removeSlot(path: string) {
   const held = activeDeck(useDecks.getState().doc)?.rows ?? {};
   for (const [row, slots] of Object.entries(held)) {
-    if (slots.some((s) => s?.path === path)) stopClip(row, path);
+    if (slots.some((s) => s?.path === path)) stopSlot(row, path);
   }
   return editDecks((d) => {
     const deck = activeDeck(d);
     if (!deck) return;
-    for (const r of Object.keys(deck.rows)) {
-      deck.rows[r] = deck.rows[r].map((s) => (s?.path === path ? null : s));
-      while (deck.rows[r].length && deck.rows[r][deck.rows[r].length - 1] == null) deck.rows[r].pop();
-    }
+    takeSlot(deck, path);
+    trimRows(deck);
   });
 }
 
@@ -639,21 +759,13 @@ function signal(path: string, kind: 'deck_add' | 'played', seconds?: number) {
   hubCall('POST', '/api/library/signal', { path, kind, ...(seconds != null ? { seconds } : {}) }).catch(() => {});
 }
 
-/** Absolute form of a layer's `image.clip` (C5 paths may still be
- *  relative to the scene dir in older scenes). */
-export function absClip(clip: string): string {
-  if (clip.startsWith('/') || isGeneratorPath(clip)) return clip;
-  const dir = useStore.getState().project?.dir ?? '';
-  return `${dir.replace(/\/+$/, '')}/${clip}`;
-}
-
 /** App-level: log `played` (seconds on the wall) whenever a clip leaves
  *  the LIVE leg. Reads the live scene the store already mirrors. */
 export function usePlayedSignals() {
   useEffect(() => {
     const since = new Map<string, number>();
     const liveSet = (json: string) =>
-      new Set(Object.values(clipsByTarget(json)).flat().map(absClip));
+      new Set(Object.values(clipsByTarget(json)).flat());
     let cur = liveSet(useStore.getState().liveSceneJson);
     const now = Date.now();
     cur.forEach((p) => since.set(p, now));

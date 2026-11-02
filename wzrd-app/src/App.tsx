@@ -29,7 +29,7 @@ import {
   type PerfSpike,
 } from './api/ipc';
 import { ingestAlignment } from './state/alignment';
-import { hydrateOverrides, loadLooks, refreshLiveScene, resetActionState } from './state/actions';
+import { hydrateOverrides, loadLooks, refreshLiveScene, resetActionState, syncPreviewSource } from './state/actions';
 import { dropPendingCommits } from './state/sceneCommit';
 import { useAutopilot } from './state/autopilot';
 import { useDecksLoader, usePlayedSignals } from './state/decks';
@@ -43,9 +43,8 @@ import { AppContextMenu } from './ui/AppContextMenu';
 import { EngineDownBanner } from './components/ProjectMenu';
 import { SetupHost } from './components/setup/SetupWizard';
 import { Studio } from './routes/Studio';
-import { Prepare } from './routes/Prepare';
+import { Show } from './routes/Show';
 import { Align } from './routes/Align';
-import { Perform } from './routes/Perform';
 import { DebugRoute } from './routes/Debug';
 
 /** Run `hydrate` now, or once more after the in-flight one — a re-root
@@ -163,7 +162,7 @@ function lockLegs() {
 
 export default function App() {
   const route = useStore((s) => s.route);
-  const leg = useStore((s) => s.deck?.preview_source ?? 'design');
+  const previewSource = useStore((s) => s.deck?.preview_source);
   const pack = useStore((s) => s.pack);
   const lastPromote = useRef<string>('idle');
   useShortcuts();
@@ -172,10 +171,25 @@ export default function App() {
   usePlayedSignals();
   useHubWire();
 
-  // The whole room re-tints with the deck (see index.css `--deck`).
+  // The whole room re-tints with what it touches (index.css `--deck`): the wall
+  // in Live and Align (warp + test patterns land on it), else the draft's cyan.
   useEffect(() => {
-    document.documentElement.dataset.deck = leg;
-  }, [leg]);
+    document.documentElement.dataset.deck = route === 'live' || route === 'align' ? 'live' : 'design';
+  }, [route]);
+
+  // The room decides the leg. Other rooms leave it where it was (nothing there
+  // shows it, so it costs nothing), which lets Debug's drivers and frame stats
+  // report the leg of the show room you came from.
+  useEffect(() => {
+    if ((route === 'design' || route === 'live') && previewSource && previewSource !== route) void syncPreviewSource(route);
+  }, [route, previewSource]);
+
+  // Auto-pilot loads each look into the draft: it would overwrite your edits.
+  useEffect(() => {
+    if (route !== 'design' || !useAutopilot.getState().on) return;
+    useAutopilot.getState().setOn(false);
+    useStore.getState().toast('Auto-pilot paused: it would overwrite this draft. The wall holds its look; resume it in Live.', 'info');
+  }, [route]);
 
   useEffect(() => {
     ensureMasks(pack);
@@ -298,9 +312,8 @@ export default function App() {
       <EngineDownBanner />
       <main className="flex-1 min-h-0 overflow-hidden">
         {route === 'studio' && <Studio />}
-        {route === 'prepare' && <Prepare />}
+        {(route === 'design' || route === 'live') && <Show room={route} />}
         {route === 'align' && <Align />}
-        {route === 'perform' && <Perform />}
         {route === 'debug' && <DebugRoute />}
       </main>
       <HelpOverlay />

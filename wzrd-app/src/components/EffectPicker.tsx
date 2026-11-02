@@ -1,13 +1,14 @@
 // The inspector's effect cards — effects that change a clip; shaders that make
-// their own picture are generators and live in the deck (`needsClip`). Structured: a "New" section (project effects
+// their own picture are generators and live in the deck (`needsClip`). Structured: a "New" section (effects
 // no group lists yet — where agent-authored shaders land), the operator's
 // named, foldable groups, then the unfiled built-ins. Right-click a card for
 // Rename / Update thumbnail / Make current settings default / Move to / Delete, a group header for Rename /
-// Delete; cards drag onto a section to file them, or onto a deck row to put them
-// on that target (the same as clicking the row, then the card; Prepare's
-// `dropEffect`). State + disk: state/effectLibrary.ts.
+// Delete. Cards drag within and between sections, onto "+ Group" to start one, or
+// onto a deck row to put them on that target (the same as clicking the row, then
+// the card; Show's `dropEffect`). A group's header drags to reorder groups.
+// One library for every show. State + disk: state/effectLibrary.ts.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { needsClip as effectNeedsClip, prettify } from '../state/scene';
 import { useStore, type CostBand } from '../state/store';
 import {
@@ -18,6 +19,7 @@ import {
   layerFor,
   makeSettingsDefault,
   moveEffect,
+  moveGroup,
   renameEffect,
   renameGroup,
   toggleGroup,
@@ -27,7 +29,7 @@ import {
 } from '../state/effectLibrary';
 import { searchEffects } from '../state/effectSearch';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
-import { EFFECT_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
+import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { Btn } from '../ui/primitives';
 
 type Section = { id: string; name: string; effects: string[]; collapsed: boolean; fixed: boolean; accent?: boolean };
@@ -61,15 +63,21 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
       .sort((a, b) => a.localeCompare(b));
   const sections: Section[] = [
     { id: 'new', name: 'New', effects: unfiled('user'), collapsed: !!doc?.newCollapsed, fixed: true, accent: true },
-    ...(doc?.groups ?? []).map((g) => ({
-      id: g.id,
-      name: g.name,
-      effects: g.effects.filter((n) => catalog[n] && shown(n)),
-      collapsed: !!g.collapsed,
-      fixed: false,
-    })),
+    // A group holding only generators (they play from the deck) would read as empty.
+    ...(doc?.groups ?? [])
+      .map((g) => ({
+        id: g.id,
+        name: g.name,
+        effects: g.effects.filter((n) => catalog[n] && shown(n)),
+        collapsed: !!g.collapsed,
+        fixed: false,
+        hidden: g.effects.length > 0 && !g.effects.some((n) => catalog[n] && shown(n)),
+      }))
+      .filter((g) => !g.hidden),
     { id: 'builtin', name: 'Built-in', effects: unfiled('builtin'), collapsed: !!doc?.builtinCollapsed, fixed: true },
   ].filter((s) => !s.fixed || s.effects.length > 0);
+  // The reference a dropped group is put in front of must be a group of the doc, shown or not.
+  const groupOrder = doc?.groups.map((g) => g.id) ?? [];
 
   const searching = query.trim().length > 0;
   const hits = searching
@@ -118,9 +126,9 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
         label: 'Make current settings default',
         disabled: !user || !onLayer,
         title: !user
-          ? 'Built-in effects have no file in this show to save defaults into'
+          ? 'Built-in effects have no file to save defaults into'
           : onLayer
-            ? 'New layers start this effect at the dials it has right now (this show only)'
+            ? 'New layers start this effect at the dials it has right now, in every show'
             : 'Put this effect on a layer first: the defaults are that layer\'s dials',
         onClick: () => void makeSettingsDefault(name),
       },
@@ -177,7 +185,6 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
     <div className="flex flex-col gap-2">
       {/* Sticky: the picker scrolls inside the inspector. Pulled over the scroller's top padding so cards can't peek above it. */}
       <div className="sticky -top-2 z-10 -mt-2 flex items-center gap-1.5 bg-panel pb-1 pt-2">
-        <div className="label">Effect</div>
         <div className="relative min-w-0 flex-1">
           <input
             value={query}
@@ -209,9 +216,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
             </button>
           )}
         </div>
-        <Btn size="xs" tone="ghost" onClick={() => newGroupWith()} title="New group — right-click a card to file it, or drag it onto a group">
-          + Group
-        </Btn>
+        <NewGroupButton onNew={newGroupWith} />
       </div>
       {searching && (
         <div className="grid grid-cols-2 gap-1.5 pb-1">
@@ -224,13 +229,17 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
         </div>
       )}
       {!searching && sections.map((s) => (
-        <SectionDrop key={s.id} section={s}>
+        <SectionDrop key={s.id} section={s} groupOrder={groupOrder}>
           <div
             className="group flex items-center gap-1.5 h-6 cursor-pointer select-none"
+            onPointerDown={(e) => {
+              if (s.fixed || renamingGroup === s.id) return;
+              startPathDrag(e, () => ({ paths: [EFFECT_GROUP_DRAG + s.id], thumb: null, label: s.name }));
+            }}
             onClick={() => renamingGroup !== s.id && toggleGroup(s.id)}
             onContextMenu={(e) => headerMenu(e, s)}
             onDoubleClick={() => !s.fixed && setRenamingGroup(s.id)}
-            title={s.fixed ? undefined : 'Click to fold · double-click or right-click to rename'}
+            title={s.fixed ? undefined : 'Click to fold · drag to reorder · double-click or right-click to rename'}
           >
             <span className="w-3 text-[9px] text-fg3">{s.collapsed ? '▶' : '▼'}</span>
             {renamingGroup === s.id ? (
@@ -267,15 +276,83 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
   );
 }
 
-/** A picker section: an effect card dropped here is filed in it. */
-function SectionDrop({ section, children }: { section: Section; children: React.ReactNode }) {
+/** "+ Group": click for an empty group, or drop a card on it to start one with that card. */
+function NewGroupButton({ onNew }: { onNew: (name?: string) => void }) {
   const { dropProps, hovering } = usePathDrop(
-    (paths) => moveEffect(paths[0].slice(EFFECT_DRAG.length), section.fixed ? null : section.id),
+    (paths) => onNew(paths[0].slice(EFFECT_DRAG.length)),
     (paths) => paths.filter((p) => p.startsWith(EFFECT_DRAG))
   );
   return (
-    <div {...dropProps} className={'rounded-md ' + (hovering ? 'ring-1 ring-design bg-design/5' : '')}>
+    <div {...dropProps} className={'shrink-0 rounded ' + (hovering ? 'ring-1 ring-design bg-design/10' : '')}>
+      <Btn size="xs" tone="ghost" onClick={() => onNew()} title="New group. Or drop an effect here to start a group with it">
+        + Group
+      </Btn>
+    </div>
+  );
+}
+
+type DropMark = { left: number; top: number; width: number; height: number };
+
+/** The card a drop at (x, y) lands in front of (null = after the last), and where to draw that. */
+function cardSlot(box: HTMLElement, x: number, y: number): { before: string | null; mark: DropMark | null } {
+  const cards = [...box.querySelectorAll<HTMLElement>('[data-fx]')];
+  const origin = box.getBoundingClientRect();
+  const bar = (r: DOMRect, side: 'left' | 'right'): DropMark => ({
+    left: (side === 'left' ? r.left - 3 : r.right + 1) - origin.left,
+    top: r.top - origin.top,
+    width: 2,
+    height: r.height,
+  });
+  for (const card of cards) {
+    const r = card.getBoundingClientRect();
+    if (y < r.top || (y <= r.bottom && x < r.left + r.width / 2)) {
+      return { before: card.dataset.fx ?? null, mark: bar(r, 'left') };
+    }
+  }
+  const lastCard = cards[cards.length - 1];
+  return { before: null, mark: lastCard ? bar(lastCard.getBoundingClientRect(), 'right') : null };
+}
+
+/** A picker section: an effect card dropped here is filed in it, at the cursor;
+ *  a group's header dropped here puts that group above or below this one. */
+function SectionDrop({ section, groupOrder, children }: { section: Section; groupOrder: string[]; children: React.ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [mark, setMark] = useState<DropMark | null>(null);
+  const isGroup = (p: string) => p.startsWith(EFFECT_GROUP_DRAG);
+  const below = (y: number) => {
+    const r = box.current!.getBoundingClientRect();
+    return y > r.top + r.height / 2;
+  };
+  const { dropProps, hovering } = usePathDrop(
+    (paths, at) => {
+      setMark(null);
+      if (isGroup(paths[0])) {
+        const next = below(at.y) ? groupOrder[groupOrder.indexOf(section.id) + 1] ?? null : section.id;
+        moveGroup(paths[0].slice(EFFECT_GROUP_DRAG.length), next);
+        return;
+      }
+      // Fixed sections are sorted by name, and a folded one shows no cards to aim at.
+      const before = section.fixed || section.collapsed ? null : cardSlot(box.current!, at.x, at.y).before;
+      moveEffect(paths[0].slice(EFFECT_DRAG.length), section.fixed ? null : section.id, before);
+    },
+    (paths) =>
+      paths.filter((p) =>
+        isGroup(p) ? !section.fixed && p !== EFFECT_GROUP_DRAG + section.id : p.startsWith(EFFECT_DRAG)
+      ),
+    (paths, at) => {
+      const el = box.current;
+      if (!el) return;
+      if (isGroup(paths[0])) {
+        setMark({ left: 0, top: below(at.y) ? el.offsetHeight : -2, width: el.offsetWidth, height: 2 });
+      } else {
+        setMark(section.fixed || section.collapsed ? null : cardSlot(el, at.x, at.y).mark);
+      }
+    }
+  );
+  return (
+    <div ref={box} {...dropProps} className={'relative rounded-md ' + (hovering ? 'ring-1 ring-design bg-design/5' : '')}>
       {children}
+      {hovering && mark && <div className="absolute z-[5] rounded-sm bg-design pointer-events-none" style={mark} />}
     </div>
   );
 }
@@ -311,6 +388,7 @@ function EffectCard({
     <div
       role="button"
       tabIndex={0}
+      data-fx={name}
       onPointerDown={(e) => {
         if (renaming) return;
         startPathDrag(e, () => ({ paths: [EFFECT_DRAG + name], thumb: null, url: thumb, label: prettify(name) }));

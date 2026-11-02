@@ -117,7 +117,7 @@ export type Toast = {
   /** A button in the toast (e.g. Undo after a delete); clicking it runs + drops the toast. */
   action?: { label: string; run: () => void };
 };
-export type Route = 'studio' | 'prepare' | 'align' | 'perform' | 'debug';
+export type Route = 'studio' | 'design' | 'align' | 'live' | 'debug';
 
 export type LogLine = {
   level: string;
@@ -163,7 +163,7 @@ export interface Store {
   effects: string[];
   setEffects: (e: string[]) => void;
 
-  // route. Studio (make + label content), Prepare and Perform are the tab bar; Align (done once at load-in)
+  // route. Studio (make + label content), Design and Live are the tab bar; Align (done once at load-in)
   // and Debug live one click down in the TopBar's ⚙ menu.
   route: Route;
   setRoute: (r: Route) => void;
@@ -301,11 +301,14 @@ function initialRoute(): Route {
     const r = localStorage.getItem('wzrd.route');
     // Never reopen on Align: it's a load-in step, and its arrow keys nudge
     // the projector warp — not where a launch mid-gig should land.
-    if (r === 'studio' || r === 'prepare' || r === 'perform' || r === 'debug') return r;
+    if (r === 'studio' || r === 'design' || r === 'live' || r === 'debug') return r;
+    // The rooms' names before they were named after their leg (2026-11).
+    if (r === 'prepare') return 'design';
+    if (r === 'perform') return 'live';
   } catch {
     /* ignore */
   }
-  return 'perform';
+  return 'live';
 }
 const HOT_CAP = 200;
 
@@ -495,3 +498,7 @@ export const useStore = create<Store>((set) => ({
   agentEdit: null,
   setAgentEdit: (e) => set({ agentEdit: e }),
 }));
+
+/** The room decides what your controls touch: Live = the wall, everywhere else
+ *  = the draft. Non-reactive twin: `actions.ts::controlLeg`. */
+export const useControlLeg = (): 'design' | 'live' => useStore((s) => (s.route === 'live' ? 'live' : 'design'));

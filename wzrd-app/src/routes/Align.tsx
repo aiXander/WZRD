@@ -74,7 +74,7 @@ export function Align() {
         </div>
       </Panel>
 
-      <div className="w-[280px] shrink-0 flex flex-col gap-2">
+      <div className="w-[340px] shrink-0 flex flex-col gap-2">
         <Panel title="Projector bumped?">
           <div className="p-3 text-[12px] leading-relaxed text-fg2">
             Drag the four corners until the light lands back on the surface — no re-segmenting. Turn on the{' '}

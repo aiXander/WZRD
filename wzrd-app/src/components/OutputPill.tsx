@@ -1,7 +1,7 @@
 // OUTPUT — the projector switch, Resolume-style: output is off at every
 // launch and turned on here (pill → display = two clicks). The popover also
-// holds the projector-facing settings: flips + fit (stored in the project's
-// alignment, so they travel with the install), cursor hiding and display
+// holds the projector-facing settings: flips + fit + edge fade (stored in the
+// project's alignment, so they travel with the install), cursor hiding and display
 // sleep (per machine). The warp itself stays in the Align room.
 
 import { useEffect, useRef, useState } from 'react';
@@ -19,6 +19,8 @@ import {
 } from '../state/output';
 import { useStore } from '../state/store';
 import type { OutputFit } from '../api/ipc';
+import { EDGE_FADE_MAX, fmtEdgeFade } from './EdgeFade';
+import { Fader } from '../ui/Fader';
 import { Btn, Dot, Seg } from '../ui/primitives';
 import { Popover } from '../ui/Popover';
 
@@ -165,6 +167,22 @@ export function OutputPill() {
                   {alignment.output[0]}×{alignment.output[1]}
                 </span>
               </div>
+              <Fader
+                label="Edge fade"
+                value={Math.min(alignment.edge_fade ?? 0, EDGE_FADE_MAX)}
+                min={0}
+                max={EDGE_FADE_MAX}
+                step={0.001}
+                defaultValue={0}
+                size="sm"
+                format={(v) => (v > 0 ? fmtEdgeFade(v) : 'off')}
+                onChange={(v) => setOutputTransform({ edge_fade: v })}
+                title={
+                  'Fades the light out where the image stops, so the projector’s rectangle doesn’t read on the wall. ' +
+                  'Black at the very edge, full brightness this far in.\n' +
+                  'A share of the output size, so it holds at any resolution. Off during test patterns.'
+                }
+              />
               <div className="text-[10px] text-fg3 leading-snug">
                 Saved with this project. Flips don't move your alignment corners.
               </div>

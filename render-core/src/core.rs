@@ -2070,8 +2070,8 @@ impl Core {
         &mut self,
         groups: Option<std::collections::BTreeMap<String, Option<Vec<String>>>>,
         labels: Option<std::collections::BTreeMap<String, Option<String>>>,
-        feather: Option<std::collections::BTreeMap<String, Option<u32>>>,
-        group_feather: Option<std::collections::BTreeMap<String, Option<u32>>>,
+        edge_fade: Option<std::collections::BTreeMap<String, Option<f32>>>,
+        group_edge_fade: Option<std::collections::BTreeMap<String, Option<f32>>>,
         actor: Actor,
     ) -> Result<serde_json::Value, String> {
         // An edge fade is not scene content: nothing to re-resolve or to
@@ -2102,13 +2102,13 @@ impl Core {
             .apply_identity_delta(groups, labels)
             .map_err(|e| format!("{e:#}"))?;
         // After the groups: a rename sets the new id's fade in one write.
-        let fade_edit = feather.is_some() || group_feather.is_some();
-        let fades = self.pack.apply_feather_delta(feather, group_feather);
+        let fade_edit = edge_fade.is_some() || group_edge_fade.is_some();
+        let fades = self.pack.apply_edge_fade_delta(edge_fade, group_edge_fade);
         if let Err(e) = self.pack.save_identity() {
             log::warn!("identity sidecar write failed: {e:#}");
         }
         let fades = fades.map_err(|e| format!("{e:#}"))?;
-        let grouped_fades = !self.pack.identity.group_feather.is_empty() || !self.pack.feather.group_slices.is_empty();
+        let grouped_fades = !self.pack.identity.group_edge_fade.is_empty() || !self.pack.feather.group_slices.is_empty();
         if fade_edit || (members_changed && grouped_fades) {
             self.request_feather_bake();
         }
@@ -2964,6 +2964,10 @@ impl Core {
                 0.0,
             ),
         };
+        // The edge fade reads here too, sized on the composite (what this view
+        // shows): with the projector off, the monitor is the only way to judge it.
+        let fade = self.alignment.final_pass_inputs().edge_fade;
+        let uniforms = uniforms.with_edge_fade(fade, self.composite_size());
         (PreviewInput::Leg(leg), uniforms)
     }
 
@@ -3113,6 +3117,7 @@ impl Core {
         .with_warp(inputs.warp, inputs.background)
         .with_pattern(pattern.mode(), thickness, 8.0)
         .with_output_transform(inputs.flip_h, inputs.flip_v, fit)
+        .with_edge_fade(inputs.edge_fade, output)
     }
 
     /// Tick both legs, each against **its own** control state (§5.6

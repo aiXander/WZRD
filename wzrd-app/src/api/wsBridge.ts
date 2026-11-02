@@ -12,7 +12,7 @@ const WS_URL =
 /** Tauri command → engine method + arg reshaping (camelCase → wire names). */
 const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   pack_info: () => ['pack.info', {}],
-  identity_set: (a) => ['identity.setGroups', { groups: a.groups, labels: a.labels, feather: a.feather, group_feather: a.groupFeather }],
+  identity_set: (a) => ['identity.setGroups', { groups: a.groups, labels: a.labels, edge_fade: a.edgeFade, group_edge_fade: a.groupEdgeFade }],
   scene_get_state: (a) => ['scene.getState', { leg: a.leg ?? null }],
   scene_load: (a) => ['scene.load', { json: a.jsonText }],
   scene_reload: () => ['scene.reload', {}],
@@ -48,6 +48,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
           ['flipH', 'flip_h'],
           ['flipV', 'flip_v'],
           ['fit', 'fit'],
+          ['edgeFade', 'edge_fade'],
         ] as const
       )
         .filter(([k]) => a[k] != null)
@@ -91,6 +92,9 @@ const SHELL_COMMANDS = new Set([
   'look_read',
   'look_write',
   'look_delete',
+  'audio_server_status',
+  'audio_server_start',
+  'audio_server_link',
   'hub_status',
   'hub_ensure',
   'hub_restart',

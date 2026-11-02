@@ -25,7 +25,7 @@ use crate::{AppState, Session};
 
 const RECENT_MAX: usize = 12;
 
-fn settings_path(app: &AppHandle) -> Option<PathBuf> {
+pub(crate) fn settings_path(app: &AppHandle) -> Option<PathBuf> {
     app.path()
         .app_config_dir()
         .ok()

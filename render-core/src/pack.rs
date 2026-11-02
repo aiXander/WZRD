@@ -99,12 +99,34 @@ pub struct IdentityFile {
     pub groups: BTreeMap<String, Vec<String>>,
     /// Region id → human label. Overrides the pack manifest's `label`.
     pub labels: BTreeMap<String, String>,
-    /// Region id → edge fade in pack pixels ([`crate::feather`]). Absent = hard.
+    /// Region id → edge fade as a fraction of `mean(width, height)`
+    /// ([`crate::feather`]), so a pack rebuilt at another size keeps its look.
+    /// Absent = hard.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub feather: BTreeMap<String, u32>,
+    pub edge_fade: BTreeMap<String, f32>,
     /// Group id → edge fade of the group's outline, replacing its members' own.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub group_feather: BTreeMap<String, u32>,
+    pub group_edge_fade: BTreeMap<String, f32>,
+    /// Older files: the same two in pack pixels. Read once at load
+    /// ([`Self::adopt_pixel_fades`]), never written.
+    #[serde(rename = "feather", skip_serializing)]
+    legacy_feather: BTreeMap<String, u32>,
+    #[serde(rename = "group_feather", skip_serializing)]
+    legacy_group_feather: BTreeMap<String, u32>,
+}
+
+impl IdentityFile {
+    /// Pixel fades become fractions of this pack's size. A value already in the
+    /// new keys wins.
+    fn adopt_pixel_fades(&mut self, width: u32, height: u32) {
+        let mean = (width + height) as f32 * 0.5;
+        for (id, px) in std::mem::take(&mut self.legacy_feather) {
+            self.edge_fade.entry(id).or_insert(px as f32 / mean);
+        }
+        for (id, px) in std::mem::take(&mut self.legacy_group_feather) {
+            self.group_edge_fade.entry(id).or_insert(px as f32 / mean);
+        }
+    }
 }
 
 impl Default for IdentityFile {
@@ -113,8 +135,10 @@ impl Default for IdentityFile {
             version: IDENTITY_VERSION,
             groups: BTreeMap::new(),
             labels: BTreeMap::new(),
-            feather: BTreeMap::new(),
-            group_feather: BTreeMap::new(),
+            edge_fade: BTreeMap::new(),
+            group_edge_fade: BTreeMap::new(),
+            legacy_feather: BTreeMap::new(),
+            legacy_group_feather: BTreeMap::new(),
         }
     }
 }
@@ -377,7 +401,7 @@ impl LoadedPack {
         // §5.13 identity sidecar — human-authored, loaded leniently: a stale
         // entry (region id gone after a re-segmentation) warns and is skipped
         // rather than refusing to boot.
-        let identity = match load_identity(&identity_path(pack_dir)) {
+        let mut identity = match load_identity(&identity_path(pack_dir)) {
             Ok(i) => i,
             Err(err) => {
                 log::warn!(
@@ -387,6 +411,7 @@ impl LoadedPack {
                 IdentityFile::default()
             }
         };
+        identity.adopt_pixel_fades(pw, ph);
 
         let mut pack = Self {
             pack_dir: pack_dir.to_path_buf(),
@@ -429,11 +454,17 @@ impl LoadedPack {
 
     /// The atlas layout `identity.json` asks for right now.
     pub fn feather_layout(&self) -> FeatherLayout {
+        let in_px = |fades: &BTreeMap<String, f32>| -> BTreeMap<String, u32> {
+            fades
+                .iter()
+                .map(|(id, &f)| (id.clone(), crate::feather::fade_px(f, self.atlas_width, self.atlas_height)))
+                .collect()
+        };
         FeatherLayout::new(
             &self.id_to_slice,
             &self.group_to_slices,
-            &self.identity.feather,
-            &self.identity.group_feather,
+            &in_px(&self.identity.edge_fade),
+            &in_px(&self.identity.group_edge_fade),
             self.region_count,
             MAX_REGIONS as u32,
         )
@@ -462,34 +493,46 @@ impl LoadedPack {
         self.feather.layers.max(self.region_count)
     }
 
-    /// Per-key delta into the fades (`None` or 0 = hard edges). Strict like
-    /// [`Self::apply_identity_delta`]; a size is capped at the canvas's short
-    /// side, past which nothing changes anyway.
-    pub fn apply_feather_delta(
+    /// Per-key delta into the fades, as fractions of `mean(width, height)`
+    /// (`None` or 0 = hard edges). Strict like [`Self::apply_identity_delta`],
+    /// and a value past [`crate::feather::MAX_FADE`] is refused: it can only be
+    /// a caller still sending pixels.
+    pub fn apply_edge_fade_delta(
         &mut self,
-        regions: Option<BTreeMap<String, Option<u32>>>,
-        groups: Option<BTreeMap<String, Option<u32>>>,
+        regions: Option<BTreeMap<String, Option<f32>>>,
+        groups: Option<BTreeMap<String, Option<f32>>>,
     ) -> Result<String> {
-        let cap = self.atlas_width.min(self.atlas_height);
-        let mut summary = Vec::new();
-        for (id, px) in regions.into_iter().flatten() {
-            if !self.id_to_slice.contains_key(&id) {
-                bail!("unknown region id {id:?} in feather");
+        let check = |what: &str, id: &str, f: f32| -> Result<()> {
+            if !f.is_finite() || !(0.0..=crate::feather::MAX_FADE).contains(&f) {
+                bail!(
+                    "edge fade {f} for {what} {id:?} must be between 0 and {}: \
+                     a fraction of mean(width, height), not pixels",
+                    crate::feather::MAX_FADE
+                );
             }
-            summary.push(format!("feather {id}={}", px.unwrap_or(0)));
-            match px.filter(|&v| v > 0) {
-                Some(v) => self.identity.feather.insert(id, v.min(cap)),
-                None => self.identity.feather.remove(&id),
+            Ok(())
+        };
+        let mut summary = Vec::new();
+        for (id, fade) in regions.into_iter().flatten() {
+            if !self.id_to_slice.contains_key(&id) {
+                bail!("unknown region id {id:?} in edge_fade");
+            }
+            check("region", &id, fade.unwrap_or(0.0))?;
+            summary.push(format!("edge fade {id}={}", fade.unwrap_or(0.0)));
+            match fade.filter(|&v| v > 0.0) {
+                Some(v) => self.identity.edge_fade.insert(id, v),
+                None => self.identity.edge_fade.remove(&id),
             };
         }
-        for (id, px) in groups.into_iter().flatten() {
+        for (id, fade) in groups.into_iter().flatten() {
             if !self.group_to_slices.contains_key(&id) {
-                bail!("unknown group id {id:?} in group_feather");
+                bail!("unknown group id {id:?} in group_edge_fade");
             }
-            summary.push(format!("feather group:{id}={}", px.unwrap_or(0)));
-            match px.filter(|&v| v > 0) {
-                Some(v) => self.identity.group_feather.insert(id, v.min(cap)),
-                None => self.identity.group_feather.remove(&id),
+            check("group", &id, fade.unwrap_or(0.0))?;
+            summary.push(format!("edge fade group:{id}={}", fade.unwrap_or(0.0)));
+            match fade.filter(|&v| v > 0.0) {
+                Some(v) => self.identity.group_edge_fade.insert(id, v),
+                None => self.identity.group_edge_fade.remove(&id),
             };
         }
         Ok(summary.join(", "))
@@ -628,7 +671,7 @@ impl LoadedPack {
                         if self.group_to_slices.contains_key(&gid) {
                             summary.push(format!("-group {gid}"));
                         }
-                        self.identity.group_feather.remove(&gid);
+                        self.identity.group_edge_fade.remove(&gid);
                         if self.manifest.groups.iter().any(|g| g.id == gid) {
                             self.identity.groups.insert(gid, Vec::new());
                         } else {
@@ -1004,31 +1047,47 @@ pub(crate) mod tests {
 
     /// The scissor box counts every non-zero texel, not the >=128 bbox: a
     /// soft edge past the thresholded bbox must stay inside it.
-    /// Edge fades survive a restart, reject unknown ids, cap at the canvas, and
-    /// a removed group takes its fade with it.
+    /// Edge fades survive a restart, reject unknown ids and pixel-sized values,
+    /// and a removed group takes its fade with it.
     #[test]
-    fn feather_delta_persists_with_identity() {
+    fn edge_fade_delta_persists_with_identity() {
         let mut pack = test_pack();
         let one = |k: &str, v| Some([(k.to_string(), v)].into_iter().collect::<BTreeMap<_, _>>());
         let dir = std::env::temp_dir().join(format!("wzrd-feather-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         pack.pack_dir = dir.clone();
 
-        pack.apply_feather_delta(one("a", Some(9)), one("packgroup", Some(99))).unwrap();
-        assert!(pack.apply_feather_delta(one("nope", Some(1)), None).is_err());
-        assert!(pack.apply_feather_delta(None, one("nope", Some(1))).is_err());
-        assert_eq!(pack.identity.feather["a"], 4, "capped at the 4 px canvas");
+        pack.apply_edge_fade_delta(one("a", Some(0.1)), one("packgroup", Some(0.2))).unwrap();
+        assert!(pack.apply_edge_fade_delta(one("nope", Some(0.1)), None).is_err());
+        assert!(pack.apply_edge_fade_delta(None, one("nope", Some(0.1))).is_err());
+        assert!(pack.apply_edge_fade_delta(one("a", Some(16.0)), None).is_err(), "pixels");
+        assert_eq!(pack.identity.edge_fade["a"], 0.1);
         pack.save_identity().unwrap();
         let back = load_identity(&identity_path(&dir)).unwrap();
-        assert_eq!((back.feather["a"], back.group_feather["packgroup"]), (4, 4));
+        assert_eq!((back.edge_fade["a"], back.group_edge_fade["packgroup"]), (0.1, 0.2));
 
         let mut delta = BTreeMap::new();
         delta.insert("packgroup".to_string(), None);
         pack.apply_identity_delta(Some(delta), None).unwrap();
-        assert!(pack.identity.group_feather.is_empty());
-        pack.apply_feather_delta(one("a", Some(0)), None).unwrap();
-        assert!(pack.identity.feather.is_empty(), "0 means hard edges: nothing stored");
+        assert!(pack.identity.group_edge_fade.is_empty());
+        pack.apply_edge_fade_delta(one("a", Some(0.0)), None).unwrap();
+        assert!(pack.identity.edge_fade.is_empty(), "0 means hard edges: nothing stored");
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A show saved with pixel fades looks the same after the move to fractions,
+    /// and the next write leaves only the new keys.
+    #[test]
+    fn pixel_fades_in_old_identity_files_become_fractions() {
+        let mut file: IdentityFile =
+            serde_json::from_str(r#"{"version":1,"feather":{"a":16,"b":8},"group_feather":{"g":32},"edge_fade":{"b":0.5}}"#).unwrap();
+        file.adopt_pixel_fades(1376, 768);
+        let (a, g) = (file.edge_fade["a"], file.group_edge_fade["g"]);
+        assert_eq!(crate::feather::fade_px(a, 1376, 768), 16);
+        assert_eq!(crate::feather::fade_px(g, 1376, 768), 32);
+        assert_eq!(file.edge_fade["b"], 0.5, "the new key wins");
+        let saved = serde_json::to_value(&file).unwrap();
+        assert!(saved.get("feather").is_none() && saved.get("group_feather").is_none(), "{saved}");
     }
 
     #[test]

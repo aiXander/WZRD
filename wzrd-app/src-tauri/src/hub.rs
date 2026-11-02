@@ -68,7 +68,7 @@ pub fn db_path() -> PathBuf {
     wzrd_dir().join("library.db")
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     std::env::var("HOME").map(PathBuf::from).unwrap_or_default()
 }
 

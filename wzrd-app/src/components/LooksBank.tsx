@@ -2,18 +2,18 @@
 // `<scene_dir>/looks/`) with a thumbnail grabbed at save time. Resolume's
 // clip grid, semantically: each slot is a whole surface state.
 //
-//   click        cue it into DESIGN (preview it, keep tweaking)
+//   click        load it into the draft (TAKE sends it, or keep tweaking in Design)
 //   double-click / ▶   cue + TAKE (on the bar, over FADE)
 //   ⌥-click      delete (no dialogs mid-set)
 //   1–9 with ⇧   cue slot N · ⇧⌥ + N = GO
 //
-// A slim strip (Perform's looks pane, resizable): tiles take the strip's
+// A slim strip, the same one in both show rooms: tiles take the strip's
 // height at a fixed aspect, so dragging the pane taller grows the thumbs.
 // The explainer is a tooltip on the label, plus one quiet line when empty.
 
 import { useEffect, useRef, useState } from 'react';
 import { deleteLook, loadLooks, recallLook, saveLook } from '../state/actions';
-import { useStore } from '../state/store';
+import { useControlLeg, useStore } from '../state/store';
 import { useAutopilot } from '../state/autopilot';
 
 export function LooksBank() {
@@ -48,7 +48,7 @@ export function LooksBank() {
               recallLook(l.name);
             }}
             onDoubleClick={() => recallLook(l.name, true)}
-            title={`${l.name}\nclick: cue in design · double-click: GO (take live) · ⌥-click twice: delete`}
+            title={`${l.name}\nclick: load into the draft · double-click: GO (take it to the wall) · ⌥-click twice: delete`}
             className={
               'group relative shrink-0 h-full aspect-[16/10] rounded-md overflow-hidden border-2 bg-black transition-colors ' +
               (armDelete === l.name
@@ -90,7 +90,7 @@ export function LooksBank() {
                 e.stopPropagation();
                 recallLook(l.name, true);
               }}
-              title="GO — cue and TAKE live"
+              title="GO — load into the draft and TAKE"
               className="absolute top-1/2 right-1 -translate-y-1/2 w-5 h-5 rounded-full bg-live text-white text-[9px] opacity-0 group-hover:opacity-100 transition-opacity"
             >
               ▶
@@ -109,7 +109,7 @@ export function LooksBank() {
       ) : (
         <button
           onClick={() => setNaming(true)}
-          title="Save what DESIGN shows now (knob pins baked in) as a look"
+          title="Save the draft (dial pins baked in) as a look"
           className="shrink-0 px-2.5 rounded-md border border-dashed border-line2 text-fg3 hover:text-fg hover:border-design/60 flex items-center justify-center gap-1 whitespace-nowrap"
         >
           <span className="text-[14px] leading-none">+</span>
@@ -118,7 +118,7 @@ export function LooksBank() {
       )}
       {looks.length === 0 && !naming && (
         <div className="self-center text-[11px] text-fg3 truncate pl-1 min-w-0">
-          No looks yet — build in DESIGN, then <b className="text-fg2">Save look</b> to fire it mid-set.
+          No looks yet — build one in Design, then <b className="text-fg2">Save look</b> to fire it mid-set.
         </div>
       )}
     </div>
@@ -152,27 +152,36 @@ function NameField({ onDone, suggestion }: { onDone: (n: string | null) => void;
 
 function AutoBlock({ count }: { count: number }) {
   const { on, bars, setOn, setBars } = useAutopilot();
+  // Auto-pilot loads each look into the draft, so it can't run while you edit it.
+  const inDesign = useControlLeg() === 'design';
+  const blocked = count < 2 || inDesign;
   return (
     <div className="shrink-0 flex items-center gap-1.5 pr-2 mr-0.5 border-r border-line">
       <div
         className="label cursor-help"
         title={
           'Looks are saved scenes you can fire mid-set.\n' +
-          'click: cue in DESIGN · double-click / ▶: GO (take live) · ⇧1–9: cue N · ⇧⌥1–9: GO N · ⌥-click twice: delete'
+          'click: load into the draft · double-click / ▶: GO (take it to the wall) · ⇧1–9: load N · ⇧⌥1–9: GO N · ⌥-click twice: delete'
         }
       >
         Looks
       </div>
       <button
-        disabled={count < 2}
+        disabled={blocked}
         onClick={() => setOn(!on)}
-        title={count < 2 ? 'Save at least two looks to run auto-pilot' : 'Auto-pilot: take the next look every N bars, on the bar line'}
+        title={
+          inDesign
+            ? 'Auto-pilot runs from Live: it would overwrite the draft you are editing here'
+            : count < 2
+            ? 'Save at least two looks to run auto-pilot'
+            : 'Auto-pilot: take the next look every N bars, on the bar line'
+        }
         className={
           'h-6 px-2 rounded-md border text-[10px] font-bold tracking-wider ' +
           (on
             ? 'bg-ok/20 border-ok text-ok'
             : 'bg-panel2 border-line text-fg3 hover:text-fg hover:border-line2') +
-          (count < 2 ? ' opacity-40' : '')
+          (blocked ? ' opacity-40' : '')
         }
       >
         {on ? '● AUTO' : 'AUTO'}

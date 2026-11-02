@@ -2078,7 +2078,7 @@ pub(crate) mod tests {
 
         // A group fade lands on running plans; the atlas grows for it.
         let group_fade = |px| Some([("both".to_string(), px)].into_iter().collect());
-        pack.apply_feather_delta(None, group_fade(Some(16))).unwrap();
+        pack.apply_edge_fade_delta(None, group_fade(Some(0.125))).unwrap();
         let bake = |pack: &LoadedPack| {
             let layout = pack.feather_layout();
             let changes = layout.changes(&pack.feather_baked, pack.region_count);
@@ -2094,7 +2094,7 @@ pub(crate) mod tests {
         assert!(row(&gpu, &mut on_region)(62) < full / 2.0, "the region alone keeps its own fade");
 
         // Back to hard edges: raw masks return, no growth.
-        pack.apply_feather_delta(Some([("l".to_string(), None)].into_iter().collect()), group_fade(Some(0))).unwrap();
+        pack.apply_edge_fade_delta(Some([("l".to_string(), None)].into_iter().collect()), group_fade(Some(0.0))).unwrap();
         let baked = bake(&pack);
         assert!(!crate::gpu::land_feather(&mut gpu, &mut pack, baked));
         on_region.feather_landed(&gpu, &pack, false);

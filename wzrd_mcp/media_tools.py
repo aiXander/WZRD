@@ -253,6 +253,7 @@ async def attach_clip(result: dict, video_key: str, hap: Union[bool, str]) -> di
 #: an ffmpeg per file while the engine is playing.
 HAP_SLOTS = max(1, min(4, (os.cpu_count() or 4) // 3))
 _hap_slots: Optional[asyncio.Semaphore] = None
+_smooth_slot: Optional[asyncio.Semaphore] = None
 
 
 def plan_import(paths: list[str]) -> list[dict]:
@@ -345,6 +346,45 @@ async def to_hap(video: str, codec: str = "hap", region: Optional[str] = None, o
         result = await asyncio.to_thread(make_clip, path, codec, out)
     result["_provenance"] = {**info, "variant_of": {result["clip"]: path}}
     return {"video": path, **result}
+
+
+def smooth_path(src: Path, factor: int) -> Path:
+    """Where *src*'s smoothed clip goes: beside it when writable, else the library."""
+    name = f"{src.stem}_smooth{factor}x"
+    if _beside_ok(src):
+        return src.with_name(f"{name}.mov")
+    return Path(library.output_path("smooth_clip", ".mov", name=name))
+
+
+@tool(title="Smooth clip", tags={"content", "engine"}, idempotent=True, render=True, app_only=True)
+async def smooth_clip(video: str, factor: int = 4, out: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
+    """Bake in-between frames into a clip: a new HAP at fps x factor, same duration, same render id.
+
+    Args:
+        video: Path of the clip.
+        factor: Frames out per frame in: 2, 4 or 8.
+        out: Exact output path, instead of beside the clip.
+    """
+    global _smooth_slot
+    import threading
+
+    from wzrd.interpolate import smooth_clip as run
+
+    path = await resolve_input_async(video, suffix=".mov")
+    mov = Path(out) if out else smooth_path(Path(path).resolve(), factor)
+    if job := jobs.current_job.get():
+        jobs.update(job, dest=str(mov.parent))
+    jobs.submitted()
+    _smooth_slot = _smooth_slot or asyncio.Semaphore(1)  # one at a time: each one fills the GPU's interpolator
+    stop = threading.Event()
+    async with _smooth_slot:
+        try:
+            result = await asyncio.to_thread(run, path, mov, factor, stop)
+        except asyncio.CancelledError:
+            stop.set()  # the thread can't be cancelled; this kills its pipeline, and nothing lands
+            raise
+    return {"video": path, "clip": str(mov), "fps": result["fps"], "frames": result["frames"], "mb": result["mb"],
+            "_provenance": {"variant_of": {str(mov): path}}}
 
 
 @tool(title="Extract frames", tags={"content"}, dest_arg=True)

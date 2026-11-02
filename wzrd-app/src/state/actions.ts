@@ -1,8 +1,9 @@
 // Every operator action in one place. Components call these; these call the
 // engine. Three rules shape them:
 //
-//  1. Hands go where the deck points. Layer faders, knob pins and solo/mute
-//     write the *control leg* (the deck toggle). Masters are the exception:
+//  1. The room decides what your controls touch. Layer faders, knob pins and
+//     solo/mute write the *control leg*: Live = the wall, every other room =
+//     the draft. Masters are the exception:
 //     they are the operator's final stage, so they write BOTH legs and a
 //     TAKE never makes them jump (design spec: "masters live only in live").
 //  2. Structure is authored in DESIGN. Effect choice, region targeting,
@@ -35,6 +36,7 @@ import {
   sessionSave,
   type LegName,
 } from '../api/ipc';
+import { demandChannel } from '../api/telemetryDemand';
 import { renameDeckRow, retireDeckRow } from './decks';
 import { commitSceneMutation, commitSceneNow, commitSceneText, settleCommits } from './sceneCommit';
 import {
@@ -42,6 +44,7 @@ import {
   groupTarget,
   isDriver,
   layerTitle,
+  effectLabel,
   layersOnGroup,
   parseScene,
   prettify,
@@ -163,12 +166,15 @@ export async function restoreAutosave(): Promise<boolean> {
 }
 
 export function controlLeg(): LegName {
-  return useStore.getState().deck?.preview_source ?? 'design';
+  return useStore.getState().route === 'live' ? 'live' : 'design';
 }
 
 // ---------- deck ----------
 
-export async function setDeck(leg: LegName) {
+/** Keep the engine's preview source on the show room's leg (App.tsx). It isn't an
+ *  operator control any more: the monitor pins its own source, this only aims the
+ *  `drivers` / `frame_stats` channels. */
+export async function syncPreviewSource(leg: LegName) {
   const st = useStore.getState();
   if (st.deck?.preview_source === leg) return;
   try {
@@ -194,6 +200,7 @@ export async function take(opts?: { cut?: boolean; now?: boolean }) {
   const fadeS = opts?.cut ? 0 : st.masters?.crossfade ?? 0.5;
   const q: Quantize = opts?.cut || opts?.now ? 'now' : quantize;
   try {
+    await clearDesignSolo();
     await promote(Math.round(fadeS * 1000), q);
     st.setGroupsPending(false);
     const cued = st.cuedLook;
@@ -203,14 +210,53 @@ export async function take(opts?: { cut?: boolean; now?: boolean }) {
   }
 }
 
+/** Solo never crosses a TAKE: it's a way of looking at one layer, and carried
+ *  over it would hide whatever else the TAKE is bringing to the wall. (The wall's
+ *  own solo ends there too: live adopts design's overrides.) Awaited, unthrottled:
+ *  the engine has to have it before the promote copies the table. */
+async function clearDesignSolo() {
+  const st = useStore.getState();
+  const soloed = Object.entries(st.overrides.design)
+    .filter(([, row]) => (row[MIX.solo] ?? 0) > 0.5)
+    .map(([layer]) => layer);
+  for (const layer of soloed) st.patchOverride('design', layer, MIX.solo, null);
+  await Promise.all(soloed.map((layer) => paramOverride(layer, MIX.solo, null, 'design')));
+}
+
+/** Put the draft back as it is now: PULL and a look replace it with one click, so
+ *  the toast offers the way back (no confirm dialogs mid-set). */
+function draftSnapshot(): () => void {
+  const was = useStore.getState();
+  const json = was.sceneJson;
+  const pins = structuredClone(was.overrides.design);
+  const cued = was.cuedLook;
+  return () => {
+    const now = useStore.getState();
+    for (const [layer, row] of Object.entries(now.overrides.design)) {
+      for (const param of Object.keys(row)) if (pins[layer]?.[param] == null) writePin(layer, param, null, 'design');
+    }
+    for (const [layer, row] of Object.entries(pins)) {
+      for (const [param, value] of Object.entries(row)) writePin(layer, param, value, 'design');
+    }
+    now.setCuedLook(cued);
+    void commitSceneNow(json);
+  };
+}
+
+const draftHasEdits = () => {
+  const st = useStore.getState();
+  return designDiffers(st.sceneJson, st.liveSceneJson, st.overrides.design, st.overrides.live);
+};
+
 /** PULL — copy what's live (scene + controls) into design. */
 export async function pullLive() {
   const st = useStore.getState();
+  const undo = draftHasEdits() ? draftSnapshot() : null;
   try {
     await pull();
     st.setCuedLook(st.liveLook);
     await resyncDesign();
-    st.toast('Design reset to what’s live', 'info');
+    st.toast('Draft replaced by what’s on the wall', 'info', undo ? { action: { label: 'Undo', run: undo } } : undefined);
   } catch (e) {
     st.toast(`PULL refused — ${e}`, 'warn');
   }
@@ -269,13 +315,14 @@ export function designDiffers(
   return overridesKey(designOverrides) !== overridesKey(liveOverrides);
 }
 
-/** An override table as a comparable string: no-op mixer entries (`@mute`
- *  0, `@solo` 0, `@opacity` 1) and empty rows dropped, keys sorted. */
+/** An override table as a comparable string: no-op mixer entries (`@mute` 0,
+ *  `@opacity` 1), solo (it never crosses, see `clearDesignSolo`) and empty rows
+ *  dropped, keys sorted. */
 function overridesKey(t: OverrideTable): string {
-  const NEUTRAL: Record<string, number> = { '@mute': 0, '@solo': 0, '@opacity': 1 };
+  const NEUTRAL: Record<string, number> = { '@mute': 0, '@opacity': 1 };
   const out: OverrideTable = {};
   for (const [layer, row] of Object.entries(t)) {
-    const kept = Object.entries(row).filter(([p, v]) => NEUTRAL[p] !== v);
+    const kept = Object.entries(row).filter(([p, v]) => p !== MIX.solo && NEUTRAL[p] !== v);
     if (kept.length) out[layer] = Object.fromEntries(kept);
   }
   return canonical(JSON.stringify(out));
@@ -353,10 +400,29 @@ export function toggleFreeze() {
 export const MIX = { opacity: '@opacity', mute: '@mute', solo: '@solo' } as const;
 
 export function pin(layer: string, param: string, value: number | null, leg = controlLeg()) {
+  writePin(layer, param, value, leg);
+  // What you play on the wall survives a TAKE: live adopts design's overrides at
+  // the swap, so a live pin also goes on the draft (when it has that layer).
+  // Otherwise a TAKE of an unrelated clip would jump this layer back in front of
+  // the crowd. Solo stays apart: it never crosses (`clearDesignSolo`).
+  if (leg === 'live' && param !== MIX.solo && draftHasLayer(layer)) writePin(layer, param, value, 'design');
+}
+
+function writePin(layer: string, param: string, value: number | null, leg: LegName) {
   useStore.getState().patchOverride(leg, layer, param, value);
   throttled(`pin:${leg}:${layer}:${param}`, 25, () => {
     paramOverride(layer, param, value, leg).catch(warn('param.set override'));
   });
+}
+
+/** Pins arrive at pointer rate: the draft's layer ids are parsed once per scene. */
+let draftIds: { json: string; ids: Set<string> } = { json: '', ids: new Set() };
+function draftHasLayer(layer: string): boolean {
+  const json = useStore.getState().sceneJson;
+  if (json !== draftIds.json) {
+    draftIds = { json, ids: new Set((parseScene(json)?.layers ?? []).map((b) => b.id)) };
+  }
+  return draftIds.ids.has(layer);
 }
 
 export function mixOf(layer: string, leg = controlLeg()) {
@@ -415,7 +481,7 @@ export function clearSelection() {
 
 // ---------- layer delete + undo (design scene edits) ----------
 //
-// Deleting a layer is one click/key (inspector, Perform mixer on DESIGN,
+// Deleting a layer is one click/key (inspector, the Layers tab in Design,
 // Delete/⌫), so it must be cheap to take back: each delete stacks the removed
 // layer + its index, ⌘Z (or the Undo in Prepare's map toolbar) puts the newest
 // back. DESIGN-only like every structural edit — the wall
@@ -443,22 +509,23 @@ export async function renameRegion(id: string, label: string): Promise<void> {
 // away on both legs, like alignment, and TAKE has nothing to do with it.
 
 const FADE_SEND_GAP_MS = 50;
-let fadeQueued: { feather: Record<string, number>; groupFeather: Record<string, number> } | null = null;
+let fadeQueued: { edgeFade: Record<string, number>; groupEdgeFade: Record<string, number> } | null = null;
 let fadeSending = false;
 
-/** A region or group's edge fade in pack pixels; 0 = hard edges (a group: each
- *  member's own). Safe to call on every slider move: the latest value wins. */
-export function setEdgeFade(target: { region: string } | { group: string }, px: number) {
+/** A region or group's edge fade as a fraction of mean(width, height); 0 = hard
+ *  edges (a group: each member's own). Safe to call on every slider move: the
+ *  latest value wins. */
+export function setEdgeFade(target: { region: string } | { group: string }, fraction: number) {
   const st = useStore.getState();
   const pack = st.pack;
   if (!pack) return;
-  fadeQueued ??= { feather: {}, groupFeather: {} };
+  fadeQueued ??= { edgeFade: {}, groupEdgeFade: {} };
   if ('region' in target) {
-    fadeQueued.feather[target.region] = px;
-    st.setPack({ ...pack, regions: pack.regions.map((r) => (r.id === target.region ? { ...r, feather: px } : r)) });
+    fadeQueued.edgeFade[target.region] = fraction;
+    st.setPack({ ...pack, regions: pack.regions.map((r) => (r.id === target.region ? { ...r, edge_fade: fraction } : r)) });
   } else {
-    fadeQueued.groupFeather[target.group] = px;
-    st.setPack({ ...pack, groups: pack.groups.map((g) => (g.id === target.group ? { ...g, feather: px } : g)) });
+    fadeQueued.groupEdgeFade[target.group] = fraction;
+    st.setPack({ ...pack, groups: pack.groups.map((g) => (g.id === target.group ? { ...g, edge_fade: fraction } : g)) });
   }
   void sendEdgeFades();
 }
@@ -505,9 +572,9 @@ export function shiftPickRegion(id: string) {
 }
 
 /** Write one group delta; the reply carries the merged pack. Toast + false on a refusal. */
-async function writeGroups(groups: Record<string, string[] | null>, failure: string, groupFeather?: Record<string, number>): Promise<boolean> {
+async function writeGroups(groups: Record<string, string[] | null>, failure: string, groupEdgeFade?: Record<string, number>): Promise<boolean> {
   try {
-    const r = await identitySet({ groups, groupFeather });
+    const r = await identitySet({ groups, groupEdgeFade });
     useStore.getState().setPack(r.pack);
     return true;
   } catch (e) {
@@ -521,6 +588,14 @@ export async function createGroup(id: string): Promise<void> {
   const st = useStore.getState();
   if (st.pack?.groups.some((g) => g.id === id)) {
     st.toast(`A group called “${prettify(id)}” exists already`, 'warn');
+    return;
+  }
+  // Two groups of the same regions are one surface under two names, each with its own row.
+  const same = st.pack?.groups.find((g) => g.members.length === st.regionSet.length && st.regionSet.every((r) => g.members.includes(r)));
+  if (same) {
+    st.toast(`${prettify(same.id)} already has exactly these regions`, 'info');
+    st.setRegionSet([]);
+    st.setSelectedGroupId(same.id);
     return;
   }
   if (!(await writeGroups({ [id]: st.regionSet }, 'Couldn’t make the group'))) return;
@@ -553,7 +628,7 @@ async function toggleGroupMember(id: string, region: string): Promise<void> {
 function groupOnLive(id: string): boolean {
   const st = useStore.getState();
   const live = layersOnGroup(st.liveSceneJson, id);
-  if (live.length) st.toast(`${prettify(id)} is on the wall in ${live.join(', ')} — change it once it’s off LIVE`, 'warn');
+  if (live.length) st.toast(`${prettify(id)} is still on the wall (${live.length} layer${live.length === 1 ? '' : 's'}) — delete them from the draft and TAKE first`, 'warn');
   return live.length > 0;
 }
 
@@ -570,7 +645,7 @@ export async function renameGroup(from: string, to: string): Promise<void> {
   }
   if (groupOnLive(from)) return;
   const failure = 'Couldn’t rename the group';
-  const fade = group.feather ? { [to]: group.feather } : undefined;
+  const fade = group.edge_fade ? { [to]: group.edge_fade } : undefined;
   if (!(await writeGroups({ [to]: group.members }, failure, fade))) return;
   if (layersOnGroup(useStore.getState().sceneJson, from).length) {
     commitSceneMutation((s) => {
@@ -593,7 +668,7 @@ export async function deleteGroup(id: string): Promise<void> {
   if (!group || groupOnLive(id)) return;
   const used = layersOnGroup(st.sceneJson, id);
   if (used.length) {
-    st.toast(`${prettify(id)} is used by ${used.join(', ')} — aim ${used.length === 1 ? 'that layer' : 'those layers'} elsewhere first`, 'warn');
+    st.toast(`${prettify(id)} still has ${used.length} layer${used.length === 1 ? '' : 's'} — delete ${used.length === 1 ? 'it' : 'them'} from its row first`, 'warn');
     return;
   }
   await settleCommits(); // a layer just aimed away must reach the engine first
@@ -604,7 +679,7 @@ export async function deleteGroup(id: string): Promise<void> {
   now.toast(`Deleted group ${prettify(id)}`, 'info', {
     action: {
       label: 'Undo',
-      run: () => void writeGroups({ [id]: group.members }, 'Couldn’t restore the group', group.feather ? { [id]: group.feather } : undefined),
+      run: () => void writeGroups({ [id]: group.members }, 'Couldn’t restore the group', group.edge_fade ? { [id]: group.edge_fade } : undefined),
     },
   });
 }
@@ -638,20 +713,36 @@ export function deleteLayer(id: string): boolean {
   notifyUndo();
   if (st.selectedLayerId === id) st.setSelectedLayerId(null);
   if (st.hoveredLayerId === id) st.setHoveredLayerId(null);
-  st.toast(`Deleted “${layerTitle(layer)}” from DESIGN — ⌘Z restores it`, 'info');
+  st.toast(`Deleted “${layerTitle(layer, st.pack)} · ${effectLabel(layer.effect)}” from DESIGN — ⌘Z restores it`, 'info');
   return true;
 }
 
-/** Delete from wherever the hands are (Perform's mixer, the ⌫ key). On LIVE
- *  this is the "edit in DESIGN" move: hands go to DESIGN, nothing is
+/** Delete from the room you're in (the Layers tab, the ⌫ key). In Live this
+ *  is the "edit →" move: you land in the Design room, nothing is
  *  deleted yet — the row the operator meant is right there to delete. */
 export function deleteLayerOnHands(id: string): boolean {
   if (controlLeg() === 'live') {
-    void setDeck('design');
-    useStore.getState().toast('Layers are deleted on DESIGN — hands moved there. Delete again, then TAKE.', 'info');
+    editInDesign(id);
+    if (draftHasLayer(id)) useStore.getState().toast('Layers are deleted in Design. Delete again here, then TAKE.', 'info');
     return false;
   }
   return deleteLayer(id);
+}
+
+/** Live's "edit →": the Design room with this layer selected. A layer the draft
+ *  no longer has can't be edited there until the wall is copied back. */
+export function editInDesign(id: string) {
+  const st = useStore.getState();
+  if (draftHasLayer(id)) {
+    st.setRoute('design');
+    return;
+  }
+  st.toast(`“${prettify(id)}” is on the wall but not in the draft. PULL copies the wall over the draft`, 'info', {
+    action: {
+      label: 'PULL',
+      run: () => void pullLive().then(() => useStore.getState().setRoute('design')),
+    },
+  });
 }
 
 export function undoDeleteLayer(): boolean {
@@ -668,7 +759,7 @@ export function undoDeleteLayer(): boolean {
     return s;
   });
   st.setSelectedLayerId(id);
-  st.toast(`Restored “${layerTitle({ ...d.layer, id })}”`, 'ok');
+  st.toast(`Restored “${layerTitle(d.layer, st.pack)} · ${effectLabel(d.layer.effect)}”`, 'ok');
   return true;
 }
 
@@ -919,7 +1010,7 @@ export async function loadLooks() {
 export async function saveLook(name: string) {
   const st = useStore.getState();
   const text = bakeDesignPins() ?? st.sceneJson;
-  const thumb = st.preview?.data_b64 ?? null;
+  const thumb = await grabDesignFrame();
   try {
     await lookWrite(name, text, thumb);
     st.setCuedLook(name);
@@ -930,9 +1021,28 @@ export async function saveLook(name: string) {
   }
 }
 
+/** One fresh JPEG of the draft. With the native monitor nothing holds the `preview`
+ *  channel in the Design room, so the last frame in the store may be old or absent. */
+function grabDesignFrame(timeoutMs = 700): Promise<string | null> {
+  return new Promise((resolve) => {
+    demandChannel('preview', true);
+    const finish = () => {
+      window.clearTimeout(guard);
+      unsub();
+      demandChannel('preview', false);
+      resolve(useStore.getState().preview?.data_b64 ?? null);
+    };
+    const guard = window.setTimeout(finish, timeoutMs);
+    const unsub = useStore.subscribe((s, prev) => {
+      if (s.preview !== prev.preview) finish();
+    });
+  });
+}
+
 /** Cue a look into DESIGN (the preview); `go` also TAKEs it live. */
 export async function recallLook(name: string, go = false) {
   const st = useStore.getState();
+  const undo = !go && draftHasEdits() ? draftSnapshot() : null;
   try {
     const text = await lookRead(name);
     // Pins on design would mask the look's own values.
@@ -946,6 +1056,7 @@ export async function recallLook(name: string, go = false) {
     await commitSceneNow(scene ? JSON.stringify(scene, null, 2) : text);
     st.setCuedLook(name);
     if (go) await take();
+    else if (undo) st.toast(`Loaded “${name}” over your draft`, 'info', { action: { label: 'Undo', run: undo } });
   } catch (e) {
     st.toast(`Couldn’t load “${name}” — ${e}`, 'bad');
   }

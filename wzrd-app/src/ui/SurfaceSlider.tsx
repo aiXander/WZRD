@@ -1,5 +1,5 @@
-// The wall under the preview: two sliders per preview view (Prepare, Perform's
-// DESIGN, Perform's LIVE), each remembered per machine, so a room tuned to match
+// The wall under the preview: two sliders per room (Design, Live), each
+// remembered per machine, so a room tuned to match
 // the real wall doesn't disturb a monitor showing pure projector output. The
 // engine turns them into a physical approximation of the real wall
 // (`PreviewParams.surface` / `surface_lit` → `projected_on_surface` in
@@ -12,10 +12,12 @@
 import { useState } from 'react';
 import { Fader } from './Fader';
 
-export type SurfaceView = 'prepare' | 'design' | 'live';
+export type SurfaceView = 'design' | 'live';
 
-const KEY = (view: SurfaceView) => `wzrd.surface.${view}`;
-const DEFAULT: Record<SurfaceView, number> = { prepare: 0.5, design: 0, live: 0 };
+// Design keeps the storage key from when that room was called Prepare.
+const STORE_ID: Record<SurfaceView, string> = { design: 'prepare', live: 'live' };
+const KEY = (view: SurfaceView) => `wzrd.surface.${STORE_ID[view]}`;
+const DEFAULT: Record<SurfaceView, number> = { design: 0.5, live: 0 };
 
 function read(view: SurfaceView): number {
   try {
@@ -41,9 +43,9 @@ export function useSurfaceAmount(view: SurfaceView): [number, (v: number) => voi
   return [value, set];
 }
 
-const LIT_KEY = (view: SurfaceView) => `wzrd.surface.${view}.lit`;
-// Prepare defaults to a wall you can see to author on, Perform's monitors to a dark room.
-const LIT_DEFAULT: Record<SurfaceView, number> = { prepare: 1, design: 0, live: 0 };
+const LIT_KEY = (view: SurfaceView) => `wzrd.surface.${STORE_ID[view]}.lit`;
+// Design defaults to a wall you can see to author on, Live to a dark room.
+const LIT_DEFAULT: Record<SurfaceView, number> = { design: 1, live: 0 };
 
 function readLit(view: SurfaceView): number {
   try {

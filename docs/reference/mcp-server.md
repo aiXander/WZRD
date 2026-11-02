@@ -129,7 +129,8 @@ batches, learning from scores, naming regions in surface language). So a
 hands-on act the UI already does is not an agent tool (decided with Xander
 2026-10-26; the surface went from 43 to 22 tools).
 
-- **App-only** — `tool(app_only=True)`: `set_project`, `import_photos`,
+- **App-only** — `tool(app_only=True)`: `smooth_clip` (the clip panel's Smooth),
+  `set_project`, `import_photos`,
   `rectify_surface`, `extract_color_regions`, `edit_regions`,
   `build_pack`, the wizard's steps (corners, sliders and region ids are tuned by eye). The
   `app` tag + `mcp.disable(tags={"app"})` hides them from `/mcp` and refuses
@@ -154,8 +155,7 @@ hands-on act the UI already does is not an agent tool (decided with Xander
 ## The project folder and its locked canvas
 
 `project.py`: a project (a **show**) is one folder under `projects/` that
-doubles as a render-core scene directory (`scene.json`, `effects/`,
-`packs/<pack>/`). Venue tools reserve their destination first
+doubles as a render-core scene directory (`scene.json`, `packs/<pack>/`). Venue tools reserve their destination first
 (`output_path`/`output_dir`) so libraries write straight into it;
 generators write to the media library instead (next section), unless
 `dest="project"` (→ `generated/`) or `dest="project/<folder>"` (→ that
@@ -165,13 +165,14 @@ folder, one slug segment — e.g. segmentation renders).
 list folders and whoever wrote a file, it shows up in the right place:
 `captures/` raw photos · `surfaces/` rectify runs · `segmentation/` colour
 maps · `regions/<run>/` mask runs · `styles/` · `generated/` · `video/` ·
-`packs/` · `prompts/` · `effects/`. `project.describe(name)` returns it
+`packs/` · `prompts/`. `project.describe(name)` returns it
 (abs path + what) with the show's assets; `set_project`, `show_info` and
 `/api/project` all reply with it. `project.set_project` creates every
 folder of the map up front (empty dirs don't count as content for the
-canvas lock), so Finder, Studio and the wizard see the same slots, and a
-new show's `effects/` starts as a copy of the effects library
-([effects-library.md](effects-library.md)); the
+canvas lock), so Finder, Studio and the wizard see the same slots. Effects
+aren't in the map: every show shares one library
+([effects-library.md](effects-library.md)), which `upsert_effect` writes to
+through the engine. The
 UI's `MediaGallery` still treats a missing folder (an older show) as empty.
 
 **Named assets** (`assets.py`, `<project>/assets.json`, contract A1): a show
@@ -513,7 +514,13 @@ can share a stem (`a.mp4`, `a.mkv`) and the deck must know the path before the
 file exists; `out` is left out of a call's inputs in `record_outputs`, or the
 file it just wrote would read as an input and never get its record (and a
 re-drop would convert again). An alpha source picks `hap_alpha`. Conversions
-queue on `HAP_SLOTS` and run niced, since a batch may land during a show. No `.thumb.jpg` is written
+queue on `HAP_SLOTS` and run niced, since a batch may land during a show. **Smoothing** (`smooth_clip`, app-only,
+`/api/clips/smooth`) bakes in-between frames: `wzrd/interpolate.py` pipes ffmpeg → `wzrd/native/vt_interpolate.swift`
+(Apple's `VTFrameRateConversion`, built on first use into `~/.cache/wzrd/`, macOS 15.4+ and the Xcode tools) → the HAP
+encoder, to `<stem>_smooth<N>x.mov`: n × N frames, same duration, same render id, different stem, so a delete never
+takes the original along. Everything is raw RGBA with no colour management on purpose: Core Image darkened tagged
+clips. The last in-betweens lead back to the first frame so a loop stays seamless; a cut holds instead of morphing.
+A cold start waits ~10 s for Apple's model. Elsewhere `available()` is false and the app hides the action. No `.thumb.jpg` is written
 any more — thumbnails live in the library cache. The ffmpeg side is
 `wzrd/clips.py`: sides padded (centred, black) to multiples of 4, fps and
 frame count kept, audio dropped; codec is a parameter. The pad is an expression on

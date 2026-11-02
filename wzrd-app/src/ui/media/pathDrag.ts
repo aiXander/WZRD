@@ -17,27 +17,41 @@
 import { useEffect, useRef, useState } from 'react';
 import { mediaUrl } from '../../api/hub';
 
+type Point = { x: number; y: number };
+
 type Target = {
   accept: (paths: string[]) => string[];
-  onDrop: (paths: string[]) => void;
+  onDrop: (paths: string[], at: Point) => void;
+  onMove?: (paths: string[], at: Point) => void;
   setHover: (h: boolean) => void;
 };
 
 /** Prefix of a dragged effect card's "path": `effect:<name>`. Library-path
  *  targets must not take it (`accept`). */
 export const EFFECT_DRAG = 'effect:';
+/** The same for a dragged effect group's header: `effect-group:<id>`. */
+export const EFFECT_GROUP_DRAG = 'effect-group:';
 
 const targets = new Map<string, Target>();
 let seq = 0;
 const THRESHOLD = 5;
+/** A `[data-drag-scroll]` panel scrolls while the cursor is this close to its top or bottom. */
+const SCROLL_EDGE = 28;
+const SCROLL_SPEED = 9;
 
-/** A drop zone for library paths. `accept` filters what it takes (nothing left = no hover, no drop). */
-export function usePathDrop(onDrop: (paths: string[]) => void, accept: (paths: string[]) => string[] = (p) => p) {
+/** A drop zone for library paths. `accept` filters what it takes (nothing left = no hover, no drop).
+ *  `onMove` follows the cursor while it hovers here, for a zone that drops at a position. */
+export function usePathDrop(
+  onDrop: (paths: string[], at: Point) => void,
+  accept: (paths: string[]) => string[] = (p) => p,
+  onMove?: (paths: string[], at: Point) => void
+) {
   const [hovering, setHover] = useState(false);
   const id = useRef(`pd${++seq}`).current;
-  const t = useRef<Target>({ accept, onDrop, setHover });
+  const t = useRef<Target>({ accept, onDrop, onMove, setHover });
   t.current.accept = accept;
   t.current.onDrop = onDrop;
+  t.current.onMove = onMove;
   useEffect(() => {
     targets.set(id, t.current);
     return () => {
@@ -96,11 +110,35 @@ export function startPathDrag(e: React.PointerEvent, payload: () => Payload) {
   const y0 = e.clientY;
   let drag: { paths: string[]; g: HTMLDivElement } | null = null;
   let over: Target | null = null;
+  let last: Point = { x: x0, y: y0 };
+  let scrollFrame = 0;
   const hover = (t: Target | null) => {
     if (t === over) return;
     over?.setHover(false);
     over = t;
     over?.setHover(true);
+  };
+  /** Which target the cursor is on, re-checked after the panel under it scrolled too. */
+  const track = () => {
+    if (!drag) return;
+    const t = targetAt(last.x, last.y);
+    const taken = t && t.accept(drag.paths).length ? t : null;
+    hover(taken);
+    taken?.onMove?.(drag.paths, last);
+  };
+  const autoScroll = () => {
+    scrollFrame = 0;
+    if (!drag) return;
+    const panel = document.elementFromPoint(last.x, last.y)?.closest<HTMLElement>('[data-drag-scroll]');
+    if (!panel) return;
+    const box = panel.getBoundingClientRect();
+    const dy = last.y < box.top + SCROLL_EDGE ? -SCROLL_SPEED : last.y > box.bottom - SCROLL_EDGE ? SCROLL_SPEED : 0;
+    if (!dy) return;
+    const before = panel.scrollTop;
+    panel.scrollTop += dy;
+    if (panel.scrollTop === before) return;
+    track();
+    scrollFrame = requestAnimationFrame(autoScroll);
   };
   const move = (ev: PointerEvent) => {
     if (!drag) {
@@ -112,12 +150,14 @@ export function startPathDrag(e: React.PointerEvent, payload: () => Payload) {
     }
     // Above-right of the cursor: drop zones sit low (the tray), a ghost below would clip.
     drag.g.style.transform = `translate(${ev.clientX + 12}px, ${ev.clientY - 68}px)`;
-    const t = targetAt(ev.clientX, ev.clientY);
-    hover(t && t.accept(drag.paths).length ? t : null);
+    last = { x: ev.clientX, y: ev.clientY };
+    track();
+    if (!scrollFrame) scrollFrame = requestAnimationFrame(autoScroll);
   };
   const up = () => {
     const t = over;
     const d = drag;
+    const at = last;
     end();
     if (!d) return;
     // The click a drag ends with must not select / open anything.
@@ -126,10 +166,12 @@ export function startPathDrag(e: React.PointerEvent, payload: () => Payload) {
     setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
     if (t) {
       const took = t.accept(d.paths);
-      if (took.length) t.onDrop(took);
+      if (took.length) t.onDrop(took, at);
     }
   };
   function end() {
+    if (scrollFrame) cancelAnimationFrame(scrollFrame);
+    scrollFrame = 0;
     hover(null);
     drag?.g.remove();
     drag = null;

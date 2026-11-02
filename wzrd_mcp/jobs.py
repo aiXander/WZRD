@@ -49,6 +49,7 @@ SIZE_ARGS = {
     "kling_v25_image_to_video": ("duration",),
     "kling_v3_image_to_video": ("duration", "generate_audio"),
     "to_hap": ("codec",),
+    "smooth_clip": ("factor",),
 }
 
 # Pre-call cost estimates per render tool, args -> USD (registered by the

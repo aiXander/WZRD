@@ -12,8 +12,10 @@
 //! the current `Session` (engine + scene path) on a project switch or an
 //! "engine restart"; the windows outlive every engine.
 
+mod audio;
 mod autosave;
 mod decks;
+mod effects_home;
 #[cfg(debug_assertions)]
 mod devport;
 mod engine;
@@ -98,8 +100,8 @@ pub struct AppState {
     session: RwLock<Arc<Session>>,
     /// Serialises project switches / restarts.
     pub switching: Mutex<()>,
-    /// Audio feature server child, when launched with `--audio` /
-    /// `WZRD_AUDIO=1`. Killed alongside the engine on window close.
+    /// Audio feature server child, when this app started it (`audio.rs`).
+    /// Killed alongside the engine on window close.
     pub audio_child: Mutex<Option<std::process::Child>>,
 }
 
@@ -119,10 +121,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(scene_path: PathBuf, engine: Result<EngineHandle, String>) -> Self {
-        let effects_dir = scene_path
-            .parent()
-            .map(|p| p.join("effects"))
-            .filter(|p| p.exists());
+        let effects_dir = Some(effects_home::dir_for(&scene_path));
         let (engine, boot_error) = match engine {
             Ok(e) => (Some(Arc::new(e)), None),
             Err(e) => (None, Some(e)),
@@ -230,38 +229,6 @@ fn audio_requested() -> bool {
     )
 }
 
-/// Where the Realtime_PyAudio_FFT checkout lives. `WZRD_AUDIO_DIR`
-/// overrides; default matches the documented dev setup.
-fn audio_server_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("WZRD_AUDIO_DIR") {
-        return PathBuf::from(p);
-    }
-    std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join("Documents/GitHub/Realtime_PyAudio_FFT")
-}
-
-/// Spawn `uv run audio-server --open` in the audio repo. The server sends
-/// OSC to the engine's :9000 and auto-connects mid-flight, so ordering
-/// relative to the engine spawn doesn't matter.
-fn spawn_audio_server() -> Result<std::process::Child, String> {
-    let dir = audio_server_dir();
-    if !dir.exists() {
-        return Err(format!(
-            "audio server dir {} not found (set WZRD_AUDIO_DIR)",
-            dir.display()
-        ));
-    }
-    std::process::Command::new("uv")
-        .args(["run", "audio-server", "--open"])
-        .current_dir(&dir)
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit())
-        .spawn()
-        .map_err(|e| format!("spawning audio server in {}: {e}", dir.display()))
-}
-
 /// Full teardown, callable from any exit path: stop + join the render
 /// thread (Core persists the session and drops the GPU context on that
 /// thread), then kill the audio child. Idempotent.
@@ -340,16 +307,16 @@ pub fn run() {
             output::apply_env(app.handle());
             output::spawn_watcher(app.handle().clone());
 
+            let audio_server = audio::AudioServer::new(app.handle());
             if audio_requested() {
-                match spawn_audio_server() {
-                    Ok(c) => {
-                        log::info!("spawned audio server pid {}", c.id());
-                        *app.state::<AppState>().audio_child.lock().expect("audio lock") = Some(c);
-                    }
-                    // Non-fatal: the shell is fully usable without audio.
-                    Err(e) => log::error!("could not start audio server: {e}"),
-                }
+                // Non-fatal and off the main thread: it may build first, and
+                // the shell is fully usable without audio.
+                let (audio_server, handle) = (Arc::clone(&audio_server), app.handle().clone());
+                let _ = std::thread::Builder::new()
+                    .name("audio-server-start".into())
+                    .spawn(move || audio_server.ensure(&handle));
             }
+            app.manage(audio_server);
 
             // Studio plan A1: attach to (or spawn) the hub off the main
             // thread, then keep its lamp current; scope media URLs.
@@ -424,6 +391,9 @@ pub fn run() {
             output::output_identify,
             layout::ui_layout_read,
             layout::ui_layout_write,
+            audio::audio_server_status,
+            audio::audio_server_start,
+            audio::audio_server_link,
             hub::hub_status,
             hub::hub_ensure,
             hub::hub_restart,

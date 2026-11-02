@@ -600,10 +600,11 @@ impl EngineHandle {
             .parse()
             .expect("valid addr");
 
+        let effects = crate::effects_home::prepare(&scene_path);
         let cli = render_core::Cli {
             pack: None,
             scene: scene_path,
-            effects: None,
+            effects: Some(effects),
             display: None,
             windowed: true,
             no_osc: false,
@@ -819,8 +820,9 @@ impl EngineHandle {
 }
 
 /// How often the operator's screen updates: the native preview and telemetry
-/// batches. The projector output is not tied to it.
-const UI_REFRESH_HZ: u32 = 24;
+/// batches. The projector output is not tied to it. 30 divides a 60 Hz display
+/// evenly and matches 30 fps clips, so the preview advances one frame per update.
+const UI_REFRESH_HZ: u32 = 30;
 
 #[allow(clippy::too_many_arguments)]
 fn render_thread(

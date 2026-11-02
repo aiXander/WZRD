@@ -218,7 +218,7 @@ export function setAlignmentEnabled(enabled: boolean) {
 }
 
 /** Flip / fit — the projector-facing output transform (OUTPUT pill). */
-export function setOutputTransform(patch: Pick<AlignmentPatch, 'flip_h' | 'flip_v' | 'fit'>) {
+export function setOutputTransform(patch: Pick<AlignmentPatch, 'flip_h' | 'flip_v' | 'fit' | 'edge_fade'>) {
   commit(patch, patch);
 }
 

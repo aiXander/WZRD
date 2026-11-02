@@ -103,8 +103,7 @@ for the left fabric") to that region.
   the operator's clip grid does the same on click.
 
 **Clip effects**: any effect with an `image` input plays a clip *through*
-it, so the clip responds to the music. The global library (`library/effects/`)
-has 15 clip FX (`kaleido`, `mirror`, `rgbSplit`, `pixelate`, `posterize`,
+it, so the clip responds to the music. The library has 15 clip FX (`kaleido`, `mirror`, `rgbSplit`, `pixelate`, `posterize`,
 `edgeGlow`, `noiseDisplace`, `strobeGate`, `hueShift`, `lumaKey`, `heat`,
 `waveWarp`, `dither`, `vignette`, `transform`) and 14 that restyle footage which
 looks generic by taking information out (`filmGrade`, `gradientMap`, `oilPaint`,
@@ -112,11 +111,10 @@ looks generic by taking information out (`filmGrade`, `gradientMap`, `oilPaint`,
 `riso`, `glyphs`, `stainedGlass`, `streak`). Start a flat clip on `filmGrade` or
 `gradientMap`; a busy or flickering one on `oilPaint` or `toonCel`. Each
 descriptor's `description` and `audio` fields say what it does and which
-dial to put an `audio.*` driver on. A new show starts with a copy of all of
-them in its `effects/` folder; a project only sees what's in that folder
-(the context read lists it), so a show made before an effect joined the
-library needs `cp -R library/effects/<name> <project>/effects/`. Same layer
-shape, `"effect": "kaleido"`, plus its dials.
+dial to put an `audio.*` driver on. Every show opens one shared library,
+`~/WZRD/effects` (the context read lists what's in it), so an effect you author
+with `upsert_effect` appears in all of them. Same layer shape,
+`"effect": "kaleido"`, plus its dials.
 
 ## Generators: shaders that make their own picture
 

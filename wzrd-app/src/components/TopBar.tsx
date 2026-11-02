@@ -1,10 +1,10 @@
-// The top bar is the same in every room: where you are, which leg your
-// hands are on, the musical clock, and the health of the rig — everything
-// spec §10 wants legible at a glance from the booth.
+// The top bar is the same in every room: where you are, the musical clock and
+// the health of the rig — everything spec §10 wants legible at a glance from
+// the booth. Nothing in it moves when you change rooms, and things that come and
+// go (an agent edit, a failed reload, an unlocked layout) sit at the left end of
+// the status cluster, so they never push the tempo or the health strip around.
 
 import { useEffect, useRef, useState } from 'react';
-import { open as openExternal } from '@tauri-apps/plugin-shell';
-import { IN_TAURI } from '../api/transport';
 import { resyncBeat, setBpm, tapTempo } from '../state/actions';
 import { adoptAgentScene } from '../state/sceneCommit';
 import { useStore, type Route } from '../state/store';
@@ -12,9 +12,9 @@ import { Btn, Dot, Kbd } from '../ui/primitives';
 import { Popover } from '../ui/Popover';
 import { resetLayout, setLayoutLocked, useLayout } from '../ui/layoutStore';
 import { useTelemetryDemand } from '../api/telemetryDemand';
-import { DeckSwitch, TakeButton } from './DeckPanel';
 import { ProjectMenu } from './ProjectMenu';
 import { openSetup } from '../state/setup';
+import { AudioLamp } from './AudioLamp';
 import { HubLamp } from './HubLamp';
 import { OutputPill } from './OutputPill';
 import { JobsPill } from './JobsPill';
@@ -24,8 +24,8 @@ import { restartEngine } from '../state/actions';
 // Debug sit one click down in the ⚙ menu, with the panel-layout lock.
 const ROUTES: { id: Route; label: string; key: string; hint: string }[] = [
   { id: 'studio', label: 'Studio', key: '⌘0', hint: 'Make, browse and label content' },
-  { id: 'prepare', label: 'Prepare', key: '⌘1', hint: 'Build the look: regions, effects, code' },
-  { id: 'perform', label: 'Perform', key: '⌘2', hint: 'Play the show' },
+  { id: 'design', label: 'Design', key: '⌘1', hint: 'Build the next look on the draft: regions, effects, code. The crowd can’t see it until TAKE' },
+  { id: 'live', label: 'Live', key: '⌘2', hint: 'Play the wall: faders move the projector now, clips and looks queue for TAKE' },
 ];
 const MENU_ROUTES: { id: Route; label: string; key: string; hint: string }[] = [
   { id: 'align', label: 'Align', key: '⌘3', hint: 'Land the light on the surface — once per load-in' },
@@ -36,6 +36,7 @@ export function TopBar() {
   const route = useStore((s) => s.route);
   const setRoute = useStore((s) => s.setRoute);
   const agentEdit = useStore((s) => s.agentEdit);
+  const hot = useStore((s) => s.hotReload);
   const setShowHelp = useStore((s) => s.setShowHelp);
 
   return (
@@ -44,8 +45,9 @@ export function TopBar() {
     // the logo steps down a size, the BPM caption and the health cells' words
     // go, the dots and numbers stay. Squeezing the deck pill overlapped its labels.
     <header className="relative flex items-center gap-2 xl:gap-3 h-12 px-3 bg-panel border-b border-line shrink-0 min-w-0">
-      {/* deck-coloured hairline: the room's mode, visible from anywhere */}
-      <div className="absolute inset-x-0 top-0 h-[2px] bg-deck" />
+      {/* The room's colour, visible from anywhere: cool on the draft, red where
+          your hands reach the wall (Live, and Align's warp + test patterns). */}
+      <div className={'absolute inset-x-0 top-0 h-[2px] ' + (route === 'design' ? 'bg-design' : route === 'live' || route === 'align' ? 'bg-live' : 'bg-line2')} />
       <img src="/wzrd-logo.svg" alt="WZRD" draggable={false} className="block h-5 xl:h-6 w-auto mr-1 shrink-0 select-none" />
       <ProjectMenu />
       <nav className="flex items-center gap-0.5 rounded-lg bg-bg border border-line p-[3px] shrink-0">
@@ -55,10 +57,17 @@ export function TopBar() {
             onClick={() => setRoute(r.id)}
             title={`${r.hint} (${r.key})`}
             className={
-              'h-7 px-2.5 xl:px-3 rounded-md text-[12px] font-medium whitespace-nowrap transition-colors ' +
-              (route === r.id ? 'bg-raised text-fg shadow-inset' : 'text-fg3 hover:text-fg')
+              'h-7 w-[72px] flex items-center justify-center gap-1.5 rounded-md text-[12px] font-medium whitespace-nowrap transition-colors ' +
+              (route !== r.id
+                ? 'text-fg3 hover:text-fg'
+                : r.id === 'design'
+                ? 'bg-design text-black'
+                : r.id === 'live'
+                ? 'bg-live text-white'
+                : 'bg-raised text-fg shadow-inset')
             }
           >
+            {r.id === 'live' && <span className={'w-1.5 h-1.5 rounded-full ' + (route === 'live' ? 'bg-white' : 'bg-live/70')} />}
             {r.label}
           </button>
         ))}
@@ -66,20 +75,13 @@ export function TopBar() {
         {MENU_ROUTES.filter((r) => r.id === route).map((r) => (
           <span
             key={r.id}
-            title={`${r.hint} (${r.key}) — leave via Prepare / Perform`}
+            title={`${r.hint} (${r.key}) — leave via Design / Live`}
             className="h-7 px-2.5 xl:px-3 rounded-md text-[12px] font-medium whitespace-nowrap bg-raised text-fg shadow-inset flex items-center"
           >
             {r.label}
           </span>
         ))}
       </nav>
-
-      {route !== 'perform' && (
-        <div className="flex items-center gap-2 pl-1 xl:pl-2 shrink-0">
-          <DeckSwitch size="sm" />
-          <TakeButton size="sm" />
-        </div>
-      )}
 
       {/* The status cluster takes the free space, right-aligned. Below ~1200 px
           it can't all fit: it clips from its left edge (tempo first), so the
@@ -94,13 +96,27 @@ export function TopBar() {
             ✦ AI edit · ADOPT
           </button>
         )}
+        {/* Hot-reload status: only a failure shows (a clean apply adds nothing). */}
+        {hot && !hot.ok && (
+          <div
+            className="flex items-center gap-1.5 h-7 px-2 rounded-md border border-bad/60 bg-bad/10 text-[11px] text-bad max-w-[160px] xl:max-w-[220px] shrink-0"
+            title={
+              `${hot.target} FAILED — the last good version keeps playing` +
+              (hot.probe ? `\nGPU probe: ${hot.probe.band}, ~${hot.probe.predicted_p95_ms.toFixed(1)} ms/frame predicted` : '') +
+              (hot.message ? '\n' + hot.message : '')
+            }
+          >
+            <Dot tone="bad" />
+            <span className="truncate">Error — kept last good</span>
+          </div>
+        )}
+        <LayoutUnlockedChip />
 
         <Tempo />
         <OutputPill />
         <JobsPill />
         <HubLamp />
         <Health />
-        <LayoutUnlockedChip />
       </div>
 
       <SetupMenu />
@@ -125,7 +141,7 @@ function SetupMenu() {
   const anchor = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const inMenuRoom = MENU_ROUTES.some((r) => r.id === route);
-  const room = route === 'prepare' || route === 'perform' ? route : null;
+  const showRoom = route === 'design' || route === 'live';
   const go = (r: Route) => {
     setRoute(r);
     setOpen(false);
@@ -187,15 +203,15 @@ function SetupMenu() {
             <span className="min-w-0">
               <span className="block text-[12px] font-medium">Lock layout</span>
               <span className="block text-[10px] text-fg3 leading-snug">
-                Unlock to drag panel edges and swap panels by their ⠿ grip (Prepare, Perform).
+                Unlock to drag panel edges and swap panels by their ⠿ grip. Design and Live share one layout.
                 {hasProject ? ' Saved with this project.' : ''}
               </span>
             </span>
           </label>
           <div className="flex items-center gap-1.5 px-2 pt-1.5">
-            {room && (
-              <Btn size="sm" onClick={() => resetLayout(room)} title={`Default sizes and order for ${room}`}>
-                Reset {room === 'prepare' ? 'Prepare' : 'Perform'}
+            {showRoom && (
+              <Btn size="sm" onClick={() => resetLayout('show')} title="Default sizes and order for Design and Live">
+                Reset Design + Live
               </Btn>
             )}
             <Btn size="sm" tone="ghost" onClick={() => resetLayout()} title="Default sizes and order in every room">
@@ -306,48 +322,25 @@ function Tempo() {
 }
 
 function Health() {
-  const fresh = useStore((s) => s.audioFresh);
   const fps = useStore((s) => s.fps);
-  const hot = useStore((s) => s.hotReload);
   const running = useStore((s) => s.engineRunning);
   const engineError = useStore((s) => s.engineError);
-  const audioTone = fresh?.state === 'fresh' ? 'ok' : fresh?.state === 'stale' ? 'warn' : fresh ? 'bad' : 'off';
   const fpsTone = !fps ? 'off' : fps.presenting === false ? 'info' : fps.fps > 55 ? 'ok' : fps.fps > 40 ? 'warn' : 'bad';
   return (
     <div className="flex items-center h-8 rounded-lg bg-bg border border-line divide-x divide-line shrink-0">
-      <button
-        className="flex items-center gap-1.5 px-2 xl:px-2.5 h-full text-[11px] text-fg2 hover:text-fg"
-        title={`Audio feed: ${fresh?.state ?? 'unknown'}. Click to open the audio server's tuning page.`}
-        onClick={() => IN_TAURI && openExternal('http://127.0.0.1:8765/').catch(() => {})}
-      >
-        <Dot tone={audioTone} /> <span className="hidden xl:inline">Audio</span>
-      </button>
+      <AudioLamp />
       <div
         className="flex items-center gap-1.5 px-2 xl:px-2.5 h-full text-[11px] text-fg2"
         title={
           fps?.presenting === false
-            ? 'Projector window hidden — engine self-paces offscreen (24–30 Hz) by design; the preview stays live.'
+            ? 'Projector window hidden — engine self-paces offscreen (about 30 Hz) by design; the preview stays live.'
             : `Projector frame rate · ${fps?.frame_time_ms.toFixed(1) ?? '–'} ms/frame`
         }
       >
         <Dot tone={fpsTone} />
-        <span className="num">{fps ? Math.round(fps.fps) : '–'}</span>
+        <span className="num w-[18px] text-right">{fps ? Math.round(fps.fps) : '–'}</span>
         <span className="hidden xl:inline text-fg3 text-[10px]">FPS</span>
       </div>
-      {/* Hot-reload status: only a failure shows (a clean apply adds nothing). */}
-      {hot && !hot.ok && (
-        <div
-          className="flex items-center gap-1.5 px-2 xl:px-2.5 h-full text-[11px] text-bad max-w-[160px] xl:max-w-[220px]"
-          title={
-            `${hot.target} FAILED — the last good version keeps playing` +
-            (hot.probe ? `\nGPU probe: ${hot.probe.band}, ~${hot.probe.predicted_p95_ms.toFixed(1)} ms/frame predicted` : '') +
-            (hot.message ? '\n' + hot.message : '')
-          }
-        >
-          <Dot tone="bad" />
-          <span className="truncate">Error — kept last good</span>
-        </div>
-      )}
       {running ? (
         <div className="flex items-center gap-1.5 px-2 xl:px-2.5 h-full text-[11px] text-fg2" title="Engine running">
           <Dot tone="ok" />
@@ -372,10 +365,10 @@ export function HelpOverlay() {
   const setShow = useStore((s) => s.setShowHelp);
   if (!show) return null;
   const rows: [string, string][] = [
-    ['D / L', 'Hands on DESIGN / LIVE'],
-    ['T', 'TAKE — fade the wall to design (on the bar)'],
+    ['D / L', 'Design room / Live room'],
+    ['T', 'TAKE — fade the wall to the draft (on the bar)'],
     ['⇧T', 'CUT — instant take'],
-    ['P', 'PULL — copy live back into design'],
+    ['P', 'PULL — copy the wall back into the draft'],
     ['B', 'Blackout / restore'],
     ['F (hold)', 'Flash — full blast while held'],
     ['Z', 'Freeze all motion / thaw'],
@@ -385,10 +378,10 @@ export function HelpOverlay() {
     ['1 – 9', 'Select layer N'],
     ['M / S', 'Mute / solo selected layer'],
     ['[ ]', 'Selected layer opacity down / up'],
-    ['⇧1 – ⇧9', 'Cue look N into design'],
-    ['⌘0 ⌘1 ⌘2', 'Studio · Prepare · Perform'],
+    ['⇧1 – ⇧9', 'Load look N into the draft'],
+    ['⌘0 ⌘1 ⌘2', 'Studio · Design · Live'],
     ['⌘3 ⌘4', 'Align · Debug (in the ⚙ menu)'],
-    ['⌘S', 'Save design (bakes knob pins into scene.json)'],
+    ['⌘S', 'Save the draft (bakes dial pins into scene.json)'],
   ];
   return (
     <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center animate-in" onClick={() => setShow(false)}>

@@ -156,8 +156,8 @@ pub enum Command {
     IdentitySet {
         groups: Option<BTreeMap<String, Option<Vec<String>>>>,
         labels: Option<BTreeMap<String, Option<String>>>,
-        feather: Option<BTreeMap<String, Option<u32>>>,
-        group_feather: Option<BTreeMap<String, Option<u32>>>,
+        edge_fade: Option<BTreeMap<String, Option<f32>>>,
+        group_edge_fade: Option<BTreeMap<String, Option<f32>>>,
         actor: Actor,
         reply: Sender<Result<Value, String>>,
     },
@@ -326,8 +326,8 @@ pub struct RegionInfo {
     pub source_box: Option<[i32; 4]>,
     pub centroid: Option<[f32; 2]>,
     pub z: i32,
-    /// Edge fade in pack pixels; 0 = hard.
-    pub feather: u32,
+    /// Edge fade as a fraction of `mean(width, height)`; 0 = hard.
+    pub edge_fade: f32,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -337,8 +337,8 @@ pub struct GroupInfo {
     /// The box the group's clips are rendered for and placed in
     /// ([`LoadedPack::group_box`]).
     pub source_box: [i32; 4],
-    /// Edge fade of the group's outline in pack pixels; 0 = its members' own.
-    pub feather: u32,
+    /// Edge fade of the group's outline, same units; 0 = its members' own.
+    pub edge_fade: f32,
 }
 
 impl PackInfo {
@@ -358,7 +358,7 @@ impl PackInfo {
                 source_box: l.source_box,
                 centroid: l.centroid,
                 z: l.z,
-                feather: pack.identity.feather.get(&l.id).copied().unwrap_or(0),
+                edge_fade: pack.identity.edge_fade.get(&l.id).copied().unwrap_or(0.0),
             })
             .collect();
         let groups = pack
@@ -368,7 +368,7 @@ impl PackInfo {
                 id: g.id.clone(),
                 members: g.members.clone(),
                 source_box: pack.group_box(&pack.group_to_slices[&g.id]),
-                feather: pack.identity.group_feather.get(&g.id).copied().unwrap_or(0),
+                edge_fade: pack.identity.group_edge_fade.get(&g.id).copied().unwrap_or(0.0),
             })
             .collect();
         Self {
@@ -498,16 +498,16 @@ pub fn dispatch(
             struct Params {
                 groups: Option<BTreeMap<String, Option<Vec<String>>>>,
                 labels: Option<BTreeMap<String, Option<String>>>,
-                feather: Option<BTreeMap<String, Option<u32>>>,
-                group_feather: Option<BTreeMap<String, Option<u32>>>,
+                edge_fade: Option<BTreeMap<String, Option<f32>>>,
+                group_edge_fade: Option<BTreeMap<String, Option<f32>>>,
             }
             let p: Params = serde_json::from_value(req.params.clone())
                 .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            if p.groups.is_none() && p.labels.is_none() && p.feather.is_none() && p.group_feather.is_none() {
+            if p.groups.is_none() && p.labels.is_none() && p.edge_fade.is_none() && p.group_edge_fade.is_none() {
                 return Err(RpcError::message(
                     "identity.setGroups takes { groups?: { id: [regionIds] | null }, \
-                     labels?: { regionId: label | null }, feather?: { regionId: px | null }, \
-                     group_feather?: { groupId: px | null } } — provide at least one",
+                     labels?: { regionId: label | null }, edge_fade?: { regionId: fraction | null }, \
+                     group_edge_fade?: { groupId: fraction | null } } — provide at least one",
                 ));
             }
             let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
@@ -515,8 +515,8 @@ pub fn dispatch(
                 .send(EngineCommand::new(Command::IdentitySet {
                     groups: p.groups,
                     labels: p.labels,
-                    feather: p.feather,
-                    group_feather: p.group_feather,
+                    edge_fade: p.edge_fade,
+                    group_edge_fade: p.group_edge_fade,
                     actor: *actor,
                     reply: reply_tx,
                 }))
@@ -1259,12 +1259,12 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
         Command::IdentitySet {
             groups,
             labels,
-            feather,
-            group_feather,
+            edge_fade,
+            group_edge_fade,
             actor,
             reply,
         } => {
-            let _ = reply.send(core.cmd_identity_set(groups, labels, feather, group_feather, actor));
+            let _ = reply.send(core.cmd_identity_set(groups, labels, edge_fade, group_edge_fade, actor));
         }
         Command::EffectDescribe { name, reply } => {
             let res = core
@@ -1540,7 +1540,7 @@ mod tests {
         let info = serde_json::to_value(PackInfo::from_pack(&pack)).unwrap();
         assert_eq!(
             info["groups"],
-            json!([{ "id": "t", "members": ["b", "a"], "source_box": [100, 94, 300, 206], "feather": 0 }])
+            json!([{ "id": "t", "members": ["b", "a"], "source_box": [100, 94, 300, 206], "edge_fade": 0.0 }])
         );
         assert!(info["regions"][0].get("tags").is_none());
         assert_eq!(info["regions"][0]["id"], "a");

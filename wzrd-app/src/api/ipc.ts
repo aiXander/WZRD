@@ -15,8 +15,8 @@ export type Region = {
   source_box?: [number, number, number, number] | null;
   centroid: [number, number] | null;
   z: number;
-  /** Edge fade in pack pixels (`identity.json`); 0 = hard edges. */
-  feather?: number;
+  /** Edge fade as a fraction of mean(width, height) (`identity.json`); 0 = hard edges. */
+  edge_fade?: number;
 };
 
 /** A named set of regions: manifest groups + old tags + `identity.json`, merged by the engine. */
@@ -25,8 +25,8 @@ export type PackGroup = {
   members: string[];
   /** The members' placement boxes united and padded to a Nano Banana aspect (pack pixels). */
   source_box?: [number, number, number, number] | null;
-  /** Edge fade of the group's outline in pack pixels; 0 = each member's own. */
-  feather?: number;
+  /** Edge fade of the group's outline, same units; 0 = each member's own. */
+  edge_fade?: number;
 };
 
 export type PackInfo = {
@@ -219,6 +219,8 @@ export type AlignmentDoc = {
   flip_h?: boolean;
   flip_v?: boolean;
   fit?: OutputFit;
+  /** How far the image fades in from its outer edge, as a fraction of mean(w, h); 0 = hard. */
+  edge_fade?: number;
   points_max: number;
   test_pattern: 'none' | 'grid' | 'border' | 'corners' | 'white';
   solve_ok: boolean;
@@ -231,6 +233,7 @@ export type AlignmentPatch = {
   flip_h?: boolean;
   flip_v?: boolean;
   fit?: OutputFit;
+  edge_fade?: number;
   enabled?: boolean;
   background?: string;
   corners?: [number, number][];
@@ -259,8 +262,8 @@ export const packInfo = () => invoke<PackInfo>('pack_info');
 export const identitySet = (delta: {
   groups?: Record<string, string[] | null>;
   labels?: Record<string, string | null>;
-  feather?: Record<string, number | null>;
-  groupFeather?: Record<string, number | null>;
+  edgeFade?: Record<string, number | null>;
+  groupEdgeFade?: Record<string, number | null>;
 }) => invoke<{ pack: PackInfo; epoch: number; rev: number }>('identity_set', delta);
 export const sceneGetState = (leg?: 'live' | 'design') =>
   invoke<{ json: string; leg: string; epoch: number; rev: number }>('scene_get_state', {
@@ -327,6 +330,7 @@ export const alignmentSet = (patch: AlignmentPatch) =>
     flipH: patch.flip_h ?? null,
     flipV: patch.flip_v ?? null,
     fit: patch.fit ?? null,
+    edgeFade: patch.edge_fade ?? null,
   });
 export const alignmentReset = () => invoke<AlignmentDoc>('alignment_reset');
 /** §3.6 test pattern: the line patterns are generated in source space so they
@@ -401,10 +405,10 @@ export const readMaskPng = (maskPath: string) =>
   invoke<string>('read_mask_png', { maskPath });
 /**
  * What the native preview shows (engine `PreviewParams`). Omitted fields take
- * Perform's defaults: the deck-toggle leg, no warp, no photo, no dim.
+ * the plain monitor's defaults: the engine's preview-source leg, no warp, no photo, no dim.
  */
 export type PreviewParams = {
-  /** Which composite; omitted/null = follow the deck toggle. */
+  /** Which composite; omitted/null = follow `preview.setSource`. */
   source?: 'live' | 'design' | null;
   /** The exact projector final pass: promote mix, live masters, real warp, test pattern. */
   program?: boolean;
