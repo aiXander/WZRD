@@ -8,7 +8,7 @@
 //! it after an engine restart.
 //!
 //! The pixels live on `GpuContext`, the sampling in `final_pass.wgsl`
-//! (`over_overlay`). Contract: `docs/reference/render-engine.md` §2.12.
+//! (`over_overlay`). Contract: `docs/reference/render-engine.md` §2.13.
 
 use std::path::Path;
 

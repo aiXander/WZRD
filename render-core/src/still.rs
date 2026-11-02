@@ -4,7 +4,7 @@
 //! can't stall a running engine's render thread (it still shares the GPU, so callers
 //! run one at a time). It renders the scene at the given moments, writes a JPEG per
 //! moment plus `still.json`, and exits: 0 when it rendered, even with warnings,
-//! non-zero on errors. Contract: `docs/reference/render-engine.md` §2.11.
+//! non-zero on errors. Contract: `docs/reference/render-engine.md` §2.12.
 //!
 //! The order is the point:
 //!

@@ -259,8 +259,8 @@ not "fix" it to alpha blending.
 | `alignment.rs` | §2.8 alignment layer: `AlignmentDoc` (the `alignment.json` schema), `homography_from_corners` (Heckbert) + analytic 3×3 inverse, the Wendland C² kernel and its LU solve, `AlignmentState` (solved doc + dirty stamps, shared with the render thread and the RPC surface), `TestPattern`, bake-uniform packing, and the boot migration from the legacy calibration matrix. Talks to no GPU. |
 | `perf.rs` | §2.9 always-on frame profiler (perf-monitor PM1): the fixed `Stage` enum, `Perf` recorder (span/lap/enter tokens into a `[u32; Stage::COUNT]`, 300-frame ring, spike capture, 2 Hz aggregate), the cross-thread `Shared` half in `RpcContext` (knob stamps, trigger, latest snapshot), and the process-global lock-free side probes: `ThreadCpu`, `ClipStats`, `count_telemetry`, plus `wgpu_resources` / `texture_bytes`. Also the PM2 `GpuPass` taxonomy, the `GpuFrame` ring + `gpu` aggregate, and `gpu_pass_recent` (E2's per-leg accessor). |
 | `bench.rs` | §2.10 PM3 windowless bench host (`render-core --bench`): `BenchArgs`, the scenario format, scene staging, the timeline RPC worker + rate threads, OSC audio pin, telemetry subscribers, the report + machine info. |
-| `still.rs` | §2.11 `render-core --still`: a scene's moments → JPEGs + `still.json`, its own windowless process. |
-| `overlay.rs` | §2.12 `overlay.set`: settings, patching, image decode, the rect (`final_pass.wgsl` `over_overlay` draws it). |
+| `still.rs` | §2.12 `render-core --still`: a scene's moments → JPEGs + `still.json`, its own windowless process. |
+| `overlay.rs` | §2.13 `overlay.set`: settings, patching, image decode, the rect (`final_pass.wgsl` `over_overlay` draws it). |
 | `gpu_timing.rs` | §2.9 PM2 `GpuTimer`: per-slot timestamp query sets, the 4-slot resolve/readback ring (resolve in the *next* frame's main encoder, `map_async`, collect when the callback fired), sampling stride, per-submit span + pass-charging math (`collect_frame`). Its tests include a real-device round trip and the `Rig` the `perf_overhead` measurement drives. |
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |
 | `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames, overhead-calibrated full-res p95 prediction, pessimistic driver values), three-band verdict + JPEG thumbnail. |
@@ -650,7 +650,7 @@ Rules an edit must keep:
 | `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `crossfade` (engine-wide crossfade-time master in seconds, 0–30) and `clipFade` / `clipFadeMode` (engine-wide clip-fade master, seconds 0–30 / mode index, §2.4) — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
 | `master.list` | inline | Both legs' masters: `{ live: {...}, design: {...} }`. |
 | `session.save` | queued | §5.3 — write the session sidecar now (also happens debounced after master/knob changes and on SIGTERM/SIGINT/window close). |
-| `overlay.set {on?, image?, x?, y?, size?, opacity?}` | queued | §2.12 — an image over everything in the final pass, replacing pixels. Partial; a refused call changes nothing. Runtime-only, engine-wide. No MCP verb. |
+| `overlay.set {on?, image?, x?, y?, size?, opacity?}` | queued | §2.13 — an image over everything in the final pass, replacing pixels. Partial; a refused call changes nothing. Runtime-only, engine-wide. No MCP verb. |
 | `alignment.get` | inline | §2.8 — the full document plus `{output: [w,h], points_max, test_pattern}` and the solved `weights` (read-only derived state, so a client can draw the real field without re-solving; never persisted, ignored on input). |
 | `alignment.set {enabled?, background?, corners?, points?, flip_h?, flip_v?, fit?, edge_fade?}` | **inline** | §2.8 partial merge, validated (exactly 4 corners; ≤64 points; finite coords; radius > 0; `fit` ∈ `stretch` \| `fit` \| `fill`; `edge_fade` 0–0.5). Rejects with a prescriptive message and the previous alignment keeps rendering. Two behaviours worth knowing: sending `corners` **alone** carries the extra handles with the content (the engine recomputes their dest positions), and a point with **no `anchor`** is anchored at the current field, so adding a handle doesn't move the image. No `base_rev` CAS — one human editor at a time, last-write-wins is right for a drag. |
 | `alignment.reset` | inline | §2.8 — identity corners, no handles, black background. Leaves `enabled` and the output transform (`flip_h`/`flip_v`/`fit`/`edge_fade`) alone. |
@@ -1643,7 +1643,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `clip-fade` | the whole clip set changes on design every 2 s, fading 1 s in luma mode: 14 decoders at the peak | paced |
 | `ui-rate` | smoke + a DESIGN preview at 30 Hz: live 60/s, design 30/s (`gate.composite_hz`) | paced |
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |
-| `overlay` | smoke + `overlay.set` on: the §2.12 image's read in the final pass | uncapped |
+| `overlay` | smoke + `overlay.set` on: the §2.13 image's read in the final pass | uncapped |
 | `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe | paced |
 | `edit-churn` | 300 × `effect.upsert` + 300 × `scene.load`, single leg: resource counts flat, rebuild ms | uncapped |
 | `preview-remote` | a `preview` subscriber as design's only consumer (JPEG readback; design renders on capture frames only) | uncapped |
@@ -1822,7 +1822,7 @@ holds its own `ParamOverrides` for that, empty today.
 
 ---
 
-### 2.11 `render-core --still`: look at a scene without touching the wall
+### 2.12 `render-core --still`: look at a scene without touching the wall
 
 `render-core --still --scene piece.json --effects <dir> --at 0,2.5,5 --out <dir>`. One-shot, windowless, single-leg, its own process and device, so it takes no lock of a running engine's (it still shares the GPU, so a caller runs one at a time, under `nice`). Code: `still.rs`; tests: `tests/still_cli.rs`, which drives the binary as a gate does.
 
@@ -1854,7 +1854,7 @@ holds its own `ParamOverrides` for that, empty today.
 - It reads nothing but the scene, pack, clips and effects, and writes only into `--out`. A `session.json` beside the scene has its masters reset, but its per-layer overrides still apply (a piece's folder has none).
 - It exits without engine teardown (`process::exit`), so a stuck decoder can't hold up the report.
 
-### 2.12 Overlay: `overlay.set`, an image on top of everything
+### 2.13 Overlay: `overlay.set`, an image on top of everything
 
 A general image overlay: a QR code, a logo. It exists because the only layer blend is additive: a layer lighting the area fills a QR's dark squares and it stops scanning. Code: `overlay.rs`, `over_overlay` in `final_pass.wgsl`.
 
