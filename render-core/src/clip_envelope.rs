@@ -99,7 +99,6 @@ impl ClipEnvelope {
         self.curve.get().map_or(0.0, |c| c.at(feature, playhead_sec))
     }
 
-    #[cfg(test)]
     pub fn is_ready(&self) -> bool {
         self.curve.get().is_some()
     }

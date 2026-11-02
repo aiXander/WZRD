@@ -11,6 +11,7 @@
 //!     render-core --scene scene.json --windowed
 //!     render-core --scene scene.json --ws-addr 127.0.0.1:9123    # Phase 4 IPC
 //!     render-core --bench perf/scenarios/smoke.json --bench-out r.json  # PM3 perf bench
+//!     render-core --still --scene piece.json --effects fx/ --at 0,2.5 --out o/  # stills + still.json
 
 use anyhow::Result;
 use clap::Parser;
@@ -70,6 +71,9 @@ fn main() -> Result<()> {
     // engine `Cli` the Tauri host shares stays untouched.
     if std::env::args().any(|a| a == "--bench" || a.starts_with("--bench=")) {
         return render_core::bench::run(render_core::bench::BenchArgs::parse());
+    }
+    if std::env::args().any(|a| a == "--still") {
+        render_core::still::run(render_core::still::StillArgs::parse());
     }
     let cli = render_core::Cli::parse();
     render_core::run(cli)

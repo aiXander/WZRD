@@ -7,6 +7,8 @@
 //   2. §5.6 promote crossfade (live × design lerped by adjust.z)
 //   3. §5.4 output masters (saturation, then brightness)
 //   4. §2.8 edge fade (the light dies out where the image stops)
+//   5. `overlay.set` image, replacing pixels: past the masters and the fade,
+//      so neither can take it off the wall
 //
 // Ordering is the point: alignment describes the physical install, so it sits
 // *outside* both legs and outside the masters — it is never duplicated per leg
@@ -46,6 +48,10 @@ struct FinalPass {
     flip: vec4<f32>,
     // §2.8 edge fade: (width in uv x, width in uv y, _, _); 0 = off.
     edge: vec4<f32>,
+    // `overlay.set`: its rect in composite uv as (x, y, 1/w, 1/h), and
+    // (opacity, _, _, _). Opacity 0 = none, and the image is never read.
+    overlay_rect: vec4<f32>,
+    overlay_mix: vec4<f32>,
 };
 
 @group(0) @binding(0) var composite_tex: texture_2d<f32>;
@@ -58,6 +64,7 @@ struct FinalPass {
 // filtering is involved, which is what lets a 32-bit float format stay on
 // core wgpu (no `float32-filterable`).
 @group(0) @binding(4) var warp_lut: texture_2d<f32>;
+@group(0) @binding(5) var overlay_tex: texture_2d<f32>;
 
 fn test_pattern(uv: vec2<f32>, mode: f32, th: f32, cells: f32) -> vec3<f32> {
     // Every mode outlines the source rectangle — that edge is the single most
@@ -146,8 +153,25 @@ fn edge_gain(dest: vec2<f32>, s: vec2<f32>) -> f32 {
     return pow(a.x * a.y, 2.2);
 }
 
+// `overlay.set`: the image replaces what's under it instead of adding light, so
+// its dark pixels stay dark over a bright layer. `uv` is composite uv, so it warps
+// with the content and stays put on the wall. A LOD-0 read needs no derivatives,
+// so it's legal after `shade`'s non-uniform early return.
+fn over_overlay(rgb: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let opacity = uniforms.overlay_mix.x;
+    if (opacity <= 0.0) {
+        return rgb;
+    }
+    let t = (uv - uniforms.overlay_rect.xy) * uniforms.overlay_rect.zw;
+    if (any(t < vec2<f32>(0.0)) || any(t > vec2<f32>(1.0))) {
+        return rgb;
+    }
+    let image = textureSampleLevel(overlay_tex, composite_sampler, t, 0.0);
+    return mix(rgb, image.rgb, image.a * opacity);
+}
+
 // Everything after the warp lookup: promote mix, test pattern, masters, edge
-// fade, out-of-source background. Shared by the projector and the preview.
+// fade, out-of-source background, overlay. Shared by the projector and the preview.
 fn shade(uv: vec2<f32>, edge: f32) -> vec4<f32> {
     let inside = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
 
@@ -189,7 +213,7 @@ fn shade(uv: vec2<f32>, edge: f32) -> vec4<f32> {
     if (!inside) {
         return vec4<f32>(uniforms.background.rgb, 1.0);
     }
-    return vec4<f32>(rgb, c.a);
+    return vec4<f32>(over_overlay(rgb, uv), c.a);
 }
 
 // ---------- native preview (docs/TODO/native-preview-underlay.md D2–D4) ----------

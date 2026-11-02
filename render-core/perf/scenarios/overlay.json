@@ -1,0 +1,23 @@
+{
+  "description": "Smoke scene with the overlay on over a fifth of the canvas: its cost in the final pass (one texture read inside the rect, compare with smoke for the rest).",
+  "scene": "../../examples/phase3_smoke.scene.json",
+  "warmup_frames": 120,
+  "frames": 900,
+  "timeline": [
+    {
+      "at_frame": 0,
+      "method": "overlay.set",
+      "params": {
+        "on": true,
+        "image": { "$path": "../scenes/overlay.png" },
+        "x": 0.4,
+        "y": 0.3,
+        "size": 0.2,
+        "opacity": 1.0
+      }
+    }
+  ],
+  "gate": {
+    "steady": true
+  }
+}
