@@ -34,6 +34,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.utilities.types import Image
 from pydantic import Field
 
+from . import project
 from .compat import normalize_scene
 from .server import tool
 
@@ -491,8 +492,8 @@ def _render_clips(scene_dir: Optional[str], depth: str) -> str:
         return "clips: none (no scene dir)"
     clips = _show_clips(scene_dir)
     if not clips:
-        return ("clips: none made for this show yet (render with project=<show>, "
-                "hap=true, or to_hap an existing video)")
+        return ("clips: none made for this show yet (render with hap=true, or "
+                "to_hap an existing video)")
     limit = None if depth == "full" else 12
     lines = [f"clips ({len(clips)} made for this show, newest first; use the path as image.clip):"]
     for path, region, _ in clips[:limit]:
@@ -606,6 +607,20 @@ def _apply_reply(result: dict, what: str) -> list:
 # ---------------------------------------------------------------------------
 
 
+def _show_status(scene_dir: Optional[str]) -> str:
+    """The status line naming the show (region and asset tools read it), and a warning when the
+    engine plays something else: a standalone `render-core` on :9123, or a scene dir that isn't
+    a show. Engine tools act on what the engine plays. A warning only: writes still go through."""
+    show = project.active_show()
+    if not show:
+        return f"show: none open ({project.NO_SHOW}); the engine plays {scene_dir}"
+    line = f'show: "{show}"'
+    if scene_dir and os.path.realpath(scene_dir) != os.path.realpath(project.project_dir(show)):
+        line += (f'\nWARNING: the engine plays {scene_dir}, not "{show}". Engine tools act on what it '
+                 f'plays, the other tools on "{show}". Tell the operator before going on.')
+    return line
+
+
 @_engine_tool("Read engine scene", read_only=True)
 async def get_scene_context(
     scope: Optional[list[Literal["regions", "layers", "effects", "drivers"]]] = None,
@@ -642,6 +657,7 @@ async def get_scene_context(
         )
 
     await _client.ensure_connected()
+    state = await _client.request("scene.getState", {})
 
     # Change ring (authoritative backfill; also drives since_rev elision).
     ring = await _client.request(
@@ -651,6 +667,7 @@ async def get_scene_context(
     entries = ring.get("entries", [])
     note = ring.get("note")
     _client.rev = ring.get("rev", _client.rev)
+    header = f"{_client.status_header()}\n{_show_status(state.get('scene_dir'))}"
 
     if since_rev is not None and not note:
         touched = {e.get("facet") for e in entries}
@@ -661,12 +678,12 @@ async def get_scene_context(
         if not scopes:
             return "\n".join(
                 [
-                    _client.status_header(),
+                    header,
                     f"no changes since rev {since_rev} — your view is current.",
                 ]
             )
 
-    sections: list[str] = [_client.status_header()]
+    sections: list[str] = [header]
     if note:
         sections.append(f"NOTE: {note}")
     sections.append(_client.recent_changes_text(entries if entries else None))
@@ -679,7 +696,6 @@ async def get_scene_context(
         sections.append(_render_regions(pack, depth, ids))
 
     if "layers" in scopes:
-        state = await _client.request("scene.getState", {})
         try:
             scene = json.loads(state["json"])
         except (KeyError, ValueError) as exc:

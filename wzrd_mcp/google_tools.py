@@ -199,7 +199,7 @@ def _estimate(args: dict) -> float:
 jobs.ESTIMATORS["nano_banana"] = _estimate
 
 
-@tool(title="Nano Banana image", tags={"generate", "image"}, open_world=True, project_arg=True, render=True)
+@tool(title="Nano Banana image", tags={"generate", "image"}, open_world=True, render=True)
 async def nano_banana(
     prompt: str,
     image_urls: Optional[list[str]] = None,
@@ -236,7 +236,7 @@ async def nano_banana(
         enable_web_search: Use Google Search grounding for current events or real-world references.
         seed: Random seed (0-2147483647). It nudges the composition but does not reproduce an image exactly.
         thinking_level: How much the model reasons before drawing. "minimal" (~30% faster, fine for simple edits), "medium" (default), or "high".
-        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against this call's project).
+        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against the open show).
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
     """
     image_urls = image_urls or []

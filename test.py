@@ -433,8 +433,15 @@ def test_mcp():
     import asyncio
     from fastmcp import Client
     from fastmcp.exceptions import ToolError
-    from wzrd_mcp import hub, skill_catalog
+    import tempfile
+    from pathlib import Path
+    from wzrd_mcp import hub, library, skill_catalog
     from wzrd_mcp.server import APP_ONLY, mcp
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_mcp_"))
+    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
+    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
+    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
 
     async def run():
         async with Client(mcp) as c:
@@ -459,12 +466,18 @@ def test_mcp():
                 raise AssertionError("an app-only tool was callable over MCP")
             except ToolError:
                 pass
-            assert "existing_projects" in await hub.run_tool("set_project", {})
+            assert "existing_projects" in await hub.run_tool("set_project", {"name": "t"})
+            library.set_selection({"project": "t"})
             r = await c.call_tool("show_info", {})
             assert len(r.content) == 1 and r.content[0].text.startswith("{")
 
-    asyncio.run(run())
+    try:
+        asyncio.run(run())
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     _show_setup()
+    _active_show()
 
 
 def test_textureflow():
@@ -751,10 +764,11 @@ def test_textureflow():
         try:
             async with Client(mcp) as c:
                 await hub.run_tool("set_project", {"name": "tf-t"})
+                library.set_selection({"project": "tf-t"})
 
                 # 1. backend unset → today's Modal call, exactly.
                 modal.Cls.from_name = FakeCls
-                res_m = await call(c, "texture_flow", {"images": [style], **base["draft"], "project": "tf-t"})
+                res_m = await call(c, "texture_flow", {"images": [style], **base["draft"]})
                 assert modal_calls[0] == ("cls", ("textureflow", "TextureFlow"), {"environment_name": "wzrd"})
                 _, sent_m, files_m = modal_calls[1]
                 assert set(sent_m) == {"images", "use_upscale", "upscale_esrgan"}, sent_m
@@ -790,8 +804,7 @@ def test_textureflow():
                 os.environ["TEXTUREFLOW_LOCAL_TOKEN"] = TOKEN
 
                 # 3. local happy path: same args + files on the wire, same response, $0.
-                res_l = await call(c, "texture_flow", {"images": [style], **base["draft"], "backend": "local",
-                                                       "project": "tf-t"})
+                res_l = await call(c, "texture_flow", {"images": [style], **base["draft"], "backend": "local"})
                 sub = srv["submits"][-1]
                 assert sub["args"] == sent_m and sub["files"] == files_m, (sub["args"], sent_m)
                 assert set(res_l) == set(res_m) - {"spend"}, set(res_l) ^ set(res_m)
@@ -863,7 +876,7 @@ def test_textureflow():
                 # the spec doesn't know is dropped with a warning, not sent.
                 snap = json.loads(tf_spec.SNAPSHOT_PATH.read_text())["spec"]
                 tool = next(t for t in await c.list_tools() if t.name == "texture_flow")
-                own = {"region", "allow_over_cap", "hap", "recipe", "backend", "project", "dest", "wait"}
+                own = {"region", "allow_over_cap", "hap", "recipe", "backend", "dest", "wait"}
                 assert set(tool.inputSchema["properties"]) == set(snap["parameters"]) | own, tool.inputSchema
                 assert "Range 256-3840, step 2. Default 1920." in tool.inputSchema["properties"]["output_width"]["description"]
                 rdir = tmp / "recipes" / "old-look"
@@ -889,7 +902,7 @@ def test_textureflow():
                 assert {"draft", "finish_from"} <= set(tool.inputSchema["properties"])
                 assert "or finish_from is set" in tool.inputSchema["properties"]["images"]["description"]
                 modal.Cls.from_name = FakeCls
-                draft = await call(c, "texture_flow", {"images": [style], "draft": True, "project": "tf-t"})
+                draft = await call(c, "texture_flow", {"images": [style], "draft": True})
                 assert modal_calls[-1][1] == {"images": [Path(style).name], "draft": True}, modal_calls[-1][1]
                 rid = draft["request_id"]
                 assert draft["draft"] == {"id": rid, "expires_at": "2099-01-01T00:00:00Z"}, draft.get("draft")
@@ -1296,7 +1309,8 @@ def _show_setup():
             found = prompts.list_prompts("segmentation", show)
             assert [p["scope"] for p in found] == ["project", "wzrd"], found
             # what an agent reads of the show: canvas, assets, regions (none before a pack)
-            r = json.loads((await c.call_tool("show_info", {"project": show})).content[0].text)
+            library.set_selection({"project": show})
+            r = json.loads((await c.call_tool("show_info", {})).content[0].text)
             assert r["canvas"] and r["assets"]["photo_lit"]["exists"] and r["regions"] == [], r
 
     try:
@@ -1332,6 +1346,202 @@ def _show_setup():
             else:
                 os.environ[k] = v
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _active_show():
+    """Agents only ever see the show open in the app (docs/reference/mcp-server.md "Which project a
+    call uses"): no `project` on /mcp, one read order with a refusal instead of projects/default,
+    replies that name the show, a wait=false job pinned to its show, the app's explicit shows on
+    /api/render + /api/tool, and the engine-vs-selection warning. Only the paid Google call is faked."""
+    import asyncio
+    import io
+    import json
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import httpx
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+    from PIL import Image
+    from wzrd_mcp.server import mcp  # first: it registers the tool modules in their working order
+    from wzrd_mcp import engine_tools, google_tools, jobs, library, project
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_show_"))
+    keys = ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT", "WZRD_PROJECT")
+    saved = {k: os.environ.get(k) for k in keys}
+    os.environ.pop("WZRD_PROJECT", None)
+    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
+    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    for show in ("a", "b", "headless"):
+        project.set_project(show)
+    project.call_project.set(None)  # set_project pins its show for the rest of a call; here that's this context
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (200, 10, 10)).save(buf, "PNG")
+    photo = tmp / "photo.png"
+    photo.write_bytes(buf.getvalue())
+    video = tmp / "tiny.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=8", "-t", "1",
+                    "-pix_fmt", "yuv420p", str(video)], check=True)
+
+    gate = asyncio.Event()
+    gate.set()
+
+    async def fake_generate(client, contents, config, host):
+        jobs.submitted()
+        await gate.wait()
+        return SimpleNamespace(data=photo.read_bytes(), mime_type="image/png"), 0.0
+
+    async def tool(c, name, args):
+        return json.loads((await c.call_tool(name, args)).content[0].text)
+
+    async def refused(c, name, args, *words):
+        try:
+            await c.call_tool(name, args)
+        except ToolError as exc:
+            assert all(w in str(exc) for w in words), exc
+        else:
+            raise AssertionError(f"{name}({args}) should have been refused")
+
+    async def finished(job):
+        for _ in range(400):
+            row = jobs.get(job)
+            if row["status"] not in ("running", "queued"):
+                assert row["status"] == "done", row
+                return row
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"job {job} never ended")
+
+    async def surface(c):
+        published = {t.name: set(t.inputSchema.get("properties", {})) for t in await c.list_tools()}
+        assert "show_info" in published and "nano_banana" in published and "subtract_background_video" in published
+        assert not [n for n, props in published.items() if "project" in props], published
+        assert "dest" in published["subtract_background_video"]
+        wizard = await mcp.local_provider.get_tool("import_photos")
+        assert "project" in wizard.parameters["properties"], "app-only tools keep their argument"
+        library.set_selection({"project": "a"})
+        await refused(c, "show_info", {"project": "b"}, "project")  # refused, not ignored
+
+    async def read_order(c, api):
+        # Nothing open, or a name with no folder: a refusal, and no projects/default appears.
+        for name in (None, "examples"):
+            library.set_selection({"project": name})
+            await refused(c, "show_info", {}, project.NO_SHOW)
+            assert not (project.projects_root() / "default").exists() and project.canvas() is None
+        # The wizard's show picker still gets its list with no show open.
+        info = (await api.get("/api/project")).json()
+        assert info["project"] is None and "a" in info["existing_projects"] and info["canvases"], info
+        # A generator needs no show, unless it needs a region or the show's folder.
+        made = await tool(c, "nano_banana", {"prompt": "x"})
+        assert "show" not in made, made
+        record = library.render(made["output_images"][0])["record"]
+        assert "project" not in record, record
+        await refused(c, "nano_banana", {"prompt": "x", "region": "r"}, project.NO_SHOW)
+        await refused(c, "nano_banana", {"prompt": "x", "dest": "project"}, project.NO_SHOW)
+        await refused(c, "subtract_background_video", {"video": str(video), "background_image": str(photo)},
+                      project.NO_SHOW)
+        # WZRD_PROJECT is the headless fallback; the app's selection comes first, a bad one included.
+        os.environ["WZRD_PROJECT"] = "headless"
+        try:
+            await refused(c, "show_info", {}, project.NO_SHOW)
+            library.set_selection({"project": None})
+            assert (await tool(c, "show_info", {}))["show"] == "headless"
+            library.set_selection({"project": "a"})
+            assert (await tool(c, "show_info", {}))["show"] == "a"
+        finally:
+            del os.environ["WZRD_PROJECT"]
+
+    async def pinned_across_a_switch(c):
+        library.set_selection({"project": "a"})
+        gate.clear()
+        started = await tool(c, "nano_banana", {"prompt": "x", "wait": False})
+        assert started["show"] == "a", started
+        library.set_selection({"project": "b"})  # the operator switches shows while it renders
+        gate.set()
+        row = await finished(started["job"])
+        assert row["project"] == "a", row
+        assert library.render(row["outputs"][0])["record"]["project"] == "a"
+
+    async def subtract_destinations(c):
+        library.set_selection({"project": "a"})
+        args = {"video": str(video), "background_image": str(photo)}
+        default = await tool(c, "subtract_background_video", args)
+        assert Path(default["output_video"]).parent == project.project_dir("a") / "video", default
+        assert default["show"] == "a", default
+        folder = tmp / "story"
+        chosen = await tool(c, "subtract_background_video", {**args, "dest": str(folder)})
+        assert Path(chosen["output_video"]).parent == folder.resolve(), chosen
+
+    async def explicit_shows(api):
+        library.set_selection({"project": "a"})
+        r = await api.post("/api/tool", json={"tool": "show_info", "project": "b", "args": {}})
+        assert r.status_code == 200 and r.json()["show"] == "b", r.text
+        r = await api.post("/api/tool", json={"tool": "import_photos",
+                                              "args": {"project": "b", "paths": [str(photo)], "conform": False}})
+        assert r.status_code == 200, r.text
+        assert Path(r.json()["photos"][0]["path"]).parent == project.project_dir("b") / "captures", r.text
+        r = await api.post("/api/render", json={"tool": "nano_banana", "project": "b", "count": 1,
+                                                "args": {"prompt": "x", "dest": "project/segmentation"}})
+        assert r.status_code == 200, r.text
+        started = r.json()["jobs"][0]
+        assert started["show"] == "b", started
+        row = await finished(started["job"])
+        assert row["project"] == "b" and Path(row["outputs"][0]).parent == project.project_dir("b") / "segmentation", row
+        r = await api.post("/api/render", json={"tool": "nano_banana", "args": {"prompt": "x"}})
+        assert r.json()["jobs"][0]["show"] == "a", r.text
+        await finished(r.json()["jobs"][0]["job"])
+
+    async def status_line(c):
+        scene_dir = {"now": str(project.project_dir("a"))}
+
+        async def connected():
+            return None
+
+        async def request(method, params=None):
+            if method == "scene.getState":
+                return {"json": "{}", "scene_dir": scene_dir["now"]}
+            return {"entries": [], "rev": 1} if method == "changes.list" else {"effects": []}
+
+        client = engine_tools._client
+        client.ensure_connected, client.request = connected, request
+        try:
+            async def status():
+                return (await c.call_tool("get_scene_context", {"scope": ["effects"]})).content[0].text
+
+            library.set_selection({"project": "a"})
+            text = await status()
+            assert 'show: "a"' in text and "WARNING" not in text, text
+            scene_dir["now"] = str(tmp / "standalone")
+            text = await status()
+            assert 'show: "a"' in text and f"WARNING: the engine plays {tmp / 'standalone'}" in text, text
+            library.set_selection({"project": None})
+            assert "show: none open" in await status()
+        finally:
+            del client.ensure_connected, client.request
+
+    async def run():
+        api = httpx.AsyncClient(transport=httpx.ASGITransport(app=mcp.http_app(transport="streamable-http")),
+                                base_url="http://hub")
+        async with Client(mcp) as c, api:
+            await surface(c)
+            await read_order(c, api)
+            await pinned_across_a_switch(c)
+            await subtract_destinations(c)
+            await explicit_shows(api)
+            await status_line(c)
+
+    orig = (google_tools._client, google_tools._generate_one)
+    google_tools._client = lambda: (None, "gemini")
+    google_tools._generate_one = fake_generate
+    try:
+        asyncio.run(run())
+    finally:
+        google_tools._client, google_tools._generate_one = orig
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+    print("  no project on /mcp; refusal, not projects/default; replies name the show; jobs stay pinned")
 
 
 def test_groups():
@@ -1407,6 +1617,7 @@ def test_groups():
     async def run():
         async with Client(mcp) as c:
             await hub.run_tool("set_project", {"name": show, "canvas": "16:9"})
+            library.set_selection({"project": show})
             built = await build(["a", "b", "c"], {
                 "regions": {"a": {"tags": ["tower"]}, "c": {"tags": ["tower"]}},
                 "groups": [{"id": "row", "members": ["a", "b"]}, {"id": "tower", "members": ["b"]}],
@@ -1421,7 +1632,7 @@ def test_groups():
             assert found == {"row": {"a", "b"}, "tower": {"a", "b", "c"}}, found
 
             # A group as render target: union mask + surface black outside it, cut to the padded box.
-            r = json.loads((await c.call_tool("show_info", {"project": show, "region": "group:row"})).content[0].text)
+            r = json.loads((await c.call_tool("show_info", {"region": "group:row"})).content[0].text)
             assert all("tags" not in region for region in r["regions"]), r["regions"]
             row = next(g for g in r["groups"] if g["id"] == "row")
             assert row["source_box"] == [100, 86, 400, 214] and row["members"] == ["a", "b"], row
@@ -1436,8 +1647,7 @@ def test_groups():
             # What a render's record says (every generator spreads `region_meta` into `_provenance`).
             # A stitched video records no region; to_hap(region=) files it.
             stitched = json.loads((await c.call_tool("concat_videos", {"videos": [str(video), str(video)]})).content[0].text)
-            hap = json.loads((await c.call_tool("to_hap", {"video": stitched["output_video"], "region": "group:row",
-                                                           "project": show})).content[0].text)
+            hap = json.loads((await c.call_tool("to_hap", {"video": stitched["output_video"], "region": "group:row"})).content[0].text)
             record = library.render(hap["clip"])["record"]
             assert record["region"] == "group:row" and record["source_box"] == row["source_box"], record
 
@@ -1453,7 +1663,7 @@ def test_groups():
             assert Image.open(provenance.region_inputs("group:row", show)["mask"]).size \
                 == tuple(view["row"]["source_box"][i + 2] - view["row"]["source_box"][i] for i in (0, 1)), "members changed, no re-cut"
             try:
-                await c.call_tool("show_info", {"project": show, "region": "group:tower"})
+                await c.call_tool("show_info", {"region": "group:tower"})
                 raise AssertionError("a removed group still resolves")
             except ToolError as exc:
                 assert "group:row" in str(exc), exc

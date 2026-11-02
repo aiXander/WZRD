@@ -273,7 +273,7 @@ async def _run_fal_tool(
 # Tool: Kling v2.5 Turbo Pro Image-to-Video
 # ---------------------------------------------------------------------------
 @tool(title="Image to video (Kling v2.5)", tags={"generate", "video"}, open_world=True,
-      project_arg=True, render=True)
+      render=True)
 async def kling_v25_image_to_video(
     prompt: str,
     image_url: str,
@@ -298,7 +298,7 @@ async def kling_v25_image_to_video(
         tail_image_url: Optional URL or local path of an image for the last frame (start→end transition).
         negative_prompt: Things to avoid in the generation.
         cfg_scale: Guidance scale 0.0-1.0. Lower = more creative, higher = closer to prompt.
-        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against this call's project).
+        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against the open show).
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
         hap: Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.
     """
@@ -329,7 +329,7 @@ async def kling_v25_image_to_video(
 # Tool: Kling v3 Image-to-Video
 # ---------------------------------------------------------------------------
 @tool(title="Image to video (Kling v3)", tags={"generate", "video"}, open_world=True,
-      project_arg=True, render=True)
+      render=True)
 async def kling_v3_image_to_video(
     prompt: str,
     start_image_url: str,
@@ -358,7 +358,7 @@ async def kling_v3_image_to_video(
         negative_prompt: Things to avoid in the generation.
         cfg_scale: Guidance scale 0.0-1.0. Lower = more creative, higher = closer to prompt.
         aspect_ratio: "16:9", "9:16" or "1:1". Default: the one nearest the start image's aspect.
-        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against this call's project).
+        region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against the open show).
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
         hap: Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.
     """

@@ -15,6 +15,7 @@ import { create } from 'zustand';
 import { IN_TAURI } from '../api/transport';
 import { useStore } from './store';
 import {
+  getSelection,
   hubEnsure,
   hubRestart,
   hubStatus,
@@ -49,23 +50,32 @@ export const useHub = create<HubState>((set) => ({
 
 export const hubUp = () => useHub.getState().status?.state === 'up';
 
-/** The open show's folder name — what MCP tools take as `project=`. */
+/** The open show's folder name — what agent tools act on (`selection.project`). */
 export function showName(): string | null {
   const dir = useStore.getState().project?.dir;
   return dir ? dir.replace(/\/+$/, '').split('/').pop() ?? null : null;
 }
 
 /** App-level: keep the lamp current for the app's life, and tell the hub
- *  which show is open (L5 `selection.project`): an agent tool called
- *  without `project=` acts on it. Written on every show switch and every
- *  time the hub comes (back) up. */
+ *  which show is open (L5 `selection.project`): the one show agent tools see.
+ *  Written on every show switch and every time the hub comes (back) up, then
+ *  re-asserted at the hub monitor's pace whenever it differs: a write that
+ *  failed would otherwise leave agents on the old show. */
 export function useHubWire() {
   const up = useHub((s) => s.status?.state === 'up');
   const dir = useStore((s) => s.project?.dir);
   useEffect(() => {
-    const project = showName();
-    if (!up || !project) return;
-    putSelection({ project }).catch((e) => console.warn('selection.project:', e));
+    if (!up || !dir) return;
+    const assertShow = () =>
+      getSelection()
+        .then((s) => {
+          const project = showName(); // now, not before the await: a switch may have landed
+          return project && s.project !== project ? putSelection({ project }) : undefined;
+        })
+        .catch((e) => console.warn('selection.project:', e));
+    assertShow();
+    const timer = setInterval(assertShow, 3000);
+    return () => clearInterval(timer);
   }, [up, dir]);
 
   useEffect(() => {

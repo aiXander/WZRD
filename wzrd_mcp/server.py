@@ -70,6 +70,8 @@ def tool(
     project_arg: bool = False,
     render: bool = False,
     dest_arg: bool = False,
+    dest_default: str | None = None,
+    uses_show: bool = False,
     app_only: bool = False,
 ):
     """Register an async tool function with WZRD's standard stack.
@@ -81,12 +83,16 @@ def tool(
     paid/remote service, `destructive` = overwrites or deletes user-visible
     state, `read_only` = no side effects.
 
-    `project_arg` adds a `project=` param (a per-call project override,
-    Studio S14). `render` makes the tool a generator: it adds `dest=` (where
-    outputs land — the library by default), every call becomes a `jobs` row
-    (and counts toward the daily spend), and the tag `render` is added.
-    `dest_arg` alone adds `dest=` without a job (quick library writers:
-    extract_frames, concat_videos).
+    `project_arg` adds a `project=` param, for `app_only` tools only: agents
+    get the show open in the app and never name one. `uses_show` is for an
+    agent tool that touches the show with no `dest=`: the show is pinned at
+    call start and named in its reply (`dest=` tools get this too). `render`
+    makes the tool a generator: it adds `dest=` (where outputs land — the
+    library by default), every call becomes a `jobs` row (and counts toward
+    the daily spend), and the tag `render` is added. `dest_arg` alone adds
+    `dest=` without a job (quick library writers: extract_frames,
+    concat_videos); `dest_default` is where an omitted `dest=` goes instead
+    of the library.
 
     `app_only` keeps a tool off the agent's surface: hidden from /mcp and
     refused there, still run by the app through /api/tool. For the
@@ -112,7 +118,8 @@ def tool(
             ),
             output_schema=None,
             timeout=get_timeout(fn.__name__),
-        )(jsonify_result(logged_tool(fn, project_arg=project_arg, render=render, dest_arg=dest_arg)))
+        )(jsonify_result(logged_tool(fn, project_arg=project_arg, render=render, dest_arg=dest_arg,
+                                       uses_show=uses_show, dest_default=dest_default)))
 
     return deco
 
@@ -176,18 +183,19 @@ voids) stay dark whatever you send. The real surface never moves: generated medi
 background pixel-static (no camera motion, no global flicker).
 
 How calls work: files are local and every tool returns absolute paths that chain into the next \
-call (inputs also take URLs). A show is a project folder: pass project=<name> on every project tool \
-(nothing is remembered between calls; omitted = the show open in the WZRD app). Any media argument \
-takes "asset:<name>" (the show's pinned files, show_info). Generators write to the media library \
-~/WZRD/media unless dest="project" or "project/<folder>". Look at what you made (view_media) before \
-presenting it and let the user judge; at most 6 generations in parallel.
+call (inputs also take URLs). A show is a project folder. You work on the show open in the WZRD \
+app: only the operator switches it, and replies name it (show). If the show changes under you, stop \
+and tell the operator. Any media argument takes "asset:<name>" (the show's pinned files, show_info). \
+Generators write to the media library ~/WZRD/media unless dest="project" or "project/<folder>", and \
+work with no show open unless they need a region. Look at what you made (view_media) before presenting \
+it and let the user judge; at most 6 generations in parallel.
 
 Jobs → tools. Before a job, load its skill with load_skill(name): the workflow, prompt formulas and \
 settings live there; tool docs hold only the contract."""
 
 # (job, skills to load first, tools)
 _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
-    ("The show the operator set up in the app (canvas, regions, named assets) and a venue day's "
+    ("The show open in the app (canvas, regions, named assets) and a venue day's "
      "clip library + pre-show checklist", ("run-sheet",), ("show_info",)),
     ("Separate animation per region (windows, panels, trunk vs canopy)", ("region-animation",),
      ("show_info", "texture_flow")),

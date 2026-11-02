@@ -85,12 +85,15 @@ idempotent=, open_world=)` — never `@mcp.tool` by hand:
   `jobs.current_job`), a `jobs` row for render tools, and the render record
   of every output of a dict result (below). Tool bodies carry no
   try/except/log boilerplate; raise `ToolError` for an actionable refusal.
-- **Injected params.** `tool(project_arg=True)` adds `project=` (venue,
-  region and generator tools); `tool(render=True)` adds `dest=`, `wait=`,
+- **Injected params.** `tool(project_arg=True)` adds `project=` (app-only
+  tools only: no agent tool may publish it); `tool(render=True)` adds `dest=`, `wait=`,
   the tag `render` and a job row per call (`nano_banana`, `texture_flow`,
   `kling_*`, `to_hap`); `dest_arg=True` adds `dest=` alone (`extract_frames`,
-  `concat_videos`). They are spliced into the published signature and
-  stripped before the body runs, so bodies never see them.
+  `concat_videos`); `dest_default=` also changes where an omitted `dest=` goes
+  (`subtract_background_video`: `project/video`, the show's folder, not the library). They are
+  spliced into the published signature and stripped before the body runs, so
+  bodies never see them. `uses_show=True` (implied by the others) pins the show
+  and names it in the reply, with no param (`show_info`).
 - **Annotations** are MCP behaviour hints: `open_world` = paid/remote call
   (nano_banana, kling, texture_flow), `destructive` = deletes or overwrites
   user-visible state (engine `remove_layer`), `read_only` = no side
@@ -222,16 +225,34 @@ the lit crop and the dark surface are different pins with different jobs.
 also carry `color` (the map's hex) and `area_fraction`, so a UI can show a
 swatch per region.
 
-**Which project a call uses — no per-chat memory.** A call's `project=`,
-else the show open in the app (the Studio selection's `project`), else
-`WZRD_PROJECT`, else `"default"`. `set_project(name)` (app-only: the
-wizard's Show step) creates/opens a show and locks its canvas but sets
-nothing sticky; an agent reads the open show from `studio_selection` /
-`show_info` and passes `project=` on every call. Why: Claude Code speaks MCP 2026-07-28, which is
-sessionless — no `Mcp-Session-Id`, no per-chat marker in headers or
-`_meta` (captured 2026-10-15) — so the hub can't tell two chats apart, and
-a shared sticky value would let one chat redirect another's output. Decided
-with Xander 2026-10-15 (amends the Studio plan's S14).
+**Which project a call uses — agents only ever see the show open in the app.**
+`project.active_show()`: the call's pin, else `selection.project` in `library.db`
+(the app writes it on a show switch and re-asserts it, `state/hub.ts`), else
+`WZRD_PROJECT` (headless). No fallback past that: nothing set, or a name with no
+folder in the projects root (`WZRD_SCENE=../render-core/examples`), means project
+tools refuse with "no show open: ask the operator to open one in the app"
+(`active_project()`; `test.py mcp`, `_active_show`), and no `projects/default` ever
+appears. Generators still run with no show unless they need a region or `dest="project"`; their
+record then has no `project`.
+
+- **Why.** With a `project=` on agent tools, one agent could read regions from one show and
+  scene state from another (engine tools read what the app has open), with nothing to warn it.
+  No agent can write the value, so the old objection to a shared one (one chat redirecting
+  another's output) doesn't apply: only a human switching shows changes it. Accepted: an agent
+  can't prepare a show that isn't open, and two agents share the one show.
+- **The app keeps explicit shows.** The wizard works on its own show while the engine plays
+  another: `/api/render` and `/api/tool` take a top-level `project` (`hub._on_show`, set on the
+  call's scope), and app-only tools keep their `project=`. Only the `/mcp` schema lost it.
+- **Pinned once, at call start** (`logged_tool`, for `uses_show` tools): a `wait=false` job's task
+  copies the pin, so it records and resolves against the show it started on across a switch. Without
+  the pin the switch silently files the render under the new show. `NO_SHOW_PIN` pins "none" the same way.
+- **Replies name it** (`show`, added by `logged_tool`; absent with no show), and the
+  `get_scene_context` status line does too, with a warning when the engine's `scene_dir` isn't that
+  show's folder (a standalone `render-core` on :9123). Warning only: writes still go through. Engine
+  write replies don't name it; they act on what the engine plays, not on the selection.
+
+`set_project(name)` (app-only: the wizard's Show step) creates/opens a show
+and locks its canvas for that call only.
 
 **`project.json`** (gig contract C1, written by the MCP, read by the app):
 `{ "schema": 1, "canvas": [w, h] }` (an old `spend_cap_usd` key is ignored). Absent = a
@@ -349,13 +370,13 @@ JSON over `library.py` / `jobs.py`, errors `{error}` with 400/500.
 `hello`, `roots` (+`/remove`), `library/{list, item, index, label, move,
 rename, delete, delete_scored, signal, tags}`, `thumb?id=`, `selection`,
 `jobs` (long-poll on `version`, or `since`), `jobs/item`, `jobs/cancel`,
-`render` (`{tool, args, count}` → each a `wait=false` call of the render
+`render` (`{tool, args, count, project?}` → each a `wait=false` call of the render
 tool, `by: "app"`), `clips/import` (see "Playable clips"), `estimate`, `spend`, `recipes`, the TextureFlow render
 queue (`tf/backends`, `tf/queue`, `tf/modal`, `tf/local`, `jobs/reorder`,
 `jobs/move` — [textureflow.md](textureflow.md) "The render queue"), and for show setup:
 `project` (`?project=` → folder map, assets, roles, canvas choices,
-`has_scene`, existing shows), `project/assets` (pin / `path: null`
-unpins), `tool` (`{tool, args}` → any non-render tool run synchronously,
+`has_scene`, existing shows; with no show open, only the catalog), `project/assets` (pin / `path: null`
+unpins), `tool` (`{tool, args, project?}` → any non-render tool run synchronously,
 its JSON back — refuses `render`-tagged tools ("use /api/render") and
 `destructiveHint` ones, so the app never needs a route per setup tool),
 `prompts` (GET/POST), `trash`, `trash/restore`, `trash/flush`. The exact
@@ -488,7 +509,7 @@ Prices: [hosted-models.md](hosted-models.md). `project.json`'s old
 **`region=<target>`** on `nano_banana`, `kling_*`, `texture_flow`,
 `to_hap`, where a target is `<region id>` or `group:<group id>` (the same string
 in render records and `decks.json` row keys; region ids can't contain `:`):
-`provenance.region_meta` looks it up in the pack the call's project's
+`provenance.region_meta` looks it up in the pack the call's show's
 `scene.json` points at (else the newest `packs/*/pack.json`) and records the
 box: a region's `source_box` (else `bbox`), or a group's union of its members'
 boxes padded to the closest Nano Banana native aspect (`provenance.group_box`;

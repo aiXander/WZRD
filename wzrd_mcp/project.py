@@ -32,13 +32,12 @@ Effects aren't in a show: the app runs every show on one library, `~/WZRD/effect
 an `effects/` folder, which the app only reads to pick up shaders the library lacks.
 Headless, pass it with `render-core --effects ~/WZRD/effects`.
 
-The project a call resolves against: its `project=` argument, else the show
-open in the app (the Studio selection's `project`, L5), else the
-`WZRD_PROJECT` env var, else `"default"`. There is deliberately no sticky
-per-chat choice: MCP 2026-07-28 is sessionless, so the hub can't tell two
-Claude chats apart, and a shared sticky value would let one chat redirect
-another's output (Xander's call, 2026-10-15). Override the root that
-projects live under with `WZRD_PROJECTS_ROOT`.
+The show a call resolves against (`active_show`): what the app's route or an
+app-only tool's `project=` set for the call, else the show open in the app (the
+Studio selection's `project`, which only the app writes), else the `WZRD_PROJECT`
+env var (headless). No agent can aim at another show or set the value. With
+neither, or a name with no folder, project tools refuse (`NO_SHOW`). Override the
+root that projects live under with `WZRD_PROJECTS_ROOT`.
 
 Generators (nano_banana, texture_flow, kling_*, …) no longer write here: their
 outputs go to the media library (`library.output_path`); only venue tools and
@@ -56,6 +55,8 @@ import tempfile
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
+
+from fastmcp.exceptions import ToolError
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -86,10 +87,13 @@ LAYOUT: dict[str, str] = {
     PROMPTS: "this show's prompt templates (<kind>/<name>.json)",
 }
 
-_DEFAULT_PROJECT = "default"
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
-# The running tool call's `project=` (set by `logged_tool`).
+NO_SHOW = "no show open: ask the operator to open one in the app"
+NO_SHOW_PIN = ""  # `call_project` value: this call started with no show, and stays without one
+
+# The running tool call's show, pinned by `logged_tool` or a hub route. None = not
+# pinned: read the selection now.
 call_project: ContextVar[str | None] = ContextVar("wzrd_call_project", default=None)
 
 
@@ -111,19 +115,35 @@ def slugify(name: str) -> str:
     return slug
 
 
-def active_project() -> str:
-    """Name of the project this call resolves against (see the module docstring)."""
-    if name := call_project.get():
-        return name
+def active_show() -> str | None:
+    """The show this call resolves against, or None (see the module docstring)."""
+    pinned = call_project.get()
+    if pinned is not None:
+        return pinned or None
+    name = None
     try:
         from . import library
 
-        if name := library.selection().get("project"):
-            return slugify(name)
+        name = library.selection().get("project")
     except Exception:  # noqa: BLE001 — no library yet is not an error here
         pass
-    env = os.getenv("WZRD_PROJECT")
-    return slugify(env) if env else _DEFAULT_PROJECT
+    name = name or os.getenv("WZRD_PROJECT")
+    if not name:
+        return None
+    try:
+        slug = slugify(name)
+    except ValueError:
+        return None
+    # A scene dir that isn't a show (WZRD_SCENE=../render-core/examples) has no folder here.
+    return slug if (projects_root() / slug).is_dir() else None
+
+
+def active_project() -> str:
+    """`active_show`, for what can't run without one: refuses when no show is open."""
+    show = active_show()
+    if not show:
+        raise ToolError(NO_SHOW)
+    return show
 
 
 def set_project(name: str) -> Path:
@@ -251,7 +271,9 @@ def write_project_file(data: dict, name: str | None = None) -> None:
 
 
 def canvas() -> tuple[int, int] | None:
-    """The active project's locked canvas (w, h), or None (legacy project)."""
+    """The active project's locked canvas (w, h), or None (legacy project, or no show open)."""
+    if not active_show():
+        return None
     meta = read_project_file()
     if meta and meta.get("canvas"):
         w, h = meta["canvas"]

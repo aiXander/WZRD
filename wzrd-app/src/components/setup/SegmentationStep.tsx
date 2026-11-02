@@ -71,9 +71,8 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
       resolution: d.resolution,
       thinking_level: d.thinking,
       dest,
-      project,
     };
-  }, [input, filled, dest, d.resolution, d.thinking, project]);
+  }, [input, filled, dest, d.resolution, d.thinking]);
 
   const argsKey = JSON.stringify([args, d.count]);
   useEffect(() => {
@@ -95,7 +94,7 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
     if (!args) return;
     setBusy(true);
     try {
-      const r = await startRender('nano_banana', allowOverCap ? { ...args, allow_over_cap: true } : args, d.count);
+      const r = await startRender('nano_banana', allowOverCap ? { ...args, allow_over_cap: true } : args, d.count, project);
       useStore.getState().toast(`Started ${r.jobs.length} segmentation render${r.jobs.length === 1 ? '' : 's'}`, 'ok');
       setOverCap(false);
       refreshJobs();

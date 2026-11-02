@@ -157,6 +157,8 @@ def record_outputs(tool: str, client_args: dict, result: dict, since: float,
     created = datetime.now(timezone.utc).isoformat(timespec="seconds")
     duration = round(time.time() - since, 2)
     canvas = project.canvas()
+    show = project.active_show()
+    shown = {"project": show} if show else {}  # a generator with no show open: no `project` at all
     input_refs = [_input_ref(i) for i in inputs]
     args = {k: v for k, v in {**client_args, **(prov.get("args") or {})}.items() if v is not None}
     ids: dict[str, str] = {}
@@ -180,7 +182,7 @@ def record_outputs(tool: str, client_args: dict, result: dict, since: float,
             record = {**master, "id": rid, "variant": "hap"} if master else {
                 "schema": RECORD_SCHEMA, "id": rid, "variant": "hap", "tool": tool, "args": args,
                 "inputs": [_input_ref(src)], "parent": None, "created": created, "est_usd": 0.0,
-                "duration_s": duration, "job": job, "project": project.active_project(), "canvas": None,
+                "duration_s": duration, "job": job, **shown, "canvas": None,
                 "region": prov.get("region"), "source_box": prov.get("source_box"),
             }
         else:
@@ -191,7 +193,7 @@ def record_outputs(tool: str, client_args: dict, result: dict, since: float,
                 "args": args, "inputs": input_refs,
                 "parent": _parent_id(parent),
                 "created": created, "est_usd": round(float(est.get(out, 0.0)), 4),
-                "duration_s": duration, "job": job, "project": project.active_project(),
+                "duration_s": duration, "job": job, **shown,
                 "canvas": list(canvas) if canvas else None,
                 "region": prov.get("region"), "source_box": prov.get("source_box"),
             }

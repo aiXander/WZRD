@@ -14,7 +14,7 @@ from typing import Optional
 from fastmcp import Context
 
 from . import jobs as _jobs
-from . import library
+from . import library, project
 from .server import tool
 
 _COMPACT = ("job", "tool", "status", "by", "project", "elapsed_s", "eta_s", "duration_s",
@@ -56,7 +56,7 @@ async def studio_selection(ctx: Optional[Context] = None) -> dict:
     "These styles" / "these clips" / "put them here" mean this. Pass
     `styles` as a render's style images (texture_flow images=, nano_banana
     image_urls=); renders land in `target` by default (no dest= needed);
-    pass `project` as project= on show calls.
+    `show` is the show your other tools work on (null: none open).
     """
     sel = library.selection()
     target = library.target_dir()
@@ -71,5 +71,5 @@ async def studio_selection(ctx: Optional[Context] = None) -> dict:
         "items": [describe(p) for p in sel.get("items") or []],
         "target": str(target),
         "target_is_inbox": target == library.inbox(),
-        "project": sel.get("project"),
+        "show": project.active_show(),
     }
