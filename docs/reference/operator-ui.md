@@ -377,7 +377,8 @@ the hub's own side (routes, `library.db` schema, jobs) is
   Studio room and the pill hold it; 2 s while a job runs, else up to 20 s,
   returning early on any change), and **`selection.project` = the open
   show's folder name**, written on every show switch and whenever the hub
-  comes up — agent tools called without `project=` act on it.
+  comes up, then checked every 3 s and re-written when it differs (a failed write
+  would leave agents on the old show). It's the one show agent tools see.
   `state/studio.ts`: open folder, listing (2 s poll while Studio is
   mounted; while the listing has `pending` files one extra re-list fires
   400 ms later, so new tiles don't wait for the poll), the library
@@ -604,7 +605,8 @@ setup**. State: `state/setup.ts` — `openSetup({project?, step?, newShow?})`
 reopening on the same show resumes the last step), and per-show drafts
 (the last surface run + corners + sliders, the segmentation prompt fork +
 settings, the last region extract + typed ids/labels) so jumping between
-steps loses nothing. It passes `project=` on every call; the engine keeps
+steps loses nothing. It passes its show on every call (a top-level `project` on
+`startRender`, the tool's own `project` arg in `runTool`); the engine keeps
 playing the open show. Steps are chips (✓ = that step's assets are pinned
 in `assets.json`, read through `useProjectInfo`, so an agent's pins tick
 them too), freely clickable once a show is picked.

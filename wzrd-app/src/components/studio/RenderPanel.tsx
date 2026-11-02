@@ -300,7 +300,7 @@ export function RenderPanel() {
     if (!args) return;
     setBusy(true);
     try {
-      const r = await startRender(TOOL[kind], allowOverCap ? { ...args, allow_over_cap: true } : args, count);
+      const r = await startRender(TOOL[kind], allowOverCap ? { ...args, allow_over_cap: true } : args, count, show);
       const where = kind === 'flow' ? ` on ${BACKEND_LABEL[backend]}` : '';
       useStore.getState().toast(`Started ${r.jobs.length} ${kind === 'flow' ? 'TextureFlow' : kind} job${r.jobs.length === 1 ? '' : 's'}${where} → ${short(r.jobs[0]?.dest ?? '')}`, 'ok');
       setOverCap(false);

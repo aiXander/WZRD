@@ -106,7 +106,7 @@ async def import_photos(
     return result
 
 
-@tool(title="Show info", tags={"project"}, read_only=True, idempotent=True, project_arg=True)
+@tool(title="Show info", tags={"project"}, read_only=True, idempotent=True, uses_show=True)
 async def show_info(region: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
     """The show: its canvas, regions (ids for region=, with the box their clips play in), groups (several regions as one surface: region="group:<id>", with members and box), named assets (pass any as "asset:<name>") and folder map.
 

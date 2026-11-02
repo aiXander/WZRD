@@ -419,7 +419,7 @@ function writeSelection(patch: Partial<Selection>) {
     selPatch = {};
     if (!hubUp()) return;
     // The show renders are "made for" = the open project's folder name
-    // (what the MCP tools take as `project=`).
+    // (the one show agent tools see).
     const project = showName();
     selWrites += 1;
     putSelection({ ...p, project })

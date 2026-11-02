@@ -329,9 +329,10 @@ export type RenderTool = 'texture_flow' | 'nano_banana' | 'kling_v25_image_to_vi
 type StartedJob = { job: string; status: string; dest: string | null; eta_s: number | null; note?: string };
 export type Estimate = { tool: string; usd: number; spend: Spend };
 
-/** Start `count` jobs of `tool` (each its own seed unless `args.seed` is set). */
-export const startRender = (tool: RenderTool, args: Record<string, unknown>, count = 1) =>
-  hubCall<{ jobs: StartedJob[] }>('POST', '/api/render', { tool, args, count });
+/** Start `count` jobs of `tool` (each its own seed unless `args.seed` is set),
+ *  on `project` if given (the setup wizard's own show), else the open show. */
+export const startRender = (tool: RenderTool, args: Record<string, unknown>, count = 1, project?: string | null) =>
+  hubCall<{ jobs: StartedJob[] }>('POST', '/api/render', { tool, args, count, project });
 export const estimateRender = (tool: RenderTool, args: Record<string, unknown>, count = 1) =>
   hubCall<Estimate>('POST', '/api/estimate', { tool, args, count });
 export const cancelJob = (job: string) => hubCall<unknown>('POST', '/api/jobs/cancel', { job });

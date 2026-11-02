@@ -20,7 +20,8 @@ The operator browses, scores and labels renders in the app's Studio room.
 - **"These styles" / "these clips" / "put them there"** → `studio_selection()`:
   its `styles` are the style images to pass as `images=`, `items` the
   selected renders, `target` the folder renders land in by default, and
-  `project` the open show (pass it as `project=`).
+  `show` the open show (the one every tool works on). Replies name it too:
+  if the show changes under you, stop and tell the operator.
 - **Batches run in the background:** `wait=false` on every render of a
   batch returns a job id at once; keep talking, poll `jobs()` until done,
   then `check_frames` + `view_media` the outputs. A render that's clearly
@@ -72,8 +73,8 @@ background subtraction.
 
 ## For the live engine
 
-- **`region=<region id>`** (with `project=<show>`) on every render meant
-  for one region: its record files it under that region, and the engine
+- **`region=<region id>`** on every render meant
+  for one region (of the show open in the app): its record files it under that region, and the engine
   places it in the region's box. Set `output_width`/`output_height` to the
   region's `source_box` size (from `show_info`; scale it up,
   same aspect, if it's below the tool's minimum) — the engine contain-fits,

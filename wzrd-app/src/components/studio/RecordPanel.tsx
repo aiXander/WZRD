@@ -323,7 +323,7 @@ function MakePlayable({ item }: { item: LibraryItem }) {
   );
 }
 
-/** The open show's folder name (what the hub takes as `project=`). */
+/** The open show's folder name (what the hub's show routes take as `project`). */
 function useShowName(): string | null {
   const dir = useStore((s) => s.project?.dir);
   return dir ? dir.replace(/\/+$/, '').split('/').pop() ?? null : null;

@@ -407,7 +407,7 @@ def _plan_file(p: Path) -> dict:
     return entry
 
 
-@tool(title="Make video playable", tags={"content", "engine"}, idempotent=True, project_arg=True, render=True)
+@tool(title="Make video playable", tags={"content", "engine"}, idempotent=True, render=True)
 async def to_hap(video: str, codec: Optional[str] = None, region: Optional[str] = None, out: Optional[str] = None,
                  ctx: Optional[Context] = None) -> dict:
     """Make a video playable by the engine: a DXV .mov beside the source (same stem, same render id — labels are shared).

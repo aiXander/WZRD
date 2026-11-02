@@ -221,8 +221,8 @@ projects/<name>/
 ```
 
 Shows are created in the app (project menu → New show…, the Show setup
-wizard); an agent passes `project="my_gig"` on each call, and without it works
-on the show open in the app (fallback `WZRD_PROJECT`, then `default`). A project folder *is* a scene
+wizard); an agent always works on the show open in the app (headless: `WZRD_PROJECT`;
+with neither, project tools refuse). A project folder *is* a scene
 directory, so `build_pack` output is loadable by the engine as-is:
 `cargo run -- --scene projects/my_gig/scene.json`.
 

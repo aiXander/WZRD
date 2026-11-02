@@ -25,14 +25,15 @@ import os
 import signal
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Iterator, Optional
 
 from fastmcp.exceptions import ToolError
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 
-from . import jobs, library
+from . import jobs, library, project
 from ._log import _emit
 from .server import mcp
 
@@ -173,6 +174,21 @@ def _q(request: Request, key: str, default: Any = None) -> Any:
 
 def _thread(fn, *args, **kwargs):
     return asyncio.to_thread(fn, *args, **kwargs)
+
+
+@contextmanager
+def _on_show(name: Optional[str]) -> Iterator[None]:
+    """The app's explicit show for one route: the setup wizard works on its own show
+    while the engine plays another. Omitted = the show open in the app. Only the
+    app reaches this; agents have no way to name a show."""
+    if not name:
+        yield
+        return
+    token = project.call_project.set(project.slugify(name))
+    try:
+        yield
+    finally:
+        project.call_project.reset(token)
 
 
 @api("/api/hello")
@@ -357,8 +373,9 @@ async def _estimate(request, body):
 @api("/api/render", ("POST",))
 async def _render(request, body):
     """Start `count` render jobs from the app (S16): each is the MCP tool
-    called with `wait=false`, recorded `by: "app"`. Errors before submit
-    (bad args, spend cap, unknown region) come back as 400."""
+    called with `wait=false`, recorded `by: "app"`, on the top-level `project`
+    if given. Errors before submit (bad args, spend cap, unknown region) come
+    back as 400."""
     name, args, count = body["tool"], dict(body.get("args") or {}), int(body.get("count", 1))
     t = await mcp.get_tool(name)
     if t is None or "render" not in (t.tags or set()):
@@ -368,9 +385,10 @@ async def _render(request, body):
     token = jobs.current_by.set("app")
     started = []
     try:
-        for _ in range(count):
-            res = await t.run({**args, "wait": False})
-            started.append(json.loads(res.content[0].text))
+        with _on_show(body.get("project")):
+            for _ in range(count):
+                res = await t.run({**args, "wait": False})
+                started.append(json.loads(res.content[0].text))
     finally:
         jobs.current_by.reset(token)
     return {"jobs": started}
@@ -464,27 +482,25 @@ async def _textureflow_spec(request, body):
 
 # -- show setup: project info + named assets (A1) ----------------------------
 def _show(name: Optional[str]) -> str:
-    from . import project
-
     return project.slugify(name) if name else project.active_project()
 
 
 def project_info(name: Optional[str] = None) -> dict:
     from wzrd.utils import NANO_BANANA_SIZES
 
-    from . import assets, project
+    from . import assets
 
-    show = _show(name)
-    info = project.describe(show)
-    scene = project.project_dir(show) / "scene.json"
-    return {
-        **info,
+    catalog = {
         "roles": assets.ROLES,
         "canvases": [{"name": k, "w": w, "h": h} for k, (w, h) in NANO_BANANA_SIZES.items()],
-        "has_scene": scene.is_file(),
-        "scene_path": str(scene),
         "existing_projects": project.list_projects(),
     }
+    show = project.slugify(name) if name else project.active_show()
+    if not show:  # the wizard's show picker still needs the list and the canvas choices
+        return {"project": None, "project_dir": None, "exists": False, "canvas": None, "layout": {},
+                "assets": {}, "has_scene": False, "scene_path": None, **catalog}
+    scene = project.project_dir(show) / "scene.json"
+    return {**project.describe(show), **catalog, "has_scene": scene.is_file(), "scene_path": str(scene)}
 
 
 @api("/api/project")
@@ -515,14 +531,15 @@ async def _region_inputs(request, body):
 # -- any non-render tool, synchronously (G8) ---------------------------------
 @api("/api/tool", ("POST",))
 async def _tool(request, body):
-    return await run_tool(body["tool"], dict(body.get("args") or {}))
+    return await run_tool(body["tool"], dict(body.get("args") or {}), body.get("project"))
 
 
-async def run_tool(name: str, args: dict):
+async def run_tool(name: str, args: dict, show: Optional[str] = None):
     """Run one tool as the app and return its JSON — agent tools and the
     app-only ones (`tool(app_only=True)`: the show-setup steps, hidden from
-    /mcp), hence the provider lookup. Render tools go through /api/render
-    (jobs); destructive tools are never run from here."""
+    /mcp), hence the provider lookup. `show` is the app's explicit show, for
+    any tool; an app-only tool's own `project` arg wins. Render tools go through
+    /api/render (jobs); destructive tools are never run from here."""
     t = await mcp.local_provider.get_tool(name)
     if t is None:
         raise ValueError(f"no tool {name!r} (or it is disabled)")
@@ -532,7 +549,8 @@ async def run_tool(name: str, args: dict):
         raise ValueError(f"{name!r} is destructive — not callable from /api/tool")
     token = jobs.current_by.set("app")
     try:
-        res = await t.run(args)
+        with _on_show(show):
+            res = await t.run(args)
     finally:
         jobs.current_by.reset(token)
     texts = [c.text for c in res.content if getattr(c, "type", None) == "text"]

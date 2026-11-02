@@ -148,16 +148,16 @@ def _session() -> Optional[str]:
 
 
 #: Params `server.tool()` can add to a tool's signature; stripped before the body runs.
-_PROJECT_DOC = ("Project (show) this call works on — its files, and what region= (a region id or group:<group id>) resolves against. "
-                "Pass it on every call; omitted = the show open in the app.")
+_PROJECT_DOC = "Show this call works on, for the setup wizard's own show; omitted = the show open in the app."
 _WAIT_DOC = ("false = return at once with a job id (the render runs in the hub); poll jobs(job) "
              "(the operator can stop it from its job tile). Use for batches and anything over ~1 min. Default true.")
-_DEST_DOC = ('Where outputs land: omit or "library" = the Studio target folder, else the media '
-             'library\'s inbox/; "project" = the project\'s generated/; "project/<folder>" = that '
-             'project folder (e.g. "project/segmentation"); or an absolute folder path.')
+_DEST_DOC = ('"library" = the Studio target folder, else the media library\'s inbox/; '
+             '"project" = the show\'s generated/; "project/<folder>" = that show folder '
+             '(e.g. "project/segmentation"); or an absolute folder path.')
 
 
-def _injected_params(project_arg: bool, dest_arg: bool, render: bool) -> list[inspect.Parameter]:
+def _injected_params(project_arg: bool, dest_arg: bool, render: bool,
+                     dest_default: Optional[str]) -> list[inspect.Parameter]:
     from pydantic import Field
 
     out = []
@@ -165,15 +165,17 @@ def _injected_params(project_arg: bool, dest_arg: bool, render: bool) -> list[in
         out.append(inspect.Parameter("project", inspect.Parameter.KEYWORD_ONLY, default=None,
                                      annotation=Annotated[Optional[str], Field(description=_PROJECT_DOC)]))
     if dest_arg:
+        doc = f'Where outputs land: omit = "{dest_default or "library"}"; {_DEST_DOC}'
         out.append(inspect.Parameter("dest", inspect.Parameter.KEYWORD_ONLY, default=None,
-                                     annotation=Annotated[Optional[str], Field(description=_DEST_DOC)]))
+                                     annotation=Annotated[Optional[str], Field(description=doc)]))
     if render:
         out.append(inspect.Parameter("wait", inspect.Parameter.KEYWORD_ONLY, default=True,
                                      annotation=Annotated[bool, Field(description=_WAIT_DOC)]))
     return out
 
 
-def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg: bool = False):
+def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg: bool = False,
+                uses_show: bool = False, dest_default: Optional[str] = None):
     """Log a tool call end to end and turn any failure into a `ToolError`.
 
     Logs the client-supplied params on entry, the result (or the error +
@@ -187,12 +189,18 @@ def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg
     list) becomes that named asset's absolute path in the call's project
     (`assets.expand_args`, show-setup G3); an unknown name is a `ToolError`.
 
-    Around the body it also sets the call's scope: the `project=` it
-    resolves against (`project_arg`), the `dest=` routing of generator
-    outputs (`dest_arg`, implied by `render`), and for `render` tools a
-    `jobs` row from start to finish plus `wait=false` (the body runs as a
-    hub task, see `jobs.detach`). A dict result gets its outputs tagged and
-    recorded (`provenance.record_outputs`).
+    Around the body it also sets the call's scope: the `dest=` routing of
+    generator outputs (`dest_arg`, implied by `render` and `dest_default`,
+    which replaces the library as where an omitted `dest=` goes), and for
+    `render` tools a `jobs` row from start to finish plus `wait=false` (the
+    body runs as a hub task, see `jobs.detach`). A dict result gets its
+    outputs tagged and recorded (`provenance.record_outputs`).
+
+    A tool that touches a show (`uses_show`, implied by `project_arg`,
+    `dest_arg` and `render`) has the show pinned once here: `project=` (only
+    `project_arg`, app-only tools), else what the route set, else the show open
+    now. A `wait=false` job, whose task copies this context, stays on it across
+    a show switch. Its dict reply names the show (`show`) when there is one.
 
     Applied by `server.tool()` — never stack it by hand.
     """
@@ -200,22 +208,26 @@ def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg
 
     from . import assets, jobs, library, project
 
-    dest_arg = dest_arg or render
-    extra = _injected_params(project_arg, dest_arg, render)
+    dest_arg = dest_arg or render or bool(dest_default)
+    uses_show = uses_show or project_arg or dest_arg
+    extra = _injected_params(project_arg, dest_arg, render, dest_default)
     extra_names = {p.name for p in extra}
 
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
         scope = {k: kwargs.pop(k) for k in list(kwargs) if k in extra_names}
-        tokens = [(project.call_project, project.call_project.set(project.call_project.get()))]
+        pin = project.call_project.get()
         if scope.get("project"):
-            tokens.append((project.call_project, project.call_project.set(project.slugify(scope["project"]))))
+            pin = project.slugify(scope["project"])
+        elif uses_show:
+            pin = project.active_show() or project.NO_SHOW_PIN
+        tokens = [(project.call_project, project.call_project.set(pin))]
         if assets.has_refs(kwargs):
             # G3: `asset:<name>` -> its file, against this call's project, so
             # the body and the render record see real paths.
             try:
                 kwargs = assets.expand_args(kwargs)
-            except ValueError as exc:
+            except (ValueError, ToolError) as exc:
                 for var, token in reversed(tokens):
                     var.reset(token)
                 _emit(f"{_RED}[{_ts()}] ✗ {fn.__name__}: {exc}{_RESET}")
@@ -263,23 +275,25 @@ def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg
 
         try:
             if dest_arg:
+                dest = scope.get("dest") or dest_default
                 try:
-                    library.check_dest(scope.get("dest"))
-                except ValueError as exc:
+                    library.check_dest(dest)
+                    tokens.append((library.current_dest, library.current_dest.set(dest)))
+                    # Pin the folder now (S1): a wait=false job finishing after the
+                    # Studio target changed still lands where it was started.
+                    library.current_dest.set(str(library.dest_dir()))
+                except (ValueError, ToolError) as exc:
                     log_error(fn.__name__, exc, t0, tb=False)
                     raise ToolError(str(exc))
-                tokens.append((library.current_dest, library.current_dest.set(scope.get("dest"))))
-                # Pin the folder now (S1): a wait=false job finishing after the
-                # Studio target changed still lands where it was started.
-                library.current_dest.set(str(library.dest_dir()))
             if render:
                 job = jobs.start(fn.__name__, {k: v for k, v in client_args.items() if v is not None},
                                  by=jobs.current_by.get(), session=_session(),
-                                 project=project.active_project(), dest=library.current_dest.get())
+                                 project=project.active_show(), dest=library.current_dest.get())
                 tokens.append((jobs.current_job, jobs.current_job.set(job)))
-                if scope.get("wait") is False:
-                    return await jobs.detach(job, body, library.current_dest.get())
-            return await body()
+            detached = render and scope.get("wait") is False
+            result = await (jobs.detach(job, body, library.current_dest.get()) if detached else body())
+            show = project.active_show() if uses_show else None
+            return {"show": show, **result} if show and isinstance(result, dict) else result
         finally:
             for var, token in reversed(tokens):
                 var.reset(token)

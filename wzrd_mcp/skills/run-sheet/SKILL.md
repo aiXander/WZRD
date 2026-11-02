@@ -24,11 +24,12 @@ surface the show treats separately (each fabric panel, the ceiling, a wall
 section, a pillar) with a short id they'll say out loud: `fabric_left`,
 `ceiling`, `wall_back`.
 
-Then `show_info(project="<show>")`: canvas, regions (ids, labels, boxes),
-pinned assets. **From here on, pass `project="<show>"` on every call** that
-takes it. Nothing is remembered between calls; a call without it works on
-whatever show the app has open. Regions the operator will name as a set
-("the fabrics") get a group: `set_groups` (skill `live-engine`).
+Then, with the show open in the app, `show_info()`: canvas, regions (ids,
+labels, boxes), pinned assets. Every tool works on the show open in the app,
+and only the operator switches it. To work on another show, ask them to open
+it. Replies name it (`show`): **if the show changes under you, stop and tell the
+operator.** Regions the operator will name as a set ("the fabrics") get a
+group: `set_groups` (skill `live-engine`).
 
 Check: one region per agreed surface, each with its id.
 
@@ -42,7 +43,7 @@ Load skill `textureflow` (settings, and the style recipe library).
    recipes go on which regions — one recipe set across regions reads as one
    show; a contrasting recipe marks a region out.
 2. **Drafts first**, one per region × recipe (a few seeds each):
-   `texture_flow(recipe=<name>, region=<id>, project=<show>,
+   `texture_flow(recipe=<name>, region=<id>,
    output_width=…, output_height=…, draft=true, wait=false)` with the
    output size = the region box's own pixel size (`source_box` in
    `show_info`) and every
@@ -64,7 +65,7 @@ Load skill `textureflow` (settings, and the style recipe library).
 
 Every render lands in the media library (`~/WZRD/media`: the folder open in
 Studio, else `inbox/`) with its playable clip beside it, recorded with the show
-and its region (`project=` + `region=`), so the app files it for this show.
+and its region (`region=`), so the app files it for this show.
 Watch the `spend` line in each reply (today's spend, all shows) and stop at
 the 80 % warning to ask.
 

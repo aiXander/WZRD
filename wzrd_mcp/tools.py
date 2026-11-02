@@ -62,7 +62,7 @@ def _check_canvas_image(path: str, size: tuple[int, int], what: str) -> None:
 # ---------------------------------------------------------------------------
 # Background subtraction
 # ---------------------------------------------------------------------------
-@tool(title="Subtract background (video)", tags={"content"}, project_arg=True)
+@tool(title="Subtract background (video)", tags={"content"}, dest_default=f"project/{project.VIDEO}")
 async def subtract_background_video(
     video: str,
     background_image: str,
@@ -96,7 +96,7 @@ async def subtract_background_video(
         resolve_input_async(video, suffix=".mp4"),
         resolve_input_async(background_image, suffix=".png"),
     )
-    out_path = project.output_path("subtract_background_video", ".mp4", kind=project.VIDEO)
+    out_path = library.output_path("subtract_background_video", ".mp4")
     log_progress("subtract_background_video", "Processing video frames...")
     info = await asyncio.to_thread(
         _subtract_bg_video,
@@ -494,7 +494,7 @@ scratch under the library's .wzrd/intermediates/."""
 # Docs of WZRD's own args (hand-written params of `_texture_flow`), and notes
 # appended to spec args where WZRD changes their meaning.
 _TF_OWN_DOCS = {
-    "region": 'Optional target this render is for: a region id (e.g. "fabric_left") or "group:<group id>" (several regions as one surface). Recorded in the render\'s record with that target\'s box (resolved against this call\'s project).',
+    "region": 'Optional target this render is for: a region id (e.g. "fabric_left") or "group:<group id>" (several regions as one surface). Recorded in the render\'s record with that target\'s box (resolved against the open show).',
     "allow_over_cap": "Only after Xander OKs it: run even though it takes the project past its spend cap.",
     "hap": "Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.",
     "recipe": "A style recipe name (list_recipes): its style images and settings become the defaults; every argument you pass wins. Add output_width/output_height (the region's aspect; density for the content scale), and control_input or diffusion_mask for the target.",
@@ -765,7 +765,7 @@ async def adopt_local(row: dict) -> None:
     server_id = (row["remote"] or "").split("|", 1)[1]
     tokens = [(jobs.current_job, jobs.current_job.set(job)),
               (library.current_dest, library.current_dest.set(row.get("dest"))),
-              (project.call_project, project.call_project.set(row.get("project")))]
+              (project.call_project, project.call_project.set(row.get("project") or project.NO_SHOW_PIN))]
     try:
         try:
             call = _tf_prepare(**{k: v for k, v in client_args.items() if k != "allow_over_cap"})
@@ -819,7 +819,7 @@ def _tf_tool():
     texture_flow.__doc__ = (spec["summary"].strip() + "\n\n" + intro + "\n\nArgs:\n"
                             + "\n".join(f"    {line}" for line in lines))
     return tool(title="TextureFlow animation", tags={"generate", "textureflow"}, open_world=True,
-                project_arg=True, render=True)(texture_flow)
+                render=True)(texture_flow)
 
 
 texture_flow = _tf_tool()
