@@ -1,14 +1,13 @@
 # Crowd — the audience paints the wall (spec)
 
-> **Status: agreed with Xander (grilled 2026-11-02), not built. First show: Saturday 7 Nov 2026 at the chateau;
-> Xander is on site all week.** A design spec with hand-off packages at the end ("Work packages"); coding agents take it from there. Independent of the
-> concert plan in [gig-2026-11-live-video.md](gig-2026-11-live-video.md); "gig" in this doc means one Crowd event.
+> **Status: agreed with Xander (grilled 2026-11-02), being built. First show: Saturday 7 Nov 2026 at the chateau.**
 > **Hard rule: read "The add-on rule" below before putting anything outside `crowd/`.**
 > **Scope:** everything in this spec gets built for that show (Xander, 2026-11-02). There is no reduced fallback night.
 >
-> Current state of what this builds on: [render-engine.md](../reference/render-engine.md) §2.1/§2.3/§2.4/§2.6/§2.7,
-> [operator-ui.md](../reference/operator-ui.md) "The show frame", [mcp-server.md](../reference/mcp-server.md) "The hub"
-> + "Agent surface vs the app", [hosted-models.md](../reference/hosted-models.md).
+> **Built (2026-11-03):** feeds, `--still`, overlay ([render-engine.md](../reference/render-engine.md) §2.11–§2.13); active show
+> ([mcp-server.md](../reference/mcp-server.md) "Which project a call uses"); Conductor core, web, Maker draft ([crowd.md](../reference/crowd.md)).
+> **Open, in order:** the real surface + hand tuning (CR0, CR1, Xander on site) · real Makers + Gate (CR8) · Console (CR9) ·
+> app read-side lines + per-layer controls (CR6) · rehearsal (CR11). Status per package: "Work packages" below.
 
 ## The idea
 
@@ -38,7 +37,7 @@ reactivity. **A piece is a scene fragment, not a video.**
 | Budget | Xander sets limits on the Kling and Google API keys; WZRD must make spend easy to track. |
 | Claude | Makers run on Xander's Max login, for the whole show. **Accepted risk** (D5). No Anthropic API key. |
 | Whole-piece effect | **Required before the first test.** The VJ must be able to put one effect over a whole piece (D7). |
-| Active show | **Required before the first test.** Agents only see the show open in the app: [active-show.md](active-show.md). |
+| Active show | Landed: agents only see the show open in the app. |
 | Add-on | Crowd is an add-on. WZRD must work unchanged with it off (see "The add-on rule"). |
 | Wait target | None in v1. The agent does its best; timing gets optimized later. |
 | Time per piece | One Console setting (e.g. 60 s). Each piece loops until it's up, then the queue advances. Makers aim for short clips (~10 s), not turn-length ones. |
@@ -128,51 +127,21 @@ existing perf baselines pass without an update. Feed costs get their own new sce
 |---|---|
 | `render-core/` | `feeds.rs` (a feed's plan + target; `feed.cue` / `feed.go` / `feed.get`, a `feeds` channel, a new `GpuPass` + `Stage`); `image: { feed }` in the image param; `overlay.set` in the final pass; the windowless `--still` mode; bench scenarios. |
 | `wzrd-app/` | Three read-side lines so a reader doesn't look broken: `layerIsDark`, `layerClipName` and `ImageRow` understand `image.feed`. Everything else already works on a layer. Per-layer controls inside a piece are the last step. |
-| `wzrd_mcp/` | The [active-show.md](active-show.md) change, which stands on its own, and `dest_arg=True` on `subtract_background_video`: it's the one step of a story with no `dest=`, so its output lands in the show's folder instead of the piece's. No new tools or skills: Maker instructions are injected as a system prompt, so `_JOB_MAP` is untouched. |
+| `wzrd_mcp/` | Landed: active show, and `dest=` on `subtract_background_video`. No new tools or skills: Maker instructions are injected as a system prompt, so `_JOB_MAP` is untouched. |
 | `docs/` | `docs/reference/crowd.md` and a `render-engine.md` section when it lands. |
 
 ## D1. Cloud: Vercel + Neon + Vercel Blob, separate projects
 
-Same stack as motherbrain (Next 16, Drizzle, `@neondatabase/serverless`, Vercel region `fra1`). Motherbrain doesn't use
-Blob (its uploads live on a Modal Volume), but Blob fits here: phones upload straight to storage and the gallery gets
-public URLs.
-
-- **A new Neon project and a new Vercel project.** Never Zwerm's database: motherbrain's `.env` points at live prod.
-- **Direct client uploads** (`@vercel/blob/client`): a Vercel Function body is capped at 4.5 MB; a client upload sends
-  bytes directly to Blob with a short-lived token that sets size and type limits.
-- **Only pushes touching `crowd/web` deploy it** (`ignoreCommand` on a path diff), so engine commits never rebuild it.
-- **One writer per table:** the web writes ideas and withdrawals; the Conductor writes the snapshot and idea state. The
-  web never decides order and the Conductor never takes inbound calls.
-- Rejected: Modal API + Volume (more code, no CDN, no gain); images in Postgres; a tunnel to localhost (exposes the
-  wall machine and ties phones to venue internet). Tailscale Funnel for the first show was reconsidered and dropped:
-  Xander wants this built properly from the start.
+Built: [crowd.md](../reference/crowd.md) holds the decisions and what was provisioned.
 
 ## D2. Phones poll one cached JSON
 
-Every phone polls `GET /api/g/<slug>/state` every ~3 s, cached at the CDN for 2 s. It reads one row: the snapshot the
-Conductor last pushed, plus new submissions. No per-device read: the snapshot holds tickets by idea id and a phone
-looks up its own ids from localStorage. Times are absolute (`eta_at`, `starts_at`, `server_now`), so a phone counts
-down locally and lands on time despite polling. Rejected: websockets, SSE, Pusher, since nothing here needs
-sub-second updates.
+Built: [crowd.md](../reference/crowd.md).
 
 ## D3. Identity and fairness: fewest turns first
 
-No login. A random device id in a signed httpOnly cookie, used only on writes. A random editable nickname ("Violet
-Moth"), so people can spot themselves in the queue.
-
-**One ordering rule: the next idea to start comes from the device with the fewest ideas started so far; ties go to the
-oldest.** This single rule does everything asked for:
-
-- A first-timer's idea goes ahead of everyone's second, so newcomers get their fast lane with no separate lane to build.
-- The keenest people can stack several ideas, and those simply wait behind others' earlier ones. They never block.
-- Nobody is refused for being enthusiastic.
-
-Light limits only, both in `gig.yaml`: a short cooldown (against double-taps and flooding, default ~30 s) and a maximum
-of waiting ideas per device (default 5). Withdrawing frees the place and resets the cooldown; withdrawing mid-make also
-cancels its hub jobs. Too late once on the wall. **No per-IP limit:** a venue's Wi-Fi puts everyone behind one address.
-
-The order locks when a Maker starts. Before that a newcomer can overtake you, so the phone explains it plainly
-("first ideas go first") and the ETA moves honestly.
+Built: [crowd.md](../reference/crowd.md). Light limits in `gig.yaml`: a cooldown (default ~30 s) and a maximum of waiting ideas per
+device (default 5). Withdrawing frees the place and resets the cooldown; withdrawing mid-make also cancels its hub jobs. The order locks when a Maker starts, so the phone explains it plainly ("first ideas go first").
 
 ## D4. Gig settings: a file to start, the Console at runtime
 
@@ -347,15 +316,9 @@ arm + Start.
 
 ## D6. What the Maker gets, and the region names
 
-**Verified:** the agent does see named regions, with gaps to close.
-
-- `show_info` returns each region's id, label and box, plus groups with members and box.
-- `get_scene_context` adds centroids, but reads whichever show the engine has open, while `show_info` can be aimed
-  elsewhere with `project=`. **Fixed by [active-show.md](active-show.md):** agents see only the show open in the app, so
-  the two can't disagree. Makers take no `project=` at all, and the gig's `show` must be the open one (preflight).
-- **`glitch` has no regions or pack yet**, only one pinned photo. Everything here depends on that setup being done,
-  with real names: labels are what make "the left tower" resolvable, and today's kasbah names are as thin as "Wall".
-  Xander is on site all week, so this is the first step of the build, on the real facade with the projector.
+**Region names are what make "the left tower" resolvable.** `show_info` returns each region's id, label and box, plus groups.
+`glitch` has a pack from 2026-11-02, but its six regions are `region_1`..`region_6` with no labels, and its lit and ambient
+assets are the same daytime photo. Redoing that with real names on the real facade, projector on, is the first step of the build. Preflight's `arm` refuses until it's done.
 
 **The surface kit:** at gig start the Conductor writes `surface/` from the pack and pushes the public parts to the web:
 
@@ -459,7 +422,7 @@ piece's folder.
   "layers": [   // exactly scene.json's layer grammar: selectors, merge, pick, stages, drivers, clip settings
     { "id": "tiger", "select": { "all": true, "merge": true }, "effect": "videoClip",
       "params": { "image": { "clip": "tiger.mov", "placement": "canvas" } } },
-    { "id": "dormer_eyes", "select": { "group": "dormers" }, "effect": { "inline": true, "wgsl": "...", "inputs": [] },
+    { "id": "dormer_eyes", "select": { "group": "dormers" }, "effect": { "inline": true, "wgsl": "...", "inputs": [ /* must declare `pulse`: the engine refuses an undeclared dial; grammar in crowd/agent/maker.md */ ] },
       "params": { "pulse": { "driver": "audio.onset", "band": "low", "decay": 0.3 } } },
     { "id": "clock_moon", "select": { "region": "clock" }, "effect": "videoClip",
       "params": { "image": { "clip": "moon.mov" } } }
@@ -468,80 +431,7 @@ piece's folder.
 
 ## D7. The feed: how a whole piece reaches the wall
 
-The requirements: a whole composition activates in one go, advances with no human, plays through the native engine
-so the VJ can modulate it, can take one effect over the whole of it, and doesn't fight the operator's workflow.
-
-**A feed is a small plan of its own that renders into a texture, and an ordinary scene layer shows that texture.** One
-idea replaces a scene-level switch, a feed fader and a Feed row:
-
-```jsonc
-// In the scene: the reader, a normal layer. TAKE it to put the feed on the wall; a look without it takes it off.
-{ "id": "feed_crowd", "select": { "all": true, "merge": true }, "effect": "videoClip",
-  "params": { "image": { "feed": "crowd" } } }
-```
-```
-feed.cue { name, id, dir, layers }             // compile off-thread, build the plan, open clips; reply = ok + warnings
-feed.go  { name, id, fade_s?, quantize? }      // swap, on the next bar by default. id: null clears (KILL: fade_s 0, quantize "now")
-feed.get                                       // + sticky `feeds` channel: { playing, cued, reading } per feed
-```
-
-**What each need costs:**
-
-| Need | How it's met | New code |
-|---|---|---|
-| Whole piece up/down, mute, solo | The reader's mixer fader (`@opacity`, `@mute`, `@solo`) | None |
-| One effect over the whole piece | Change the reader's effect in Design + TAKE. `switchLayerEffect` already keeps `image` across clip effects | None |
-| That effect's dials + modulation | Ordinary layer dials, `live.setParam` | None |
-| A chain of effects over the whole piece | The feed sits on stage 0: a `videoClip` stage with `image: { feed }`, then the rest. The engine ignores `image` on a fed effect, so a stage added above a reader that holds the feed itself loses it. The engine runs this already; the app can't build it until the stack UI (roadmap §5.15). One effect is the v1 requirement | None |
-| Survives TAKE, and the operator's draft | The feed's plan is in neither leg. Both legs read the same texture, so a TAKE crossfades two composites holding the same moving picture | None |
-| Crowd off the wall | A look with no reader, or the fader down | None |
-| Turn crossfade | Old plan retires inside the feed's target, new plan enters over it (below) | One small method |
-
-**Why this beats merging feed layers into the legs' plans:**
-
-- **The projector leg never rebuilds.** A turn change touches only the feed's plan: the reader is unchanged, so neither
-  leg's plan, ids, scene JSON or autosave knows a piece changed. Every existing reader of `layers` stays untouched
-  because nothing was added to it except one normal layer.
-- **Choosing an effect never restarts a piece,** and neither does a TAKE, because they don't touch the feed.
-- **One draw path.** A feed always draws into its target, and `encode_composite` already takes a target and already
-  draws a plan's `RetiringLayers` there, so a turn's fade-out can't escape the whole-piece effect.
-- **Same seam as stages.** A reader's image is `ImageSource::stage_output` (canvas-sized, `COMPOSITE_FORMAT`,
-  premultiplied) with `ImagePlace::canvas_stretch`, the seam §2.1 reserves for the unbuilt `layerRef`. Region masks are
-  kept because a feed's layers draw with their own masks through an ordinary plan.
-- **Headless-verifiable and portable.** Drive it from a raw WS client; no macOS dependency.
-
-**How it runs** (`render-core/src/feeds.rs`):
-
-- **State per feed:** the target, `playing` and `cued` plans, its own `ParamOverrides`. Targets live in a table on `GpuContext`
-  (as `load_surface_alt`'s cache does), so `PassPlan::build`'s signature doesn't change, with `feed:<name>` as the image's
-  identity (the `stage:<id>` pattern). **Created on first reference:** a saved scene boots before the Conductor connects, so
-  a reader with no feed reads a transparent texture, with no warning. `id: null` must clear the target, or KILL freezes
-  the last frame. The key is a separate `feed` field, not a `clip` value: `fork.rs` and `relink.rs` treat every `clip` as a
-  file path.
-- **Tick:** after the legs, with the **live** leg's `FrameContext`, so the speed master, tempo and audio listen all
-  apply. Brightness and saturation need nothing: they act in the final pass. `upload` only when a rendered leg's reader
-  draws, so a reader muted or absent costs nothing, like a stage without a drawing reader.
-- **Encode:** first in the frame, on both render paths (`redraw`, `render_offscreen_frame`): uploads, stages, then
-  `encode_composite` into the target, with `clear_color` set transparent (the plan default is opaque black).
-- **Cue:** new shaders go through the shadow device (`warm.rs`) so the projector doesn't stall, then `PassPlan::build`
-  with `Carry::Fresh` and the piece's `dir` as its `scene_dir`. **Its own pending slot:** `pending_apply` holds one apply and
-  a newer design edit supersedes it, which would silently drop a cue. **No engine probe:** the Gate already measured the
-  piece with `--still`, and the probe's test machinery is built around entering the design leg.
-- **Go:** a pointer swap, no build. The old plan moves whole into the new plan's `retiring` (`begin_clip_fades` would
-  rebuild it, since it diffs layer by layer; a whole-plan swap is the simple case), its layers enter over `fade_s`
-  in the clip-fade master's mode, and the existing gate holds the fade until the new clips show a frame.
-  **It starts every clip here:** `restart` sets a clip's offset at plan build, and a `Carry::Fresh` build sees clock 0,
-  so a clip cued 30 s early would otherwise join the transport wherever it is. Pieces never need `restart`.
-  `quantize: "bar"` reuses promote's armed-bar check, so the Conductor doesn't subscribe to `transport` at 30 Hz.
-- **Every place that walks "the plans" must include a feed's,** and each miss is silent: `tick_legs`,
-  `after_submit_legs`, `gc_pipelines` (playing, cued and in-flight cue, or a pass skips on a cache miss),
-  `poll_feather_bake` (or stale atlas bind groups), `gpu_bytes`.
-
-**Tests that pin it:** a reader with `videoClip` matches the same layers drawn directly (hard masks; a feathered union
-edge reads mask², accepted; a reader draws one pass per region, so overlapping masks would double, but four real packs
-measured a mask sum of at most 1.14, so no union mask is built); a TAKE leaves the feed's plan and playheads alone; a clip
-cued early starts at its in point at `go`; a cued piece's shaders survive a GC; a reader with no feed draws nothing and warns
-nothing.
+**Engine side built:** feeds [render-engine.md](../reference/render-engine.md) §2.11 (contract, why, invariants, rejected options), `--still` + `still.json` §2.12, overlay §2.13. A feed is a small plan that renders into a texture; an ordinary reader layer (`image: { feed }`) shows it, so its fader, mute and effect are the whole-piece controls, with no new code. What's left to build on top:
 
 **Arming is human.** Nothing reaches the wall unless the operator TAKEs a scene with a reader **and** arms the queue in
 the Console. The Console's "Add reader to draft" does the read-splice-CAS (`scene.getState` + `scene.load {base_rev}`, as
@@ -559,53 +449,6 @@ the next piece ahead of time, and a failed cue (a warning on any clip, or an err
 watching, so the queue waits instead of burning pieces. On engine reconnect it re-cues and re-sends the current piece.
 If the Conductor dies, the engine keeps looping the last piece: holding is the failure mode, never black.
 
-**Known edge, accepted:** a feed runs on live's clock, and a TAKE copies design's clock into live. If the design clock was
-bent apart from live (a different speed in Design), feed clips jump once at that TAKE.
-
-**Risks to measure first, with bench scenarios (the perf rule needs them anyway):**
-
-- `feed-cue`: `PassPlan::build` opens clips on the render thread (`open_many`, in parallel but joined). Design edits do this
-  today, the projector has simply never had a piece's worth arriving during a show. If it misses budget, open the
-  streams on a worker before the build.
-- `feed-go`: the frame of a multi-layer swap, and both pieces running during the fade. 14 streams measured fine on seven
-  regions (§2.4); shaders add to that. The Gate caps a piece's layers and clips.
-- `feed-fx`: the reader with a real effect over a busy piece. Cost: one canvas-sized target, one pass per region in the
-  pack, only while a reader draws.
-
-**Rejected:**
-
-| Option | Why not |
-|---|---|
-| Expand feed layers into both legs' plans, plus a scene-level `feeds` key | The first version of this design. It rebuilds the projector leg at every turn, must get design a copy before each TAKE, needs namespaced ids in legs that the UI then misses, needs a second draw path once a whole-piece effect exists, and a feed fader + Feed row in the app on top. |
-| Advance by writing the draft + TAKE (as auto-pilot) | A TAKE publishes whatever half-finished edit is in the draft. Auto-pilot avoids this by pausing in Design, which would stop the queue whenever the VJ tweaks anything. |
-| A generated look per piece | Same TAKE problem. Whole-scene, so it would also wipe the operator's own layers. |
-| A one-clip feed | Can't carry multi-region compositions. |
-| Scheduler in the webview (as `autopilot.ts`) | That file calls itself a stopgap: a reload stops the show. |
-| Makers on the design leg (`upsert_layer` + `get_preview`) | Collides with the operator's draft and with parallel Makers. See previews, next. |
-| Global `post` for the whole-piece effect | Would also process the operator's own layers. |
-| Conductor ramps the operator's layers down at the first piece | Pins `@opacity` on both legs, and brings a restore on disarm and a crash trap (overrides reach the session sidecar). One fader move does it. |
-
-**Previewing without touching the wall: `render-core --still`.** A Maker must see its composition, but the existing path
-(`get_preview`) shows the operator's draft. So add a one-shot windowless mode beside `--bench`:
-`render-core --still --scene piece.json --effects <the app's effects dir> --at 0,2.5,5 --out <dir>`. **`--effects` is required:**
-without it the effects dir defaults to `<scene dir>/effects`, which a piece's folder doesn't have, so every library effect
-fails while the built-in `videoClip` still works, and a quick test passes. It is mostly existing parts: `Core::with_topology`
-single-leg, `init_gpu_offscreen`, `attach_preview_offscreen`, and `cmd_preview_snapshot` with the preview's photo blend for the dark
-surface. What's new is seeking the transport and waiting for `clips_ready` before each still. It reports warnings, naga errors
-line-mapped to the shader, and per-pass GPU time with audio pinned to 1 (bench's `AudioPin`), the worst case at this
-venue. A separate process with its own device doesn't take the engine's lock, so it can't stall the projector (the same reason
-`warm.rs` compiles on a shadow device), and it uses the real engine's naga rather than a stand-in like
-`scripts/fx_still.py`. It still shares the GPU, so the Conductor runs one at a time, at low priority. The stills also become
-the phone preview.
-
-`--out` also gets `still.json`, the contract with the Gate. Exit 0 when it rendered, even with warnings; non-zero on errors:
-
-```jsonc
-{ "ok": true, "stills": [{ "at": 2.5, "path": "..." }], "warnings": ["..."],
-  "errors": [{ "layer": "dormer_eyes", "line": 12, "col": 4, "message": "..." }],
-  "gpu_ms": { "total": 6.2, "passes": { "...": 1.1 } }, "layers": 3, "clips": 2 }
-```
-
 **How the operator plays a piece:**
 
 | Move | v1 |
@@ -618,32 +461,10 @@ the phone preview.
 | Modulation on one layer's dials inside a piece | Not v1. |
 | Copy a piece to the draft | Not v1. |
 
-**The QR overlay: an image on top of everything.** People must be able to scan throughout, and with replay on the wall may
-never clear. A layer can't do this: the only layer blend mode is additive, so a piece lighting that area fills in the QR's
-dark squares and it stops scanning. So it's drawn **in the final pass, replacing pixels** rather than adding light, where
-the engine already substitutes alignment test patterns.
+**QR, what the Conductor and the operator still own:** controls live in the Console only (checkbox, x, y, size, opacity), and they work before arming. The Conductor generates the image from the gig URL, white squares and border, error correction M, the standard 4-module border, at many pixels per module since the overlay samples linearly with no mipmaps.
 
-```
-overlay.set { on, image, x, y, size, opacity }
-```
-
-- **General-purpose, per the add-on rule:** an image overlay, also usable for a logo. It knows nothing about QR or Crowd.
-- **Same nature as alignment:** engine-wide, never scene content, so TAKE can't remove it. Runtime-only: the Conductor holds
-  the settings and re-sends them on engine reconnect.
-- **In source space, like the test patterns**, so it warps with the content and stays put on the facade.
-- **After the masters and edge fade,** as the white test pattern is, so pulling brightness down or KILL never takes the QR
-  off the wall. The source-space patterns sit before the masters, so this is a new spot in `final_pass.wgsl`, read behind a
-  uniform check as `design_tex` is.
-- **Controls live in the Console only:** checkbox, x, y, size, opacity. It works before arming, so the QR is up while the
-  operator VJs. The Conductor generates the image from the gig URL, with white squares and a white border.
-- **Opacity below 1 lets the piece show through the dark squares.** Check scanning on the wall, from where people will
-  stand, on pale flat stone.
-- **Size it from the farthest viewer.** Rule of thumb: a code scans from about 10× its width in good conditions, so a 3 m code
-  reaches about 30 m. `size` is a fraction of canvas width, so measure the projected width on site. Generate with error
-  correction M and the standard 4-module white border, and keep each module at about 5 projector pixels or more. A shorter
-  URL means fewer modules.
-- **Cost:** none when off beyond a uniform check, one texture read when on. Must pass the existing perf baselines.
-- Rejected: a QR piece in the rotation (people wait for it); a region reserved for it (takes away part of the wall).
+- **Opacity below 1 lets the piece show through the dark squares.** Check scanning on the wall, from where people will stand, on pale flat stone.
+- **Size it from the farthest viewer.** A code scans from about 10× its width in good conditions, so a 3 m code reaches about 30 m. `size` is a fraction of canvas width, so measure the projected width on site, and keep each module at about 5 projector pixels or more.
 
 ## D8. Gate: what a hand-in must pass, in code
 
@@ -653,7 +474,7 @@ overlay.set { on, image, x, y, size, opacity }
 2. Assets exist, live in the piece's folder, and are playable (HAP / DXV / still).
 3. `check_frames` on each clip: **a `flash` fail never reaches the wall**, the same photosensitivity rule as the rest of
    WZRD. `haze` warns. Shaders aren't covered by it (it reads files); `--still` could capture a burst later.
-4. `--still` run: `still.json` has no warnings or errors, and `gpu_ms.total`, `layers` and `clips` are within `caps`. This is a piece's only cost check.
+4. `--still` run: `still.json` has no warnings or errors, and `gpu_ms.total`, `layers` and `clips` are within `caps`. This is a piece's only cost check. `gpu_ms` is null without `TIMESTAMP_QUERY`, so handle null, and gate on `total` (a median), since `passes.stages` reads 0 on Apple.
 5. Upload the stills to the cloud (`POST /api/conductor/asset`), best-effort: a failed upload never blocks the wall.
 
 ## D9. The Console: local, served by the Conductor
@@ -750,74 +571,7 @@ list prices and past measurements:
 
 ## D11. Web page
 
-Dark, thumb-first, one screen.
-
-- **The wall:** the labelled region map at the top, collapsible, with name chips that insert into the prompt.
-- **Composer:** add photos, one text field (5,000 chars), send. Short hint with an example using real region names.
-- **Queue:** a vertical timeline. On the wall now, then up next, your tickets highlighted with ETA. Tap anything for its
-  raw inputs, prompt and the agent's note, so people learn from each other. Remove on your own.
-- **Images:** resize on the phone to max side 1920. **Trap: Safari's `canvas.toBlob('image/webp')` reportedly returns a
-  PNG with no error.** Check the result's type, fall back to JPEG at ~85 %: the goal is small uploads, not WebP itself.
-  The re-encode also strips GPS EXIF. The upload token enforces type and size.
-- **Wake Lock while a ticket is active** (Safari 16.4+ in a tab), or a locked phone stops polling and misses the moment.
-  iOS web push needs Add to Home Screen, which won't happen at a party.
-- **One line on the composer:** what you send appears on the wall and this page, goes to AI services, and is deleted
-  after 30 days (`crowd gig purge <slug>` deletes blobs and rows; the local folder is a delete).
-
-**Stack:** a standalone pnpm app in `crowd/web`, not part of motherbrain's monorepo: Next 16 App Router, React 19, Tailwind,
-Drizzle (`drizzle-orm` ^0.45, `drizzle-kit` ^0.31) on `@neondatabase/serverless`, `@vercel/blob`. `vercel` and `neonctl` are
-installed here. `vercel.json`: `regions: ["fra1"]` plus the `ignoreCommand`. Store: `vercel blob create-store <name> --access
-public --yes`, public because raw inputs are public (D12). Env: `DATABASE_URL`, `DATABASE_URL_UNPOOLED` (migrations),
-`BLOB_READ_WRITE_TOKEN` (`handleUpload` needs this static token), `CROWD_COOKIE_SECRET`, `CROWD_CONDUCTOR_TOKEN`.
-
-| Route | What it does |
-|---|---|
-| `GET /g/[slug]` | The page. The QR points here. |
-| `GET /api/g/[slug]/state` | Snapshot + unacknowledged ideas. `Cache-Control: public, s-maxage=2, stale-while-revalidate=4`. **Never sets or reads a cookie:** a `Set-Cookie` stops the CDN caching it, and the database then takes every phone's poll. |
-| `POST /api/g/[slug]/upload` | Blob `handleUpload`. `onBeforeGenerateToken` is the guard, since this route is otherwise open: gig open, device not banned, within cooldown and `max_waiting`, then `allowedContentTypes` (jpeg, png, webp), `maximumSizeInBytes` 10 MB, `addRandomSuffix`, pathname under `g/<slug>/`. **No logic in `onUploadCompleted`:** it doesn't run on localhost, and the next route does the job. |
-| `POST /api/g/[slug]/ideas` | `{prompt, images, nickname}`. Same guards, and each image URL must be on this store under `g/<slug>/`. Returns the idea id. |
-| `GET /api/g/[slug]/ideas/[id]` | Full prompt, images and the agent's note. Cached 60 s. |
-| `DELETE /api/g/[slug]/ideas/[id]` | Withdraw, own ideas only; refused once `on_wall`. |
-| `POST /api/conductor/sync`, `/gig`, `/asset`, `/purge` | Bearer `CROWD_CONDUCTOR_TOKEN`. `/asset` takes one image (a still, the region map; well under Vercel's 4.5 MB body limit) and returns its URL. |
-
-The upload and ideas routes create the device cookie when it's missing: signed with `CROWD_COOKIE_SECRET`, httpOnly, `SameSite=Lax`.
-
-```ts
-gigs(slug PK, public jsonb, regions jsonb, map_url, state, snapshot jsonb, snapshot_at timestamptz, banned jsonb)
-ideas(id PK /* ulid */, gig FK, device, nickname, prompt, images jsonb, created_at, withdrawn_at)     // web writes
-idea_state(id PK FK, state, note, title, stills jsonb, updated_at)                                    // sync writes
-// index ideas(gig, device, created_at). max_waiting counts a device's ideas not withdrawn, with no state row or state `waiting`.
-```
-
-```jsonc
-// GET state. Keep it small: previews here, full text from the idea route.
-{ "server_now": "...", "last_sync_at": "...",
-  "gig": { "state": "open", "title": "...", "cooldown_s": 30, "max_waiting": 5, "max_images": 4, "prompt_max": 5000 },
-  "regions": [{ "id": "clock", "label": "Clock", "group": "centre" }], "map_url": "...",
-  "wall": { "now": { "id": "...", "title": "...", "nickname": "...", "replay": false, "ends_at": "..." },
-            "next": [{ "id": "...", "title": "...", "nickname": "...", "starts_at": "..." }] },
-  "tickets": { "<idea id>": { "state": "making", "place": 3, "eta_at": "...", "starts_at": null, "note": "...", "stills": [] } },
-  "ideas": [{ "id": "...", "nickname": "...", "preview": "first 140 chars", "state": "...", "title": "..." }] }
-```
-
-**The phone's flow:** read ticket ids from `localStorage` (`crowd:<slug>:ideas`), poll state, pause polling while
-`document.hidden`. Send: resize images → `upload()` each with `handleUploadUrl` → POST the idea → store its id → take the Wake
-Lock. Count down locally from `eta_at`/`starts_at` against `server_now`. A ticket reaching `on_wall` shows "LOOK UP". A
-`last_sync_at` older than 15 s shows the banner. Page per `gig.state`: before (countdown and map), open (composer), paused
-(queue, composer off), closed (gallery of the night's stills).
-
-**Sync contract:** one idempotent call both ways, every ~2 s, doubling as a heartbeat. When it goes stale the page says
-"the wall lost its connection, your idea is safe". **No cursor:** an idea with no `idea_state` row counts as new and is sent
-again until the Conductor acknowledges it by returning a state, so a lost response can't lose an idea.
-
-```jsonc
-POST /api/conductor/sync
-{ "gig": "...", "updates": [{ "id", "state", "note", "stills", "title" }],
-  "snapshot": { "wall", "tickets" }, "gig_state": "open", "banned": ["device"] }   // gig_state/banned only when changed
-→ { "new_ideas": [...], "withdrawn": ["id"], "gig": { "state" } }
-```
-
-States: `submitted` (web) → `waiting` → `making` → `ready` → `on_wall` → `played`, or `failed` / `withdrawn` / `expired`.
+Built and live at `wzrd-crowd.vercel.app`: [crowd.md](../reference/crowd.md). **Open:** the real-iPhone check (send with photos, Wake Lock while a ticket is active, Safari's WebP fallback); the first git-driven deploy.
 
 ## D12. Safety: off for now, with a place to come back
 
@@ -882,6 +636,20 @@ On-screen checks go in `docs/TODO/afk-test-session.md`.
 - **Input files are untrusted.** Validate and re-encode downloaded images with Pillow before a Maker sees them.
 - **Perf rule:** feed code is under `render-core/`, so the quick gate plus the new scenarios apply.
 
+## Found while building, not fixed yet
+
+- **`check_frames` does return `loop_seam`,** contrary to the trap above, so the Gate could refuse a clip that pops on restart. Worth wiring in CR8.
+- **`turn_range_s` starts at 30,** so a 10 s "one-pass" story still loops. `maker.md` therefore demands a clean restart on every clip.
+- **Claude Code runs non-read-only MCP calls one at a time,** so blocking renders in one message don't parallelise: `wait=false` everywhere but the slowest.
+- **The Conductor must escape `</idea>` in audience text.** `maker.md` treats everything before the last `IMAGES:` line as the idea, as a second net.
+- **`get_preview` is a 320 px frame on black with no seek,** so the hand phase's eye is weaker than `crowd_preview` will be.
+- **A region's `shape` comes from `surface_lit`,** so region keyframes and subtraction run on a lit photo. Tune on the wall.
+- **`upsert_layer`'s schema says `effect` is a string,** though an inline object passes. Widen it, and check the same for `crowd_layer`.
+- **Stale docs:** `video-prompting` says to subtract against the start frame, which has the subject baked in (use the surface); the `texture_flow` `backend` doc says a dead desktop fails fast, while the queue holds it as `waiting_backend`; `hosted-models.md` and the `fal_tools` / `google_tools` docstrings say outputs go to the project, not the library.
+- **`gpu.stages` telemetry always reads 0** (`collect_frame` order). Existing bug.
+- **Conductor gaps:** preflight has only show, regions, reader, hub cap and web (CR9 adds keys, audio, `claude`, benches, home GPU); `crowd simulate --rate` against the real cloud (CR11) isn't built; `piece.json` writing is CR8's, and cues send the draft's layers meanwhile; `gig.yaml`'s title and hours are placeholders.
+- **CR6:** `image.feed` must stand alone. Any other key on it is a load error, so `ImageRow` must not write beside it.
+
 ## The first surface (proposal; the real list is made on site in the show-setup wizard)
 
 A U-shaped courtyard facade with a central pavilion and wings angled forward. Regions that would give a Maker a real
@@ -918,7 +686,7 @@ phase starts first, on the real wall with the tools that exist. Steps that don't
    one or two pieces saved as `piece.json` from `get_scene_context`.
    **Quality bar:** run 5 ideas written by other people. `maker.md` counts as tuned when at least 3 are good enough for
    the wall unedited. This gates the tuning, not the rest of the build.
-3. **Active show** ([active-show.md](active-show.md)). Small, independent, and everything after relies on it.
+3. **Active show.** Done.
 4. **`--still` + the Conductor's Maker tools.** The production eye, and `maker.md` rewritten for `crowd_layer` /
    `crowd_preview`; a Maker now runs through `claude -p` with the flags in D5.
 5. **Feeds in the engine.** `feeds.rs`, `image: { feed }`, cue / go, bench scenarios, headless test. The whole-piece effect
@@ -934,20 +702,20 @@ phase starts first, on the real wall with the tools that exist. Steps that don't
 
 Each is one agent's job; split or merge freely. `Needs` means the contract, not the finished code, except where marked.
 
-| Package | Where | Needs | Done when |
-|---|---|---|---|
-| **CR0 Surface + keys** | The wizard on site; `.env` | Xander on site | `glitch` has a pack with real labels; `FAL_KEY` works; hub cap raised. |
-| **CR1 Maker tuning** | `crowd/agent/`, `crowd/gigs/<slug>/` | CR0 finished | Quality bar in step 2 met; time, money and Max usage per form recorded here. |
-| **CR2 Active show** | `wzrd_mcp/`, `state/hub.ts` | Nothing | [active-show.md](active-show.md) decisions landed; `test.py mcp` passes. |
-| **CR3 `--still`** | `render-core/` | Nothing | A fixture piece gives stills + `still.json`; broken WGSL gives a line-mapped error; a library effect resolves through `--effects`. |
-| **CR4 Feeds** | `render-core/src/feeds.rs` + image param | Nothing | A raw WS client drives cue/go; D7's pinning tests and the three benches pass; the add-on acceptance test passes. |
-| **CR5 Overlay** | `render-core/`, `final_pass.wgsl` | Nothing | Stays visible with brightness at 0 and through KILL; baselines pass unchanged. |
-| **CR6 App** | `wzrd-app/` | CR4 contract | A reader names its feed and doesn't look broken; per-layer controls work on a playing piece. |
-| **CR7 Conductor core** | `crowd/conductor` (all but `maker*`, `gate`, `console`) | CR4 contract; fake engine | Unit tests pin fairness, replay order and the turn clock; `crowd simulate --fake-maker` runs a night's loop against the fake engine. |
-| **CR8 Makers + Gate** | `maker.py`, `maker_tools.py`, `gate.py`; the `subtract_background_video` flag | CR3 finished, CR7 | One real idea → `piece.json` → queue; a bad `system/init` kills the run; recorded failure streams classify correctly; a flash-failing clip is refused. |
-| **CR9 Console** | `console.py`, `console.html` | CR7 | Every verb works against the fake engine; preflight reports each check. |
-| **CR10 Web** | `crowd/web` | Routes + sync contract only | On a preview deploy with a scripted fake Conductor: send with photos on a real iPhone, watch a ticket through to "LOOK UP", withdraw; state served from the CDN (`x-vercel-cache: HIT`). |
-| **CR11 Rehearsal** | All | All finished | `crowd simulate` on the real show; QR scanned from the farthest spot; on-screen checks in `docs/TODO/afk-test-session.md`. |
+| Package | Status | Where | Needs | Done when |
+|---|---|---|---|---|
+| **CR0 Surface + keys** | **Open** (Xander) | The wizard on site; `.env` | Xander on site | `glitch` has a pack with real labels; `FAL_KEY` works (still missing from `.env`); hub cap raised. |
+| **CR1 Maker tuning** | **Draft written**, tuning open | `crowd/agent/`, `crowd/gigs/<slug>/` | CR0 | Quality bar in step 2 met; time, money and Max usage per form recorded here. Runbook: `crowd/agent/hand-phase.md`. |
+| CR2 Active show | Done | | | |
+| CR3 `--still` | Done | | | |
+| CR4 Feeds | Done; never run on a real window or projector | | | |
+| CR5 Overlay | Done; scan test on the wall is in CR11 | | | |
+| **CR6 App** | **Open** | `wzrd-app/` | Feed contract | A reader names its feed and doesn't look broken; per-layer controls work on a playing piece. |
+| CR7 Conductor core | Done; plug-in points in [crowd.md](../reference/crowd.md) | | | |
+| **CR8 Makers + Gate** | **Open, unblocked** | `maker.py`, `maker_tools.py`, `gate.py`, `still.py` | Nothing left | One real idea → `piece.json` → queue; a bad `system/init` kills the run; recorded failure streams classify correctly; a flash-failing clip is refused. `maker.md` moves to `crowd_*`: its Loop section, the `upsert_effect` replacement, and "cost reads green" → `gpu_ms`. |
+| **CR9 Console** | **Open, unblocked** | `console.py`, `console.html` | Nothing left | Every verb works against the fake engine; preflight reports each check. The verbs already exist in `actions.py`. |
+| CR10 Web | Done but for the real-iPhone check | | | |
+| **CR11 Rehearsal** | **Open** | All | All finished | `crowd simulate` on the real show; QR scanned from the farthest spot; on-screen checks in `docs/TODO/afk-test-session.md`. |
 
 **Contracts lanes share, and where they're defined:** feed RPC and `feeds` channel (D7), `still.json` (D7), `piece.json` (D6),
 `crowd_*` tools (D5), Console verbs (D9), web routes and sync (D11).
