@@ -230,7 +230,12 @@ def probe_file(path: str | Path) -> dict:
     dur = float(fmt["duration"]) if fmt.get("duration") not in (None, "N/A") else None
     frames = int(st["nb_frames"]) if str(st.get("nb_frames", "")).isdigit() else (
         round(dur * fps) if dur and fps else None)
-    return {"kind": "video", "codec": st.get("codec_name"), "w": st.get("width"), "h": st.get("height"),
+    codec = st.get("codec_name")
+    if codec == "dxv":  # every variant has this name, and the engine plays only DXT1
+        from wzrd.clips import dxv_tag
+
+        codec = "dxv" if dxv_tag(p) == "DXT1" else "dxv_other"
+    return {"kind": "video", "codec": codec, "w": st.get("width"), "h": st.get("height"),
             "frames": frames, "fps": round(fps, 3) if fps else None,
             "duration_s": round(dur, 3) if dur else None,
             "_tag": (fmt.get("tags") or {}).get(TAG_KEY)}

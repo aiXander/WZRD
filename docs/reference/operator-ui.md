@@ -22,10 +22,11 @@
    state + clock into live) never jumps the wall's brightness, speed or bar
    grid. Don't reintroduce per-leg master writes.
 3. **Structure is authored in Design.** Effect choice, region targeting,
-   colours, modulation routing/ranges are scene edits → `sceneCommit.ts` →
+   colours are scene edits → `sceneCommit.ts` →
    design leg (engine blanket rule). In Live those controls render read-only
    with an "edit →" jump (`actions.ts::editInDesign`); scalar faders stay playable
-   as pins, and clips and looks queue in the draft for TAKE.
+   as pins, modulation stays fully editable (it's playing, not authoring: see
+   "Modulation" below), and clips and looks queue in the draft for TAKE.
 
 Live writes are **throttled (leading + trailing), never debounced**
 (`actions.ts::throttled`, 25 ms). The old rack used a 25 ms *debounce*,
@@ -56,7 +57,7 @@ visibility follows pins too, because a mode dial pins in Live like any fader.
 | Looks strip | `LooksBank` | AUTO disabled | AUTO |
 | Bottom panel | Clips \| Layers tab (one remembered choice); same clip tile size and row-label width | Row labels are the target list (`TargetHeader.tsx`: layer chips, "+", group picks); effect cards drop on rows | Plain row labels that aim the dials |
 | Side, top | Deck (`DeckPanel`): TAKE, CUT, PULL, FADE, BAR/NOW. **TAKE's only home**; Studio, Align and Debug have none | | |
-| Side, middle | Masters + room audio at one rect | Effects \| Masters tab, because tuning an audio-reactive layer needs the meters in view. Effects = the inspector (`LayerInspector`: one header row shared with the Effects \| Masters switch; its ▸ unfolds what rarely changes (target, Members, edge fade, Duplicate, Delete; per-machine `wzrd.inspector.details`), so the cards get the height; then the effect picker). New layer: click an effect card with a layerless target selected, or a row's "+" | Masters always |
+| Side, middle | Masters at one rect | Effects \| Masters tab. Effects = the inspector (`LayerInspector`: one header row shared with the Effects \| Masters switch; its ▸ unfolds what rarely changes (target, Members, edge fade, Duplicate, Delete; per-machine `wzrd.inspector.details`), so the cards get the height; then the effect picker). New layer: click an effect card with a layerless target selected, or a row's "+" | Masters always |
 | Side, bottom | Dials (`LayerParams`) with one header | Dials write the scene | Dials pin on the wall |
 
 - **⤢ Stage folds the looks and bottom panel in both rooms** (per machine): a per-room fold would make the image jump on every switch.
@@ -79,18 +80,19 @@ overlay (`?`), toasts. While the engine is down a red banner under the bar
 
 ## The Audio lamp and the audio server
 
-The dot is the engine's OSC freshness, not the server's process state: a running server whose destination isn't the engine's :9000 stays red. A click attaches to or starts the server, then opens its page in a new browser window. The server's own `--open` isn't used because it can only make a tab, and because the FFT has to go off first.
+The dot is the engine's OSC freshness, not the server's process state: a running server whose destination isn't the engine's :9000 stays red. A click attaches to or starts the server, then opens its page in a new tab of the default browser. The server's own `--open` isn't used because the FFT has to go off first. **The app never shows audio levels or onsets:** the lamp says connected or not, and tuning happens on the server's page.
 
 - **Ports come from the checkout's `configs/main.yaml`, never constants.** They vary per machine, and 8765 (the server's default WS port) can belong to something else. "Is it running" fetches the page and checks its title, so a foreign process on the port leads to a failed spawn with the server's bind error in the popover, not to opening the wrong page.
 - **The Rust engine lives on the audio repo's `rust-engine` branch; its default branch `master` has none.** A checkout counts only if it has `engine/server/Cargo.toml`, so a plain clone reads as "not found". The popover's clone command names the branch; drop that when the repo cuts over.
 - **Rust binary, always through `cargo build --release -p server`** (under a second when unchanged, so a pulled checkout never runs stale). A failed rebuild falls back to the existing binary, for a venue with no network for the pinned toolchain. `pnpm tauri dev` leaks cargo's env into this process, which would override the audio repo's toolchain pin, so it is stripped.
 - **FFT off goes over the WS (`set_fft`), not a CLI flag:** it works on any checkout with no change in that repo. The server persists it in its `main.yaml`, so the setting sticks for manual runs too. Only a server this app started gets it; one started by hand keeps its setting.
-- **Mic permission belongs to whoever launched the app** (the terminal under `pnpm tauri dev`). Expect a denied mic to look like silence, not an error: green lamp, flat meters.
+- **Mic permission belongs to whoever launched the app** (the terminal under `pnpm tauri dev`). Expect a denied mic to look like silence, not an error: green lamp, flat levels on the server's page.
 
 ## Effect picker: groups, thumbnails, rename/delete (2026-10-26)
 
 The inspector's effect cards (`components/EffectPicker.tsx`; state + disk in `state/effectLibrary.ts`, its only writer; menu `ui/ContextMenu.tsx`). Each card has a tiny **cost dot** (green / yellow / orange; hollow = not measured yet; tooltip gives ms): that effect's GPU cost judged alone (render-engine.md §2.6), so the operator weighs it against the live fps. The picker re-polls `effect.describe` while any effect is unmeasured.
 
+- **Effects vs Generators:** one picker, two tabs (`kind`; the Generators tab is `components/GeneratorPanel.tsx`, Design only, beside Effects and Masters). The side is derived, never stored: a shader with a clip-needing `image` input is an effect, any other a generator (`scene.ts::needsClip`; the MCP's `_is_generator` is the same rule), so an agent's new shader lands in the right tab's New by what its descriptor declares, and editing the descriptor moves it. Groups aren't typed: one shows on a tab if it holds a card of that tab or nothing yet, so an empty group shows on both. A Generators card click plays on the picked row through that row's slot for the shader, adding one if needed (repeat clicks don't pile up slots; the active card stops it); a drop files a slot at the cursor without starting it, like a clip. Rejected: a `kind` field or an agent-chosen folder, which could disagree with what the shader actually reads.
 - **Search box** (header row, sticky; matcher `state/effectSearch.ts`): while it has text the sections give way to one flat grid ranked by score, ignoring fold state; Enter takes the top hit (never toggling the running effect off), Esc clears. Every query word must hit the name, section, a dial or the descriptor's `description` (`effect.describe` carries it, built-ins have none). Typos only count when nothing matches without them: tried first-class, "print" ranked oilPaint (one letter from "paint") above halftone.
 - **Sections:** **New** (effects no group lists — every agent-authored shader lands here until filed; hidden when empty), the operator's named, foldable **groups**, then unfiled **Built-in**. Groups + fold state live in `<effects>/library.json` (`{version, groups:[{id,name,collapsed,effects}], newCollapsed, builtinCollapsed}`; Tauri `effect_library_read/write`, the write names its scene path so a late write after a project switch is dropped). `<effects>` is one folder every show shares, `~/WZRD/effects` ([effects-library.md](effects-library.md)), so none of this is per project. A group holding only generators is hidden, or it would read as empty. **Writes run one at a time, latest doc wins** (`persist`): a new group + its first card is two edits at once, and two writes in flight landed out of order.
 - **Drag a card onto a deck row** = click the row, then the card: an empty row gets a new layer, a row with layers switches the selected one (else its first), and the row ends up selected (`Show.tsx::dropEffect`). The one difference: dropping the effect already there leaves it on. Drag onto a picker section to file it. Drag onto "+ Group" to start a group with it. A card lands at the cursor (bar marks the slot; a folded or fixed section takes it at the end / by name). A group's header drags to reorder groups (`effect-group:<id>`; deck rows must refuse that prefix). A `[data-drag-scroll]` panel scrolls when the cursor nears its top or bottom edge. All are pointer drags (`ui/media/pathDrag.ts`, payload `effect:<name>`): Tauri's native drop handler swallows HTML5 drags, so `draggable` never fires `drop` in the shell, only in a browser seat. Switching to an effect that reads the surface by itself drops the layer's clip (`switchLayerEffect`).
@@ -98,7 +100,8 @@ The inspector's effect cards (`components/EffectPicker.tsx`; state + disk in `st
 - **Clip effects are dark without a clip:** an effect with an `image` input samples transparent until a clip is bound, with no error. Its card says "needs clip", and a layer using one with no clip gets a notice pinned to the bottom of the inspector.
 - **Right-click a card:** Rename · Update thumbnail · Make current settings default · Move to ▸ (groups / New group…) · ✕ Delete (red, no confirm, Undo toast that re-upserts the saved source — the thumbnail isn't restored). Built-ins get Move only (their defaults item is greyed: no file to save into).
 - **Make current settings default** (`makeSettingsDefault`): writes the dials of the layer showing the effect (selected layer first; design pins count) into the `default`s of its `descriptor.json` through `effect.upsert`, with an Undo toast. So agents and the Fader's double-click see them too, in every show; the repo's `library/effects/` keeps its own. A modulated dial keeps its old default (the toast names it): a descriptor default is one value. **An effect switch carries only dials moved off the old effect's default** (`movedDials`, plus the clip), otherwise `gain`, on all 29 library effects, would never reach a saved default; turning the effect off still keeps everything, as above. Right-click / double-click a group header: rename, delete (its effects fall back to New). New groups go on top.
-- **Rename/delete act on the folder** (`effect.rename` / `effect.remove`, render-engine.md §2.3 RPC table). Both refuse while the **live** leg uses the effect; delete also refuses while a design layer uses it (toast names the layers); rename rewrites design bindings via `commitSceneMutation`. Typed names map to ids by `toEffectId` (spaces/other chars → `_`, so `prettify` round-trips). Saved **looks** naming the old effect are not rewritten.
+- **Id and display name:** a shader's id is its folder name and never changes after it's made: scenes, looks and every show's decks link to it. Rename only writes `labels` in `library.json` (`renameEffect`; show names through `displayName` / `effectLabel`, never a raw id), so it works mid-show and can't break a link in any show. Names are unique across the catalog, because an agent resolves "change the burning flame" against them; `engine_tools.py::_effect_labels` reads the same file (pinned by `test.py effect_labels`). Rejected: renaming the folder and rewriting what links to it, because decks and looks live per show, so other shows broke and the set of writers kept growing. New ids stay readable rather than random, so `upsert_effect` guards them: creating refuses an id or display name already taken (ignoring case and punctuation: `_name_clash`, `test.py effect_labels`), and changing one takes `update=True`. Without that an agent's generic `fire` silently overwrites the shared shader in every show. Not guarded: reusing a deleted id wakes other shows' "shader gone" slots. The engine's `effect.rename` RPC and the shell's `effect_rename` command remain, with no UI caller.
+- **Delete acts on the folder** (`effect.remove`, render-engine.md §2.3 RPC table). It refuses while the **live** leg or a design layer uses the effect (toast names the layers). Its slots in other shows read "shader gone".
 - **Thumbnails:** `effects/<name>/preview.jpg` (same file the global effects library ships), read as data URLs by `effect_thumbs`. "Update thumbnail" = `effect.thumbnail` on the selected layer if it shows that effect, else the first design layer that does. `useAutoThumbs()` (mounted in Design) captures one automatically 1.5 s after a design layer first shows a thumbnail-less project effect — i.e. at the defaults `switchEffect` sets, or the agent's params — once per effect per session.
 
 ## Projects + engine restart (gig A1)
@@ -184,8 +187,8 @@ scene — the crash recovery.
 
 ## UI refresh rate
 
-The UI refreshes at 30 Hz: native preview, telemetry batches, and the mod scope's
-own draw loop (`UI_REFRESH_HZ` in `engine.rs`, `UI_FRAME_MS` in `ModEditor.tsx`);
+The UI refreshes at 30 Hz: native preview and telemetry batches
+(`UI_REFRESH_HZ` in `engine.rs`);
 CSS animations stay at display rate. Why and what it saves:
 [render-engine.md](render-engine.md) §2.5.
 
@@ -227,12 +230,18 @@ engine restart.
 
 ## Clip decks (studio plan D1, 2026-10-15; was the gig's clip grid)
 
+**Clip fade master:** the Masters panel's **Clip** fader + mode dropdown set how a
+row changes what it plays, clip or shader clip (engine side: `render-engine.md` §2.4).
+It is engine-wide like TAKE's FADE and shares its scale (`ui/fadeTime.ts`). The
+fader is `ui/MasterFader.tsx`, a vertical `Fader` with an optional dropdown under
+it; pass `reserveMode` to the others in that bank so the tracks line up.
+
 Resolume's clip stacks, per show, in `<project>/decks.json` (contract L6:
 `{"schema":1,"active":name,"decks":[{"name","rows":{target|"_unassigned":
 [{path,id,fp,settings?,source?}|null…]}}]}`, a target = `<region id>` | `group:<id>`). Slots reference **library files in place by
 absolute path** (+ render id + fingerprint for Relink) — a clip from
 another show's folder plays without a copy. One deck is shown at a time;
-**switching decks never changes what plays**. A slot can also hold a **generator** (`{path:"generator:<id>",generator:<effect>,params}`): any effect with no clip-needing `image` input, added from a row's ✦ and played like a clip. Its `path` is an identity, not a file (`decks.rs::is_generator` exempts it from missing/relink); while it plays, its layer is `gen_<id>`, which is how the grid knows which slot is on and why knob overrides stay with the slot; the layer's params mirror back into the slot. The effect picker lists only effects that need a clip; the ModEditor's Clip section binds `clip.energy` to a row. `ClipGrid.tsx` (the Clips tab of both show rooms) + `state/decks.ts` + shell
+**switching decks never changes what plays**. A slot can also hold a **generator** (`{path:"generator:<id>",generator:<effect>,params}`): any effect with no clip-needing `image` input, added from a row's ✦ and played like a clip. Its `path` is an identity, not a file (`decks.rs::is_generator` exempts it from missing/relink); while it plays, its layer is `gen_<id>`, which is how the grid knows which slot is on and why knob overrides stay with the slot; the layer's params mirror back into the slot. The library's generators live on the Generators tab ("Effect picker" above), so removing a slot loses only its dials. The tile has a violet border and ✦ so it reads as a shader; the ModEditor's Clip section binds `clip.energy` to a row. `ClipGrid.tsx` (the Clips tab of both show rooms) + `state/decks.ts` + shell
 `src-tauri/src/decks.rs`.
 
 - **Rows = targets: the pack's groups (`group:<id>`), then regions, then
@@ -252,8 +261,8 @@ another show's folder plays without a copy. One deck is shown at a time;
 - **Deck tabs:** create (+), rename (double-click), reorder (drag),
   delete (✕ then "delete?" within 2.5 s; Design only; a show keeps ≥ 1).
 - **Filling:** Studio "+ Deck" button / `D` key (the selection, each into
-  its render's target row if this pack has it, else Unassigned; a non-HAP
-  video goes through the Finder-drop import below); the **INCOMING strip** = the newest
+  its render's target row if this pack has it, else Unassigned; a video the engine can't play
+  goes through the Finder-drop import below); the **INCOMING strip** = the newest
   playable renders whose `project` is this show and that aren't in the
   active deck (`library_incoming`, polled 4 s) — click = add + play on
   DESIGN, drag = file on a row (agents can't file clips — curation is the
@@ -397,7 +406,7 @@ the hub's own side (routes, `library.db` schema, jobs) is
   then confirm; the button sits left of the slider so its appearing never
   shifts the slider mid-drag), **Trash (n)** = `RecentlyDeleted`, a hover
   ⤢ = Lightbox; **clicking or arrowing onto an image/video puts it in the
-  Monitor** — arrows settle 120 ms first so a held key doesn't open a HAP
+  Monitor** — arrows settle 120 ms first so a held key doesn't open a clip
   decode per tile) · `Monitor` + `RecordPanel` (score buttons, **"In
   show" pins** — the open show's asset names pointing at this file, ×
   unpins, "★ Pin to show as…" = `NamePrompt` with the roles →
@@ -481,8 +490,8 @@ the hub's own side (routes, `library.db` schema, jobs) is
   (hours its bundle has left, `⌛` expired, `↑` finish queued): `item.tf` when
   the hub sends it, else each texture_flow item's record read once and cached
   per render id (`loadBriefs`). Contract: [textureflow.md](textureflow.md). **Make playable** (record footer, or the
-  folder's "Make playable (n)" for every video without a HAP sibling)
-  queues `to_hap`; the `.mov` lands beside the source. `+ Deck <name>`
+  folder's "Make playable (n)" for every video without a playable sibling)
+  queues `to_hap`; the `.mov` lands beside the source, or a matching one already there is used. `+ Deck <name>`
   adds to the open show's active deck (see "Clip decks").
 - **Render queue** (render queue plan, 2026-10-24) — `components/studio/RenderQueue.tsx`
   + `state/renderQueue.ts`, docked under the grid (`Split studio.center`, the grid
@@ -510,10 +519,10 @@ the hub's own side (routes, `library.db` schema, jobs) is
   only) — simulates both lanes, a foreign job and the routes above, never sends a
   texture_flow render to the real hub; `hubCall('POST','/__mock/local',{state})`
   forces a local state.
-- **Monitor (S10):** HAP → `<NativeSlot id="studio">` + `previewFile(path)`
+- **Monitor (S10):** HAP / DXV DXT1 → `<NativeSlot id="studio">` + `previewFile(path)`
   (engine `preview.file`, render-engine.md §1b — no leg renders);
-  mp4/webm → `<video>`; stills → `<img>`; DXV/other → thumb + "Make
-  playable". Unmount sends `preview.file null`.
+  mp4/webm → `<video>`; stills → `<img>`; other DXV variants and the rest → thumb +
+  "Make playable". Unmount sends `preview.file null`.
 - **Keys** (only while no input has focus and no modal / lightbox is
   open; Studio's own handler in `Studio.tsx`, and `shortcuts.ts` returns
   early in Studio so T/M/digits never TAKE/mute/select layers): arrows
@@ -638,19 +647,24 @@ warns when a lock-in would ignore tweaks not run yet.
   `bakeDesignPins` (⌘S, and every Save look) writes design pins into the
   scene and clears them.
 - **Modulation** is a driver with `range: [from, to]` and, for clocks, a
-  `shape` (render-engine.md §2.1 "Clock shapes"). `MOD_SOURCES` in
+  `shape` (render-engine.md §2.1 "Clock shapes"). `modSources` in
   `actions.ts` maps VJ words (Kick/Snare/Hats = `audio.onset`
   low/mid/high, Bass/Mids/Highs = `audio.band`, **Tempo** = `clock.bars`/
-  `clock.beats`, **Free** = `clock.phase`) to driver specs; `modSourceOf`
-  matches on driver + band only. New clock routings default to
+  `clock.beats`, **Free** = `clock.phase`) to driver specs. **The Audio list
+  is open-ended:** those six plus one button per value of whatever else the
+  server broadcasts (`audio_features` channel → `audio.feature` driver, name
+  prettified from the address), so a feature added to the server needs no change
+  here. An event appears the first time it fires. New clock routings default to
   `DEFAULT_MOD_SHAPE = 'pingpong'` at 4 bars / 8 s (the engine default
   without `shape` stays `saw`, for old scenes). UI: the row's `ModChip`
-  opens `ModEditor.tsx` — a live scope (canvas fed by `useStore.subscribe`
-  + rAF while open, no React render per frame, no new channel demand),
-  source grid, 6 shape glyphs, cycle (`TEMPO_RATES` / `FREE_RATES`), onset
+  opens `ModEditor.tsx`: a 4 s scope of the dial's value, source grid, 6 shape glyphs, cycle (`TEMPO_RATES` / `FREE_RATES`), onset
   decay, ⇄ invert (swaps the range ends), remove. `RangeFader` edits
   rest→peak (gradient dim→bright) with the live value riding inside.
-  Structure → DESIGN only, like every range/source edit.
+  The scope is a canvas loop (30 fps) that exists only while the popover is open on a driven dial and reuses the row's `drivers` demand.
+  **Both rooms edit it** (`actions.ts::writeModParam`). Design: a scene edit.
+  Live: `live.setParam` swaps the driver on the wall with no rebuild, and the
+  value also goes on the draft when that layer runs the same effect, so the next
+  TAKE keeps it and the draft doesn't read as changed (the same reasoning as `pin`).
 - **Layer delete** (`actions.ts::deleteLayer` / `deleteLayerOnHands`):
   × on the Layers tab's rows, the inspector header, and Delete/⌫. In Live it deletes nothing and moves you to the Design room (a
   structural edit). An in-memory undo stack (20) restores at the old
@@ -794,8 +808,7 @@ warns when a lock-in would ignore tweaks not run yet.
   `log` always flow. The streaming ones — `preview`, `audio`, `transport`,
   `drivers`, `frame_stats`, `perf` — reach the webview only while a mounted
   component holds `useTelemetryDemand(channel, active)` (or
-  `demandChannel` imperatively): Tempo → `transport`, AudioPanel →
-  `audio`, a driven `LayerParams` row → `drivers`, Debug → `frame_stats` +
+  `demandChannel` imperatively): Tempo → `transport`, a driven `LayerParams` row → `drivers`, Debug → `frame_stats` +
   `drivers` + `perf`, JPEG fallbacks → `preview`. The webview refcounts
   and sends the shell the *union* (`telemetry_demand {channels}`, once per
   microtask, only on change — a reload can't leak demand). The engine
@@ -811,7 +824,7 @@ warns when a lock-in would ignore tweaks not run yet.
 - **Idle-cost rules for animations:** animate only `opacity`/`transform`.
   Glows are pre-painted shadows whose opacity moves (`.arm-glow` on the
   armed TAKE — the element must not clip, so its fill lives in an inner
-  wrapper; `Lamp`); meters scale with `transform`, no CSS transition; the
+  wrapper); the
   beat lamps re-render once per beat and decay via `animate-beat`.
 - **The hole rule: nothing between a `<NativeSlot>` and the page root may
   paint a background over it**, or the image silently vanishes. `html`,

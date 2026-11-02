@@ -133,7 +133,7 @@ _MIGRATIONS: list[str] = [
         size        INTEGER NOT NULL,
         mtime       REAL NOT NULL,
         kind        TEXT,                  -- 'image' | 'video'
-        codec       TEXT,                  -- ffprobe codec_name ('hap', 'h264', 'dxv', 'png', …)
+        codec       TEXT,                  -- ffprobe codec_name ('hap', 'h264', 'png', …); a DXV is 'dxv' (DXT1, plays) or 'dxv_other'
         w INTEGER, h INTEGER, frames INTEGER, fps REAL, duration_s REAL,
         last_seen   REAL NOT NULL,
         missing     INTEGER NOT NULL DEFAULT 0
@@ -457,7 +457,7 @@ def _item(row: sqlite3.Row) -> dict:
         "size": row["size"], "mtime": row["mtime"], "kind": row["kind"], "codec": row["codec"],
         "w": row["w"], "h": row["h"], "frames": row["frames"], "fps": row["fps"],
         "duration_s": row["duration_s"], "missing": bool(row["missing"]),
-        "playable": row["codec"] == "hap" or row["kind"] == "image",
+        "playable": row["codec"] in ("hap", "dxv") or row["kind"] == "image",
         "wzrd": row["rkind"] == "wzrd", "tool": row["tool"], "created": row["created"],
         "project": row["project"], "region": row["region"],
         "est_usd": record.get("est_usd"),
@@ -579,6 +579,30 @@ def index_file(path: str | Path, force: bool = False, record: Optional[dict] = N
         )
     ensure_thumb(rid, p, probe.get("duration_s"))
     return item(str(p))
+
+
+def link_variant(clip: str | Path, source: str | Path) -> None:
+    """File an existing *clip* as the playable variant of *source*'s render, in this
+    database only: the file may be someone else's original, so it's never written to.
+    It survives a re-index (a known fingerprint wins over foreign), except that a clip's
+    own embedded tag would win, so such a clip stays what it is. Its old foreign render
+    goes, and hands its labels over if the target has none."""
+    clip, source = str(Path(clip).resolve()), str(Path(source).resolve())
+    clip_item, source_item = item(clip), item(source)
+    if not clip_item or not source_item or clip_item["wzrd"]:
+        return
+    old, new = clip_item["render_id"], source_item["render_id"]
+    with tx() as c:
+        c.execute("UPDATE files SET render_id=?, variant='hap' WHERE path=?", (new, clip))
+        if old == new or c.execute("SELECT 1 FROM files WHERE render_id=?", (old,)).fetchone():
+            return
+        labels = "SELECT score, tags, agent_tags, notes FROM renders WHERE id=?"
+        was, now = c.execute(labels, (old,)).fetchone(), c.execute(labels, (new,)).fetchone()
+        if was and now and now["score"] is None and now["tags"] == now["agent_tags"] == "[]" and not now["notes"]:
+            c.execute("UPDATE renders SET score=?, tags=?, agent_tags=?, notes=?, updated=? WHERE id=?",
+                      (*was, time.time(), new))
+        c.execute("DELETE FROM renders WHERE id=?", (old,))
+    thumb_path(old).unlink(missing_ok=True)
 
 
 def ensure_thumb(render_id: str, path: Path, duration_s: Optional[float] = None) -> Optional[str]:

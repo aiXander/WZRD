@@ -73,6 +73,7 @@ point is one sitting.
 | B10 | groups + merged regions | ≈ 10 min | deck pointer drags work in the Tauri webview; a merged group clip shows on the native preview and the output window; a group-made TextureFlow draft lands aligned in its box |
 | B12 | Stylize footage effects | ≈ 12 min | the 14 footage effects hold 60 fps on seven clips and stay under the flash cap |
 | B11 | clip decks | ≈ 2 min | a real Finder drag highlights and lands on the row under the cursor (native drop coordinates) |
+| B13 | DXV clips | ≈ 10 min | a dropped DXV and an mp4 beside its `.mov` play at once; trim, bounce, reverse, free-run, TAKE, Relink and `clip.energy` work on a DXV |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -262,6 +263,22 @@ row, "converting…" then a thumbnail, `<name>.mov` beside each source.
 
 **After the run:** delete this block. If the row is off by a factor of 2 or mirrored
 vertically, the fix is in `useFileDrop.ts`.
+
+### B13 — DXV clips on the real wall: drop, play, TAKE
+
+**Owner:** the DXV work ([render-engine.md](../reference/render-engine.md) §2.4, [mcp-server.md](../reference/mcp-server.md) "Playable clips"). **Duration:** ≈ 10 min.
+
+**Why here:** the decoder, staging and reuse are tested offscreen and through the hub (`cargo test dxv video`, `test.py clip_import`, `perf_gate.py clips-7-dxv`). What only the real shell shows is the drop itself and the controls on a DXV in Design and Live.
+
+**Preconditions:** the app rebuilt on the current tree (`touch wzrd-app/src-tauri/src/lib.rs`), hub restarted, a test show open. Files: `~/Visuals/final_dewata_renders/artistic/TextureFlow_00011.mov` (raw frames), `~/Visuals/AnimateDiff/Mutation/` (mp4s with a `.mov` beside each), any 1186-wide DXV.
+
+**Commands:** through the browser bridge (`localhost:1420`, `operator-ui.md`), import a raw-frame DXV, a non-16-width DXV and one `Mutation/*.mp4` into a deck with `importFiles`, then play each in Design, TAKE to Live, and on one of them set a trim, bounce, reverse rate and free-run, Relink after a move, and point a `clip.energy` driver at it. Screenshot each state with the window in front.
+
+**Pass criteria:** the DXVs play at once with no job and no new file; a straight, unsheared picture; the mp4 plays its `.mov` with the toast "Using existing <name>", no job, `.mov` mtime unchanged; each control behaves as on HAP; no `frame … skipped` in the log; `perf` stale stays 0.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** delete this block.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

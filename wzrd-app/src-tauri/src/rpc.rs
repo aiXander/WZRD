@@ -153,6 +153,16 @@ pub fn param_override(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// `live.setParam` — route or re-route one scalar on the wall (the Live room's
+/// modulation editor), no rebuild. `value` is a number or a driver object.
+#[tauri::command]
+pub fn live_set_param(state: State<AppState>, layer: String, param: String, value: Value) -> Result<Value, String> {
+    state
+        .engine()?
+        .request("live.setParam", json!({ "layer": layer, "param": param, "value": value }), DEFAULT_TIMEOUT)
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// §5.4 masters — operator-owned globals (brightness / speed / saturation /
 /// audioListen), per leg since §5.6 (the deck toggle picks the target).
 /// Both legs' values come back on the sticky `masters` telemetry channel.

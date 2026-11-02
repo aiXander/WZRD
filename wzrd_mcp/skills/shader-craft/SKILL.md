@@ -14,6 +14,8 @@ helpers and complete looks to copy: `load_skill("shader-craft", "references/cook
 
 ## The loop
 
+0. **Effect or generator?** Does it change a clip, or make its own picture? That
+   decides its descriptor and which tab it lands on (skill `live-engine`, "Generators").
 1. **Choose a structure before a colour.** Pick from the menu below and say in
    one line why it suits this surface. An effect is finished as a concept when it
    could not be mistaken for tinted noise.

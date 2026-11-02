@@ -7,11 +7,16 @@
 //
 // An effect no group lists is "new": that is where every effect an
 // agent authors lands until the operator files it. Built-ins nobody filed sit
-// in a fixed "Built-in" section. Rename and delete act on the folder on disk;
-// both refuse while the LIVE leg plays the effect (live is never rewritten
-// from here), and rename rewrites the design layers that use it.
+// in a fixed "Built-in" section.
+//
+// A shader's id (its folder name) never changes once it exists: scenes, looks and
+// every show's decks link to it. Rename only sets the display name in `labels`,
+// so it can't break a link, in this show or another, on the wall or not. Agents read
+// `labels` too (`wzrd_mcp/engine_tools.py`), so the operator's name is the one they
+// can use when asking for a change. Delete acts on the folder and refuses while
+// the LIVE leg plays the effect.
 
-import { renameGenerators } from './decks';
+import { generatorSlotCount } from './decks';
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import {
@@ -19,24 +24,26 @@ import {
   effectLibraryRead,
   effectLibraryWrite,
   effectRemove,
-  effectRename,
   effectThumbnail,
   effectThumbs,
   effectUpsert,
   listEffects,
   readEffect,
 } from '../api/ipc';
-import { commitSceneMutation } from './sceneCommit';
-import { isDriver, parseScene, prettify, type Layer } from './scene';
+import { effectName, isDriver, parseScene, prettify, type Layer } from './scene';
 import { useStore, type Catalog, type Store } from './store';
 
 export type EffectGroup = { id: string; name: string; collapsed?: boolean; effects: string[] };
 export type LibraryDoc = {
   version: 1;
   groups: EffectGroup[];
-  /** Fold state of the two fixed sections. */
+  /** Shader id → the name the operator gave it. No entry = its id, prettified. */
+  labels?: Record<string, string>;
+  /** Fold state of the fixed sections, per tab. */
   newCollapsed?: boolean;
   builtinCollapsed?: boolean;
+  genNewCollapsed?: boolean;
+  genBuiltinCollapsed?: boolean;
 };
 
 type LibState = {
@@ -49,6 +56,17 @@ type LibState = {
 export const useEffectLibrary = create<LibState>(() => ({ doc: null, docFor: null, thumbs: {} }));
 
 const toast: Store['toast'] = (...a) => useStore.getState().toast(...a);
+
+/** What the operator calls this shader. Never a key: that's the id. */
+export function displayName(id: string): string {
+  return useEffectLibrary.getState().doc?.labels?.[id] ?? (id === 'videoClip' ? 'Plain clip' : prettify(id));
+}
+
+/** A layer's effect (a name or an inline shader), for display. */
+export const effectLabel = (effect: unknown) => displayName(effectName(effect));
+
+/** Re-render when a display name changes: for a component that calls the two above. */
+export const useEffectNames = () => useEffectLibrary((s) => s.doc?.labels);
 
 /** Pull the catalog (`effect.describe`), then the groups + thumbnails. */
 export async function loadCatalog() {
@@ -175,11 +193,13 @@ export function deleteGroup(id: string) {
   });
 }
 
-/** Fold a group, or one of the fixed sections (`new` / `builtin`). */
+/** Fold a group, or one of the fixed sections (`new` / `builtin`, `gen-…` on the Generators tab). */
 export function toggleGroup(id: string) {
   edit((d) => {
     if (id === 'new') d.newCollapsed = !d.newCollapsed;
     else if (id === 'builtin') d.builtinCollapsed = !d.builtinCollapsed;
+    else if (id === 'gen-new') d.genNewCollapsed = !d.genNewCollapsed;
+    else if (id === 'gen-builtin') d.genBuiltinCollapsed = !d.genBuiltinCollapsed;
     else {
       const g = d.groups.find((x) => x.id === id);
       if (g) g.collapsed = !g.collapsed;
@@ -218,14 +238,6 @@ export function groupOf(doc: LibraryDoc | null, name: string): string | null {
 
 // ---------- effects ----------
 
-/** What the operator typed → a folder/scene name the engine accepts. */
-export function toEffectId(display: string): string {
-  return display
-    .trim()
-    .replace(/[^A-Za-z0-9-]+/g, '_')
-    .replace(/^_+|_+$/g, '');
-}
-
 function layersUsing(json: string, name: string): string[] {
   return (parseScene(json)?.layers ?? []).filter((b: Layer) => b.effect === name).map((b) => b.id);
 }
@@ -233,40 +245,34 @@ function layersUsing(json: string, name: string): string[] {
 function liveBlock(name: string): boolean {
   const live = layersUsing(useStore.getState().liveSceneJson, name);
   if (!live.length) return false;
-  toast(`${prettify(name)} is playing on LIVE — change it once it's off the wall`, 'warn');
+  toast(`${displayName(name)} is playing on LIVE — change it once it's off the wall`, 'warn');
   return true;
 }
 
-export async function renameEffect(from: string, display: string) {
-  const to = toEffectId(display);
-  if (!to || to === from) return;
-  if (liveBlock(from)) return;
-  try {
-    await effectRename(from, to);
-  } catch (e) {
-    toast(`Rename failed: ${e}`, 'bad');
+/** Give a shader a new display name. Two shaders can't share one: "change the
+ *  burning flame" has to mean one shader to an agent. */
+export function renameEffect(id: string, display: string) {
+  const name = display.trim();
+  if (!name) return;
+  const taken = Object.keys(useStore.getState().catalog).find((o) => o !== id && displayName(o).toLowerCase() === name.toLowerCase());
+  if (taken) {
+    toast(`A shader is already called ${displayName(taken)}`, 'warn');
     return;
   }
-  // Design layers follow the new name (the engine keeps the old one
-  // resolvable until then, so nothing goes dark in between).
-  if (layersUsing(useStore.getState().sceneJson, from).length) {
-    commitSceneMutation((s) => {
-      for (const b of s.layers ?? []) if (b.effect === from) b.effect = to;
-      return s;
-    });
-  }
   edit((d) => {
-    for (const g of d.groups) g.effects = g.effects.map((e) => (e === from ? to : e));
+    if (name === prettify(id)) {
+      if (d.labels) delete d.labels[id];
+    } else {
+      (d.labels ??= {})[id] = name;
+    }
   });
-  void renameGenerators(from, to);
-  await refreshCatalogAndFiles();
 }
 
 export async function deleteEffect(name: string) {
   if (liveBlock(name)) return;
   const used = layersUsing(useStore.getState().sceneJson, name);
   if (used.length) {
-    toast(`${prettify(name)} lights ${used.join(', ')} — give ${used.length === 1 ? 'that layer' : 'those layers'} another effect first`, 'warn');
+    toast(`${displayName(name)} lights ${used.join(', ')} — give ${used.length === 1 ? 'that layer' : 'those layers'} another effect first`, 'warn');
     return;
   }
   let saved: { wgsl: string; descriptor: string | null } | null = null;
@@ -276,6 +282,8 @@ export async function deleteEffect(name: string) {
     // Unreadable source: delete anyway, just without an undo.
   }
   const group = groupOf(useEffectLibrary.getState().doc, name);
+  const label = useEffectLibrary.getState().doc?.labels?.[name];
+  const shown = displayName(name);
   try {
     await effectRemove(name);
   } catch (e) {
@@ -284,19 +292,23 @@ export async function deleteEffect(name: string) {
   }
   edit((d) => {
     for (const g of d.groups) g.effects = g.effects.filter((e) => e !== name);
+    // A later shader with this id must not inherit the name.
+    if (d.labels) delete d.labels[name];
   });
   await refreshCatalogAndFiles();
-  toast(`Deleted ${prettify(name)}`, 'info', {
+  // Only this show's decks: they live per show, and the library is shared.
+  const slots = generatorSlotCount(name);
+  toast(`Deleted ${shown}${slots ? ` · ${slots} deck slot${slots === 1 ? '' : 's'} now say “shader gone”` : ''}`, 'info', {
     action: saved
       ? {
           label: 'Undo',
-          run: () => void restoreEffect(name, saved!, group),
+          run: () => void restoreEffect(name, saved!, group, label),
         }
       : undefined,
   });
 }
 
-async function restoreEffect(name: string, saved: { wgsl: string; descriptor: string | null }, group: string | null) {
+async function restoreEffect(name: string, saved: { wgsl: string; descriptor: string | null }, group: string | null, label?: string) {
   try {
     await effectUpsert(name, saved.wgsl, saved.descriptor ? JSON.parse(saved.descriptor) : null);
   } catch (e) {
@@ -304,6 +316,7 @@ async function restoreEffect(name: string, saved: { wgsl: string; descriptor: st
     return;
   }
   if (group) moveEffect(name, group);
+  if (label) renameEffect(name, label);
   await refreshCatalogAndFiles();
 }
 
@@ -332,7 +345,7 @@ export async function makeSettingsDefault(name: string) {
   const layerId = layerFor(name);
   const layer = parseScene(st.sceneJson)?.layers?.find((b: Layer) => b.id === layerId);
   if (!layer) {
-    toast(`Put ${prettify(name)} on a layer first: the defaults are that layer's dials`, 'warn');
+    toast(`Put ${displayName(name)} on a layer first: the defaults are that layer's dials`, 'warn');
     return;
   }
   const pins = st.overrides.design[layer.id] ?? {};
@@ -351,13 +364,13 @@ export async function makeSettingsDefault(name: string) {
       }
     }
     if (!count) {
-      toast(`${prettify(name)} has no settings to save`, 'warn');
+      toast(`${displayName(name)} has no settings to save`, 'warn');
       return;
     }
     await effectUpsert(name, saved.wgsl, descriptor);
     await refreshCatalogAndFiles();
     const kept = modulated.length ? ` ${modulated.join(', ')} ${modulated.length === 1 ? 'is' : 'are'} modulated: old default kept.` : '';
-    toast(`${prettify(name)} defaults saved.${kept}`, 'ok', {
+    toast(`${displayName(name)} defaults saved.${kept}`, 'ok', {
       action: { label: 'Undo', run: () => void restoreEffect(name, saved, null) },
     });
   } catch (e) {
@@ -369,7 +382,7 @@ export async function makeSettingsDefault(name: string) {
 export async function updateThumbnail(name: string, opts: { quiet?: boolean } = {}): Promise<boolean> {
   const layer = layerFor(name);
   if (!layer) {
-    if (!opts.quiet) toast(`Put ${prettify(name)} on a layer first — the thumbnail is that layer's light`, 'warn');
+    if (!opts.quiet) toast(`Put ${displayName(name)} on a layer first — the thumbnail is that layer's light`, 'warn');
     return false;
   }
   try {

@@ -16,7 +16,7 @@
 // click it (or "Relink missing" in the project menu) to find it again (D3).
 //
 // Finder files dropped on a row (or a slot of it) import there: anything not
-// playable converts to HAP beside its source, a batch fills consecutive slots.
+// playable converts to a clip beside its source, a batch fills consecutive slots.
 // The slot shows "converting" until its file lands. Right-click a slot for the
 // clip's own settings (`ClipSettingsPanel.tsx`). A row's ✦ tile adds a generator:
 // a slot running a shader that makes its own picture, played like any clip.
@@ -54,7 +54,7 @@ import {
 } from '../state/decks';
 import { showName, useHub, useJobsFeed } from '../state/hub';
 import { getMask, useMaskVersion } from '../state/masks';
-import { useEffectLibrary } from '../state/effectLibrary';
+import { displayName, useEffectLibrary, useEffectNames } from '../state/effectLibrary';
 import { groupTarget, hueForIndex, needsClip, prettify, regionName, targetGroup, targetName } from '../state/scene';
 import { useStore } from '../state/store';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
@@ -71,13 +71,13 @@ let incomingDrag: LibraryItem | null = null;
 
 /** Drop a dragged slot or incoming render on a row, or at a slot of it. */
 /** The Design room's handler for an effect card dropped on a row. Elsewhere rows take no effects. */
-const EffectDrop = createContext<((target: string, effect: string) => void) | null>(null);
+const EffectDrop = createContext<((target: string, effect: string, at?: number) => void) | null>(null);
 
 function useSlotDrop(row: string, at?: number) {
   const onEffect = useContext(EffectDrop);
   return usePathDrop(
     (paths) => {
-      if (paths[0].startsWith(EFFECT_DRAG)) onEffect?.(row, paths[0].slice(EFFECT_DRAG.length));
+      if (paths[0].startsWith(EFFECT_DRAG)) onEffect?.(row, paths[0].slice(EFFECT_DRAG.length), at);
       else if (incomingDrag) addToDeck([incomingDrag], row, at);
       else moveSlot(paths[0], row, at);
     },
@@ -147,7 +147,7 @@ export function ClipGrid({
   header: RowHeader;
   after?: React.ReactNode;
   /** An effect card was dropped on a row (or a slot on it). */
-  onEffectDrop?: (target: string, effect: string) => void;
+  onEffectDrop?: (target: string, effect: string, at?: number) => void;
   /** Show a deck tab's ✕. Off in Live: no one-slip way to lose a deck mid-set. */
   canDeleteDecks?: boolean;
 }) {
@@ -242,7 +242,7 @@ function useSlotInfo(doc: ReturnType<typeof useDecks.getState>['doc']): Record<s
         ss.forEach((s) => {
           if (!s || s.generator) return;
           paths.add(s.path);
-          // The source's thumbnail stands in until its HAP lands.
+          // The source's thumbnail stands in until its clip lands.
           if (s.source) paths.add(s.source);
         })
       )
@@ -509,13 +509,14 @@ export function TargetGlyph({ row, pack, big }: { row: Row; pack: PackInfo | nul
 /** Add a generator to a row: any shader that makes its own picture. */
 function AddGenerator({ row }: { row: string }) {
   const catalog = useStore((s) => s.catalog);
+  useEffectNames();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const names = Object.keys(catalog)
     .filter((n) => !needsClip(catalog[n]))
-    .sort((a, b) => (catalog[a].kind === catalog[b].kind ? a.localeCompare(b) : catalog[a].kind === 'user' ? -1 : 1));
+    .sort((a, b) => (catalog[a].kind === catalog[b].kind ? displayName(a).localeCompare(displayName(b)) : catalog[a].kind === 'user' ? -1 : 1));
   const items: MenuItem[] = [
     { heading: 'Add a generator' },
-    ...names.map((n) => ({ label: prettify(n), title: catalog[n].description, onClick: () => void addGenerator(n, row) })),
+    ...names.map((n) => ({ label: displayName(n), title: catalog[n].description, onClick: () => void addGenerator(n, row) })),
   ];
   return (
     <>
@@ -575,9 +576,10 @@ function SlotTile({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const generator = slot.generator ?? null;
+  useEffectNames();
   const generatorThumb = useEffectLibrary((s) => (generator ? s.thumbs[generator] : undefined));
   const effectGone = useStore((s) => generator != null && !s.catalog[generator]);
-  const name = generator ? `✦ ${prettify(generator)}` : info?.name ?? slot.path.split('/').pop();
+  const name = generator ? displayName(generator) : info?.name ?? slot.path.split('/').pop();
   // A job that just finished counts until the deck poll (2 s) sees its file.
   const justDone = conversion?.status === 'done' && Date.now() / 1000 - (conversion.ended ?? 0) < 5;
   const converting = missing && (conversion?.status === 'running' || conversion?.status === 'queued' || justDone);
@@ -591,13 +593,13 @@ function SlotTile({
   const speed = slot.settings?.rate;
   const title = [
     name,
-    generator ? (effectGone ? 'THIS SHADER IS NO LONGER IN THE SHOW' : 'Generator: a shader, no file on disk') : null,
+    generator ? (effectGone ? 'THIS SHADER IS NO LONGER IN THE LIBRARY' : 'Generator: a live shader, so the agent can rework its code') : null,
     [info?.tool, info?.created?.replace('T', ' ').slice(0, 16), info?.score != null ? `score ${info.score}` : null]
       .filter(Boolean)
       .join(' · ') || null,
     info?.region ? `made for ${targetName(pack, info.region)}` : null,
     converting
-      ? 'Converting to HAP — it lights up when the file lands'
+      ? 'Converting — it lights up when the file lands'
       : failed
       ? `CONVERSION FAILED: ${conversion?.error ?? conversion?.status} — click to try again`
       : missing
@@ -627,8 +629,8 @@ function SlotTile({
         })
       }
       onClick={() => {
-        if (effectGone) return toast(`${prettify(generator!)} is no longer in this show`, 'warn');
-        if (converting) return toast('Still converting to HAP', 'info');
+        if (effectGone) return toast(`${displayName(generator!)} is no longer in the library`, 'warn');
+        if (converting) return toast('Still converting', 'info');
         if (failed) return void retryConversion(slot.source!);
         if (missing) return void relinkMissing();
         if (!target) return toast(`Drag this ${generator ? 'generator' : 'clip'} onto a region or group row first`, 'warn');
@@ -656,6 +658,8 @@ function SlotTile({
           ? 'border-amber/70 border-dashed'
           : onDesign
           ? 'border-design shadow-[0_0_10px_rgb(var(--design)/0.45)]'
+          : generator
+          ? 'border-accent-violet/35 hover:border-accent-violet/70'
           : 'border-line hover:border-line2')
       }
     >
@@ -700,11 +704,14 @@ function SlotTile({
           removeSlot(slot.path);
         }}
         className="absolute top-0 right-0 w-4 h-4 text-[10px] leading-none bg-black/70 text-fg3 hidden group-hover:block hover:text-bad"
-        title={generator ? 'Remove from this deck (the shader stays in the show)' : 'Remove from this deck (the file stays in the library)'}
+        title={generator ? 'Remove from this deck (the shader stays under Generators; these dials go with the slot)' : 'Remove from this deck (the file stays in the library)'}
       >
         ✕
       </button>
-      <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate">{name}</span>
+      <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate">
+        {generator && <span className="text-accent-violet">✦ </span>}
+        {name}
+      </span>
     </div>
     {menu && generator && (
       <ContextMenu x={menu.x} y={menu.y} items={[{ label: 'Duplicate', title: 'Another slot with the same dials, to tune as a second look', onClick: () => void duplicateGenerator(slot.path) }]} onClose={() => setMenu(null)} />

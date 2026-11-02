@@ -52,6 +52,16 @@ def _textureflow_spec_at_start() -> None:
     tf_spec.refresh_in_background()
 
 
+def _ffmpeg_at_start() -> None:
+    """Say in the hub log when this machine's ffmpeg can't do clips properly."""
+    from wzrd.clips import ffmpeg_problems
+
+    from ._log import _emit
+
+    for problem in ffmpeg_problems():
+        _emit(f"⚠ {problem}")
+
+
 def main() -> None:
     _load_dotenv()
 
@@ -74,6 +84,7 @@ def main() -> None:
     from .server import mcp
 
     _textureflow_spec_at_start()
+    _ffmpeg_at_start()
 
     if args.stdio:
         # Desktop owns the process and speaks JSON-RPC over our stdout, so

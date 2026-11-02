@@ -1,6 +1,7 @@
-// The inspector's effect cards — effects that change a clip; shaders that make
-// their own picture are generators and live in the deck (`needsClip`). Structured: a "New" section (effects
-// no group lists yet — where agent-authored shaders land), the operator's
+// The curated shader cards, one component for two tabs. `kind` says which: "effects" (the inspector, shaders
+// that change a clip) or "generators" (`GeneratorPanel.tsx`, shaders that make their own picture). What a shader
+// declares decides its tab (`needsClip`), so nothing files it by hand. Structured: a "New" section (shaders
+// no group lists yet — where agent-authored ones land), the operator's
 // named, foldable groups, then the unfiled built-ins. Right-click a card for
 // Rename / Update thumbnail / Make current settings default / Move to / Delete, a group header for Rename /
 // Delete. Cards drag within and between sections, onto "+ Group" to start one, or
@@ -15,6 +16,7 @@ import {
   createGroup,
   deleteEffect,
   deleteGroup,
+  displayName,
   groupOf,
   layerFor,
   makeSettingsDefault,
@@ -35,7 +37,7 @@ import { Btn } from '../ui/primitives';
 type Section = { id: string; name: string; effects: string[]; collapsed: boolean; fixed: boolean; accent?: boolean };
 type Menu = { x: number; y: number; items: MenuItem[] };
 
-export function EffectPicker({ current, onPick }: { current: string | null; onPick: (name: string) => void }) {
+export function EffectPicker({ current, onPick, kind = 'effects' }: { current: string | null; onPick: (name: string) => void; kind?: 'effects' | 'generators' }) {
   const catalog = useStore((s) => s.catalog);
   const doc = useEffectLibrary((s) => s.doc);
   const thumbs = useEffectLibrary((s) => s.thumbs);
@@ -45,8 +47,10 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
   const [query, setQuery] = useState('');
   const closeMenu = useCallback(() => setMenu(null), []);
   const needsClip = (name: string) => effectNeedsClip(catalog[name]);
-  // A layer already running a generator keeps its card, so it can be seen and turned off.
-  const shown = (name: string) => needsClip(name) || name === current;
+  const generators = kind === 'generators';
+  const noun = generators ? 'generator' : 'effect';
+  // On the Effects tab, a layer already running a generator keeps its card, so it can be seen and turned off.
+  const shown = (name: string) => (generators ? !needsClip(name) : needsClip(name) || name === current);
 
   // Effects get measured in the background, so catch their cost cues as they land.
   const unmeasured = Object.values(catalog).some((e) => e.kind === 'user' && !e.costBand);
@@ -60,10 +64,10 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
   const unfiled = (kind: 'user' | 'builtin') =>
     Object.keys(catalog)
       .filter((n) => catalog[n].kind === kind && !filed.has(n) && shown(n))
-      .sort((a, b) => a.localeCompare(b));
+      .sort((a, b) => displayName(a).localeCompare(displayName(b)));
   const sections: Section[] = [
-    { id: 'new', name: 'New', effects: unfiled('user'), collapsed: !!doc?.newCollapsed, fixed: true, accent: true },
-    // A group holding only generators (they play from the deck) would read as empty.
+    { id: generators ? 'gen-new' : 'new', name: 'New', effects: unfiled('user'), collapsed: !!(generators ? doc?.genNewCollapsed : doc?.newCollapsed), fixed: true, accent: true },
+    // Groups aren't typed: one shows on a tab if it holds a card of that tab, or nothing yet.
     ...(doc?.groups ?? [])
       .map((g) => ({
         id: g.id,
@@ -74,7 +78,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
         hidden: g.effects.length > 0 && !g.effects.some((n) => catalog[n] && shown(n)),
       }))
       .filter((g) => !g.hidden),
-    { id: 'builtin', name: 'Built-in', effects: unfiled('builtin'), collapsed: !!doc?.builtinCollapsed, fixed: true },
+    { id: generators ? 'gen-builtin' : 'builtin', name: 'Built-in', effects: unfiled('builtin'), collapsed: !!(generators ? doc?.genBuiltinCollapsed : doc?.builtinCollapsed), fixed: true },
   ].filter((s) => !s.fixed || s.effects.length > 0);
   // The reference a dropped group is put in front of must be a group of the doc, shown or not.
   const groupOrder = doc?.groups.map((g) => g.id) ?? [];
@@ -88,6 +92,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
             const inputs = catalog[name]?.inputs ?? [];
             return {
               name,
+              label: displayName(name),
               section: s.name,
               dials: inputs.filter((i) => i.type !== 'image').map((i) => i.name),
               description: catalog[name]?.description,
@@ -135,7 +140,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
       'separator'
     );
     items.push({ heading: 'Move to' });
-    for (const g of doc?.groups ?? []) items.push({ label: g.name, checked: at === g.id, onClick: () => moveEffect(name, g.id) });
+    for (const g of sections.filter((s) => !s.fixed)) items.push({ label: g.name, checked: at === g.id, onClick: () => moveEffect(name, g.id) });
     if (at) items.push({ label: user ? 'New (unsorted)' : 'Built-in', onClick: () => moveEffect(name, null) });
     items.push({ label: 'New group…', onClick: () => newGroupWith(name) });
     if (user) items.push('separator', { label: 'Delete', danger: true, onClick: () => void deleteEffect(name) });
@@ -153,7 +158,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
         {
           label: 'Delete group',
           danger: true,
-          title: 'Its effects move back to New',
+          title: 'Its shaders move back to New',
           onClick: () => deleteGroup(s.id),
         },
       ],
@@ -171,12 +176,21 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
       costBand={catalog[name]?.costBand}
       costMs={catalog[name]?.costMs}
       active={current === name}
+      clickHint={
+        generators
+          ? current === name
+            ? 'Click to stop · '
+            : 'Click: play on the picked row · drag onto a row to add it there · '
+          : current === name
+            ? 'Click to turn off · '
+            : ''
+      }
       renaming={renamingEffect === name}
       onPick={() => onPick(name)}
       onMenu={(e) => cardMenu(e, name)}
       onRenamed={(v) => {
         setRenamingEffect(null);
-        if (v) void renameEffect(name, v);
+        if (v) renameEffect(name, v);
       }}
     />
   );
@@ -192,7 +206,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
             autoCorrect="off"
             autoCapitalize="off"
             placeholder="Search name, look, dial…"
-            aria-label="Search effects"
+            aria-label={`Search ${noun}s`}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape' && query) {
@@ -216,14 +230,14 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
             </button>
           )}
         </div>
-        <NewGroupButton onNew={newGroupWith} />
+        <NewGroupButton onNew={newGroupWith} noun={noun} />
       </div>
       {searching && (
         <div className="grid grid-cols-2 gap-1.5 pb-1">
           {hits.map(card)}
           {hits.length === 0 && (
             <div className="col-span-2 rounded-md border border-dashed border-line px-2 py-2 text-[10px] text-fg4">
-              No effect matches “{query.trim()}”
+              No {noun} matches “{query.trim()}”
             </div>
           )}
         </div>
@@ -256,7 +270,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
             )}
             <span className="text-[10px] text-fg4">{s.effects.length}</span>
             {s.collapsed && current && s.effects.includes(current) && (
-              <span className="h-1.5 w-1.5 rounded-full bg-design" title={`${prettify(current)} is in here`} />
+              <span className="h-1.5 w-1.5 rounded-full bg-design" title={`${displayName(current)} is in here`} />
             )}
           </div>
           {!s.collapsed && (
@@ -264,7 +278,7 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
               {s.effects.map(card)}
               {s.effects.length === 0 && (
                 <div className="col-span-2 rounded-md border border-dashed border-line px-2 py-2 text-[10px] text-fg4">
-                  Empty — drag an effect here, or right-click one → Move to
+                  Empty — drag a{generators ? ' generator' : 'n effect'} here, or right-click one → Move to
                 </div>
               )}
             </div>
@@ -277,14 +291,14 @@ export function EffectPicker({ current, onPick }: { current: string | null; onPi
 }
 
 /** "+ Group": click for an empty group, or drop a card on it to start one with that card. */
-function NewGroupButton({ onNew }: { onNew: (name?: string) => void }) {
+function NewGroupButton({ onNew, noun }: { onNew: (name?: string) => void; noun: string }) {
   const { dropProps, hovering } = usePathDrop(
     (paths) => onNew(paths[0].slice(EFFECT_DRAG.length)),
     (paths) => paths.filter((p) => p.startsWith(EFFECT_DRAG))
   );
   return (
     <div {...dropProps} className={'shrink-0 rounded ' + (hovering ? 'ring-1 ring-design bg-design/10' : '')}>
-      <Btn size="xs" tone="ghost" onClick={() => onNew()} title="New group. Or drop an effect here to start a group with it">
+      <Btn size="xs" tone="ghost" onClick={() => onNew()} title={`New group. Or drop a ${noun} here to start a group with it`}>
         + Group
       </Btn>
     </div>
@@ -366,6 +380,7 @@ function EffectCard({
   costBand,
   costMs,
   active,
+  clickHint,
   renaming,
   onPick,
   onMenu,
@@ -379,6 +394,7 @@ function EffectCard({
   costBand?: CostBand;
   costMs?: number;
   active: boolean;
+  clickHint: string;
   renaming: boolean;
   onPick: () => void;
   onMenu: (e: React.MouseEvent) => void;
@@ -391,12 +407,12 @@ function EffectCard({
       data-fx={name}
       onPointerDown={(e) => {
         if (renaming) return;
-        startPathDrag(e, () => ({ paths: [EFFECT_DRAG + name], thumb: null, url: thumb, label: prettify(name) }));
+        startPathDrag(e, () => ({ paths: [EFFECT_DRAG + name], thumb: null, url: thumb, label: displayName(name) }));
       }}
       onClick={() => !renaming && onPick()}
       onKeyDown={(e) => !renaming && (e.key === 'Enter' || e.key === ' ') && onPick()}
       onContextMenu={onMenu}
-      title={(description ? description + '\n\n' : '') + (active ? 'Click to turn off · ' : '') + 'Right-click: rename, thumbnail, defaults, move, delete'}
+      title={(description ? description + '\n\n' : '') + (displayName(name) === prettify(name) ? '' : `Id: ${name}\n`) + clickHint + 'Right-click: rename, thumbnail, defaults, move, delete'}
       className={
         'h-12 rounded-md border pl-1 pr-2 text-left flex items-center gap-2 cursor-pointer min-w-0 select-none ' +
         (active ? 'border-design bg-design/10' : 'border-line bg-panel2 hover:border-line2')
@@ -409,11 +425,11 @@ function EffectCard({
       )}
       <div className="flex min-w-0 flex-1 flex-col justify-center">
         {renaming ? (
-          <RenameInput value={prettify(name)} onDone={onRenamed} className="text-[12px] font-medium" />
+          <RenameInput value={displayName(name)} onDone={onRenamed} className="text-[12px] font-medium" />
         ) : (
           <span className="flex items-center gap-1 min-w-0">
             <CostDot band={costBand} ms={costMs} />
-            <span className="text-[12px] font-medium truncate">{prettify(name)}</span>
+            <span className="text-[12px] font-medium truncate">{displayName(name)}</span>
           </span>
         )}
         <span className="text-[9px] text-fg3 truncate" title={needsClip ? 'Processes a clip: shows nothing without one' : undefined}>

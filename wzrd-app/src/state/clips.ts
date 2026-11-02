@@ -61,6 +61,12 @@ export const generatorPath = (id: string) => GENERATOR_PATH + id;
 export const generatorLayerId = (path: string) => GENERATOR_LAYER + path.slice(GENERATOR_PATH.length);
 const generatorPathOf = (layerId: string) => GENERATOR_PATH + layerId.slice(GENERATOR_LAYER.length);
 
+/** The generator `target` plays in this scene, if any. */
+export function generatorOn(layers: Layer[], target: string): { path: string; effect: string } | null {
+  const b = layers.find((x) => isGeneratorLayer(x.id) && targetOfSelect(x.select) === target);
+  return b && typeof b.effect === 'string' ? { path: generatorPathOf(b.id), effect: b.effect } : null;
+}
+
 /** Absolute form of a layer's `image.clip` (C5 paths may still be relative to
  *  the scene dir in older scenes). Slots are always absolute. */
 function absClip(clip: string): string {

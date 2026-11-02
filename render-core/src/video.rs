@@ -1,21 +1,21 @@
 //! Image inputs for effects (gig plan C5, roadmap §5.9): the texture behind
 //! a layer's `image` param, sampled in WGSL via `sample_image(uv)`.
 //!
-//! Two sources: a **still** (PNG/JPEG, uploaded once) and a **HAP clip**
-//! (`.mov`, decoded on its own thread). A source is opened once per (plan,
+//! Two sources: a **still** (PNG/JPEG, uploaded once) and a **clip** (a HAP or
+//! DXV3 DXT1 `.mov`, decoded on its own thread). A source is opened once per (plan,
 //! layer) at plan build and owned by the plan, so it travels with the
 //! plan through the §2.6 promote pointer swap — a clip never reopens or
 //! jumps at TAKE — and a rebuild of the same leg hands it on to the new
 //! plan (`compositor::Carry::Replace`), so a scene edit never reopens it
 //! either. A clip opens with the frame at its playhead already in the
 //! texture, so even a fresh one never shows black or frame 0 first.
-//! Opening never fails the plan: a missing, unreadable or non-HAP file
+//! Opening never fails the plan: a missing, unreadable or unsupported file
 //! becomes a per-layer warning and that layer samples transparent
 //! black.
 //!
 //! **The staging-ring invariant (§5.9).** Each clip stream owns a ring of
 //! [`RING_SLOTS`] `MAP_WRITE` staging buffers. Its decode thread does all
-//! disk I/O, snappy and row padding, writing straight into a mapped slot,
+//! disk I/O, unpacking and row padding, writing straight into a mapped slot,
 //! then unmaps it and reports `ready{slot, frame}` over a channel. The
 //! render thread's only contact with video is one `copy_buffer_to_texture`
 //! per stream per new frame, plus re-mapping consumed slots after submit
@@ -24,8 +24,8 @@
 //!
 //! **Playhead (C5):** `(leg transport seconds × rate + offset) rem_euclid
 //! duration` — the offset (owned by the plan) only moves when a rate edit
-//! needs the position held continuous. HAP is all-intra, so any frame is a
-//! free seek. A [`ClipWindow`] (trim + bounce) maps that playhead into part
+//! needs the position held continuous. HAP and DXV are all-intra, so any
+//! frame is a free seek. A [`ClipWindow`] (trim + bounce) maps that playhead into part
 //! of the clip; frame arithmetic then wraps inside the window, so its seam
 //! prefetches and presents like the end of a whole clip.
 
@@ -39,6 +39,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use wgpu::util::DeviceExt;
 
+use crate::dxv;
 use crate::gpu::{GpuContext, ImageEncoding};
 use crate::perf::{ClipStats, ThreadCpu};
 
@@ -110,7 +111,7 @@ enum SourceKind {
 }
 
 impl ImageSource {
-    /// Open `path` by extension: `.mov` → HAP clip stream, `.png`/`.jpg` →
+    /// Open `path` by extension: `.mov` → clip stream, `.png`/`.jpg` →
     /// still. A clip starts with the frame at `playhead_sec` in its texture.
     pub fn open(gpu: &GpuContext, path: &Path, playhead_sec: f64, window: ClipWindow) -> Result<Self> {
         Self::open_with(OpenGpu::of(gpu), path, playhead_sec, window)
@@ -170,7 +171,7 @@ impl ImageSource {
             "png" | "jpg" | "jpeg" => open_still(gpu, path),
             "mov" => open_clip(gpu, path, playhead_sec, window),
             other => bail!(
-                "unsupported image input {:?} (extension {other:?}; expected a HAP .mov, \
+                "unsupported image input {:?} (extension {other:?}; expected a HAP or DXV .mov, \
                  or a .png / .jpg still)",
                 path.display().to_string()
             ),
@@ -204,6 +205,15 @@ impl ImageSource {
                 let (lo, hi) = window.frames(&c.info);
                 near_playhead(cur, c.info.frame_at(playhead_sec), hi - lo, step_sec * c.info.fps())
             }),
+        }
+    }
+
+    /// The texture holds a frame of this source (any frame, not necessarily
+    /// the playhead's): safe to sample without a colour cast.
+    pub fn has_frame(&self) -> bool {
+        match &self.kind {
+            SourceKind::Still { .. } => true,
+            SourceKind::Clip(c) => c.current.is_some(),
         }
     }
 
@@ -331,7 +341,7 @@ fn open_still(gpu: OpenGpu<'_>, path: &Path) -> Result<ImageSource> {
 // MOV / ISO-BMFF sample table
 // ---------------------------------------------------------------------------
 
-/// One video sample (= one HAP frame) in the file.
+/// One video sample (= one frame) in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {
     pub offset: u64,
@@ -341,7 +351,7 @@ pub struct Sample {
 }
 
 /// What the engine needs from a clip's container: codec, size and where
-/// every frame lives. Edit lists are ignored (a HAP transcode has none that
+/// every frame lives. Edit lists are ignored (a clip transcode has none that
 /// matter; the clip loops over its full sample table).
 #[derive(Debug, Clone)]
 pub struct ClipInfo {
@@ -374,6 +384,29 @@ impl ClipInfo {
         // Last sample whose start ≤ ticks.
         let i = self.samples.partition_point(|s| s.start <= ticks);
         (i.saturating_sub(1)).min(n - 1) as u32
+    }
+
+    fn is_dxv(&self) -> bool {
+        &self.fourcc == DXV_FOURCC
+    }
+
+    /// Blocks per row in a decoded frame: DXV stores `ceil16(w) / 4`, whatever
+    /// it shows; a HAP's rows are its width.
+    pub fn source_blocks_wide(&self) -> u32 {
+        if self.is_dxv() {
+            dxv::blocks_wide(self.width)
+        } else {
+            self.width / 4
+        }
+    }
+
+    /// Block rows in a decoded frame.
+    fn source_block_rows(&self) -> u32 {
+        if self.is_dxv() {
+            dxv::blocks_high(self.height)
+        } else {
+            self.height / 4
+        }
     }
 }
 
@@ -578,12 +611,16 @@ fn parse_video_track(mdia: &[u8]) -> Result<ClipInfo> {
 }
 
 // ---------------------------------------------------------------------------
-// HAP frames
+// Clip frames
 // ---------------------------------------------------------------------------
 
-/// The BC texture layouts HAP frames carry (spec "texture format" nibble).
+/// DXV3's sample-entry fourcc (`dxv.rs` reads its frames).
+const DXV_FOURCC: &[u8; 4] = b"DXD3";
+
+/// The BC texture layouts clip frames carry (HAP spec "texture format" nibble;
+/// a playable DXV is always BC1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HapFormat {
+pub enum BlockFormat {
     /// `Hap1` — RGB DXT1.
     Bc1,
     /// `Hap5` — RGBA DXT5 (HAP Alpha).
@@ -592,18 +629,18 @@ pub enum HapFormat {
     Bc3YCoCg,
 }
 
-impl HapFormat {
+impl BlockFormat {
     fn from_fourcc(f: &[u8; 4]) -> Result<Self> {
         Ok(match f {
-            b"Hap1" => HapFormat::Bc1,
-            b"Hap5" => HapFormat::Bc3,
-            b"HapY" => HapFormat::Bc3YCoCg,
+            b"Hap1" | DXV_FOURCC => BlockFormat::Bc1,
+            b"Hap5" => BlockFormat::Bc3,
+            b"HapY" => BlockFormat::Bc3YCoCg,
             b"HapM" | b"HapA" | b"Hap7" => bail!(
                 "HAP variant {:?} is not supported (use plain HAP or HAP Q)",
                 String::from_utf8_lossy(f)
             ),
             other => bail!(
-                "codec {:?} is not HAP — transcode with ffmpeg `-c:v hap` (the MCP `to_hap` tool)",
+                "codec {:?} is not HAP or DXV — make it playable first (the MCP `to_hap` tool)",
                 String::from_utf8_lossy(other)
             ),
         })
@@ -611,9 +648,9 @@ impl HapFormat {
 
     fn from_nibble(n: u8) -> Option<Self> {
         match n {
-            0xB => Some(HapFormat::Bc1),
-            0xE => Some(HapFormat::Bc3),
-            0xF => Some(HapFormat::Bc3YCoCg),
+            0xB => Some(BlockFormat::Bc1),
+            0xE => Some(BlockFormat::Bc3),
+            0xF => Some(BlockFormat::Bc3YCoCg),
             _ => None,
         }
     }
@@ -621,25 +658,25 @@ impl HapFormat {
     /// Bytes per 4×4 block.
     pub fn block_bytes(self) -> u32 {
         match self {
-            HapFormat::Bc1 => 8,
-            HapFormat::Bc3 | HapFormat::Bc3YCoCg => 16,
+            BlockFormat::Bc1 => 8,
+            BlockFormat::Bc3 | BlockFormat::Bc3YCoCg => 16,
         }
     }
 
     fn texture_format(self) -> wgpu::TextureFormat {
         match self {
             // sRGB-encoded colour → the format decodes to linear on sample.
-            HapFormat::Bc1 => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
-            HapFormat::Bc3 => wgpu::TextureFormat::Bc3RgbaUnormSrgb,
+            BlockFormat::Bc1 => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+            BlockFormat::Bc3 => wgpu::TextureFormat::Bc3RgbaUnormSrgb,
             // YCoCg isn't colour yet — raw channels; `sample_image`
             // converts, then decodes sRGB itself.
-            HapFormat::Bc3YCoCg => wgpu::TextureFormat::Bc3RgbaUnorm,
+            BlockFormat::Bc3YCoCg => wgpu::TextureFormat::Bc3RgbaUnorm,
         }
     }
 
     fn encoding(self) -> ImageEncoding {
         match self {
-            HapFormat::Bc3YCoCg => ImageEncoding::YCoCg,
+            BlockFormat::Bc3YCoCg => ImageEncoding::YCoCg,
             _ => ImageEncoding::Rgba,
         }
     }
@@ -666,13 +703,21 @@ fn section(data: &[u8]) -> Result<(usize, usize, u8)> {
     Ok((start, size, kind))
 }
 
-/// Decode one HAP frame into raw BC blocks (`out` is resized to fit).
-/// Returns the frame's texture format; the caller checks it against the
+/// Decode one frame of `info`'s clip into raw BC blocks (`out` is resized to
+/// fit). Returns the frame's texture format; the caller checks it against the
 /// clip's and the byte count against the clip size.
-pub fn decode_hap_frame(frame: &[u8], out: &mut Vec<u8>) -> Result<HapFormat> {
+pub fn decode_frame(info: &ClipInfo, frame: &[u8], out: &mut Vec<u8>) -> Result<BlockFormat> {
+    if info.is_dxv() {
+        dxv::decode_frame(frame, info.width, info.height, out)?;
+        return Ok(BlockFormat::Bc1);
+    }
+    decode_hap(frame, out)
+}
+
+fn decode_hap(frame: &[u8], out: &mut Vec<u8>) -> Result<BlockFormat> {
     let (start, size, kind) = section(frame)?;
     let payload = &frame[start..start + size];
-    let format = HapFormat::from_nibble(kind & 0x0F)
+    let format = BlockFormat::from_nibble(kind & 0x0F)
         .ok_or_else(|| anyhow!("unsupported HAP texture format 0x{:X}", kind & 0x0F))?;
     match kind >> 4 {
         0xA => {
@@ -806,17 +851,52 @@ struct Ready {
     frame: u32,
 }
 
-/// Geometry of one staged frame: BC block rows padded to the copy pitch.
-#[derive(Debug, Clone, Copy)]
+/// Geometry of one staged frame: BC block rows padded to the copy pitch. The
+/// decoded frame may hold more than the texture shows (a DXV stores
+/// `ceil16(w) × ceil16(h)`; the texture is its top-left `ceil4(w) × ceil4(h)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Layout {
+    /// Texture size in pixels: multiples of 4.
+    width: u32,
+    height: u32,
     row_bytes: usize,
     padded_row_bytes: usize,
     block_rows: usize,
+    source_row_bytes: usize,
+    source_rows: usize,
 }
 
 impl Layout {
+    fn of(info: &ClipInfo, format: BlockFormat) -> Result<Self> {
+        let (w, h) = (info.width, info.height);
+        if w == 0 || h == 0 {
+            bail!("clip is {w}×{h}");
+        }
+        if !info.is_dxv() && (w % 4 != 0 || h % 4 != 0) {
+            bail!("HAP clip is {w}×{h}; both dimensions must be multiples of 4 (BC blocks)");
+        }
+        let (width, height) = (w.div_ceil(4) * 4, h.div_ceil(4) * 4);
+        let block = format.block_bytes() as usize;
+        let row_bytes = (width / 4) as usize * block;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+        Ok(Self {
+            width,
+            height,
+            row_bytes,
+            padded_row_bytes: row_bytes.div_ceil(align) * align,
+            block_rows: (height / 4) as usize,
+            source_row_bytes: info.source_blocks_wide() as usize * block,
+            source_rows: info.source_block_rows() as usize,
+        })
+    }
+
     fn slot_bytes(&self) -> u64 {
         (self.padded_row_bytes * self.block_rows) as u64
+    }
+
+    /// What a decoded frame must add up to.
+    fn source_bytes(&self) -> usize {
+        self.source_row_bytes * self.source_rows
     }
 }
 
@@ -857,30 +937,21 @@ fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindo
     if !gpu.bc_supported {
         bail!(
             "this GPU adapter has no BC texture compression \
-             (TEXTURE_COMPRESSION_BC), so HAP clips can't play here"
+             (TEXTURE_COMPRESSION_BC), so clips can't play here"
         );
     }
     let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let info = read_clip_info(&mut file).with_context(|| format!("reading {}", path.display()))?;
-    let format = HapFormat::from_fourcc(&info.fourcc)?;
-    let (w, h) = (info.width, info.height);
-    if w == 0 || h == 0 || w % 4 != 0 || h % 4 != 0 {
-        bail!("HAP clip is {w}×{h}; both dimensions must be non-zero multiples of 4 (BC blocks)");
-    }
+    let format = BlockFormat::from_fourcc(&info.fourcc)?;
+    let layout = Layout::of(&info, format)?;
+    let (w, h) = (layout.width, layout.height);
     let max = gpu.device.limits().max_texture_dimension_2d;
     if w > max || h > max {
-        bail!("HAP clip is {w}×{h}, above the GPU's {max} px texture limit");
+        bail!("clip is {w}×{h}, above the GPU's {max} px texture limit");
     }
-    let row_bytes = (w / 4 * format.block_bytes()) as usize;
-    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
-    let layout = Layout {
-        row_bytes,
-        padded_row_bytes: row_bytes.div_ceil(align) * align,
-        block_rows: (h / 4) as usize,
-    };
 
     // Decode the playhead frame here, synchronously: a file that isn't
-    // really HAP (or is corrupt) fails the open with a named error instead
+    // what it says (or is corrupt) fails the open with a named error instead
     // of playing black forever, and the texture starts on the right frame —
     // no black first frame, no flash of frame 0 before the decoder lands.
     let start = info.frame_at(window.map(playhead_sec, info.duration_sec()));
@@ -889,16 +960,18 @@ fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindo
     read_at(&file, first.offset, &mut raw)
         .with_context(|| format!("reading frame {start} of {}", path.display()))?;
     let mut blocks = Vec::new();
-    let got = decode_hap_frame(&raw, &mut blocks)
+    let got = decode_frame(&info, &raw, &mut blocks)
         .with_context(|| format!("decoding frame {start} of {}", path.display()))?;
     if got != format {
         bail!("frame {start} is {got:?} but the track declares {format:?}");
     }
-    if blocks.len() != row_bytes * layout.block_rows {
+    if blocks.len() != layout.source_bytes() {
         bail!(
-            "frame {start} decodes to {} bytes, expected {} for {w}×{h} {format:?}",
+            "frame {start} decodes to {} bytes, expected {} for {}×{} {format:?}",
             blocks.len(),
-            row_bytes * layout.block_rows
+            layout.source_bytes(),
+            info.width,
+            info.height
         );
     }
 
@@ -979,7 +1052,8 @@ fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindo
         .context("spawning clip decode thread")?;
 
     log::info!(
-        "opened HAP clip {label}: {w}×{h} {:?}, {} frames @ {:.2} fps",
+        "opened clip {label}: {w}×{h} {} {:?}, {} frames @ {:.2} fps",
+        String::from_utf8_lossy(&info.fourcc),
         format,
         info.samples.len(),
         info.fps()
@@ -1015,15 +1089,24 @@ fn write_slot(slot: &wgpu::Buffer, blocks: &[u8], layout: Layout) {
         .slice(..)
         .get_mapped_range_mut()
         .expect("staging slot is mapped");
-    if layout.row_bytes == layout.padded_row_bytes {
-        view.slice(..blocks.len()).copy_from_slice(blocks);
-    } else {
-        let rows = view.len() / layout.padded_row_bytes;
-        for (row, src) in blocks.chunks_exact(layout.row_bytes).take(rows).enumerate() {
-            let at = row * layout.padded_row_bytes;
-            view.slice(at..at + layout.row_bytes).copy_from_slice(src);
-        }
+    for (at, len, from) in slot_copies(blocks.len(), layout) {
+        view.slice(at..at + len).copy_from_slice(&blocks[from..from + len]);
     }
+}
+
+/// The `(slot offset, length, source offset)` runs that stage a decoded frame
+/// of `blocks` bytes: one run when the source is exactly the slot, else each
+/// row's prefix from the source stride, stopping at the texture's rows.
+fn slot_copies(blocks: usize, l: Layout) -> impl Iterator<Item = (usize, usize, usize)> {
+    let whole = l.row_bytes == l.padded_row_bytes
+        && l.source_row_bytes == l.row_bytes
+        && l.source_rows == l.block_rows;
+    let (runs, len) = if whole {
+        (1, blocks)
+    } else {
+        (l.block_rows.min(blocks / l.source_row_bytes.max(1)), l.row_bytes)
+    };
+    (0..runs).map(move |row| (row * l.padded_row_bytes, len, row * l.source_row_bytes))
 }
 
 /// `shown` is close enough to `wanted` (frames of an `n`-frame loop) to
@@ -1095,8 +1178,8 @@ impl ClipStream {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::Extent3d {
-                width: self.info.width,
-                height: self.info.height,
+                width: self.layout.width,
+                height: self.layout.height,
                 depth_or_array_layers: 1,
             },
         );
@@ -1223,7 +1306,7 @@ impl ClipStream {
 struct Decoder {
     info: Arc<ClipInfo>,
     file: File,
-    format: HapFormat,
+    format: BlockFormat,
     layout: Layout,
     slots: Arc<Vec<wgpu::Buffer>>,
     want_rx: Receiver<Want>,
@@ -1339,8 +1422,8 @@ impl Decoder {
         let s = self.info.samples[frame as usize];
         self.raw.resize(s.size as usize, 0);
         read_at(&self.file, s.offset, &mut self.raw)?;
-        let got = decode_hap_frame(&self.raw, &mut self.blocks)?;
-        let expected = self.layout.row_bytes * self.layout.block_rows;
+        let got = decode_frame(&self.info, &self.raw, &mut self.blocks)?;
+        let expected = self.layout.source_bytes();
         if got != self.format || self.blocks.len() != expected {
             bail!(
                 "decodes to {got:?} / {} bytes, clip is {:?} / {expected}",
@@ -1369,10 +1452,10 @@ mod tests {
     #[test]
     fn reads_sample_tables_and_decodes_every_variant() {
         for (name, fourcc, format) in [
-            ("hap.mov", b"Hap1", HapFormat::Bc1),
-            ("hap_q.mov", b"HapY", HapFormat::Bc3YCoCg),
-            ("hap_chunks.mov", b"Hap1", HapFormat::Bc1),
-            ("hap_raw.mov", b"Hap1", HapFormat::Bc1),
+            ("hap.mov", b"Hap1", BlockFormat::Bc1),
+            ("hap_q.mov", b"HapY", BlockFormat::Bc3YCoCg),
+            ("hap_chunks.mov", b"Hap1", BlockFormat::Bc1),
+            ("hap_raw.mov", b"Hap1", BlockFormat::Bc1),
         ] {
             let mut f = File::open(fixture(name)).unwrap();
             let info = read_clip_info(&mut f).unwrap();
@@ -1386,7 +1469,7 @@ mod tests {
                 let mut raw = vec![0u8; s.size as usize];
                 f.seek(SeekFrom::Start(s.offset)).unwrap();
                 f.read_exact(&mut raw).unwrap();
-                let got = decode_hap_frame(&raw, &mut blocks).unwrap();
+                let got = decode_frame(&info, &raw, &mut blocks).unwrap();
                 assert_eq!(got, format, "{name}");
                 assert_eq!(blocks.len(), (16 * 8 * format.block_bytes()) as usize, "{name}");
             }
@@ -1404,7 +1487,7 @@ mod tests {
                 f.seek(SeekFrom::Start(s.offset)).unwrap();
                 f.read_exact(&mut raw).unwrap();
                 let mut blocks = Vec::new();
-                decode_hap_frame(&raw, &mut blocks).unwrap();
+                decode_frame(&info, &raw, &mut blocks).unwrap();
                 out.extend(blocks);
             }
             out
@@ -1418,8 +1501,89 @@ mod tests {
     fn non_hap_codec_is_refused_by_name() {
         let mut f = File::open(fixture("h264.mov")).unwrap();
         let info = read_clip_info(&mut f).unwrap();
-        let err = HapFormat::from_fourcc(&info.fourcc).unwrap_err();
+        let err = BlockFormat::from_fourcc(&info.fourcc).unwrap_err();
         assert!(format!("{err}").contains("not HAP"), "{err}");
+    }
+
+    /// Fixtures (ffmpeg ≥ 9.0 only: older versions wrote another layout):
+    /// `ffmpeg -f lavfi -i testsrc2=size=<40x36|128x36>:rate=4:duration=2
+    /// -c:v dxv -format dxt1 <dxv|dxv_fastpath>.mov` — 8 frames each.
+    #[test]
+    fn dxv_frames_decode_to_the_16_aligned_layout() {
+        for (name, w, h, stored_w, stored_h) in [("dxv.mov", 40, 36, 12, 12), ("dxv_fastpath.mov", 128, 36, 32, 12)] {
+            let mut f = File::open(fixture(name)).unwrap();
+            let info = read_clip_info(&mut f).unwrap();
+            assert_eq!(&info.fourcc, b"DXD3", "{name}");
+            assert_eq!((info.width, info.height), (w, h), "{name}");
+            assert_eq!(info.samples.len(), 8, "{name}");
+            assert_eq!(BlockFormat::from_fourcc(&info.fourcc).unwrap(), BlockFormat::Bc1);
+            let mut blocks = Vec::new();
+            for s in &info.samples {
+                let mut raw = vec![0u8; s.size as usize];
+                read_at(&f, s.offset, &mut raw).unwrap();
+                assert_eq!(decode_frame(&info, &raw, &mut blocks).unwrap(), BlockFormat::Bc1, "{name}");
+                assert_eq!(blocks.len(), stored_w * stored_h * 8, "{name}");
+                assert!(blocks.iter().any(|&b| b != 0), "{name}: not vacuous");
+            }
+        }
+    }
+
+    fn dxv_info(width: u32, height: u32) -> ClipInfo {
+        ClipInfo { fourcc: *DXV_FOURCC, width, height, timescale: 30, duration: 30, samples: Vec::new() }
+    }
+
+    /// The `write_slot` trap: 1080p has 3,840-byte rows (already at the copy
+    /// pitch) but 272 stored rows against a 270-row slot, so a whole-frame copy
+    /// would overrun it.
+    #[test]
+    fn staging_crops_a_dxv_and_leaves_a_hap_whole() {
+        let hd = Layout::of(&dxv_info(1920, 1080), BlockFormat::Bc1).unwrap();
+        assert_eq!((hd.width, hd.height, hd.row_bytes, hd.padded_row_bytes), (1920, 1080, 3840, 3840));
+        assert_eq!((hd.source_row_bytes, hd.source_rows, hd.block_rows), (3840, 272, 270));
+        let runs: Vec<_> = slot_copies(hd.source_bytes(), hd).collect();
+        assert_eq!(runs.len(), 270);
+        assert_eq!(runs[269], (269 * 3840, 3840, 269 * 3840));
+        assert!(runs.iter().all(|r| r.0 + r.1 <= hd.slot_bytes() as usize));
+
+        // Both axes unaligned: a stride wider than the row, a shown size
+        // rounded up to 4.
+        let odd = Layout::of(&dxv_info(1186, 666), BlockFormat::Bc1).unwrap();
+        assert_eq!((odd.width, odd.height), (1188, 668));
+        assert_eq!((odd.row_bytes, odd.padded_row_bytes), (2376, 2560));
+        assert_eq!((odd.source_row_bytes, odd.source_rows, odd.block_rows), (2400, 168, 167));
+        let runs: Vec<_> = slot_copies(odd.source_bytes(), odd).collect();
+        assert_eq!(runs.len(), 167);
+        assert_eq!(runs[1], (2560, 2376, 2400));
+        assert!(runs.iter().all(|r| r.2 + r.1 <= odd.source_bytes()));
+
+        // A HAP whose rows are at the pitch stays one copy, byte for byte.
+        let hap = ClipInfo { fourcc: *b"Hap1", ..dxv_info(1920, 1080) };
+        let l = Layout::of(&hap, BlockFormat::Bc1).unwrap();
+        assert_eq!(slot_copies(l.source_bytes(), l).collect::<Vec<_>>(), [(0, l.source_bytes(), 0)]);
+        // A HAP at another pitch: row by row, as before.
+        let hap = ClipInfo { fourcc: *b"Hap1", ..dxv_info(64, 32) };
+        let l = Layout::of(&hap, BlockFormat::Bc1).unwrap();
+        assert_eq!((l.row_bytes, l.padded_row_bytes, l.block_rows), (128, 256, 8));
+        assert_eq!(slot_copies(l.source_bytes(), l).nth(7), Some((7 * 256, 128, 7 * 128)));
+        // Only DXV gets to round up.
+        assert!(Layout::of(&ClipInfo { fourcc: *b"Hap1", ..dxv_info(202, 114) }, BlockFormat::Bc1).is_err());
+    }
+
+    /// Opens and decodes through the real path, both the padded-pitch and the
+    /// `write_slot` fast-path shapes, and reports the texture's size.
+    #[test]
+    fn dxv_clips_open_at_the_rounded_up_size() {
+        let Some(gpu) = crate::compositor::tests::test_gpu() else {
+            eprintln!("no BC-capable adapter — skipping");
+            return;
+        };
+        for (name, size) in [("dxv.mov", (40, 36)), ("dxv_fastpath.mov", (128, 36))] {
+            let source = ImageSource::open(&gpu, &fixture(name), 1.25, ClipWindow::FULL).unwrap();
+            assert_eq!(source.size(), size, "{name}");
+            assert_eq!(source.encoding(), ImageEncoding::Rgba);
+            let SourceKind::Clip(c) = &source.kind else { panic!("clip expected") };
+            assert_eq!(c.current, Some(5), "{name}");
+        }
     }
 
     #[test]

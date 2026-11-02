@@ -1,22 +1,23 @@
 // The modulation editor for one scalar param: the chip on the row (source +
-// shape glyph + rate at a glance) and the popover behind it — a live scope,
-// the source picker (Audio / Clock), shape + rate for clocks, decay for
-// onsets, invert, remove. Everything here is a scene edit → DESIGN only (the
-// caller disables the chip on LIVE).
+// shape glyph + rate at a glance) and the popover behind it — a live scope, the
+// source picker (Audio / Clip / Clock), shape + rate for clocks, decay for hits,
+// invert, remove. It works in both rooms: the actions write to the leg the room
+// plays. The Audio list is whatever the audio server broadcasts (`modSources`).
 //
 // Perf: the scope draws on a canvas from a store subscription + rAF, only
-// while the popover is open — it never re-renders React per telemetry frame
-// and asks for no channel the driven row doesn't already demand (`drivers`).
+// while the popover is open on a driven param — it never re-renders React per
+// telemetry frame and asks for no channel the driven row doesn't already demand
+// (`drivers`).
 
 import { useEffect, useRef } from 'react';
 import {
   FREE_RATES,
   MOD_SHAPES,
-  MOD_SOURCES,
   TEMPO_RATES,
   modPeriod,
   modShapeOf,
   modSourceOf,
+  modSources,
   modulate,
   setModDecay,
   setModRange,
@@ -24,6 +25,7 @@ import {
   setModShape,
   setModTarget,
   type ModShape,
+  type ModSource,
 } from '../state/actions';
 import { groupTarget, isDriver, prettify, regionName } from '../state/scene';
 import { useStore } from '../state/store';
@@ -132,12 +134,8 @@ export function ModChip({
     <button
       onClick={disabled ? undefined : (e) => onClick(e.currentTarget)}
       title={
-        disabled
-          ? driver
-            ? `Driven by ${long}. Change it in the Design room.`
-            : 'Modulation is wired in the Design room.'
-          : driver
-          ? `Driven by ${long} — click to edit or remove`
+        driver
+          ? `Driven by ${long}${disabled ? '' : ' — click to edit or remove'}`
           : 'Make this move: route a kick, a band or a clock shape onto it'
       }
       className={
@@ -189,19 +187,22 @@ export function ModEditor({
   const range: [number, number] = driver && Array.isArray(driver.range) ? [driver.range[0], driver.range[1]] : [0, 1];
   const pick = (id: string) => modulate(layerId, param, id, current, lo, hi);
   const pack = useStore((s) => s.pack);
+  const features = useStore((s) => s.audioFeatures);
+  const sources = modSources(features);
+  const audio = sources.filter((m) => m.group === 'audio');
   const targets = [
     ...(pack?.regions ?? []).map((r) => ({ id: r.id, label: regionName(pack, r.id) })),
     ...(pack?.groups ?? []).map((g) => ({ id: groupTarget(g.id), label: prettify(g.id) })),
   ];
   const fmt = (v: number) => defaultFormat(v, hi - lo || 1);
 
-  const srcBtn = (m: (typeof MOD_SOURCES)[number]) => (
+  const srcBtn = (m: ModSource) => (
     <button
       key={m.id}
       title={m.title}
       onClick={() => pick(m.id)}
       className={
-        'h-7 rounded-md text-[11px] font-medium border ' +
+        'h-7 px-1 truncate rounded-md text-[11px] font-medium border ' +
         (src?.id === m.id ? 'bg-mod text-black border-mod' : 'bg-panel2 border-line text-fg2 hover:border-mod/60 hover:text-fg')
       }
     >
@@ -215,10 +216,12 @@ export function ModEditor({
       {driver && <Scope layerId={layerId} param={param} range={range} />}
 
       <Section label="Audio">
-        <div className="grid grid-cols-3 gap-1">{MOD_SOURCES.filter((m) => m.group === 'audio').map(srcBtn)}</div>
+        <div className="grid grid-cols-3 gap-1">{audio.filter((m) => !m.id.startsWith('feature:')).map(srcBtn)}</div>
+        {/* Whatever else the server sends: wider, its names are longer and only they tell two apart. */}
+        <div className="grid grid-cols-2 gap-1">{audio.filter((m) => m.id.startsWith('feature:')).map(srcBtn)}</div>
       </Section>
       <Section label="Clip">
-        <div className="grid grid-cols-2 gap-1">{MOD_SOURCES.filter((m) => m.group === 'clip').map(srcBtn)}</div>
+        <div className="grid grid-cols-2 gap-1">{sources.filter((m) => m.group === 'clip').map(srcBtn)}</div>
         {driver?.driver === 'clip.energy' && (
           <label className="mt-1 flex items-center gap-1.5 text-[10px] text-fg3">
             on
@@ -238,7 +241,7 @@ export function ModEditor({
         )}
       </Section>
       <Section label="Clock">
-        <div className="grid grid-cols-2 gap-1">{MOD_SOURCES.filter((m) => m.group === 'clock').map(srcBtn)}</div>
+        <div className="grid grid-cols-2 gap-1">{sources.filter((m) => m.group === 'clock').map(srcBtn)}</div>
       </Section>
 
       {shape && (
@@ -280,7 +283,7 @@ export function ModEditor({
         </>
       )}
 
-      {driver?.driver === 'audio.onset' && (
+      {(driver?.driver === 'audio.onset' || (driver?.driver === 'audio.feature' && driver.decay != null)) && (
         <Section label="Decay">
           <Fader
             size="sm"

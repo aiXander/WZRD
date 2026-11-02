@@ -395,6 +395,7 @@ impl ProbeSession {
             frame_buf.as_entire_buffer_binding(),
             layer_buffer.as_entire_buffer_binding(),
             None,
+            None,
         );
         ProbeItem {
             key: spec.key,
@@ -603,6 +604,7 @@ pub fn pessimistic_scalar(
             DriverSpec::ClockTime => 3600.0,
             DriverSpec::AudioBand(_) => 1.0,
             DriverSpec::AudioOnset { .. } => 1.0,
+            DriverSpec::AudioFeature { .. } => 1.0,
             DriverSpec::ClipEnergy(_) => 1.0,
             DriverSpec::UiSlider { name, default } => sliders.get(name).unwrap_or(*default),
         },

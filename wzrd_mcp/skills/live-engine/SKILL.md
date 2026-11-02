@@ -47,6 +47,7 @@ Needs the engine running locally (Tauri shell or headless render-core with
   plays one member at a time (`random_static` = one pick at load, no rate).
 - Drivers: `clock.bars(n)`, `clock.beats(n)`, `clock.phase(rate)`,
   `clock.time`, `audio.band(low|mid|high)`, `audio.onset(band, decay)`,
+  `audio.feature(addr, index, decay)` (any other OSC address the audio server sends),
   `ui.slider(name, default)`, `clip.energy(target, feature)`; or a constant.
   Tempo is the scene's static `transport.bpm`; musical energy comes through
   `audio.*`.
@@ -86,7 +87,7 @@ for the left fabric") to that region.
             "gain": 1.0}}
 ```
 
-- `clip`: a HAP `.mov` (or a `.png`/`.jpg` still) — an absolute path (library
+- `clip`: a HAP or DXV `.mov` (or a `.png`/`.jpg` still) — an absolute path (library
   clips, as `get_scene_context` lists them) or relative to the project folder. Only `.mov` plays as video — an mp4 needs `to_hap` first.
 - `placement`: `"region"` (default) fits the clip into each selected
   region's box — the box the region's clips were rendered for; `"canvas"`
@@ -118,16 +119,36 @@ with `upsert_effect` appears in all of them. Same layer shape,
 
 ## Generators: shaders that make their own picture
 
-An effect with no clip `image` input is a generator. The operator plays one from
-a deck slot like a clip (✦ on a row): slot `{"path": "generator:<id>",
-"generator": "<effect>", "params": {...}}`, its layer `gen_<id>`, one per row
-with the clips. They don't appear in the effect picker. So after writing one,
-tell the operator to add it from the row's ✦, and leave it out of `upsert_layer`
-unless they asked to see it now.
+Every shader is one of two things, and you choose by what it declares; there is
+no other field to set:
+
+| It… | Declare | The operator finds it |
+|---|---|---|
+| changes incoming pixels (kaleido, a colour grade) | `{"name": "image", "type": "image"}`, read with `sample_image(uv)` | **Effects** tab; dark until a clip plays through it |
+| makes its picture from nothing (fire, plasma, a pattern) | no clip input | **Generators** tab, played from a deck slot like a clip |
+
+If the operator's words leave it open, ask what it should do with a clip playing
+under it: reshape the clip means effect; replace it means generator. A generator
+that calls `sample_image` reads transparent, so it can't quietly become an effect.
+`"default": "surface"` is the one in-between: it reads the wall's own photo, needs
+no clip, and counts as a generator (library `surfaceWarp`).
+
+**Id and display name.** A shader's id (`upsert_effect`'s `name`, its folder) never
+changes, and everything links to it. The operator can give it a display name in the
+app and will use that: "make the burning flame slower". The context read lists both,
+`phoenixFire "Burning flame"`, so find the shader by what they said and write through
+the id with `update=True`. A new shader needs its own id: a taken one is refused, so
+choose something specific (`ember_rain`, not `fire`). Never create a new shader to change
+a name; renaming is the operator's, in the app.
+
+A generator in a deck is a slot `{"path": "generator:<id>", "generator": "<effect>",
+"params": {...}}`, its layer `gen_<id>`, one per row with the clips. A new one lands
+in the New section of the Generators tab, so tell the operator it's there, and
+leave it out of `upsert_layer` unless they asked to see it now.
 
 ## Writing a WGSL effect
 
-`upsert_effect(name, wgsl, descriptor)` — the body implements
+`upsert_effect(name, wgsl, descriptor, update=False)` (`update=True` for every write after the first) — the body implements
 `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>` returning premultiplied,
 additive RGBA (black = no light). Available: `state.*` (time, bar/beat phase,
 bpm, audio bands/onsets — already scaled by the operator's audio master),

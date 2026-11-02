@@ -50,7 +50,7 @@ export function Lightbox({
   const m = items[i] as MediaRef | undefined;
   const kind = m ? kindOf(m) : null;
   // HAP / DXV don't decode in a <video>: show the still (Studio's monitor
-  // plays HAP natively).
+  // plays them natively).
   const codec = m?.item?.codec ?? null;
   const webVideo = kind === 'video' && !(codec && /^(hap|dxv)/i.test(codec));
   const [oneToOne, setOneToOne] = useState(false);

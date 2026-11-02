@@ -75,7 +75,7 @@ fn item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "fp": row.get::<_, Option<String>>(5)?,
         "size": row.get::<_, Option<i64>>(6)?,
         "mtime": row.get::<_, Option<f64>>(7)?,
-        "playable": codec.as_deref() == Some("hap") || kind.as_deref() == Some("image"),
+        "playable": matches!(codec.as_deref(), Some("hap" | "dxv")) || kind.as_deref() == Some("image"),
         "kind": kind,
         "codec": codec,
         "w": row.get::<_, Option<i64>>(10)?,

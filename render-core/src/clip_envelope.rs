@@ -1,8 +1,8 @@
-//! Brightness + warmth curves of HAP clips, for the `clip.energy` driver:
+//! Brightness + warmth curves of clips, for the `clip.energy` driver:
 //! one layer's dial follows what another target's clip is showing.
 //!
-//! A curve is scanned once per file on a background thread (from the HAP
-//! blocks' endpoint colours, no GPU, no texture) and cached for the process.
+//! A curve is scanned once per file on a background thread (from the frames'
+//! BC blocks' endpoint colours, no GPU, no texture) and cached for the process.
 //! Reading it is a table lookup at the source layer's playhead, so it can't
 //! drift from what that layer shows, costs nothing per frame, and keeps
 //! working while the source layer is muted (a muted clip doesn't decode).
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{bail, Result};
 
-use crate::video::{decode_hap_frame, read_at, read_clip_info, HapFormat};
+use crate::video::{decode_frame, read_at, read_clip_info, BlockFormat};
 
 /// What a `clip.energy` driver reads off the curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +94,7 @@ pub struct ClipEnvelope {
 
 impl ClipEnvelope {
     /// `feature` at `playhead_sec` of the clip; 0 until the scan lands, or if
-    /// the file can't be scanned (a still, not HAP).
+    /// the file can't be scanned (a still, an unsupported codec).
     pub fn at(&self, feature: ClipFeature, playhead_sec: f64) -> f32 {
         self.curve.get().map_or(0.0, |c| c.at(feature, playhead_sec))
     }
@@ -153,8 +153,8 @@ fn scan(path: &Path) -> Result<Curve> {
     for s in info.samples.iter().step_by(stride) {
         raw.resize(s.size as usize, 0);
         read_at(&file, s.offset, &mut raw)?;
-        let format = decode_hap_frame(&raw, &mut blocks)?;
-        means.push(mean_linear(&blocks, format, (info.width / 4) as usize));
+        let format = decode_frame(&info, &raw, &mut blocks)?;
+        means.push(mean_linear(&blocks, format, info.source_blocks_wide() as usize));
     }
     Ok(curve_from_means(&means, stride as f64 / info.fps().max(1e-3), info.duration_sec().max(1e-3)))
 }
@@ -194,7 +194,7 @@ fn curve_from_means(means: &[[f32; 3]], step_sec: f64, duration_sec: f64) -> Cur
 
 /// Mean linear RGB of a frame's BC blocks, from each sampled block's two
 /// colour endpoints (its texels are mixes of them).
-fn mean_linear(blocks: &[u8], format: HapFormat, blocks_wide: usize) -> [f32; 3] {
+fn mean_linear(blocks: &[u8], format: BlockFormat, blocks_wide: usize) -> [f32; 3] {
     let size = format.block_bytes() as usize;
     let row_bytes = blocks_wide * size;
     if row_bytes == 0 {
@@ -215,7 +215,7 @@ fn mean_linear(blocks: &[u8], format: HapFormat, blocks_wide: usize) -> [f32; 3]
 }
 
 /// A block's two endpoints as sRGB-encoded colour.
-fn block_endpoints(block: &[u8], format: HapFormat) -> [[f32; 3]; 2] {
+fn block_endpoints(block: &[u8], format: BlockFormat) -> [[f32; 3]; 2] {
     let colour = |at: usize| {
         let v = u16::from_le_bytes([block[at], block[at + 1]]);
         [
@@ -225,9 +225,9 @@ fn block_endpoints(block: &[u8], format: HapFormat) -> [[f32; 3]; 2] {
         ]
     };
     match format {
-        HapFormat::Bc1 => [colour(0), colour(2)],
-        HapFormat::Bc3 => [colour(8), colour(10)],
-        HapFormat::Bc3YCoCg => {
+        BlockFormat::Bc1 => [colour(0), colour(2)],
+        BlockFormat::Bc3 => [colour(8), colour(10)],
+        BlockFormat::Bc3YCoCg => {
             // Same maths as `sample_image`: rgba = (Co, Cg, scale, Y), with Y
             // in the alpha endpoints.
             let ycocg = |y: u8, c: [f32; 3]| {
@@ -291,8 +291,17 @@ mod tests {
         assert!(lo < mid && mid < hi, "{lo} {mid} {hi}");
     }
 
+    /// A DXV's stored rows are wider than it shows: read at its width instead
+    /// of its stride, every row after the first would be misaligned.
     #[test]
-    fn a_file_that_isnt_a_hap_clip_reads_zero() {
+    fn a_dxv_with_a_wide_stride_reads_real_light() {
+        let curve = scan(&fixture("dxv.mov")).unwrap();
+        assert_eq!(curve.level.len(), 8);
+        assert!(curve.level.iter().any(|&l| l > 0.5), "not vacuous: the fixture has light in it");
+    }
+
+    #[test]
+    fn a_file_that_isnt_a_clip_reads_zero() {
         let envelope = envelope_for(&fixture("does_not_exist.mov"));
         assert_eq!(envelope.at(ClipFeature::Level, 1.0), 0.0);
     }

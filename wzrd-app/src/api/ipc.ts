@@ -364,6 +364,9 @@ export const paramOverride = (
   value: number | null,
   leg?: LegName
 ) => invoke<unknown>('param_override', { layer, param, value, leg: leg ?? null });
+/** Route or re-route one scalar on the wall (number or driver object), no rebuild. */
+export const liveSetParam = (layer: string, param: string, value: unknown) =>
+  invoke<unknown>('live_set_param', { layer, param, value });
 /**
  * §5.4 masters — brightness | speed | saturation | audioListen.
  * §5.6: per-leg; the deck toggle picks which leg your faders drive.
@@ -380,8 +383,6 @@ export const effectUpsert = (name: string, wgsl: string, descriptor: unknown | n
 export const effectRemove = (name: string) =>
   invoke<unknown>('effect_remove', { name });
 /** Rename a project effect's folder; layers naming `from` are the caller's to rewrite. */
-export const effectRename = (from: string, to: string) =>
-  invoke<unknown>('effect_rename', { from, to });
 /** Render one design layer alone and save it as its effect's `preview.jpg`. */
 export const effectThumbnail = (layer: string) =>
   invoke<{ ok: boolean; effect: string; path: string }>('effect_thumbnail', { layer });
@@ -450,7 +451,7 @@ type PreviewFileInfo = {
   frames?: number;
   duration_s?: number;
 };
-/** Open one HAP clip / still for the `studio` slot (`null` closes it and
+/** Open one clip / still for the `studio` slot (`null` closes it and
  *  ends its decode thread). Engine `preview.file`. */
 export const previewFile = (path: string | null) => invoke<PreviewFileInfo>('preview_file', { path });
 /** `underlay`: the preview sits under a transparent page, HTML draws over it.

@@ -22,6 +22,7 @@ import {
   lookWrite,
   masterSet,
   paramList,
+  liveSetParam,
   paramOverride,
   previewSetSource,
   promote,
@@ -38,13 +39,13 @@ import {
 } from '../api/ipc';
 import { demandChannel } from '../api/telemetryDemand';
 import { renameDeckRow, retireDeckRow } from './decks';
+import { effectLabel } from './effectLibrary';
 import { commitSceneMutation, commitSceneNow, commitSceneText, settleCommits } from './sceneCommit';
 import {
   canonical,
   groupTarget,
   isDriver,
   layerTitle,
-  effectLabel,
   layersOnGroup,
   parseScene,
   prettify,
@@ -53,7 +54,7 @@ import {
   type Layer,
   targetOfSelect,
 } from './scene';
-import { useStore, type Masters, type OverrideTable } from './store';
+import { useStore, type AudioFeature, type Masters, type OverrideTable } from './store';
 
 // ---------- throttle ----------
 
@@ -351,6 +352,21 @@ export function setCrossfade(seconds: number) {
   throttled('master:crossfade', 25, () => {
     masterSet('crossfade', seconds).catch(warn('master.set crossfade'));
   });
+}
+
+/** The clip-fade master: seconds a layer's clip takes to change (0 = cut). */
+export function setClipFade(seconds: number) {
+  const st = useStore.getState();
+  if (st.masters) st.setMasters({ ...st.masters, clipFade: seconds });
+  throttled('master:clipFade', 25, () => {
+    masterSet('clipFade', seconds).catch(warn('master.set clipFade'));
+  });
+}
+
+export function setClipFadeMode(mode: number) {
+  const st = useStore.getState();
+  if (st.masters) st.setMasters({ ...st.masters, clipFadeMode: mode });
+  masterSet('clipFadeMode', mode).catch(warn('master.set clipFadeMode'));
 }
 
 /** BLACKOUT: brightness to 0 on the live leg, remembering where it was. */
@@ -763,18 +779,20 @@ export function undoDeleteLayer(): boolean {
   return true;
 }
 
-/** Modulation sources — the words a VJ thinks in. Audio sources are fixed
- *  driver specs; the two clock sources are a *kind* whose rate and shape are
- *  dialled separately (`setModRate` / `setModShape`): Tempo follows the BPM
- *  grid (clock.beats below a bar, clock.bars from a bar up), Free runs in
- *  seconds (clock.phase). */
-export const MOD_SOURCES: {
+/** Modulation sources — the words a VJ thinks in. The two clock sources are a
+ *  *kind* whose rate and shape are dialled separately (`setModRate` /
+ *  `setModShape`): Tempo follows the BPM grid (clock.beats below a bar,
+ *  clock.bars from a bar up), Free runs in seconds (clock.phase). The audio
+ *  list grows by itself: `modSources` adds whatever else the server broadcasts. */
+export type ModSource = {
   id: string;
   label: string;
   group: 'audio' | 'clock' | 'clip';
   title: string;
   spec: Record<string, any>;
-}[] = [
+};
+
+const BUILTIN_SOURCES: ModSource[] = [
   { id: 'kick', label: 'Kick', group: 'audio', title: 'Flash on each low hit, then decay', spec: { driver: 'audio.onset', band: 'low', decay: 0.18 } },
   { id: 'snare', label: 'Snare', group: 'audio', title: 'Flash on each mid hit, then decay', spec: { driver: 'audio.onset', band: 'mid', decay: 0.15 } },
   { id: 'hats', label: 'Hats', group: 'audio', title: 'Flash on each high hit, then decay', spec: { driver: 'audio.onset', band: 'high', decay: 0.08 } },
@@ -786,6 +804,36 @@ export const MOD_SOURCES: {
   { id: 'tempo', label: 'Tempo', group: 'clock', title: 'A shape locked to the beat grid (beats / bars)', spec: { driver: 'clock.bars', n: 4 } },
   { id: 'free', label: 'Free', group: 'clock', title: 'A shape in seconds, independent of the BPM', spec: { driver: 'clock.phase', rate: 0.125 } },
 ];
+
+/** Addresses the built-in sources above already cover. */
+const BUILTIN_ADDRS = new Set(['/audio/lmh', '/audio/onset/low', '/audio/onset/mid', '/audio/onset/high']);
+
+/** "/audio/spectral_flux" → "Spectral flux", with the value's number when an address sends several. */
+function featureLabel(addr: string, index: number, count: number): string {
+  const words = addr.replace(/^\/audio\//, '').replace(/[/_-]+/g, ' ').trim();
+  const name = words === 'bpm' ? 'BPM' : words.charAt(0).toUpperCase() + words.slice(1);
+  return count > 1 ? `${name} ${index + 1}` : name;
+}
+
+function featureSource(addr: string, index: number, count: number, event: boolean): ModSource {
+  return {
+    id: `feature:${addr}:${index}`,
+    label: featureLabel(addr, index, count),
+    group: 'audio',
+    title: `${addr}${count > 1 ? ` value ${index + 1}` : ''}: ${event ? 'flash each time it fires, then decay' : 'follow its level'}`,
+    spec: { driver: 'audio.feature', addr, ...(index ? { index } : {}), ...(event ? { decay: 0.15 } : {}) },
+  };
+}
+
+/** Every source to offer: the built-ins plus each feature the audio server has
+ *  broadcast (the sticky `audio_features` channel), so one added to the server
+ *  shows up here with no change on this side. */
+export function modSources(features: AudioFeature[] = useStore.getState().audioFeatures): ModSource[] {
+  const heard = features
+    .filter((f) => !BUILTIN_ADDRS.has(f.addr))
+    .flatMap((f) => Array.from({ length: f.count }, (_, i) => featureSource(f.addr, i, f.count, f.kind === 'event')));
+  return [...BUILTIN_SOURCES, ...heard];
+}
 
 /** Engine `shape` names (render-engine.md §2.1). Clock drivers only. */
 export type ModShape = 'saw' | 'ramp_down' | 'pingpong' | 'sine' | 'square' | 'random';
@@ -806,8 +854,14 @@ export const FREE_RATES = [1, 2, 4, 8, 16, 32, 64];
 
 const isClock = (v: any) => isDriver(v) && /^clock\.(bars|beats|phase)$/.test(v.driver);
 
-export function modSourceOf(v: any): (typeof MOD_SOURCES)[number] | null {
+export function modSourceOf(v: any): ModSource | null {
   if (!isDriver(v)) return null;
+  // A scene can name a feature the server isn't sending right now.
+  if (v.driver === 'audio.feature' && typeof v.addr === 'string') {
+    const index = Number(v.index ?? 0);
+    const id = `feature:${v.addr}:${index}`;
+    return modSources().find((m) => m.id === id) ?? featureSource(v.addr, index, index + 1, v.decay != null);
+  }
   const id =
     v.driver === 'clock.bars' || v.driver === 'clock.beats'
       ? 'tempo'
@@ -815,8 +869,8 @@ export function modSourceOf(v: any): (typeof MOD_SOURCES)[number] | null {
       ? 'free'
       : v.driver === 'clip.energy'
       ? (v.feature === 'warmth' ? 'clip_warmth' : 'clip_level')
-      : MOD_SOURCES.find((m) => m.spec.driver === v.driver && m.spec.band === v.band)?.id;
-  return MOD_SOURCES.find((m) => m.id === id) ?? null;
+      : BUILTIN_SOURCES.find((m) => m.spec.driver === v.driver && m.spec.band === v.band)?.id;
+  return BUILTIN_SOURCES.find((m) => m.id === id) ?? null;
 }
 
 /** A clock driver's cycle length: bars for Tempo, seconds for Free. */
@@ -837,11 +891,11 @@ function clockKeys(kind: 'tempo' | 'free', period: number): Record<string, any> 
   return period < 1 ? { driver: 'clock.beats', n: period * 4 } : { driver: 'clock.bars', n: period };
 }
 
-/** Where a new clip modulation listens: a row playing a clip on DESIGN (not
- *  this layer's own), else the first region. */
+/** Where a new clip modulation listens: a row playing a clip on the room's leg
+ *  (not this layer's own), else the first region. */
 function defaultClipTarget(layer: string): string {
-  const { sceneJson, pack } = useStore.getState();
-  const layers = parseScene(sceneJson)?.layers ?? [];
+  const { pack } = useStore.getState();
+  const layers = parseScene(legSceneJson(controlLeg()))?.layers ?? [];
   const own = targetOfSelect(layers.find((b) => b.id === layer)?.select);
   const playing = layers
     .filter((b) => typeof b.params?.image?.clip === 'string')
@@ -854,13 +908,52 @@ export function setModTarget(layer: string, param: string, target: string) {
   patchMod(layer, param, (prev) => ({ ...prev, target }));
 }
 
+const legSceneJson = (leg: LegName) => {
+  const st = useStore.getState();
+  return leg === 'live' ? st.liveSceneJson || st.sceneJson : st.sceneJson;
+};
+
+/** Change what drives one dial, on the leg the room plays. `fn` returns the new
+ *  param value, or undefined for no change.
+ *
+ *  Design: a scene edit like any other. Live: modulation is playing, not
+ *  authoring, so it reaches the wall at once and rebuilds nothing
+ *  (`live.setParam`). Like a pin it also goes on the draft when that layer runs
+ *  the same effect, so the next TAKE doesn't drop it and the draft doesn't read
+ *  as changed. */
+function writeModParam(layer: string, param: string, fn: (prev: any) => any) {
+  if (controlLeg() === 'design') {
+    mutateLayer(layer, (b) => {
+      const next = fn(b.params?.[param]);
+      if (next !== undefined) b.params = { ...(b.params ?? {}), [param]: next };
+    });
+    return;
+  }
+  const st = useStore.getState();
+  const wall = parseScene(legSceneJson('live'));
+  const row = wall?.layers?.find((b: Layer) => b.id === layer);
+  if (!wall || !row) return;
+  const next = fn(row.params?.[param]);
+  if (next === undefined) return;
+  row.params = { ...(row.params ?? {}), [param]: next };
+  st.setLiveSceneJson(JSON.stringify(wall, null, 2));
+  throttled(`livemod:${layer}:${param}`, 25, () => {
+    liveSetParam(layer, param, next).catch((e) => {
+      st.toast(`Couldn't change the wall: ${e}`, 'warn');
+      void refreshLiveScene();
+    });
+  });
+  const draft = parseScene(st.sceneJson)?.layers?.find((b: Layer) => b.id === layer);
+  if (draft && JSON.stringify(draft.effect) === JSON.stringify(row.effect)) {
+    mutateLayer(layer, (b) => {
+      b.params = { ...(b.params ?? {}), [param]: next };
+    });
+  }
+}
+
 /** Rewrite one modulated param's driver object (no-op if it isn't one). */
 function patchMod(layer: string, param: string, fn: (prev: Record<string, any>) => Record<string, any>) {
-  mutateLayer(layer, (b) => {
-    const prev = b.params?.[param];
-    if (!isDriver(prev)) return;
-    b.params = { ...(b.params ?? {}), [param]: fn(prev) };
-  });
+  writeModParam(layer, param, (prev) => (isDriver(prev) ? fn(prev) : undefined));
 }
 
 /** Route a modulation source onto a param. A fresh routing sweeps from the
@@ -874,15 +967,15 @@ export function modulate(
   lo: number,
   hi: number
 ) {
-  // A pin would mask the modulation — drop it on the design leg.
-  pin(layer, param, null, 'design');
-  mutateLayer(layer, (b) => {
-    const prev = b.params?.[param];
+  // A pin would mask the modulation: drop it (from the wall, that's both legs).
+  pin(layer, param, null);
+  writeModParam(layer, param, (prev) => {
     let next: any;
     if (!sourceId) {
       next = isDriver(prev) && Array.isArray(prev.range) ? prev.range[0] : current;
     } else {
-      const src = MOD_SOURCES.find((m) => m.id === sourceId)!;
+      const src = modSources().find((m) => m.id === sourceId);
+      if (!src) return undefined;
       const span = hi - lo || 1;
       let to = current + (hi - current) * 0.75;
       // Already near the top: sweep downward instead of a dead range.
@@ -901,7 +994,7 @@ export function modulate(
       }
       next = { ...spec, range: range.map((x: number) => Math.min(hi, Math.max(lo, x))) };
     }
-    b.params = { ...(b.params ?? {}), [param]: next };
+    return next;
   });
 }
 
@@ -932,7 +1025,7 @@ export function setModRate(layer: string, param: string, period: number) {
 
 /** How long each onset hit glows, in seconds. */
 export function setModDecay(layer: string, param: string, decay: number) {
-  patchMod(layer, param, (prev) => (prev.driver === 'audio.onset' ? { ...prev, decay } : prev));
+  patchMod(layer, param, (prev) => (prev.driver === 'audio.onset' || prev.driver === 'audio.feature' ? { ...prev, decay } : prev));
 }
 
 /** Write the design leg's knob pins into scene.json params and clear them —

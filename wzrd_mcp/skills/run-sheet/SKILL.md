@@ -63,7 +63,7 @@ Load skill `textureflow` (settings, and the style recipe library).
    when_to_use=<mood, motion, which surfaces it reads on>)`, on their word.
 
 Every render lands in the media library (`~/WZRD/media`: the folder open in
-Studio, else `inbox/`) with its HAP clip beside it, recorded with the show
+Studio, else `inbox/`) with its playable clip beside it, recorded with the show
 and its region (`project=` + `region=`), so the app files it for this show.
 Watch the `spend` line in each reply (today's spend, all shows) and stop at
 the 80 % warning to ask.

@@ -14,7 +14,7 @@
 import { useEffect } from 'react';
 import { call } from './transport';
 
-export type DemandChannel = 'preview' | 'audio' | 'transport' | 'drivers' | 'frame_stats' | 'perf';
+export type DemandChannel = 'preview' | 'transport' | 'drivers' | 'frame_stats' | 'perf';
 
 const counts = new Map<DemandChannel, number>();
 /** Last union the shell accepted (`null` = never sent: always send once). */

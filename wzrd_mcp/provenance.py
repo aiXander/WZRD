@@ -14,7 +14,7 @@ reaches the agent:
 
     {"est_usd": {path: usd}, "args": {...}, "region": target, "source_box": [...],
      "parent": path | render id | {output path: path}, "variant_of": {hap path: source path},
-     "paid": bool, "record": {extra top-level record fields}}
+     "paid": bool, "record": {extra top-level record fields}, "reused": [existing files in the result, never tagged]}
 
 `record` adds tool-specific fields to every master record of the call
 (e.g. `rectify_surface`'s `corners` / `manual_corners`); the standard keys
@@ -145,7 +145,8 @@ def record_outputs(tool: str, client_args: dict, result: dict, since: float,
     prov = prov or {}
     # `out` names the file this call just wrote: it exists now, but it's no input.
     inputs = _inputs({k: v for k, v in client_args.items() if k != "out"})
-    outputs = _outputs(result, since, inputs)
+    # `reused` has to be said: `_outputs` goes by age, and a file written seconds ago looks like this call's.
+    outputs = [o for o in _outputs(result, since, inputs) if o not in (prov.get("reused") or ())]
     if not outputs:
         return []
     est = prov.get("est_usd") or {}

@@ -148,6 +148,26 @@ pub struct LayerParamsGpu {
     /// (bound, encoding, 1 / box width, 1 / box height) — see
     /// `ImageEncoding`; the reciprocals spare `sample_image` a divide per tap.
     pub image_meta: [f32; 4],
+    /// A clip fade's outgoing image: its placement rect + (bound, encoding,
+    /// reciprocals), the same two vectors as above.
+    pub image_from_box: [f32; 4],
+    pub image_from_meta: [f32; 4],
+    /// (mix 0..1, mode, image fading 0|1, layer 0 | 1 entering | 2 leaving) —
+    /// see `_clip_fade` / `_layer_fade` in the prelude.
+    pub fade: [f32; 4],
+}
+
+/// The (bound, encoding, reciprocals) vector for a bound image.
+fn bound_image_meta(image_box: [f32; 4], encoding: ImageEncoding) -> [f32; 4] {
+    let [x0, y0, x1, y1] = image_box;
+    [
+        1.0,
+        encoding.as_f32(),
+        // Signed: a flipped box has its min edge past its max edge, and
+        // `sample_image`'s local coordinate runs backwards over it.
+        1.0 / (x1 - x0).abs().max(1e-6).copysign(x1 - x0),
+        1.0 / (y1 - y0).abs().max(1e-6).copysign(y1 - y0),
+    ]
 }
 
 impl LayerParamsGpu {
@@ -179,21 +199,33 @@ impl LayerParamsGpu {
             params_c,
             image_box: [0.0, 0.0, 1.0, 1.0],
             image_meta: [0.0; 4],
+            image_from_box: [0.0, 0.0, 1.0, 1.0],
+            image_from_meta: [0.0; 4],
+            fade: [0.0; 4],
         }
     }
 
     /// Bind this pass's image: placement rect (uv) + texel encoding.
     pub fn with_image(mut self, image_box: [f32; 4], encoding: ImageEncoding) -> Self {
         self.image_box = image_box;
-        let [x0, y0, x1, y1] = image_box;
-        self.image_meta = [
-            1.0,
-            encoding.as_f32(),
-            // Signed: a flipped box has its min edge past its max edge, and
-            // `sample_image`'s local coordinate runs backwards over it.
-            1.0 / (x1 - x0).abs().max(1e-6).copysign(x1 - x0),
-            1.0 / (y1 - y0).abs().max(1e-6).copysign(y1 - y0),
-        ];
+        self.image_meta = bound_image_meta(image_box, encoding);
+        self
+    }
+
+    /// This pass is mid clip fade: `from` is the outgoing image's rect +
+    /// encoding (`None` = fading in from nothing).
+    pub fn with_fade(mut self, from: Option<([f32; 4], ImageEncoding)>, mix: f32, mode: u32) -> Self {
+        if let Some((image_box, encoding)) = from {
+            self.image_from_box = image_box;
+            self.image_from_meta = bound_image_meta(image_box, encoding);
+        }
+        self.fade = [mix, mode as f32, 1.0, 0.0];
+        self
+    }
+
+    /// This whole layer is fading: entering the scene, or leaving it.
+    pub fn with_layer_fade(mut self, mix: f32, mode: u32, leaving: bool) -> Self {
+        self.fade = [mix, mode as f32, 0.0, if leaving { 2.0 } else { 1.0 }];
         self
     }
 }
@@ -1903,6 +1935,17 @@ pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::Bin
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            // 6: a clip fade's outgoing image (1×1 dummy when none is fading)
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     })
 }
@@ -1918,6 +1961,7 @@ pub fn layer_bind_group(
     frame_state: wgpu::BufferBinding<'_>,
     layer_params: wgpu::BufferBinding<'_>,
     image: Option<&wgpu::TextureView>,
+    image_from: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
@@ -1948,6 +1992,12 @@ pub fn layer_bind_group(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: wgpu::BindingResource::Sampler(&gpu.image_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(
+                    image_from.unwrap_or(&gpu.dummy_image_view),
+                ),
             },
         ],
     })
@@ -2224,7 +2274,9 @@ mod tests {
     /// = 240, and 16-aligned throughout.
     #[test]
     fn layer_params_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 240);
+        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 288);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_from_box), 240);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, fade), 272);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_box), 208);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_meta), 224);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, centroid_uv), 24);

@@ -1,6 +1,6 @@
 // Studio's preview monitor (S10, Resolume-style): the selected item plays
 // in one place.
-// - HAP → natively: the engine decodes it into the `studio` underlay slot
+// - HAP / DXV → natively: the engine decodes it into the `studio` underlay slot
 //   (`preview.file`, P1) — no leg renders for it, LIVE is untouched.
 // - mp4 / webm → the webview's <video> (WebKit decodes H.264 in hardware).
 // - stills → <img>.
@@ -20,7 +20,7 @@ type Mode = 'native' | 'video' | 'image' | 'thumb' | 'empty';
 function modeOf(it: LibraryItem | undefined): Mode {
   if (!it) return 'empty';
   if (it.kind === 'image') return 'image';
-  if (it.codec === 'hap') return nativeUnderlay() ? 'native' : 'thumb';
+  if (it.codec === 'hap' || it.codec === 'dxv') return nativeUnderlay() ? 'native' : 'thumb';
   if (it.codec === 'h264' || it.codec === 'hevc' || /\.(mp4|m4v|webm)$/i.test(it.path)) return 'video';
   return 'thumb';
 }
@@ -65,8 +65,8 @@ export function Monitor() {
         <>
           {item.thumb && <img src={mediaUrl(item.thumb)} className="absolute inset-0 w-full h-full object-contain opacity-60" />}
           <div className="absolute inset-x-0 bottom-0 p-2 text-[11px] text-fg2 bg-black/60">
-            {item.codec === 'hap'
-              ? 'HAP plays natively in the app window.'
+            {item.playable
+              ? `${(item.codec ?? 'This file').toUpperCase()} plays natively in the app window.`
               : `${(item.codec ?? 'This file').toUpperCase()} — Make playable to preview.`}
           </div>
         </>

@@ -74,8 +74,8 @@ OUTPUT pill; `WZRD_OUTPUT=window` or `WZRD_OUTPUT=display:<idx>` (older:
 in (crash-containment test hook).
 
 The TopBar **Audio** lamp starts the audio feature server (the Rust binary in a
-`Realtime_PyAudio_FFT` checkout, FFT off) and opens its page in a new browser
-window. `WZRD_AUDIO=1` or `--audio` (`pnpm tauri dev -- -- --audio`) does the same
+`Realtime_PyAudio_FFT` checkout, FFT off) and opens its page in a new tab of the
+default browser. `WZRD_AUDIO=1` or `--audio` (`pnpm tauri dev -- -- --audio`) does the same
 at boot. A server the app started is killed with it. Finding the checkout:
 `WZRD_AUDIO_DIR`, else the folder linked from the lamp's popover (`audio_server_dir`
 in `settings.json`), else the usual code folders. Log:

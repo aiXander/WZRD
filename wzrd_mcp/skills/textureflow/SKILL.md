@@ -78,7 +78,7 @@ background subtraction.
   region's `source_box` size (from `show_info`; scale it up,
   same aspect, if it's below the tool's minimum) — the engine contain-fits,
   so a matching aspect fills the box.
-- Each render also writes the engine-playable HAP clip beside the mp4
+- Each render also writes the engine-playable clip (DXV) beside the mp4
   (`clip` in the reply, same render id). Renders land in the media library
   (the Studio target folder, else `inbox/`); `dest=` picks another folder.
 - `check_frames(<mp4>)` on every render before it can reach the wall: a

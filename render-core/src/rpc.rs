@@ -206,6 +206,13 @@ pub enum Command {
         path: Option<String>,
         reply: Sender<Result<Value, String>>,
     },
+    /// `live.setParam` — rewire one scalar on the wall without a rebuild.
+    LiveSetParam {
+        layer: String,
+        param: String,
+        value: Value,
+        reply: Sender<Result<Value, String>>,
+    },
     /// Live tempo / downbeat resync (`transport.set`). `leg: None` = both.
     Transport {
         bpm: Option<f32>,
@@ -235,6 +242,7 @@ impl Command {
             Command::PreviewSource { .. } => "preview.setSource",
             Command::PreviewSnapshot { .. } => "preview.snapshot",
             Command::PreviewFile { .. } => "preview.file",
+            Command::LiveSetParam { .. } => "live.setParam",
             Command::Transport { .. } => "transport.set",
         }
     }
@@ -284,6 +292,8 @@ pub struct RpcContext {
     /// §5.4 crossfade-time master — the engine-wide default promote fade
     /// (seconds). Not per leg: `master.set {name:"crossfade"}` ignores `leg`.
     pub crossfade: Arc<crate::drivers::Crossfade>,
+    /// The clip-fade master. Engine-wide: `master.set {name:"clipFade"|"clipFadeMode"}` ignores `leg`.
+    pub clip_fade: Arc<crate::drivers::ClipFade>,
     /// §5.3 dirty stamp (epoch ms of last operator-state change; 0 = clean).
     /// The render thread debounces session sidecar writes on it.
     pub session_dirty: Arc<AtomicU64>,
@@ -419,6 +429,8 @@ pub fn masters_state(ctx: &RpcContext) -> crate::telemetry::MastersState {
         live: ctx.masters.snapshot(),
         design: ctx.design_masters.snapshot(),
         crossfade: ctx.crossfade.seconds(),
+        clip_fade: ctx.clip_fade.seconds(),
+        clip_fade_mode: ctx.clip_fade.mode(),
     }
 }
 
@@ -678,6 +690,33 @@ pub fn dispatch(
                     resync: p.resync,
                     sync: p.sync,
                     leg,
+                    reply: reply_tx,
+                }))
+                .map_err(|_| RpcError::message("engine command channel closed"))?;
+            reply_rx
+                .recv()
+                .map_err(|_| RpcError::message("engine reply channel closed"))?
+                .map_err(RpcError::message)
+        }
+
+        "live.setParam" => {
+            #[derive(Deserialize)]
+            struct Params {
+                layer: String,
+                param: String,
+                value: Value,
+            }
+            let p: Params = serde_json::from_value(req.params.clone())
+                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            if p.value.is_null() {
+                return Err(RpcError::message("live.setParam: value is a number or a driver object"));
+            }
+            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+            cmd_tx
+                .send(EngineCommand::new(Command::LiveSetParam {
+                    layer: p.layer,
+                    param: p.param,
+                    value: p.value,
                     reply: reply_tx,
                 }))
                 .map_err(|_| RpcError::message("engine command channel closed"))?;
@@ -978,6 +1017,17 @@ pub fn dispatch(
             // promote is one global action. `leg` is ignored for it.
             if p.name == "crossfade" {
                 let stored = ctx.crossfade.set(p.value);
+                session::touch(&ctx.session_dirty);
+                ctx.bus.emit_masters(masters_state(ctx));
+                return Ok(json!({ "ok": true, "name": p.name, "value": stored }));
+            }
+            // The clip-fade master is engine-wide too.
+            if p.name == "clipFade" || p.name == "clipFadeMode" {
+                let stored = if p.name == "clipFade" {
+                    ctx.clip_fade.set_seconds(p.value)
+                } else {
+                    ctx.clip_fade.set_mode(p.value as u32) as f32
+                };
                 session::touch(&ctx.session_dirty);
                 ctx.bus.emit_masters(masters_state(ctx));
                 return Ok(json!({ "ok": true, "name": p.name, "value": stored }));
@@ -1297,6 +1347,9 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
         }
         Command::PreviewFile { path, reply } => {
             let _ = reply.send(core.cmd_preview_file(path));
+        }
+        Command::LiveSetParam { layer, param, value, reply } => {
+            let _ = reply.send(core.cmd_live_set_param(&layer, &param, value));
         }
         Command::Transport {
             bpm,

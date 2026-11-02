@@ -1,7 +1,7 @@
 """
 Bake in-between frames into a clip, so it stays smooth when slowed down live.
 
-The result is a new HAP at the same duration and fps x factor: a clip's speed, trim
+The result is a new clip at the same duration and fps x factor: a clip's speed, trim
 and loop length mean the same on it. The backend is Apple's VideoToolbox frame
 interpolator, through a small Swift pipe (`native/vt_interpolate.swift`) built on
 first use. ffmpeg decodes into it and encodes out of it, so no frame touches disk.
@@ -24,15 +24,15 @@ import threading
 from pathlib import Path
 from typing import Dict, Optional, Tuple, Union
 
-from .clips import HAP_FORMATS, _probe_video
+from .clips import clip_codec_for, encoder_args, has_alpha
 
 PathLike = Union[str, Path]
 
 FACTORS = (2, 4, 8)
 MIN_MACOS = (15, 4)
 _SOURCE = Path(__file__).parent / "native" / "vt_interpolate.swift"
-#: HAP flavours whose image is colour only: the interpolator has no alpha to keep.
-_HAP_TAGS = {"Hap1": "hap", "HapY": "hap_q"}
+#: Clip codecs whose `.mp4` master, if one sits beside them, feeds the interpolator instead.
+_BC_CODECS = ("hap", "dxv")
 
 
 def available() -> Tuple[bool, Optional[str]]:
@@ -85,11 +85,12 @@ def _rate(stream: Dict) -> Tuple[int, int]:
 
 def _master(clip: Path, stream: Dict) -> Path:
     """The clip's `.mp4` beside it when it is the same frames: one generation less
-    of BC compression going into the interpolator. Else the clip itself."""
+    of BC compression going into the interpolator. Else the clip itself. Sizes
+    compare rounded up to 4 on both sides: a HAP's is, a DXV reports its true size."""
     mp4 = clip.with_suffix(".mp4")
     if mp4.exists():
         m = _stream(mp4)
-        same_size = all((int(m.get(k) or 0) + 3) // 4 * 4 == int(stream[k]) for k in ("width", "height"))
+        same_size = all((int(m.get(k) or 0) + 3) // 4 == (int(stream[k]) + 3) // 4 for k in ("width", "height"))
         if same_size and m.get("nb_read_packets") == stream.get("nb_read_packets") and _rate(m) == _rate(stream):
             return mp4
     return clip
@@ -98,10 +99,11 @@ def _master(clip: Path, stream: Dict) -> Path:
 def smooth_clip(
     src: PathLike, dst: PathLike, factor: int = 4, stop: Optional[threading.Event] = None
 ) -> Dict:
-    """Write *dst*: *src* as a HAP with *factor* times the frames, same duration.
+    """Write *dst*: *src* as a clip with *factor* times the frames, same duration.
+    It's the default clip codec; a HAP Q source stays HAP Q.
 
     Args:
-        src: A HAP clip (colour only: a clip with alpha is refused) or any video.
+        src: A clip or any video (colour only: one with alpha is refused).
         dst: Output `.mov`, written to a temp file and renamed.
         factor: Frames out per frame in, one of `FACTORS`.
         stop: Set it to abandon the run; raises `RuntimeError`, nothing lands.
@@ -118,21 +120,16 @@ def smooth_clip(
     stream = _stream(src)
     if not stream:
         raise ValueError(f"no video stream in {src}")
-    if stream.get("codec_name") == "hap":
-        codec = _HAP_TAGS.get(stream.get("codec_tag_string"))
-        if codec is None:
-            raise ValueError("this clip has an alpha channel, which frame interpolation can't keep")
-    else:
-        codec = "hap"
-        if (_probe_video(src).get("pix_fmt") or "").startswith(("yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya", "pal8")):
-            raise ValueError("this video has an alpha channel, which frame interpolation can't keep")
-    assert codec in HAP_FORMATS
+    if has_alpha(src):
+        raise ValueError("this video has an alpha channel, which frame interpolation can't keep")
+    codec = clip_codec_for(src)
+    encoder = encoder_args(codec)
     width = (int(stream["width"]) + 3) // 4 * 4
     height = (int(stream["height"]) + 3) // 4 * 4
     num, den = _rate(stream)
     if not num or not den:
         raise ValueError(f"can't read the frame rate of {src}")
-    source = _master(src, stream) if stream.get("codec_name") == "hap" else src
+    source = _master(src, stream) if stream.get("codec_name") in _BC_CODECS else src
 
     helper = _helper()
     tmp = dst.with_name(f".{dst.stem}.tmp{dst.suffix}")
@@ -155,7 +152,7 @@ def smooth_clip(
         encode = subprocess.Popen(
             ["nice", "-n", "10", "ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba",
              "-s", f"{width}x{height}", "-framerate", f"{num * factor}/{den}", "-i", "pipe:0",
-             "-c:v", "hap", "-format", codec, str(tmp)],
+             *encoder, str(tmp)],
             stdin=interpolate.stdout, stderr=subprocess.PIPE,
         )
         procs.append(encode)
@@ -196,7 +193,7 @@ def smooth_clip(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Bake in-between frames into a clip (HAP, same duration)")
+    parser = argparse.ArgumentParser(description="Bake in-between frames into a clip (same duration)")
     parser.add_argument("clip")
     parser.add_argument("--factor", type=int, default=4, choices=FACTORS)
     parser.add_argument("-o", "--output", help="default: <clip>_smooth<factor>x.mov beside it")

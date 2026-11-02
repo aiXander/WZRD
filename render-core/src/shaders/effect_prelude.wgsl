@@ -55,6 +55,12 @@ struct LayerParams {
     // (bound 0|1, encoding 0 = sRGB-decoded RGBA (straight alpha) | 1 =
     // scaled YCoCg (HAP Q), 1 / image_box width, 1 / image_box height).
     image_meta: vec4<f32>,
+    // A clip fade's outgoing image: rect and meta as above.
+    image_from_box: vec4<f32>,
+    image_from_meta: vec4<f32>,
+    // (mix 0..1, mode, image fading 0|1, layer 0 | 1 entering | 2 leaving) —
+    // see `_clip_fade` and `_layer_fade`.
+    fade: vec4<f32>,
 };
 
 @group(0) @binding(0) var mask_atlas: texture_2d_array<f32>;
@@ -65,6 +71,8 @@ struct LayerParams {
 // one bind a 1×1 transparent texture, so `sample_image` is always legal.
 @group(0) @binding(4) var image_tex: texture_2d<f32>;
 @group(0) @binding(5) var image_sampler: sampler;
+// The clip a clip fade is leaving (a 1×1 transparent texture otherwise).
+@group(0) @binding(6) var image_from_tex: texture_2d<f32>;
 
 // Helper accessors so effect code reads `f_param(0u)` instead of unpacking
 // vec4 lanes by hand.
@@ -114,19 +122,16 @@ fn sample_mask(uv: vec2<f32>) -> f32 {
     return textureSampleLevel(mask_atlas, mask_sampler, uv, i32(layer.slice), 0.0).r;
 }
 
-// Sample the layer's `image` input at canvas uv. Returns premultiplied
-// RGBA, transparent outside the image's placement box (and everywhere when
-// no image is bound). Uses an explicit LOD so it is legal in non-uniform
-// control flow — call it from any branch, at any displaced uv.
-fn sample_image(uv: vec2<f32>) -> vec4<f32> {
-    let b = layer.image_box;
-    let local = (uv - b.xy) * layer.image_meta.zw;
+// One image, at canvas uv: premultiplied RGBA, transparent outside its box or
+// when unbound. Explicit LOD, so it is legal in non-uniform control flow.
+fn _clip_tap(tex: texture_2d<f32>, uv: vec2<f32>, b: vec4<f32>, info: vec4<f32>) -> vec4<f32> {
+    let local = (uv - b.xy) * info.zw;
     let inside = all(local >= vec2<f32>(0.0)) && all(local <= vec2<f32>(1.0));
-    if (layer.image_meta.x < 0.5 || !inside) {
+    if (info.x < 0.5 || !inside) {
         return vec4<f32>(0.0);
     }
-    let t = textureSampleLevel(image_tex, image_sampler, local, 0.0);
-    if (layer.image_meta.y > 0.5) {
+    let t = textureSampleLevel(tex, image_sampler, local, 0.0);
+    if (info.y > 0.5) {
         // Scaled YCoCg in DXT5 (HAP Q): rgba = (Co, Cg, scale, Y), values
         // sRGB-encoded — convert, then decode to linear light.
         let scale = t.z * (255.0 / 8.0) + 1.0;
@@ -138,4 +143,77 @@ fn sample_image(uv: vec2<f32>) -> vec4<f32> {
         return vec4<f32>(select(hi, lo, enc <= vec3<f32>(0.04045)), 1.0);
     }
     return vec4<f32>(t.rgb * t.a, t.a);
+}
+
+fn _clip_to(uv: vec2<f32>) -> vec4<f32> {
+    return _clip_tap(image_tex, uv, layer.image_box, layer.image_meta);
+}
+
+fn _clip_from(uv: vec2<f32>) -> vec4<f32> {
+    return _clip_tap(image_from_tex, uv, layer.image_from_box, layer.image_from_meta);
+}
+
+// Perceptual brightness of a premultiplied colour (the sqrt undoes linear light
+// well enough for a threshold).
+fn _clip_luma(c: vec4<f32>) -> f32 {
+    return sqrt(max(dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0));
+}
+
+// The clip-fade modes, as the weight on the picture coming in and on the one
+// going out (the order is `drivers::ClipFade`'s, persisted). Every mode is 0 at
+// its start and 1 at its end, and a change of clip and a layer entering or
+// leaving share them, so a clip and a shader clip fade alike.
+//   0 alpha: a plain dissolve.
+//   1 add: both at full light through the middle, a bloom instead of a dip.
+//   2 luma: the new picture's highlights burn in first, the old one's shadows
+//     go first.
+const _LUMA_SOFT = 0.25;
+
+fn _fade_in_weight(c: vec4<f32>) -> f32 {
+    let m = layer.fade.x;
+    let mode = u32(layer.fade.y);
+    if (mode == 1u) { return min(m * 2.0, 1.0); }
+    if (mode == 2u) { return clamp((m * (1.0 + _LUMA_SOFT) - (1.0 - _clip_luma(c))) / _LUMA_SOFT, 0.0, 1.0); }
+    return m;
+}
+
+fn _fade_out_weight(c: vec4<f32>) -> f32 {
+    let m = layer.fade.x;
+    let mode = u32(layer.fade.y);
+    if (mode == 1u) { return min((1.0 - m) * 2.0, 1.0); }
+    if (mode == 2u) { return 1.0 - clamp((m * (1.0 + _LUMA_SOFT) - _clip_luma(c)) / _LUMA_SOFT, 0.0, 1.0); }
+    return 1.0 - m;
+}
+
+// A layer's clip changing: both pictures under the effect.
+fn _clip_fade(uv: vec2<f32>) -> vec4<f32> {
+    let a = _clip_from(uv);
+    let b = _clip_to(uv);
+    let c = a * _fade_out_weight(a) + b * _fade_in_weight(b);
+    return vec4<f32>(c.rgb, min(c.a, 1.0));
+}
+
+// A layer entering or leaving the scene: there is only its own output to fade
+// (`fs_main` calls this after `effect()`, so a shader clip fades untouched).
+fn _layer_fade(c: vec4<f32>) -> vec4<f32> {
+    if (layer.fade.w < 0.5) {
+        return c;
+    }
+    if (layer.fade.w < 1.5) {
+        return c * _fade_in_weight(c);
+    }
+    return c * _fade_out_weight(c);
+}
+
+// Sample the layer's `image` input at canvas uv. Returns premultiplied
+// RGBA, transparent outside the image's placement box (and everywhere when
+// no image is bound). Uses an explicit LOD so it is legal in non-uniform
+// control flow — call it from any branch, at any displaced uv. While the
+// layer's clip changes it reads the fade between the two (every effect gets
+// clip fades without knowing about them).
+fn sample_image(uv: vec2<f32>) -> vec4<f32> {
+    if (layer.fade.z < 0.5) {
+        return _clip_to(uv);
+    }
+    return _clip_fade(uv);
 }

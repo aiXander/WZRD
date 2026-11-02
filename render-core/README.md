@@ -204,7 +204,7 @@ Still out:
 
 - Slow-path FBO routing for `layerRef` consumers (D5) — parsed, not executed.
 - `post` layers — parsed, not executed.
-- Video paths: HAP, hardware-decoded H.264/HEVC (roadmap §5.9).
+- Video paths: HAP, DXV3 DXT1, hardware-decoded H.264/HEVC (roadmap §5.9).
 
 
 

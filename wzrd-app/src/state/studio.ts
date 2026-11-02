@@ -255,7 +255,7 @@ export function clickItem(path: string, mods: { shift?: boolean; meta?: boolean 
 let monitorTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Focusing a tile shows it in the monitor (images and videos). Keyboard
- *  moves settle for a beat first, so holding an arrow doesn't open a HAP
+ *  moves settle for a beat first, so holding an arrow doesn't open a clip
  *  decode stream per tile it passes. */
 function showInMonitor(path: string, delayMs: number) {
   clearTimeout(monitorTimer);

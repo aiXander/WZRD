@@ -26,13 +26,15 @@ import { GroupHeader, LayerInspector, RegionHeader, defaultsFor, switchLayerEffe
 import { LayerParams } from '../components/LayerParams';
 import { LayerStack } from '../components/LayerStack';
 import { LooksBank } from '../components/LooksBank';
-import { AudioPanel, MastersPanel } from '../components/MastersPanel';
+import { GeneratorPanel } from '../components/GeneratorPanel';
+import { MastersPanel } from '../components/MastersPanel';
 import { Stage } from '../components/Stage';
 import { GroupButton, GroupPicksOverlay, StrayLayersRow, TARGET_HEADER_W, TargetHeader } from '../components/TargetHeader';
 import { useAutoThumbs } from '../state/effectLibrary';
 import { clearSelection, lastDeletedLayer, shiftPickRegion, subscribeLayerUndo, undoDeleteLayer } from '../state/actions';
 import { commitSceneMutation } from '../state/sceneCommit';
-import { groupTarget, parseScene, prettify, regionName, rowOfLayer, selectForTarget, selectorCovers, targetGroup, targetName, uniqueId, useScene } from '../state/scene';
+import { groupTarget, needsClip, parseScene, prettify, regionName, rowOfLayer, selectForTarget, selectorCovers, targetGroup, targetName, uniqueId, useScene } from '../state/scene';
+import { addGenerator } from '../state/decks';
 import { useStore } from '../state/store';
 import { Btn, Panel, Seg } from '../ui/primitives';
 import { Pane, Split } from '../ui/layoutSplit';
@@ -73,8 +75,8 @@ type PanelTab = 'clips' | 'layers';
 const isPanelTab = (v: string): v is PanelTab => v === 'clips' || v === 'layers';
 type StageSize = 'normal' | 'big';
 const isStageSize = (v: string): v is StageSize => v === 'normal' || v === 'big';
-type DesignSide = 'effects' | 'masters';
-const isDesignSide = (v: string): v is DesignSide => v === 'effects' || v === 'masters';
+type DesignSide = 'effects' | 'generators' | 'masters';
+const isDesignSide = (v: string): v is DesignSide => v === 'effects' || v === 'generators' || v === 'masters';
 
 function DesignSideTabs({ value, onChange }: { value: DesignSide; onChange: (v: DesignSide) => void }) {
   return (
@@ -84,6 +86,7 @@ function DesignSideTabs({ value, onChange }: { value: DesignSide; onChange: (v: 
       onChange={onChange}
       options={[
         { id: 'effects', label: 'Effects', title: 'What the selected target lights up, and with which effect' },
+        { id: 'generators', label: 'Generators', title: 'Shaders that make their own picture: curate them here, play them from the deck like clips' },
         { id: 'masters', label: 'Masters', title: 'The room: masters, blackout, freeze and the audio meters. They act on the wall too' },
       ]}
     />
@@ -174,8 +177,10 @@ export function Show({ room }: { room: Room }) {
   }
 
   /** An effect card dropped on a deck row: what clicking the row, then the card,
-   *  does. Except that the card already there stays on (a click would toggle it off). */
-  function dropEffect(target: string, effect: string) {
+   *  does. Except that the card already there stays on (a click would toggle it off).
+   *  A generator card files a slot, like a clip dropped there: it doesn't start. */
+  function dropEffect(target: string, effect: string, at?: number) {
+    if (!needsClip(catalog[effect])) return void addGenerator(effect, target, at);
     const on = layers.filter((b) => rowOfLayer(b, pack) === target);
     const layer = on.find((b) => b.id === selected) ?? on[0];
     if (!layer) return createLayer(target, effect);
@@ -373,10 +378,9 @@ export function Show({ room }: { room: Room }) {
                 <div className="flex-1 min-h-[190px]">
                   <MastersPanel />
                 </div>
-                <div className="shrink-0 border-t border-line">
-                  <AudioPanel />
-                </div>
               </Panel>
+            ) : designSide === 'generators' ? (
+              <GeneratorPanel tabs={sideTabs} layers={layers} target={selectedGroup ? groupTarget(selectedGroup) : selectedRegion ?? (current ? rowOfLayer(current, pack) : null)} />
             ) : (
               // With a target picked, the switch shares the inspector's one header row.
               <Panel title={current || selectedGroup || pickedRegion ? undefined : sideTabs} bodyClassName="overflow-hidden">

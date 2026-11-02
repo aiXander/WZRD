@@ -17,7 +17,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { clearSelection, createGroup, deleteGroup, deleteLayer, renameGroup, renameRegion } from '../state/actions';
 import { UNASSIGNED } from '../state/decks';
-import { effectLabel, layerHow, layerIsDark, layerTitle, prettify, regionName, rowOfLayer, selectorCovers, targetGroup, type Layer } from '../state/scene';
+import { effectLabel, useEffectNames } from '../state/effectLibrary';
+import { layerHow, layerIsDark, layerTitle, prettify, regionName, rowOfLayer, selectorCovers, targetGroup, type Layer } from '../state/scene';
 import { useStore } from '../state/store';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { NamePrompt } from '../ui/media/NamePrompt';
@@ -33,6 +34,7 @@ function LayerChip({ layer }: { layer: Layer }) {
   const setSelected = useStore((s) => s.setSelectedLayerId);
   const setHovered = useStore((s) => s.setHoveredLayerId);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  useEffectNames();
   const how = layerHow(layer);
   const dark = layerIsDark(layer, catalog);
   return (

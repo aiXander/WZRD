@@ -21,17 +21,7 @@ import {
 import { useStore } from '../state/store';
 import { Btn, Kbd, Seg } from '../ui/primitives';
 import { Fader } from '../ui/Fader';
-
-const MIN_S = 0.05;
-const MAX_S = 30;
-const posToSeconds = (p: number) => (p <= 0.001 ? 0 : MIN_S * Math.pow(MAX_S / MIN_S, p));
-const secondsToPos = (s: number) =>
-  s <= MIN_S ? 0 : Math.min(1, Math.log(s / MIN_S) / Math.log(MAX_S / MIN_S));
-function fmtFade(s: number): string {
-  if (s <= 0) return 'CUT';
-  if (s < 1) return `${Math.round(s * 1000)}ms`;
-  return `${s.toFixed(s < 10 ? 1 : 0)}s`;
-}
+import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
 
 function useTakeState() {
   const deck = useStore((s) => s.deck);

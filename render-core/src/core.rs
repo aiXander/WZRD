@@ -30,7 +30,7 @@ use anyhow::{Context, Result};
 
 use crate::alignment::{self, AlignmentDoc, AlignmentState};
 use crate::compositor::{resolve_effect_def, Carry, PassPlan};
-use crate::drivers::{Crossfade, Masters, ParamOverrides, RateGate, SliderBank, Transport};
+use crate::drivers::{ClipFade, Crossfade, Masters, ParamOverrides, RateGate, SliderBank, Transport};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot};
 use crate::gpu::{
     FilePreviewUniforms, FinalPassUniforms, GpuContext, ImageEncoding, Leg, RegionIdentity, LayerParamsGpu,
@@ -368,6 +368,8 @@ pub struct Core {
     last_preview_uniforms: Option<(PreviewInput, FinalPassUniforms, PreviewExtraUniforms)>,
     audio_was_fresh: Option<bool>,
     last_audio_pill: Instant,
+    /// `AudioFeatures::features_rev` at the last `audio_features` emit.
+    audio_features_rev: Option<u64>,
 
     /// **Live-leg** `ui.slider` values, shared with the WS server
     /// (`param.set {leg:"live"}`).
@@ -380,6 +382,8 @@ pub struct Core {
     /// §5.4 crossfade-time master — engine-wide default promote fade
     /// (seconds), shared with the WS server. Not per leg (see [`Crossfade`]).
     crossfade: Arc<Crossfade>,
+    /// The clip-fade master, read when a plan replaces another.
+    clip_fade: Arc<ClipFade>,
     /// Native preview rate (host-set, `set_preview_max_hz`; the app's UI
     /// rate) + this frame's verdict. Off in the bench and headless by default.
     preview_gate: RateGate,
@@ -563,6 +567,7 @@ impl Core {
         let design_transport = Transport::new(scene.transport.bpm);
         // §5.4 crossfade-time master — engine-wide (not per leg).
         let crossfade = Crossfade::new();
+        let clip_fade = ClipFade::new();
         let probe_thresholds = ProbeThresholds::new();
         let session_dirty = Arc::new(AtomicU64::new(0));
 
@@ -578,6 +583,12 @@ impl Core {
                 }
                 if let Some(cf) = s.crossfade {
                     crossfade.set(cf);
+                }
+                if let Some(seconds) = s.clip_fade {
+                    clip_fade.set_seconds(seconds);
+                }
+                if let Some(mode) = s.clip_fade_mode {
+                    clip_fade.set_mode(mode);
                 }
                 for (name, value) in &s.params {
                     sliders.set(name, *value);
@@ -622,6 +633,8 @@ impl Core {
             live: masters.snapshot(),
             design: design_masters.snapshot(),
             crossfade: crossfade.seconds(),
+            clip_fade: clip_fade.seconds(),
+            clip_fade_mode: clip_fade.mode(),
         });
 
         // §5.14 — the alignment document. Its own file, not `session.json`:
@@ -669,6 +682,7 @@ impl Core {
             sliders: Arc::clone(&sliders),
             masters: Arc::clone(&masters),
             crossfade: Arc::clone(&crossfade),
+            clip_fade: Arc::clone(&clip_fade),
             overrides: Arc::clone(&overrides),
             design_sliders: Arc::clone(&design_sliders),
             design_masters: Arc::clone(&design_masters),
@@ -746,9 +760,11 @@ impl Core {
             last_preview_uniforms: None,
             audio_was_fresh: None,
             last_audio_pill: Instant::now(),
+            audio_features_rev: None,
             sliders,
             masters,
             crossfade,
+            clip_fade,
             preview_gate: RateGate::default(),
             preview_due: false,
             composites_live: 0,
@@ -966,7 +982,11 @@ impl Core {
             scene_dir(&self.scene_path),
             self.plan.as_ref().map_or(Carry::Fresh, Carry::Replace),
         ) {
-            Ok(plan) => {
+            Ok(mut plan) => {
+                if let Some(prev) = &mut self.plan {
+                    let dir = scene_dir(&self.scene_path);
+                    plan.begin_clip_fades(gpu, &self.pack, &self.registry, dir, prev, self.clip_fade.spec());
+                }
                 log::info!("scene plan built ({} layer passes)", plan.layer_passes.len());
                 let warnings = plan_warnings(&plan);
                 self.plan = Some(plan);
@@ -1816,16 +1836,21 @@ impl Core {
                 registry,
                 scene_path,
                 design,
+                clip_fade,
                 ..
             } = self;
             let gpu = gpu.as_mut().expect("apply_design_scene checked gpu");
             // Same leg: clips the old design plan plays carry straight over
-            // — an edit never reopens, blanks or jumps them.
-            let carry = design
-                .as_ref()
-                .and_then(|d| d.plan.as_ref())
-                .map_or(Carry::Fresh, Carry::Replace);
-            PassPlan::build(gpu, pack, &scene, registry, scene_dir(scene_path), carry)
+            // — an edit never reopens, blanks or jumps them — and a clip it
+            // changes fades over the clip-fade master.
+            let carry = design.as_ref().and_then(|d| d.plan.as_ref()).map_or(Carry::Fresh, Carry::Replace);
+            let dir = scene_dir(scene_path);
+            PassPlan::build(gpu, pack, &scene, registry, dir, carry).map(|mut plan| {
+                if let Some(prev) = design.as_mut().and_then(|d| d.plan.as_mut()) {
+                    plan.begin_clip_fades(gpu, pack, registry, dir, prev, clip_fade.spec());
+                }
+                plan
+            })
         };
         match build {
             Ok(plan) => {
@@ -2343,6 +2368,8 @@ impl Core {
             live: self.masters.snapshot(),
             design: self.design_masters.snapshot(),
             crossfade: self.crossfade.seconds(),
+            clip_fade: self.clip_fade.seconds(),
+            clip_fade_mode: self.clip_fade.mode(),
         });
         self.gc_pipelines();
         let rev = self.changes.record(
@@ -2366,6 +2393,47 @@ impl Core {
     /// `sync` snaps the design clock onto live's (tempo + position). With
     /// both legs on the same speed master their clocks then stay identical,
     /// so a promote's clock adoption no longer jumps the wall's bar grid.
+    /// `live.setParam`: rewire one scalar on the wall (the Live room's modulation
+    /// editor). Unlike a pin this changes what the live scene *is*, so it shows in
+    /// `scene.getState {leg: live}` and a PULL carries it; unlike `scene.load` it
+    /// rebuilds nothing, so clips, picks and the frame rate don't notice.
+    pub fn cmd_live_set_param(
+        &mut self,
+        layer: &str,
+        param: &str,
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if !self.two_leg {
+            return Err("live.setParam requires two-deck mode".into());
+        }
+        let scalar = crate::drivers::ScalarValue::parse(&value).map_err(|e| format!("{e:#}"))?;
+        let raw = self.live_scene_state.get().ok_or("no live scene state")?;
+        let mut doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let key = if doc.get("layers").is_some() { "layers" } else { "bindings" };
+        let entry = doc
+            .get_mut(key)
+            .and_then(|l| l.as_array_mut())
+            .and_then(|l| l.iter_mut().find(|b| b.get("id").and_then(|i| i.as_str()) == Some(layer)))
+            .ok_or_else(|| format!("no layer {layer:?} on the wall"))?;
+        let plan = self.plan.as_mut().ok_or("no live plan")?;
+        let mut warnings = Vec::new();
+        if !plan.set_scalar(layer, param, &scalar, &self.pack, &mut warnings) {
+            return Err(format!("layer {layer:?} has no scalar param {param:?}"));
+        }
+        set_param(entry, param, &value);
+        if let Some(spec) = self.scene.layers.iter_mut().find(|b| b.id == layer) {
+            if spec.params.is_null() {
+                spec.params = serde_json::json!({});
+            }
+            if let Some(params) = spec.params.as_object_mut() {
+                params.insert(param.to_string(), value);
+            }
+        }
+        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+        self.live_scene_state.set(text);
+        Ok(serde_json::json!({ "ok": true, "warnings": warnings }))
+    }
+
     pub fn cmd_transport(
         &mut self,
         bpm: Option<f32>,
@@ -2518,6 +2586,8 @@ impl Core {
             live: self.masters.snapshot(),
             design: self.design_masters.snapshot(),
             crossfade: self.crossfade.seconds(),
+            clip_fade: self.clip_fade.seconds(),
+            clip_fade_mode: self.clip_fade.mode(),
         });
         // Both composites hold identical content at this instant (the fade
         // just finished at mix=1), so snapping mix back to 0 is invisible.
@@ -3611,6 +3681,11 @@ impl Core {
             self.audio_was_fresh = Some(fresh);
             self.last_audio_pill = Instant::now();
         }
+        let features_rev = self.audio_state.features_rev();
+        if self.audio_features_rev != Some(features_rev) {
+            self.bus.emit_audio_features(&self.audio_state.feature_list());
+            self.audio_features_rev = Some(features_rev);
+        }
 
         let span = self.perf.lap(Stage::InboundMisc, span);
 
@@ -3695,7 +3770,7 @@ impl Core {
             .iter()
             .chain(self.design.as_ref().and_then(|d| d.plan.as_ref()));
         for plan in plans {
-            total += plan.images.iter().map(|i| i.gpu_bytes()).sum::<u64>();
+            total += plan.image_gpu_bytes();
         }
         total += self.preview.gpu_bytes();
         total += self.file_preview.as_ref().map_or(0, |f| f.source.gpu_bytes());
@@ -3769,6 +3844,8 @@ impl Core {
             projector_calibration: self.session_calibration,
             masters: Some(self.masters.snapshot()),
             crossfade: Some(self.crossfade.seconds()),
+            clip_fade: Some(self.clip_fade.seconds()),
+            clip_fade_mode: Some(self.clip_fade.mode()),
             cost_thresholds: Some(self.probe_thresholds.snapshot()),
             ..Default::default()
         };
@@ -3961,6 +4038,15 @@ fn load_alignment(path: &std::path::Path, legacy: Option<[[f32; 3]; 3]>) -> Alig
     AlignmentState::identity()
 }
 
+/// `params[param] = value` on a scene.json layer object.
+fn set_param(layer: &mut serde_json::Value, param: &str, value: &serde_json::Value) {
+    let params = &mut layer["params"];
+    if !params.is_object() {
+        *params = serde_json::json!({});
+    }
+    params[param] = value.clone();
+}
+
 /// The directory C5 clip paths resolve against (the scene file's own).
 fn scene_dir(scene_path: &std::path::Path) -> &std::path::Path {
     scene_path.parent().unwrap_or(std::path::Path::new("."))
@@ -4068,6 +4154,72 @@ mod tests {
         assert!(of("unmeasured").get("cost_band").is_none());
         assert_eq!(of("tint")["cost_band"], "green");
         assert_eq!(core.describe_effects(Some("heavy")).unwrap()["cost_band"], "orange");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A clip click on design reads the clip-fade master: the old clip stays
+    /// loaded beside the new one while it fades, and at 0 s it's a plain cut.
+    #[test]
+    fn a_design_clip_change_follows_the_clip_fade_master() {
+        let dir = std::env::temp_dir().join(format!("wzrd-clip-fade-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, colour) in [("a", [255, 0, 0, 255]), ("b", [0, 0, 255, 255]), ("c", [0, 255, 0, 255])] {
+            image::RgbaImage::from_pixel(8, 8, image::Rgba(colour)).save(dir.join(format!("{name}.png"))).unwrap();
+        }
+        let pack = dir.join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        image::GrayImage::from_pixel(64, 32, image::Luma([255])).save(pack.join("a.png")).unwrap();
+        std::fs::write(
+            pack.join("pack.json"),
+            r#"{"version":1,"projector_resolution":[64,32],"regions":[{"id":"a","mask":"a.png"}]}"#,
+        )
+        .unwrap();
+        let scene_json = |clip: &str| {
+            serde_json::json!({
+                "version": 1,
+                "pack": "pack",
+                "layers": [{
+                    "id": "c",
+                    "select": { "region": "a" },
+                    "effect": "videoClip",
+                    "params": { "image": { "clip": format!("{clip}.png") } },
+                }],
+            })
+            .to_string()
+        };
+        let scene = dir.join("scene.json");
+        std::fs::write(&scene, scene_json("a")).unwrap();
+        let cli = Cli {
+            pack: None,
+            scene,
+            effects: None,
+            display: None,
+            windowed: false,
+            no_osc: true,
+            osc_addr: "127.0.0.1:9000".parse().unwrap(),
+            ws_addr: None,
+            frame_cap_hz: 0,
+            perf: Default::default(),
+            gpu_timing: 0,
+        };
+        let mut core = Core::with_topology(&cli, true).unwrap();
+        if core.init_gpu_offscreen(64, 32, None).is_err() {
+            eprintln!("no adapter — skipping");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        }
+        let bytes = |core: &Core| core.design.as_ref().unwrap().plan.as_ref().unwrap().image_gpu_bytes();
+        core.apply_design_scene(scene_json("a"), "scene", Actor::Ui, None);
+        let one_clip = bytes(&core);
+        assert!(one_clip > 0);
+
+        core.clip_fade.set_seconds(1000.0);
+        core.apply_design_scene(scene_json("b"), "scene", Actor::Ui, None);
+        assert_eq!(bytes(&core), 2 * one_clip, "the outgoing clip plays on beside the new one");
+
+        core.clip_fade.set_seconds(0.0);
+        core.apply_design_scene(scene_json("c"), "scene", Actor::Ui, None);
+        assert_eq!(bytes(&core), one_clip, "0 s is a cut");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

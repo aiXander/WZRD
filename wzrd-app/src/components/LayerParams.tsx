@@ -8,8 +8,8 @@
 //   modulated  a range bar: FROM (rest) → TO (peak) with the live value
 //              riding inside, plus the source chip (Kick, Bass, a clock
 //              shape glyph + "4 bars"…) that opens the ModEditor popover.
-//              Ranges, sources, shapes and rates are structure → DESIGN only.
-// Colours are structure too (scene edits) → DESIGN only.
+//              Both rooms edit these; in Live they reach the wall at once.
+// Colours are structure (scene edits) → DESIGN only.
 //
 // The Design room writes straight into scene.json instead of pinning —
 // authoring is what the scene *is*; pins are how you play it. A pin that came
@@ -19,8 +19,8 @@ import { Fragment, useMemo, useState } from 'react';
 import { paramSet, type LegName } from '../api/ipc';
 import { useTelemetryDemand } from '../api/telemetryDemand';
 import { editInDesign, pin, setModRange, setSceneParam } from '../state/actions';
+import { effectLabel, useEffectNames } from '../state/effectLibrary';
 import {
-  effectLabel,
   inputsFor,
   isDriver,
   layerHow,
@@ -38,6 +38,7 @@ import { RegionGlyph } from './LayerStack';
 import { ModChip, ModEditor } from './ModEditor';
 
 export function LayerParams() {
+  useEffectNames();
   const pack = useStore((s) => s.pack);
   const catalog = useStore((s) => s.catalog);
   const selected = useStore((s) => s.selectedLayerId);
@@ -79,7 +80,7 @@ export function LayerParams() {
         {!structural && (
           <button
             className="shrink-0 text-[10px] text-design/90 hover:text-design border border-design/30 hover:border-design/60 rounded px-1.5 h-5"
-            title="Effect, colours and modulation are edited in the Design room, then TAKE. The wall keeps playing."
+            title="Effect and colours are edited in the Design room, then TAKE. The wall keeps playing."
             onClick={() => editInDesign(layer.id)}
           >
             edit →
@@ -105,7 +106,7 @@ export function LayerParams() {
               ) : input.ui?.options ? (
                 <OptionRow layer={layer} input={input} leg={leg} />
               ) : (
-                <ScalarRow layer={layer} input={input} leg={leg} structural={structural} />
+                <ScalarRow layer={layer} input={input} leg={leg} />
               )}
             </Fragment>
           )
@@ -238,12 +239,10 @@ function ScalarRow({
   layer,
   input,
   leg,
-  structural,
 }: {
   layer: Layer;
   input: EffectInput;
   leg: LegName;
-  structural: boolean;
 }) {
   const raw = layer.params?.[input.name];
   const def = Number(input.default ?? 0) || 0;
@@ -294,13 +293,8 @@ function ScalarRow({
         min={min}
         max={hi}
         live={liveValue ?? null}
-        disabled={!structural}
         onChange={(f, t) => setModRange(layer.id, input.name, f, t)}
-        title={
-          structural
-            ? 'Drag an end to set rest (left mark) and peak (bright mark); drag the band to move both.'
-            : 'Modulation depth is set in the Design room.'
-        }
+        title="Drag an end to set rest (left mark) and peak (bright mark); drag the band to move both."
       />
     );
   } else if (leg === 'design' && !modded) {
@@ -360,14 +354,14 @@ function ScalarRow({
   return (
     <div className="relative grid grid-cols-[minmax(0,1fr)_66px] gap-1.5 items-center">
       {control}
-      <ModChip raw={raw} disabled={!structural || !!slider} onClick={(el) => setMenu((m) => (m ? null : el))} />
+      <ModChip raw={raw} disabled={!!slider} onClick={(el) => setMenu((m) => (m ? null : el))} />
       {menu && (
         <Popover anchor={menu} width={288} onClose={() => setMenu(null)}>
           <ModEditor
             layerId={layer.id}
             param={input.name}
             raw={raw}
-            current={typeof raw === 'number' ? raw : sceneVal}
+            current={pinned ?? (typeof raw === 'number' ? raw : sceneVal)}
             lo={min}
             hi={hi}
             onClose={() => setMenu(null)}

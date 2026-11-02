@@ -204,7 +204,7 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
      ("live-engine",),
      ("get_scene_context", "upsert_layer", "remove_layer", "upsert_effect", "set_groups",
       "set_labels", "get_preview")),
-    ("Write or rework a WGSL effect that holds frame rate and looks rich", ("shader-craft", "live-engine"),
+    ("Write or rework a WGSL shader (an effect on a clip, or a generator that makes its own picture) that holds frame rate and looks rich", ("shader-craft", "live-engine"),
      ("upsert_effect",)),
 ]
 

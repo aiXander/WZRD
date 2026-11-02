@@ -297,22 +297,43 @@ def test_check_frames():
 
 
 def test_clips():
-    """mp4 → HAP .mov the engine accepts (Hap1, sides padded to multiples of 4) + thumb + stills."""
+    """mp4 → a .mov the engine accepts (DXV at the source size; Hap1 with sides padded to multiples of 4) + thumb + stills."""
     import subprocess
+    from pathlib import Path
     import numpy as np
-    from wzrd.clips import extract_frame, has_alpha, thumbnail, to_hap
+    from wzrd.clips import _writes_dxv, clip_codec_for, default_clip_codec, dxv_tag, extract_frame, has_alpha, thumbnail, to_hap
+    from wzrd_mcp import identity
     from wzrd.utils import VideoWriter
     out_dir = _result_dir("clips")
     src = os.path.join(out_dir, "clip.mp4")
     with VideoWriter(src, 202, 114, 24) as w:  # 202x114: not multiples of 4
         for i in range(24):
             w.write(np.full((114, 202, 3), i * 10, np.uint8))
-    info = to_hap(src)
+
+    def fourcc(path):
+        return subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                               "stream=codec_tag_string", "-of", "csv=p=0", path],
+                              capture_output=True, text=True).stdout.strip()
+
+    assert default_clip_codec() == "dxv"
+    dxv = to_hap(src)
+    assert dxv["codec"] == "dxv" and dxv["size"] == [202, 114] and not dxv["padded"], dxv
+    assert fourcc(dxv["path"]) == "DXD3" and dxv_tag(dxv["path"]) == "DXT1"
+    assert not has_alpha(dxv["path"]), "a DXT1 has no alpha, whatever its decoder reports"
+    info = to_hap(src, os.path.join(out_dir, "clip_hap.mov"), "hap")
     assert info["size"] == [204, 116] and info["padded"], info
-    tag = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                          "stream=codec_tag_string", "-of", "csv=p=0", info["path"]],
-                         capture_output=True, text=True).stdout.strip()
-    assert tag == "Hap1", tag
+    assert fourcc(info["path"]) == "Hap1", fourcc(info["path"])
+    hap_q = to_hap(src, os.path.join(out_dir, "clip_q.mov"), "hap_q")["path"]
+    assert clip_codec_for(hap_q) == "hap_q" and clip_codec_for(info["path"]) == "dxv"
+
+    # The DXV variants the engine doesn't play: the header alone says which, and what a conversion keeps.
+    for tag, name, codec in [(b"5TXD", "DXT5", "hap_alpha"), (b"01GY", "YG10", "hap_alpha"), (b"6GCY", "YCG6", "hap_q")]:
+        other = Path(out_dir) / f"other_{name}.mov"
+        other.write_bytes(Path(dxv["path"]).read_bytes().replace(b"1TXD", tag))
+        assert dxv_tag(other) == name and clip_codec_for(other) == codec, name
+        assert identity.probe_file(other)["codec"] == "dxv_other"
+    assert identity.probe_file(dxv["path"])["codec"] == "dxv"
+
     assert os.path.isfile(thumbnail(src, os.path.join(out_dir, "clip.thumb.jpg")))
     for at in ("first", "last", 0.5):
         assert os.path.isfile(extract_frame(src, at, os.path.join(out_dir, f"f_{at}.png")))
@@ -320,13 +341,76 @@ def test_clips():
     # A phone video: rotation metadata turns the frame before the pad sees it.
     rotated = os.path.join(out_dir, "rotated.mov")
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-display_rotation", "90", "-i", src, "-c", "copy", rotated], check=True)
-    assert to_hap(rotated, os.path.join(out_dir, "rotated_hap.mov"))["size"] == [116, 204]
+    assert to_hap(rotated, os.path.join(out_dir, "rotated_hap.mov"), "hap")["size"] == [116, 204]
+    assert to_hap(rotated, os.path.join(out_dir, "rotated_dxv.mov"))["size"] == [114, 202]
 
     # An alpha source is spotted, so an import keeps its alpha.
     alpha = os.path.join(out_dir, "alpha.mov")
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=red@0.5:s=64x32:r=4:d=1,format=rgba",
                     "-c:v", "png", alpha], check=True)
-    assert has_alpha(alpha) and not has_alpha(src)
+    assert has_alpha(alpha) and not has_alpha(src) and clip_codec_for(alpha) == "hap_alpha"
+
+    # A wrong ffmpeg: the start check says what's wrong, a conversion says what to do.
+    from wzrd.clips import ffmpeg_problems
+    fake_dir = os.path.join(out_dir, "fake_bin")
+    os.makedirs(fake_dir, exist_ok=True)
+    fake = os.path.join(fake_dir, "ffmpeg")
+    real_path = os.environ["PATH"]
+    os.environ["PATH"] = fake_dir
+    try:
+        for version, listed, expected, default in [
+            ("9.0.2", "hap dxv", [], "dxv"),
+            ("8.1", "hap dxv", ["sheared"], "hap"),
+            ("9.0.2", "dxv", ["`hap`"], "dxv"),
+            ("9.0.2", "hap", ["`dxv`"], "hap"),
+        ]:
+            lines = "".join(f" V....D {name}  an encoder\\n" for name in listed.split())
+            with open(fake, "w") as f:
+                f.write(f'#!/bin/sh\nif [ "$1" = "-version" ]; then echo "ffmpeg version {version} Copyright"; '
+                        f'else printf "{lines}"; fi\n')
+            os.chmod(fake, 0o755)
+            problems = ffmpeg_problems()
+            assert len(problems) == len(expected) and all(w in p for w, p in zip(expected, problems)), (version, listed, problems)
+            _writes_dxv.cache_clear()
+            assert default_clip_codec() == default, (version, listed)
+        # A real conversion against an ffmpeg that can't encode HAP.
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\nprintf " V....D dxv  an encoder\\n"\n')
+        try:
+            to_hap(src, os.path.join(out_dir, "never.mov"), "hap")
+            raise AssertionError("converted without a hap encoder")
+        except RuntimeError as exc:
+            assert "`hap`" in str(exc) and "ffmpeg-full" in str(exc), exc
+        os.remove(fake)
+        assert ffmpeg_problems() == ["ffmpeg not found on PATH"]
+    finally:
+        os.environ["PATH"] = real_path
+        _writes_dxv.cache_clear()
+
+
+def test_effect_labels():
+    """An agent finds a shader by the name the operator gave it, in the app's library.json."""
+    import json
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    import wzrd_mcp.server  # noqa: F401  (first: it registers the engine tools; importing them first skips that)
+    from wzrd_mcp.engine_tools import _name_clash, _render_effect_digest
+
+    # A new shader's id can't land on an existing shader, by id or by what it would read as.
+    catalog, labels = [{"name": "phoenixFire"}, {"name": "tint"}], {"phoenixFire": "Burning flame"}
+    for new, clash in (("phoenixFire", "phoenixFire"), ("PHOENIXFIRE", "phoenixFire"), ("burning_flame", "phoenixFire"),
+                       ("Tint", "tint"), ("ember_rain", None)):
+        assert _name_clash(new, catalog, labels) == clash, new
+
+    with tempfile.TemporaryDirectory() as fx:
+        Path(fx, "library.json").write_text(json.dumps({"version": 1, "groups": [], "labels": {"phoenixFire": "Burning flame"}}))
+        with patch.dict(os.environ, {"WZRD_EFFECTS_ROOT": fx}):
+            digest = _render_effect_digest([{"name": "phoenixFire", "kind": "user", "inputs": []},
+                                            {"name": "kaleido", "kind": "user", "inputs": [{"name": "image", "type": "image"}]}])
+    assert 'phoenixFire "Burning flame" (user generator)' in digest, digest
+    assert "kaleido (user effect)" in digest, digest
 
 
 def test_mcp():
@@ -1554,14 +1638,15 @@ def test_netwait():
 
 
 def test_clip_import():
-    """Files dropped on a clip deck: /api/clips/import converts what it must, beside the source, batch-safe."""
+    """Files dropped on a clip deck: /api/clips/import converts what it must, beside the source, batch-safe, and uses a matching clip already there."""
     import asyncio
+    import json
     import subprocess
     import tempfile
     from pathlib import Path
     import httpx
     from wzrd_mcp.server import mcp
-    from wzrd_mcp import jobs
+    from wzrd_mcp import jobs, library, media_tools
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_import_", dir=_result_dir("clip_import")))
     saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
@@ -1621,6 +1706,108 @@ def test_clip_import():
         whole = await drop_files([str(drop)])
         assert {"a.mp4", "ready.mov", "bad.mp4"} <= set(whole) and "notes.txt" not in whole, whole
         await settled()
+
+        # Reuse on drop: a folder per case, each one source + the .mov beside it.
+        graph = {
+            "pattern": "testsrc=size=64x32:rate=8:d=3",
+            "other": "smptebars=size=64x32:rate=8:d=3",
+            "dark_pattern": "color=black:size=64x32:rate=8:d=1.5,format=rgb24[a];"
+                            "testsrc=size=64x32:rate=8:d=1.5,format=rgb24[b];[a][b]concat=n=2",
+            "dark_other": "color=black:size=64x32:rate=8:d=1.5,format=rgb24[a];"
+                          "smptebars=size=64x32:rate=8:d=1.5,format=rgb24[b];[a][b]concat=n=2",
+            "short": "testsrc=size=64x32:rate=8:d=2",
+            "wide": "testsrc=size=128x64:rate=8:d=3",
+        }
+
+        def video(folder, name, source, *fmt):
+            folder.mkdir(exist_ok=True)
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", graph[source], *fmt, str(folder / name)],
+                           check=True)
+            return folder / name
+
+        dxv = ("-c:v", "dxv", "-format", "dxt1")
+        h264 = ("-pix_fmt", "yuv420p")
+
+        def case(name, source, beside, *fmt):
+            folder = tmp / name
+            return video(folder, "x.mp4", source, *h264), video(folder, "x.mov", beside, *(fmt or dxv))
+
+        async def converts(name, source, beside, expect="x_2.mov"):
+            mp4, _ = case(name, source, beside)
+            entry = (await drop_files([str(mp4)]))["x.mp4"]
+            assert entry["action"] == "convert" and entry["clip"] == str(mp4.parent / expect) and not entry["reused"], entry
+            assert entry["codec"] == "dxv" and entry["job"], entry
+            await settled()
+            return entry
+
+        # A true pair: plays the foreign .mov as it is.
+        mp4, mov = case("match", "pattern", "pattern")
+        before, stamp = mov.read_bytes(), mov.stat().st_mtime_ns
+        library.index_file(mov)
+        library.label([str(mov)], score=7)  # on the foreign render it has until it's linked
+        entry = (await drop_files([str(mp4)]))["x.mp4"]
+        assert entry["action"] == "ready" and entry["clip"] == str(mov) and entry["reused"], entry
+        assert entry["codec"] is None and not entry.get("job"), entry
+        assert sorted(f.name for f in mp4.parent.iterdir()) == ["x.mov", "x.mp4"]
+        assert library.resolve_id(str(mov)) == library.resolve_id(str(mp4)), "linked in the library"
+        assert library.item(str(mov))["variant"] == "hap" and library.item(str(mov))["codec"] == "dxv"
+        assert library.item(str(mp4))["score"] == 7, "labels move over to a render that has none"
+        # A second drop answers without looking at a frame.
+        real_same = media_tools._same_picture
+        media_tools._same_picture = lambda *a: (_ for _ in ()).throw(AssertionError("second drop ran the picture check"))
+        try:
+            again = (await drop_files([str(mp4)]))["x.mp4"]
+        finally:
+            media_tools._same_picture = real_same
+        assert again["action"] == "ready" and again["clip"] == str(mov), again
+        # A re-index keeps the link, and the file stays byte-identical.
+        library.index_file(mov, force=True)
+        assert library.resolve_id(str(mov)) == library.resolve_id(str(mp4))
+        assert mov.read_bytes() == before and mov.stat().st_mtime_ns == stamp, "the .mov was written to"
+
+        # The tool: no codec reuses, an explicit codec always encodes (and leaves the match alone).
+        t = await mcp.get_tool("to_hap")
+        res = json.loads((await t.run({"video": str(mp4)})).content[0].text)
+        assert res["reused"] and res["clip"] == str(mov) and res["hap"]["codec"] == "dxv", res
+        assert res["hap"]["size"] == [64, 32] and not res["hap"]["padded"], res
+        res = json.loads((await t.run({"video": str(mp4), "codec": "hap_q"})).content[0].text)
+        assert not res.get("reused") and res["clip"] != str(mov) and res["hap"]["codec"] == "hap_q", res
+        assert mov.read_bytes() == before, "the .mov was written to"
+
+        # Everything that isn't the same footage converts, beside it.
+        await converts("different", "pattern", "other")
+        await converts("dark_opening", "dark_pattern", "dark_other")
+        await converts("length", "pattern", "short")
+        await converts("size", "pattern", "wide")
+        # The match sits in another folder: only the source's own folder counts.
+        other = tmp / "elsewhere"
+        video(other, "x.mov", "pattern", *dxv)
+        lone = video(tmp / "lone", "x.mp4", "pattern", *h264)
+        entry = (await drop_files([str(lone)]))["x.mp4"]
+        assert entry["action"] == "convert" and entry["clip"] == str(lone.with_suffix(".mov")), entry
+        await settled()
+        # Encoded once: the file it wrote answers the next drop.
+        entry = (await drop_files([str(lone)]))["x.mp4"]
+        assert entry["action"] == "ready" and entry["clip"] == str(lone.with_suffix(".mov")), entry
+
+        # A source with alpha can't play from a DXT1 of the same picture.
+        folder = tmp / "alpha"
+        src = video(folder, "x.mkv", "pattern", "-vf", "format=rgba", "-c:v", "png")
+        video(folder, "x.mov", "pattern", *dxv)
+        entry = (await drop_files([str(src)]))["x.mkv"]
+        assert entry["action"] == "convert" and entry["codec"] == "hap_alpha" and entry["clip"] == str(folder / "x_2.mov"), entry
+        await settled()
+
+        # A dropped DXV plays as it is, a variant the engine can't play gets converted.
+        folder = tmp / "dxv_drop"
+        plain = video(folder, "plain.mov", "pattern", *dxv)
+        entry = (await drop_files([str(plain)]))["plain.mov"]
+        assert entry["action"] == "ready" and entry["clip"] == str(plain) and not entry["reused"], entry
+        variant = folder / "variant.mov"
+        variant.write_bytes(plain.read_bytes().replace(b"1TXD", b"6GCY"))
+        # (Only the plan: the patched file holds DXT1 data, so a real conversion of it would fail.)
+        entry = media_tools.plan_import([str(variant)])[0]
+        assert entry["action"] == "convert" and entry["codec"] == "hap_q" and entry["clip"] == str(folder / "variant_hap.mov"), entry
 
     try:
         asyncio.run(run())
@@ -1690,6 +1877,7 @@ def test_clip_smooth():
     try:
         out = asyncio.run(run())
         a, b = frames(clip), frames(out)
+        smoothed = {"codec": library.item(str(out))["codec"]}
         assert len(b) == len(a) * 4, (len(a), len(b))
         assert abs(seconds(out) - seconds(clip)) < 0.01, (seconds(out), seconds(clip))
         # Every 4th frame is the source frame: no colour or brightness shift through the pipe.
@@ -1703,6 +1891,33 @@ def test_clip_smooth():
         assert np.abs(b[95] - b[96]).mean() > 50
         # The same render as far as the library goes: labels are shared.
         assert library.resolve_id(str(out)) == library.resolve_id(str(clip))
+        assert smoothed["codec"] == "dxv", smoothed
+
+        # A DXV goes in by its mp4 master when it has one, at sizes a HAP couldn't hold; 202 and 114 round up to 4.
+        small = tmp / "small"
+        small.mkdir()
+        graph = "testsrc2=size=202x114:rate=24:d=0.5"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", graph, "-pix_fmt", "yuv420p", "-vf", "pad=204:116",
+                        str(small / "s.mp4")], check=True)
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(small / "s.mp4"), "-vf", "crop=202:114:0:0", "-c:v", "dxv",
+                        "-format", "dxt1", str(small / "s.mov")], check=True)
+        from wzrd.interpolate import smooth_clip
+        res = smooth_clip(small / "s.mov", small / "s_2x.mov", 2)
+        assert res["codec"] == "dxv" and res["source"] == str(small / "s.mp4") and res["size"] == [204, 116], res
+        assert res["frames"] == 24, res
+        # HAP Q stays HAP Q.
+        q = tmp / "q.mov"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x32:rate=24:d=0.5", "-c:v", "hap",
+                        "-format", "hap_q", str(q)], check=True)
+        assert smooth_clip(q, tmp / "q_2x.mov", 2)["codec"] == "hap_q"
+        # A DXV with alpha is refused, by its tag.
+        alpha = tmp / "dxt5.mov"
+        alpha.write_bytes((small / "s.mov").read_bytes().replace(b"1TXD", b"5TXD"))
+        try:
+            smooth_clip(alpha, tmp / "never.mov", 2)
+            raise AssertionError("smoothed a clip with alpha")
+        except ValueError as exc:
+            assert "alpha" in str(exc), exc
     finally:
         for k, v in saved.items():
             if v is None:
@@ -1800,6 +2015,7 @@ TESTS = {    "darken": test_darken,
     "clips": test_clips,
     "clip_smooth": test_clip_smooth,
     "clip_import": test_clip_import,
+    "effect_labels": test_effect_labels,
     "mcp": test_mcp,
     "groups": test_groups,
     "netwait": test_netwait,

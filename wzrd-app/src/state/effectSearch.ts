@@ -8,6 +8,8 @@
 
 export type Searchable = {
   name: string;
+  /** What the operator calls it, when that isn't `name`. */
+  label: string;
   section: string;
   dials: string[];
   description?: string;
@@ -80,12 +82,14 @@ function run(tokens: string[], items: Searchable[], typos: boolean): string[] {
   const hits: { name: string; score: number }[] = [];
   for (const it of items) {
     const name = field(it.name);
+    const label = field(it.label);
     const section = field(it.section);
     const dials = field(it.dials.join(' '));
     const about = field(`${it.description ?? ''}${it.needsClip ? ' needs clip' : ''}`);
     let score = 0;
     for (const t of tokens) {
       const best = Math.max(
+        nameScore(t, label, typos),
         nameScore(t, name, typos),
         section.joined === t || section.words.some((w) => w.startsWith(t)) ? 20 : 0,
         textScore(t, dials, typos),

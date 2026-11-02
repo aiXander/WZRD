@@ -25,6 +25,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import time
 from collections import deque
 from typing import Annotated, Any, Literal, Optional
@@ -433,7 +434,7 @@ def _render_layers(
 
 
 def _show_clips(scene_dir: str) -> list[tuple[str, Optional[str], float]]:
-    """(clip path, region, mtime) of every playable HAP clip made for this show:
+    """(clip path, region, mtime) of every playable clip made for this show:
     library renders recorded with `project` = the scene folder's name
     (absolute paths), plus legacy clips in `<scene>/generated/` with C2
     sidecars (relative paths). Read from this machine's disk + library.db."""
@@ -443,7 +444,7 @@ def _show_clips(scene_dir: str) -> list[tuple[str, Optional[str], float]]:
 
         rows = library.query(
             "SELECT f.path, f.mtime, r.region FROM files f JOIN renders r ON r.id = f.render_id "
-            "WHERE r.project = ? AND f.codec = 'hap' AND f.missing = 0", (os.path.basename(scene_dir),))
+            "WHERE r.project = ? AND f.codec IN ('hap', 'dxv') AND f.missing = 0", (os.path.basename(scene_dir),))
         for r in rows:
             if os.path.isfile(r["path"]):
                 out[r["path"]] = (r["path"], r["region"], r["mtime"])
@@ -475,7 +476,7 @@ def _render_clips(scene_dir: Optional[str], depth: str) -> str:
         return ("clips: none made for this show yet (render with project=<show>, "
                 "hap=true, or to_hap an existing video)")
     limit = None if depth == "full" else 12
-    lines = [f"clips ({len(clips)} HAP made for this show, newest first; use the path as image.clip):"]
+    lines = [f"clips ({len(clips)} made for this show, newest first; use the path as image.clip):"]
     for path, region, _ in clips[:limit]:
         target = region if str(region).startswith("group:") else f"region {region}"
         lines.append(f"  {path}" + (f"  (made for {target})" if region else ""))
@@ -484,16 +485,55 @@ def _render_clips(scene_dir: Optional[str], depth: str) -> str:
     return "\n".join(lines)
 
 
+def _is_generator(inputs: list[dict]) -> bool:
+    """No clip-needing `image` input: it makes its own picture. The app's `needsClip` rule."""
+    return not any(i.get("type") == "image" and i.get("default") is None for i in inputs)
+
+
+def _effect_labels() -> dict[str, str]:
+    """Shader id → the display name the operator gave it, from the library's
+    `library.json` (the app is its only writer; a missing file just means no names)."""
+    root = os.environ.get("WZRD_EFFECTS_ROOT") or os.path.expanduser("~/WZRD/effects")
+    try:
+        with open(os.path.join(root, "library.json")) as f:
+            labels = json.load(f).get("labels")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return labels if isinstance(labels, dict) else {}
+
+
+def _labelled(name: Any, labels: dict[str, str]) -> str:
+    return f'{name} "{labels[name]}"' if name in labels else str(name)
+
+
+def _name_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _name_clash(name: str, catalog: list[dict], labels: dict[str, str]) -> Optional[str]:
+    """The shader a NEW id would collide with: its id, or a display name it would read
+    the same as. Ignores case and punctuation: the disk is case-insensitive, so `Fire`
+    and `fire` are one folder, and `burning_flame` would read as "Burning flame"."""
+    key = _name_key(name)
+    for e in catalog:
+        other = e.get("name", "")
+        if key in (_name_key(other), _name_key(labels.get(other, ""))):
+            return other
+    return None
+
+
 def _render_effect_digest(catalog: list[dict]) -> str:
-    lines = [f"effects ({len(catalog)}):"]
+    labels = _effect_labels()
+    lines = [f"effects ({len(catalog)}; id, then the operator's name for it if they gave one):"]
     for e in sorted(catalog, key=lambda x: x.get("name", "")):
         inputs = ", ".join(i.get("name", "?") for i in e.get("inputs", []))
-        lines.append(f"  {e.get('name')} ({e.get('kind')}): {inputs or 'no inputs'}")
+        role = "generator" if _is_generator(e.get("inputs", [])) else "effect"
+        lines.append(f"  {_labelled(e.get('name'), labels)} ({e.get('kind')} {role}): {inputs or 'no inputs'}")
     return "\n".join(lines)
 
 
 def _render_effect_full(desc: dict) -> str:
-    lines = [f"effect {desc.get('name')} ({desc.get('kind')}):"]
+    lines = [f"effect {_labelled(desc.get('name'), _effect_labels())} ({desc.get('kind')}):"]
     for i in desc.get("inputs", []):
         meta = " ".join(
             f"{k}={i[k]}" for k in ("min", "max", "step", "unit", "widget") if i.get(k) is not None
@@ -526,7 +566,7 @@ def _apply_reply_text(result: dict, what: str) -> str:
     else:
         verdict = "probe: not run (no new pipelines — cached shaders reused)"
     text = f"r{rev}: {what} applied to the design leg. {verdict}"
-    # C5 — a clip that fails to open (missing file, not HAP, no BC on this
+    # C5 — a clip that fails to open (missing file, unsupported codec, no BC on this
     # GPU) doesn't fail the apply: that layer draws nothing.
     for w in result.get("warnings") or []:
         text += f"\nWARNING: {w}"
@@ -766,9 +806,27 @@ async def upsert_effect(
     name: str,
     wgsl: str,
     descriptor: Annotated[Optional[dict[str, Any]], Field(json_schema_extra=_DESCRIPTOR_SCHEMA)] = None,
+    update: Annotated[bool, Field(description="True to change the existing shader with this id. False creates a new one and refuses an id that's taken.")] = False,
 ) -> list:
-    """Write or update a WGSL effect in the library every show shares (facet: effects). The
-    engine naga-validates FIRST (a broken shader returns line-mapped
+    """Write or update a shader in the library every show shares (facet: effects).
+
+    Decide its role first; the descriptor decides where the operator finds it:
+    - EFFECT: changes incoming pixels. Declare a clip input,
+      {"name": "image", "type": "image"}, and read it with `sample_image(uv)`.
+      It lands on the app's Effects tab and is dark until a clip plays through it.
+    - GENERATOR: makes its picture from nothing. Declare no such input. It lands on
+      the Generators tab and plays from a deck slot like a clip.
+    Skill live-engine has the details.
+
+    `name` is the shader's fixed id. For a new shader pick a readable, specific one; a
+    taken id is refused, because the library is shared and writing over a shader would
+    change it in every show. To change an existing one, including your next iteration
+    of one you just made, pass update=True. The operator may have given a shader a
+    display name and will call it that; get_scene_context(scope=["effects"]) lists
+    both, so match their words against those names. Renaming is theirs, in the app.
+
+    The engine
+    naga-validates FIRST (a broken shader returns line-mapped
     diagnostics and touches nothing), then re-applies the design scene so
     the new pipeline is pre-flight probed — the reply carries the verdict
     (green/yellow/orange, the operator's cost cue for this effect alone, or
@@ -786,11 +844,21 @@ async def upsert_effect(
     NOTE: the probe only runs if a design layer uses this effect — add
     one first (upsert_layer) to get a verdict + thumbnail on iteration.
     """
+    catalog = (await _client.request("effect.describe", {})).get("effects", [])
+    if update:
+        if not any(e.get("name") == name and e.get("kind") == "user" for e in catalog):
+            raise ToolError(f"no shader of yours has the id '{name}', so there is nothing to update. Check the ids in get_scene_context(scope=['effects']), or leave update off to create it.")
+    else:
+        labels = _effect_labels()
+        clash = _name_clash(name, catalog, labels)
+        if clash:
+            raise ToolError(f"'{name}' is taken by {_labelled(clash, labels)}. Pick another id for a new shader, or pass update=True with name='{clash}' to change that one.")
     params: dict[str, Any] = {"name": name, "wgsl": wgsl}
     if descriptor is not None:
         params["descriptor"] = descriptor
     result = await _client.request("effect.upsert", params, timeout=20.0)
-    return _apply_reply(result, f"effect '{name}' upserted")
+    role = "effect" if descriptor is None else "generator" if _is_generator(descriptor.get("inputs", [])) else "effect"
+    return _apply_reply(result, f"{role} '{name}' upserted")
 
 
 @_engine_tool("Set region groups", idempotent=True)

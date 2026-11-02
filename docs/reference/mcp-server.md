@@ -394,7 +394,7 @@ browse while the hub is down (the Rust reader ignores `user_version`).
 | Table | Key | Holds |
 |---|---|---|
 | `renders` | `r_<ulid>` (a WZRD render) or `fp_<fingerprint>` (a foreign file) | the creation record (JSON), denormalised `tool/created/project/region/job/parent`, labels `score` (0–9, Xander only) / `tags` / `agent_tags` / `notes`, `signals` (deck adds, plays, live seconds), `purged`, `thumb` (abs path) |
-| `files` | absolute `path` | `dir` (abs), `render_id`, `variant` (`master`/`hap`), `fp`, size/mtime, probe (`kind`, `codec`, `w/h/frames/fps/duration_s`), `last_seen`, `missing` |
+| `files` | absolute `path` | `dir` (abs), `render_id`, `variant` (`master`/`hap` = "the playable file", whatever its codec), `fp`, size/mtime, probe (`kind`, `codec`: a DXV is `dxv` = DXT1, plays, or `dxv_other`, `w/h/frames/fps/duration_s`), `last_seen`, `missing` |
 | `jobs` | `j_<ulid>` | render-tool calls: args, `by`, `pid`, `started`/`ended` (epoch s), `ok`, `error`, `outputs`, `est_usd`, `duration_s`, `cancelled`, `dest`, `size_key`, `remote`, `project` |
 | `roots`, `selection`, `settings` | | extra roots (home row `home=1`; the projects root is always a row too — show-setup G9, so Studio's tree and the Rust reader show every show's folders; `remove_root` refuses it); the Studio selection `{styles, items, target, project}`; `daily_cap_usd` |
 | `trash` (v2) | `t_<ulid>` | soft-deleted files: `path` (where it lived), `trash_path`, `render_id`, `size`, `deleted`, `flushed` (NULL while restorable) |
@@ -402,7 +402,7 @@ browse while the hub is down (the Rust reader ignores `user_version`).
 **Identity lives in the file** (`identity.py`): a render's creation record
 is embedded once at creation as the `wzrd` tag — mp4/mov: format metadata
 via `ffmpeg -map 0 -c copy -movflags use_metadata_tags` (+~350 bytes, no
-re-encode; render-core's MOV reader opens tagged HAP, checked by bench);
+re-encode; render-core's MOV reader opens tagged clips, checked by bench);
 png: an iTXt chunk; jpg: a COM segment `wzrd=<json>`. webp/gif/webm/heic
 carry no tag and are linked by fingerprint. **Fingerprint** =
 `<size>-<sha1(first + last 1 MiB)[:20]>`. A path is never an identity:
@@ -419,7 +419,7 @@ record outlives a deleted file.
   that knows more returns a private `_provenance` dict: `est_usd` keyed per
   output path, `args` extras, `region`/`source_box`, `parent` (a path, or a
   render id — a TextureFlow finish names its draft's), `paid`,
-  `variant_of: {hap path: source path}` — that HAP shares the source's id —
+  `variant_of: {hap path: source path}` — that clip shares the source's id —
   and `record` (extra top-level record fields: `rectify_surface` stores the
   rectified quad as `corners` + `manual_corners`, so the UI can reload a
   trial's quad and slider args from its record; `texture_flow` stores
@@ -495,40 +495,75 @@ its box, so clips already rendered for it no longer line up: re-render.
 
 ## Playable clips (Studio S8)
 
-The engine plays HAP only, so a render that should reach the wall gets a
-HAP `.mov` **beside its source, same stem, same render id** (`variant:
-"hap"` — labels are shared; the mp4 stays the master, the HAP is a
-disposable cache). `media_tools.make_clip`: a source in a temp dir (a
-downloaded URL), under `.wzrd/` or in an unwritable folder sends the HAP to
-the library instead; re-running replaces the render's own `.mov` (written
-temp + rename, so the engine playing the old one keeps its inode) but never
-overwrites a foreign file of that name. A DXV `.mov` gets `<stem>_hap.mov`.
+The engine plays DXV3 DXT1 and HAP, so a render that should reach the wall
+gets a playable `.mov` **beside its source, same stem, same render id**
+(`variant: "hap"` — labels are shared; the mp4 stays the master, the clip is a
+disposable cache). The names `to_hap`, `hap=` and `make_clip` stayed on
+purpose: they're in skills, the job map, the jobs table and UI filters. **What it
+writes** is `clips.clip_codec_for`: `hap_alpha` for alpha (a DXT1 has none, and
+a DXV goes by its header tag since ffmpeg reports every DXV as `rgba`),
+`hap_q` for a HAP Q or `YCG6` source, else `default_clip_codec()`: `dxv` on an
+ffmpeg ≥ 9.0 that has the encoder (about 23 % smaller than HAP, same BC1
+compressor, Resolume plays it), else `hap` with a logged warning; that one
+function is the switch to undo. DXV gets no pad filter: the encoder pads its
+own texture and the file keeps its true size. Writing DXV from a script,
+set frame timestamps: at pts 0 Resolume shows one frame or black with no error,
+which looks like a format failure. `media_tools.make_clip`: a source in a temp
+dir (a downloaded URL), under `.wzrd/` or in an unwritable folder sends the clip
+to the library instead; re-running replaces the render's own `.mov` (written
+temp + rename, so the engine playing the old one keeps its inode). A `.mov`
+source's clip is `<stem>_hap.mov`, even holding DXV. **Only a file with our
+embedded tag is ever replaced:** a foreign file of that name stays, including
+one linked to this render (below), or `to_hap(codec=)` would overwrite
+Resolume's original.
+**Reuse on drop:** `find_existing_clip` runs first in `plan_import`, and in
+`to_hap` with neither `codec` nor `out` (an explicit codec always encodes:
+asking for `hap_q` mustn't return a DXT1). It looks only in the source's own
+folder at `<stem>.mov`, `<stem>_hap.mov`, `<stem>_<n>.mov`, and matches by content,
+since a foreign file's render id and dates say nothing: playable, keeps alpha,
+equal size, frame count and fps, then 64×36 gray frames at 25/50/75 % of the
+length with mean difference ≤ 4 at each. On 300 real pairs true ones top out at
+1.96 and the closest different pair is 7.70; one frame isn't enough, since
+different clips open equally dark. **ffmpeg below 9.0 misses true pairs** on
+sheared frames. Accepted by Xander: a lightly re-graded `.mp4` of the same length
+may keep playing the old `.mov` (the toast names it; rename it to force an encode),
+and a match elsewhere costs one encode. A match is **linked in `library.db` only and never written**
+(`library.link_variant`, `reused` in `record_outputs`, whose age test would
+tag a file made seconds ago): a tag would rewrite Resolume's original. The link
+gives the next drop its answer with no ffmpeg. A clip with its own embedded
+tag isn't linked, as the tag would win on re-index. A first look costs about 2 s
+of ffmpeg a file (mostly seeking in the mp4), so `_PLAN_WORKERS` runs four and the
+deck waits for the plan: 97 unindexed 1080p files took 158 s on a loaded machine, 1.8 s on the second drop.
 `texture_flow` and `kling_*` run it after download (`hap=True`;
 `attach_clip` sets `variant_of`); `to_hap` does it for any video
 (`region=` files a source that records none). **Files dropped on a clip deck**
 go through `/api/clips/import` → `media_tools.plan_import`: each file is
-ready as it is (a HAP, a still, a source whose HAP is there and newer),
+ready as it is (a HAP, a DXV, a still, or a source with a clip beside it),
 converts, or skips with a reason, and one bad file only skips itself. Clip
 paths are reserved up front and passed as `to_hap(out=)`, because two sources
 can share a stem (`a.mp4`, `a.mkv`) and the deck must know the path before the
 file exists; `out` is left out of a call's inputs in `record_outputs`, or the
 file it just wrote would read as an input and never get its record (and a
-re-drop would convert again). An alpha source picks `hap_alpha`. Conversions
+re-drop would convert again). Conversions
 queue on `HAP_SLOTS` and run niced, since a batch may land during a show. **Smoothing** (`smooth_clip`, app-only,
 `/api/clips/smooth`) bakes in-between frames: `wzrd/interpolate.py` pipes ffmpeg → `wzrd/native/vt_interpolate.swift`
-(Apple's `VTFrameRateConversion`, built on first use into `~/.cache/wzrd/`, macOS 15.4+ and the Xcode tools) → the HAP
-encoder, to `<stem>_smooth<N>x.mov`: n × N frames, same duration, same render id, different stem, so a delete never
+(Apple's `VTFrameRateConversion`, built on first use into `~/.cache/wzrd/`, macOS 15.4+ and the Xcode tools) → the clip
+encoder (the default codec; HAP Q stays HAP Q; a clip with alpha is refused), to `<stem>_smooth<N>x.mov`: n × N frames, same duration, same render id, different stem, so a delete never
 takes the original along. Everything is raw RGBA with no colour management on purpose: Core Image darkened tagged
 clips. The last in-betweens lead back to the first frame so a loop stays seamless; a cut holds instead of morphing.
 A cold start waits ~10 s for Apple's model. Elsewhere `available()` is false and the app hides the action. No `.thumb.jpg` is written
-any more — thumbnails live in the library cache. The ffmpeg side is
-`wzrd/clips.py`: sides padded (centred, black) to multiples of 4, fps and
+any more — thumbnails live in the library cache. **ffmpeg must be ≥ 9.0 with `hap` + `dxv` encoders:** below 9.0 its decoder
+shears DXV clips whose width isn't a multiple of 16, with no error, and Homebrew's plain `ffmpeg` has no `hap` (so a Mac runs
+`ffmpeg-full`; any `brew upgrade` touching plain `ffmpeg` re-links it on top: `brew unlink ffmpeg && brew link --overwrite --force ffmpeg-full`).
+The hub logs what's wrong at start (`clips.ffmpeg_problems`) and a conversion refuses with that fix; `hub.rs` adds Homebrew's folders
+to the spawned `PATH`, since a Finder-launched app has none. The ffmpeg side is
+`wzrd/clips.py`: HAP's sides padded (centred, black) to multiples of 4, fps and
 frame count kept, audio dropped; codec is a parameter. The pad is an expression on
 the frame it receives, not on probed sizes: ffmpeg applies a phone video's
 rotation first, and sizes probed from the stream made the encode fail. `extract_frames`
 pulls stills (`"first"`, `"last"`, seconds, or `count` evenly spaced) into
-the library. HAP is 5–10× an H.264's size: move mp4s, make HAP where it
-plays.
+the library. A clip is 5–10× an H.264's size: move mp4s, make clips where they
+play.
 
 **Legacy (pre-Studio) clips** in `<project>/generated/` with C2
 `.meta.json` sidecars still work everywhere a record is read: recipes walk

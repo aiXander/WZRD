@@ -44,13 +44,12 @@ export type HotReload = {
   rev?: number;
   actor?: string;
 };
-export type AudioPayload = {
-  band_low: number;
-  band_mid: number;
-  band_high: number;
-  onset_low: number;
-  onset_mid: number;
-  onset_high: number;
+/** What the audio server broadcasts, learned from its OSC by the engine. */
+export type AudioFeature = {
+  addr: string;
+  kind: 'level' | 'event';
+  /** Values per message. */
+  count: number;
 };
 export type FrameStats = {
   fps: number;
@@ -84,6 +83,10 @@ export type MastersState = {
   design: Masters;
   /** §5.4 crossfade-time master (seconds) — engine-wide, not per leg. */
   crossfade: number;
+  /** The clip-fade master, engine-wide too: seconds a layer's clip takes to change. */
+  clipFade: number;
+  /** How it changes: an index into `CLIP_FADE_MODES` (components/MastersPanel.tsx). */
+  clipFadeMode: number;
 };
 /** `transport` channel — both legs' tempo + musical position (beats). */
 export type TransportPayload = {
@@ -210,8 +213,8 @@ export interface Store {
   hotReload: HotReload | null;
   setHotReload: (v: HotReload) => void;
 
-  audio: AudioPayload | null;
-  setAudio: (v: AudioPayload) => void;
+  audioFeatures: AudioFeature[];
+  setAudioFeatures: (v: AudioFeature[]) => void;
 
   frameStats: FrameStats | null;
   setFrameStats: (v: FrameStats) => void;
@@ -431,8 +434,8 @@ export const useStore = create<Store>((set) => ({
   hotReload: null,
   setHotReload: (v) => set({ hotReload: v }),
 
-  audio: null,
-  setAudio: (v) => set({ audio: v }),
+  audioFeatures: [],
+  setAudioFeatures: (v) => set({ audioFeatures: v }),
 
   frameStats: null,
   setFrameStats: (v) => set({ frameStats: v }),

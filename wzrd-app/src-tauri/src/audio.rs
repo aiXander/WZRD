@@ -3,8 +3,8 @@
 //!
 //! `ensure`: find the checkout → already answering? just open its page →
 //! otherwise build + run the Rust binary (`make start-rust`, minus its
-//! `--open`), turn its FFT off, open its page in a new browser window. The
-//! server sends OSC to the engine's :9000 by itself, so nothing else connects
+//! `--open`), turn its FFT off, open its page in the default browser (a new
+//! tab). The server sends OSC to the engine's :9000 by itself, so nothing else connects
 //! them: the lamp goes green when packets arrive.
 //!
 //! The checkout: `WZRD_AUDIO_DIR` → `audio_server_dir` in the per-machine
@@ -91,7 +91,7 @@ impl AudioServer {
             }
             cfg.turn_fft_off();
         }
-        open_browser_window(&cfg.url());
+        open_in_browser(&cfg.url());
         self.set("running", None);
         self.status()
     }
@@ -359,71 +359,18 @@ impl ServerConfig {
 }
 
 // ---------------------------------------------------------------------------
-// A new browser window
+// The browser
 // ---------------------------------------------------------------------------
 
-/// A window rather than a tab, where the default browser can be told to; a
-/// plain open (usually a tab) otherwise.
-fn open_browser_window(url: &str) {
-    if !open_new_window(url) {
-        #[cfg(target_os = "macos")]
-        let opener = "open";
-        #[cfg(not(target_os = "macos"))]
-        let opener = "xdg-open";
-        if let Err(e) = Command::new(opener).arg(url).status() {
-            log::warn!("audio server: could not open {url}: {e}");
-        }
+/// A plain open: a new tab in the default browser.
+fn open_in_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(not(target_os = "macos"))]
+    let opener = "xdg-open";
+    if let Err(e) = Command::new(opener).arg(url).status() {
+        log::warn!("audio server: could not open {url}: {e}");
     }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn open_new_window(_url: &str) -> bool {
-    false
-}
-
-#[cfg(target_os = "macos")]
-fn open_new_window(url: &str) -> bool {
-    const TAKES_NEW_WINDOW_ARG: &[&str] = &[
-        "com.google.chrome",
-        "com.google.chrome.canary",
-        "com.brave.browser",
-        "com.microsoft.edgemac",
-        "com.vivaldi.vivaldi",
-        "org.chromium.chromium",
-        "org.mozilla.firefox",
-    ];
-    let Some(browser) = default_browser() else { return false };
-    let status = if TAKES_NEW_WINDOW_ARG.contains(&browser.as_str()) {
-        Command::new("open").args(["-n", "-b", &browser, "--args", "--new-window", url]).status()
-    } else if browser == "com.apple.safari" {
-        let script = format!(
-            "tell application \"Safari\"\nactivate\nmake new document with properties {{URL:\"{url}\"}}\nend tell"
-        );
-        Command::new("osascript").args(["-e", &script]).status()
-    } else {
-        return false;
-    };
-    status.is_ok_and(|s| s.success())
-}
-
-/// The bundle id handling `http`, lowercased. None when never chosen (Safari,
-/// but a plain `open` covers that).
-#[cfg(target_os = "macos")]
-fn default_browser() -> Option<String> {
-    let plist = hub::home().join("Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist");
-    let out = Command::new("plutil")
-        .args(["-extract", "LSHandlers", "json", "-o", "-"])
-        .arg(plist)
-        .output()
-        .ok()?;
-    let handlers: Value = serde_json::from_slice(&out.stdout).ok()?;
-    handlers
-        .as_array()?
-        .iter()
-        .find(|h| h.get("LSHandlerURLScheme").and_then(Value::as_str) == Some("http"))?
-        .get("LSHandlerRoleAll")?
-        .as_str()
-        .map(str::to_ascii_lowercase)
 }
 
 // ---------------------------------------------------------------------------

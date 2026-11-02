@@ -5,11 +5,11 @@
 // Next to it: what the room hears. Band meters, onset lamps (kick / snare /
 // hats), and the AUDIO master that scales how hard the surface listens.
 
-import { useTelemetryDemand } from '../api/telemetryDemand';
-import { flash, setMaster, toggleBlackout, toggleFreeze } from '../state/actions';
+import { flash, setClipFade, setClipFadeMode, setMaster, toggleBlackout, toggleFreeze } from '../state/actions';
 import { useStore, type Masters } from '../state/store';
-import { Fader } from '../ui/Fader';
-import { Btn, Kbd, Lamp, Meter } from '../ui/primitives';
+import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
+import { MasterFader } from '../ui/MasterFader';
+import { Btn, Kbd } from '../ui/primitives';
 
 type Def = {
   key: keyof Masters;
@@ -61,17 +61,26 @@ const MASTERS: Def[] = [
   },
 ];
 
+/** The engine's clip-fade modes, by index (`drivers::ClipFade`, persisted). */
+const CLIP_FADE_MODES = [
+  { value: 0, label: 'Alpha', title: 'Alpha: a plain dissolve from the old clip to the new.' },
+  { value: 1, label: 'Add', title: 'Add: both clips at full light through the middle, a bloom instead of a dip.' },
+  { value: 2, label: 'Luma', title: "Luma: the new clip's highlights burn in first, the old clip's shadows go first." },
+];
+
 export function MastersPanel() {
   const m = useStore((s) => s.masters?.live);
+  const clipFade = useStore((s) => s.masters?.clipFade ?? 0.5);
+  const clipFadeMode = useStore((s) => s.masters?.clipFadeMode ?? 0);
   const dark = (m?.brightness ?? 1) < 0.001;
   const frozen = (m?.speed ?? 1) < 0.0001;
   return (
     <div className="flex flex-col h-full min-h-0 p-3 gap-2.5">
-      <div className="flex-1 min-h-[120px] grid grid-cols-4 gap-2">
+      <div className="flex-1 min-h-[120px] grid grid-cols-5 gap-2">
         {MASTERS.map((d) => (
-          <Fader
+          <MasterFader
             key={d.key}
-            orientation="v"
+            reserveMode
             label={d.label}
             value={m?.[d.key] ?? d.def}
             min={0}
@@ -83,6 +92,23 @@ export function MastersPanel() {
             onChange={(v) => setMaster(d.key, v)}
           />
         ))}
+        <MasterFader
+          label="Clip"
+          value={secondsToPos(clipFade)}
+          min={0}
+          max={1}
+          defaultValue={secondsToPos(0.5)}
+          color="rgb(var(--live))"
+          format={(p) => fmtFade(posToSeconds(p))}
+          title="Clip fade: how long a layer takes to change clips when you click another one (log scale, CUT at the bottom). Double-click: 0.5s."
+          onChange={(p) => setClipFade(posToSeconds(p))}
+          mode={{
+            value: clipFadeMode,
+            options: CLIP_FADE_MODES,
+            onChange: setClipFadeMode,
+            title: 'How the clip fade looks',
+          }}
+        />
       </div>
       <div className="grid grid-cols-3 gap-1.5">
         <Btn
@@ -110,46 +136,6 @@ export function MastersPanel() {
         >
           FREEZE <Kbd>Z</Kbd>
         </Btn>
-      </div>
-    </div>
-  );
-}
-
-export function AudioPanel() {
-  const a = useStore((s) => s.audio);
-  const fresh = useStore((s) => s.audioFresh?.state);
-  const listen = useStore((s) => s.masters?.live.audioListen ?? 1);
-  // 30 Hz levels only while the strip can show them (not while the feed is down).
-  useTelemetryDemand('audio', fresh !== 'down');
-  if (!a || fresh === 'down') {
-    return (
-      <div className="px-3 py-3 text-[11px] text-fg3 leading-snug">
-        No audio. Click the Audio lamp in the top bar to start the feature server — audio-reactive layers rest at their base value until it’s up.
-      </div>
-    );
-  }
-  // Meters show the raw room; the dim overlay shows what the AUDIO master
-  // lets through to the surface.
-  const band = (v: number, c: string, label: string) => (
-    <div className="flex flex-col items-center gap-1">
-      <div className="relative h-12 flex gap-[2px]">
-        <Meter value={v} color={`rgb(var(--${c}) / 0.35)`} className="h-full" />
-        <Meter value={v * listen} color={`rgb(var(--${c}))`} className="h-full" />
-      </div>
-      <div className="text-[9px] font-semibold tracking-wider text-fg3">{label}</div>
-    </div>
-  );
-  return (
-    <div className="flex items-end justify-between px-3 py-2.5 gap-2">
-      <div className="flex gap-2.5">
-        {band(a.band_low, 'low', 'LOW')}
-        {band(a.band_mid, 'mid', 'MID')}
-        {band(a.band_high, 'high', 'HIGH')}
-      </div>
-      <div className="flex gap-2 pb-0.5">
-        <Lamp value={a.onset_low * listen} color="rgb(var(--low))" label="KICK" />
-        <Lamp value={a.onset_mid * listen} color="rgb(var(--mid))" label="SNARE" />
-        <Lamp value={a.onset_high * listen} color="rgb(var(--high))" label="HATS" />
       </div>
     </div>
   );

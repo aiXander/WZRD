@@ -16,12 +16,12 @@
 
 import { useMemo } from 'react';
 import type { PackInfo } from '../api/ipc';
+import { effectLabel, useEffectNames } from '../state/effectLibrary';
 import { clearSelection, controlLeg, deleteLayerOnHands, MIX, setOpacity, toggleMute, toggleSolo } from '../state/actions';
 import { getMask, useMaskVersion } from '../state/masks';
 import {
   layerHue,
   canonical,
-  effectLabel,
   hueForIndex,
   isDriver,
   layerClipName,
@@ -116,6 +116,7 @@ function useLegScene() {
 }
 
 export function LayerStack() {
+  useEffectNames();
   const pack = useStore((s) => s.pack);
   const { leg, scene, live } = useLegScene();
   const selected = useStore((s) => s.selectedLayerId);

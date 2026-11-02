@@ -12,6 +12,7 @@
 import { useState } from 'react';
 import { clearSelection, deleteLayer } from '../state/actions';
 import { commitSceneMutation, commitSceneMutationNow } from '../state/sceneCommit';
+import { displayName, useEffectNames } from '../state/effectLibrary';
 import { prettify, regionName, uniqueId, type Layer } from '../state/scene';
 import { useStore, type EffectInput } from '../state/store';
 import { Btn, InlineEdit, Seg } from '../ui/primitives';
@@ -143,6 +144,7 @@ export function LayerInspector({
   onCreate: (effect: string) => void;
 }) {
   const catalog = useStore((s) => s.catalog);
+  useEffectNames();
   const current = layer && typeof layer.effect === 'string' ? layer.effect : null;
 
   /** Clicking the active card turns the effect off: the layer falls back to
@@ -167,7 +169,7 @@ export function LayerInspector({
       <div data-drag-scroll className="flex-1 min-h-[96px] overflow-auto px-3 py-2">
         {layer && isGeneratorLayer(layer.id) ? (
           <div className="text-[11px] leading-snug text-fg3">
-            <span className="font-semibold text-fg2">{current ? prettify(current) : 'Generator'}</span> is playing from its deck slot. Its dials are below and stay with the slot; click the slot to stop it.
+            <span className="font-semibold text-fg2">{current ? displayName(current) : 'Generator'}</span> is playing from its deck slot. Its dials are below and stay with the slot; click the slot to stop it.
           </div>
         ) : (
           <EffectPicker current={current} onPick={pick} />
@@ -177,7 +179,7 @@ export function LayerInspector({
 
       {missingClip && (
         <div className="shrink-0 px-3 py-2 border-t border-design/40 bg-panel text-[11px] leading-snug text-fg2">
-          <span className="font-semibold text-design">{prettify(current!)} needs a clip.</span> Dark until you click one in the deck. Add clips from Studio with “+ Deck”.
+          <span className="font-semibold text-design">{displayName(current!)} needs a clip.</span> Dark until you click one in the deck. Add clips from Studio with “+ Deck”.
         </div>
       )}
     </div>

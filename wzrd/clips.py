@@ -1,11 +1,12 @@
 """
-Playable clips for the realtime engine: HAP transcode, thumbnails, stills.
+Playable clips for the realtime engine: DXV / HAP transcode, thumbnails, stills.
 
-The engine plays HAP only (gig D2: all-intra → seamless loops, free seeks,
+The engine plays DXV3 DXT1 and HAP (all-intra → seamless loops, free seeks,
 GPU-native BC textures), so every rendered mp4 that should reach the wall
-goes through :func:`to_hap`. The clip-file layout around it (gig contract
-C3: ``<stem>.mp4`` → ``<stem>.mov`` + ``<stem>.thumb.jpg``) is the MCP's
-job; this module only runs ffmpeg.
+goes through :func:`to_hap`, whose name stays although DXV is now the default
+it writes. The clip-file layout around it (gig contract C3: ``<stem>.mp4`` →
+``<stem>.mov`` + ``<stem>.thumb.jpg``) is the MCP's job; this module only runs
+ffmpeg.
 
 Usage::
 
@@ -17,17 +18,103 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import re
+import shutil
 import subprocess
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict, Optional, Union
+from typing import Dict, List, Optional, Set, Union
 
 from .subtract_video import get_video_info
 
 PathLike = Union[str, Path]
 
-#: ffmpeg `hap` encoder formats the engine decodes (render-core `video.rs`).
-HAP_FORMATS = ("hap", "hap_q", "hap_alpha")
+#: What a conversion can write: all decode in the engine (render-core `video.rs`).
+#: `dxv` is DXV3 DXT1; the rest are the ffmpeg `hap` encoder's formats.
+CLIP_CODECS = ("dxv", "hap", "hap_q", "hap_alpha")
 THUMB_WIDTH = 320
+#: Below this, ffmpeg's decoder shears DXV clips whose width isn't a multiple of 16, with no error.
+MIN_FFMPEG_FOR_DXV = (9, 0)
+#: A DXV frame's tag, as its first four bytes read on disk (a little-endian fourcc).
+_DXV_TAGS = {b"1TXD": "DXT1", b"5TXD": "DXT5", b"6GCY": "YCG6", b"01GY": "YG10"}
+_ALPHA_FORMATS = ("yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya", "pal8")
+_log = logging.getLogger(__name__)
+_FFMPEG_FULL = "brew unlink ffmpeg && brew link --overwrite --force ffmpeg-full"
+
+
+def _encoders() -> Optional[Set[str]]:
+    """The encoders ffmpeg lists, or None if there is no ffmpeg to ask."""
+    try:
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return None
+    return {parts[1] for parts in map(str.split, out.splitlines()) if len(parts) >= 2}
+
+
+def _missing_encoder(name: str) -> str:
+    return f"ffmpeg has no `{name}` encoder. Homebrew's plain ffmpeg lacks `hap`; on a Mac run: {_FFMPEG_FULL}"
+
+
+def require_encoder(name: str) -> None:
+    """Fail with what to do, before a conversion dies on ffmpeg's own error tail."""
+    encoders = _encoders()
+    if encoders is None:
+        raise RuntimeError("ffmpeg not found on PATH")
+    if name not in encoders:
+        raise RuntimeError(_missing_encoder(name))
+
+
+def ffmpeg_problems() -> List[str]:
+    """What's wrong with this machine's ffmpeg for clips; empty when all is well.
+    A build whose version doesn't parse (a git snapshot) isn't reported as old."""
+    encoders = _encoders()
+    if encoders is None:
+        return ["ffmpeg not found on PATH"]
+    problems = [_missing_encoder(name) for name in ("hap", "dxv") if name not in encoders]
+    version = _ffmpeg_version()
+    if version and version < MIN_FFMPEG_FOR_DXV:
+        problems.append(f"ffmpeg {version[0]}.{version[1]} is below {MIN_FFMPEG_FOR_DXV[0]}.{MIN_FFMPEG_FOR_DXV[1]}: "
+                        "thumbnails and conversions of DXV clips whose width isn't a multiple of 16 come out sheared")
+    return problems
+
+
+def _ffmpeg_version() -> Optional[tuple]:
+    first = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout.partition("\n")[0]
+    version = re.match(r"ffmpeg version n?(\d+)\.(\d+)", first)
+    return tuple(map(int, version.groups())) if version else None
+
+
+@lru_cache(maxsize=4)
+def _writes_dxv(ffmpeg: Optional[str]) -> bool:
+    """Per ffmpeg binary, so a batch asks once. A version that doesn't parse (a git snapshot) isn't old."""
+    if not ffmpeg:
+        return False
+    version = _ffmpeg_version()
+    ok = "dxv" in (_encoders() or ()) and not (version and version < MIN_FFMPEG_FOR_DXV)
+    if not ok:
+        _log.warning("this ffmpeg can't write DXV (needs >= %d.%d with the encoder): new clips are HAP",
+                     *MIN_FFMPEG_FOR_DXV)
+    return ok
+
+
+def default_clip_codec() -> str:
+    """What a conversion writes unless the source calls for more: DXV, or HAP on an older ffmpeg."""
+    return "dxv" if _writes_dxv(shutil.which("ffmpeg")) else "hap"
+
+
+def clip_codec_for(src: PathLike) -> str:
+    """The codec a conversion of *src* writes: one that keeps its alpha or its HAP Q colour, else the default."""
+    return {"alpha": "hap_alpha", "q": "hap_q"}.get(_colour(src)) or default_clip_codec()
+
+
+def encoder_args(codec: str) -> list:
+    """The ffmpeg args that write *codec*, once its encoder is known to exist."""
+    if codec not in CLIP_CODECS:
+        raise ValueError(f"codec must be one of {CLIP_CODECS}, got {codec!r}")
+    encoder = "dxv" if codec == "dxv" else "hap"
+    require_encoder(encoder)
+    return ["-c:v", encoder, "-format", "dxt1" if codec == "dxv" else codec]
 
 
 def _run(cmd: list) -> None:
@@ -46,10 +133,10 @@ def _duration(path: PathLike) -> float:
 
 
 def _probe_video(path: PathLike) -> Dict:
-    """The first video stream's ``width``, ``height`` and ``pix_fmt``; empty if there is none to read."""
+    """The first video stream's codec, tag, size and ``pix_fmt``; empty if there is none to read."""
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries",
-         "stream=width,height,pix_fmt", "-of", "json", str(path)],
+         "stream=codec_name,codec_tag_string,width,height,pix_fmt", "-of", "json", str(path)],
         capture_output=True, text=True,
     ).stdout
     streams = json.loads(out or "{}").get("streams") or []
@@ -61,36 +148,58 @@ def is_video(path: PathLike) -> bool:
     return bool(_probe_video(path))
 
 
+def dxv_tag(path: PathLike) -> Optional[str]:
+    """A DXV's variant from its first frame: "DXT1", "DXT5", "YCG6", "YG10"; None for an old header."""
+    head = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:V:0", "-c", "copy", "-frames:v", "1",
+         "-f", "rawvideo", "-"],
+        capture_output=True,
+    ).stdout[:4]
+    return _DXV_TAGS.get(head)
+
+
+def _colour(path: PathLike) -> str:
+    """What a conversion of this video must keep: "alpha", "q" (HAP Q colour) or "plain".
+    A DXV decodes as rgba whatever it holds, so it goes by its tag; an old header might hold alpha."""
+    info = _probe_video(path)
+    if info.get("codec_name") == "dxv":
+        return {"DXT1": "plain", "YCG6": "q"}.get(dxv_tag(path), "alpha")
+    if info.get("codec_tag_string") == "HapY":
+        return "q"
+    return "alpha" if (info.get("pix_fmt") or "").startswith(_ALPHA_FORMATS) else "plain"
+
+
 def has_alpha(path: PathLike) -> bool:
-    """Does the video carry an alpha channel (ProRes 4444, PNG, QTRLE, VP9 alpha…)?"""
-    fmt = _probe_video(path).get("pix_fmt") or ""
-    return fmt.startswith(("yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya", "pal8"))
+    """Does the video carry an alpha channel (ProRes 4444, PNG, QTRLE, VP9 alpha, DXV DXT5…)?"""
+    return _colour(path) == "alpha"
 
 
-def to_hap(src: PathLike, dst: Optional[PathLike] = None, codec: str = "hap") -> Dict:
-    """Transcode a video to a HAP ``.mov`` the engine can play.
+def to_hap(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[str] = None) -> Dict:
+    """Transcode a video to a ``.mov`` the engine can play.
 
-    BC textures work in 4x4 blocks and ffmpeg's encoder refuses other sizes,
+    DXV keeps the source size: the encoder pads its own texture. HAP's encoder
+    refuses sizes other than multiples of 4 (BC textures work in 4x4 blocks),
     so odd dimensions are padded (centred, black — additive projection makes
-    black free) up to multiples of 4. Frame rate and frame count are kept;
-    audio is dropped. Rotation metadata (a phone video) is applied by ffmpeg
-    before the pad, so the pad is written in terms of the frame it receives.
+    black free). Frame rate and frame count are kept; audio is dropped.
+    Rotation metadata (a phone video) is applied by ffmpeg before the pad, so
+    the pad is written in terms of the frame it receives.
 
     Args:
         src: Source video (any ffmpeg-readable format).
         dst: Output path; default ``<src stem>.mov`` next to *src*.
-        codec: ``"hap"`` (DXT1, smallest, default), ``"hap_q"`` (better
-            colour, ~2x size) or ``"hap_alpha"``.
+        codec: ``"dxv"`` (DXT1, smallest), ``"hap"`` (DXT1), ``"hap_q"``
+            (better colour, ~2x size) or ``"hap_alpha"``. Default:
+            :func:`clip_codec_for`.
 
     Returns:
         ``{"path", "codec", "size": [w, h], "padded": bool, "fps", "frames", "mb"}``.
     """
-    if codec not in HAP_FORMATS:
-        raise ValueError(f"codec must be one of {HAP_FORMATS}, got {codec!r}")
     src = Path(src)
+    codec = codec or clip_codec_for(src)
+    encoder = encoder_args(codec)
     dst = Path(dst) if dst else src.with_suffix(".mov")
     _, _, fps, frames = get_video_info(src)
-    vf = ["-vf", "pad=ceil(iw/4)*4:ceil(ih/4)*4:(ow-iw)/2:(oh-ih)/2:black"]
+    vf = [] if codec == "dxv" else ["-vf", "pad=ceil(iw/4)*4:ceil(ih/4)*4:(ow-iw)/2:(oh-ih)/2:black"]
     # Temp file + rename: a reader (the engine playing the old clip) keeps its
     # inode and never sees a half-written file.
     tmp = dst.with_name(f".{dst.stem}.tmp{dst.suffix}")
@@ -98,14 +207,14 @@ def to_hap(src: PathLike, dst: Optional[PathLike] = None, codec: str = "hap") ->
         # V, not v: skips a cover image attached to the file. Niced: a batch
         # import may run while the engine plays a show.
         _run(["nice", "-n", "10", "ffmpeg", "-y", "-v", "error", "-i", str(src), "-map", "0:V:0", *vf, "-an",
-              "-c:v", "hap", "-format", codec, str(tmp)])
+              *encoder, str(tmp)])
         tmp.replace(dst)
     finally:
         tmp.unlink(missing_ok=True)
     out = _probe_video(dst)
     pw, ph = int(out.get("width") or 0), int(out.get("height") or 0)
     return {
-        "path": str(dst), "codec": codec, "size": [pw, ph], "padded": _padded(src, pw, ph),
+        "path": str(dst), "codec": codec, "size": [pw, ph], "padded": codec != "dxv" and _padded(src, pw, ph),
         "fps": round(fps, 3), "frames": frames, "mb": round(dst.stat().st_size / 1e6, 1),
     }
 
@@ -144,9 +253,9 @@ def extract_frame(src: PathLike, at: Union[float, str], dst: PathLike) -> str:
 
 
 def _cli() -> None:
-    p = argparse.ArgumentParser(prog="python -m wzrd.clips", description="Video → HAP .mov + thumbnail.")
+    p = argparse.ArgumentParser(prog="python -m wzrd.clips", description="Video → playable .mov + thumbnail.")
     p.add_argument("video")
-    p.add_argument("--codec", default="hap", choices=HAP_FORMATS)
+    p.add_argument("--codec", choices=CLIP_CODECS, help="default: DXV, unless the source needs alpha or HAP Q")
     args = p.parse_args()
     info = to_hap(args.video, codec=args.codec)
     info["thumb"] = thumbnail(args.video, Path(info["path"]).with_suffix(".thumb.jpg"))

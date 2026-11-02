@@ -3,7 +3,7 @@
 The library of reusable clip effects (gig plan C6/F1). Every show in the app runs on
 one copy of it, `~/WZRD/effects`: shaders, thumbnails, saved defaults and the picker's
 groups, so the Effects tab reads the same in every project. The engine side (how an
-`image` input, `sample_image` and HAP decode work) is
+`image` input, `sample_image` and clip decode work) is
 [render-engine.md](render-engine.md) §2.1/§2.4; this doc covers the library: layout,
 the catalog, the authoring conventions every effect follows, and how the gates are run.
 

@@ -78,7 +78,7 @@ export function canonical(json: string): string {
   }
 }
 
-function effectName(e: any): string {
+export function effectName(e: any): string {
   if (typeof e === 'string') return e;
   if (e && typeof e === 'object' && e.inline) return e.name ? `${e.name}` : 'inline';
   return '?';
@@ -186,11 +186,6 @@ export function layerHow(layer: Layer): string | null {
   if (s.merge) return 'as one';
   if (s.pick) return s.pick.mode === 'random_each' ? 'random' : 'pick one';
   return 'each';
-}
-
-export function effectLabel(effect: unknown): string {
-  const name = effectName(effect);
-  return name === 'videoClip' ? 'Plain clip' : prettify(name);
 }
 
 /** An effect that needs a clip and has none samples transparent, without an error. */

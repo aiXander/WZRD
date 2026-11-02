@@ -38,6 +38,10 @@ pub struct SessionFile {
     ///
     /// [`Crossfade`]: crate::drivers::Crossfade
     pub crossfade: Option<f32>,
+    /// The clip-fade master: seconds and mode index ([`crate::drivers::ClipFade`]).
+    /// `None` = never set, boot at its defaults.
+    pub clip_fade: Option<f32>,
+    pub clip_fade_mode: Option<u32>,
     /// `ui.slider` values by slider name (the SliderBank snapshot).
     pub params: BTreeMap<String, f32>,
     /// §5.5 per-layer scalar overrides: layer id → param name → value.
@@ -55,6 +59,8 @@ impl Default for SessionFile {
             projector_calibration: None,
             masters: None,
             crossfade: None,
+            clip_fade: None,
+            clip_fade_mode: None,
             params: BTreeMap::new(),
             overrides: BTreeMap::new(),
             cost_thresholds: None,

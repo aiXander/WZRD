@@ -144,7 +144,7 @@ agents.
   view on the same underlay: `PreviewParams.file` (set by the shell for a
   slot with **id `"studio"`** — rooms are exclusive, so it shares the one
   `NSView`) shows the file opened by `preview.file {path|null}` instead of
-  any leg: one HAP clip or PNG/JPEG still, opened with the same
+  any leg: one clip or PNG/JPEG still, opened with the same
   `video::ImageSource` the compositor uses (its own decode thread +
   staging ring, playhead = wall clock since open, looping), blitted
   contain-fit over black by `shaders/file_preview.wgsl` (`fs_file`, HAP Q
@@ -207,9 +207,9 @@ agents.
 
 - **The two GPU-feature exceptions, both capability-gated.**
   (1) Gig plan D2/E1b: `TEXTURE_COMPRESSION_BC` is requested **iff the
-  adapter offers it** (`gpu::GpuContext::bc_supported`) — HAP clips upload
+  adapter offers it** (`gpu::GpuContext::bc_supported`) — HAP and DXV clips upload
   as BC1/BC3. Apple Silicon and desktop NVIDIA/AMD/Intel all offer it;
-  without it the engine runs unchanged and every HAP clip fails to open
+  without it the engine runs unchanged and every clip fails to open
   with a named per-layer warning (stills still work). (2) Perf-monitor
   PM2: `TIMESTAMP_QUERY` (`gpu_timing::GpuTimer::FEATURES`) iff the perf
   monitor wants GPU timing (`--perf on` and `--gpu-timing` ≠ 0) **and** the
@@ -263,15 +263,16 @@ not "fix" it to alpha blending.
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |
 | `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames, overhead-calibrated full-res p95 prediction, pessimistic driver values), three-band verdict + JPEG thumbnail. |
 | `compositor.rs` | `PassPlan` — scene → ordered layer passes; per-frame `tick(&mut)` (driver eval → uniforms, §5.2 pick re-rolls via `active` flags); `record_and_submit()` (present path), `render_offscreen()` (occluded path), `driver_rows()` (telemetry snapshot). Owns the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
-| `clip_envelope.rs` | `clip.energy`'s per-file brightness + warmth curves: scanned once on a background thread from the HAP blocks' endpoint colours (a 600-frame 1080p clip took 0.3 s), cached for the process, read as a table lookup at the source layer's playhead (`PassPlan::tick`, which leaves the value in the driver's cell because playheads are per plan). So it can't drift from the layer it follows, and it keeps moving while that layer is muted. A clip with no curve yet, or nothing on the target, reads 0. Level is normalized to the clip's own 97th-percentile peak. Trap: a full-clip loop's playhead is raw and keeps counting past the clip's end, so anything reading it must wrap. |
-| `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset`, `ui.slider`, `clip.energy`; `SliderBank` (live knob values, written by `param.set`); `Masters` (§5.4 operator globals: brightness/speed/saturation/audioListen, atomics written inline by `master.set`); `Crossfade` (§5.4 engine-wide crossfade-time master — default promote fade in seconds, 0–30 s); `RateGate` (the native preview's rate, §2.5); `ParamOverrides` (§5.5 per-layer scalar override table); `Transport` (BPM clock — integrates `time += dt·speed` per frame so the speed master bends time instead of jumping it); `PickRate` (§5.2 transport-locked pick cadence). |
+| `clip_envelope.rs` | `clip.energy`'s per-file brightness + warmth curves: scanned once on a background thread from the frames' BC blocks' endpoint colours (a 600-frame 1080p clip took 0.3 s), cached for the process, read as a table lookup at the source layer's playhead (`PassPlan::tick`, which leaves the value in the driver's cell because playheads are per plan). So it can't drift from the layer it follows, and it keeps moving while that layer is muted. A clip with no curve yet, or nothing on the target, reads 0. Level is normalized to the clip's own 97th-percentile peak. Trap: a full-clip loop's playhead is raw and keeps counting past the clip's end, so anything reading it must wrap. |
+| `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset/feature`, `ui.slider`, `clip.energy`; `SliderBank` (live knob values, written by `param.set`); `Masters` (§5.4 operator globals: brightness/speed/saturation/audioListen, atomics written inline by `master.set`); `Crossfade` (§5.4 engine-wide crossfade-time master — default promote fade in seconds, 0–30 s); `RateGate` (the native preview's rate, §2.5); `ParamOverrides` (§5.5 per-layer scalar override table); `Transport` (BPM clock — integrates `time += dt·speed` per frame so the speed master bends time instead of jumping it); `PickRate` (§5.2 transport-locked pick cadence). |
 | `session.rs` | §5.3 session sidecar: `SessionFile` load/save (atomic temp+rename), `session_path` (`session.json` next to the scene), the shared dirty stamp the debounced write keys off. |
 | `effects.rs` | Effect registry: built-ins (`tint`, `hueCycle`, `flash`, `wobble`, `videoClip`), project-local + inline WGSL, mtime-based rescan; the `image` input slot + the C5 `ImageParam` parse (§2.4). |
-| `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`) or a HAP clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
+| `dxv.rs` | DXV3 DXT1 frame → raw BC1 blocks (no new crates). A port of FFmpeg's `dxv.c`, so this one file stays LGPL 2.1+ with its attribution: if WZRD ever goes closed-source, rewrite this file alone against its tests. Layout rule and traps: §2.4. |
+| `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`) or a clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), `decode_frame` routing HAP / DXV, per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
 | `scene.rs` | `scene.json` parser + selector resolution. |
 | `feather.rs` | Edge fade (§2.2): atlas slice layout, the fade ramp, the background bake. |
 | `pack.rs` | Pack loader; per-slice uv geometry (`RegionGeom`) from the manifest or the mask bytes (§5.2); §2.2 identity sidecar (`IdentityFile` lenient load/merge, strict `apply_identity_delta`, atomic `save_identity`). |
-| `osc.rs` | UDP OSC sink for `/audio/lmh` + `/audio/onset/*` → lock-free `AudioFeatures` atomics. `OscListener` drop stops + joins the thread, so the port is free on return (an in-process re-root rebinds it, §1b). |
+| `osc.rs` | UDP OSC sink for `/audio/lmh` + `/audio/onset/*` → lock-free `AudioFeatures` atomics, plus the table of every feature heard on the wire (`audio.feature`, `audio_features`, §2.1). `OscListener` drop stops + joins the thread, so the port is free on return (an in-process re-root rebinds it, §1b). |
 | `rpc.rs` | JSON-RPC dispatch: inline read-only + live-tuning methods (`param.set` both forms, `master.set`, `hello`, `changes.list`) + queued `EngineCommand`s for mutations — an envelope `{cmd: Command, queued_at}` so the render thread can time `rpc.queue` (`scene.load` incl. `base_rev` CAS, `effect.*`, `identity.setGroups`, `session.save`); `wgsl.validate` with user-source line remapping; §2.7 `Actor` (per-connection identity) + `PackInfoCell` (swappable `pack.info` snapshot). |
 | `ws.rs` | tungstenite server, thread-per-connection, telemetry fan-out. `ServerHandle` drop joins the accept loop and closes every connection — port free on return, clients reconnect to the next engine (§1b re-rooting). |
 | `telemetry.rs` | `Bus` (bounded per-subscriber channels + sticky replay + `subscriber_count`), `FpsAccumulator` (honest fps + percentiles), `PreviewSampler` (the `preview` channel + `preview.snapshot` readbacks: GPU downscale to a 320-px sRGB thumbnail, ~230 KB non-blocking map, then a `preview-encode` worker thread JPEG-encodes — busy worker drops the frame; demand-gated on ≥1 `preview` subscriber; render-thread cost ≈ a memcpy, 0.2 ms p95 in dev), §2.7 `ChangeLog` (design rev + boot epoch + change ring), payload types. |
@@ -324,12 +325,23 @@ boot as a migration source, warned about, and ignored thereafter.
 
 Drivers: `const(value)`, `clock.bars(n)`, `clock.beats(n)`, `clock.phase(rate)`,
 `clock.time`, `audio.band(low|mid|high)`, `audio.onset(band, decay)`,
-`ui.slider(name, default)`, `clip.energy(target, feature)`. Any driver object may add **`"range": [from,
+`audio.feature(addr, index?, decay?)`, `ui.slider(name, default)`, `clip.energy(target, feature)`. Any driver object may add **`"range": [from,
 to]`** (2026-10-09): the param then sweeps `from → to` as the driver moves
 0 → 1 (`ScalarValue::Mapped` in `drivers.rs`) — the modulation depth the
 operator UI's MOD routing writes ("bright 0.3 → 1.5 on the kick"); without
 it the raw driver value goes straight in. The probe treats a mapped param
 pessimistically as `max(from, to)`.
+
+**Audio features are learned from the wire.** `osc.rs` records every
+`/audio/*` address except `/audio/meta` and anything over 8 values (a spectrum,
+`/audio/fft`), and the sticky `audio_features` channel lists them, so a feature
+added to the audio server is routable with no engine or UI change. Wire contract:
+floats are a **level** (one per value, read by `index`); no args or one integer is
+an **event**, read as a decaying envelope (`decay`). A level that leaves 0..1 (a
+BPM, a frequency) is scaled by the range it has shown so far, because `range` assumes
+a 0..1 driver. The cost of no manifest: an event isn't listed until it first
+fires, which is why the UI always offers its six built-in sources. Pinned by
+`osc::tests::features_are_learned_from_the_wire`.
 
 **Clock shapes — `"shape"` (2026-10-14).** The three periodic clocks
 (`clock.bars`/`clock.beats`/`clock.phase`) take an optional `"shape"`
@@ -350,8 +362,9 @@ error listing the valid ones. Labels append the shape (`clock.bars(4)
 pingpong`). The operator UI writes `pingpong` for new clock modulations
 (`wzrd-app/src/components/ModEditor.tsx`). No `audio.rms`/`audio.fft` scene drivers in v1
 (the server emits `/audio/fft` but the engine doesn't consume it; rms doesn't
-exist). The server also streams `/audio/bpm` — **deliberately ignored**
-(live BPM tracking dropped 2026-07-11, roadmap §5.1): `transport.bpm` is a
+exist). The server also streams `/audio/bpm`, which **never moves the clock**
+(live BPM tracking dropped 2026-07-11, roadmap §5.1; it's only routable as a
+level like any other feature): `transport.bpm` is a
 static scene value, and live musical energy reaches scenes through
 `audio.onset`/`audio.band`, not tempo — but the tempo itself is live-tunable
 via `transport.set` (tap tempo, below). Duplicate/empty layer ids are load
@@ -373,8 +386,24 @@ effect input of type `image` takes an object, never a driver:
               "gain": 1.0 } }
 ```
 
-- `clip` is a HAP `.mov` (Hap1 / Hap5 / HapY; dimensions multiples of 4)
-  or a `.png`/`.jpg` still. Unknown keys / bad placement are load errors.
+- `clip` is a HAP `.mov` (Hap1 / Hap5 / HapY; dimensions multiples of 4), a
+  DXV3 DXT1 `.mov` (fourcc `DXD3`, any size) or a `.png`/`.jpg` still. Unknown
+  keys / bad placement are load errors.
+- **DXV layout, one rule with no probing:** a frame stores a texture of
+  `ceil16(w) × ceil16(h)`, whatever it shows (every first and last frame of
+  1,003 Resolume files, and FFmpeg ≥ 8.0's encoder), and doesn't state its
+  size. The GPU texture is its top-left `ceil4(w) × ceil4(h)`, so `Layout`
+  carries a source stride and row count apart from the texture's, and the
+  `≤ 3 px` remainder (1186 shown as 1188) is the error HAP padding already
+  accepts. `slot_copies` keeps HAP's single whole-frame copy; a 1080p DXV has
+  rows at the copy pitch but 272 stored rows for a 270-row slot, so sharing
+  that path would overrun the slot and freeze the clip on its decode thread
+  (`staging_crops_a_dxv_and_leaves_a_hap_whole`). A frame may be raw (a header
+  flag, per frame). `DXT5`, `YCG6`, `YG10`, old headers and ffmpeg ≤ 7.x's
+  layout fail by name; import converts the first four.
+- **Trap: ffmpeg ≤ 8.1 shears DXV with no error** on the widths that aren't
+  a multiple of 16 (`coded_width` rounded to 4): it's not a valid reference.
+  Compare decodes and build fixtures only with ≥ 9.0.
 - **Placement:** `"region"` targets each resolved region's `source_box`
   (§2.2; `bbox` fallback), `"bounds"` its tight `bbox` (a merged group: the
   union), `"canvas"` the whole frame. One layer over N regions opens the clip
@@ -415,7 +444,7 @@ effect input of type `image` takes an object, never a driver:
   must pick the right variant — `Fresh` on a rebuild reintroduces the
   flicker.
 - **A clip that fails to open is a warning, not a load error:** missing
-  file, not HAP, no BC on this GPU → that layer draws nothing, the plan
+  file, unsupported codec, no BC on this GPU → that layer draws nothing, the plan
   still swaps in, and the reply carries `warnings: [...]` (also the
   `hot_reload` message, which stays `ok: true`).
 
@@ -553,10 +582,11 @@ Rules an edit must keep:
 | `scene.getState {leg?}` | inline | Last-good scene JSON. §5.6: `leg: "design"` (default — reads follow design) \| `"live"`. Reply carries `{epoch, rev}` so read-modify-write callers can CAS, plus `scene_dir` (what clip paths resolve against — the MCP lists `<scene_dir>/generated/*.mov` from it). |
 | `scene.load {json, base_rev?}` | queued | Parse + plan rebuild **on the design leg** (§2.6); new pipelines are probe-gated, so the reply can carry a `probe` report. `base_rev` (§2.7): rejected with "design moved to rev N … re-read and retry" when the design rev moved since the caller's read. On error the previous design plan keeps rendering; live is never touched. A clip that fails to open doesn't fail the load: the reply adds `warnings` (§2.1). Headless single-leg: applies to live as before. |
 | `scene.reload` | queued | Re-read from disk (same design-leg routing). |
+| `live.setParam {layer, param, value}` | queued | The Live room's modulation editor: swap one scalar (a number or driver object) on the live plan in place (`PassPlan::set_scalar`), and in the live scene JSON so `scene.getState` and `pull` see it. No rebuild, so clips and frame time don't notice; the uniform slot is the same whatever drives it. Two-leg only. No MCP verb: the agent never touches live. |
 | `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the §5.4 crossfade-time master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
 | `pull` | queued | §2.6 — hard-copy live's scene back into design. Rejected mid-ramp; cancels a pending promote + any in-flight probe apply. |
 | `preview.setSource {source}` | queued | §2.6 — `"live"` \| `"design"`: which composite the native preview blits (when the slot doesn't pin one). |
-| `preview.file {path \| null}` | queued | Studio monitor (§1b "Studio file preview"): open one HAP `.mov` or PNG/JPEG still (absolute, or relative to the scene dir) for a slot whose params set `file`; `null` closes it. Never touches a leg. Reply `{path, kind: clip\|still, width, height, fps?, frames?, duration_s?, open_ms}`; a non-HAP / unreadable file is an error naming why. |
+| `preview.file {path \| null}` | queued | Studio monitor (§1b "Studio file preview"): open one clip `.mov` or PNG/JPEG still (absolute, or relative to the scene dir) for a slot whose params set `file`; `null` closes it. Never touches a leg. Reply `{path, kind: clip\|still, width, height, fps?, frames?, duration_s?, open_ms}`; a non-HAP / unreadable file is an error naming why. |
 | `preview.snapshot {width?}` | queued | JPEG of **exactly what the native preview slot shows** (its `PreviewParams`: program view, photo blend, dim — or the file preview), rendered offscreen; default width = slot drawable capped at 1024. Reply `{encoding, width, height, data_b64, params, leg (`file` in Studio), file?, slot_px}`. Errors when no slot is visible. The agent's way to verify the underlay — webview screenshots can't see it. |
 | `probe.setThresholds {a_ms, b_ms, limit_ms?}` | inline | §2.6 cost bands, A < B < limit, ms of predicted full-res p95. Sidecar-persisted (venue state). |
 | `probe.getThresholds` | inline | Current `{a_ms, b_ms}`. |
@@ -573,7 +603,7 @@ Rules an edit must keep:
 | `param.set {layer, param, value, leg?}` | **inline** | §5.5 override form — pins any *scalar* param on a layer (const or driver output alike) in the target leg's override table; `value: null` clears. Same zero-rebuild property; survives plan rebuilds as long as a scalar param with that name exists (the carry-forward rule). |
 | `param.list {leg?}` | inline | `{ sliders, overrides, leg }` — the target leg's knob values + override table (design default). |
 | `transport.set {bpm?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
-| `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `crossfade` (engine-wide crossfade-time master in seconds, 0–30 — `leg` ignored). Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
+| `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `crossfade` (engine-wide crossfade-time master in seconds, 0–30) and `clipFade` / `clipFadeMode` (engine-wide clip-fade master, seconds 0–30 / mode index, §2.4) — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
 | `master.list` | inline | Both legs' masters: `{ live: {...}, design: {...} }`. |
 | `session.save` | queued | §5.3 — write the session sidecar now (also happens debounced after master/knob changes and on SIGTERM/SIGINT/window close). |
 | `alignment.get` | inline | §2.8 — the full document plus `{output: [w,h], points_max, test_pattern}` and the solved `weights` (read-only derived state, so a client can draw the real field without re-solving; never persisted, ignored on input). |
@@ -590,14 +620,15 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 | `fps` | 2 Hz | Honest throughput (frames/wall-second) + p50 frame time. |
 | `frame_stats` | 2 Hz | p50/p95/p99 + mask-slice / pipeline / pass counts (counts follow the **design** plan in two-leg mode — §2.6). |
 | `drivers` | 10 Hz | Per layer·param: name, source description, live value, affects-count, `overridden` (§5.5 — value then reports the override). Rows come from the **design** plan in two-leg mode. Built only while ≥1 subscriber listens. |
-| `audio` | 30 Hz | L/M/H bands + onset envelopes. Built only while ≥1 subscriber listens. |
+| `audio` | 30 Hz | L/M/H bands + onset envelopes. Built only while ≥1 subscriber listens. The app no longer subscribes (it shows no levels); kept for external clients. |
+| `audio_features` | on change | `{features: [{addr, kind: level\|event, count}]}`: everything the audio server has broadcast this session (§2.1; sticky). The modulation picker's list. |
 | `transport` | 30 Hz | `{live: {bpm, beats}, design: {bpm, beats}}` — musical position for the UI's beat lamps and the auto-pilot's bar boundaries. Not sticky; built only while ≥1 subscriber listens. |
 | `audio_freshness` | 1 Hz + edges | fresh/stale/down (sticky). |
 | `connectivity` | 1 Hz | osc / file_watcher / ws status cells (sticky). |
 | `hot_reload` | on event | target, ok, elapsed, message, **`probe`** (§2.6 — `{compiled, predicted_p95_ms, band, thumbnail_b64, verdicts[]}` when a pre-flight probe ran; sticky), plus the §2.7 correlation stamp `{epoch, rev, actor}` (for push consumers — author verdicts arrive in the RPC reply, never via sticky replay). |
 | `changes` | on design mutation | §2.7 — one `ChangeEntry` `{epoch, rev, ts_ms, actor, facet, summary}` per design mutation (sticky; ring depth 32, backfill via `changes.list`). Facet map is static in the emit sites: scene applies → `layers`, effect upserts/removes → `effects`, `identity.setGroups` → `regions`. The webview re-pulls the affected facet on any entry with `actor != "ui"`. |
 | `log` | on event | Info+ engine log lines (via the tee logger). |
-| `masters` | on `master.set`, promote/pull control copies + startup | §5.4/§2.6 — both legs plus the engine-wide crossfade master: `{live: {brightness, speed, saturation, audioListen}, design: {...}, crossfade}` (sticky). |
+| `masters` | on `master.set`, promote/pull control copies + startup | §5.4/§2.6 — both legs plus the engine-wide fade masters: `{live: {brightness, speed, saturation, audioListen}, design: {...}, crossfade, clipFade, clipFadeMode}` (sticky). |
 | `deck` | on promote/pull/preview transitions + ~10 Hz while ramping | §2.6 snapshot `{promote: idle\|pending\|ramping, mix, fade_ms, quantize, preview_source, two_leg}` (sticky). |
 | `perf` | 2 Hz | §2.9 — the frame-profiler aggregate (headroom, per-stage p50/p95/max, per-pass GPU p50/p95 (`gpu`, null when GPU timing is off/unsupported), threads, clips, latency, process, telemetry bytes/s). Not sticky. |
 | `perf_spike` | on a frame over the trigger (≤ 1 per 2 s) | §2.9 — that frame ± 5 neighbours with per-stage ms and what ran in each (sticky). |
@@ -686,11 +717,44 @@ touching it:
 - **Slot:** group 0, binding 4 (`texture_2d<f32>`) + 5 (sampler), in the
   one layer layout every pass and probe item uses (`gpu::layer_bind_group`
   is the only constructor); unbound passes get a 1×1 transparent dummy.
-  `LayerParams` grew `image_box` (uv rect, already contain-fitted) and
+  `LayerParams` carries `image_box` (uv rect, already contain-fitted) and
   `image_meta` (bound flag, encoding, 1/box width, 1/box height — the
-  reciprocals spare each `sample_image` tap a divide) → 240 bytes, pinned by
+  reciprocals spare each `sample_image` tap a divide); the layout is pinned by
   `layer_params_layout_matches_wgsl`.
-- **Colour:** stills and plain HAP/HAP Alpha use sRGB texture formats
+- **Clip fades:** what a clip click changes in the scene fades over the
+  `clipFade` master (`drivers::ClipFade`, in `session.json`), set up by
+  `PassPlan::begin_clip_fades`, which `Core` calls after a `Carry::Replace`
+  build. Three cases, because a shader clip is not an image but its own
+  `gen_<id>` layer that enters or leaves the scene:
+  - a layer's `image` changes (or it gains or loses one): blended **inside
+    `sample_image`** (`_clip_fade`, binding 6 + `image_from_*`), under the
+    effect, so every effect gets it with no code of its own;
+  - a new layer: its output fades in, in `fs_main` (`_layer_fade`);
+  - a removed layer: keeps drawing on a small plan of its own
+    (`RetiringLayers`, built from the scene it left, so its drivers and clips
+    run untouched) while its output fades out.
+
+  All three share one set of weights, so a clip and a shader clip crossfade
+  alike. Modes by persisted index: 0 alpha, 1 add, 2 luma (new ones go at the
+  end; an unknown index reads as alpha). Why not two passes for a change of
+  clip: luma needs each picture's own brightness under the effect. Rejected on
+  taste: wipe and push (the operator hates them; they travelled across the
+  region's box). When nothing fades the cost is one uniform branch per tap +
+  per fragment.
+
+  Rules: the outgoing stream keeps playing on its own playhead; a fade starts
+  when the incoming clip has its first frame (and what's leaving waits for
+  that too), so a click never blanks; it runs on the wall clock, so speed 0
+  can't hang it; a rebuild that leaves the layer alone continues it. Any layer
+  added or removed by any edit fades, including a layer deleted by hand. Two
+  images at most on one layer: a third click mid-fade keeps whichever of the
+  two shows more, and the other pops off. No fade on boot or `Carry::Mirror`.
+  The wall gets these only through TAKE: a TAKE mid-fade carries the fade
+  across with the plan, and TAKE's own FADE is separate. Pinned by
+  `every_clip_fade_mode_goes_from_the_old_clip_to_the_new`,
+  `a_shader_clip_crossfades_with_a_clip_in_every_mode`,
+  `a_clip_fade_survives_edits_then_retires`.
+- **Colour:** stills, DXV and plain HAP/HAP Alpha use sRGB texture formats
   (decode to linear on sample); HAP Q's scaled YCoCg sits in a non-sRGB
   BC3 texture and `sample_image` converts + sRGB-decodes. Measured against
   the PNG path: all three within ~1/255.
@@ -797,6 +861,7 @@ and every scene played from that directory shares the physical setup):
   via `master.set {name:"crossfade"}` (the `leg` arg is ignored), persisted
   in the sidecar, carried on the `masters` channel's top-level `crossfade`.
   The deck panel's FADE fader (logarithmic, CUT at the bottom) drives it.
+  The clip-fade master (§2.4) follows the same rules: engine-wide, in the sidecar.
 - **Layer mixer (2026-10-09):** the reserved override params `@opacity`
   (0–1), `@mute` and `@solo` (> 0.5 = on) on a layer are folded by
   `PassPlan::tick` into one per-pass `opacity` (`compositor.rs
@@ -847,8 +912,8 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   the JPEG `preview` channel, `scene.getState` (default), the `drivers`
   channel and `frame_stats` counts all target/read the design leg. Only the
   projector, the preview toggle's LIVE position and Align's program view
-  show live. Live is
-  immutable except via `promote`.
+  show live. Live changes only through `promote` and, for one dial at a
+  time, the human-only `live.setParam` (§2.3).
 - **Both legs tick every frame** (shared transport/audio bus — bar-quantized
   promotes land in sync; §5.2 picks are stateless hashes, so the legs pick
   identically). Design's **render passes are demand-gated** (`Core::
@@ -1039,7 +1104,7 @@ demand gate holds). `effect.remove`, `wgsl.validate` and whole-scene
 **self-contained** (status header incl. "engine unreachable since \<ts\>" +
 recent changes ride along); author replies carry the probe verdict **as an
 image content block** — write → see → fix without touching the projector.
-Clips (gig E1d): the `layers` read also lists the project's HAP clips
+Clips (gig E1d): the `layers` read also lists the project's clips
 (`<scene_dir>/generated/*.mov`, newest first, with the region from each
 clip's `.meta.json` sidecar) as ready-to-paste `image.clip` paths — read
 from this disk, which the MCP and engine share; apply replies surface clip
@@ -1511,8 +1576,10 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `smoke` | today's typical scene (`examples/phase3_smoke`) | uncapped |
 | `layers-heavy` | 40 built-in layers, audio pinned to 1.0 over OSC | uncapped |
 | `clips-7` | seven 1080p HAP clips: decode, **stale = 0** | uncapped |
+| `clips-7-dxv` | the same seven on DXV: its unpack costs about 1.5× Snappy's | uncapped |
 | `fabric-7` | the gig layout: seven small regions (synthetic `perf/packs/fabric7`) × library waveWarp/edgeGlow on HAP clips — the §2.4 region scissor | uncapped |
 | `take-crossfade` | clip-set swap TAKE every 2 s (scene.load → promote 400 ms) | paced |
+| `clip-fade` | the whole clip set changes on design every 2 s, fading 1 s in luma mode: 14 decoders at the peak | paced |
 | `ui-rate` | smoke + a DESIGN preview at 30 Hz: live 60/s, design 30/s (`gate.composite_hz`) | paced |
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |
 | `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe | paced |
@@ -1522,9 +1589,9 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `prepare-preview` | smoke + the Design room's offscreen slot on the wall photo, dark↔lit at 0.5: no `photo_bake` after warmup, `preview` at a plain photo's cost | uncapped |
 | `studio-preview` | `clips-7` on LIVE + the Studio monitor (offscreen 960×540 slot, `file: true`) playing an 8th 1080p HAP clip via `preview.file`: LIVE 60 fps, **stale = 0**, no design leg | paced |
 | `knob-latency` | `param.set` at 100 Hz → knob→submit p95 | paced |
-| `capacity-clips` | info only: largest N clip layers with headroom ≥ 0 and no stale | uncapped |
+| `capacity-clips`, `capacity-clips-dxv` | info only: largest N clip layers (HAP, DXV) with headroom ≥ 0 and no stale | uncapped |
 
-Clip scenarios read four 3 s 1080p30 HAP clips with grain (≈ 1 MB/frame,
+Clip scenarios read four 3 s 1080p30 clips per codec (`gate.media`) with grain (≈ 1 MB/frame,
 so the decoder does real work) that the gate encodes once into
 `render-core/perf/.media/` (gitignored, like `perf/.work/`). **A new cost
 path adds or extends a scenario in the same change.**
@@ -1972,7 +2039,7 @@ that forces it:
   `transport.bpm` covers v1; pre-computed DAW features can arrive over OSC.
 - **Live BPM tracking of any kind** (dropped 2026-07-11, roadmap §5.1) —
   the engine never estimates, taps, or follows tempo. The server's
-  `/audio/bpm` stream is deliberately ignored; kicks/onsets are the live
+  `/audio/bpm` stream never drives the clock; kicks/onsets are the live
   sync mechanism, `transport.bpm` stays a static scene value.
 - **A non-projective base for the §2.8 warp** — fitting a scattered-data
   interpolator (thin-plate spline, MLS, mesh) through the four dragged

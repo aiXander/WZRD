@@ -300,7 +300,7 @@ async def kling_v25_image_to_video(
         cfg_scale: Guidance scale 0.0-1.0. Lower = more creative, higher = closer to prompt.
         region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against this call's project).
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
-        hap: Also write the engine-playable HAP clip beside the mp4 (`clip` in the result; same render id) — default true.
+        hap: Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.
     """
     region_info = provenance.region_meta(region) if region else {}
     usd = _kling_v25_estimate({"duration": duration})
@@ -360,7 +360,7 @@ async def kling_v3_image_to_video(
         aspect_ratio: "16:9", "9:16" or "1:1". Default: the one nearest the start image's aspect.
         region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against this call's project).
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
-        hap: Also write the engine-playable HAP clip beside the mp4 (`clip` in the result; same render id) — default true.
+        hap: Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.
     """
     region_info = provenance.region_meta(region) if region else {}
     usd = _kling_v3_estimate({"duration": duration, "generate_audio": generate_audio})

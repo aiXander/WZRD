@@ -13,7 +13,7 @@
     uv run scripts/perf_gate.py --status              # who is measuring, who waits, how loaded the machine is
 
 Which scenarios to add to a quick check, by what you changed:
-    video.rs, clip layers, HAP          clips-7 fabric-7 take-crossfade
+    video.rs, clip layers, HAP          clips-7 fabric-7 take-crossfade clip-fade
     compositor, effects, pass plan      layers-heavy fabric-7
     telemetry, preview                  preview-remote preview-clips studio-preview prepare-preview ui-rate
     warp, alignment, final pass         warp-64
@@ -46,8 +46,8 @@ Quick: 2 runs (paced: 1 run, at most 300 frames). Full: 3 runs. Verdicts:
 Exit: 0 pass, 1 FAIL, 3 no verdict (BUSY: gave up waiting for the GPU; UNSURE: read high on a busy machine with
 nothing to compare against). Exit 3 says nothing about your change.
 
-Clip scenarios need 1080p HAP clips: generated once into `render-core/perf/.media/` (gitignored; ffmpeg
-with the `hap` encoder). Reports + logs land in `render-core/perf/.work/`.
+Clip scenarios need 1080p HAP and DXV clips: generated once into `render-core/perf/.media/` (gitignored; ffmpeg
+with the `hap` and `dxv` encoders). Reports + logs land in `render-core/perf/.work/`.
 """
 from __future__ import annotations
 
@@ -115,6 +115,10 @@ STALE_TRACK_SLACK = (1.5, 10)  # tracked stale counts fail when > baseline × 1.
 CAPACITY_BUDGET_MS = 1000.0 / 60.0
 
 CLIP_FILES = 4
+CLIP_SETS = {
+    "clips": {"name": "clip_{i}.mov", "encoder": ["-c:v", "hap", "-format", "hap"]},
+    "clips-dxv": {"name": "clip_dxv_{i}.mov", "encoder": ["-c:v", "dxv", "-format", "dxt1"]},
+}
 CLIP_ENCODE = "testsrc2=size=1920x1080:rate=30:duration=3,hue=h={hue},noise=alls=12:allf=t"
 
 
@@ -194,17 +198,22 @@ def ensure_pack() -> None:
     sh(["uv", "run", "python", "test.py", "pack"], cwd=REPO)
 
 
-def ensure_clips() -> None:
-    """1080p 30 fps HAP clips with grain (≈1 MB/frame, so the decoder does real work), 3 s each."""
+def clip_file(media: str, i: int) -> Path:
+    """Clip `i` of a media set (a scenario's `gate.media`)."""
+    return MEDIA / CLIP_SETS[media]["name"].format(i=i)
+
+
+def ensure_clips(media: str) -> None:
+    """1080p 30 fps clips with grain (≈1 MB/frame, so the decoder does real work), 3 s each."""
     MEDIA.mkdir(parents=True, exist_ok=True)
     for i in range(CLIP_FILES):
-        out = MEDIA / f"clip_{i}.mov"
+        out = clip_file(media, i)
         if out.exists() and out.stat().st_size > 0:
             continue
         print(f"· encoding {out.relative_to(REPO)}", flush=True)
         tmp = out.with_suffix(".tmp.mov")
         sh(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", CLIP_ENCODE.format(hue=i * 90),
-            "-c:v", "hap", "-format", "hap", str(tmp)])
+            *CLIP_SETS[media]["encoder"], str(tmp)])
         tmp.rename(out)
 
 
@@ -575,7 +584,7 @@ def capacity(sc_path: Path, sc: dict, runs_tag: str) -> tuple[int, str]:
             layer = json.loads(json.dumps(proto))
             layer["id"] = f"clip_{i:02d}"
             layer["select"] = {"region": regions[i % len(regions)]}
-            layer["params"]["image"]["clip"] = str((MEDIA / f"clip_{i % CLIP_FILES}.mov").resolve())
+            layer["params"]["image"]["clip"] = str(clip_file(sc["gate"]["media"], i % CLIP_FILES).resolve())
             layers.append(layer)
         scene = {**template, "pack": str((scene_dir / template["pack"]).resolve()), "layers": layers}
         (cap_dir / f"clips-{n}.scene.json").write_text(json.dumps(scene, indent=1))
@@ -740,8 +749,8 @@ def main() -> int:
         elif not full:
             files = [f for f in files if f.stem in QUICK_SCENARIOS]
         scen = {f.stem: (f, json.loads(f.read_text())) for f in files}
-        if any((sc.get("gate") or {}).get("media") == "clips" for _, sc in scen.values()):
-            ensure_clips()
+        for media in {(sc.get("gate") or {}).get("media") for _, sc in scen.values()} - {None}:
+            ensure_clips(media)
         assets = assets_hash()
         stamp = f"{dt.datetime.now().strftime('%H%M%S')}-{os.getpid()}"
 
@@ -791,7 +800,7 @@ def main() -> int:
                     n, why = capacity(path, sc, f"{stamp}-{name}")
                 limit = gate["capacity"].get("max", 64)
                 held = f"≥ {n} (the search cap)" if n >= limit else str(n)
-                info.append(f"capacity-clips (info): this machine holds {held} 1080p HAP clip layers with headroom ≥ 0 "
+                info.append(f"{name} (info): this machine holds {held} 1080p {'DXV' if gate.get('media') == 'clips-dxv' else 'HAP'} clip layers with headroom ≥ 0 "
                             f"and no stale frames ({CLIP_FILES} files reused, so mostly page-cache I/O)"
                             + (f" — first miss: {why}" if why and n < limit else ""))
                 continue

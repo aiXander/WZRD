@@ -68,7 +68,7 @@ a model `summary` and a semver `version`; the deployed `textureflow` serves it f
   caller-set args are sent**, so the server stays the single source of defaults. Media args: an http(s) URL
   passes through; a local path is read into `files` under its basename (deduped `name_2.ext`, photos made
   upright first). `output_video` lands in the media library (`library.output_path`, `~/WZRD/media`, Studio
-  target folder else `inbox/`) with an engine HAP clip beside it; the three previews go to
+  target folder else `inbox/`) with an engine-playable clip beside it; the three previews go to
   `.wzrd/intermediates/<job>/`; the reply is those paths plus `seed`, `params`, `request_id`, `timings`.
   Cost = `timings.total_s` (+ `restore_s` on cold starts) × `_TF_USD_PER_S` (RTX PRO 6000 list price),
   checked against the daily spend cap first. Args and their docs are generated (above). `recipe=<name>` fills unset args and style images from a
@@ -81,7 +81,7 @@ a model `summary` and a semver `version`; the deployed `textureflow` serves it f
   (2 s; off/silent → ToolError "unreachable — is the desktop on?", before the spend check, nothing sent
   anywhere) → multipart submit (`args` JSON part + one `file` part per `files` key) → long-poll status
   (≈ 1 s; stage → `log_progress` + MCP progress + the queue's progress, under `with_keepalive`) → result → download each output `url` into
-  `bytes`, giving **Modal's exact `render` dict**, so the library write / previews / record / HAP code is
+  `bytes`, giving **Modal's exact `render` dict**, so the library write / previews / record / clip code is
   shared. Same args, outputs, `params.seed`, timings keys (`queue_s` = real local queue wait,
   `restore_s` null). Local is $0: `_tf_estimate` (and `jobs.ESTIMATORS`, so `/api/estimate`) → 0,
   `paid: False`, `est_usd {}`, no `spend` line, record `args.model = "textureflow-local (TextureFlow, <gpu>)"`.

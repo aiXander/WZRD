@@ -10,8 +10,11 @@ changed background or a dark subject, at a fraction of the tokens.
 from __future__ import annotations
 
 import asyncio
+import glob
 import io
 import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional, Union
 
@@ -202,7 +205,7 @@ def _beside_ok(src: Path) -> bool:
 
 
 def _same_render(a: Path, b: Path) -> bool:
-    """Is *a* already a file of *b*'s render (an earlier HAP of it — replaced, not duplicated)?"""
+    """Is *a* already a file of *b*'s render (an earlier clip of it — replaced, not duplicated)?"""
     try:
         return library.resolve_id(str(a)) == library.resolve_id(str(b))
     except ValueError:
@@ -210,20 +213,99 @@ def _same_render(a: Path, b: Path) -> bool:
 
 
 def clip_path(src: Path) -> Path:
-    """Where *src*'s HAP goes: beside it (same stem), else the library."""
+    """Where *src*'s clip goes: beside it (same stem), else the library."""
     if _beside_ok(src):
         mov = src.with_suffix(".mov") if src.suffix.lower() != ".mov" else src.with_name(f"{src.stem}_hap.mov")
-        if mov.exists() and not _same_render(mov, src):
-            mov = project.unique(src.parent, mov.stem, ".mov")  # a foreign file of that name stays
+        # Only our own earlier clip of it gets replaced. A foreign file of that name stays, even one
+        # linked to this render (D10): it has no embedded tag, ours always do.
+        if mov.exists() and not (_same_render(mov, src) and identity.read_tag(mov)):
+            mov = project.unique(src.parent, mov.stem, ".mov")
         return mov
     return Path(library.output_path("to_hap", ".mov", name=src.stem))
 
 
-def make_clip(video: str, codec: str = "hap", out: Optional[str] = None) -> dict:
-    """Transcode *video* to a HAP `.mov` the engine plays (blocking).
+#: The picture check: gray thumbnails compared at these points of the clip. True
+#: pairs top out at 1.96 mean difference, the closest different pair is 7.70, on
+#: 300 real pairs; one frame isn't enough, since different clips open equally dark.
+_CHECK_SIZE = (64, 36)
+_CHECK_AT = (0.25, 0.50, 0.75)
+_CHECK_MAX_DIFF = 4
+#: Files a drop looks at together: a first look costs about 2 s of ffmpeg each (a
+#: folder of 100 takes under a minute, and the deck waits for the whole plan).
+_PLAN_WORKERS = 4
+
+
+def _gray_frame(path: Path, at: float) -> Optional[bytes]:
+    """The frame at *at* seconds as a tiny gray image; None if there's none to read."""
+    w, h = _CHECK_SIZE
+    proc = subprocess.run(
+        ["nice", "-n", "10", "ffmpeg", "-v", "error", "-ss", f"{at:.3f}", "-i", str(path), "-map", "0:V:0", "-frames:v", "1",
+         "-vf", f"scale={w}:{h},format=gray", "-f", "rawvideo", "-"],
+        capture_output=True,
+    )
+    return proc.stdout if len(proc.stdout) == w * h else None
+
+
+def _same_picture(a: Path, b: Path, frames: int, fps: float, duration: float) -> bool:
+    """Do two clips of equal length show the same footage? Stops at the first frame that differs."""
+    times = [duration * f for f in _CHECK_AT] if frames >= len(_CHECK_AT) else [i / fps for i in range(frames)]
+    for t in times:
+        x, y = _gray_frame(a, t), _gray_frame(b, t)
+        if x is None or y is None or sum(abs(p - q) for p, q in zip(x, y)) / len(x) > _CHECK_MAX_DIFF:
+            return False
+    return True
+
+
+def _clip_candidates(src: Path) -> list[Path]:
+    """The files in *src*'s own folder that could be its clip, best name first; never *src*."""
+    numbered = []
+    for f in src.parent.glob(f"{glob.escape(src.stem)}_*.mov"):
+        n = f.stem[len(src.stem) + 1:]
+        if n.isdigit():
+            numbered.append((int(n), f))
+    named = [src.with_suffix(".mov"), src.with_name(f"{src.stem}_hap.mov"), *(f for _, f in sorted(numbered))]
+    return [f for f in named if f != src and f.is_file()]
+
+
+def _is_clip_of(src: Path, source: dict, mov: Path, clip: dict) -> bool:
+    """Can *mov* play for *src*? All of these hold, cheapest first."""
+    from wzrd.clips import has_alpha
+
+    if not clip.get("playable"):
+        return False
+    if clip["render_id"] == source["render_id"] and clip["mtime"] >= source["mtime"]:
+        return True  # an earlier answer: made from it, or linked to it
+    if has_alpha(src) and not has_alpha(mov):
+        return False
+    frames, fps = source.get("frames"), source.get("fps")
+    if not frames or not fps or not clip.get("fps") or abs(clip["fps"] - fps) > 0.01 or clip.get("frames") != frames:
+        return False
+    if (clip.get("w"), clip.get("h")) != (source.get("w"), source.get("h")):
+        return False  # the picture check can't see resolution
+    return _same_picture(src, mov, frames, fps, source.get("duration_s") or frames / fps)
+
+
+def find_existing_clip(src: Path) -> Optional[Path]:
+    """A playable `.mov` in *src*'s own folder that already shows this video: use it
+    instead of encoding another. It goes by content, since a foreign file's render id
+    and dates say nothing, and it's linked to *src* in the library, never written to."""
+    source = library.index_file(src)
+    if not source or source.get("kind") != "video":
+        return None
+    for mov in _clip_candidates(src):
+        clip = library.index_file(mov)
+        if clip and _is_clip_of(src, source, mov, clip):
+            library.link_variant(mov, src)
+            return mov
+    return None
+
+
+def make_clip(video: str, codec: Optional[str] = None, out: Optional[str] = None) -> dict:
+    """Transcode *video* to a `.mov` the engine plays (blocking), by default in
+    `clips.clip_codec_for`'s codec.
 
     The clip goes beside its source with the same stem (S8: the mp4 stays the
-    master, the HAP is a disposable cache); a source in a temp folder (a
+    master, the clip is a disposable cache); a source in a temp folder (a
     downloaded URL) or an unwritable one sends it to the library instead.
     *out* overrides that with an exact path (`plan_import` reserved it).
     """
@@ -236,12 +318,12 @@ def make_clip(video: str, codec: str = "hap", out: Optional[str] = None) -> dict
 
 
 async def attach_clip(result: dict, video_key: str, hap: Union[bool, str]) -> dict:
-    """After a render tool downloads its mp4: add the HAP clip to *result*,
+    """After a render tool downloads its mp4: add the playable clip to *result*,
     recorded as a variant of the mp4 (same render id). `hap` = False, True
-    ("hap") or a codec name."""
+    (the default codec) or a codec name."""
     if not hap or not result.get(video_key):
         return result
-    codec = hap if isinstance(hap, str) else "hap"
+    codec = hap if isinstance(hap, str) else None
     clip = await asyncio.to_thread(make_clip, result[video_key], codec)
     result.update(clip)
     prov = result.setdefault("_provenance", {})
@@ -260,13 +342,13 @@ def plan_import(paths: list[str]) -> list[dict]:
     """What dropping *paths* into a clip deck takes, one entry per file (a folder
     counts as the media files directly in it), in order:
 
-    `{source, clip, action: "ready"|"convert"|"skip", codec, reason, item, running}`.
-    "ready" plays as it is (a HAP, a still, a source whose HAP exists), "convert"
-    needs a `to_hap` job writing exactly `clip`. Clip paths are reserved across
+    `{source, clip, action: "ready"|"convert"|"skip", codec, reason, item, running, reused}`.
+    "ready" plays as it is (a HAP, a DXV, a still, or `reused`: a source with a clip
+    beside it), "convert" needs a `to_hap` job writing exactly `clip`. Clip paths are reserved across
     the batch and against jobs already running: `a.mp4` + `a.webm` get two files,
     and a second drop of `a.mp4` joins the conversion it already started.
     """
-    from wzrd.clips import has_alpha, is_video
+    from wzrd.clips import clip_codec_for
 
     files: list[Path] = []
     for raw in paths:
@@ -280,56 +362,67 @@ def plan_import(paths: list[str]) -> list[dict]:
     converting = {j["args"].get("out"): j["job"] for j in jobs.recent(200, "running")
                   if j["tool"] == "to_hap" and j["args"].get("out")}
     taken: set[str] = set()
-    plan: list[dict] = []
-    for p in files:
-        entry: dict = {"source": str(p), "clip": None, "action": "skip", "codec": None, "reason": None,
-                       "item": None, "running": None}
-        plan.append(entry)
-        kind = identity.media_kind(p)
-        if not p.is_file():
-            entry["reason"] = "file not found"
-        elif kind is None:
-            entry["reason"] = "not a video"
-        elif kind == "image" and p.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
-            entry["reason"] = "the engine plays stills as PNG or JPEG only"
-        elif kind == "video" and not is_video(p):
-            entry["reason"] = "no readable video in this file"
-        else:
-            src = p.resolve()
-            item = library.index_file(src)
-            entry["item"] = item
-            if not item or item.get("playable"):
-                entry.update(action="ready", clip=str(src))
-                continue
-            mov = clip_path(src)
-            if mov.exists() and _same_render(mov, src) and mov.stat().st_mtime >= src.stat().st_mtime:
-                entry.update(action="ready", clip=str(mov), item=library.index_file(mov) or item)
-                continue
-            n = 2
-            base = mov
-            while str(mov) in taken:
-                mov = base.with_name(f"{base.stem}_{n}.mov")
-                n += 1
-            taken.add(str(mov))
-            entry.update(action="convert", clip=str(mov), running=converting.get(str(mov)),
-                         codec="hap_alpha" if has_alpha(src) else "hap")
+    with ThreadPoolExecutor(_PLAN_WORKERS, thread_name_prefix="wzrd-plan") as pool:
+        plan = list(pool.map(_plan_file, files))
+    for entry in plan:
+        if entry["action"] != "convert":
+            continue
+        src = Path(entry["source"]).resolve()
+        mov = clip_path(src)
+        n = 2
+        base = mov
+        while str(mov) in taken:
+            mov = base.with_name(f"{base.stem}_{n}.mov")
+            n += 1
+        taken.add(str(mov))
+        entry.update(clip=str(mov), running=converting.get(str(mov)), codec=clip_codec_for(src))
     return plan
 
 
-@tool(title="Video to HAP clip", tags={"content", "engine"}, idempotent=True, project_arg=True, render=True)
-async def to_hap(video: str, codec: str = "hap", region: Optional[str] = None, out: Optional[str] = None,
+def _plan_file(p: Path) -> dict:
+    """What *p* takes on its own, as far as that doesn't depend on the rest of the batch."""
+    from wzrd.clips import is_video
+
+    entry: dict = {"source": str(p), "clip": None, "action": "skip", "codec": None, "reason": None,
+                   "item": None, "running": None, "reused": False}
+    kind = identity.media_kind(p)
+    if not p.is_file():
+        entry["reason"] = "file not found"
+    elif kind is None:
+        entry["reason"] = "not a video"
+    elif kind == "image" and p.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+        entry["reason"] = "the engine plays stills as PNG or JPEG only"
+    elif kind == "video" and not is_video(p):
+        entry["reason"] = "no readable video in this file"
+    else:
+        src = p.resolve()
+        item = library.index_file(src)
+        entry["item"] = item
+        if not item or item.get("playable"):
+            entry.update(action="ready", clip=str(src))
+        elif found := find_existing_clip(src):
+            entry.update(action="ready", clip=str(found), item=library.item(str(found)) or item, reused=True)
+        else:
+            entry["action"] = "convert"
+    return entry
+
+
+@tool(title="Make video playable", tags={"content", "engine"}, idempotent=True, project_arg=True, render=True)
+async def to_hap(video: str, codec: Optional[str] = None, region: Optional[str] = None, out: Optional[str] = None,
                  ctx: Optional[Context] = None) -> dict:
-    """Make a video playable by the engine: a HAP .mov beside the source (same stem, same render id — labels are shared).
+    """Make a video playable by the engine: a DXV .mov beside the source (same stem, same render id — labels are shared).
 
     texture_flow and kling_* already do this for their own renders
-    (hap=True); use this for any other video, a DXV from the Resolume
-    library included. Dimensions are padded to multiples of 4, fps kept.
-    HAP is 5-10x bigger than H.264: the mp4 stays the master, the HAP is a
-    disposable cache. A URL source lands in the library (dest=).
+    (hap=True); use this for any other video. A DXV3 DXT1 or HAP file already
+    plays as it is. With neither `codec` nor `out`, a .mov beside the source
+    showing the same picture is used as it is (`reused: true`) and nothing is
+    encoded. Frame size and fps are kept. A clip is 5-10x bigger than H.264:
+    the mp4 stays the master, the clip is a disposable cache. A URL source
+    lands in the library (dest=).
 
     Args:
         video: Path or URL of the source video.
-        codec: "hap" (default, smallest), "hap_q" (better colour, ~2x size) or "hap_alpha".
+        codec: "dxv" (DXT1, smallest), "hap" (DXT1), "hap_q" (better colour, ~2x size) or "hap_alpha". Default: dxv, or what the source's alpha or HAP Q colour needs.
         region: Region id or "group:<group id>" the clip is for, when the source records none (a stitched or subtracted video).
         out: Exact output path, instead of beside the source.
     """
@@ -341,6 +434,14 @@ async def to_hap(video: str, codec: str = "hap", region: Optional[str] = None, o
     if job := jobs.current_job.get():  # the HAP lands beside its source, not in dest
         jobs.update(job, dest=str(Path(out).parent if out else clip_path(Path(path).resolve()).parent))
     jobs.submitted()  # checks passed: a wait=false caller gets its job id now
+    if not codec and not out:
+        found = await asyncio.to_thread(find_existing_clip, Path(path).resolve())
+        if found:
+            clip = library.item(str(found)) or {}
+            return {"video": path, "clip": str(found), "reused": True,
+                    "hap": {"codec": clip.get("codec"), "size": [clip.get("w"), clip.get("h")], "padded": False,
+                            "mb": round((clip.get("size") or 0) / 1e6, 1)},
+                    "_provenance": {"reused": [str(found)]}}
     _hap_slots = _hap_slots or asyncio.Semaphore(HAP_SLOTS)
     async with _hap_slots:
         result = await asyncio.to_thread(make_clip, path, codec, out)
@@ -358,7 +459,7 @@ def smooth_path(src: Path, factor: int) -> Path:
 
 @tool(title="Smooth clip", tags={"content", "engine"}, idempotent=True, render=True, app_only=True)
 async def smooth_clip(video: str, factor: int = 4, out: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
-    """Bake in-between frames into a clip: a new HAP at fps x factor, same duration, same render id.
+    """Bake in-between frames into a clip: a new clip at fps x factor, same duration, same render id.
 
     Args:
         video: Path of the clip.

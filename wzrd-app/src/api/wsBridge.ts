@@ -21,6 +21,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
     'param.set',
     { layer: a.layer, param: a.param, value: a.value, leg: a.leg },
   ],
+  live_set_param: (a) => ['live.setParam', { layer: a.layer, param: a.param, value: a.value }],
   param_list: (a) => ['param.list', { leg: a.leg ?? null }],
   master_set: (a) => ['master.set', { name: a.name, value: a.value, leg: a.leg }],
   effect_describe: (a) => ['effect.describe', { name: a.name ?? null }],
@@ -63,7 +64,6 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
     { name: a.name, wgsl: a.wgsl, descriptor: a.descriptor ?? null },
   ],
   effect_remove: (a) => ['effect.remove', { name: a.name }],
-  effect_rename: (a) => ['effect.rename', { from: a.from, to: a.to }],
   effect_thumbnail: (a) => ['effect.thumbnail', { layer: a.layer }],
 };
 

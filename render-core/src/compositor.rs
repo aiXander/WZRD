@@ -16,8 +16,9 @@ use anyhow::{anyhow, Result};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
-use crate::drivers::{FrameContext, ParamOverrides, PickRate, ScalarValue};
+use crate::drivers::{ClipFadeSpec, FrameContext, ParamOverrides, PickRate, ScalarValue};
 use crate::telemetry::DriverRow;
 use crate::effects::{
     Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImageDefault, ImageFit, ImageParam, ImagePlace, ImagePlacement,
@@ -71,6 +72,8 @@ pub struct LayerPass {
     /// rect (uv) and texel encoding — when its layer opened one; `None` =
     /// `sample_image` is transparent.
     pub image: Option<(usize, [f32; 4], ImageEncoding)>,
+    /// This pass's part in a clip fade on its layer.
+    fade: Option<PassFade>,
     /// Pixel scissor `[x, y, w, h]` on the composite — the region's mask
     /// support, padded for the linear mask filter ([`region_scissor`]) —
     /// or `None` for a full-canvas pass (a [`Bounds::Canvas`] effect). A
@@ -81,6 +84,66 @@ pub struct LayerPass {
     /// is the FrameState); its bind group points at that offset.
     pub slot: usize,
     pub bind_group: wgpu::BindGroup,
+}
+
+/// A pass's part in a [`LayerFade`].
+#[derive(Clone, Copy)]
+struct PassFade {
+    /// Index into `PassPlan::fades`.
+    slot: usize,
+    /// The outgoing image's placement + encoding on this region, `None` when
+    /// it didn't draw here (fades in from nothing).
+    from: Option<([f32; 4], ImageEncoding)>,
+}
+
+/// A layer's `image` changing: the outgoing stream plays on beside the incoming
+/// one (`PassPlan::images`) until `sample_image` has blended all the way over.
+/// `sample_image` holds two images, so a third click mid-fade keeps whichever of
+/// the two shows more ([`PassPlan::begin_clip_fades`]).
+struct LayerFade {
+    layer_id: String,
+    /// `None` = fading in from nothing.
+    outgoing: Option<LayerImage>,
+    /// `None` = fading out to nothing.
+    incoming: Option<usize>,
+    seconds: f32,
+    mode: u32,
+    /// Set once the incoming clip shows its first frame, so the fade spends
+    /// its whole length on both. Wall clock: the speed master bends clips,
+    /// not the operator's fade, and at speed 0 this still ends.
+    started: Option<Instant>,
+    mix: f32,
+    /// Some pass of the layer draws this frame (else nothing needs decoding).
+    drawn: bool,
+    /// The layer itself is new to the scene (a shader clip, a clip on a new
+    /// layer): its whole output fades in, not just its image.
+    enters: bool,
+}
+
+/// Layers the scene just removed, still drawing while they fade out. A plan of
+/// their own, built from the scene they left: their drivers, picks and clips keep
+/// going untouched and only `leaving` differs. No nesting: such a plan is never
+/// given fades of its own.
+struct RetiringLayers {
+    plan: Box<PassPlan>,
+    seconds: f32,
+    mode: u32,
+    /// Set once the plan that replaced them shows its clips, so what comes in
+    /// and what goes out share one clock.
+    started: Option<Instant>,
+    mix: f32,
+}
+
+impl LayerFade {
+    /// The same fade on the plan that replaces this one, `incoming` re-indexed.
+    fn continued(&self, incoming: Option<usize>) -> Self {
+        Self {
+            layer_id: self.layer_id.clone(),
+            outgoing: self.outgoing.as_ref().map(LayerImage::handed_on),
+            incoming,
+            ..*self
+        }
+    }
 }
 
 /// An opened image input and the layer that reads it.
@@ -125,6 +188,17 @@ impl LayerImage {
     fn source(&self) -> MutexGuard<'_, ImageSource> {
         // A panic mid-upload leaves nothing half-written that matters here.
         self.source.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The same stream at the same playhead, for a [`LayerFade`] to play out.
+    fn handed_on(&self) -> Self {
+        Self {
+            layer_id: self.layer_id.clone(),
+            path: self.path.clone(),
+            source: Arc::clone(&self.source),
+            target: None, // what a row plays is the incoming clip
+            ..*self
+        }
     }
 
     /// Perf-monitor PM1 GPU-MB inventory.
@@ -219,6 +293,15 @@ pub struct PassPlan {
     uniforms_fresh: bool,
     /// Every `clip.energy` param of this plan and what feeds it.
     clip_follows: Vec<PlanFollow>,
+    /// Clip fades in flight; a finished one leaves `None` so slots stay valid
+    /// (the list empties once all are done). Empty costs one branch per tick.
+    fades: Vec<Option<LayerFade>>,
+    /// Removed layers fading out on top of this plan.
+    retiring: Vec<RetiringLayers>,
+    /// This whole plan is [`RetiringLayers`]: its (mix, mode).
+    leaving: Option<(f32, u32)>,
+    /// What this plan was built from: what a removed layer plays out from.
+    scene: SceneFile,
 }
 
 /// A `clip.energy` param and the clip on its target (`None` = nothing plays
@@ -487,6 +570,7 @@ impl PassPlan {
                     slot_binding(&uniforms, 0, uniform_stride, std::mem::size_of::<FrameStateGpu>()),
                     slot_binding(&uniforms, slot, uniform_stride, std::mem::size_of::<LayerParamsGpu>()),
                     source.as_ref().map(|s| s.view()),
+                    None,
                 );
                 drop(source);
 
@@ -508,6 +592,7 @@ impl PassPlan {
                     active: pick_group.is_none(),
                     opacity: 1.0,
                     image: pass_image,
+                    fade: None,
                     scissor,
                     slot,
                     bind_group,
@@ -542,6 +627,10 @@ impl PassPlan {
             draws_clips: false,
             uniforms_fresh: false,
             clip_follows,
+            fades: Vec::new(),
+            retiring: Vec::new(),
+            leaving: None,
+            scene: scene.clone(),
             drawn,
             uniforms,
             uniform_bytes,
@@ -553,20 +642,210 @@ impl PassPlan {
     /// re-point the bind groups at the new texture. No rebuild, so nothing a
     /// plan is playing is touched, and members stay as they were until TAKE.
     pub fn feather_landed(&mut self, gpu: &GpuContext, pack: &LoadedPack, atlas_grew: bool) {
-        let stride = self.uniform_stride;
-        for pass in &mut self.layer_passes {
+        for k in 0..self.layer_passes.len() {
+            let pass = &mut self.layer_passes[k];
             pass.slice = pack.feather.draw_slice(pass.group.as_deref(), pass.region_slice);
             if atlas_grew {
-                let source = pass.image.map(|(i, ..)| self.images[i].source());
-                pass.bind_group = layer_bind_group(
-                    gpu,
-                    &format!("layer bg [{} slice {}]", pass.layer_id, pass.slice),
-                    slot_binding(&self.uniforms, 0, stride, std::mem::size_of::<FrameStateGpu>()),
-                    slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
-                    source.as_ref().map(|s| s.view()),
-                );
+                self.layer_passes[k].bind_group = self.pass_bind_group(gpu, &self.layer_passes[k]);
             }
         }
+    }
+
+    /// A pass's bind group as things stand: its image + its fade's outgoing one.
+    fn pass_bind_group(&self, gpu: &GpuContext, pass: &LayerPass) -> wgpu::BindGroup {
+        let stride = self.uniform_stride;
+        let source = pass.image.map(|(i, ..)| self.images[i].source());
+        let from = pass
+            .fade
+            .and_then(|f| self.fades[f.slot].as_ref())
+            .and_then(|f| f.outgoing.as_ref())
+            .map(LayerImage::source);
+        layer_bind_group(
+            gpu,
+            &format!("layer bg [{} slice {}]", pass.layer_id, pass.slice),
+            slot_binding(&self.uniforms, 0, stride, std::mem::size_of::<FrameStateGpu>()),
+            slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
+            source.as_ref().map(|s| s.view()),
+            from.as_ref().map(|s| s.view()),
+        )
+    }
+
+    /// Call on a plan about to replace `prev` on the same leg: every layer whose
+    /// image changed fades over `spec` (a layer that gains or loses its image
+    /// fades from or to nothing), a new layer fades in, a removed one fades out
+    /// (a shader clip is its own layer, so this is what crossfades it with a
+    /// clip), and whatever `prev` had fading on an unchanged layer goes on
+    /// undisturbed, so editing a dial mid-fade changes nothing.
+    pub fn begin_clip_fades(
+        &mut self,
+        gpu: &mut GpuContext,
+        pack: &LoadedPack,
+        registry: &EffectRegistry,
+        scene_dir: &Path,
+        prev: &mut PassPlan,
+        spec: ClipFadeSpec,
+    ) {
+        let mut layer_ids: Vec<String> = Vec::new();
+        for pass in &self.layer_passes {
+            if !layer_ids.contains(&pass.layer_id) {
+                layer_ids.push(pass.layer_id.clone());
+            }
+        }
+        for id in layer_ids {
+            let incoming = self.images.iter().position(|i| i.layer_id == id);
+            let previous = prev.images.iter().find(|i| i.layer_id == id);
+            let running = prev.fades.iter().flatten().find(|f| f.layer_id == id);
+            let unchanged = match (incoming, previous) {
+                (Some(i), Some(p)) => self.images[i].path == p.path,
+                (None, None) => true,
+                _ => false,
+            };
+            // Who plays out: the running fade's outgoing clip when the layer
+            // is unchanged, or when it still shows more than the clip it was
+            // fading to (unless the operator just clicked back to that clip).
+            let keep_outgoing = |r: &LayerFade| {
+                r.mix < 0.5
+                    && r.outgoing.as_ref().is_some_and(|o| {
+                        incoming.is_none_or(|i| self.images[i].path != o.path)
+                    })
+            };
+            let is_new = !prev.layer_passes.iter().any(|p| p.layer_id == id);
+            let (fade, from_running) = if is_new || !unchanged && spec.seconds <= 0.0 {
+                let enters = (is_new && spec.seconds > 0.0).then(|| LayerFade {
+                    layer_id: id.clone(),
+                    outgoing: None,
+                    incoming,
+                    seconds: spec.seconds,
+                    mode: spec.mode,
+                    started: None,
+                    mix: 0.0,
+                    drawn: true,
+                    enters: true,
+                });
+                (enters, false)
+            } else if unchanged {
+                (running.map(|r| r.continued(incoming)), true)
+            } else {
+                let keep = running.is_some_and(keep_outgoing);
+                let outgoing = if keep {
+                    running.and_then(|r| r.outgoing.as_ref())
+                } else {
+                    previous
+                };
+                (
+                    Some(LayerFade {
+                        layer_id: id.clone(),
+                        outgoing: outgoing.map(LayerImage::handed_on),
+                        incoming,
+                        seconds: spec.seconds,
+                        mode: spec.mode,
+                        started: None,
+                        mix: 0.0,
+                        drawn: true,
+                        enters: false,
+                    }),
+                    keep,
+                )
+            };
+            let Some(fade) = fade else { continue };
+            // A clip without a frame yet would sample a zeroed texture (a
+            // colour cast under HAP Q): it counts as nothing to fade from.
+            let has_frame = fade.outgoing.as_ref().is_some_and(|o| o.source().has_frame());
+            let slot = self.fades.len();
+            self.fades.push(Some(fade));
+            for k in 0..self.layer_passes.len() {
+                if self.layer_passes[k].layer_id != id {
+                    continue;
+                }
+                let region = self.layer_passes[k].region_slice;
+                let before = prev.layer_passes.iter().find(|p| p.layer_id == id && p.region_slice == region);
+                let from = before.and_then(|p| {
+                    if from_running {
+                        p.fade.and_then(|f| f.from)
+                    } else {
+                        p.image.map(|(_, place, encoding)| (place, encoding))
+                    }
+                });
+                self.layer_passes[k].fade = Some(PassFade { slot, from: from.filter(|_| has_frame) });
+                self.layer_passes[k].bind_group = self.pass_bind_group(gpu, &self.layer_passes[k]);
+            }
+        }
+
+        // Removed layers play out, on a plan of their own.
+        self.retiring = std::mem::take(&mut prev.retiring);
+        if spec.seconds <= 0.0 {
+            return;
+        }
+        let drew = |id: &str| prev.layer_passes.iter().any(|p| p.layer_id == id && p.active && p.opacity > 0.0);
+        let removed: Vec<LayerSpec> = prev
+            .scene
+            .layers
+            .iter()
+            .filter(|l| !self.scene.layers.iter().any(|n| n.id == l.id) && drew(&l.id))
+            .cloned()
+            .collect();
+        if removed.is_empty() {
+            return;
+        }
+        let scene = SceneFile { layers: removed, ..prev.scene.clone() };
+        match PassPlan::build(gpu, pack, &scene, registry, scene_dir, Carry::Replace(prev)) {
+            Ok(plan) => self.retiring.push(RetiringLayers {
+                plan: Box::new(plan),
+                seconds: spec.seconds,
+                mode: spec.mode,
+                started: None,
+                mix: 0.0,
+            }),
+            // Whatever stopped them building (their effect just went): they cut.
+            Err(e) => log::warn!("removed layers won't fade out: {e:#}"),
+        }
+    }
+
+    /// Move every clip fade on (after this tick's clip readiness is known) and
+    /// retire the finished ones: the last frame of a fade is plain `incoming`.
+    fn advance_clip_fades(&mut self, gpu: &GpuContext) {
+        let now = Instant::now();
+        for slot in 0..self.fades.len() {
+            let Some(fade) = self.fades[slot].as_mut() else { continue };
+            fade.drawn = self
+                .layer_passes
+                .iter()
+                .any(|p| p.layer_id == fade.layer_id && p.active && p.opacity > 0.0);
+            let incoming_shows = fade.incoming.is_none_or(|i| self.images[i].current);
+            if fade.started.is_none() && (incoming_shows || !fade.drawn) {
+                fade.started = Some(now);
+            }
+            fade.mix = fade.started.map_or(0.0, |s| (now - s).as_secs_f32() / fade.seconds);
+            self.draws_clips |= fade.drawn && fade.outgoing.as_ref().is_some_and(|o| o.source().is_clip());
+            if fade.mix < 1.0 {
+                continue;
+            }
+            self.fades[slot] = None;
+            for k in 0..self.layer_passes.len() {
+                if self.layer_passes[k].fade.is_some_and(|f| f.slot == slot) {
+                    self.layer_passes[k].fade = None;
+                    self.layer_passes[k].bind_group = self.pass_bind_group(gpu, &self.layer_passes[k]);
+                }
+            }
+        }
+        if self.fades.iter().all(Option::is_none) {
+            self.fades.clear();
+        }
+        let clips_ready = self.clips_ready;
+        self.retiring.retain_mut(|r| {
+            if r.started.is_none() && clips_ready {
+                r.started = Some(now);
+            }
+            r.mix = r.started.map_or(0.0, |s| (now - s).as_secs_f32() / r.seconds);
+            r.mix < 1.0
+        });
+    }
+
+    /// Perf-monitor PM1 GPU-MB inventory of this plan's image inputs.
+    pub fn image_gpu_bytes(&self) -> u64 {
+        let outgoing = self.fades.iter().flatten().filter_map(|f| f.outgoing.as_ref());
+        let retiring: u64 = self.retiring.iter().map(|r| r.plan.image_gpu_bytes()).sum();
+        retiring + self.images.iter().chain(outgoing).map(LayerImage::gpu_bytes).sum::<u64>()
     }
 
     /// Evaluate every driver-bound scalar against the current transport +
@@ -650,6 +929,14 @@ impl PassPlan {
         self.clips_ready = ready;
         self.draws_clips = draws_clips;
         self.uniforms_fresh = upload;
+        if !self.fades.is_empty() || !self.retiring.is_empty() {
+            self.advance_clip_fades(gpu);
+        }
+        for r in &mut self.retiring {
+            r.plan.leaving = Some((r.mix, r.mode));
+            r.plan.tick(gpu, ctx, overrides, upload);
+            self.draws_clips |= r.plan.draws_clips();
+        }
 
         for f in &self.clip_follows {
             let value = f.source.as_ref().map_or(0.0, |(i, envelope)| {
@@ -719,10 +1006,48 @@ impl PassPlan {
                     params = params.with_image(b, enc);
                 }
             }
+            if let Some(f) = pass.fade {
+                if let Some(fade) = &self.fades[f.slot] {
+                    params = if fade.enters {
+                        params.with_layer_fade(fade.mix, fade.mode, false)
+                    } else {
+                        params.with_fade(f.from, fade.mix, fade.mode)
+                    };
+                }
+            }
+            if let Some((mix, mode)) = self.leaving {
+                params = params.with_layer_fade(mix, mode, true);
+            }
             write_slot(&mut self.uniform_bytes, pass.slot, stride, bytemuck::bytes_of(&params));
         }
         // One staging allocation per leg per rendered frame.
         gpu.queue.write_buffer(&self.uniforms, 0, &self.uniform_bytes);
+    }
+
+    /// Swap one scalar of a layer in place (`live.setParam`): no rebuild, the
+    /// next tick reads the new value. The param's uniform slot is the same
+    /// whatever drives it. False when the layer has no such scalar.
+    pub fn set_scalar(
+        &mut self,
+        layer: &str,
+        param: &str,
+        value: &ScalarValue,
+        pack: &LoadedPack,
+        warnings: &mut Vec<String>,
+    ) -> bool {
+        let mut found = false;
+        for pass in self.layer_passes.iter_mut().filter(|p| p.layer_id == layer) {
+            if let Some(i) = pass.scalar_names.iter().position(|n| n == param) {
+                if let Some(slot) = pass.scalars.get_mut(i) {
+                    *slot = value.clone();
+                    found = true;
+                }
+            }
+        }
+        if found {
+            self.clip_follows = plan_follows(&self.layer_passes, &self.images, pack, warnings);
+        }
+        found
     }
 
     /// C5 clip uploads for a frame this plan renders: each clip a drawing
@@ -754,6 +1079,16 @@ impl PassPlan {
                     img.current = true;
                     newly_current = true;
                 }
+            }
+        }
+        for r in &mut self.retiring {
+            r.plan.encode_uploads(gpu, encoder);
+        }
+        // A fade's outgoing clip plays on. No bind flag to watch: it had a
+        // frame when it started, and a late one beats a blank.
+        for fade in self.fades.iter().flatten().filter(|f| f.drawn) {
+            if let Some(out) = &fade.outgoing {
+                out.source().encode_upload(encoder, out.playhead(self.clock_sec), out.window);
             }
         }
         if newly_current {
@@ -817,6 +1152,14 @@ impl PassPlan {
             source.after_submit();
             clips |= source.is_clip();
         }
+        for out in self.fades.iter().flatten().filter_map(|f| f.outgoing.as_ref()) {
+            let mut source = out.source();
+            source.after_submit();
+            clips |= source.is_clip();
+        }
+        for r in &mut self.retiring {
+            clips |= r.plan.after_submit();
+        }
         clips
     }
 
@@ -848,6 +1191,11 @@ impl PassPlan {
             timestamp_writes,
         });
         self.draw_passes(gpu, &mut pass, |_| true);
+        for r in &self.retiring {
+            // `draw_passes` starts from the full-target scissor.
+            pass.set_scissor_rect(0, 0, gpu.composite_width, gpu.composite_height);
+            r.plan.draw_passes(gpu, &mut pass, |_| true);
+        }
     }
 
     /// Draw the passes `keep` admits into an open composite pass.
@@ -977,7 +1325,8 @@ impl PassPlan {
     /// guard consults both legs' sets so a design-side edit can never drop a
     /// pipeline the live plan still draws with.
     pub fn pipeline_keys(&self) -> impl Iterator<Item = &str> {
-        self.layer_passes.iter().map(|p| p.pipeline_key.as_str())
+        let retiring = self.retiring.iter().flat_map(|r| &r.plan.layer_passes);
+        self.layer_passes.iter().chain(retiring).map(|p| p.pipeline_key.as_str())
     }
 
     /// Snapshot every scalar param across the plan's layers for the
@@ -1499,6 +1848,66 @@ pub(crate) mod tests {
         assert!(wrong.warnings.iter().any(|w| w.contains("nope")), "{:?}", wrong.warnings);
     }
 
+    /// `live.setParam`: a dial rewired in place reads the new source on the
+    /// very plan that's playing, and a `clip.energy` route gets its clip wired
+    /// exactly as a plan built with that scene would.
+    #[test]
+    fn set_scalar_rewires_a_dial_on_the_running_plan() {
+        let Some(mut gpu) = test_gpu() else {
+            eprintln!("no BC-capable adapter — skipping");
+            return;
+        };
+        let pack = test_pack();
+        let registry = EffectRegistry::new(None);
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = FrameContext {
+            elapsed_sec: 0.5,
+            bpm: 120.0,
+            beat_offset: 0.0,
+            audio: &audio,
+            sliders: &sliders,
+            audio_listen: 1.0,
+        };
+        let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hap.mov");
+        let envelope = crate::clip_envelope::envelope_for(&clip);
+        let start = std::time::Instant::now();
+        while !envelope.is_ready() {
+            assert!(start.elapsed().as_secs() < 10, "scan never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let scene = |value: &str| {
+            SceneFile::parse(&format!(
+                r#"{{"version":1,"pack":"pack","layers":[
+                   {{"id":"c","select":{{"region":"a"}},"effect":"videoClip","params":{{"image":{{"clip":{clip:?}}}}}}},
+                   {{"id":"f","select":{{"region":"a"}},"effect":"flash","params":{{"envelope":{value}}}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let energy = r#"{"driver":"clip.energy","target":"a"}"#;
+        let dir = Path::new("/");
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene("0.25"), &registry, dir, Carry::Fresh).unwrap();
+        let mut built = PassPlan::build(&mut gpu, &pack, &scene(energy), &registry, dir, Carry::Fresh).unwrap();
+        let read = |plan: &PassPlan, ctx: &FrameContext| {
+            let pass = plan.layer_passes.iter().find(|p| p.layer_id == "f").unwrap();
+            pass.scalars[pass.scalar_names.iter().position(|n| n == "envelope").unwrap()].eval(ctx)
+        };
+        let parse = |json: &str| ScalarValue::parse(&serde_json::from_str(json).unwrap()).unwrap();
+        let mut warnings = Vec::new();
+
+        let mapped = parse(r#"{"driver":"const","value":1,"range":[0.2,0.8]}"#);
+        assert!(plan.set_scalar("f", "envelope", &mapped, &pack, &mut warnings));
+        assert!((read(&plan, &ctx) - 0.8).abs() < 1e-6);
+
+        assert!(plan.set_scalar("f", "envelope", &parse(energy), &pack, &mut warnings));
+        plan.tick(&gpu, &ctx, &overrides, true);
+        built.tick(&gpu, &ctx, &overrides, true);
+        assert!(read(&built, &ctx) > 0.0, "not vacuous: the clip has energy here");
+        assert_eq!(read(&plan, &ctx), read(&built, &ctx));
+
+        assert!(!plan.set_scalar("f", "nope", &mapped, &pack, &mut warnings));
+        assert!(!plan.set_scalar("nope", "envelope", &mapped, &pack, &mut warnings));
+    }
+
     /// A deck clip's `restart` + trim: triggered, it starts at its in point
     /// wherever the clock is, and is on screen at once (the frame it opens on
     /// is inside the window). A trim edit never moves it off the running
@@ -1993,6 +2402,356 @@ pub(crate) mod tests {
         assert!(merged.iter().any(|&b| b != 0), "the clip lit nothing");
         assert!(merged == on_canvas, "a merged clip must be one image across the union");
         assert!(merged != per_region, "not vacuous: separate placement restarts the clip per region");
+    }
+
+    /// Two solid stills on one full-canvas region, and the render bench the
+    /// clip-fade tests share.
+    struct FadeBench {
+        dir: PathBuf,
+        gpu: GpuContext,
+        pack: LoadedPack,
+        registry: EffectRegistry,
+        audio: Arc<AudioFeatures>,
+        sliders: Arc<SliderBank>,
+        overrides: Arc<ParamOverrides>,
+    }
+
+    impl FadeBench {
+        fn new(name: &str) -> Option<Self> {
+            let pack = test_pack();
+            let gpu = pollster::block_on(GpuContext::new_offscreen(64, 32, None, &pack, false, false)).ok()?;
+            let dir = std::env::temp_dir().join(format!("wzrd-fade-test-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])).save(dir.join("red.png")).unwrap();
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 255])).save(dir.join("blue.png")).unwrap();
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255])).save(dir.join("green.png")).unwrap();
+            Some(Self {
+                dir,
+                gpu,
+                pack,
+                registry: EffectRegistry::new(None),
+                audio: AudioFeatures::new(),
+                sliders: SliderBank::new(),
+                overrides: ParamOverrides::new(),
+            })
+        }
+
+        fn scene(clip: Option<&str>) -> SceneFile {
+            let image = clip.map_or(String::new(), |c| {
+                format!(r#","params":{{"image":{{"clip":"{c}.png","placement":"canvas","fit":"stretch"}}}}"#)
+            });
+            SceneFile::parse(&format!(
+                r#"{{"version":1,"pack":"pack","layers":[{{"id":"c","select":{{"region":"a"}},"effect":"videoClip"{image}}}]}}"#
+            ))
+            .unwrap()
+        }
+
+        /// The plan replacing `prev` once `clip` is clicked.
+        fn click(&mut self, prev: Option<&mut PassPlan>, clip: Option<&str>, spec: ClipFadeSpec) -> PassPlan {
+            self.apply(prev, &Self::scene(clip), spec)
+        }
+
+        fn apply(&mut self, prev: Option<&mut PassPlan>, scene: &SceneFile, spec: ClipFadeSpec) -> PassPlan {
+            let carry = prev.as_deref().map_or(Carry::Fresh, Carry::Replace);
+            let mut plan = PassPlan::build(&mut self.gpu, &self.pack, scene, &self.registry, &self.dir, carry).unwrap();
+            if let Some(prev) = prev {
+                plan.begin_clip_fades(&mut self.gpu, &self.pack, &self.registry, &self.dir, prev, spec);
+            }
+            plan
+        }
+
+        fn tick(&self, plan: &mut PassPlan) {
+            let ctx = FrameContext {
+                elapsed_sec: 0.0,
+                bpm: 120.0,
+                beat_offset: 0.0,
+                audio: &self.audio,
+                sliders: &self.sliders,
+                audio_listen: 1.0,
+            };
+            plan.tick(&self.gpu, &ctx, &self.overrides, true);
+        }
+
+        /// Tick with all of the plan's fades at `mix`, render, and read (red, green,
+        /// blue) at the left and right ends of the canvas.
+        fn at_mix(&self, plan: &mut PassPlan, mix: f32) -> ([f32; 3], [f32; 3]) {
+            let ago = |seconds: f32| Some(Instant::now() - std::time::Duration::from_secs_f32(mix * seconds));
+            assert!(!plan.fades.is_empty() || !plan.retiring.is_empty(), "a fade in flight");
+            for fade in plan.fades.iter_mut().flatten() {
+                fade.started = ago(fade.seconds);
+            }
+            for r in &mut plan.retiring {
+                r.started = ago(r.seconds);
+            }
+            self.tick(plan);
+            let bytes = render_composite(&self.gpu, plan);
+            (rgb_at(&bytes, 2), rgb_at(&bytes, 61))
+        }
+    }
+
+    impl Drop for FadeBench {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    /// Red, green, blue of the Rgba16Float composite at column `x` (row 16).
+    fn rgb_at(bytes: &[u8], x: usize) -> [f32; 3] {
+        let at = (16 * 64 + x) * 8;
+        let lane = |i: usize| {
+            let bits = u16::from_le_bytes([bytes[at + i * 2], bytes[at + i * 2 + 1]]);
+            let (exponent, fraction) = (((bits >> 10) & 0x1f) as i32, (bits & 0x3ff) as f32 / 1024.0);
+            // The composite holds no negatives or infinities; denormals read as 0 here.
+            if exponent == 0 { 0.0 } else { (1.0 + fraction) * 2f32.powi(exponent - 15) }
+        };
+        [lane(0), lane(1), lane(2)]
+    }
+
+    fn assert_rgb(got: [f32; 3], want: [f32; 3], what: &str) {
+        let close = got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.02);
+        assert!(close, "{what}: got {got:?}, want {want:?}");
+    }
+
+    const LONG_FADE: f32 = 1000.0;
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+
+    /// Every mode is exactly the old clip at its start and the new one at its
+    /// end, and does its own thing in between.
+    #[test]
+    fn every_clip_fade_mode_goes_from_the_old_clip_to_the_new() {
+        let Some(mut bench) = FadeBench::new("modes") else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        for mode in 0..crate::drivers::ClipFade::MODES {
+            let spec = ClipFadeSpec { seconds: LONG_FADE, mode };
+            let mut a = bench.click(None, Some("red"), spec);
+            bench.tick(&mut a);
+            let mut b = bench.click(Some(&mut a), Some("blue"), spec);
+            let what = format!("mode {mode}");
+
+            let (left, right) = bench.at_mix(&mut b, 0.0);
+            assert_rgb(left, RED, &what);
+            assert_rgb(right, RED, &what);
+
+            let (left, right) = bench.at_mix(&mut b, 0.5);
+            let (want_left, want_right) = match mode {
+                0 => ([0.5, 0.0, 0.5], [0.5, 0.0, 0.5]), // alpha
+                1 => ([1.0, 0.0, 1.0], [1.0, 0.0, 1.0]), // add: both at full light
+                // Luma: red (luma .46) is partly gone, darker blue (.27) not in yet.
+                2 => ([0.34, 0.0, 0.0], [0.34, 0.0, 0.0]),
+                _ => unreachable!(),
+            };
+            assert_rgb(left, want_left, &what);
+            assert_rgb(right, want_right, &what);
+
+            let (left, right) = bench.at_mix(&mut b, 0.9999);
+            assert_rgb(left, BLUE, &what);
+            assert_rgb(right, BLUE, &what);
+        }
+    }
+
+    /// A finished fade leaves plain `incoming`: no pass fading, the outgoing
+    /// stream released. A dial edit mid-fade changes nothing about it.
+    #[test]
+    fn a_clip_fade_survives_edits_then_retires() {
+        let Some(mut bench) = FadeBench::new("life") else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let spec = ClipFadeSpec { seconds: LONG_FADE, mode: 0 };
+        let mut a = bench.click(None, Some("red"), spec);
+        bench.tick(&mut a);
+        assert!(a.fades.is_empty(), "boot doesn't fade");
+        let red = Arc::clone(&a.images[0].source);
+
+        let mut b = bench.click(Some(&mut a), Some("blue"), spec);
+        drop(a);
+        bench.tick(&mut b);
+        let started = b.fades[0].as_ref().unwrap().started;
+        assert!(started.is_some(), "a still is current at once");
+
+        // The same clip again (any other edit): the running fade goes on.
+        let mut c = bench.click(Some(&mut b), Some("blue"), spec);
+        drop(b);
+        assert_eq!(c.fades[0].as_ref().unwrap().started, started);
+        assert_rgb(bench.at_mix(&mut c, 0.5).0, [0.5, 0.0, 0.5], "after an edit");
+
+        let fade = c.fades[0].as_mut().unwrap();
+        fade.started = Some(Instant::now() - std::time::Duration::from_secs_f32(LONG_FADE));
+        bench.tick(&mut c);
+        assert!(c.fades.is_empty());
+        assert!(c.layer_passes[0].fade.is_none());
+        assert_eq!(Arc::strong_count(&red), 1, "the outgoing stream is released");
+        assert_rgb(rgb_at(&render_composite(&bench.gpu, &c), 2), BLUE, "after the fade");
+
+        // Fade time 0 is a cut.
+        let cut = ClipFadeSpec { seconds: 0.0, mode: 0 };
+        let d = bench.click(Some(&mut c), Some("red"), cut);
+        assert!(d.fades.is_empty());
+    }
+
+    /// Two images at most: a third click keeps whichever of the two shows more.
+    #[test]
+    fn a_click_mid_fade_keeps_the_clip_that_shows_more() {
+        let Some(mut bench) = FadeBench::new("third") else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let spec = ClipFadeSpec { seconds: LONG_FADE, mode: 0 };
+        let mut a = bench.click(None, Some("red"), spec);
+        bench.tick(&mut a);
+        let outgoing_of = |plan: &PassPlan| {
+            let path = &plan.fades[0].as_ref().unwrap().outgoing.as_ref().unwrap().path;
+            path.file_stem().unwrap().to_str().unwrap().to_string()
+        };
+
+        let mut early = bench.click(Some(&mut a), Some("blue"), spec);
+        bench.at_mix(&mut early, 0.2);
+        assert_eq!(outgoing_of(&bench.click(Some(&mut early), Some("green"), spec)), "red");
+        // Back to the clip it was leaving: that one can't fade from itself.
+        assert_eq!(outgoing_of(&bench.click(Some(&mut early), Some("red"), spec)), "blue");
+
+        let mut late = bench.click(Some(&mut a), Some("blue"), spec);
+        bench.at_mix(&mut late, 0.8);
+        assert_eq!(outgoing_of(&bench.click(Some(&mut late), Some("green"), spec)), "blue");
+    }
+
+    /// A layer gaining or losing its image fades from or to nothing.
+    #[test]
+    fn a_layer_fades_from_and_to_no_image() {
+        let Some(mut bench) = FadeBench::new("none") else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let spec = ClipFadeSpec { seconds: LONG_FADE, mode: 0 };
+        let mut empty = bench.click(None, None, spec);
+        bench.tick(&mut empty);
+
+        let mut fade_in = bench.click(Some(&mut empty), Some("red"), spec);
+        assert_rgb(bench.at_mix(&mut fade_in, 0.5).0, [0.5, 0.0, 0.0], "fade in");
+
+        let mut fade_out = bench.click(Some(&mut fade_in), None, spec);
+        // Mid fade-in the clip shows as much as the nothing: it plays out.
+        assert_rgb(bench.at_mix(&mut fade_out, 0.5).0, [0.5, 0.0, 0.0], "fade out");
+    }
+
+    /// A shader clip is its own layer that enters or leaves the scene, and it
+    /// fades exactly as a clip does, in every mode and in both directions.
+    #[test]
+    fn a_shader_clip_crossfades_with_a_clip_in_every_mode() {
+        let Some(mut bench) = FadeBench::new("shader") else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let scene = |json: &str| SceneFile::parse(&format!(r#"{{"version":1,"pack":"pack","layers":[{json}]}}"#)).unwrap();
+        let clip = r#"{"id":"c","select":{"region":"a"},"effect":"videoClip","params":{"image":{"clip":"red.png","placement":"canvas","fit":"stretch"}}}"#;
+        let bare = r#"{"id":"c","select":{"region":"a"},"effect":"videoClip"}"#;
+        let shader = |colour: &str| {
+            format!(r##"{{"id":"gen_x","select":{{"region":"a"}},"effect":"tint","params":{{"color":"{colour}"}}}}"##)
+        };
+        for mode in 0..crate::drivers::ClipFade::MODES {
+            let spec = ClipFadeSpec { seconds: LONG_FADE, mode };
+            let want_mid = match mode {
+                0 => [0.5, 0.0, 0.5],
+                1 => [1.0, 0.0, 1.0],
+                _ => [0.34, 0.0, 0.0], // luma, as in the clip-to-clip test
+            };
+            // Clip on a plain layer → shader clip: the clip's layer goes.
+            let mut from = bench.apply(None, &scene(clip), spec);
+            bench.tick(&mut from);
+            let mut to = bench.apply(Some(&mut from), &scene(&shader("#0000ff")), spec);
+            assert_eq!(to.retiring.len(), 1);
+            assert_rgb(bench.at_mix(&mut to, 0.0).0, RED, "clip → shader, start");
+            assert_rgb(bench.at_mix(&mut to, 0.5).0, want_mid, "clip → shader, middle");
+            assert_rgb(bench.at_mix(&mut to, 0.9999).0, BLUE, "clip → shader, end");
+
+            // Clip on an author's layer → shader clip: the layer stays, loses its image.
+            let mut from = bench.apply(None, &scene(clip), spec);
+            bench.tick(&mut from);
+            let both = format!("{bare},{}", shader("#0000ff"));
+            let mut to = bench.apply(Some(&mut from), &scene(&both), spec);
+            assert_rgb(bench.at_mix(&mut to, 0.5).0, want_mid, "image out, shader in");
+
+            // Shader clip → clip: the shader's layer goes, the clip's arrives.
+            let red_shader = shader("#ff0000");
+            let mut from = bench.apply(None, &scene(&red_shader), spec);
+            bench.tick(&mut from);
+            let blue = clip.replace("red.png", "blue.png");
+            let mut to = bench.apply(Some(&mut from), &scene(&blue), spec);
+            assert_rgb(bench.at_mix(&mut to, 0.5).0, want_mid, "shader → clip, middle");
+        }
+
+        // Done: nothing retiring, nothing fading, the wall is the new layer alone.
+        let spec = ClipFadeSpec { seconds: LONG_FADE, mode: 0 };
+        let mut from = bench.apply(None, &scene(clip), spec);
+        bench.tick(&mut from);
+        let mut to = bench.apply(Some(&mut from), &scene(&shader("#0000ff")), spec);
+        // An edit mid-fade: the layer on its way out keeps going.
+        let mut edited = bench.apply(Some(&mut to), &scene(&shader("#0000ff")), spec);
+        assert_eq!(edited.retiring.len(), 1, "an edit doesn't cut what's leaving");
+        assert_rgb(bench.at_mix(&mut edited, 0.5).0, [0.5, 0.0, 0.5], "after an edit");
+        bench.at_mix(&mut edited, 1.0);
+        assert!(edited.retiring.is_empty() && edited.fades.is_empty());
+        assert_rgb(rgb_at(&render_composite(&bench.gpu, &edited), 2), BLUE, "after the fade");
+
+        // Time 0 is a cut, both ways.
+        let cut = ClipFadeSpec { seconds: 0.0, mode: 0 };
+        let to = bench.apply(Some(&mut edited), &scene(clip), cut);
+        assert!(to.retiring.is_empty() && to.fades.is_empty());
+    }
+
+    /// The outgoing clip keeps playing through the fade, its decoder fed and
+    /// its uploads recycled along with the incoming one's.
+    #[test]
+    fn a_fade_keeps_the_outgoing_clip_playing() {
+        let Some(mut gpu) = test_gpu() else {
+            eprintln!("no BC-capable adapter — skipping");
+            return;
+        };
+        let pack = test_pack();
+        let registry = EffectRegistry::new(None);
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = |t: f32| FrameContext {
+            elapsed_sec: t,
+            bpm: 120.0,
+            beat_offset: 0.0,
+            audio: &audio,
+            sliders: &sliders,
+            audio_listen: 1.0,
+        };
+        let dir = Path::new("/");
+        let frame = |gpu: &GpuContext, plan: &mut PassPlan, t: f32| {
+            plan.tick(gpu, &ctx(t), &overrides, true);
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            plan.encode_uploads(gpu, &mut enc);
+            plan.encode_composite(gpu, &mut enc, &gpu.composite_view, None);
+            gpu.queue.submit(Some(enc.finish()));
+            plan.after_submit();
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let mut a = PassPlan::build(&mut gpu, &pack, &clip_scene("hap.mov", 1.0), &registry, dir, Carry::Fresh).unwrap();
+        frame(&gpu, &mut a, 0.0);
+        let b_scene = clip_scene("hap_q.mov", 1.0);
+        let mut b = PassPlan::build(&mut gpu, &pack, &b_scene, &registry, dir, Carry::Replace(&a)).unwrap();
+        b.begin_clip_fades(&mut gpu, &pack, &registry, dir, &mut a, ClipFadeSpec { seconds: LONG_FADE, mode: 0 });
+        drop(a);
+
+        let t = 0.5;
+        let mut outgoing_current = false;
+        for _ in 0..400 {
+            frame(&gpu, &mut b, t);
+            let fade = b.fades[0].as_ref().unwrap();
+            let out = fade.outgoing.as_ref().unwrap();
+            outgoing_current = out.source().is_current(out.playhead(t as f64), 0.0, out.window);
+            if outgoing_current && fade.started.is_some() {
+                break;
+            }
+        }
+        assert!(outgoing_current, "the outgoing clip reached the playhead");
+        assert!(b.fades[0].as_ref().unwrap().started.is_some(), "the incoming clip landed, so the fade began");
     }
 
     /// An edge fade from boot through live edits: `identity.json` at load, then

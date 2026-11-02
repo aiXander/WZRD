@@ -169,6 +169,69 @@ impl Masters {
     }
 }
 
+/// The clip-fade master, read when a plan replaces another: how long a change of
+/// clip takes on a layer, or a layer entering or leaving the scene (a shader clip
+/// is its own layer), and how ([`crate::compositor`]). Engine-wide like
+/// [`Crossfade`], and like it not scene content: the same click fades the same
+/// way whichever look is up.
+///
+/// `mode` indexes the weights in `effect_prelude.wgsl`: 0 alpha, 1 add, 2 luma.
+/// Persisted in `session.json`, so new modes go at the end.
+pub struct ClipFade {
+    seconds: AtomicU32,
+    mode: AtomicU32,
+}
+
+/// One reading of the [`ClipFade`] master.
+#[derive(Debug, Clone, Copy)]
+pub struct ClipFadeSpec {
+    pub seconds: f32,
+    pub mode: u32,
+}
+
+impl ClipFade {
+    pub const DEFAULT_SECONDS: f32 = 0.5;
+    pub const MAX_SECONDS: f32 = 30.0;
+    pub const MODES: u32 = 3;
+
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            seconds: AtomicU32::new(Self::DEFAULT_SECONDS.to_bits()),
+            mode: AtomicU32::new(0),
+        })
+    }
+
+    /// Clamps into `0..=30` s (0 = cut; non-finite = the default); returns what was stored.
+    pub fn set_seconds(&self, seconds: f32) -> f32 {
+        let v = if seconds.is_finite() {
+            seconds.clamp(0.0, Self::MAX_SECONDS)
+        } else {
+            Self::DEFAULT_SECONDS
+        };
+        self.seconds.store(v.to_bits(), Ordering::Relaxed);
+        v
+    }
+
+    /// An unknown mode falls back to alpha; returns what was stored.
+    pub fn set_mode(&self, mode: u32) -> u32 {
+        let v = if mode < Self::MODES { mode } else { 0 };
+        self.mode.store(v, Ordering::Relaxed);
+        v
+    }
+
+    pub fn seconds(&self) -> f32 {
+        f32::from_bits(self.seconds.load(Ordering::Relaxed))
+    }
+
+    pub fn mode(&self) -> u32 {
+        self.mode.load(Ordering::Relaxed)
+    }
+
+    pub fn spec(&self) -> ClipFadeSpec {
+        ClipFadeSpec { seconds: self.seconds(), mode: self.mode() }
+    }
+}
+
 /// §5.4 crossfade-time master — the default promote fade, in **seconds**.
 /// Unlike the per-leg [`Masters`] (brightness/speed/…), a promote is a single
 /// engine-wide operator action, so there is exactly one crossfade value for
@@ -439,6 +502,13 @@ pub enum DriverSpec {
         band: AudioBand,
         decay: f32,
     },
+    /// Any feature the audio server broadcasts, by OSC address and value index
+    /// (see `AudioFeatures::feature`). Reads 0 until that address is heard.
+    AudioFeature {
+        addr: String,
+        index: usize,
+        decay: f32,
+    },
     /// UI slider — reads the live value from the [`SliderBank`] (fed by the
     /// `param.set` RPC); falls back to `default` until first touched.
     UiSlider { name: String, default: f32 },
@@ -467,7 +537,7 @@ impl DriverSpec {
             }
             // These have no cycle to shape — a `shape` here is a mistake
             // worth surfacing, not silently ignoring.
-            "const" | "clock.time" | "audio.band" | "audio.onset" | "ui.slider" | "clip.energy"
+            "const" | "clock.time" | "audio.band" | "audio.onset" | "audio.feature" | "ui.slider" | "clip.energy"
                 if v.get("shape").is_some_and(|s| !s.is_null()) =>
             {
                 bail!(
@@ -492,6 +562,17 @@ impl DriverSpec {
                 let band = parse_band(v)?;
                 let decay = v.get("decay").and_then(Value::as_f64).unwrap_or(0.15) as f32;
                 Ok(Self::AudioOnset { band, decay })
+            }
+            "audio.feature" => {
+                let addr = v
+                    .get("addr")
+                    .and_then(Value::as_str)
+                    .filter(|a| a.starts_with('/'))
+                    .ok_or_else(|| anyhow!("audio.feature requires `addr` (an OSC address, e.g. \"/audio/flux\")"))?
+                    .to_string();
+                let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let decay = v.get("decay").and_then(Value::as_f64).unwrap_or(0.15) as f32;
+                Ok(Self::AudioFeature { addr, index, decay })
             }
             "ui.slider" => {
                 let name = v
@@ -530,6 +611,7 @@ impl DriverSpec {
             DriverSpec::ClockTime => frame.elapsed_sec,
             DriverSpec::AudioBand(b) => frame.band(*b),
             DriverSpec::AudioOnset { band, decay } => frame.onset(*band, *decay),
+            DriverSpec::AudioFeature { addr, index, decay } => frame.feature(addr, *index, *decay),
             DriverSpec::UiSlider { name, default } => {
                 frame.sliders.get(name).unwrap_or(*default)
             }
@@ -552,6 +634,7 @@ impl DriverSpec {
             DriverSpec::AudioOnset { band, .. } => {
                 format!("audio.onset({})", band_name(*band))
             }
+            DriverSpec::AudioFeature { addr, index, .. } => format!("audio.feature({addr}[{index}])"),
             DriverSpec::UiSlider { name, .. } => format!("ui.slider({name})"),
             DriverSpec::ClipEnergy(f) => match f.feature {
                 ClipFeature::Level => format!("clip.energy({})", f.target),
@@ -778,6 +861,9 @@ impl<'a> FrameContext<'a> {
     pub fn onset(&self, b: AudioBand, decay: f32) -> f32 {
         self.audio.onset_envelope(b, decay) * self.audio_listen
     }
+    pub fn feature(&self, addr: &str, index: usize, decay: f32) -> f32 {
+        self.audio.feature(addr, index, decay) * self.audio_listen
+    }
 }
 
 /// Musical clock owned by the render thread. Since §5.4 it *integrates* time
@@ -963,6 +1049,17 @@ mod tests {
         assert!(m.set("volume", 1.0).is_err());
         assert_eq!(m.brightness(), 2.0);
         assert_eq!(m.audio_listen(), 0.5);
+    }
+
+    #[test]
+    fn clip_fade_clamps_time_and_mode() {
+        let c = ClipFade::new();
+        assert_eq!(c.spec().mode, 0, "alpha is the default");
+        assert_eq!(c.set_seconds(100.0), ClipFade::MAX_SECONDS);
+        assert_eq!(c.set_seconds(-1.0), 0.0);
+        assert_eq!(c.set_seconds(f32::NAN), ClipFade::DEFAULT_SECONDS);
+        assert_eq!(c.set_mode(2), 2);
+        assert_eq!(c.set_mode(ClipFade::MODES), 0, "unknown mode falls back to alpha");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // The Audio cell of the TopBar's health strip. The dot is the engine's view of
 // the OSC feed. A click starts the audio feature server if it isn't running
-// and opens its page in a new browser window (src-tauri/src/audio.rs); when
+// and opens its page in a new tab of the default browser (src-tauri/src/audio.rs); when
 // its checkout can't be found or it fails to start, a popover says what to do.
 
 import { useEffect, useRef, useState } from 'react';
@@ -45,7 +45,7 @@ function face(status: Status | null, busy: boolean, fresh: string | undefined, k
   const tone = fresh === 'fresh' ? 'ok' : fresh === 'stale' ? 'warn' : known ? 'bad' : 'off';
   const title =
     fresh === 'fresh'
-      ? "Audio feed: fresh. Click to open the audio server's tuning page in a new window."
+      ? "Audio feed: fresh. Click to open the audio server's tuning page in your browser."
       : `Audio feed: ${fresh ?? 'unknown'}. Click to start the audio server (if it isn't running) and open its tuning page.`;
   return { tone, word: 'Audio', showWord: false, title } as const;
 }

@@ -464,7 +464,7 @@ scratch under the library's .wzrd/intermediates/."""
 _TF_OWN_DOCS = {
     "region": 'Optional target this render is for: a region id (e.g. "fabric_left") or "group:<group id>" (several regions as one surface). Recorded in the render\'s record with that target\'s box (resolved against this call\'s project).',
     "allow_over_cap": "Only after Xander OKs it: run even though it takes the project past its spend cap.",
-    "hap": "Also write the engine-playable HAP clip beside the mp4 (`clip` in the result; same render id) — default true.",
+    "hap": "Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.",
     "recipe": "A style recipe name (list_recipes): its style images and settings become the defaults; every argument you pass wins. Add output_width/output_height (the region's aspect; density for the content scale), and control_input or diffusion_mask for the target.",
     "backend": '"modal" (WZRD\'s Modal GPU, paid, counts toward the spend cap) or "local" (Xander\'s desktop RTX 3090: $0, same args, outputs and seed handling, renders anything Modal can; the desktop must be on — if it\'s off the call fails in ~2 s). Omitted = $TEXTUREFLOW_BACKEND, else "modal". Xander picks it; never switch backends on your own or retry a failed call on the other one.',
 }

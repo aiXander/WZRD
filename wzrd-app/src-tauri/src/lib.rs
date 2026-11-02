@@ -338,6 +338,7 @@ pub fn run() {
             rpc::scene_reload,
             rpc::param_set,
             rpc::param_override,
+            rpc::live_set_param,
             rpc::master_set,
             rpc::effect_describe,
             rpc::session_save,

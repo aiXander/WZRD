@@ -34,6 +34,7 @@ pub const ALL_CHANNELS: &[&str] = &[
     "frame_stats",
     "drivers",
     "audio",
+    "audio_features",
     "transport",
     "connectivity",
     "masters",
@@ -59,6 +60,7 @@ pub fn is_sticky(channel: &str) -> bool {
         channel,
         "hot_reload"
             | "audio_freshness"
+            | "audio_features"
             | "connectivity"
             | "fps"
             | "masters"
@@ -233,6 +235,12 @@ impl Bus {
                 "last_packet_ms": last_packet_ms,
             }),
         );
+    }
+
+    /// What the audio server broadcasts, learned from the wire: the modulation
+    /// picker's list. Sticky, on change.
+    pub fn emit_audio_features(&self, features: &[crate::osc::FeatureInfo]) {
+        self.emit("audio_features", json!({ "features": features }));
     }
 
     pub fn emit_hot_reload(&self, event: HotReloadEvent) {
@@ -480,6 +488,11 @@ pub struct MastersState {
     /// default promote fade. Carried here so every client converges on one
     /// value without a second telemetry channel.
     pub crossfade: f32,
+    /// The clip-fade master (engine-wide too): seconds + mode index.
+    #[serde(rename = "clipFade")]
+    pub clip_fade: f32,
+    #[serde(rename = "clipFadeMode")]
+    pub clip_fade_mode: u32,
 }
 
 /// §5.6 deck snapshot — the two-leg state the UI's promote controls render.
@@ -1085,6 +1098,7 @@ mod sticky_tests {
         for c in [
             "hot_reload",
             "audio_freshness",
+            "audio_features",
             "connectivity",
             "fps",
             "masters",

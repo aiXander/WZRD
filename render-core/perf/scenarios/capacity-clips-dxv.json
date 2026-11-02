@@ -1,0 +1,13 @@
+{
+  "description": "Informational, never FAIL: replicate the scene's one 1080p DXV clip layer N times (clip files and regions round-robin) and find the largest N this machine holds with headroom >= 0 (uncapped GPU and CPU p95 under 16.7 ms) and 0 stale frames \u2014 the number VJs compare.",
+  "scene": "../scenes/capacity-clip.scene.json",
+  "warmup_frames": 120,
+  "frames": 480,
+  "gate": {
+    "capacity": {
+      "max": 64
+    },
+    "media": "clips-dxv",
+    "runs": 1
+  }
+}

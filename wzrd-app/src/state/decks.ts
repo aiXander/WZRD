@@ -17,7 +17,7 @@
 // - Implicit signals (S6) go to the hub: `deck_add` on add, `played` with
 //   seconds on the wall when a clip leaves LIVE.
 // - A slot may carry the clip's own `settings` (fit, speed, trim…; written
-//   into the layer when it plays — `clips.ts`) and the `source` video its HAP
+//   into the layer when it plays — `clips.ts`) and the `source` video its clip
 //   is made from. Files dropped on a deck (`importFiles`) get `DROP_DEFAULTS`.
 // - A slot may instead hold a generator: a shader that makes its own picture,
 //   `generator` naming the effect and `params` its dials. Same click rules as a
@@ -38,6 +38,7 @@ import {
   generatorPath,
   isGeneratorLayer,
   isGeneratorPath,
+  playSlot,
   refileSlot,
   stopSlot,
   swapClipInScene,
@@ -230,11 +231,27 @@ function mirrorGenerators(sceneJson: string) {
 }
 
 /** A new generator slot for `effect` on `row`, at the effect's defaults. */
-export function addGenerator(effect: string, row: string, at?: number) {
-  return editDecks((d) => {
+export async function addGenerator(effect: string, row: string, at?: number) {
+  const slot = { path: generatorPath(crypto.randomUUID().slice(0, 8)), id: null, fp: null, generator: effect, params: {} };
+  const saved = await editDecks((d) => {
     const deck = activeDeck(d);
-    if (deck) putSlot(deck.rows, row, { path: generatorPath(crypto.randomUUID().slice(0, 8)), id: null, fp: null, generator: effect, params: {} }, at);
+    if (deck) putSlot(deck.rows, row, slot, at);
   });
+  return saved ? slot : null;
+}
+
+/** A Generators card clicked: play it on `row`, from the row's slot for it if it
+ *  has one (with that slot's dials), else from a new one. */
+export async function playGenerator(effect: string, row: string) {
+  const held = activeDeck(useDecks.getState().doc)?.rows[row]?.find((s) => s?.generator === effect);
+  const slot = held ?? (await addGenerator(effect, row));
+  if (slot) playSlot(slot, row);
+}
+
+/** How many slots in this show's decks run `effect`. */
+export function generatorSlotCount(effect: string): number {
+  const doc = useDecks.getState().doc;
+  return (doc?.decks ?? []).flatMap((deck) => Object.values(deck.rows).flat()).filter((s) => s?.generator === effect).length;
 }
 
 /** Another slot with the same shader and dials: two looks of one generator. */
@@ -245,13 +262,6 @@ export function duplicateGenerator(path: string) {
     if (!deck || !hit) return;
     const { generator, params } = hit.slot;
     putSlot(deck.rows, hit.row, { path: generatorPath(crypto.randomUUID().slice(0, 8)), id: null, fp: null, generator, params: structuredClone(params ?? {}) });
-  });
-}
-
-/** An effect was renamed: slots that aren't playing follow too. */
-export function renameGenerators(from: string, to: string) {
-  return editDecks((d) => {
-    for (const deck of d.decks) for (const s of Object.values(deck.rows).flat()) if (s?.generator === from) s.generator = to;
   });
 }
 
@@ -341,6 +351,8 @@ type ImportEntry = {
   clip: string | null;
   action: 'ready' | 'convert' | 'skip';
   reason: string | null;
+  /** `clip` is a matching file that was already beside the source. */
+  reused?: boolean;
   job?: string | null;
   item: Pick<LibraryItem, 'region' | 'wzrd'> | null;
 };
@@ -352,7 +364,7 @@ const defaultsFor = (madeFor: string | null | undefined, row: string): ClipSetti
 
 /** Video files dropped on a deck → clips in the active deck: `row` (from slot
  *  `at` on), else each file's own region. The hub converts what isn't playable
- *  (HAP beside the source; a batch queues) and the slot points at the file that
+ *  (a clip beside the source; a batch queues) and the slot points at the file that
  *  job writes, showing "converting" until it lands. A clip already in this deck
  *  moves to `row` — a file sits in a deck once. */
 export async function importFiles(paths: string[], row?: string, at?: number): Promise<boolean> {
@@ -407,8 +419,14 @@ export async function importFiles(paths: string[], row?: string, at?: number): P
   refreshJobs(); // the slots read "converting" from the job feed: don't wait for its next poll
   for (const e of good) signal(e.clip!, 'deck_add');
   const converting = good.filter((e) => e.action === 'convert').length;
+  const reused = good.filter((e) => e.reused);
   const parts = [
-    converting ? `Converting ${converting} to HAP` : `Added ${good.length} clip${good.length === 1 ? '' : 's'}`,
+    converting
+      ? `Converting ${converting}`
+      : reused.length === 1 && good.length === 1
+        ? `Using existing ${name(reused[0].clip!)}`
+        : `Added ${good.length} clip${good.length === 1 ? '' : 's'}`,
+    reused.length && (converting || good.length > 1) ? `using ${reused.length} existing` : null,
     moved ? `${moved} already in this deck, moved` : null,
     skipped.length ? `skipped ${skipped.map((e) => name(e.source)).join(', ')}` : null,
   ];
@@ -438,7 +456,7 @@ function trimRows(deck: Deck) {
 }
 
 /** Add library files to the active deck — `row` (and slot `at`) or each
- *  file's own region. A non-HAP video can't play: it goes through the same
+ *  file's own region. A video the engine can't decode can't play: it goes through the same
  *  import as a Finder drop. Resolves false when nothing was added. */
 export async function addToDeck(
   items: Pick<LibraryItem, 'path' | 'region' | 'kind' | 'playable'>[],

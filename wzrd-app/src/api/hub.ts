@@ -40,7 +40,7 @@ export type LibraryItem = {
   fps: number | null;
   duration_s: number | null;
   missing: boolean;
-  /** The engine can play it (HAP or a still). */
+  /** The engine can play it (HAP, DXV DXT1 or a still). */
   playable: boolean;
   /** Made by WZRD (tagged), vs a foreign file identified by fingerprint. */
   wzrd: boolean;

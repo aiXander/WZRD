@@ -214,8 +214,8 @@ export default function App() {
             st.setHotReload(frame.payload);
             st.appendHotReload(frame.payload);
             break;
-          case 'audio':
-            st.setAudio(frame.payload);
+          case 'audio_features':
+            st.setAudioFeatures(frame.payload?.features ?? []);
             break;
           case 'transport':
             st.setTransport(frame.payload);

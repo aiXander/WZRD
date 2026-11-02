@@ -22,6 +22,7 @@ pub mod clip_envelope;
 pub mod compositor;
 pub mod core;
 pub mod drivers;
+pub mod dxv;
 pub mod effects;
 pub mod feather;
 pub mod gpu;

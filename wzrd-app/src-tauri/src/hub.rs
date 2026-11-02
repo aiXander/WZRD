@@ -424,6 +424,21 @@ impl Hub {
     }
 }
 
+/// The spawned hub's `PATH`: the app's own, plus where Homebrew puts ffmpeg.
+/// A Finder-launched app has only the system folders, and the hub runs `ffmpeg`
+/// by name. A terminal's order is kept, so its choice of ffmpeg wins.
+fn hub_path(current: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    let current = current.unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&current).collect();
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let extra = PathBuf::from(extra);
+        if !dirs.contains(&extra) {
+            dirs.push(extra);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or(current)
+}
+
 /// Launch `uv run --directory <repo> --extra mcp --extra engine --extra
 /// islands python -m wzrd_mcp` in its own process
 /// group (so app quit / Ctrl-C doesn't take it down), stdin closed, output
@@ -448,6 +463,7 @@ fn spawn_detached() -> Result<(), String> {
         .arg(&repo)
         .args(["--extra", "mcp", "--extra", "engine", "--extra", "islands"])
         .args(["python", "-m", "wzrd_mcp"])
+        .env("PATH", hub_path(std::env::var_os("PATH")))
         .current_dir(&repo)
         .stdin(std::process::Stdio::null())
         .stdout(log)
@@ -546,6 +562,14 @@ pub fn hub_call_in(method: &str, path: &str, body: Option<&Value>) -> Result<Val
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_finder_launch_finds_homebrew_and_a_terminal_keeps_its_order() {
+        let finder = hub_path(Some("/usr/bin:/bin".into()));
+        assert_eq!(finder, std::ffi::OsString::from("/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"));
+        let terminal = hub_path(Some("/opt/homebrew/bin:/usr/bin".into()));
+        assert_eq!(terminal, std::ffi::OsString::from("/opt/homebrew/bin:/usr/bin:/usr/local/bin"));
+    }
 
     #[test]
     fn parses_plain_and_chunked_replies() {

@@ -44,13 +44,3 @@ Promote an item into a real plan if it grows past a few hours.
   XOR against the previous frame adds nothing on these (~1.0). On 4× smoothed clips
   XOR + Zstd-3 with a keyframe every 8 gives 0.31 / 0.51 (1928×1072 / 1104×680), so
   pick per clip. Same GPU upload, portable; plays only in WZRD. Not tested in `video.rs`.
-
-## Engine (`render-core/`)
-
-- **Native DXV playback (post-gig).** Xander's existing library (`~/Visuals`,
-  ≈ 199 GB) is almost all Resolume **DXV** (`DXD3`); the engine plays HAP only
-  (gig plan D2), so the Studio plan converts a DXV clip to HAP beside it on
-  "make playable". DXV3 is DXT1/DXT5 under Resolume's own compression;
-  ffmpeg's `dxv.c` (~1,200 lines) is the reference to port, and after
-  decompression it reuses HAP's BC upload path. Reverses D2 deliberately. Measured: 0.85
-  of HAP's size, same ffmpeg decode speed; of 584 TextureFlow-named clips, 567 are DXV.

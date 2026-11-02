@@ -31,7 +31,7 @@ export function RecordPanel({ onPrompt }: { onPrompt: (k: PromptKind) => void })
   const item = useStudio((s) => s.listing?.items.find((i) => i.path === s.focus));
   const nSelected = useStudio((s) => s.selected.length);
   const hasHap = useStudio((s) =>
-    item ? !!s.listing?.items.some((i) => i.render_id === item.render_id && i.codec === 'hap') : false
+    item ? !!s.listing?.items.some((i) => i.render_id === item.render_id && (i.codec === 'hap' || i.codec === 'dxv')) : false
   );
   const [rec, setRec] = useState<RenderRecord | null>(null);
   const labelKey = item ? `${item.render_id}|${item.score}|${item.tags.join(',')}|${item.notes}` : '';
@@ -283,7 +283,7 @@ function FinishDraft({ rec }: { rec: RenderRecord }) {
 }
 
 /** Put the selected videos on the open show's active deck (D1), each in
- *  its own region's row. A non-HAP video gets its HAP made first. Key: D. */
+ *  its own region's row. A video the engine can't play gets its clip made first. Key: D. */
 function AddToDeck() {
   const deck = useDecks((s) => activeDeck(s.doc)?.name);
   if (!deck) return null;
@@ -298,7 +298,7 @@ function AddToDeck() {
   );
 }
 
-/** HAP beside the source (S8): the engine plays it; labels are shared. */
+/** A clip beside the source (S8): the engine plays it; labels are shared. */
 function MakePlayable({ item }: { item: LibraryItem }) {
   const [busy, setBusy] = useState(false);
   return (
@@ -316,7 +316,7 @@ function MakePlayable({ item }: { item: LibraryItem }) {
           setBusy(false);
         }
       }}
-      title="Write a HAP .mov beside this file (same render id) so it can go on a deck and play natively"
+      title="Write a playable .mov beside this file, or use a matching one already there (same render id), so it can go on a deck and play natively"
     >
       Make playable
     </Btn>
