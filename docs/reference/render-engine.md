@@ -270,6 +270,7 @@ not "fix" it to alpha blending.
 | `dxv.rs` | DXV3 DXT1 frame → raw BC1 blocks (no new crates). A port of FFmpeg's `dxv.c`, so this one file stays LGPL 2.1+ with its attribution: if WZRD ever goes closed-source, rewrite this file alone against its tests. Layout rule and traps: §2.4. |
 | `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`), a chain stage's output (§2.1) or a clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), `decode_frame` routing HAP / DXV, per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
 | `scene.rs` | `scene.json` parser + selector resolution. |
+| `feeds.rs` | Feeds (§2.11): named pictures rendered outside either leg, `feed.cue` / `feed.go` / `feed.get`, the `feeds` channel. The target table is on `GpuContext` (`feed_target`); the swap is `PassPlan::take_over`. |
 | `feather.rs` | Edge fade (§2.2): atlas slice layout, the fade ramp, the background bake. |
 | `pack.rs` | Pack loader; per-slice uv geometry (`RegionGeom`) from the manifest or the mask bytes (§5.2); §2.2 identity sidecar (`IdentityFile` lenient load/merge, strict `apply_identity_delta`, atomic `save_identity`). |
 | `osc.rs` | UDP OSC sink for `/audio/lmh` + `/audio/onset/*` → lock-free `AudioFeatures` atomics, plus the table of every feature heard on the wire (`audio.feature`, `audio_features`, §2.1). `OscListener` drop stops + joins the thread, so the port is free on return (an in-process re-root rebinds it, §1b). |
@@ -386,6 +387,9 @@ effect input of type `image` takes an object, never a driver:
               "gain": 1.0 } }
 ```
 
+- **`{ "feed": "<name>" }`** in place of all of this reads a feed's picture
+  (§2.11). It stands alone: no `clip`, no placement. A separate key on purpose,
+  because `fork.rs` and `relink.rs` rewrite every `clip` as a file path.
 - `clip` is a HAP `.mov` (Hap1 / Hap5 / HapY; dimensions multiples of 4), a
   DXV3 DXT1 `.mov` (fourcc `DXD3`, any size) or a `.png`/`.jpg` still. Unknown
   keys / bad placement are load errors.
@@ -631,6 +635,9 @@ Rules an edit must keep:
 | `effect.thumbnail {layer, width?}` | queued | The effect library's thumbnail: renders that **design** layer's passes alone (current params, last tick's uniforms) into a scratch composite (`PassPlan::render_layer_alone`), crops to the union of its scissors, JPEG (≤ 320 px default) → `effects/<effect>/preview.jpg` (tmp + rename; the watcher's echo is a no-op — mtimes cover only shader + descriptor). Raw light: no surface photo, masters or warp. Errors for an inline effect, a built-in, or a layer drawing nothing (muted / faded / picked out). One blocking readback on the render thread, like the probe thumbnail (`probe::read_jpeg`, shared). |
 | `effect.describe {name?}` | queued | §5.5 — input descriptors (type, default, `min`/`max`/`step`/`unit`/`widget`) + `bounds` (§2.4) + the descriptor's `description` for one effect, or the whole catalog (built-ins included) when `name` is omitted. |
 | `wgsl.validate {source}` | inline | naga diagnostics remapped to user-source lines (drives Monaco squiggles). |
+| `feed.cue {name, id, dir, layers}` | queued | §2.11. Compile new shaders and open clips off-thread, build the plan; `dir` is what relative clip paths resolve against. The reply waits for all that: `{ok, name, id, warnings, ms}`. A clip that won't open is a `warnings` entry; a bad selector, effect or shader is an error and the feed is untouched. A newer cue on the feed answers the older one with an error. |
+| `feed.go {name, id, fade_s?, quantize?}` | queued | §2.11. Swap in the cued piece: `quantize` `"bar"` (default) or `"now"`, `fade_s` defaulting to the clip-fade master. `id: null` clears (KILL: `fade_s: 0, quantize: "now"`); `id` is required, leaving it out is an error, not a clear. `{ok, state: pending\|now\|playing}`, `playing` = that id already plays and isn't cued (a retry). A newer go replaces a waiting one. An id that isn't cued is an error. |
+| `feed.get` | queued | Every feed: `{<name>: {playing, cued, reading}}`, as the channel. |
 | `telemetry.channels` | inline | The list of live channel names (`telemetry::ALL_CHANNELS`). |
 | `perf.snapshot` | inline | §2.9 — the latest `perf` aggregate (same object as the channel). Errors when started with `--perf off` or before the first aggregate (~0.5 s). |
 | `perf.setTrigger {ms}` | inline | §2.9 — spike-capture threshold in ms of frame interval, (0, 10000]; default 2× budget = 33.3. Runtime-only. Returns `{ok, trigger_ms}`. |
@@ -667,6 +674,7 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 | `deck` | on promote/pull/preview transitions + ~10 Hz while ramping | §2.6 snapshot `{promote: idle\|pending\|ramping, mix, fade_ms, quantize, preview_source, two_leg}` (sticky). |
 | `perf` | 2 Hz | §2.9 — the frame-profiler aggregate (headroom, per-stage p50/p95/max, per-pass GPU p50/p95 (`gpu`, null when GPU timing is off/unsupported), threads, clips, latency, process, telemetry bytes/s). Not sticky. |
 | `perf_spike` | on a frame over the trigger (≤ 1 per 2 s) | §2.9 — that frame ± 5 neighbours with per-stage ms and what ran in each (sticky). |
+| `feeds` | on change | §2.11: `{<name>: {playing, cued, reading}}`, ids or null (sticky; `{}` until a feed exists). `reading` = the **live** leg has a reader drawing it. |
 | `alignment` | at boot, on every accepted mutation, on output resize | §2.8 — the whole document (incl. `flip_h`, `flip_v`, `fit`, `edge_fade`) plus `weights` and `{output, points_max, test_pattern, solve_ok}` (sticky, so the Align tab hydrates from `lastPayload` and an external camera script sees the UI's edits). |
 
 ### 2.4 Effect WGSL contract
@@ -1416,7 +1424,7 @@ budget — the engine doesn't know the projector's refresh; CPU-only when
   `inbound.cmds`, `inbound.watch`, `inbound.probe`, `inbound.misc`,
   `telemetry`, `acquire` (wait — first in `redraw`, see §4 #9),
   `tick.live` (incl. transport step + promote machine), `tick.design`,
-  `encode`, `submit` (incl. handing clip slots back), `present`,
+  `tick.feeds` (§2.11), `encode`, `submit` (incl. handing clip slots back), `present`,
   `preview.present`, `preview.jpeg`, `pace` (wait),
   **`host`** — render-thread time *between* Core calls (winit dispatch,
   TauriHost's size/occlusion polling). `cpu.work = Σ stages − acquire − pace`.
@@ -1464,10 +1472,11 @@ budget — the engine doesn't know the projector's refresh; CPU-only when
   its own 33.3 ms pace, or every paced frame would read as a spike.
 - **GPU passes (PM2, `gpu_timing.rs`).** `perf.gpu = {every, frames,
   skipped, total: {p50,p95,max}, passes: {<pass>: {p50,p95,max,n}}}` — passes
-  `warp_bake`, `composite.live`, `composite.design`, `final`, `preview`, `photo_bake`,
-  `stages` (first leg running any), `probe` (`perf::GpuPass`; `GpuFrame::ran` is a u8, so a
-  ninth pass means widening it), listed only if they ran in the window (~10 s of
-  samples). How it stays zero-impact, and why each choice:
+  `warp_bake`, `feeds`, `composite.live`, `composite.design`, `final`, `preview`, `photo_bake`,
+  `stages` (first leg running any), `probe` (`perf::GpuPass`), listed only if they ran in
+  the window (~10 s of samples). **Trap: `stages` reads 0.** `collect_frame` charges each
+  pass from the end of the ones before it in `GpuPass::ALL`, which must be encoding order, and
+  `stages` runs before the legs but sits after them there; its cost shows only in `total`. How it stays zero-impact, and why each choice:
   - **Sampled, 1 frame in 30 by default** (`--gpu-timing N`, Tauri host
     `WZRD_GPU_TIMING`; `0` = off, `1` = every frame). A timed frame costs the
     render thread at most **~73 µs** (measured when Metal's query reset still
@@ -1611,6 +1620,8 @@ thread, exactly like a WS connection, so they exercise the real `promote` /
 (by repetition), `{"$scene": file}` (staged scene JSON string for
 `scene.load`), `{"$file": file}` (text, e.g. WGSL), `{"$json": file}`,
 `{"$path": file}` (absolute path string, e.g. for `preview.file`).
+`--ws-addr` also serves the real WebSocket surface, so a raw client can drive a
+windowless engine (`scripts/feed_ws_check.py`).
 `audio` feeds the engine's own OSC listener on a free port (the real ingest
 path). `gate` is read only by the gate script. **The scene is staged**
 into a temp dir first (scene + a copy of `effects/` + optional alignment;
@@ -1636,6 +1647,9 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `prepare-preview` | smoke + the Design room's offscreen slot on the wall photo, dark↔lit at 0.5: no `photo_bake` after warmup, `preview` at a plain photo's cost | uncapped |
 | `studio-preview` | `clips-7` on LIVE + the Studio monitor (offscreen 960×540 slot, `file: true`) playing an 8th 1080p HAP clip via `preview.file`: LIVE 60 fps, **stale = 0**, no design leg | paced |
 | `stage-source` | one full-canvas chain stage read back by the layer's effect: the price of a generator through an effect | uncapped |
+| `feed-cue` | a seven-clip, two-shader piece cued every second while another plays through a reader: the cue's stall on the render thread (`worst frame work`) | paced |
+| `feed-go` | a turn change every 2 s, fading 1 s in luma: 14 decoders and both pieces drawing into the target | paced |
+| `feed-fx` | a real clip effect on the reader over a busy piece: the price of the target, its pass and the effect | uncapped |
 | `knob-latency` | `param.set` at 100 Hz → knob→submit p95 | paced |
 | `capacity-clips`, `capacity-clips-dxv` | info only: largest N clip layers (HAP, DXV) with headroom ≥ 0 and no stale | uncapped |
 
@@ -1732,6 +1746,75 @@ wgpu objects gained over edit-churn, ≥ 64 clip layers held. GPU p95 rows
 spread up to ~40 % run to run even on a quiet machine, and the baseline
 keeps the best of 3, which is why a FAIL gets its second look before anyone
 acts on it. Findings it surfaced are §4 #12.
+
+### 2.11 Feeds: a picture rendered outside either leg
+
+A **feed** is a small `PassPlan` of its own that draws a whole piece (a set of scene
+layers) into a canvas-sized texture. An ordinary scene layer, the **reader**
+(`image: { feed: "<name>" }`), shows it. That one idea gives whole-piece control for
+free: the reader's fader, mute, solo, effect and dials are ordinary layer controls. A
+swap touches neither leg's plan, scene JSON or autosave, and both legs sample one
+moving texture, so a TAKE crossfades two composites holding the same picture. It knows
+nothing about who cues or why (the audience queue on top: [crowd-live-gigs.md](../TODO/crowd-live-gigs.md)).
+
+**Where the code lives:** `feeds.rs` (state, cue, go, per-frame work), `PassPlan::take_over`
+and `drawn_feeds` (`compositor.rs`), `GpuContext::feed_target` (`gpu.rs`), `ImageSource::spawn_open_many`
+(`video.rs`). `Core` only forwards. Tests: `feeds::tests`. End to end over a raw WebSocket,
+judged on rendered pixels: `uv run scripts/perf_lock.py run --label "feed ws" -- uv run scripts/feed_ws_check.py`.
+
+**How a frame goes:** `Feeds::tick` runs after the legs (their readers' draw flags are
+this frame's) on **live's** `FrameContext`, so speed, tempo and audio listen apply;
+brightness and saturation act in the final pass and need nothing. `Feeds::encode` runs first
+in the encoder on both render paths. A feed renders only when a **rendered** leg's reader
+draws, so a muted or absent reader costs a tick and no GPU, and no decoder is asked for
+anything. Cost: `tick.feeds`, GPU pass `feeds`; a cue's render-thread half lands in `inbound.probe`.
+
+**Why it's built this way:**
+
+- **Cue is off the render thread, both halves.** Shaders go through the shadow device
+  (§2.6), then compile on the real one in about 0.5 ms. Clips open on a worker
+  (`spawn_open_many`) because `PassPlan::build`'s joined `open_many` was the stall:
+  a seven-clip piece's worst frame was 24 ms in line, 6.6 ms on the worker (same load).
+- **Its own pending slot,** because `pending_apply` holds one apply and a newer design
+  edit supersedes it (`a_cue_has_its_own_pending_slot`). **No engine probe:** the probe's
+  test machinery is about entering design; a caller gates a piece beforehand.
+- **Go is a pointer swap.** `take_over` moves the old plan whole into the new one's
+  `retiring` and its layers enter over `fade_s`, in the clip-fade master's mode, so a
+  turn's fade-out is drawn into the target and can't escape a whole-piece effect.
+  `begin_clip_fades` isn't used: it diffs layer by layer and would rebuild.
+- **`go` starts the clips.** `restart` sets a clip's offset at plan build, and a cued plan
+  was built at clock 0, so without this a clip cued early joins the transport wherever it is
+  (`a_clip_cued_early_starts_at_its_in_point_at_go`).
+- **`reading` is the live leg only,** whatever the output is doing: a draft reader
+  renders the feed for the Design preview but doesn't mean anyone is watching the wall.
+
+**Invariants and traps:**
+
+- **Every walk over "the plans" must include a feed's,** and a miss is silent: `tick_legs`,
+  `after_submit_legs`, `gc_pipelines` (playing, cued and in-flight, or a pass skips on a
+  cache miss: `a_cued_pieces_shaders_survive_a_gc`), `poll_feather_bake`, `gpu_bytes`.
+- **`id: null` clears the target,** or KILL freezes the last frame (`cue_go_and_kill_show_on_the_wall`).
+- **A piece can't read a feed.** Drawing into a texture while sampling it is device-fatal, and
+  `Feeds::encode` holds the target's lock over the plan. Refused at cue.
+- **A reader counts as `draws_clips`:** the feed's decoders need a per-frame playhead, so a
+  design leg holding one renders every frame while something shows it.
+- **A `go` nobody can see is a cut.** A fade's gate needs the new clips to show a frame, and
+  they only decode while rendered, so a faded go under a muted reader would hold the old
+  piece until the fader came back (`a_muted_reader_costs_nothing_and_stops_reading`).
+- **A piece caught fading in leaves from the level it reached,** or it pops back to full
+  (`a_piece_caught_fading_in_leaves_from_where_it_got`).
+- **Reader vs direct** matches on hard masks (`a_reader_matches_the_same_layers_drawn_directly`,
+  with the plain reader and with the feed on stage 0 of a chain). A feathered union edge reads
+  mask², and a reader draws one pass per region, so overlapping masks double: both accepted.
+- **Known edges, accepted:** a feed runs on live's clock and a TAKE copies design's clock into
+  live, so a bent design clock makes feed clips jump once at that TAKE. Bar quantize never
+  fires at speed 0 (as promote). A stuck decoder holds a fade at its gate: the old piece stays
+  up, which is the failure mode wanted. A layer on the pack's `surface` default brings
+  `load_surface_alt`'s photo decode to the render thread at its first cue, if nothing has
+  loaded that photo yet: one hitch per boot.
+
+**Not built:** `param.set {feed, layer, param, value}` and layers on the channel. Each feed
+holds its own `ParamOverrides` for that, empty today.
 
 ---
 

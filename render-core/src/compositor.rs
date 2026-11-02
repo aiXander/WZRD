@@ -139,6 +139,8 @@ struct RetiringLayers {
     /// and what goes out share one clock.
     started: Option<Instant>,
     mix: f32,
+    /// Where `mix` starts: a piece leaving a feed mid fade-in was already part way.
+    head_start: f32,
 }
 
 impl LayerFade {
@@ -181,6 +183,9 @@ pub struct LayerImage {
     /// The deck row this layer is aimed at exactly (a region id or
     /// `group:<id>`, the app's `targetOfSelect`), for `clip.energy`.
     target: Option<String>,
+    /// This image is the target of the feed so named (`feeds.rs`), not a file:
+    /// `path` is `feed:<name>`, the identity a rebuild matches on.
+    feed: Option<String>,
 }
 
 impl LayerImage {
@@ -204,12 +209,17 @@ impl LayerImage {
             path: self.path.clone(),
             source: Arc::clone(&self.source),
             target: None, // what a row plays is the incoming clip
+            feed: self.feed.clone(),
             ..*self
         }
     }
 
     /// Perf-monitor PM1 GPU-MB inventory.
     pub fn gpu_bytes(&self) -> u64 {
+        // A feed's target belongs to the feed, whoever reads it.
+        if self.feed.is_some() {
+            return 0;
+        }
         self.source().gpu_bytes()
     }
 }
@@ -438,6 +448,31 @@ impl PassPlan {
         scene_dir: &Path,
         carry: Carry<'_>,
     ) -> Result<Self> {
+        Self::build_inner(gpu, pack, scene, registry, scene_dir, carry, None)
+    }
+
+    /// A [`Carry::Fresh`] build whose images [`fresh_image_jobs`] listed and the
+    /// caller has opened already, in the same order.
+    pub fn build_opened(
+        gpu: &mut GpuContext,
+        pack: &LoadedPack,
+        scene: &SceneFile,
+        registry: &EffectRegistry,
+        scene_dir: &Path,
+        opened: Vec<(usize, Result<ImageSource>)>,
+    ) -> Result<Self> {
+        Self::build_inner(gpu, pack, scene, registry, scene_dir, Carry::Fresh, Some(opened))
+    }
+
+    fn build_inner(
+        gpu: &mut GpuContext,
+        pack: &LoadedPack,
+        scene: &SceneFile,
+        registry: &EffectRegistry,
+        scene_dir: &Path,
+        carry: Carry<'_>,
+        opened: Option<Vec<(usize, Result<ImageSource>)>>,
+    ) -> Result<Self> {
         let clock_sec = carry.plan().map_or(0.0, |p| p.clock_sec);
         let mut passes: Vec<LayerPass> = Vec::new();
         let mut picks: Vec<PickGroup> = Vec::new();
@@ -470,7 +505,16 @@ impl PassPlan {
         // C5 — every image this plan opens afresh, opened up front and in
         // parallel (per layer index; the loop below takes them in order,
         // so warnings stay deterministic).
-        let mut opened = open_new_images(gpu, scene, pack, registry, scene_dir, carry, clock_sec);
+        let mut opened: Vec<Option<Result<ImageSource>>> = match opened {
+            None => open_new_images(gpu, scene, pack, registry, scene_dir, carry, clock_sec),
+            Some(done) => {
+                let mut slots: Vec<_> = run.iter().map(|_| None).collect();
+                for (bi, r) in done {
+                    slots[bi] = Some(r);
+                }
+                slots
+            }
+        };
 
         let canvas = (gpu.composite_width, gpu.composite_height);
         // What the previous run entry rendered into, for the entry it feeds.
@@ -515,7 +559,25 @@ impl PassPlan {
                     .map_err(|e| warnings.push(format!("layer {:?}: second surface photo not loaded: {e:#}", layer.id)))
                     .ok()
             });
-            let image = image_param.as_ref().and_then(|param| {
+            // A feed's target: the `stage:` pattern one level up, shared by every
+            // reader on either leg, and always the whole canvas.
+            let feed_image = image_param.as_ref().and_then(|p| p.feed.as_ref()).map(|name| {
+                images.push(LayerImage {
+                    layer_id: layer.id.clone(),
+                    path: PathBuf::from(format!("feed:{name}")),
+                    source: gpu.feed_target(name),
+                    rate: 1.0,
+                    offset_sec: 0.0,
+                    window: ClipWindow::FULL,
+                    duration_sec: 0.0,
+                    step_sec: 0.0,
+                    current: true,
+                    target: None,
+                    feed: Some(name.clone()),
+                });
+                (images.len() - 1, ImagePlace::canvas_stretch(), ImageEncoding::Premultiplied, canvas)
+            });
+            let image = image_param.as_ref().filter(|p| p.feed.is_none()).and_then(|param| {
                 let path = scene_dir.join(&param.clip);
                 let (prev, offset_sec, raw_playhead) =
                     image_target(carry, &layer.id, &path, param, clock_sec);
@@ -545,6 +607,7 @@ impl PassPlan {
                             step_sec: prev.map_or(0.0, |i| i.step_sec),
                             current,
                             target: deck_target(&layer.select),
+                            feed: None,
                         });
                         Some((images.len() - 1, param.place, encoding, size))
                     }
@@ -561,7 +624,7 @@ impl PassPlan {
             // exactly where the stage drew it.
             let image = match fed_by {
                 Some(i) => Some((i, ImagePlace::canvas_stretch(), ImageEncoding::Premultiplied, canvas)),
-                None => image,
+                None => feed_image.or(image),
             };
             // Where a stage renders: handed on from the plan it replaces, so an edit
             // reallocates nothing.
@@ -589,6 +652,7 @@ impl PassPlan {
                     step_sec: 0.0,
                     current: true,
                     target: None,
+                    feed: None,
                 });
                 images.len() - 1
             });
@@ -937,12 +1001,112 @@ impl PassPlan {
                         mode: spec.mode,
                         started: None,
                         mix: 0.0,
+                        head_start: 0.0,
                     });
                 }
                 // Whatever stopped them building (their effect just went): they cut.
                 Err(e) => log::warn!("removed layers won't fade out: {e:#}"),
             }
         }
+    }
+
+    /// Take over a feed's target from the plan playing there (`feeds.rs`): the
+    /// whole of `old` moves into `retiring` and this plan's layers enter over
+    /// `spec`, one pointer swap with no rebuild. `begin_clip_fades` is the same idea
+    /// layer by layer, for two versions of one scene; here nothing is shared.
+    /// `seconds` 0 is a cut, and `old` drops here. Holding off the fade until the
+    /// new clips show a frame is the existing gate in [`Self::advance_clip_fades`].
+    ///
+    /// Starts every clip at its in point: a plan cued long ago was built at clock 0
+    /// and would otherwise join the transport wherever it is now.
+    pub fn take_over(&mut self, old: Option<PassPlan>, spec: ClipFadeSpec, clock_sec: f64) {
+        self.clock_sec = clock_sec;
+        for img in &mut self.images {
+            if img.source().is_clip() {
+                img.offset_sec = -clock_sec * img.rate as f64;
+                img.step_sec = 0.0;
+            }
+        }
+        if spec.seconds <= 0.0 {
+            return;
+        }
+        let mut layer_ids: Vec<String> = Vec::new();
+        for pass in self.layer_passes.iter().filter(|p| p.stage.is_none()) {
+            if !layer_ids.contains(&pass.layer_id) {
+                layer_ids.push(pass.layer_id.clone());
+            }
+        }
+        for id in layer_ids {
+            let slot = self.fades.len();
+            let incoming = self.images.iter().position(|i| i.layer_id == id);
+            self.fades.push(Some(LayerFade {
+                layer_id: id.clone(),
+                outgoing: None,
+                incoming,
+                seconds: spec.seconds,
+                mode: spec.mode,
+                started: None,
+                mix: 0.0,
+                drawn: true,
+                enters: true,
+            }));
+            for pass in self.layer_passes.iter_mut().filter(|p| p.layer_id == id) {
+                pass.fade = Some(PassFade { slot, from: None });
+            }
+        }
+        let Some(mut old) = old else { return };
+        // No nesting: what `old` was still retiring carries on beside it, on its own
+        // clock. A piece caught still fading in leaves from the level it reached.
+        self.retiring.append(&mut old.retiring);
+        let reached = old.fades.iter().flatten().filter(|f| f.enters).map(|f| f.mix.clamp(0.0, 1.0)).fold(1.0, f32::min);
+        self.retiring.push(RetiringLayers {
+            plan: Box::new(old),
+            seconds: spec.seconds,
+            mode: spec.mode,
+            started: None,
+            mix: 1.0 - reached,
+            head_start: 1.0 - reached,
+        });
+    }
+
+    /// Visit the feeds a drawing pass of this plan reads this frame (as of the last
+    /// tick): the reader's own image, or the one its fade is leaving.
+    pub fn drawn_feeds(&self, visit: &mut impl FnMut(&str)) {
+        for (img, &drawn) in self.images.iter().zip(&self.drawn) {
+            if let Some(name) = img.feed.as_deref().filter(|_| drawn) {
+                visit(name);
+            }
+        }
+        for fade in self.fades.iter().flatten().filter(|f| f.drawn) {
+            if let Some(name) = fade.outgoing.as_ref().and_then(|o| o.feed.as_deref()) {
+                visit(name);
+            }
+        }
+        for r in &self.retiring {
+            r.plan.drawn_feeds(visit);
+        }
+    }
+
+    /// The first clip's stream and raw playhead, for tests of what a feed's clips do.
+    #[cfg(test)]
+    pub(crate) fn first_clip(&self) -> (Arc<Mutex<ImageSource>>, f64) {
+        let img = self.images.iter().find(|i| i.source().is_clip()).expect("a clip");
+        (Arc::clone(&img.source), img.playhead(self.clock_sec))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clip_clock(&self) -> f64 {
+        self.clock_sec
+    }
+
+    /// Some layer of this plan reads a feed, whether it draws or not.
+    pub fn reads_a_feed(&self) -> bool {
+        self.images.iter().any(|i| i.feed.is_some())
+    }
+
+    /// Still fading in or out: what a feed cleared with a fade waits for.
+    pub fn is_fading(&self) -> bool {
+        !self.retiring.is_empty() || !self.fades.is_empty()
     }
 
     /// Move every clip fade on (after this tick's clip readiness is known) and
@@ -980,7 +1144,7 @@ impl PassPlan {
             if r.started.is_none() && clips_ready {
                 r.started = Some(now);
             }
-            r.mix = r.started.map_or(0.0, |s| (now - s).as_secs_f32() / r.seconds);
+            r.mix = r.head_start + r.started.map_or(0.0, |s| (now - s).as_secs_f32() / r.seconds);
             r.mix < 1.0
         });
     }
@@ -1076,7 +1240,9 @@ impl PassPlan {
             let playhead = img.playhead(self.clock_sec);
             let source = img.source.lock().unwrap_or_else(|e| e.into_inner());
             img.current = source.is_current(playhead, img.step_sec, img.window);
-            draws_clips |= drawn && source.is_clip();
+            // A reader counts: the feed renders only when it does, and the feed's
+            // decoders need a per-frame playhead just the same.
+            draws_clips |= drawn && (source.is_clip() || img.feed.is_some());
             drop(source);
             ready &= !drawn || img.current;
         }
@@ -1770,20 +1936,8 @@ fn open_new_images(
     carry: Carry<'_>,
     clock_sec: f64,
 ) -> Vec<Option<Result<ImageSource>>> {
-    let run = run_order(scene);
-    let mut slots: Vec<Option<Result<ImageSource>>> = run.iter().map(|_| None).collect();
-    let mut jobs: Vec<(usize, (PathBuf, f64, ClipWindow))> = Vec::new();
-    for (bi, entry) in run.iter().enumerate().filter(|(_, e)| !e.fed) {
-        let layer = &entry.spec;
-        let Ok(def) = resolve_effect_def(layer, registry) else { continue };
-        let Ok(resolved) = LayerEffect::from_params(def, &layer.params) else { continue };
-        let Some(param) = layer_image(&resolved, pack, &layer.id) else { continue };
-        let path = scene_dir.join(&param.clip);
-        let (prev, _, playhead) = image_target(carry, &layer.id, &path, &param, clock_sec);
-        if !matches!((carry, prev), (Carry::Replace(_), Some(_))) {
-            jobs.push((bi, (path, playhead, param.window)));
-        }
-    }
+    let mut slots: Vec<Option<Result<ImageSource>>> = run_order(scene).iter().map(|_| None).collect();
+    let jobs = image_jobs(scene, pack, registry, scene_dir, carry, clock_sec);
     if jobs.is_empty() {
         return slots;
     }
@@ -1792,6 +1946,41 @@ fn open_new_images(
         slots[bi] = Some(r);
     }
     slots
+}
+
+/// What a [`Carry::Fresh`] build of `scene` would open, as (run entry, job), for a
+/// caller that opens them elsewhere and hands them to [`PassPlan::build_opened`].
+pub fn fresh_image_jobs(
+    scene: &SceneFile,
+    pack: &LoadedPack,
+    registry: &EffectRegistry,
+    scene_dir: &Path,
+) -> Vec<(usize, (PathBuf, f64, ClipWindow))> {
+    image_jobs(scene, pack, registry, scene_dir, Carry::Fresh, 0.0)
+}
+
+fn image_jobs(
+    scene: &SceneFile,
+    pack: &LoadedPack,
+    registry: &EffectRegistry,
+    scene_dir: &Path,
+    carry: Carry<'_>,
+    clock_sec: f64,
+) -> Vec<(usize, (PathBuf, f64, ClipWindow))> {
+    let run = run_order(scene);
+    let mut jobs: Vec<(usize, (PathBuf, f64, ClipWindow))> = Vec::new();
+    for (bi, entry) in run.iter().enumerate().filter(|(_, e)| !e.fed) {
+        let layer = &entry.spec;
+        let Ok(def) = resolve_effect_def(layer, registry) else { continue };
+        let Ok(resolved) = LayerEffect::from_params(def, &layer.params) else { continue };
+        let Some(param) = layer_image(&resolved, pack, &layer.id).filter(|p| p.feed.is_none()) else { continue };
+        let path = scene_dir.join(&param.clip);
+        let (prev, _, playhead) = image_target(carry, &layer.id, &path, &param, clock_sec);
+        if !matches!((carry, prev), (Carry::Replace(_), Some(_))) {
+            jobs.push((bi, (path, playhead, param.window)));
+        }
+    }
+    jobs
 }
 
 /// What a layer's `image` input reads: the scene's param, else the descriptor's
@@ -2371,7 +2560,7 @@ pub(crate) mod tests {
 
     /// Read the live composite back (Rgba16Float bytes) after encoding
     /// `plan`'s composite pass on its own.
-    fn render_composite(gpu: &GpuContext, plan: &PassPlan) -> Vec<u8> {
+    pub(crate) fn render_composite(gpu: &GpuContext, plan: &PassPlan) -> Vec<u8> {
         let (w, h) = (gpu.composite_width, gpu.composite_height);
         let row = w * 8;
         assert_eq!(row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0, "pick an aligned test width");

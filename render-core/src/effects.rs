@@ -205,10 +205,15 @@ impl ImagePlace {
 
 /// The parsed `image` param of a layer (gig plan C5):
 /// `{ "clip": "<path rel. to scene dir>", "placement"?, "fit"?, "rate"?,
-/// "loop"?, "in"?, "out"?, "restart"?, "zoom"?, "pan"?, "flip_h"?, "flip_v"? }`.
+/// "loop"?, "in"?, "out"?, "restart"?, "zoom"?, "pan"?, "flip_h"?, "flip_v"? }`,
+/// or `{ "feed": "<name>" }`: a named picture the engine renders itself
+/// (`feeds.rs`). Its own key, never a `clip` value: tools rewrite every `clip`
+/// as a file path.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageParam {
+    /// Empty when `feed` is set.
     pub clip: String,
+    pub feed: Option<String>,
     pub place: ImagePlace,
     /// Playhead rate (stateless: `(leg time × rate) mod duration`). Ignored
     /// for stills.
@@ -226,16 +231,36 @@ impl ImageParam {
             bail!(
                 "image param must be an object {{\"clip\": \"generated/x.mov\", \"placement\"?: \
                  \"region\"|\"bounds\"|\"canvas\", \"fit\"?: \"contain\"|\"fill\"|\"stretch\"|\"original\", \
-                 \"rate\"?: number, ...}}, got {v}"
+                 \"rate\"?: number, ...}} or {{\"feed\": \"name\"}}, got {v}"
             );
         };
+        if let Some(feed) = m.get("feed") {
+            let Some(name) = feed.as_str().filter(|s| !s.trim().is_empty()) else {
+                bail!("image feed must be a non-empty string naming the feed, got {feed}");
+            };
+            if m.len() > 1 {
+                bail!(
+                    "image {{\"feed\": {feed}}} stands alone: a feed always fills the canvas and has no \
+                     clip, placement or playhead, got keys {:?}",
+                    m.keys().collect::<Vec<_>>()
+                );
+            }
+            return Ok(Self {
+                clip: String::new(),
+                feed: Some(name.to_string()),
+                place: ImagePlace::canvas_stretch(),
+                rate: 1.0,
+                window: ClipWindow::FULL,
+                restart: false,
+            });
+        }
         for k in m.keys() {
             if !matches!(
                 k.as_str(),
                 "clip" | "placement" | "fit" | "rate" | "loop" | "in" | "out" | "restart" | "zoom" | "pan" | "flip_h" | "flip_v"
             ) {
                 bail!(
-                    "image param has no key {k:?}; expected clip / placement / fit / rate / loop / in / out / \
+                    "image param has no key {k:?}; expected clip / feed / placement / fit / rate / loop / in / out / \
                      restart / zoom / pan / flip_h / flip_v"
                 );
             }
@@ -299,6 +324,7 @@ impl ImageParam {
         };
         Ok(Self {
             clip,
+            feed: None,
             place: ImagePlace { placement, fit, zoom, pan, flip_h: flag("flip_h")?, flip_v: flag("flip_v")? },
             rate,
             window: ClipWindow { start, end, bounce },
@@ -1171,6 +1197,23 @@ mod tests {
         assert_eq!((img.place.placement, img.rate), (ImagePlacement::Canvas, -0.5));
 
         assert!(LayerEffect::from_params(def.clone(), &json!({})).unwrap().image.is_none());
+
+        // A feed is its own key and takes nothing else: no clip for fork.rs or
+        // relink.rs to rewrite, no placement to get wrong.
+        let img = LayerEffect::from_params(def.clone(), &json!({ "image": { "feed": "crowd" } }))
+            .unwrap()
+            .image
+            .unwrap();
+        assert_eq!((img.feed.as_deref(), img.clip.as_str()), (Some("crowd"), ""));
+        assert_eq!(img.place, ImagePlace::canvas_stretch());
+        for bad in [
+            json!({ "image": { "feed": "" } }),
+            json!({ "image": { "feed": 3 } }),
+            json!({ "image": { "feed": "crowd", "clip": "x.mov" } }),
+            json!({ "image": { "feed": "crowd", "fit": "fill" } }),
+        ] {
+            assert!(LayerEffect::from_params(def.clone(), &bad).is_err(), "{bad}");
+        }
         for bad in [
             json!({ "image": "x.mov" }),
             json!({ "image": { "clip": "" } }),

@@ -1,0 +1,111 @@
+[
+ {
+  "id": "a_0",
+  "select": {
+   "region": "main_facade"
+  },
+  "effect": "videoClip",
+  "params": {
+   "image": {
+    "clip": "clip_0.mov"
+   },
+   "gain": 0.6
+  }
+ },
+ {
+  "id": "a_1",
+  "select": {
+   "region": "left_tower"
+  },
+  "effect": "videoClip",
+  "params": {
+   "image": {
+    "clip": "clip_1.mov"
+   },
+   "gain": 0.6
+  }
+ },
+ {
+  "id": "a_2",
+  "select": {
+   "region": "right_wing"
+  },
+  "effect": "videoClip",
+  "params": {
+   "image": {
+    "clip": "clip_2.mov"
+   },
+   "gain": 0.6
+  }
+ },
+ {
+  "id": "a_3",
+  "select": {
+   "region": "base_wall"
+  },
+  "effect": "videoClip",
+  "params": {
+   "image": {
+    "clip": "clip_3.mov"
+   },
+   "gain": 0.6
+  }
+ },
+ {
+  "id": "a_4",
+  "select": {
+   "region": "background"
+  },
+  "effect": "videoClip",
+  "params": {
+   "image": {
+    "clip": "clip_0.mov"
+   },
+   "gain": 0.6
+  }
+ },
+ {
+  "id": "a_5",
+  "select": {
+   "region": "main_facade"
+  },
+  "effect": {
+   "inline": true,
+   "name": "piece_fx_a5",
+   "inputs": [
+    {
+     "name": "image",
+     "type": "image"
+    }
+   ],
+   "wgsl": "// piece a5\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n    let wob = 0.004 * sin(uv.y * 40.0 + state.time * 3.0);\n    return sample_image(uv + vec2<f32>(wob, 0.0)) * mask * (0.5 + 0.2 * state.onset_low);\n}\n"
+  },
+  "params": {
+   "image": {
+    "clip": "clip_1.mov"
+   }
+  }
+ },
+ {
+  "id": "a_6",
+  "select": {
+   "region": "left_tower"
+  },
+  "effect": {
+   "inline": true,
+   "name": "piece_fx_a6",
+   "inputs": [
+    {
+     "name": "image",
+     "type": "image"
+    }
+   ],
+   "wgsl": "// piece a6\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n    let wob = 0.004 * sin(uv.y * 40.0 + state.time * 3.0);\n    return sample_image(uv + vec2<f32>(wob, 0.0)) * mask * (0.5 + 0.2 * state.onset_low);\n}\n"
+  },
+  "params": {
+   "image": {
+    "clip": "clip_2.mov"
+   }
+  }
+ }
+]

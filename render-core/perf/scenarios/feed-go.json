@@ -1,0 +1,101 @@
+{
+  "description": "A turn change: every 2 s a seven-clip piece is cued, then swapped in a second later with a 1 s fade in luma mode, the costliest. 14 decoders and both pieces drawing into the feed's target at the peak, then one more pass per region for the reader.",
+  "scene": "../scenes/feed/reader.scene.json",
+  "warmup_frames": 60,
+  "frames": 480,
+  "timeline": [
+    {
+      "at_frame": 0,
+      "method": "master.set",
+      "params": {
+        "name": "clipFadeMode",
+        "value": 2
+      }
+    },
+    {
+      "at_frame": 5,
+      "method": "feed.cue",
+      "params": {
+        "name": "crowd",
+        "id": "a",
+        "dir": {
+          "$path": "../.media"
+        },
+        "layers": {
+          "$json": "../scenes/feed/piece-a.layers.json"
+        }
+      }
+    },
+    {
+      "at_frame": 30,
+      "method": "feed.go",
+      "params": {
+        "name": "crowd",
+        "id": "a",
+        "fade_s": 0.0,
+        "quantize": "now"
+      }
+    },
+    {
+      "at_frame": 60,
+      "method": "feed.cue",
+      "params": {
+        "name": "crowd",
+        "id": {
+          "$alt": [
+            "a",
+            "b",
+            "c",
+            "d"
+          ]
+        },
+        "dir": {
+          "$path": "../.media"
+        },
+        "layers": {
+          "$alt": [
+            {
+              "$json": "../scenes/feed/piece-a.layers.json"
+            },
+            {
+              "$json": "../scenes/feed/piece-b.layers.json"
+            },
+            {
+              "$json": "../scenes/feed/piece-c.layers.json"
+            },
+            {
+              "$json": "../scenes/feed/piece-d.layers.json"
+            }
+          ]
+        }
+      },
+      "every_frames": 120,
+      "count": 4
+    },
+    {
+      "at_frame": 120,
+      "method": "feed.go",
+      "params": {
+        "name": "crowd",
+        "id": {
+          "$alt": [
+            "a",
+            "b",
+            "c",
+            "d"
+          ]
+        },
+        "fade_s": 1.0,
+        "quantize": "now"
+      },
+      "every_frames": 120,
+      "count": 4
+    }
+  ],
+  "gate": {
+    "stale": "track",
+    "media": "clips",
+    "gpu": false
+  },
+  "paced": true
+}

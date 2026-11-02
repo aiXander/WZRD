@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "pack": "../../../../test_results/layerpack/pack",
+  "transport": {
+    "bpm": 120
+  },
+  "layers": [
+    {
+      "id": "feed_crowd",
+      "select": {
+        "all": true,
+        "merge": true
+      },
+      "effect": "waveWarp",
+      "params": {
+        "image": {
+          "feed": "crowd"
+        }
+      }
+    }
+  ]
+}

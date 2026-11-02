@@ -1,0 +1,75 @@
+{
+  "description": "A piece's worth arriving while the wall plays: every second feed.cue brings seven clips and two new inline shaders while a seven-clip piece plays through the reader. Measures the cue's stall on the render thread (worst frame work; rpc.feed.cue is compile + build).",
+  "scene": "../scenes/feed/reader.scene.json",
+  "warmup_frames": 60,
+  "frames": 480,
+  "timeline": [
+    {
+      "at_frame": 5,
+      "method": "feed.cue",
+      "params": {
+        "name": "crowd",
+        "id": "a",
+        "dir": {
+          "$path": "../.media"
+        },
+        "layers": {
+          "$json": "../scenes/feed/piece-a.layers.json"
+        }
+      }
+    },
+    {
+      "at_frame": 30,
+      "method": "feed.go",
+      "params": {
+        "name": "crowd",
+        "id": "a",
+        "fade_s": 0.0,
+        "quantize": "now"
+      }
+    },
+    {
+      "at_frame": 90,
+      "method": "feed.cue",
+      "params": {
+        "name": "crowd",
+        "id": {
+          "$alt": [
+            "a",
+            "b",
+            "c",
+            "d"
+          ]
+        },
+        "dir": {
+          "$path": "../.media"
+        },
+        "layers": {
+          "$alt": [
+            {
+              "$json": "../scenes/feed/piece-a.layers.json"
+            },
+            {
+              "$json": "../scenes/feed/piece-b.layers.json"
+            },
+            {
+              "$json": "../scenes/feed/piece-c.layers.json"
+            },
+            {
+              "$json": "../scenes/feed/piece-d.layers.json"
+            }
+          ]
+        }
+      },
+      "every_frames": 60,
+      "count": 7
+    }
+  ],
+  "gate": {
+    "steady": true,
+    "stale": "track",
+    "media": "clips",
+    "gpu": false
+  },
+  "paced": true
+}

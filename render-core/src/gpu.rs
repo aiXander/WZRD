@@ -16,7 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -820,6 +820,9 @@ pub struct GpuContext {
     /// The darkened surface behind `sample_image_alt`, opened by the first layer
     /// that wants it and shared by every layer on both legs ([`Self::load_surface_alt`]).
     surface_alt: Option<SurfaceAlt>,
+    /// What each named feed renders into and its readers sample
+    /// ([`Self::feed_target`], `feeds.rs`).
+    feed_targets: HashMap<String, Arc<Mutex<crate::video::ImageSource>>>,
 
     pub layer_bind_group_layout: wgpu::BindGroupLayout,
     pub layer_pipeline_layout: wgpu::PipelineLayout,
@@ -1088,6 +1091,7 @@ impl GpuContext {
             dummy_image_view,
             white_mask_view,
             surface_alt: None,
+            feed_targets: HashMap::new(),
             layer_bind_group_layout,
             layer_pipeline_layout,
             pipeline_cache,
@@ -1116,6 +1120,18 @@ impl GpuContext {
         let level = (mean(lit)? / mean(dark)?.max(1e-4)).clamp(0.25, 32.0);
         self.surface_alt = Some(SurfaceAlt { path: dark.to_path_buf(), modified, source, level });
         Ok(level)
+    }
+
+    /// The feed `name`'s target, created on first reference: a saved scene boots
+    /// before anything has cued, and its reader just reads transparent until then.
+    /// Canvas-sized for the engine's whole life, so bind groups can hold on to it.
+    pub fn feed_target(&mut self, name: &str) -> Arc<Mutex<crate::video::ImageSource>> {
+        if let Some(target) = self.feed_targets.get(name) {
+            return Arc::clone(target);
+        }
+        let target = Arc::new(Mutex::new(crate::video::ImageSource::stage_output(self)));
+        self.feed_targets.insert(name.to_string(), Arc::clone(&target));
+        target
     }
 
     pub fn surface_alt_view(&self) -> Option<&wgpu::TextureView> {
@@ -1290,6 +1306,7 @@ impl GpuContext {
             + texture_bytes(&self.photo_texture)
             + self.photo_blend.as_ref().map_or(0, |b| texture_bytes(&b.lit) + texture_bytes(&b.target))
             + self.surface_alt.as_ref().map_or(0, |a| a.source.gpu_bytes())
+            + self.feed_targets.values().map(|t| t.lock().map_or(0, |t| t.gpu_bytes())).sum::<u64>()
             + match &self.output {
                 Output::Window(_) => swapchain(&self.surface_config),
                 Output::Offscreen(o) => texture_bytes(&o.texture),

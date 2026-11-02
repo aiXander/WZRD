@@ -32,6 +32,7 @@ use crate::alignment::{self, AlignmentDoc, AlignmentState};
 use crate::compositor::{resolve_effect_def, Carry, PassPlan};
 use crate::drivers::{ClipFade, Crossfade, Masters, ParamOverrides, RateGate, SliderBank, Transport};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot};
+use crate::feeds::{self, Feeds};
 use crate::gpu::{
     FilePreviewUniforms, FinalPassUniforms, GpuContext, ImageEncoding, Leg, RegionIdentity, LayerParamsGpu,
     PreviewDraw, PreviewExtraUniforms, PreviewInput,
@@ -300,6 +301,8 @@ pub struct Core {
     probe_thresholds: Arc<ProbeThresholds>,
     probe_overhead_ms: Option<f32>,
     pending_apply: Option<PendingDesignApply>,
+    /// Pictures rendered outside either leg, read by ordinary layers (`feeds.rs`).
+    feeds: Feeds,
     /// The edge-fade bake running off-thread, and whether another edit came in
     /// meanwhile ([`Core::request_feather_bake`]).
     feather_job: Option<crossbeam_channel::Receiver<crate::feather::Baked>>,
@@ -733,6 +736,7 @@ impl Core {
             probe_thresholds,
             probe_overhead_ms: None,
             pending_apply: None,
+            feeds: Feeds::default(),
             feather_job: None,
             feather_rebake: false,
             precompiler: None,
@@ -1477,6 +1481,7 @@ impl Core {
             return;
         };
         for compiled in done {
+            self.feeds.shader_compiled(&compiled.key, compiled.error.as_deref());
             if compiled.key == PROBE_NULL_KEY {
                 if let Err(e) = self.compile_prepared(PROBE_NULL_KEY, PROBE_NULL_KEY, PROBE_NULL_WGSL) {
                     log::warn!("probe calibration shader failed to compile: {e:#}");
@@ -2211,6 +2216,7 @@ impl Core {
             for plan in self.plan.iter_mut().chain(design) {
                 plan.feather_landed(gpu, &self.pack, grew);
             }
+            self.feeds.feather_landed(gpu, &self.pack, grew);
         }
         if std::mem::take(&mut self.feather_rebake) {
             self.request_feather_bake();
@@ -2221,7 +2227,7 @@ impl Core {
     /// *either* leg (plus built-ins, the calibration shader, and anything an
     /// in-flight probe is testing). Replaces the old evict-by-key — which,
     /// with two plans, could silently stop live layers drawing mid-show.
-    fn gc_pipelines(&mut self) {
+    pub(crate) fn gc_pipelines(&mut self) {
         let Self {
             gpu,
             plan,
@@ -2229,10 +2235,12 @@ impl Core {
             pending_apply,
             registry,
             warm,
+            feeds,
             ..
         } = self;
         let Some(gpu) = gpu.as_mut() else { return };
         let mut keep: std::collections::HashSet<String> = std::collections::HashSet::new();
+        feeds.keep_pipelines(&mut keep);
         keep.insert(crate::gpu::BUILTIN_PIPELINE_KEY.to_string());
         keep.insert(PROBE_NULL_KEY.to_string());
         if let Some(p) = plan.as_ref() {
@@ -2263,6 +2271,42 @@ impl Core {
         let dropped = before - gpu.pipeline_cache.len();
         if dropped > 0 {
             log::debug!("pipeline GC: dropped {dropped} unreferenced pipeline(s)");
+        }
+    }
+
+    // ---------- feeds (`feeds.rs`) ----------
+
+    /// `feed.cue`: its reply waits for the off-thread compile (`step_feed_cues`).
+    pub fn cmd_feed_cue(&mut self, cue: feeds::Cue, reply: crossbeam_channel::Sender<Result<serde_json::Value, String>>) {
+        let _ = self.precompiler();
+        let Self { feeds, gpu, pack, registry, precompiler, .. } = self;
+        match (gpu.as_ref(), precompiler.as_ref()) {
+            (Some(gpu), Some(precompiler)) => feeds.cue(cue, reply, gpu, pack, registry, precompiler),
+            _ => {
+                let _ = reply.send(Err("feed.cue: the engine has no GPU yet".to_string()));
+            }
+        }
+    }
+
+    pub fn cmd_feed_go(&mut self, go: feeds::Go) -> Result<serde_json::Value, String> {
+        let bar = self.bar_time().floor().max(0.0) as u64;
+        let Self { feeds, gpu, pack, registry, clip_fade, .. } = self;
+        let Some(gpu) = gpu.as_mut() else {
+            return Err("feed.go: the engine has no GPU yet".to_string());
+        };
+        feeds.go(go, bar, clip_fade.seconds(), gpu, pack, registry)
+    }
+
+    pub fn cmd_feed_get(&self) -> serde_json::Value {
+        self.feeds.snapshot()
+    }
+
+    /// Finish a cue whose shaders are ready. At most one per frame.
+    fn step_feed_cues(&mut self) {
+        let Self { feeds, gpu, pack, registry, .. } = self;
+        let Some(gpu) = gpu.as_mut() else { return };
+        if feeds.step_cues(gpu, pack, registry) {
+            self.gc_pipelines();
         }
     }
 
@@ -3224,6 +3268,9 @@ impl Core {
             design_sliders,
             design_masters,
             design_overrides,
+            feeds,
+            clip_fade,
+            bus,
             ..
         } = self;
         let Some(gpu) = gpu.as_ref() else { return };
@@ -3243,7 +3290,19 @@ impl Core {
                 p.tick(gpu, &ctx, design_overrides, render_design);
             }
         }
-        perf.end(Stage::TickDesign, span);
+        let span = perf.lap(Stage::TickDesign, span);
+        // After the legs (their readers' draw flags are this frame's), on live's
+        // clock, so the speed master, tempo and audio listen all apply.
+        let ctx = transport.frame_context(audio_state, sliders, masters.audio_listen());
+        let legs = feeds::Legs {
+            live: plan.as_ref(),
+            live_rendered: render_live,
+            design: design.as_ref().and_then(|d| d.plan.as_ref()),
+            design_rendered: render_design,
+        };
+        let bar = (transport.beats() / 4.0).floor().max(0.0) as u64;
+        feeds.tick(gpu, &ctx, legs, bar, clip_fade.mode(), bus);
+        perf.end(Stage::TickFeeds, span);
     }
 
     /// Hand the rendered legs' consumed clip staging slots back to their
@@ -3262,6 +3321,7 @@ impl Core {
                 clips |= p.after_submit();
             }
         }
+        clips |= self.feeds.after_submit();
         if clips {
             let _ = gpu.device.poll(wgpu::PollType::Poll);
         }
@@ -3341,6 +3401,8 @@ impl Core {
             gpu.write_warp_uniforms(&self.alignment.bake_uniforms());
             gpu.encode_warp_bake(&mut encoder, timer_writes(&mut self.gpu_timer, GpuPass::WarpBake));
         }
+        // Feeds first: both legs' readers sample what this draws.
+        self.feeds.encode(gpu, &mut encoder, &mut self.gpu_timer);
         // 1) Live leg → live composite (clip uploads first, same encoder).
         plan.encode_uploads(gpu, &mut encoder);
         plan.encode_stages(gpu, &mut encoder, &mut self.gpu_timer);
@@ -3475,6 +3537,7 @@ impl Core {
                 gpu.write_warp_uniforms(&self.alignment.bake_uniforms());
                 gpu.encode_warp_bake(&mut encoder, timer_writes(&mut self.gpu_timer, GpuPass::WarpBake));
             }
+            self.feeds.encode(gpu, &mut encoder, &mut self.gpu_timer);
             // Nothing presents the live composite while buried: it renders
             // only for a preview / JPEG consumer (`live_demand_occluded`).
             if live_demand {
@@ -3683,6 +3746,7 @@ impl Core {
             self.perf.note_probe_step();
         }
         self.step_probe();
+        self.step_feed_cues();
         let span = self.perf.lap(Stage::InboundProbe, span);
 
         // §5.6 design-leg autosave: debounce-write the draft ~2 s after the
@@ -3776,6 +3840,12 @@ impl Core {
         self.perf.emit(&self.bus, last_change);
     }
 
+    /// What the feed tests look at.
+    #[cfg(test)]
+    pub(crate) fn feed_parts(&self) -> (&Feeds, &GpuContext) {
+        (&self.feeds, self.gpu.as_ref().expect("GPU is up"))
+    }
+
     /// Own GPU-memory inventory: every long-lived texture/buffer the engine
     /// holds, sized from its descriptor (portable — no Metal-only query).
     /// Covers the GPU context (composites, atlas, warp LUT, swapchains),
@@ -3790,6 +3860,7 @@ impl Core {
         for plan in plans {
             total += plan.image_gpu_bytes();
         }
+        total += self.feeds.gpu_bytes();
         total += self.preview.gpu_bytes();
         total += self.file_preview.as_ref().map_or(0, |f| f.source.gpu_bytes());
         total += self.gpu_timer.as_ref().map_or(0, GpuTimer::gpu_bytes);

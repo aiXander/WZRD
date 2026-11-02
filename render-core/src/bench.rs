@@ -74,6 +74,10 @@ pub struct BenchArgs {
     /// Override the scenario's warm-up frame count.
     #[arg(long)]
     pub warmup: Option<usize>,
+    /// Also serve the real WebSocket surface: a raw client can drive a windowless
+    /// engine and read what it rendered (`preview.snapshot`, `scripts/feed_ws_check.py`).
+    #[arg(long)]
+    pub ws_addr: Option<SocketAddr>,
 }
 
 /// `--gpu-timing` default for the bench (see [`BenchArgs::gpu_timing`]).
@@ -246,7 +250,7 @@ pub fn run(args: BenchArgs) -> Result<()> {
         windowed: false,
         no_osc: sc.audio.is_none(),
         osc_addr,
-        ws_addr: None,
+        ws_addr: args.ws_addr,
         // Paced: the Tauri host's 240 Hz cap + the virtual vsync, the same
         // pair a windowed engine runs under. Uncapped: neither.
         frame_cap_hz: if paced { 240 } else { 0 },

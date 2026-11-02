@@ -25,6 +25,7 @@ pub mod drivers;
 pub mod dxv;
 pub mod effects;
 pub mod feather;
+pub mod feeds;
 pub mod gpu;
 pub mod gpu_timing;
 pub mod osc;

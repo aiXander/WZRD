@@ -221,6 +221,21 @@ pub enum Command {
         leg: Option<crate::gpu::Leg>,
         reply: Sender<Result<Value, String>>,
     },
+    /// `feed.cue` — prepare a piece on a feed (`feeds.rs`). The reply waits for its
+    /// shaders to compile off-thread.
+    FeedCue {
+        cue: crate::feeds::Cue,
+        reply: Sender<Result<Value, String>>,
+    },
+    /// `feed.go` — swap in the cued piece, or clear the feed.
+    FeedGo {
+        go: crate::feeds::Go,
+        reply: Sender<Result<Value, String>>,
+    },
+    /// `feed.get` — every feed's `{playing, cued, reading}`.
+    FeedGet {
+        reply: Sender<Result<Value, String>>,
+    },
 }
 
 impl Command {
@@ -244,6 +259,9 @@ impl Command {
             Command::PreviewFile { .. } => "preview.file",
             Command::LiveSetParam { .. } => "live.setParam",
             Command::Transport { .. } => "transport.set",
+            Command::FeedCue { .. } => "feed.cue",
+            Command::FeedGo { .. } => "feed.go",
+            Command::FeedGet { .. } => "feed.get",
         }
     }
 }
@@ -692,6 +710,31 @@ pub fn dispatch(
                     leg,
                     reply: reply_tx,
                 }))
+                .map_err(|_| RpcError::message("engine command channel closed"))?;
+            reply_rx
+                .recv()
+                .map_err(|_| RpcError::message("engine reply channel closed"))?
+                .map_err(RpcError::message)
+        }
+
+        // Feeds (`feeds.rs`): queued, since both plans and the swap belong to the
+        // render thread.
+        "feed.cue" | "feed.go" | "feed.get" => {
+            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+            let parse = |e: serde_json::Error| RpcError::message(format!("params: {e}"));
+            let cmd = match req.method.as_str() {
+                "feed.cue" => Command::FeedCue {
+                    cue: serde_json::from_value(req.params.clone()).map_err(parse)?,
+                    reply: reply_tx,
+                },
+                "feed.go" => Command::FeedGo {
+                    go: serde_json::from_value(req.params.clone()).map_err(parse)?,
+                    reply: reply_tx,
+                },
+                _ => Command::FeedGet { reply: reply_tx },
+            };
+            cmd_tx
+                .send(EngineCommand::new(cmd))
                 .map_err(|_| RpcError::message("engine command channel closed"))?;
             reply_rx
                 .recv()
@@ -1359,6 +1402,13 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
             reply,
         } => {
             let _ = reply.send(core.cmd_transport(bpm, resync, sync, leg));
+        }
+        Command::FeedCue { cue, reply } => core.cmd_feed_cue(cue, reply),
+        Command::FeedGo { go, reply } => {
+            let _ = reply.send(core.cmd_feed_go(go));
+        }
+        Command::FeedGet { reply } => {
+            let _ = reply.send(Ok(core.cmd_feed_get()));
         }
     }
 }

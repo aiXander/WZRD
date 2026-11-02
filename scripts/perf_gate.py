@@ -18,6 +18,7 @@ Which scenarios to add to a quick check, by what you changed:
     telemetry, preview                  preview-remote preview-clips studio-preview prepare-preview ui-rate
     warp, alignment, final pass         warp-64
     two legs, promote, TAKE             take-crossfade
+    feeds, a reader, feed.cue / feed.go feed-cue feed-go feed-fx
     RPC, hot reload, scene rebuilds     edit-churn effect-clicks
     frame pacing, render-rate caps      knob-latency ui-rate
 

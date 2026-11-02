@@ -83,6 +83,8 @@ pub enum Stage {
     TickLive,
     /// Design `PassPlan::tick`.
     TickDesign,
+    /// A feed's plan ticking (`feeds.rs`), with whatever `feed.go` lands this frame.
+    TickFeeds,
     /// Warp bake, clip uploads, composites, final pass — command encoding.
     Encode,
     /// `surface.get_current_texture()` — backpressure, not work.
@@ -104,7 +106,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
     pub const ALL: [Stage; Stage::COUNT] = [
         Stage::InboundCmds,
         Stage::InboundWatch,
@@ -113,6 +115,7 @@ impl Stage {
         Stage::Telemetry,
         Stage::TickLive,
         Stage::TickDesign,
+        Stage::TickFeeds,
         Stage::Encode,
         Stage::Acquire,
         Stage::Submit,
@@ -132,6 +135,7 @@ impl Stage {
             Stage::Telemetry => "telemetry",
             Stage::TickLive => "tick.live",
             Stage::TickDesign => "tick.design",
+            Stage::TickFeeds => "tick.feeds",
             Stage::Encode => "encode",
             Stage::Acquire => "acquire",
             Stage::Submit => "submit",
@@ -158,6 +162,9 @@ impl Stage {
 pub enum GpuPass {
     /// §5.14 warp LUT bake (edit-triggered, rare).
     WarpBake,
+    /// A feed's composite into its target (`feeds.rs`): first thing in the frame,
+    /// so it sits before the legs here (`collect_frame` charges in this order).
+    Feeds,
     CompositeLive,
     CompositeDesign,
     /// Projector final pass (presented frames only).
@@ -167,8 +174,7 @@ pub enum GpuPass {
     /// The preview's dark↔lit wall photo bake (slider-triggered, its own submit).
     PhotoBake,
     /// Offscreen chain stages: first to last of the first leg that runs any
-    /// (`PassPlan::encode_stages`). `GpuFrame::ran` is a u8, so this is the last
-    /// pass that fits without widening it.
+    /// (`PassPlan::encode_stages`).
     Stages,
     /// §5.6 pre-flight probe frames (their own submits) — must stay last:
     /// its query pairs follow the fixed passes.
@@ -176,9 +182,10 @@ pub enum GpuPass {
 }
 
 impl GpuPass {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
     pub const ALL: [GpuPass; GpuPass::COUNT] = [
         GpuPass::WarpBake,
+        GpuPass::Feeds,
         GpuPass::CompositeLive,
         GpuPass::CompositeDesign,
         GpuPass::Final,
@@ -191,6 +198,7 @@ impl GpuPass {
     pub fn name(self) -> &'static str {
         match self {
             GpuPass::WarpBake => "warp_bake",
+            GpuPass::Feeds => "feeds",
             GpuPass::CompositeLive => "composite.live",
             GpuPass::CompositeDesign => "composite.design",
             GpuPass::Final => "final",
@@ -208,7 +216,7 @@ impl GpuPass {
 pub struct GpuFrame {
     pub ticks: [u32; GpuPass::COUNT],
     /// Bit per [`GpuPass`] that ran (and was timed) this frame.
-    pub ran: u8,
+    pub ran: u16,
     /// Σ over the frame's submits of first-begin → last-end.
     pub total: u32,
 }
@@ -831,7 +839,7 @@ impl Perf {
     /// interval, a TAKE crossfade rendering both legs doesn't move it.
     pub fn gpu_pass_recent(&mut self, pass: GpuPass, frames: usize) -> Option<Pct> {
         let g = self.gpu.as_ref()?;
-        let bit = 1u8 << pass as u8;
+        let bit = 1u16 << pass as u8;
         let ns = g.period_ns as f64;
         self.scratch.clear();
         self.scratch.extend(
@@ -855,7 +863,7 @@ impl Perf {
         let total = (n > 0).then(|| Pct::of(&mut self.scratch));
         let mut passes = Map::new();
         for pass in GpuPass::ALL {
-            let bit = 1u8 << pass as u8;
+            let bit = 1u16 << pass as u8;
             self.scratch.clear();
             self.scratch.extend(
                 g.recent(window)
@@ -977,7 +985,7 @@ impl Perf {
                 let ns = g.period_ns as f64;
                 let mut passes = Map::new();
                 for pass in GpuPass::ALL {
-                    let bit = 1u8 << pass as u8;
+                    let bit = 1u16 << pass as u8;
                     let mut it = b
                         .gpu
                         .iter()
@@ -1771,7 +1779,7 @@ mod tests {
         for (i, p) in GpuPass::ALL.iter().enumerate() {
             assert_eq!(*p as usize, i, "GpuPass::ALL must be in discriminant order");
         }
-        assert!(GpuPass::COUNT <= 8, "GpuFrame::ran is a u8 bitmask");
+        assert!(GpuPass::COUNT <= 16, "GpuFrame::ran is a u16 bitmask");
     }
 
     #[test]

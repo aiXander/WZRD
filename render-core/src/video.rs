@@ -145,7 +145,30 @@ impl ImageSource {
     /// `scene.load`, the design rebuild after a TAKE) used to pay serially
     /// on the render thread. Workers are capped at the core count.
     pub fn open_many(gpu: &GpuContext, jobs: &[(PathBuf, f64, ClipWindow)]) -> Vec<Result<Self>> {
-        let ctx = OpenGpu::of(gpu);
+        Self::open_many_with(OpenGpu::of(gpu), jobs)
+    }
+
+    /// [`Self::open_many`] on a thread of its own, for a caller that can't afford
+    /// even the join on the render thread (a whole piece's clips arriving during a
+    /// show, `feeds.rs`). `None` when the thread won't start: open in line then.
+    pub fn spawn_open_many(
+        gpu: &GpuContext,
+        jobs: Vec<(PathBuf, f64, ClipWindow)>,
+    ) -> Option<crossbeam_channel::Receiver<Vec<Result<Self>>>> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (device, queue, bc_supported) = (gpu.device.clone(), gpu.queue.clone(), gpu.bc_supported);
+        std::thread::Builder::new()
+            .name("image-open".into())
+            .spawn(move || {
+                let ctx = OpenGpu { device: &device, queue: &queue, bc_supported };
+                let _ = tx.send(Self::open_many_with(ctx, &jobs));
+            })
+            .map_err(|e| log::warn!("image open thread failed to start: {e}"))
+            .ok()?;
+        Some(rx)
+    }
+
+    fn open_many_with(ctx: OpenGpu<'_>, jobs: &[(PathBuf, f64, ClipWindow)]) -> Vec<Result<Self>> {
         let workers = std::thread::available_parallelism()
             .map_or(4, |n| n.get())
             .min(jobs.len());

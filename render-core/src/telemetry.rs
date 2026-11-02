@@ -41,6 +41,7 @@ pub const ALL_CHANNELS: &[&str] = &[
     "deck",
     "changes",
     "alignment",
+    "feeds",
     "perf",
     "perf_spike",
 ];
@@ -67,6 +68,7 @@ pub fn is_sticky(channel: &str) -> bool {
             | "deck"
             | "changes"
             | "alignment"
+            | "feeds"
             | "perf_spike"
     )
 }
@@ -996,7 +998,7 @@ fn encode_rgba_jpeg(
     Ok(jpeg)
 }
 
-fn f16_to_f32(bits: u16) -> f32 {
+pub(crate) fn f16_to_f32(bits: u16) -> f32 {
     let sign = (bits >> 15) & 1;
     let exp = (bits >> 10) & 0x1f;
     let mant = bits & 0x3ff;
@@ -1105,6 +1107,7 @@ mod sticky_tests {
             "deck",
             "changes",
             "alignment",
+            "feeds",
             "perf_spike",
         ] {
             assert!(is_sticky(c), "{c} should be sticky");

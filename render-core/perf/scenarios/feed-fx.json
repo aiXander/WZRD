@@ -1,0 +1,37 @@
+{
+  "description": "One effect over a whole piece: seven clips and two inline shaders in the feed, a real clip effect (waveWarp) on the reader over every region of the pack. The price of a canvas-sized target, its pass and the reader's effect.",
+  "scene": "../scenes/feed/reader-fx.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "timeline": [
+    {
+      "at_frame": 5,
+      "method": "feed.cue",
+      "params": {
+        "name": "crowd",
+        "id": "a",
+        "dir": {
+          "$path": "../.media"
+        },
+        "layers": {
+          "$json": "../scenes/feed/piece-a.layers.json"
+        }
+      }
+    },
+    {
+      "at_frame": 30,
+      "method": "feed.go",
+      "params": {
+        "name": "crowd",
+        "id": "a",
+        "fade_s": 0.0,
+        "quantize": "now"
+      }
+    }
+  ],
+  "gate": {
+    "steady": true,
+    "stale": "zero",
+    "media": "clips"
+  }
+}
