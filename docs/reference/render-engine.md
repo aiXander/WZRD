@@ -259,6 +259,8 @@ not "fix" it to alpha blending.
 | `alignment.rs` | §2.8 alignment layer: `AlignmentDoc` (the `alignment.json` schema), `homography_from_corners` (Heckbert) + analytic 3×3 inverse, the Wendland C² kernel and its LU solve, `AlignmentState` (solved doc + dirty stamps, shared with the render thread and the RPC surface), `TestPattern`, bake-uniform packing, and the boot migration from the legacy calibration matrix. Talks to no GPU. |
 | `perf.rs` | §2.9 always-on frame profiler (perf-monitor PM1): the fixed `Stage` enum, `Perf` recorder (span/lap/enter tokens into a `[u32; Stage::COUNT]`, 300-frame ring, spike capture, 2 Hz aggregate), the cross-thread `Shared` half in `RpcContext` (knob stamps, trigger, latest snapshot), and the process-global lock-free side probes: `ThreadCpu`, `ClipStats`, `count_telemetry`, plus `wgpu_resources` / `texture_bytes`. Also the PM2 `GpuPass` taxonomy, the `GpuFrame` ring + `gpu` aggregate, and `gpu_pass_recent` (E2's per-leg accessor). |
 | `bench.rs` | §2.10 PM3 windowless bench host (`render-core --bench`): `BenchArgs`, the scenario format, scene staging, the timeline RPC worker + rate threads, OSC audio pin, telemetry subscribers, the report + machine info. |
+| `still.rs` | §2.11 `render-core --still`: a scene's moments → JPEGs + `still.json`, its own windowless process. |
+| `overlay.rs` | §2.12 `overlay.set`: settings, patching, image decode, the rect (`final_pass.wgsl` `over_overlay` draws it). |
 | `gpu_timing.rs` | §2.9 PM2 `GpuTimer`: per-slot timestamp query sets, the 4-slot resolve/readback ring (resolve in the *next* frame's main encoder, `map_async`, collect when the callback fired), sampling stride, per-submit span + pass-charging math (`collect_frame`). Its tests include a real-device round trip and the `Rig` the `perf_overhead` measurement drives. |
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |
 | `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames, overhead-calibrated full-res p95 prediction, pessimistic driver values), three-band verdict + JPEG thumbnail. |
@@ -641,6 +643,7 @@ Rules an edit must keep:
 | `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `crossfade` (engine-wide crossfade-time master in seconds, 0–30) and `clipFade` / `clipFadeMode` (engine-wide clip-fade master, seconds 0–30 / mode index, §2.4) — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
 | `master.list` | inline | Both legs' masters: `{ live: {...}, design: {...} }`. |
 | `session.save` | queued | §5.3 — write the session sidecar now (also happens debounced after master/knob changes and on SIGTERM/SIGINT/window close). |
+| `overlay.set {on?, image?, x?, y?, size?, opacity?}` | queued | §2.12 — an image over everything in the final pass, replacing pixels. Partial; a refused call changes nothing. Runtime-only, engine-wide. No MCP verb. |
 | `alignment.get` | inline | §2.8 — the full document plus `{output: [w,h], points_max, test_pattern}` and the solved `weights` (read-only derived state, so a client can draw the real field without re-solving; never persisted, ignored on input). |
 | `alignment.set {enabled?, background?, corners?, points?, flip_h?, flip_v?, fit?, edge_fade?}` | **inline** | §2.8 partial merge, validated (exactly 4 corners; ≤64 points; finite coords; radius > 0; `fit` ∈ `stretch` \| `fit` \| `fill`; `edge_fade` 0–0.5). Rejects with a prescriptive message and the previous alignment keeps rendering. Two behaviours worth knowing: sending `corners` **alone** carries the extra handles with the content (the engine recomputes their dest positions), and a point with **no `anchor`** is anchored at the current field, so adding a handle doesn't move the image. No `base_rev` CAS — one human editor at a time, last-write-wins is right for a drag. |
 | `alignment.reset` | inline | §2.8 — identity corners, no handles, black background. Leaves `enabled` and the output transform (`flip_h`/`flip_v`/`fit`/`edge_fade`) alone. |
@@ -1629,6 +1632,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `clip-fade` | the whole clip set changes on design every 2 s, fading 1 s in luma mode: 14 decoders at the peak | paced |
 | `ui-rate` | smoke + a DESIGN preview at 30 Hz: live 60/s, design 30/s (`gate.composite_hz`) | paced |
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |
+| `overlay` | smoke + `overlay.set` on: the §2.12 image's read in the final pass | uncapped |
 | `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe | paced |
 | `edit-churn` | 300 × `effect.upsert` + 300 × `scene.load`, single leg: resource counts flat, rebuild ms | uncapped |
 | `preview-remote` | a `preview` subscriber as design's only consumer (JPEG readback; design renders on capture frames only) | uncapped |
@@ -1734,6 +1738,58 @@ keeps the best of 3, which is why a FAIL gets its second look before anyone
 acts on it. Findings it surfaced are §4 #12.
 
 ---
+
+### 2.11 `render-core --still`: look at a scene without touching the wall
+
+`render-core --still --scene piece.json --effects <dir> --at 0,2.5,5 --out <dir>`. One-shot, windowless, single-leg, its own process and device, so it takes no lock of a running engine's (it still shares the GPU, so a caller runs one at a time, under `nice`). Code: `still.rs`; tests: `tests/still_cli.rs`, which drives the binary as a gate does.
+
+**`still.json` is a contract** (Crowd's Gate reads it). Exit 0 when it rendered, even with warnings; non-zero on errors. It's written on every path where the process survives, and a previous run's is deleted first, so a crash can't read as the old verdict.
+
+```jsonc
+{ "ok": true, "stills": [{ "at": 2.5, "path": "<absolute>/still_01.jpg" }],
+  "warnings": ["layer \"x\": image ... not loaded"],   // the plan's warnings, + a clip that missed its frame
+  "errors": [{ "layer": "dormer_eyes", "line": 12, "col": 4, "message": "..." }],
+  "gpu_ms": { "total": 6.2, "passes": { "composite.live": 5.9, "final": 0.3 } },
+  "layers": 3, "clips": 2 }
+```
+
+- `errors[].layer` is null when no one layer owns it (bad `--effects`, unreadable scene). `line`/`col` are 1-based in the shader's own source (the inline `wgsl`, or the library `shader.wgsl`), null when the error isn't in it: an unknown effect or region, or one in the engine's wrapper (no `fn effect`).
+- **`gpu_ms` is null without `TIMESTAMP_QUERY`**, with no warning: the Gate refuses on any warning, and the adapter isn't the scene's fault. Null means unmeasured, never free: a gate decides what to do with it. Apple Silicon and desktop NVIDIA have it.
+- `layers` counts `scene.layers`, not stages. `clips` counts opened clip streams, not stills.
+
+**Why it runs in this order:**
+
+1. **Pre-flight, before the render device exists.** Every layer and stage resolves (selector, effect, params), then each shader goes through naga (parse + validate, line-mapped, collecting every broken layer in one reply), then through a shadow device (`warm::Precompiler`), whose error scope catches what naga passes and the pipeline layout refuses. A bad shader on the render device would panic with no report. `build_effect_pipeline` only parses, so this is the one place a validation error gets a line.
+2. **Stills, with the clock held.** The speed master at 0 stops the clock, and `Transport::seek` puts it at each moment. A verdict takes two frames: the frame that sees the jump reads it as a huge playhead step, and `is_current`'s tolerance scales with step, so it would call a stale frame current. Then a few settle frames, because `clips_ready` allows a frame up to 4 off the playhead. Moments may be in any order. A `clip.energy` dial waits for its curve, without a warning if it never comes.
+3. **GPU cost, with the clock running and the preview off**, so the number is what the scene costs on a wall: the composite, stages and final pass, no preview blit. **The median, not p95, deliberately:** on the wall Mac the projector's own frames share the one GPU and can land in a pass's span, and a p95 would charge those to the piece and refuse good ones (reasoned, not yet measured on a running wall).
+
+**What a still shows:** the preview's own blit at the Design room's default (`surface` 0.5, dark wall), capped at 1024 wide. No warp, no alignment. Audio is pinned through the real OSC path (all bands 1, onsets 8 Hz) for the whole run, so reactive layers show their peak rather than sitting dark, and the cost is the worst case.
+
+**Traps:**
+- Capped at 60 fps on purpose, unlike `--bench`: it may run beside a projector.
+- On Apple Silicon `passes.stages` reads 0 and a stage's cost lands in `composite.live` (Metal merges the passes; the `stage-source` baseline shows it too). `total` does count it, measured with a heavy stage, so gate on `total`.
+- It reads nothing but the scene, pack, clips and effects, and writes only into `--out`. A `session.json` beside the scene has its masters reset, but its per-layer overrides still apply (a piece's folder has none).
+- It exits without engine teardown (`process::exit`), so a stuck decoder can't hold up the report.
+
+### 2.12 Overlay: `overlay.set`, an image on top of everything
+
+A general image overlay: a QR code, a logo. It exists because the only layer blend is additive: a layer lighting the area fills a QR's dark squares and it stops scanning. Code: `overlay.rs`, `over_overlay` in `final_pass.wgsl`.
+
+`overlay.set { on?, image?, x?, y?, size?, opacity? }`. What's absent keeps its value, so a slider sends one field. `image` is a PNG or JPEG (absolute, or relative to the scene dir), re-read whenever it's sent, decoded on the caller's thread so a big file can't stall the projector. `x`, `y`: the image's top-left in composite uv (y down). `size`: width as a fraction of the canvas width (default 0.2); height keeps the image's aspect. `opacity` 0..1 (default 1). Reply: the full state + the image's `width`, `height`. `on: true` with no image yet, an unreadable file or a bad number is an error, and what's up stays up.
+
+**Invariants** (pinned by `overlay_replaces_pixels_in_source_space_past_masters_and_edge_fade` on the final pass, `overlay_over_websocket_survives_the_show_and_reads_on_the_output` from a raw WS client on the projector's output):
+- **Replaces pixels, past the masters and the edge fade.** Brightness 0 leaves it up; opaque black stays black over a lit layer. Opacity below 1 lets the picture show through its dark parts.
+- **In composite uv**, so it warps with the content and stays put on the wall.
+- **Engine-wide, runtime-only.** Not in the scene, either leg or any file: a scene load or TAKE can't touch it, an engine restart clears it, and the client re-sends it on reconnect.
+- **Off costs one uniform check.** `over_overlay` returns before any texture read. Bound always, so the bind group layout never varies.
+
+**What shows it and what doesn't:** the projector and the preview's program view (Align). The leg monitors (Live, Design) don't, like the test patterns. The white test pattern wins over it: that one is every pixel at full.
+
+**Traps:**
+- **No mipmaps, linear filter.** Upscaled, each source texel's edge blurs across a texel, so **generate a QR at many pixels per module** (at least as many pixels as it covers on the wall), not at one per module. A much larger logo scaled far down aliases.
+- PNG alpha is straight, and it's treated as such; a soft edge mixes over the picture rather than adding.
+
+Bench: scenario `overlay` (§2.10).
 
 ## 3. The 2026-07 pass — what was wrong and what changed
 

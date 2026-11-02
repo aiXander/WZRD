@@ -289,6 +289,11 @@ pub struct FinalPassUniforms {
     /// §2.8 edge fade: (width in uv x, width in uv y, _, _), 0 = off. See
     /// [`Self::with_edge_fade`].
     pub edge: [f32; 4],
+    /// `overlay.set` rect in composite uv: (x, y, 1/w, 1/h), so image uv is
+    /// `(uv - xy) * zw`. Read only while `overlay_mix.x > 0`.
+    pub overlay_rect: [f32; 4],
+    /// (opacity, _, _, _); 0 = no overlay, no texture read.
+    pub overlay_mix: [f32; 4],
 }
 
 impl FinalPassUniforms {
@@ -300,7 +305,18 @@ impl FinalPassUniforms {
             fit: [0.0, 0.0, 1.0, 1.0],
             flip: [0.0; 4],
             edge: [0.0; 4],
+            overlay_rect: [0.0; 4],
+            overlay_mix: [0.0; 4],
         }
+    }
+
+    /// The `overlay.set` image, drawn over everything else: `Overlay::uniforms`.
+    pub fn with_overlay(mut self, overlay: Option<([f32; 4], f32)>) -> Self {
+        if let Some((rect, opacity)) = overlay {
+            self.overlay_rect = rect;
+            self.overlay_mix = [opacity, 0.0, 0.0, 0.0];
+        }
+        self
     }
 
     /// §2.8 edge fade: `fraction` of `mean(w, h)` on a target of `size` px, so
@@ -777,6 +793,10 @@ pub struct GpuContext {
     /// Attached/detached by the host at runtime (None headless / pre-attach).
     pub preview: Option<PreviewTarget>,
     /// The pack's surface photo for the preview's PHOTO/BOTH backdrops —
+    /// `overlay.set`'s image, bound by the final pass; 1×1 transparent until one
+    /// arrives.
+    overlay_texture: wgpu::Texture,
+    overlay_view: wgpu::TextureView,
     /// 1×1 black until `set_surface_photo`.
     photo_texture: wgpu::Texture,
     photo_view: wgpu::TextureView,
@@ -1046,6 +1066,8 @@ impl GpuContext {
             contents: bytemuck::bytes_of(&FinalPassUniforms::identity()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        // `overlay.set`'s image; transparent until one arrives.
+        let (overlay_texture, overlay_view) = create_photo_texture(&device, &queue, 1, 1, &[0, 0, 0, 0]);
         let final_bind_group = create_final_bind_group(
             &device,
             &final_bind_group_layout,
@@ -1055,6 +1077,7 @@ impl GpuContext {
             &final_buffer,
             design_view.as_ref().unwrap_or(&composite_view),
             &warp.view,
+            &overlay_view,
         );
 
         let (photo_texture, photo_view) = create_photo_texture(&device, &queue, 1, 1, &[0, 0, 0, 255]);
@@ -1095,6 +1118,8 @@ impl GpuContext {
             final_pipeline,
             final_buffer,
             final_bind_group,
+            overlay_texture,
+            overlay_view,
             warp,
             warp_dummy_view,
         })
@@ -1144,6 +1169,12 @@ impl GpuContext {
             return;
         }
         self.warp = create_warp_target(&self.device, width, height);
+        self.rebuild_output_bind_groups();
+    }
+
+    /// The two bind groups that read the real LUT and the overlay: the
+    /// projector's and the preview's program view.
+    fn rebuild_output_bind_groups(&mut self) {
         self.final_bind_group = create_final_bind_group(
             &self.device,
             &self.final_bind_group_layout,
@@ -1153,6 +1184,7 @@ impl GpuContext {
             &self.final_buffer,
             self.design_view.as_ref().unwrap_or(&self.composite_view),
             &self.warp.view,
+            &self.overlay_view,
         );
         if let Some(pv) = self.preview.as_mut() {
             pv.bind_group_program = create_final_bind_group(
@@ -1164,8 +1196,18 @@ impl GpuContext {
                 &pv.buffer,
                 self.design_view.as_ref().unwrap_or(&self.composite_view),
                 &self.warp.view,
+                &self.overlay_view,
             );
         }
+    }
+
+    /// Swap the `overlay.set` image (tightly packed RGBA8, sRGB-encoded). The
+    /// leg previews keep the transparent one they were built with: their
+    /// uniforms never ask for an overlay.
+    pub fn set_overlay_image(&mut self, rgba: &[u8], width: u32, height: u32) {
+        (self.overlay_texture, self.overlay_view) =
+            create_photo_texture(&self.device, &self.queue, width, height, rgba);
+        self.rebuild_output_bind_groups();
     }
 
     /// Upload the pack's surface photo (tightly packed RGBA8, sRGB-encoded)
@@ -1288,6 +1330,7 @@ impl GpuContext {
             + self.warp.buffer.size()
             + self.final_buffer.size()
             + texture_bytes(&self.photo_texture)
+            + texture_bytes(&self.overlay_texture)
             + self.photo_blend.as_ref().map_or(0, |b| texture_bytes(&b.lit) + texture_bytes(&b.target))
             + self.surface_alt.as_ref().map_or(0, |a| a.source.gpu_bytes())
             + match &self.output {
@@ -1498,6 +1541,7 @@ impl GpuContext {
                 mix_view,
                 // §5.14 — never the real LUT here (see `warp_dummy_view`).
                 &self.warp_dummy_view,
+                &self.overlay_view,
             )
         };
         let design_view = self.design_view.as_ref().unwrap_or(&self.composite_view);
@@ -1518,6 +1562,7 @@ impl GpuContext {
             &buffer,
             self.design_view.as_ref().unwrap_or(&self.composite_view),
             &self.warp.view,
+            &self.overlay_view,
         );
         let extra_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("preview extra uniform"),
@@ -1853,6 +1898,24 @@ impl GpuContext {
             },
         );
         (buffer, bytes_per_row)
+    }
+
+    /// The offscreen final-pass target as it stands, row by row.
+    #[cfg(test)]
+    pub(crate) fn read_offscreen_output(&self) -> Vec<u8> {
+        let Output::Offscreen(o) = &self.output else { panic!("offscreen only") };
+        let (w, h) = (o.texture.width(), o.texture.height());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let (buffer, row) = self.encode_readback(&mut encoder, &o.texture, w, h);
+        self.queue.submit(std::iter::once(encoder.finish()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().expect("map callback").expect("map succeeded");
+        let data = buffer.slice(..).get_mapped_range().expect("buffer is mapped");
+        (0..h as usize).flat_map(|y| data[y * row as usize..][..w as usize * 4].to_vec()).collect()
     }
 
     /// Physical size of the attached preview surface (the slot's drawable).
@@ -2953,6 +3016,11 @@ mod tests {
     /// Bake the LUT, run one final pass (projector or preview entry), read
     /// the linear RGB back. `None` without a GPU adapter.
     fn render_final_case(case: FinalCase) -> Option<impl Fn(u32, u32) -> [f32; 3]> {
+        render_final_case_over(case, [0, 0, 0, 0])
+    }
+
+    /// [`render_final_case`] with a 1×1 `overlay` image bound.
+    fn render_final_case_over(case: FinalCase, overlay: [u8; 4]) -> Option<impl Fn(u32, u32) -> [f32; 3]> {
         let (device, queue) = test_device()?;
         let (cw, ch) = case.composite;
         let (ow, oh) = case.out;
@@ -3034,6 +3102,7 @@ mod tests {
             contents: bytemuck::bytes_of(&case.uniforms),
             usage: wgpu::BufferUsages::UNIFORM,
         });
+        let (_overlay, overlay_view) = create_photo_texture(&device, &queue, 1, 1, &overlay);
         let bind_group = create_final_bind_group(
             &device,
             &bgl,
@@ -3043,6 +3112,7 @@ mod tests {
             &ubuf,
             &composite_view, // mix is 0
             &warp.view,
+            &overlay_view,
         );
 
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3190,14 +3260,77 @@ mod tests {
         assert!((data[256] as f32 - 188.0).abs() <= 1.0, "bottom row {} want 188", data[256]);
     }
 
+    /// `overlay.set` in the final pass itself. It's in source space, so it moves
+    /// with the warp; it replaces pixels past the masters and the edge fade; and
+    /// opacity mixes with what's under it.
+    #[test]
+    fn overlay_replaces_pixels_in_source_space_past_masters_and_edge_fade() {
+        use crate::alignment::AlignmentDoc;
+        let n = 64;
+        let identity = WarpBakeUniforms::zeroed();
+        let case = |bake: WarpBakeUniforms, uniforms: FinalPassUniforms| FinalCase {
+            composite: (n, n),
+            lut: (n, n),
+            out: (n, n),
+            preview: false,
+            bake,
+            uniforms,
+        };
+        // A rect over source x 0.25..0.5, y 0.25..0.5.
+        let rect = Some(([0.25, 0.25, 4.0, 4.0], 1.0));
+        const WHITE: [u8; 4] = [255; 4];
+        const BLACK: [u8; 4] = [0, 0, 0, 255];
+        let (inside, outside) = ((24, 24), (48, 48));
+
+        // Brightness 0: the composite is gone, the overlay is at full.
+        let dark = FinalPassUniforms::new(0.0, 1.0, 0.0).with_overlay(rect);
+        let Some(px) = render_final_case_over(case(identity, dark), WHITE) else {
+            eprintln!("no GPU device — skipping overlay case");
+            return;
+        };
+        assert!(px(inside.0, inside.1).iter().all(|v| *v > 0.99), "{:?}", px(inside.0, inside.1));
+        assert!(px(outside.0, outside.1).iter().all(|v| *v < 0.01));
+
+        // Opaque black over a lit composite stays black: this is the QR's whole point.
+        let lit = FinalPassUniforms::new(1.0, 1.0, 0.0).with_overlay(rect);
+        let px = render_final_case_over(case(identity, lit), BLACK).unwrap();
+        assert!(px(inside.0, inside.1).iter().all(|v| *v < 0.01), "{:?}", px(inside.0, inside.1));
+        assert!(px(outside.0, outside.1)[0] > 0.5, "the composite shows outside the rect");
+
+        // Opacity 0.5: half of what's under it.
+        let half = FinalPassUniforms::new(1.0, 1.0, 0.0).with_overlay(Some(([0.25, 0.25, 4.0, 4.0], 0.5)));
+        let px = render_final_case_over(case(identity, half), BLACK).unwrap();
+        let want = 0.5 * (inside.0 as f32 + 0.5 - 0.5) / n as f32;
+        assert!((px(inside.0, inside.1)[0] - want).abs() < 0.02, "{:?} want {want}", px(inside.0, inside.1));
+
+        // The edge fade darkens the composite at the raster's edge, not the overlay.
+        let corner = Some(([0.0, 0.0, 4.0, 4.0], 1.0));
+        let faded = FinalPassUniforms::new(1.0, 1.0, 0.0).with_edge_fade(0.25, (n, n)).with_overlay(corner);
+        let px = render_final_case_over(case(identity, faded), WHITE).unwrap();
+        assert!(px(1, 1).iter().all(|v| *v > 0.99), "{:?}", px(1, 1));
+
+        // Corners translated +0.25 in x: source x 0.25..0.5 lands at dest x 0.5..0.75.
+        let solution = crate::alignment::solve(AlignmentDoc {
+            corners: [[0.25, 0.0], [1.25, 0.0], [1.25, 1.0], [0.25, 1.0]],
+            ..Default::default()
+        })
+        .expect("translation solves");
+        let warped = FinalPassUniforms::new(0.0, 1.0, 0.0).with_warp(true, solution.background_linear).with_overlay(rect);
+        let px = render_final_case_over(case(solution.bake_uniforms(), warped), WHITE).unwrap();
+        assert!(px(40, 24).iter().all(|v| *v > 0.99), "moved with the warp: {:?}", px(40, 24));
+        assert!(px(24, 24).iter().all(|v| *v < 0.01), "left its old place: {:?}", px(24, 24));
+    }
+
     #[test]
     fn final_pass_uniform_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<FinalPassUniforms>(), 96);
+        assert_eq!(std::mem::size_of::<FinalPassUniforms>(), 128);
         assert_eq!(std::mem::offset_of!(FinalPassUniforms, background), 16);
         assert_eq!(std::mem::offset_of!(FinalPassUniforms, pattern), 32);
         assert_eq!(std::mem::offset_of!(FinalPassUniforms, fit), 48);
         assert_eq!(std::mem::offset_of!(FinalPassUniforms, flip), 64);
         assert_eq!(std::mem::offset_of!(FinalPassUniforms, edge), 80);
+        assert_eq!(std::mem::offset_of!(FinalPassUniforms, overlay_rect), 96);
+        assert_eq!(std::mem::offset_of!(FinalPassUniforms, overlay_mix), 112);
         // Identity output transform: no flip, unit fit rect.
         assert_eq!(FinalPassUniforms::identity().fit, [0.0, 0.0, 1.0, 1.0]);
         assert_eq!(FinalPassUniforms::identity().flip, [0.0; 4]);
@@ -3282,6 +3415,17 @@ fn create_final_pipeline(
                 },
                 count: None,
             },
+            // `overlay.set`'s image.
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -3338,6 +3482,7 @@ fn create_final_bind_group(
     uniforms: &wgpu::Buffer,
     design_view: &wgpu::TextureView,
     warp_view: &wgpu::TextureView,
+    overlay_view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
@@ -3362,6 +3507,10 @@ fn create_final_bind_group(
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: wgpu::BindingResource::TextureView(warp_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(overlay_view),
             },
         ],
     })

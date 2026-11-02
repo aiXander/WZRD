@@ -206,6 +206,13 @@ pub enum Command {
         path: Option<String>,
         reply: Sender<Result<Value, String>>,
     },
+    /// `overlay.set`: the image is decoded on the caller's thread, so a big one
+    /// never stalls the projector.
+    OverlaySet {
+        patch: crate::overlay::OverlayPatch,
+        image: Option<crate::overlay::OverlayImage>,
+        reply: Sender<Result<Value, String>>,
+    },
     /// `live.setParam` — rewire one scalar on the wall without a rebuild.
     LiveSetParam {
         layer: String,
@@ -242,6 +249,7 @@ impl Command {
             Command::PreviewSource { .. } => "preview.setSource",
             Command::PreviewSnapshot { .. } => "preview.snapshot",
             Command::PreviewFile { .. } => "preview.file",
+            Command::OverlaySet { .. } => "overlay.set",
             Command::LiveSetParam { .. } => "live.setParam",
             Command::Transport { .. } => "transport.set",
         }
@@ -806,6 +814,27 @@ pub fn dispatch(
                 .map_err(RpcError::message)
         }
 
+        // An image over everything in the final pass. Runtime-only and engine-wide:
+        // no scene load or TAKE touches it.
+        "overlay.set" => {
+            let patch: crate::overlay::OverlayPatch = serde_json::from_value(req.params.clone())
+                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let image = patch
+                .image
+                .as_deref()
+                .map(|path| crate::overlay::load_image(path, &ctx.scene_dir))
+                .transpose()
+                .map_err(RpcError::message)?;
+            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+            cmd_tx
+                .send(EngineCommand::new(Command::OverlaySet { patch, image, reply: reply_tx }))
+                .map_err(|_| RpcError::message("engine command channel closed"))?;
+            reply_rx
+                .recv()
+                .map_err(|_| RpcError::message("engine reply channel closed"))?
+                .map_err(RpcError::message)
+        }
+
         // §5.14 alignment layer — all inline: a corner drag must not queue
         // behind the render thread, and none of these rebuild a plan. No
         // `base_rev` CAS either: unlike the scene this has one human editor at
@@ -1347,6 +1376,9 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
         }
         Command::PreviewFile { path, reply } => {
             let _ = reply.send(core.cmd_preview_file(path));
+        }
+        Command::OverlaySet { patch, image, reply } => {
+            let _ = reply.send(core.cmd_overlay_set(patch, image));
         }
         Command::LiveSetParam { layer, param, value, reply } => {
             let _ = reply.send(core.cmd_live_set_param(&layer, &param, value));

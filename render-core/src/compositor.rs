@@ -1289,6 +1289,16 @@ impl PassPlan {
         self.clips_ready
     }
 
+    /// Every `clip.energy` param has its clip's curve; until then it reads 0.
+    pub fn clip_energy_ready(&self) -> bool {
+        self.clip_follows.iter().all(|f| f.source.as_ref().is_none_or(|(_, e)| e.is_ready()))
+    }
+
+    /// Clip streams this plan opened (stills and stage outputs aren't).
+    pub fn clip_count(&self) -> usize {
+        self.images.iter().filter(|i| i.source().is_clip()).count()
+    }
+
     /// A drawing pass samples a video clip (as of the last tick). Such a
     /// leg can't render sparsely: its decoders prefetch along the per-render
     /// playhead stride, and a ~4-frame stride quantizes into missed

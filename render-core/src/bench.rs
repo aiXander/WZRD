@@ -164,12 +164,12 @@ fn default_actor() -> String {
 }
 
 #[derive(Deserialize, Debug, Clone)]
-struct AudioPin {
+pub(crate) struct AudioPin {
     #[serde(default = "default_lmh")]
-    lmh: [f32; 3],
+    pub(crate) lmh: [f32; 3],
     /// Onset messages per second on all three bands (0 = none).
     #[serde(default)]
-    onset_hz: f32,
+    pub(crate) onset_hz: f32,
 }
 
 fn default_lmh() -> [f32; 3] {
@@ -789,7 +789,7 @@ fn spawn_rate_action(
 
 /// Pin `audio.*` by feeding the engine's own OSC listener at 100 Hz (the
 /// real ingest path, so `osc_age` reads something too).
-fn spawn_osc_pin(addr: SocketAddr, pin: AudioPin, stop: Arc<AtomicBool>) -> Result<JoinHandle<()>> {
+pub(crate) fn spawn_osc_pin(addr: SocketAddr, pin: AudioPin, stop: Arc<AtomicBool>) -> Result<JoinHandle<()>> {
     let socket = UdpSocket::bind("127.0.0.1:0").context("binding OSC sender")?;
     let encode = |addr: &str, args: Vec<rosc::OscType>| {
         rosc::encoder::encode(&rosc::OscPacket::Message(rosc::OscMessage { addr: addr.into(), args }))
@@ -818,7 +818,7 @@ fn spawn_osc_pin(addr: SocketAddr, pin: AudioPin, stop: Arc<AtomicBool>) -> Resu
     })?)
 }
 
-fn free_udp_port() -> Result<SocketAddr> {
+pub(crate) fn free_udp_port() -> Result<SocketAddr> {
     let s = UdpSocket::bind("127.0.0.1:0").context("finding a free UDP port")?;
     Ok(s.local_addr()?)
 }

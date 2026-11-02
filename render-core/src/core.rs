@@ -421,6 +421,8 @@ pub struct Core {
     /// and agent authoring never touch it.
     alignment: Arc<AlignmentState>,
     alignment_path: PathBuf,
+    /// `overlay.set`. Engine-wide and runtime-only, like the test patterns.
+    overlay: crate::overlay::Overlay,
 
     /// Epoch-ms stamp of the last operator-state change (0 = clean). Written
     /// by the WS thread on master/knob changes; `poll_inbound` debounces the
@@ -779,6 +781,7 @@ impl Core {
             scene_calib_warned: false,
             alignment,
             alignment_path,
+            overlay: Default::default(),
             session_dirty,
             term_flag,
             exit_requested: false,
@@ -3202,6 +3205,7 @@ impl Core {
         .with_pattern(pattern.mode(), thickness, 8.0)
         .with_output_transform(inputs.flip_h, inputs.flip_v, fit)
         .with_edge_fade(inputs.edge_fade, output)
+        .with_overlay(self.overlay.uniforms(composite))
     }
 
     /// Tick both legs, each against **its own** control state (§5.6
@@ -3966,6 +3970,41 @@ impl Core {
         self.gpu.as_ref().map(GpuContext::adapter_info)
     }
 
+    /// `overlay.set`: all of it applies, or none of it does. The image was decoded
+    /// off this thread.
+    pub fn cmd_overlay_set(
+        &mut self,
+        patch: crate::overlay::OverlayPatch,
+        image: Option<crate::overlay::OverlayImage>,
+    ) -> Result<serde_json::Value, String> {
+        let next = self.overlay.patched(&patch, image.as_ref())?;
+        let gpu = self.gpu.as_mut().ok_or("no GPU context")?;
+        if let Some(i) = &image {
+            gpu.set_overlay_image(&i.rgba, i.width, i.height);
+        }
+        self.overlay = next;
+        Ok(self.overlay.to_json())
+    }
+
+    /// `--still`: put the live clock at `sec`.
+    pub fn seek_transport(&mut self, sec: f64) {
+        self.transport.seek(sec);
+    }
+
+    /// `--still`: the live plan (`None` after a failed boot build), and what it
+    /// resolves effects and reads audio through.
+    pub fn live_plan(&self) -> Option<&PassPlan> {
+        self.plan.as_ref()
+    }
+
+    pub fn registry(&self) -> &EffectRegistry {
+        &self.registry
+    }
+
+    pub fn audio_state(&self) -> &AudioFeatures {
+        &self.audio_state
+    }
+
     pub fn pace_frame(&mut self) {
         let budget = if self.occluded {
             // Nothing reaches the wall, so a leg preview's rate can pace the loop.
@@ -4177,6 +4216,143 @@ mod tests {
 
     /// A clip click on design reads the clip-fade master: the old clip stays
     /// loaded beside the new one while it fades, and at 0 s it's a plain cut.
+    /// `overlay.set` end to end, as a client sees it: a raw WebSocket against a
+    /// windowless engine in the app's two-leg topology, judged from the projector's
+    /// own output. Stays up at brightness 0 and across a scene load + TAKE, keeps
+    /// its dark pixels dark over a lit layer, and `on: false` gives the picture back.
+    #[test]
+    fn overlay_over_websocket_survives_the_show_and_reads_on_the_output() {
+        use serde_json::json;
+        use tungstenite::{connect, Message};
+
+        const W: u32 = 64;
+        const H: u32 = 32;
+        let dir = std::env::temp_dir().join(format!("wzrd-overlay-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        image::GrayImage::from_pixel(W, H, image::Luma([255])).save(dir.join("a.png")).unwrap();
+        std::fs::write(
+            dir.join("pack.json"),
+            format!(r#"{{"version":1,"projector_resolution":[{W},{H}],"regions":[{{"id":"a","mask":"a.png"}}]}}"#),
+        )
+        .unwrap();
+        // Left half black, right half white.
+        image::RgbaImage::from_fn(32, 16, |x, _| image::Rgba(if x < 16 { [0, 0, 0, 255] } else { [255; 4] }))
+            .save(dir.join("mark.png"))
+            .unwrap();
+        let scene = |level: f32| {
+            let wgsl = format!("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(vec3<f32>({level:?}), 1.0); }}");
+            json!({"version": 1, "pack": ".", "layers": [
+                {"id": "lit", "select": {"region": "a"}, "effect": {"inline": true, "wgsl": wgsl}}
+            ]})
+            .to_string()
+        };
+        std::fs::write(dir.join("scene.json"), scene(1.0)).unwrap();
+
+        let addr = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let cli = Cli {
+            pack: None,
+            scene: dir.join("scene.json"),
+            effects: None,
+            display: None,
+            windowed: false,
+            no_osc: true,
+            osc_addr: "127.0.0.1:9000".parse().unwrap(),
+            ws_addr: Some(addr),
+            frame_cap_hz: 0,
+            perf: crate::PerfMode::Off,
+            gpu_timing: 0,
+        };
+        let mut core = Core::new(&cli).unwrap();
+        if core.init_gpu_offscreen(W, H, None).is_err() {
+            eprintln!("no GPU device — skipping");
+            return;
+        }
+
+        let (want_tx, want_rx) = crossbeam_channel::unbounded::<()>();
+        let (got_tx, got_rx) = crossbeam_channel::unbounded::<Vec<u8>>();
+        let mark = dir.join("mark.png").to_string_lossy().into_owned();
+        let client = std::thread::spawn(move || {
+            let (mut ws, _) = connect(format!("ws://{addr}")).expect("connect");
+            let mut id = 0;
+            let mut call = |method: &str, params: serde_json::Value| -> serde_json::Value {
+                id += 1;
+                let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+                ws.send(Message::Text(req.to_string())).unwrap();
+                loop {
+                    let Message::Text(text) = ws.read().unwrap() else { continue };
+                    let reply: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if reply["id"] == json!(id) {
+                        return reply;
+                    }
+                }
+            };
+            // Gray level of output pixel (x, y), a few frames after whatever just changed.
+            let level = |x: u32, y: u32| {
+                want_tx.send(()).unwrap();
+                let px = got_rx.recv().unwrap();
+                px[((y * W + x) * 4) as usize]
+            };
+            let (dark, light, outside) = ((20, 16), (40, 16), (4, 4));
+
+            assert_eq!(level(dark.0, dark.1), 255, "the lit layer before any overlay");
+
+            let on = json!({"on": true, "image": mark, "x": 0.25, "y": 0.25, "size": 0.5, "opacity": 1.0});
+            let reply = call("overlay.set", on);
+            assert_eq!(reply["result"]["on"], json!(true), "{reply}");
+            assert_eq!(reply["result"]["width"], json!(32), "{reply}");
+            assert_eq!(level(dark.0, dark.1), 0, "the image's dark half over a lit layer");
+            assert_eq!(level(light.0, light.1), 255);
+            assert_eq!(level(outside.0, outside.1), 255, "the layer outside its rect");
+
+            let bright = |value: f32| json!({"name": "brightness", "value": value, "leg": "live"});
+            assert!(call("master.set", bright(0.0)).get("error").is_none());
+            assert_eq!(level(outside.0, outside.1), 0, "brightness 0 took the layer off");
+            assert_eq!(level(light.0, light.1), 255, "and left the overlay up");
+            assert!(call("master.set", bright(1.0)).get("error").is_none());
+
+            // A new scene through the design leg, then a TAKE. Waits for the new
+            // picture outside the rect: this must be judged after the swap.
+            let reply = call("scene.load", json!({"json": scene(0.5)}));
+            assert!(reply.get("error").is_none(), "{reply}");
+            let reply = call("promote", json!({"fade_ms": 0.0, "quantize": "now"}));
+            assert!(reply.get("error").is_none(), "{reply}");
+            let swapped = Instant::now();
+            while level(outside.0, outside.1) == 255 {
+                assert!(swapped.elapsed() < Duration::from_secs(10), "TAKE never landed");
+            }
+            assert_eq!(level(dark.0, dark.1), 0, "the overlay survived scene load + TAKE");
+            assert_eq!(level(light.0, light.1), 255);
+
+            // Refused: reports it, and what's on the wall stays.
+            let reply = call("overlay.set", json!({"image": "no_such_file.png"}));
+            assert!(reply.get("error").is_some(), "{reply}");
+            assert_eq!(level(dark.0, dark.1), 0);
+
+            assert!(call("overlay.set", json!({"on": false})).get("error").is_none());
+            let (under_dark, under_light) = (level(dark.0, dark.1), level(light.0, light.1));
+            assert_eq!(under_dark, under_light, "the scene alone again");
+            assert!(under_dark > 100, "not black: {under_dark}");
+        });
+
+        let mut settle = 0;
+        while !client.is_finished() {
+            core.poll_inbound();
+            core.pace_frame();
+            core.redraw().unwrap();
+            if settle == 0 && want_rx.try_recv().is_ok() {
+                settle = 4;
+            } else if settle > 0 {
+                settle -= 1;
+                if settle == 0 {
+                    let _ = got_tx.send(core.gpu.as_ref().unwrap().read_offscreen_output());
+                }
+            }
+        }
+        client.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_design_clip_change_follows_the_clip_fade_master() {
         let dir = std::env::temp_dir().join(format!("wzrd-clip-fade-{}", std::process::id()));

@@ -928,6 +928,14 @@ impl Transport {
         self.time_sec += dt * speed.max(0.0) as f64;
     }
 
+    /// Jump to `sec`, on a fresh beat grid. Only `--still` does this: a running
+    /// show's clock is integrated and never jumps.
+    pub fn seek(&mut self, sec: f64) {
+        self.time_sec = sec;
+        self.beat_offset = 0.0;
+        self.last_step = Instant::now();
+    }
+
     pub fn elapsed_sec(&self) -> f32 {
         self.time_sec as f32
     }
