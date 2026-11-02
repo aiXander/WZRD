@@ -1,0 +1,83 @@
+"""The state table is a contract other lanes rely on; so is the seed gig file."""
+
+import pytest
+
+from crowd_conductor.settings import load_gig
+from crowd_conductor.store import Store
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "gig.sqlite")
+    yield s
+    s.close()
+
+
+def idea_in(store, state, id="a"):
+    store.add_idea(id, "d", "n", "p", [], 1.0)
+    path = {"waiting": [], "making": ["making"], "ready": ["making", "ready"], "failed": ["failed"],
+            "withdrawn": ["withdrawn"], "expired": ["expired"]}[state]
+    for step in path:
+        store.transition(id, step)
+
+
+@pytest.mark.parametrize(
+    ("state", "to"),
+    [("waiting", "ready"), ("waiting", "on_wall"), ("making", "on_wall"), ("failed", "making"),
+     ("withdrawn", "waiting"), ("expired", "making"), ("ready", "making"), ("ready", "waiting")],
+)
+def test_illegal_moves_are_refused(store, state, to):
+    idea_in(store, state)
+    with pytest.raises(ValueError):
+        store.transition("a", to)
+    assert store.idea("a")["state"] == state
+
+
+def test_started_seq_is_set_once_and_kept(store):
+    idea_in(store, "waiting", "a")
+    idea_in(store, "waiting", "b")
+    assert store.lock_place("a") == 1
+    assert store.lock_place("b") == 2
+    assert store.lock_place("a") == 1
+    assert store.started_counts() == {"d": 2}
+
+
+def test_a_replay_leaves_the_idea_played_and_counts(store):
+    idea_in(store, "ready", "a")
+    store.ensure_piece("a", "/x")
+    assert store.begin_turn("a", 10.0) == "new"
+    assert store.idea("a")["state"] == "on_wall"
+    idea_in(store, "ready", "b")
+    store.ensure_piece("b", "/y")
+    store.begin_turn("b", 70.0)
+    assert store.idea("a")["state"] == "played"
+    assert store.begin_turn("a", 130.0, "skip") == "replay"
+    assert store.idea("a")["state"] == "played"
+    assert store.idea("b")["state"] == "played"
+    assert store.piece("a")["replays"] == 1
+    assert [t["ended_by"] for t in store.turns()] == ["next", "skip", None]
+
+
+def test_a_layer_edit_touches_only_that_layer(store):
+    idea_in(store, "making")
+    store.ensure_piece("a", "/x")
+    store.set_layer("a", "one", {"effect": "tint"})
+    store.set_layer("a", "two", {"effect": "flash"})
+    store.set_layer("a", "one", {"effect": "wobble"})
+    assert [(ly["id"], ly["effect"]) for ly in store.piece("a")["draft"]["layers"]] == [("one", "wobble"), ("two", "flash")]
+    assert [ly["id"] for ly in store.set_layer("a", "one", None)] == ["two"]
+
+
+def test_the_first_shows_gig_file_loads():
+    gig = load_gig("chateau-2026-11")
+    assert gig.agent["show"] == "glitch"
+    assert set(gig.public) >= {"title", "starts_at", "ends_at", "cooldown_s", "max_waiting", "max_images", "prompt_max"}
+    assert "upsert_layer" not in gig.agent["tools"], "tools a Maker must never have (D5)"
+
+
+def test_a_gig_file_missing_a_setting_says_which(tmp_path, monkeypatch):
+    monkeypatch.setenv("CROWD_GIGS_DIR", str(tmp_path))
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "gig.yaml").write_text("agent: { show: x }\n")
+    with pytest.raises(ValueError, match="turn_s"):
+        load_gig("bad")

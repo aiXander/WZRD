@@ -1,0 +1,136 @@
+"""`gig.yaml` + Console overrides, one merged view (D4).
+
+The file is the seed. Everything under `agent:` can be overridden live from the Console; overrides are kept in
+`gig.sqlite`, so they survive a restart, and read at every decision, so a change applies from the next one.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from .paths import gigs_dir
+from .store import Store
+
+_REQUIRED = ("show", "turn_s", "turn_range_s", "fade_s", "qr", "makers", "horizon", "max_maker_min", "cue_lead_s",
+             "caps", "tools", "budget", "model")
+OVERRIDES_KEY = "overrides"
+
+
+@dataclass(frozen=True)
+class Gig:
+    slug: str
+    public: dict
+    agent: dict
+    folder: Path
+
+
+def load_gig(slug: str) -> Gig:
+    folder = gigs_dir() / slug
+    path = folder / "gig.yaml"
+    if not path.is_file():
+        raise FileNotFoundError(f"no gig file at {path}")
+    data = yaml.safe_load(path.read_text()) or {}
+    agent = data.get("agent") or {}
+    if missing := [k for k in _REQUIRED if k not in agent]:
+        raise ValueError(f"{path}: agent: is missing {', '.join(missing)}")
+    return Gig(slug=slug, public=data.get("public") or {}, agent=agent, folder=folder)
+
+
+@dataclass(frozen=True)
+class Agent:
+    """One merged read of `agent:`. Named fields for what the Conductor uses; `raw` for what the Maker lane adds."""
+
+    show: str
+    turn_s: float
+    turn_range_s: tuple[float, float]
+    fade_s: float
+    qr: dict
+    makers: int
+    horizon: int
+    max_maker_min: float
+    cue_lead_s: float
+    caps: dict
+    tools: list[str]
+    budget: dict
+    model: str
+    raw: dict
+
+
+def _dig(tree: dict, dotted: str) -> tuple[dict, str]:
+    """(the dict holding `dotted`'s last part, that part). KeyError if the path isn't in the seed."""
+    parts = dotted.split(".")
+    for part in parts[:-1]:
+        tree = tree[part]
+        if not isinstance(tree, dict):
+            raise KeyError(dotted)
+    if parts[-1] not in tree:
+        raise KeyError(dotted)
+    return tree, parts[-1]
+
+
+def _coerce(key: str, value: Any, seed: Any) -> Any:
+    """An override has the seed's type, and a nonsense value is refused rather than stored."""
+    if isinstance(seed, bool):
+        if not isinstance(value, bool):
+            raise TypeError(f"{key} takes true or false")
+        return value
+    if isinstance(seed, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise TypeError(f"{key} takes a number")
+        number = float(value)
+        if number < 0:
+            raise ValueError(f"{key} can't be negative")
+        return int(number) if isinstance(seed, int) and number == int(number) else number
+    if isinstance(seed, list):
+        if not isinstance(value, list):
+            raise TypeError(f"{key} takes a list")
+        return value
+    if isinstance(seed, str):
+        return str(value)
+    raise ValueError(f"{key} can't be set from the Console")
+
+
+class Settings:
+    def __init__(self, gig: Gig, store: Store) -> None:
+        self.gig = gig
+        self.store = store
+
+    def overrides(self) -> dict:
+        return self.store.get(OVERRIDES_KEY, {})
+
+    def current(self) -> Agent:
+        merged = copy.deepcopy(self.gig.agent)
+        for key, value in self.overrides().items():
+            try:
+                holder, last = _dig(merged, key)
+            except KeyError:  # a key since removed from gig.yaml
+                continue
+            holder[last] = value
+        lo, hi = merged["turn_range_s"]
+        return Agent(
+            show=merged["show"], turn_s=float(merged["turn_s"]), turn_range_s=(float(lo), float(hi)),
+            fade_s=float(merged["fade_s"]), qr=merged["qr"], makers=int(merged["makers"]),
+            horizon=int(merged["horizon"]), max_maker_min=float(merged["max_maker_min"]),
+            cue_lead_s=float(merged["cue_lead_s"]), caps=merged["caps"], tools=list(merged["tools"]),
+            budget=merged["budget"], model=str(merged["model"]), raw=merged)
+
+    def set(self, key: str, value: Any) -> Any:
+        """One override (`set {key, value}`). Dotted keys reach inside: `budget.piece_usd`."""
+        if key in ("show", "qr") or key.startswith("qr."):
+            raise ValueError(f"{key} can't be set here" + (" (use overlay)" if key.startswith("qr") else ""))
+        try:
+            holder, last = _dig(copy.deepcopy(self.gig.agent), key)
+        except KeyError:
+            raise ValueError(f"no setting {key!r}") from None
+        coerced = _coerce(key, value, holder[last])
+        if key == "turn_range_s" and not (len(coerced) == 2 and 0 < coerced[0] <= coerced[1]):
+            raise ValueError("turn_range_s takes [min, max] with 0 < min <= max")
+        if key == "turn_s" and coerced <= 0:
+            raise ValueError("turn_s must be above 0")
+        self.store.set(OVERRIDES_KEY, {**self.overrides(), key: coerced})
+        return coerced

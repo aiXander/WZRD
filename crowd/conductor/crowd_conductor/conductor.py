@@ -1,0 +1,332 @@
+"""One gig's running daemon: wires the parts, owns the loops, and holds the state and host methods the other lanes use.
+
+- **Console seam:** `Conductor.state()` is `GET /api/state`; `Conductor.actions.dispatch(verb, params)` is
+  `POST /api/action/<verb>`. Add a check to preflight with `Conductor.preflight_checks.append(async_fn)`.
+- **Maker seam:** a Maker's reports come in through the "MakerHost" methods below, and `store.set_layer`,
+  `store.open_run_by_token` hold the draft and the token. `maker_tools.py` mounts at `/mcp/<token>` (see `app.py`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from collections.abc import Awaitable, Callable, Coroutine
+from pathlib import Path
+from typing import Any
+
+from . import wall
+from .actions import Actions, scene_has_reader
+from .clock import Clock, Events, log
+from .dispatcher import Dispatcher, Maker
+from .engine import EngineClient, EngineDown, EngineError
+from .hub import HubClient, HubDown
+from .ledger import Ledger
+from .paths import GigPaths
+from .scheduler import Scheduler
+from .settings import Gig, Settings
+from .store import Store
+from .surface import NoPack, SurfaceKit, build_kit, make_qr
+from .sync import CloudClient, CloudDown, Sync
+
+ENGINE_URL = "ws://127.0.0.1:9123"
+HUB_URL = "http://127.0.0.1:8787"
+PORT = 8790
+
+
+class Conductor:
+    def __init__(self, gig: Gig, paths: GigPaths, *, maker_factory: Callable[[Conductor], Maker],
+                 engine_url: str = ENGINE_URL, hub_url: str = HUB_URL, cloud: CloudClient | None = None,
+                 web_url: str | None = None, clock: Clock | None = None, port: int = PORT,
+                 events: Events | None = None) -> None:
+        paths.make()
+        self.gig, self.paths = gig, paths
+        self.clock = clock or Clock()
+        self.events = events or Events(self.clock)
+        self.store = Store(paths.db)
+        self.settings = Settings(gig, self.store)
+        self.cloud = cloud
+        self.web_url = web_url
+        self.hub = HubClient(hub_url)
+        self.mcp_base = f"http://127.0.0.1:{port}/mcp"
+        self.hub_ok = False
+        self.show_ok: bool | None = None  # None: not known yet
+        self.show_dir: str | None = None
+        self.kit: SurfaceKit | None = None
+        self.alerts: dict[str, str] = {}  # turn the Console red
+        self.preflight_checks: list[Callable[[Conductor], Awaitable[dict]]] = [
+            _check_active_show, _check_regions, _check_reader, _check_hub_cap, _check_web]
+        self.scheduler = Scheduler(self)
+        self.ledger = Ledger(self)
+        self.sync = Sync(self)
+        self.actions = Actions(self)
+        self.engine = EngineClient(engine_url, self.clock, self.scheduler.engine_opened, self.scheduler.engine_feeds,
+                                   self.scheduler.engine_closed)
+        self.dispatcher = Dispatcher(self, maker_factory(self))
+        self._tasks: list[asyncio.Task] = []
+        self._background: set[asyncio.Task] = set()
+        if self.store.get("night_started") is None:
+            self.store.set("night_started", self.clock.now())
+
+    # -- lifecycle --------------------------------------------------------------------------------------------------
+    async def start(self) -> None:
+        await self.check_hub()
+        await self.dispatcher.reconcile()
+        self._tasks = [asyncio.create_task(coro, name=name) for name, coro in (
+            ("engine", self.engine.run()), ("scheduler", self.scheduler.run()), ("dispatcher", self.dispatcher.run()),
+            ("sync", self.sync.run()), ("ledger", self.ledger.run()))]
+
+    async def stop(self) -> None:
+        """Stop the loops and any Makers, leaving the store exactly as a crash would."""
+        tasks = [*self._tasks, *self.dispatcher.running_tasks(), *self._background]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.store.close()
+
+    def spawn(self, coro: Coroutine) -> asyncio.Task:
+        """Fire and forget, with a reference kept so the task isn't collected and `stop` can cancel it."""
+        task = asyncio.create_task(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        return task
+
+    def night_started(self) -> float:
+        return float(self.store.get("night_started"))
+
+    # -- health -----------------------------------------------------------------------------------------------------
+    async def check_hub(self) -> None:
+        """Runs with every sync: is the hub up, and is the gig's show the one open in the app?"""
+        show = self.settings.current().show
+        active: dict = {}
+        try:
+            await self.hub.hello()
+            active = await self.hub.project()
+            hub_ok, show_ok = True, active.get("project") == show
+        except HubDown:
+            hub_ok, show_ok = False, self.show_ok
+        if hub_ok != self.hub_ok:
+            self.events.emit("hub_up" if hub_ok else "hub_down")
+        if show_ok != self.show_ok:
+            if show_ok is False:
+                self.events.emit("wrong_show", active=active.get("project"), want=show)
+                self.alerts["show"] = f"The app has {active.get('project')} open; this gig runs on {show}."
+            elif show_ok:
+                self.events.emit("right_show", show=show)
+                self.alerts.pop("show", None)
+        self.hub_ok, self.show_ok = hub_ok, show_ok
+        if hub_ok and self.kit is None:
+            await self.build_surface()
+
+    async def build_surface(self) -> None:
+        show = self.settings.current().show
+        try:
+            info = await self.hub.project(show)
+            self.show_dir = info["project_dir"]
+            self.kit = await asyncio.to_thread(build_kit, self.show_dir, self.paths.surface)
+            self.store.set("surface_pushed", False)
+            self.alerts.pop("surface", None)
+            self.events.emit("surface", regions=len(self.kit.regions), unlabelled=len(self.kit.unlabelled))
+        except HubDown:
+            pass
+        except (NoPack, OSError, KeyError, ValueError) as exc:
+            self.kit = None
+            self.alerts["surface"] = f"No surface kit: {exc}"
+
+    async def push_surface(self) -> None:
+        """The public parts of the kit go to the web once; retried on each sync while the cloud is away."""
+        if self.kit is None or self.cloud is None or self.store.get("surface_pushed", False):
+            return
+        try:
+            map_url = await self.cloud.upload_asset(self.gig.slug, Path(self.kit.map_png))
+            await self.cloud.push_gig({"gig": self.gig.slug, "regions": self.kit.regions, "map_url": map_url})
+            self.store.set("surface_pushed", True)
+        except (CloudDown, OSError, KeyError) as exc:
+            log.info("surface not pushed yet: %s", exc)
+
+    # -- gig state --------------------------------------------------------------------------------------------------
+    def gig_state(self) -> str:
+        return self.store.get("gig_state", "open")
+
+    async def adopt_gig_state(self, state: str) -> None:
+        if state == self.gig_state():
+            return
+        self.store.set("gig_state", state)
+        self.events.emit("gig_state", state=state)
+        if state == "closed":
+            for idea in self.store.ideas(("waiting",)):
+                self.store.transition(idea["id"], "expired", note="The night ended before this one was made.")
+            for idea in self.store.ideas(("making",)):
+                if not self.dispatcher.has_run(idea["id"]):
+                    self.store.transition(idea["id"], "expired", note="The night ended before this one was made.")
+
+    async def withdraw(self, id: str) -> None:
+        """The person withdrew: any state before `on_wall`. Too late after that."""
+        idea = self.store.idea(id)
+        if idea is None or idea["state"] not in ("waiting", "making", "ready"):
+            return
+        self.store.transition(id, "withdrawn")
+        self.dispatcher.stop(id)
+        self.events.emit("withdrawn", id=id)
+        await self.ledger.cancel_jobs(id)
+
+    # -- overlay ----------------------------------------------------------------------------------------------------
+    def overlay_settings(self) -> dict:
+        return self.store.get("overlay") or dict(self.settings.current().qr)
+
+    def qr_url(self) -> str | None:
+        return f"{self.web_url.rstrip('/')}/g/{self.gig.slug}" if self.web_url else None
+
+    def overlay_message(self) -> dict:
+        overlay = self.overlay_settings()
+        image = None
+        if url := self.qr_url():
+            image = str(make_qr(url, self.paths.surface / "qr.png"))
+        return {"on": bool(overlay["on"]) and image is not None, "image": image, "x": overlay["x"], "y": overlay["y"],
+                "size": overlay["size"], "opacity": overlay["opacity"]}
+
+    # -- MakerHost: what a running Maker reports ----------------------------------------------------------------------
+    def run_pid(self, run_id: int, pid: int) -> None:
+        self.store.set_run(run_id, pid=pid)
+
+    def run_init(self, run_id: int, ok: bool) -> None:
+        self.store.set_run(run_id, init_ok=int(ok))
+
+    def status(self, idea: str, note: str) -> None:
+        """`crowd_status`: the line on the person's phone."""
+        self.store.set_note(idea, note)
+
+    def note_rate_limit(self, window: str, info: dict) -> None:
+        """Latest `rate_limit_event` per window, for the Console's gauge."""
+        self.store.set("rate_limits", {**self.store.get("rate_limits", {}), window: info})
+
+    def alert(self, key: str, message: str) -> None:
+        self.alerts[key] = message
+        self.events.emit("alert", key=key, message=message)
+
+    def submit_piece(self, idea: str, title: str, note: str, turn_s: float | None = None,
+                     stills: list[str] | None = None) -> None:
+        """The Gate passed: the piece joins the wall queue now. Stills go to the phones after, best-effort: a failed
+        upload never blocks the wall (D8)."""
+        self.store.submit_piece(idea, title, note, turn_s, self.clock.now())
+        self.events.emit("ready", id=idea, title=title)
+        if stills:
+            self.spawn(self._upload_stills(idea, stills))
+
+    async def _upload_stills(self, idea: str, stills: list[str]) -> None:
+        if self.cloud is None:
+            return
+        urls = []
+        for path in stills:
+            try:
+                urls.append(await self.cloud.upload_asset(self.gig.slug, Path(path)))
+            except (CloudDown, OSError, KeyError) as exc:
+                log.info("still not uploaded: %s", exc)
+        if urls:
+            self.store.set_stills(idea, urls)
+
+    # -- preflight --------------------------------------------------------------------------------------------------
+    async def run_preflight(self) -> list[dict]:
+        out = []
+        for check in self.preflight_checks:
+            try:
+                out.append(await check(self))
+            except Exception as exc:  # noqa: BLE001 - a broken check is a failed check
+                out.append({"name": check.__name__, "ok": False, "detail": repr(exc), "fix": ""})
+        return out
+
+    # -- the Console's one read -------------------------------------------------------------------------------------
+    def state(self) -> dict:
+        store, sched, disp = self.store, self.scheduler, self.dispatcher
+        now = self.clock.now()
+        settings = self.settings.current()
+        views = sched.pieces()
+        on = sched.on_wall()
+        turn = store.open_turn()
+        by_id = {i["id"]: i for i in store.ideas()}
+
+        def card(id: str) -> dict:
+            idea, piece = by_id[id], store.piece(id) or {}
+            return {"id": id, "title": idea["title"], "nickname": idea["nickname"], "prompt": idea["prompt"],
+                    "images": idea["images"], "note": idea["note"], "state": idea["state"],
+                    "stills": piece.get("stills", []), "replays": piece.get("replays", 0),
+                    "deprioritized": piece.get("deprioritized", False), "usd": store.idea_usd(id)}
+
+        return {
+            "gig": {"slug": self.gig.slug, "state": self.gig_state(), "show": settings.show},
+            "armed": sched.armed, "started": sched.started, "hold": sched.hold,
+            "health": {"engine": self.engine.connected, "feeds": self.engine.feeds_ok, "hub": self.hub_ok,
+                       "show_ok": self.show_ok, "cloud": self.sync.ok, "cloud_error": self.sync.last_error,
+                       "last_sync_at": self.sync.last_ok_at},
+            "alerts": dict(self.alerts),
+            "dispatcher_blocked": disp.blocked,
+            "rate_limits": store.get("rate_limits", {}),
+            "wall": {"now": card(on) if on else None, "replay": bool(turn and turn["kind"] == "replay"),
+                     "time_left_s": sched.time_left(), "reading": sched.reading, "playing": sched.playing,
+                     "cued": sched.cued, "first_piece_ready": sched.first_piece_ready()},
+            "up_next": [card(i) for i in wall.unplayed_order(views, sched.play_next())],
+            "making": disp.making(),
+            "waiting": [card(i) for i in disp.fair_order()],
+            "replays": [card(i) for i in wall.replay_order(views, on)],
+            "settings": {**settings.raw, "overrides": self.settings.overrides()},
+            "overlay": self.overlay_settings(),
+            "ledger": self.ledger.summary(),
+            "surface": {"regions": self.kit.regions, "unlabelled": self.kit.unlabelled,
+                        "map": self.kit.map_png} if self.kit else None,
+            "events": list(self.events.recent)[-30:],
+            "now": now,
+        }
+
+
+# -- the preflight checks this lane can reach; the Console lane appends keys, audio, claude, benches, home GPU ---------
+def _check(name: str, ok: bool, detail: str = "", fix: str = "") -> dict:
+    return {"name": name, "ok": ok, "detail": detail, "fix": "" if ok else fix}
+
+
+async def _check_active_show(c: Conductor) -> dict:
+    await c.check_hub()
+    return _check("active_show", c.show_ok is True, f"gig show: {c.settings.current().show}",
+                  "Open the gig's show in the app.")
+
+
+async def _check_regions(c: Conductor) -> dict:
+    if c.kit is None:
+        return _check("regions", False, "no pack", "Run the show-setup wizard on the gig's show.")
+    names = ", ".join(c.kit.unlabelled)
+    return _check("regions", not c.kit.unlabelled and bool(c.kit.regions),
+                  f"{len(c.kit.regions)} regions" + (f"; unlabelled: {names}" if names else ""),
+                  "Name the regions, then refresh the surface: labels are how people and Makers refer to the wall.")
+
+
+async def _check_reader(c: Conductor) -> dict:
+    try:
+        state = await c.engine.call("scene.getState", {"leg": "live"})
+    except (EngineDown, EngineError) as exc:
+        return _check("reader", False, f"engine: {exc}", "Start the app.")
+    return _check("reader", scene_has_reader(json.loads(state["json"])), "live scene",
+                  "Add reader to draft, then TAKE.")
+
+
+async def _check_hub_cap(c: Conductor) -> dict:
+    budget = float(c.settings.current().budget["gig_usd"])
+    try:
+        spend = await c.hub.spend()
+    except HubDown as exc:
+        return _check("hub_cap", False, str(exc), "Start the hub (its lamp in the app).")
+    return _check("hub_cap", float(spend["cap_usd"]) >= budget, f"cap ${spend['cap_usd']:.0f}, night ${budget:.0f}",
+                  "Raise the hub's daily cap above the night's budget.")
+
+
+async def _check_web(c: Conductor) -> dict:
+    return _check("web", c.sync.ok, c.sync.last_error or ("" if c.cloud else "no CROWD_WEB_URL"),
+                  "Check the venue internet and CROWD_WEB_URL + CROWD_CONDUCTOR_TOKEN.")
+
+
+def from_env(gig: Gig, paths: GigPaths, maker_factory: Callable[[Conductor], Maker], **kw: Any) -> Conductor:
+    """Production wiring. `CROWD_ENGINE_URL` / `CROWD_HUB_URL` move the local services; `CROWD_WEB_URL` +
+    `CROWD_CONDUCTOR_TOKEN` name the cloud (without them the Conductor runs offline)."""
+    web = os.environ.get("CROWD_WEB_URL")
+    token = os.environ.get("CROWD_CONDUCTOR_TOKEN")
+    cloud = CloudClient(web, token) if web and token else None
+    return Conductor(gig, paths, maker_factory=maker_factory, engine_url=os.environ.get("CROWD_ENGINE_URL", ENGINE_URL),
+                     hub_url=os.environ.get("CROWD_HUB_URL", HUB_URL), cloud=cloud, web_url=web, **kw)

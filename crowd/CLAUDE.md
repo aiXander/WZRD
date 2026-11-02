@@ -1,0 +1,48 @@
+# crowd/
+
+Crowd is an **add-on** to WZRD: during a show the audience sends ideas from a phone, a local Conductor runs one AI agent
+(a Maker) per idea to compose a piece, and pieces take turns on the wall through an engine feed. Design + open work:
+[`docs/TODO/crowd-live-gigs.md`](../docs/TODO/crowd-live-gigs.md). What's built: [`docs/reference/crowd.md`](../docs/reference/crowd.md).
+
+## The blast radius
+
+- **Live:** `crowd/web` deploys to production `wzrd-crowd.vercel.app` on any git push touching it, with its own Neon
+  project and Blob store (never Zwerm's database: motherbrain's `.env` points at live prod). Ask before changing production data or env.
+- **Paid or shared:** a real Maker spends Kling and Google money and the shared Max window. Ask before a real run.
+- **Free to run:** unit tests, `crowd simulate --fake-maker` (fakes only, temp data root), `real_engine_check.py` (windowless, own port).
+
+## Layout
+
+| Folder | What | Trap |
+|---|---|---|
+| `conductor/` | Local uv project, one asyncio process; Console and Maker tools will live here too | No imports from `wzrd` or `wzrd_mcp`: only HTTP, WS and MCP |
+| `web/` | Next.js phone page, standalone pnpm app | `GET state` must never touch a cookie, or the CDN stops caching it and every phone hits the database |
+| `agent/` | `maker.md` (the Maker's instructions) + `hand-phase.md` (tuning runbook) | Tool verbs stay confined to its marked sections, since they change for production |
+| `gigs/<slug>/` | `gig.yaml` (seed settings) + `brief.md` (the night's direction, re-read per Maker) | The folder name is the public URL slug, and this repo is public |
+
+## The rules
+
+1. **The add-on rule.** Everything Crowd-specific stays in this folder. WZRD never imports or names it, and works unchanged with it off. What goes in the engine is general-purpose.
+2. **Audience text never goes through a shell**, and never reaches a tool-bearing agent as instructions.
+3. **One writer per table:** the web writes ideas and withdrawals; the Conductor writes the snapshot and idea state. The Conductor never takes inbound calls.
+4. **No agent promotes to the wall.** TAKE and arming stay human.
+
+## Commands
+
+```bash
+cd crowd/conductor
+uv run python -m pytest -q && uv run ruff check
+uv run crowd simulate --fake-maker       # a whole night on fakes, self-checking
+uv run crowd conduct <slug> | crowd gig push <slug> | crowd gig purge <slug>
+uv run python ../../scripts/perf_lock.py run --label "crowd engine" -- uv run python scripts/real_engine_check.py
+
+cd crowd/web
+pnpm build && pnpm exec tsc --noEmit
+pnpm exec drizzle-kit migrate            # DATABASE_URL_UNPOOLED from .env.local
+node scripts/check-guards.mjs            # the route guards, against the deployment
+node scripts/fake-conductor.mjs run --gig <test slug>
+```
+
+## Done means
+
+Tests above pass; anything crossing a contract (feed RPC, sync, `still.json`) was run against the real other side at least once; `docs/reference/crowd.md` and the plan are current.

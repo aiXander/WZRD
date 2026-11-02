@@ -1,0 +1,9 @@
+node_modules
+.next
+.vercel
+.env*
+*.tsbuildinfo
+next-env.d.ts
+
+# The repo root ignores lib/ (Python packaging); this one is source.
+!src/lib/

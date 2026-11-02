@@ -1,0 +1,60 @@
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { db, gigs, ideas, ideaState } from "@/db";
+import { GIG_DEFAULTS, type GigPublic } from "./contract";
+
+export class GuardError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public extra: Record<string, unknown> = {},
+  ) {
+    super(message);
+  }
+}
+
+export function guardResponse(err: GuardError): Response {
+  return Response.json({ error: err.message, code: err.code, ...err.extra }, { status: err.status });
+}
+
+export interface SendLimits {
+  max_images: number;
+  prompt_max: number;
+}
+
+/** The guard shared by the upload and ideas routes (D11): gig open, not banned, cooldown, max_waiting. */
+export async function assertCanSend(slug: string, device: string): Promise<SendLimits> {
+  const [gig] = await db
+    .select({ state: gigs.state, public: gigs.public, banned: gigs.banned })
+    .from(gigs)
+    .where(eq(gigs.slug, slug));
+  if (!gig) throw new GuardError(404, "no_gig", "This show doesn't exist.");
+  if (gig.state !== "open") throw new GuardError(409, "not_open", "The wall isn't taking ideas right now.");
+  if (gig.banned.includes(device)) throw new GuardError(403, "banned", "This phone can't send ideas tonight.");
+
+  const pub: GigPublic = gig.public;
+  const cooldown = pub.cooldown_s ?? GIG_DEFAULTS.cooldown_s;
+  const maxWaiting = pub.max_waiting ?? GIG_DEFAULTS.max_waiting;
+
+  // Withdrawn ideas don't count for either limit: withdrawing frees the place and resets the cooldown (D3).
+  const [usage] = await db
+    .select({
+      since_last_s: sql<number | null>`extract(epoch from now() - max(${ideas.createdAt}))::float8`,
+      waiting: sql<number>`count(*) filter (where ${ideaState.id} is null or ${ideaState.state} = 'waiting')::int`,
+    })
+    .from(ideas)
+    .leftJoin(ideaState, eq(ideaState.id, ideas.id))
+    .where(and(eq(ideas.gig, slug), eq(ideas.device, device), isNull(ideas.withdrawnAt)));
+
+  if (usage.since_last_s !== null && usage.since_last_s < cooldown) {
+    const retry = Math.ceil(cooldown - usage.since_last_s);
+    throw new GuardError(429, "cooldown", `Wait ${retry} seconds before your next idea.`, { retry_after_s: retry });
+  }
+  if (usage.waiting >= maxWaiting) {
+    throw new GuardError(429, "max_waiting", `You already have ${maxWaiting} ideas waiting. One has to start first.`);
+  }
+  return {
+    max_images: pub.max_images ?? GIG_DEFAULTS.max_images,
+    prompt_max: pub.prompt_max ?? GIG_DEFAULTS.prompt_max,
+  };
+}

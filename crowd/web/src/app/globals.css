@@ -1,0 +1,98 @@
+@import "tailwindcss";
+
+/* Blue hour at the chateau: the page is the night sky, the text is the limestone, and the only
+   warm colour is the projector's beam. Beam means "this is yours" or "this is on the wall". */
+@theme {
+  --color-night: #0f1436;
+  --color-dusk: #1c2350;
+  --color-line: #3a4282;
+  --color-stone: #efe8da;
+  --color-haze: #aeb0d6;
+  --color-beam: #ffe58a;
+  --color-rose: #ff9bac;
+
+  --font-display: var(--font-gloock), Georgia, serif;
+  --font-body: var(--font-atkinson), system-ui, sans-serif;
+}
+
+html {
+  background: var(--color-night);
+  color: var(--color-stone);
+  font-family: var(--font-body);
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  min-height: 100dvh;
+  overscroll-behavior-y: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-beam);
+  outline-offset: 2px;
+}
+
+dialog::backdrop {
+  background: rgb(9 12 34 / 0.75);
+}
+
+/* The rail of light the queue hangs from: bright at the wall, fading into the future. */
+.rail {
+  position: absolute;
+  left: 11px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: linear-gradient(
+    to bottom,
+    var(--color-beam) 0,
+    var(--color-beam) 4rem,
+    var(--color-line) 14rem,
+    transparent 100%
+  );
+}
+
+.now-node {
+  box-shadow:
+    0 0 0 5px rgb(255 229 138 / 0.18),
+    0 0 26px 8px rgb(255 229 138 / 0.45);
+}
+
+/* LOOK UP: the phone becomes a lamp, and the words run up the screen towards the wall. */
+.look-up-words {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: min(27.5dvh, 56vw);
+  line-height: 0.82;
+  letter-spacing: -0.01em;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .look-up-words {
+    animation: rise 2.4s ease-in-out infinite alternate;
+  }
+  .look-up-lamp {
+    animation: lamp-on 500ms ease-out both;
+  }
+}
+
+@keyframes rise {
+  from {
+    translate: 0 1.5dvh;
+  }
+  to {
+    translate: 0 -1.5dvh;
+  }
+}
+
+@keyframes lamp-on {
+  from {
+    opacity: 0;
+    filter: brightness(2);
+  }
+  to {
+    opacity: 1;
+    filter: brightness(1);
+  }
+}

@@ -1,0 +1,116 @@
+// The shapes in docs/TODO/crowd-live-gigs.md D11. crowd/conductor speaks these over HTTP.
+
+export type GigState = "before" | "open" | "paused" | "closed";
+export const GIG_STATES: GigState[] = ["before", "open", "paused", "closed"];
+
+export type IdeaStateName =
+  | "submitted"
+  | "waiting"
+  | "making"
+  | "ready"
+  | "on_wall"
+  | "played"
+  | "failed"
+  | "withdrawn"
+  | "expired";
+
+export interface GigPublic {
+  title: string;
+  starts_at?: string | null;
+  ends_at?: string | null;
+  cooldown_s?: number;
+  max_waiting?: number;
+  max_images?: number;
+  prompt_max?: number;
+}
+
+export interface Region {
+  id: string;
+  label: string;
+  group?: string | null;
+}
+
+export interface WallNow {
+  id: string;
+  title: string;
+  nickname: string;
+  replay: boolean;
+  ends_at: string | null;
+}
+
+export interface WallNext {
+  id: string;
+  title: string;
+  nickname: string;
+  starts_at: string | null;
+}
+
+export interface Wall {
+  now: WallNow | null;
+  next: WallNext[];
+}
+
+export interface Ticket {
+  state: IdeaStateName;
+  place: number | null;
+  eta_at: string | null;
+  starts_at: string | null;
+  note: string | null;
+  stills: string[];
+}
+
+export interface Snapshot {
+  wall?: Wall;
+  tickets?: Record<string, Ticket>;
+  /** The night's budget is spent: the wall plays out, no new Makers (D9). */
+  last_call?: boolean;
+}
+
+export interface StateIdea {
+  id: string;
+  nickname: string;
+  preview: string;
+  state: IdeaStateName;
+  title: string | null;
+  /** Only while the gig is closed: the gallery needs them and the live poll stays small. */
+  stills?: string[];
+}
+
+export interface CrowdState {
+  server_now: string;
+  last_sync_at: string | null;
+  gig: {
+    state: GigState;
+    title: string;
+    starts_at: string | null;
+    ends_at: string | null;
+    cooldown_s: number;
+    max_waiting: number;
+    max_images: number;
+    prompt_max: number;
+  };
+  regions: Region[];
+  map_url: string | null;
+  last_call: boolean;
+  wall: Wall;
+  tickets: Record<string, Ticket>;
+  ideas: StateIdea[];
+}
+
+export interface IdeaDetail {
+  id: string;
+  nickname: string;
+  prompt: string;
+  images: string[];
+  created_at: string;
+  state: IdeaStateName;
+  title: string | null;
+  note: string | null;
+  stills: string[];
+}
+
+export const GIG_DEFAULTS = { cooldown_s: 30, max_waiting: 5, max_images: 4, prompt_max: 5000 };
+export const UPLOAD_TYPES = ["image/jpeg", "image/png", "image/webp"];
+export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+/** Once an idea is in one of these it can't be withdrawn: D3 ("too late once on the wall"). */
+export const NOT_WITHDRAWABLE: IdeaStateName[] = ["on_wall", "played", "failed", "withdrawn", "expired"];

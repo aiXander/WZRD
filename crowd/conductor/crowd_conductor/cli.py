@@ -1,0 +1,126 @@
+"""`crowd conduct | gig push | gig purge | simulate`."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import os
+import sys
+from collections.abc import Callable
+
+import uvicorn
+
+from .conductor import PORT, Conductor, from_env
+from .dispatcher import Maker
+from .paths import GigPaths
+from .settings import load_gig
+from .sync import CloudClient, CloudDown
+
+
+def _cloud() -> CloudClient:
+    web, token = os.environ.get("CROWD_WEB_URL"), os.environ.get("CROWD_CONDUCTOR_TOKEN")
+    if not web or not token:
+        sys.exit("set CROWD_WEB_URL and CROWD_CONDUCTOR_TOKEN")
+    return CloudClient(web, token)
+
+
+def _maker_factory(args: argparse.Namespace) -> Callable[[Conductor], Maker]:
+    if args.fake_maker:
+        from .simulate import FakeMaker
+
+        return lambda c: FakeMaker(c, args.fake_make_s)
+    try:
+        from .maker import build_maker  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        sys.exit("the real Maker (maker.py) isn't built yet: use --fake-maker")
+    return build_maker
+
+
+def conduct(args: argparse.Namespace) -> int:
+    from .app import build_app
+
+    gig = load_gig(args.slug)
+    conductor = from_env(gig, GigPaths.for_slug(args.slug), _maker_factory(args), port=args.port)
+    uvicorn.run(build_app(conductor), host="127.0.0.1", port=args.port, log_level="warning")
+    return 0
+
+
+def gig_push(args: argparse.Namespace) -> int:
+    """Upserts the `public:` section of gig.yaml, so changing a date needs no redeploy. `agent:` never leaves here."""
+    gig = load_gig(args.slug)
+
+    async def go() -> dict:
+        return await _cloud().push_gig({"gig": gig.slug, "public": gig.public})
+
+    try:
+        print(asyncio.run(go()))
+    except CloudDown as exc:
+        sys.exit(str(exc))
+    return 0
+
+
+def gig_purge(args: argparse.Namespace) -> int:
+    """Deletes the gig's blobs and rows in the cloud. The local folder is a plain delete, left to the operator."""
+    async def go() -> dict:
+        return await _cloud().purge(args.slug)
+
+    try:
+        print(asyncio.run(go()))
+    except CloudDown as exc:
+        sys.exit(str(exc))
+    print(f"Local files stay in {GigPaths.for_slug(args.slug).root}: delete the folder to remove them.")
+    return 0
+
+
+def simulate(args: argparse.Namespace) -> int:
+    if not args.fake_maker:
+        sys.exit("simulate only runs with --fake-maker for now: fixture pieces, nothing spent")
+    from .simulate import Night, run_cli
+
+    return run_cli(Night(minutes=args.minutes, ideas=args.ideas, rate=args.rate, speed=args.speed,
+                         make_s=args.make_s, quiet=args.quiet), keep=args.keep)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="crowd", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("conduct", help="run the Conductor for one gig")
+    p.add_argument("slug")
+    p.add_argument("--port", type=int, default=PORT)
+    p.add_argument("--fake-maker", action="store_true", help="hand in fixture pieces instead of running agents")
+    p.add_argument("--fake-make-s", type=float, default=150.0)
+    p.set_defaults(fn=conduct)
+
+    gig = sub.add_parser("gig", help="the gig's row in the cloud").add_subparsers(dest="gig_command", required=True)
+    p = gig.add_parser("push", help="publish gig.yaml's public: section")
+    p.add_argument("slug")
+    p.set_defaults(fn=gig_push)
+    p = gig.add_parser("purge", help="delete the gig's blobs and rows in the cloud")
+    p.add_argument("slug")
+    p.set_defaults(fn=gig_purge)
+
+    p = sub.add_parser("simulate", help="a whole night against a fake engine, cloud and hub")
+    p.add_argument("--fake-maker", action="store_true")
+    p.add_argument("--rate", type=float, default=2.0, help="ideas per minute")
+    p.add_argument("--ideas", type=int, default=36)
+    p.add_argument("--minutes", type=float, default=60.0, help="length of the night")
+    p.add_argument("--speed", type=float, default=120.0, help="how compressed the clock is")
+    p.add_argument("--make-s", type=float, default=150.0, help="how long a fake Maker takes")
+    p.add_argument("--quiet", action="store_true", help="no timeline, only the result")
+    p.add_argument("--keep", action="store_true", help="keep the temp folder")
+    p.set_defaults(fn=simulate)
+
+    args = parser.parse_args()
+    logging.basicConfig(level=os.environ.get("CROWD_LOG", "INFO"), format="%(asctime)s %(levelname)s %(message)s",
+                        stream=sys.stderr)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("websockets").setLevel(logging.WARNING)
+    if args.command == "simulate":
+        logging.getLogger("crowd").setLevel(logging.WARNING)
+    sys.exit(args.fn(args))
+
+
+if __name__ == "__main__":
+    main()

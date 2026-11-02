@@ -1,0 +1,39 @@
+# The first Crowd show. Seed values: everything under `agent:` is overridden live from the Console.
+# Spec: docs/TODO/crowd-live-gigs.md, D4.
+public:
+  title: "Chateau"                     # placeholder; `crowd gig push chateau-2026-11` publishes changes without a redeploy
+  starts_at: "2026-11-07T19:00:00+01:00"   # placeholder hours: the date is the show's, the times aren't confirmed
+  ends_at: "2026-11-08T01:00:00+01:00"
+  cooldown_s: 30
+  max_waiting: 5
+  max_images: 4
+  prompt_max: 5000
+
+agent:   # never leaves this machine
+  show: glitch
+  turn_s: 60                      # time per piece; the swap lands on the next bar line; pieces loop until it's up
+  turn_range_s: [30, 120]         # clamps a piece's own turn_s hint
+  fade_s: 3
+  qr: { on: false, x: 0.85, y: 0.8, size: 0.15, opacity: 1.0 }   # placeholder position; set on the wall
+  makers: 2                       # Makers running at once
+  horizon: 4                      # pieces ready or being made ahead of the wall
+  max_maker_min: 15
+  cue_lead_s: 15                  # cue the next piece this long before its turn
+  caps: { layers: 12, clips: 8, gpu_ms: 8 }   # the Gate's limits; starting values, tune on the wall
+  tools:
+    - show_info
+    - load_skill
+    - view_media
+    - check_frames
+    - get_scene_context
+    - nano_banana
+    - kling_v25_image_to_video
+    - extract_frames
+    - concat_videos
+    - subtract_background_video
+    - to_hap
+    - texture_flow
+    - list_recipes
+    - jobs
+  budget: { gig_usd: 100, piece_usd: 5 }   # real money only: Kling and Google renders, from the hub's jobs
+  model: claude-opus-5-5
