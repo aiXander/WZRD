@@ -12,7 +12,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { mediaUrl } from '../../api/hub';
-import { runTool, type ExtractedRegion, type ProjectInfo, type RegionsEdit, type RegionsResult } from '../../api/project';
+import { runTool, type ExtractedRegion, type FillPreview, type FillSettings, type ProjectInfo, type RegionsEdit, type RegionsResult } from '../../api/project';
 import { openProject } from '../../state/actions';
 import { showName } from '../../state/hub';
 import { refreshProjectInfo } from '../../state/projectAssets';
@@ -34,6 +34,9 @@ import { Field, Img, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, S
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const FALLBACK = ['#ff4a52', '#3cc8ff', '#3ee08f', '#ffb02e', '#b48cff', '#ff7ad9', '#7af0ff', '#d4ff4a'];
+// "Largest hole" slider: 0..MAX on a log scale from 0.001 % to 10 % of the canvas; MAX = no limit.
+const HOLE_CAP_MAX = 100;
+const holeCapFraction = (t: number) => (t >= HOLE_CAP_MAX ? null : 1e-5 * 10 ** ((t / HOLE_CAP_MAX) * 4));
 
 export function RegionsStep({ info }: { info: ProjectInfo }) {
   const project = info.project;
@@ -86,7 +89,12 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
 
   /** Runs one edit on the run; `follow` says what the ids and labels become,
    *  given how many regions it added (a merge or a remove: below zero). */
-  const editRegions = async (op: string, masks: string[], follow: (added: number) => { ids: string[]; labels: string[] }) => {
+  const editRegions = async (
+    op: string,
+    masks: string[],
+    follow: (added: number) => { ids: string[]; labels: string[] },
+    extra: Record<string, unknown> = {}
+  ) => {
     if (!d.result) return;
     setBusy('edit');
     setErr(null);
@@ -97,6 +105,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
         op,
         masks,
         ...(surface ? { surface_image: surface } : {}),
+        ...extra,
         project,
       });
       if (!r.changed) {
@@ -121,7 +130,8 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
   const without = (i: number) => () => ({ ids: d.ids.filter((_, j) => j !== i), labels: d.labels.filter((_, j) => j !== i) });
   const mergeInto = (source: number, target: number) =>
     editRegions('merge', [regions[target].region_mask, regions[source].region_mask], without(source));
-  const fillHoles = (i: number) => editRegions('fill_holes', [regions[i].region_mask], () => ({ ids: d.ids, labels: d.labels }));
+  const fillHoles = (i: number, settings: FillSettings) =>
+    editRegions('fill_holes', [regions[i].region_mask], () => ({ ids: d.ids, labels: d.labels }), settings);
   const removeRegion = (i: number) => editRegions('remove', [regions[i].region_mask], without(i));
   // The biggest piece keeps the id and label; the others get id_2, id_3…
   const splitRegion = (i: number) =>
@@ -365,7 +375,10 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                         disabled={!!busy}
                         onHover={setHover}
                         onMerge={(target) => mergeInto(i, target)}
-                        onFill={() => fillHoles(i)}
+                        project={project}
+                        regionsDir={d.result!.regions_dir}
+                        surface={surface}
+                        onFill={(settings) => fillHoles(i, settings)}
                         onSplit={() => splitRegion(i)}
                       />
                     </div>
@@ -484,6 +497,9 @@ function RegionActions({
   disabled,
   onHover,
   onMerge,
+  project,
+  regionsDir,
+  surface,
   onFill,
   onSplit,
 }: {
@@ -494,11 +510,16 @@ function RegionActions({
   disabled: boolean;
   onHover: (i: number | null) => void;
   onMerge: (target: number) => void;
-  onFill: () => void;
+  project: string;
+  regionsDir: string;
+  surface: string | null;
+  onFill: (settings: FillSettings) => void;
   onSplit: () => void;
 }) {
   const [menu, setMenu] = useState(false);
+  const [fillOpen, setFillOpen] = useState(false);
   const anchor = useRef<HTMLSpanElement | null>(null);
+  const fillAnchor = useRef<HTMLSpanElement | null>(null);
   return (
     <div className="flex items-center gap-1">
       <span ref={anchor} className="inline-flex">
@@ -506,12 +527,28 @@ function RegionActions({
           Merge into ▾
         </Btn>
       </span>
-      <Btn size="xs" disabled={disabled} onClick={onFill} title="Fill the gaps this region surrounds. Never takes pixels from another region">
-        Fill holes
-      </Btn>
+      <span ref={fillAnchor} className="inline-flex">
+        <Btn size="xs" disabled={disabled} onClick={() => setFillOpen((o) => !o)} title="Fill the gaps this region surrounds, with a preview first. Never takes pixels from another region">
+          Fill holes
+        </Btn>
+      </span>
       <Btn size="xs" disabled={disabled} onClick={onSplit} title="Make each disconnected piece of this region its own region">
         Split
       </Btn>
+      {fillOpen && (
+        <FillPopover
+          anchor={fillAnchor.current}
+          mask={regions[index].region_mask}
+          project={project}
+          regionsDir={regionsDir}
+          surface={surface}
+          onClose={() => setFillOpen(false)}
+          onFill={(settings) => {
+            setFillOpen(false);
+            onFill(settings);
+          }}
+        />
+      )}
       {menu && (
         <Popover
           anchor={anchor.current}
@@ -544,6 +581,119 @@ function RegionActions({
         </Popover>
       )}
     </div>
+  );
+}
+
+/** Fill holes, previewed: two dials and what they would add, in white, before
+ *  anything changes. The hole a default fill misses usually leaks out through a
+ *  crack; Seal gaps closes it. Largest hole keeps a window's panes open. */
+function FillPopover({
+  anchor,
+  mask,
+  project,
+  regionsDir,
+  surface,
+  onClose,
+  onFill,
+}: {
+  anchor: HTMLElement | null;
+  mask: string;
+  project: string;
+  regionsDir: string;
+  surface: string | null;
+  onClose: () => void;
+  onFill: (settings: FillSettings) => void;
+}) {
+  const [sealGap, setSealGap] = useState(0);
+  const [cap, setCap] = useState(HOLE_CAP_MAX);
+  const [preview, setPreview] = useState<FillPreview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const settings: FillSettings = { seal_gap: sealGap, max_hole_fraction: holeCapFraction(cap) };
+
+  useEffect(() => {
+    let dead = false;
+    setLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const r = await runTool<FillPreview>('preview_fill_holes', {
+          regions_dir: regionsDir,
+          mask,
+          ...(surface ? { surface_image: surface } : {}),
+          ...settings,
+          project,
+        });
+        if (dead) return;
+        setPreview(r);
+        setErr(null);
+      } catch (e) {
+        if (!dead) setErr(String(e));
+      } finally {
+        if (!dead) setLoading(false);
+      }
+    }, 120);
+    return () => {
+      dead = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [regionsDir, mask, surface, project, sealGap, cap]);
+
+  const added = preview?.added_fraction ?? 0;
+  return (
+    <Popover anchor={anchor} width={340} onClose={onClose}>
+      <div className="flex flex-col gap-2">
+        <div className="h-[260px] rounded border border-line bg-black flex items-center justify-center overflow-hidden">
+          {preview && <img src={preview.image} alt="" className={'max-w-full max-h-full object-contain ' + (loading ? 'opacity-60' : '')} />}
+        </div>
+        <Slider
+          label="Seal gaps"
+          value={sealGap}
+          min={0}
+          max={60}
+          step={2}
+          def={0}
+          format={(v) => (v ? `${v} px` : 'off')}
+          onChange={setSealGap}
+          hint="First close cracks up to this wide. A hole joined to the outside by a crack doesn't count as a hole until it's sealed"
+        />
+        <Slider
+          label="Largest hole"
+          value={cap}
+          min={0}
+          max={HOLE_CAP_MAX}
+          step={1}
+          def={HOLE_CAP_MAX}
+          format={(t) => {
+            const f = holeCapFraction(t);
+            return f == null ? 'no limit' : `${(f * 100).toPrecision(2)} %`;
+          }}
+          onChange={setCap}
+          hint="Leave holes bigger than this share of the canvas open, like a window's panes when only the specks should go"
+        />
+        {err ? (
+          <span className="text-[11px] text-bad break-words">{err}</span>
+        ) : (
+          <span className="text-[11px] text-fg3">
+            {!preview
+              ? 'Looking for holes…'
+              : added > 0
+              ? `Adds ${added * 100 < 0.01 ? '< 0.01' : (added * 100).toFixed(2)} % of the canvas, in white.`
+              : sealGap
+              ? 'Nothing to fill at these settings.'
+              : 'Nothing to fill. If a hole leaks out through a crack, raise Seal gaps.'}
+          </span>
+        )}
+        <div className="flex justify-end gap-1">
+          <Btn size="xs" tone="ghost" onClick={onClose}>
+            Cancel
+          </Btn>
+          <Btn size="xs" disabled={loading || !!err || added <= 0} onClick={() => onFill(settings)}>
+            Fill
+          </Btn>
+        </div>
+      </div>
+    </Popover>
   );
 }
 

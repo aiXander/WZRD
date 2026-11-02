@@ -11,6 +11,7 @@ tool when, recipes, prompt formulas — lives in the skills (`skills/`).
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 from pathlib import Path
 from shutil import copyfile
@@ -314,6 +315,8 @@ async def edit_regions(
     op: Literal["merge", "fill_holes", "split", "remove", "restore"],
     masks: list[str],
     surface_image: Optional[str] = None,
+    seal_gap: int = 0,
+    max_hole_fraction: Optional[float] = None,
     ctx: Optional[Context] = None,
 ) -> dict:
     """Fix the regions of one extract_color_regions run by hand. Returns the run's regions, as that tool does, plus `changed`.
@@ -323,9 +326,11 @@ async def edit_regions(
 
     Args:
         regions_dir: The run's folder (`regions_dir` from extract_color_regions).
-        op: `merge` (masks = target, then the regions it takes in), `fill_holes` (one mask), `split` (one mask, into its disconnected pieces, biggest first, in its place), `remove` (the masks to drop), `restore` (all the masks of an earlier state, in order).
+        op: `merge` (masks = target, then the regions it takes in), `fill_holes` (one mask; see seal_gap, max_hole_fraction), `split` (one mask, into its disconnected pieces, biggest first, in its place), `remove` (the masks to drop), `restore` (all the masks of an earlier state, in order).
         masks: Region mask paths of this run.
         surface_image: The surface to recut the edited regions' surface crops from.
+        seal_gap: `fill_holes`: first close cracks up to this many pixels wide, so a hole leaking through one counts.
+        max_hole_fraction: `fill_holes`: leave holes bigger than this share of the canvas open.
     """
     from wzrd.islands import edit_regions as _edit_regions
 
@@ -333,8 +338,35 @@ async def edit_regions(
     size = project.canvas()
     if size and surface:
         _check_canvas_image(surface, size, "surface_image")
-    regions, changed = await asyncio.to_thread(_edit_regions, regions_dir, op, masks, surface=surface)
+    regions, changed = await asyncio.to_thread(
+        _edit_regions, regions_dir, op, masks, surface=surface, seal_gap=seal_gap, max_hole_fraction=max_hole_fraction
+    )
     return {**_published_regions(regions, Path(regions_dir)), "changed": changed}
+
+
+@tool(title="Preview a hole fill", tags={"regions"}, read_only=True, project_arg=True, app_only=True)
+async def preview_fill_holes(
+    regions_dir: str,
+    mask: str,
+    surface_image: Optional[str] = None,
+    seal_gap: int = 0,
+    max_hole_fraction: Optional[float] = None,
+    ctx: Optional[Context] = None,
+) -> dict:
+    """What edit_regions `fill_holes` with these settings would add; writes nothing. Returns `added_fraction` (share of the canvas) and `image` (a JPEG data URL cut to the region, additions in white).
+
+    Args:
+        regions_dir: The run's folder (`regions_dir` from extract_color_regions).
+        mask: The region's mask path.
+        surface_image: The surface to draw it on.
+        seal_gap: As in edit_regions.
+        max_hole_fraction: As in edit_regions.
+    """
+    from wzrd.islands import preview_fill_holes as _preview
+
+    surface = await resolve_input_async(surface_image, suffix=".png") if surface_image else None
+    added, jpeg = await asyncio.to_thread(_preview, regions_dir, mask, surface, seal_gap, max_hole_fraction)
+    return {"added_fraction": added, "image": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}
 
 
 # ---------------------------------------------------------------------------

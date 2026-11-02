@@ -108,7 +108,7 @@ export type EffectInput = {
   widget?: string | null;
   /** Inspector hints from the descriptor: a named dropdown, a heading above this
    *  dial, or only show it while another dial has one of these values. */
-  ui?: { options?: string[]; section?: string; show_when?: Record<string, number[]> } | null;
+  ui?: { options?: string[]; section?: string; show_when?: Record<string, number[]>; needs?: 'both_photos' } | null;
 };
 /** The cost cue: an effect judged alone. Absent until it has been measured. */
 export type CostBand = 'green' | 'yellow' | 'orange' | 'red';

@@ -46,7 +46,7 @@ that is done when its gate passes headlessly, then a UI one built on it.
 | 0 `#import` | T0 (ENG + FX) | — | 4, 6 |
 | 1 Library | T1a (PY + FX), T1b (APP) | T0 | 4, 6 |
 | 2 Chains / feedback / post | T2a (ENG), T2b (ENG), T2c (APP) | T0; T2c needs T1b | 4, 6 |
-| 3 TAKE transitions | T3a (ENG), T3b (APP) | T2a (`kind` field) | 4, 6 |
+| 3 TAKE transitions | T3a (ENG), T3b (APP) | T0 (`kind` field) | 4, 6 |
 | 4 In-app generation | moved to [studio-content-library.md](studio-content-library.md) | — | 0–3 |
 | 5 Site room | T5 (APP) | studio hub `/api` (H1/A1) | 0–3 |
 | 6 Booth hardening | MIDI (APP), T6 (ENG) | — | anything |
@@ -78,8 +78,8 @@ phase makes it a real library.
   re-cut T1a's import tool against the shared folder.
 - **Library entry** = the project-local effect format (`shader.wgsl` +
   `descriptor.json`) plus `preview.jpg` (the probe thumbnail the engine
-  already renders) and descriptor additions: `kind` (source / filter /
-  transition, roadmap §5.15), `tags`, a one-line `about`.
+  already renders) and descriptor additions: `kind` (only to mark a transition,
+  roadmap §5.17; source vs filter stays derived, §5.15), `tags`, a one-line `about`.
 
 **T1a (PY + FX):** MCP tools `list_library_effects` (compact table, filter
 by kind/tag), `save_effect_to_library(name)`, `import_effect(name)`; skill
@@ -95,11 +95,9 @@ project in < 1 min, by drag or by the agent.
 
 ## Phase 2 — effect chains, feedback, post
 
-**T2a (ENG):** roadmap **§5.15** per-binding chains (`sample_prev`,
-per-stage `@bypass`), including re-cutting the gig's clip effects as
-filters (the §5.15 migration note). Decide the execution model — (a)
-pooled intermediate textures vs (b) compile-time fusion — at the start;
-the roadmap leans (a). **T2b (ENG):** **§5.16** feedback texture + the
+**T2a (ENG):** what's left of roadmap **§5.15** chains (the engine's `stages`
+landed: pooled textures, model (a)): per-stage `@bypass` and what a clip click
+replaces under a filter stage. **T2b (ENG):** **§5.16** feedback texture + the
 consumed `post` chain clipped to the region union. **T2c (APP):** the layer
 inspector's effect cards become a vertical **stack** — add from library,
 drag to reorder, bypass per card, dials per card; a post strip in Perform

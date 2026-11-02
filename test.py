@@ -83,6 +83,21 @@ def test_region_edits():
     assert not filled[10, 50], "the sky isn't a hole, though it touches the wall and the edge"
     assert not filled[45, 115], "a fill must not take a pixel another region holds"
 
+    # A hole leaking to the sky through a crack: one patch with the sky, so no hole, until sealed.
+    cracked = wall.copy()
+    cracked[0:30, :] = 0
+    cracked[30:50, 44:47] = 0  # 3 px crack from the sky down to the closed hole
+    unsealed = islands.fill_region_holes(cracked, neighbour)
+    assert not unsealed[55, 45] and not unsealed[40, 45], "a leaking hole isn't a hole by default"
+    sealed = islands.fill_region_holes(cracked, neighbour, seal_gap=4)
+    assert sealed[55, 45] and sealed[40, 45], "seal_gap should close the crack and fill the hole behind it"
+    assert not sealed[10, 50] and not sealed[45, 115], "sealing must not flood the sky or take a neighbour's pixel"
+    # The cap: the 100 px hole is 0.5 % of this canvas, the 100 px bite too; a bigger hole next to them isn't.
+    capped_in = wall.copy()
+    capped_in[80:95, 40:70] = 0  # 450 px
+    capped = islands.fill_region_holes(capped_in, neighbour, max_hole_fraction=0.01)
+    assert capped[55, 45] and not capped[85, 50], "the cap fills the small hole and leaves the big one open"
+
     os.makedirs(run, exist_ok=True)
     regions = [islands._write_region(m, i + 1, c, Path(run), None, 512, True)
                for i, (m, c) in enumerate(((wall, "ff0000"), (neighbour, "0000ff"), (island, "00ff00")))]

@@ -262,13 +262,13 @@ not "fix" it to alpha blending.
 | `gpu_timing.rs` | §2.9 PM2 `GpuTimer`: per-slot timestamp query sets, the 4-slot resolve/readback ring (resolve in the *next* frame's main encoder, `map_async`, collect when the callback fired), sampling stride, per-submit span + pass-charging math (`collect_frame`). Its tests include a real-device round trip and the `Rig` the `perf_overhead` measurement drives. |
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |
 | `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames, overhead-calibrated full-res p95 prediction, pessimistic driver values), three-band verdict + JPEG thumbnail. |
-| `compositor.rs` | `PassPlan` — scene → ordered layer passes; per-frame `tick(&mut)` (driver eval → uniforms, §5.2 pick re-rolls via `active` flags); `record_and_submit()` (present path), `render_offscreen()` (occluded path), `driver_rows()` (telemetry snapshot). Owns the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
+| `compositor.rs` | `PassPlan` — scene → ordered layer passes, a layer's `stages` first (`encode_stages`, §2.1); per-frame `tick(&mut)` (driver eval → uniforms, §5.2 pick re-rolls via `active` flags); `record_and_submit()` (present path), `render_offscreen()` (occluded path), `driver_rows()` (telemetry snapshot). Owns the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
 | `clip_envelope.rs` | `clip.energy`'s per-file brightness + warmth curves: scanned once on a background thread from the frames' BC blocks' endpoint colours (a 600-frame 1080p clip took 0.3 s), cached for the process, read as a table lookup at the source layer's playhead (`PassPlan::tick`, which leaves the value in the driver's cell because playheads are per plan). So it can't drift from the layer it follows, and it keeps moving while that layer is muted. A clip with no curve yet, or nothing on the target, reads 0. Level is normalized to the clip's own 97th-percentile peak. Trap: a full-clip loop's playhead is raw and keeps counting past the clip's end, so anything reading it must wrap. |
 | `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset/feature`, `ui.slider`, `clip.energy`; `SliderBank` (live knob values, written by `param.set`); `Masters` (§5.4 operator globals: brightness/speed/saturation/audioListen, atomics written inline by `master.set`); `Crossfade` (§5.4 engine-wide crossfade-time master — default promote fade in seconds, 0–30 s); `RateGate` (the native preview's rate, §2.5); `ParamOverrides` (§5.5 per-layer scalar override table); `Transport` (BPM clock — integrates `time += dt·speed` per frame so the speed master bends time instead of jumping it); `PickRate` (§5.2 transport-locked pick cadence). |
 | `session.rs` | §5.3 session sidecar: `SessionFile` load/save (atomic temp+rename), `session_path` (`session.json` next to the scene), the shared dirty stamp the debounced write keys off. |
 | `effects.rs` | Effect registry: built-ins (`tint`, `hueCycle`, `flash`, `wobble`, `videoClip`), project-local + inline WGSL, mtime-based rescan; the `image` input slot + the C5 `ImageParam` parse (§2.4). |
 | `dxv.rs` | DXV3 DXT1 frame → raw BC1 blocks (no new crates). A port of FFmpeg's `dxv.c`, so this one file stays LGPL 2.1+ with its attribution: if WZRD ever goes closed-source, rewrite this file alone against its tests. Layout rule and traps: §2.4. |
-| `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`) or a clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), `decode_frame` routing HAP / DXV, per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
+| `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`), a chain stage's output (§2.1) or a clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), `decode_frame` routing HAP / DXV, per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
 | `scene.rs` | `scene.json` parser + selector resolution. |
 | `feather.rs` | Edge fade (§2.2): atlas slice layout, the fade ramp, the background bake. |
 | `pack.rs` | Pack loader; per-slice uv geometry (`RegionGeom`) from the manifest or the mask bytes (§5.2); §2.2 identity sidecar (`IdentityFile` lenient load/merge, strict `apply_identity_delta`, atomic `save_identity`). |
@@ -473,6 +473,41 @@ input, so editing a group moves its box: clips already rendered for it no
 longer line up (accepted, re-render). Pinned by
 `a_merged_clip_shows_one_image_across_the_union` (bit-identical to the clip on
 the whole canvas when the box is the canvas).
+
+**`stages`: what a layer's effect reads (§5.15's first slice).** A layer may carry
+`"stages": [{ "id", "effect", "params" }, …]`. Each stage renders offscreen and its
+output is the next one's `image`, ending in the layer's own `effect`, which is the last
+stage and the only one that lights the wall; a scene `image` on a fed effect is ignored.
+A stage is an effect, so a generator is the usual first one. Why this shape and how it
+runs:
+
+- **The layer's `effect` + `params` stay top level**, not `effect: [...]` as the roadmap
+  first sketched: every reader (UI, MCP, probe, TAKE diff) keeps seeing a normal layer,
+  no scene migrates, and an old engine just ignores the field (and draws the effect dark).
+- **Stage ids share the layer id space**, unique across the scene
+  (`stage_ids_are_unique_across_layers_and_stages`), and each stage's passes use its id
+  as their layer id: `param.set`, `live.setParam`, pins, the session sidecar and `drivers`
+  telemetry all work unchanged, and a generator's pins stay with its slot (`gen_<id>`)
+  whether it plays as a layer or a stage.
+- **One pass, one surface:** a stage renders once per plan into a canvas-sized
+  `Rgba16Float` texture (`ImageSource::stage_output`, `ImageEncoding::Premultiplied`), over
+  the layer's whole box (merged identity, scissored to `box_scissor`), with a white
+  one-slice mask bound instead of the atlas, so masks cut only once, at the last effect.
+  So "each" and "random" don't reach a stage: every member reads one source.
+  Pinned by `a_stage_feeds_the_layers_effect`.
+- **Runs on demand:** `tick` walks stages last to first and a stage runs only if its
+  reader draws, so a muted or picked-out layer costs nothing upstream. Stage passes sort
+  first in `layer_passes` (`z = i32::MIN`) and `encode_stages` runs after uploads, before
+  the composite; `draw_passes` never admits them. GPU pass `stages`, bench `stage-source`.
+- **Output handed on through `Carry::Replace`** like a clip stream, so a scene edit
+  allocates nothing (`stages_run_only_for_a_reader_and_through_a_fade`).
+- **Fades:** a stage has no fade of its own. Its output is an image path
+  (`stage:<id>`), so changing source is an ordinary clip fade on the reader. The outgoing
+  stage keeps moving for the fade on a `stages_only` `RetiringLayers` plan, which draws
+  nothing into the composite. A stage in the middle of a chain changing cuts.
+
+Not built yet: per-stage `@bypass` and the stack UI (roadmap §5.15). `layerRef` stays unbuilt:
+it would use this same texture path.
 
 **Timed/authored cues are external in v1 (v1 §3.7).** The driver bus is
 signal-driven (reactive). Repeatable narrative timing — "at bar 128 start the
@@ -733,6 +768,14 @@ touching it:
   - a removed layer: keeps drawing on a small plan of its own
     (`RetiringLayers`, built from the scene it left, so its drivers and clips
     run untouched) while its output fades out.
+- **`sample_image_alt(uv)` (the pack's second photo):** a layer on a
+  `"default": "surface"` image with no scene `image` param, in a pack with both
+  photos, reads the lit crop through `sample_image` and the darkened surface
+  through this, whole canvas, raised to the lit crop's mean brightness. It borrows
+  the fade's slot (binding 6, `image_from_meta` = bound, level) instead of a new
+  binding, so no other effect pays for it, and `image_alt_bound()` is false during a
+  fade of that layer's image. One texture, shared by both legs: decoded once on the
+  render thread (`GpuContext::load_surface_alt`, keyed by path + mtime).
 
   All three share one set of weights, so a clip and a shader clip crossfade
   alike. Modes by persisted index: 0 alpha, 1 add, 2 luma (new ones go at the
@@ -757,7 +800,10 @@ touching it:
 - **Colour:** stills, DXV and plain HAP/HAP Alpha use sRGB texture formats
   (decode to linear on sample); HAP Q's scaled YCoCg sits in a non-sRGB
   BC3 texture and `sample_image` converts + sRGB-decodes. Measured against
-  the PNG path: all three within ~1/255.
+  the PNG path: all three within ~1/255. A chain stage's output (§2.1) is already
+  linear and premultiplied, and `sample_image` raises its alpha to its brightest
+  channel: a generator may return light with alpha 0, which an effect reading alpha
+  would take for nothing.
 - **A clip binds only while current:** `ImageSource::open` decodes the
   *playhead* frame synchronously into staging slot 0, and the stream's
   first `encode_upload` (which precedes every composite that samples it)
@@ -1419,7 +1465,8 @@ budget — the engine doesn't know the projector's refresh; CPU-only when
 - **GPU passes (PM2, `gpu_timing.rs`).** `perf.gpu = {every, frames,
   skipped, total: {p50,p95,max}, passes: {<pass>: {p50,p95,max,n}}}` — passes
   `warp_bake`, `composite.live`, `composite.design`, `final`, `preview`, `photo_bake`,
-  `probe` (`perf::GpuPass`), listed only if they ran in the window (~10 s of
+  `stages` (first leg running any), `probe` (`perf::GpuPass`; `GpuFrame::ran` is a u8, so a
+  ninth pass means widening it), listed only if they ran in the window (~10 s of
   samples). How it stays zero-impact, and why each choice:
   - **Sampled, 1 frame in 30 by default** (`--gpu-timing N`, Tauri host
     `WZRD_GPU_TIMING`; `0` = off, `1` = every frame). A timed frame costs the
@@ -1588,6 +1635,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `preview-clips` | `clips-7` + a `preview` subscriber: a clip-drawing design leg stays per-frame, **stale = 0**, JPEG ≈ 15 Hz | paced |
 | `prepare-preview` | smoke + the Design room's offscreen slot on the wall photo, dark↔lit at 0.5: no `photo_bake` after warmup, `preview` at a plain photo's cost | uncapped |
 | `studio-preview` | `clips-7` on LIVE + the Studio monitor (offscreen 960×540 slot, `file: true`) playing an 8th 1080p HAP clip via `preview.file`: LIVE 60 fps, **stale = 0**, no design leg | paced |
+| `stage-source` | one full-canvas chain stage read back by the layer's effect: the price of a generator through an effect | uncapped |
 | `knob-latency` | `param.set` at 100 Hz → knob→submit p95 | paced |
 | `capacity-clips`, `capacity-clips-dxv` | info only: largest N clip layers (HAP, DXV) with headroom ≥ 0 and no stale | uncapped |
 
@@ -1881,7 +1929,7 @@ Ranked; none currently show-stopping at 5–20 regions.
    overrides persist across restarts. "Write knobs back into scene.json"
    remains a separate explicit authoring action, never implicit.
 6. **`post` layers and `layerRef` (D5 slow path) are parsed but not
-   implemented.** Deferred until a real scene needs cross-layer sampling.
+   implemented** (a layer's own `stages` are, §2.1). Deferred until a real scene needs cross-layer sampling.
    When it lands (v1 §3.6): a consuming layer samples an earlier layer's
    slow-path FBO as a `sampler2D`; forward references in z-order are rejected
    at load. v1 collapses *pass order* (produce-before-consume) and *blend

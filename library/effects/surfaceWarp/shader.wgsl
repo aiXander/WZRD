@@ -2,9 +2,10 @@
 // so the wall itself seems to move. Library effect. Audio: `play` does it.
 //
 // The photo binds by itself (`"default": "surface"` in the descriptor: the pack's
-// lit crop, whole canvas, frame for frame with the wall). An `image` param in the
-// scene overrides it (the inspector's Dark, or a clip via an agent); on a clip set
-// `compensate` to 0, it only means something against a photo of the wall.
+// lit crop, whole canvas, frame for frame with the wall, and its darkened surface
+// for `lit_dark` when the pack has both). An `image` param in the scene overrides it
+// (a clip via an agent); on a clip set `compensate` to 0, it only means something
+// against a photo of the wall.
 //
 // What sells it is `compensate`. A wall lit by a projector shows reflectance ×
 // light, and the lit photo *is* that reflectance (the wall under white light).
@@ -13,6 +14,12 @@
 // Projecting warped ÷ rest cancels the real detail wherever the projector has the
 // headroom, leaving only the moved one: at rest that ratio is a flat flood, and any
 // visible detail comes from the warp alone.
+//
+// `wall_colour` decides what colour that flood is. Dividing per channel also cancels
+// the wall's colour, so the light is white with complementary fringes wherever the
+// photo's colour isn't the wall's. Dividing by brightness alone (the photo's largest
+// channel, so the flood stays in range) cancels the same detail and leaves the light
+// in the wall's own colours, which is what `saturation` and `hue` then act on.
 //
 // One signal (`play`) moves one displacement field (`warp`). The field is in
 // aspect-correct canvas-height units, so `amount` is roughly the peak travel as a
@@ -26,13 +33,19 @@ fn fx_in(uv: vec2<f32>) -> vec4<f32> {
 
 const TAU: f32 = 6.2831853;
 
+// The photo at `dark` between lit (0) and dark (1), or the only one there is.
 // Mirror-repeats inside the image's box, so a warp never pulls in a black seam.
-fn read_base(uv: vec2<f32>) -> vec3<f32> {
+fn read_base(uv: vec2<f32>, dark: f32) -> vec3<f32> {
     let b = layer.image_box;
     let size = max(b.zw - b.xy, vec2<f32>(1e-6));
     let l = (uv - b.xy) / size;
     let m = 1.0 - abs(fract(l * 0.5) * 2.0 - 1.0);
-    return fx_in(b.xy + m * size).rgb;
+    let at = b.xy + m * size;
+    let lit = fx_in(at).rgb;
+    if (dark <= 0.0 || !image_alt_bound()) {
+        return lit;
+    }
+    return mix(lit, sample_image_alt(at).rgb, dark);
 }
 
 fn luma(c: vec3<f32>) -> f32 {
@@ -241,22 +254,55 @@ fn field(warp: i32, p: vec2<f32>, pl: Play, amount: f32, scale: f32, fh: f32, n:
 
 // Luma with the photo's grain gone. Parallax turns luma into travel, so per-pixel
 // noise would scatter the pixels.
-fn blurred_luma(uv: vec2<f32>, aspect: f32) -> f32 {
+fn blurred_luma(uv: vec2<f32>, aspect: f32, dark: f32) -> f32 {
     var sum = 0.0;
     for (var i = 0; i < 8; i++) {
         let a = f32(i) * TAU / 8.0;
         let radius = 0.006 + 0.012 * f32(i & 1);
-        sum += luma(read_base(uv + vec2<f32>(cos(a) / aspect, sin(a)) * radius));
+        sum += luma(read_base(uv + vec2<f32>(cos(a) / aspect, sin(a)) * radius, dark));
     }
     return sum / 8.0;
 }
 
+// `edges`: the photo's outlines, amplified. An unsharp mask on brightness, multiplied
+// in so black stays black and the hue holds, and relative so a dark crack counts as
+// much as a bright one. Nothing extra is read at 0.
+fn amplify_edges(c: vec3<f32>, uv: vec2<f32>, aspect: f32, dark: f32, edges: f32) -> vec3<f32> {
+    if (edges <= 0.0) {
+        return c;
+    }
+    var sum = 0.0;
+    for (var i = 0; i < 6; i++) {
+        let a = f32(i) * TAU / 6.0;
+        let radius = 0.003 + 0.003 * f32(i & 1);
+        sum += luma(read_base(uv + vec2<f32>(cos(a) / aspect, sin(a)) * radius, dark));
+    }
+    let around = sum / 6.0;
+    let detail = (luma(c) - around) / max(around, 0.03);
+    return c * clamp(1.0 + edges * detail, 0.0, 4.0);
+}
+
+// A hue turn that keeps brightness (YIQ, as `hueShift`).
+fn rotate_hue(c: vec3<f32>, a: f32) -> vec3<f32> {
+    let y = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    let i = dot(c, vec3<f32>(0.596, -0.274, -0.322));
+    let q = dot(c, vec3<f32>(0.211, -0.523, 0.312));
+    let ca = cos(a);
+    let sa = sin(a);
+    let i2 = i * ca - q * sa;
+    let q2 = i * sa + q * ca;
+    return max(vec3<f32>(
+        y + 0.956 * i2 + 0.621 * q2,
+        y - 0.272 * i2 - 0.647 * q2,
+        y - 1.106 * i2 + 1.703 * q2,
+    ), vec3<f32>(0.0));
+}
+
 // The base's edit knobs, on the way out, so they shape what the wall receives.
-fn grade(c: vec3<f32>, contrast: f32, saturation: f32, black: f32, gain: f32) -> vec3<f32> {
-    let shaped = pow(max(c, vec3<f32>(0.0)), vec3<f32>(contrast));
+fn grade(c: vec3<f32>, contrast: f32, hue: f32, saturation: f32, black: f32, gain: f32) -> vec3<f32> {
+    let shaped = rotate_hue(pow(max(c, vec3<f32>(0.0)), vec3<f32>(contrast)), hue);
     let coloured = max(mix(vec3<f32>(luma(shaped)), shaped, saturation), vec3<f32>(0.0));
-    let tint = c_param(0u).rgb;
-    let lit = coloured * tint * tint * gain;
+    let lit = coloured * gain;
     return max(lit - vec3<f32>(black), vec3<f32>(0.0)) / max(1.0 - black, 0.05);
 }
 
@@ -273,13 +319,17 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let speed = f_param(10u);
     let band = i32(f_param(11u) + 0.5);
     let decay = f_param(12u);
-    let shade = f_param(13u);
-    let compensate = f_param(14u);
-    let rest_light = f_param(15u);
-    let contrast = f_param(16u);
-    let saturation = f_param(17u);
-    let black = f_param(18u);
-    let gain = f_param(19u);
+    let wall_colour = f_param(13u);
+    let dark = f_param(14u);
+    let compensate = f_param(15u);
+    let rest_light = f_param(16u);
+    let shade = f_param(17u);
+    let edges = f_param(18u);
+    let hue = f_param(19u) / 360.0 * TAU;
+    let saturation = f_param(20u);
+    let contrast = f_param(21u);
+    let black = f_param(22u);
+    let gain = f_param(23u);
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
     let pl = play_signal(mode, speed, band, decay, region_seed() * stagger);
@@ -294,11 +344,10 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let fh = size.y;
     let p = (uv - (frame.xy + centre * size)) * vec2<f32>(aspect, 1.0);
 
-    let rest = read_base(uv);
-    let lum = luma(rest);
-    var depth_lum = lum;
+    let plain_rest = read_base(uv, dark);
+    var depth_lum = luma(plain_rest);
     if (warp == 10) {
-        depth_lum = blurred_luma(uv, aspect);
+        depth_lum = blurred_luma(uv, aspect, dark);
     }
     let raw = field(warp, p, pl, amount, scale, fh, vec2<f32>(cos(angle), sin(angle)), depth_lum);
 
@@ -317,20 +366,29 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let relief = clamp(1.0 - shade * hold * spread, 0.35, 2.0);
 
     let src = uv + raw * hold / vec2<f32>(aspect, 1.0);
-    var moved = read_base(src);
+    let rest = amplify_edges(plain_rest, uv, aspect, dark, edges);
+    var moved = amplify_edges(read_base(src, dark), src, aspect, dark, edges);
     // One region's warp never drags in what's outside it (sky behind a wall): those
     // reads stay at rest. Across regions moving as one surface it would cut seams.
     if (!together || region_count() == 1u) {
         moved = mix(rest, moved, sample_mask(src));
     }
 
-    // warped ÷ rest, per channel, with a floor tied to luma so a saturated wall
-    // doesn't blow its weak channels up (and a void doesn't divide by nothing).
-    let floor_c = vec3<f32>(0.015 + 0.25 * lum);
-    let flat_rest = rest / max(rest, floor_c);
-    let flat_moved = moved / max(rest, floor_c);
-    let light = grade(mix(moved, flat_moved, compensate), contrast, saturation, black, gain) * relief;
-    let idle = grade(mix(rest, flat_rest, compensate), contrast, saturation, black, gain);
+    // What the wall is: always the lit crop if there is one, so at `lit_dark` 1 the
+    // wall ends up looking like the dark photo. Never with the edges, or dividing
+    // would cancel them. A floor tied to luma stops a saturated wall blowing up its
+    // weak channels (and a void dividing by nothing).
+    var wall = plain_rest;
+    if (dark > 0.0) {
+        wall = read_base(uv, 0.0);
+    }
+    let floor_c = vec3<f32>(0.015 + 0.25 * luma(wall));
+    let brightness = vec3<f32>(max(max(wall.r, wall.g), wall.b));
+    let divisor = max(mix(wall, brightness, wall_colour), floor_c);
+    let flat_rest = rest / divisor;
+    let flat_moved = moved / divisor;
+    let light = grade(mix(moved, flat_moved, compensate), contrast, hue, saturation, black, gain) * relief;
+    let idle = grade(mix(rest, flat_rest, compensate), contrast, hue, saturation, black, gain);
 
     // `rest_light` 0: only what the warp changed gets light (a still wall stays dark).
     // 1: the whole surface stays lit. Either way rolled off, never clipped, hue kept.

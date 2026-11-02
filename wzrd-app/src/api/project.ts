@@ -108,6 +108,10 @@ export type ExtractedRegion = {
 export type RegionsResult = { regions: ExtractedRegion[]; regions_dir: string; metadata_path: string | null };
 /** `edit_regions`: `changed` false = nothing to do (no holes, one piece). */
 export type RegionsEdit = RegionsResult & { changed: boolean };
+/** `preview_fill_holes`: `image` is a data URL cut to the region, additions in white. */
+export type FillPreview = { added_fraction: number; image: string };
+/** Settings of a `fill_holes` edit. */
+export type FillSettings = { seal_gap: number; max_hole_fraction: number | null };
 
 // ---------- prompt templates (contract P1) ----------
 

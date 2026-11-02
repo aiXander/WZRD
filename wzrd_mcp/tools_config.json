@@ -4,6 +4,7 @@
   "subtract_background_video": {"enabled": true, "timeout": 300},
   "extract_color_regions": {"enabled": true, "timeout": 120},
   "edit_regions": {"enabled": true, "timeout": 120},
+  "preview_fill_holes": {"enabled": true, "timeout": 30},
   "build_pack": {"enabled": true, "timeout": 120},
   "texture_flow": {"enabled": true, "timeout": 1500},
   "kling_v25_image_to_video": {"enabled": true, "timeout": 1500},

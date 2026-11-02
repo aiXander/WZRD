@@ -146,6 +146,12 @@ A generator in a deck is a slot `{"path": "generator:<id>", "generator": "<effec
 in the New section of the Generators tab, so tell the operator it's there, and
 leave it out of `upsert_layer` unless they asked to see it now.
 
+To run a generator through a clip effect, give the effect's layer `"stages":
+[{"id": "src", "effect": "<generator>", "params": {...}}]`: the effect reads it as its
+image. A stage renders once, unmasked, over the layer's whole box, so `region_seed()`
+is the same for every member, and "each" and "random" apply to the effect only. It costs
+the generator's frame time on top of the effect's.
+
 ## Writing a WGSL effect
 
 `upsert_effect(name, wgsl, descriptor, update=False)` (`update=True` for every write after the first) — the body implements
@@ -157,7 +163,7 @@ bpm, audio bands/onsets — already scaled by the operator's audio master),
 `region_count()`, `region_centroid()`, `region_bbox()` — add `region_seed()` to a
 phase to desync copies across regions. Descriptor:
 `{"inputs": [{"name": "rate", "type": "float", "default": 1.0, "min": 0, "max": 8}, {"name": "tint", "type": "color", "default": "#ffffff"}]}`;
-add `{"name": "image", "type": "image"}` for a clip effect (`"default": "surface"` reads the wall's own photo with no clip: library `surfaceWarp`), and follow the
+add `{"name": "image", "type": "image"}` for a clip effect (`"default": "surface"` reads the wall's own photo with no clip, and `sample_image_alt(uv)` its darkened version when `image_alt_bound()`: library `surfaceWarp`), and follow the
 library's conventions: read the clip through one `fx_in(uv)` helper, return
 colour × the `mask` argument × a `gain` dial, and black stays black (no light). Copy the nearest
 library effect as a starting point. The engine clips each pass to its region's

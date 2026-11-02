@@ -47,6 +47,7 @@ import {
   isDriver,
   layerTitle,
   layersOnGroup,
+  findLayerOrStage,
   parseScene,
   prettify,
   regionName,
@@ -474,7 +475,13 @@ export function toggleSolo(layer: string, exclusive = true) {
 function mutateLayer(id: string, fn: (b: Layer) => Layer | void) {
   commitSceneMutation((scene) => {
     const i = (scene.layers ?? []).findIndex((b: Layer) => b.id === id);
-    if (i >= 0) scene.layers[i] = fn(scene.layers[i]) ?? scene.layers[i];
+    if (i >= 0) {
+      scene.layers[i] = fn(scene.layers[i]) ?? scene.layers[i];
+    } else {
+      // A stage's dials: edited in place (`findLayerOrStage`), never replaced.
+      const stage = findLayerOrStage(scene, id);
+      if (stage) fn(stage as Layer);
+    }
     return scene;
   });
 }
@@ -677,14 +684,24 @@ export async function renameGroup(from: string, to: string): Promise<void> {
 }
 
 /** Delete a group (its regions stay). Refused while a layer on either leg names
- *  it; its deck clips move to Unassigned. Undo brings the group back. */
-export async function deleteGroup(id: string): Promise<void> {
+ *  it, with a one-click way through for the draft's; the wall's need a TAKE. Its
+ *  deck clips move to Unassigned. Undo brings the group back, then the layers
+ *  that went with it (a layer naming a missing group would be refused). */
+export async function deleteGroup(id: string, layersDeleted = 0): Promise<void> {
   const st = useStore.getState();
   const group = st.pack?.groups.find((g) => g.id === id);
   if (!group || groupOnLive(id)) return;
   const used = layersOnGroup(st.sceneJson, id);
   if (used.length) {
-    st.toast(`${prettify(id)} still has ${used.length} layer${used.length === 1 ? '' : 's'} — delete ${used.length === 1 ? 'it' : 'them'} from its row first`, 'warn');
+    st.toast(`${prettify(id)} still has ${used.length} layer${used.length === 1 ? '' : 's'} on it`, 'warn', {
+      action: {
+        label: 'Delete with its layers',
+        run: () => {
+          used.forEach(deleteLayer);
+          void deleteGroup(id, used.length);
+        },
+      },
+    });
     return;
   }
   await settleCommits(); // a layer just aimed away must reach the engine first
@@ -695,7 +712,10 @@ export async function deleteGroup(id: string): Promise<void> {
   now.toast(`Deleted group ${prettify(id)}`, 'info', {
     action: {
       label: 'Undo',
-      run: () => void writeGroups({ [id]: group.members }, 'Couldn’t restore the group', group.edge_fade ? { [id]: group.edge_fade } : undefined),
+      run: () =>
+        void writeGroups({ [id]: group.members }, 'Couldn’t restore the group', group.edge_fade ? { [id]: group.edge_fade } : undefined).then((ok) => {
+          if (ok) for (let i = 0; i < layersDeleted; i++) undoDeleteLayer();
+        }),
     },
   });
 }
@@ -931,7 +951,7 @@ function writeModParam(layer: string, param: string, fn: (prev: any) => any) {
   }
   const st = useStore.getState();
   const wall = parseScene(legSceneJson('live'));
-  const row = wall?.layers?.find((b: Layer) => b.id === layer);
+  const row = findLayerOrStage(wall, layer);
   if (!wall || !row) return;
   const next = fn(row.params?.[param]);
   if (next === undefined) return;
@@ -943,7 +963,7 @@ function writeModParam(layer: string, param: string, fn: (prev: any) => any) {
       void refreshLiveScene();
     });
   });
-  const draft = parseScene(st.sceneJson)?.layers?.find((b: Layer) => b.id === layer);
+  const draft = findLayerOrStage(parseScene(st.sceneJson), layer);
   if (draft && JSON.stringify(draft.effect) === JSON.stringify(row.effect)) {
     mutateLayer(layer, (b) => {
       b.params = { ...(b.params ?? {}), [param]: next };

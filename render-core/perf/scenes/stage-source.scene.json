@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "pack": "../../../test_results/layerpack/pack",
+  "transport": { "bpm": 120 },
+  "layers": [
+    {
+      "id": "fx",
+      "select": { "all": true, "merge": true },
+      "stages": [
+        { "id": "gen_bench", "effect": "hueCycle", "params": { "phase": { "driver": "clock.bars", "n": 4 } } }
+      ],
+      "effect": "videoClip",
+      "params": { "gain": 1.0 }
+    }
+  ]
+}

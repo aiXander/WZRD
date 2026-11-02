@@ -15,7 +15,7 @@
 // wall follows at TAKE, always.
 
 import { commitSceneMutation } from './sceneCommit';
-import { inputsFor, parseScene, selectForTarget, targetGroup, targetOfSelect, uniqueId, type Layer, type Scene } from './scene';
+import { findLayerOrStage, inputsFor, layersAndStages, parseScene, rowOfSelect, selectForTarget, targetGroup, targetOfSelect, uniqueId, type Layer, type Scene, type Stage } from './scene';
 import { useStore } from './store';
 
 /** A deck clip's own settings (the slot's `settings`, `decks.json`). Absent
@@ -63,8 +63,15 @@ const generatorPathOf = (layerId: string) => GENERATOR_PATH + layerId.slice(GENE
 
 /** The generator `target` plays in this scene, if any. */
 export function generatorOn(layers: Layer[], target: string): { path: string; effect: string } | null {
-  const b = layers.find((x) => isGeneratorLayer(x.id) && targetOfSelect(x.select) === target);
+  const b = layersAndStages(layers).find((x) => isGeneratorLayer(x.id) && rowOfSelect(x.select) === target);
   return b && typeof b.effect === 'string' ? { path: generatorPathOf(b.id), effect: b.effect } : null;
+}
+
+/** The effect behind a playing generator's slot path, in one leg's scene. */
+export function generatorEffect(sceneJson: string, path: string): string | null {
+  const id = generatorLayerId(path);
+  const effect = findLayerOrStage(parseScene(sceneJson), id)?.effect;
+  return typeof effect === 'string' ? effect : null;
 }
 
 /** Absolute form of a layer's `image.clip` (C5 paths may still be relative to
@@ -76,19 +83,19 @@ function absClip(clip: string): string {
 }
 
 /** The slot path a layer plays, or null: compare this to a slot's `path`. */
-function playedBy(b: Layer): string | null {
+function playedBy(b: Layer | Stage): string | null {
   if (isGeneratorLayer(b.id)) return generatorPathOf(b.id);
   const clip = b.params?.image?.clip;
   return typeof clip === 'string' ? absClip(clip) : null;
 }
 
-/** target → slot paths its layers play, in one leg's scene. Only layers aimed
- *  exactly at that target count (a plain group layer lights its members one by
- *  one, so it isn't "this row's clip"). */
+/** Row target → slot paths its layers play, in one leg's scene. A group layer
+ *  counts however its members light: anything throwing light from a row has to
+ *  show on that row and stop from its ■, or the wall has pixels no tile explains. */
 export function clipsByTarget(sceneJson: string): Record<string, string[]> {
   const out: Record<string, string[]> = {};
-  for (const b of parseScene(sceneJson)?.layers ?? []) {
-    const target = targetOfSelect(b.select);
+  for (const b of layersAndStages(parseScene(sceneJson)?.layers ?? [])) {
+    const target = rowOfSelect(b.select);
     const played = playedBy(b);
     if (target != null && played != null) (out[target] ??= []).push(played);
   }
@@ -119,15 +126,35 @@ function imageParam(clip: string, s: ClipSettings = {}): Record<string, unknown>
 function stopOn(s: Scene, target: string, path?: string) {
   const hit = (b: Layer) => {
     const played = playedBy(b);
-    return targetOfSelect(b.select) === target && played != null && (path == null || played === path);
+    return rowOfSelect(b.select) === target && played != null && (path == null || played === path);
   };
   s.layers = (s.layers ?? []).filter((b) => !(hit(b) && (b.effect === 'videoClip' || isGeneratorLayer(b.id))));
+  dropStagesOn(s, target, path);
   for (const b of s.layers) {
     if (hit(b)) {
       const { image: _drop, ...rest } = b.params!;
       b.params = rest;
     }
   }
+}
+
+/** Take a playing source off the stages of `target`'s layers; the effect stays. */
+function dropStagesOn(s: Scene, target: string, path?: string) {
+  for (const b of s.layers ?? []) {
+    if (!b.stages || rowOfSelect(b.select) !== target) continue;
+    b.stages = b.stages.filter((st) => {
+      const played = playedBy(st);
+      return !(played != null && (path == null || played === path));
+    });
+    if (!b.stages.length) delete b.stages;
+  }
+}
+
+/** An effect that processes a clip. A layer that reads the surface by itself isn't
+ *  a clip slot: a clip gets its own layer. */
+function takesClip(b: Layer): boolean {
+  const { catalog } = useStore.getState();
+  return inputsFor(b.effect, catalog).some((i) => i.type === 'image' && i.default == null);
 }
 
 /** Put a slot on `target`, replacing what the row played. Returns its layer id. */
@@ -145,19 +172,20 @@ function playOn(s: Scene, slot: Playable, target: string): string {
  */
 function playClipOn(s: Scene, { path, settings }: Playable, target: string): string {
   const { catalog } = useStore.getState();
-  // An effect that reads the surface by itself isn't a clip slot: a clip gets its own layer.
-  const hasImage = (b: Layer) => inputsFor(b.effect, catalog).some((i) => i.type === 'image' && i.default == null);
   // The row is a radio group: a clip replaces a generator too.
-  const layers = (s.layers ?? []).filter((b) => !(isGeneratorLayer(b.id) && targetOfSelect(b.select) === target));
+  const layers = (s.layers ?? []).filter((b) => !(isGeneratorLayer(b.id) && rowOfSelect(b.select) === target));
   s.layers = layers;
-  let layer = layers.find((b) => targetOfSelect(b.select) === target && hasImage(b));
-  // A clip effect on this group's row lighting its members one by one is dark,
-  // and no row clip can reach it. It takes this clip as one surface, rather than
-  // a second layer appearing beside it.
-  const group = targetGroup(target);
-  if (!layer && group != null) {
-    layer = layers.find((b) => b.select?.group === group && hasImage(b) && !b.params?.image?.clip);
-    if (layer) layer.select = selectForTarget(target);
+  dropStagesOn(s, target);
+  // What the row already plays is what this replaces, even on a layer lighting a
+  // group's members one by one, which keeps lighting them that way.
+  const onRow = layers.filter((b) => rowOfSelect(b.select) === target && takesClip(b));
+  const exact = (b: Layer) => targetOfSelect(b.select) === target;
+  let layer = onRow.find((b) => exact(b) && b.params?.image?.clip) ?? onRow.find((b) => b.params?.image?.clip) ?? onRow.find(exact);
+  // A clipless clip effect lighting a group's members one by one is dark. It takes
+  // this clip as one surface, rather than a second layer appearing beside it.
+  if (!layer && targetGroup(target) != null && onRow[0]) {
+    layer = onRow[0];
+    layer.select = selectForTarget(target);
   }
   if (layer) {
     const prev = layer.params?.image && typeof layer.params.image === 'object' ? layer.params.image : {};
@@ -186,21 +214,33 @@ function playClipOn(s: Scene, { path, settings }: Playable, target: string): str
   return id;
 }
 
-/** Add the generator's layer. Already running on another row, the same layer
- *  moves, current dials and all (the slot's copy trails them); else it starts
- *  from the dials the slot remembers. */
+/** Play a generator on a row. A clip effect there reads it (the generator becomes
+ *  that layer's stage, so the effect keeps working); with none it is a layer of its
+ *  own. Already running on another row, it moves, current dials and all (the slot's
+ *  copy trails them); else it starts from the dials the slot remembers. */
 function playGeneratorOn(s: Scene, slot: Playable, effect: string, target: string): string {
   const id = generatorLayerId(slot.path);
-  const running = s.layers?.find((b) => b.id === id);
+  const running = findLayerOrStage(s, id);
   stopOn(s, target);
   const layers = (s.layers ?? []).filter((b) => b.id !== id);
-  layers.push({
+  for (const b of layers) {
+    if (!b.stages?.some((st) => st.id === id)) continue;
+    b.stages = b.stages.filter((st) => st.id !== id);
+    if (!b.stages.length) delete b.stages;
+  }
+  s.layers = layers;
+  const source = {
     id,
-    select: selectForTarget(target),
     effect: running?.effect ?? effect,
     params: running?.params ?? structuredClone(slot.params ?? {}),
-  });
-  s.layers = layers;
+  };
+  const readers = layers.filter((b) => rowOfSelect(b.select) === target && b.effect !== 'videoClip' && !isGeneratorLayer(b.id) && takesClip(b));
+  const reader = readers.find((b) => targetOfSelect(b.select) === target) ?? readers[0];
+  if (reader) {
+    reader.stages = [source];
+    return reader.id;
+  }
+  layers.push({ ...source, select: selectForTarget(target) });
   return id;
 }
 
@@ -255,7 +295,7 @@ export function applyClipSettings(clip: string, target: string, settings: ClipSe
   if (!plays(target, clip)) return;
   commitSceneMutation((s: Scene) => {
     for (const b of s.layers ?? []) {
-      if (targetOfSelect(b.select) !== target || playedBy(b) !== clip) continue;
+      if (rowOfSelect(b.select) !== target || playedBy(b) !== clip) continue;
       b.params = {
         ...b.params,
         image: imageParam(clip, settings),

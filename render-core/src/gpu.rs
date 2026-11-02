@@ -212,9 +212,18 @@ impl LayerParamsGpu {
         self
     }
 
+    /// This pass reads the pack's other photo through `sample_image_alt`, raised by
+    /// `level`. It uses the fade's slot, so [`Self::with_fade`] takes it over for a
+    /// fade's length.
+    pub fn with_surface_alt(mut self, level: f32) -> Self {
+        self.image_from_meta = [1.0, level, 0.0, 0.0];
+        self
+    }
+
     /// This pass is mid clip fade: `from` is the outgoing image's rect +
     /// encoding (`None` = fading in from nothing).
     pub fn with_fade(mut self, from: Option<([f32; 4], ImageEncoding)>, mix: f32, mode: u32) -> Self {
+        self.image_from_meta = [0.0; 4];
         if let Some((image_box, encoding)) = from {
             self.image_from_box = image_box;
             self.image_from_meta = bound_image_meta(image_box, encoding);
@@ -239,6 +248,8 @@ pub enum ImageEncoding {
     Rgba,
     /// Scaled YCoCg in a non-sRGB BC3 texture (HAP Q).
     YCoCg,
+    /// Linear light, premultiplied: a chain stage's output.
+    Premultiplied,
 }
 
 impl ImageEncoding {
@@ -246,6 +257,7 @@ impl ImageEncoding {
         match self {
             ImageEncoding::Rgba => 0.0,
             ImageEncoding::YCoCg => 1.0,
+            ImageEncoding::Premultiplied => 2.0,
         }
     }
 }
@@ -416,6 +428,15 @@ impl PreviewExtraUniforms {
 /// The room photo's gain at dark ↔ lit 0, where the darkened surface should read
 /// as a dim room. It eases to 1 at the lit crop, geometrically like the bake.
 const ROOM_GAIN_DARK: f32 = 0.25;
+
+/// The opened darkened surface, with what says it's still the file on disk.
+struct SurfaceAlt {
+    path: std::path::PathBuf,
+    modified: Option<std::time::SystemTime>,
+    source: crate::video::ImageSource,
+    /// What raises it to the lit crop's average brightness.
+    level: f32,
+}
 
 /// The pack's bright crop (`surface_lit`) and the cached dark↔lit mix the
 /// preview shows: the mix is baked into `target` only when the amount changes,
@@ -792,6 +813,13 @@ pub struct GpuContext {
     /// transparent texture every pass without an image binds in slot 4.
     pub image_sampler: wgpu::Sampler,
     pub dummy_image_view: wgpu::TextureView,
+    /// A 1×1 white one-slice "atlas": a chain stage reads it as its mask, so a
+    /// generator paints its whole box and only the layer's last effect is cut to
+    /// the region. No shader or uniform pays for this.
+    white_mask_view: wgpu::TextureView,
+    /// The darkened surface behind `sample_image_alt`, opened by the first layer
+    /// that wants it and shared by every layer on both legs ([`Self::load_surface_alt`]).
+    surface_alt: Option<SurfaceAlt>,
 
     pub layer_bind_group_layout: wgpu::BindGroupLayout,
     pub layer_pipeline_layout: wgpu::PipelineLayout,
@@ -988,6 +1016,7 @@ impl GpuContext {
             ..Default::default()
         });
         let dummy_image_view = create_dummy_image(&device, &queue);
+        let white_mask_view = create_white_mask(&device, &queue);
 
         let layer_bind_group_layout = create_layer_bind_group_layout(&device);
         let layer_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1057,6 +1086,8 @@ impl GpuContext {
             mask_sampler,
             image_sampler,
             dummy_image_view,
+            white_mask_view,
+            surface_alt: None,
             layer_bind_group_layout,
             layer_pipeline_layout,
             pipeline_cache,
@@ -1067,6 +1098,28 @@ impl GpuContext {
             warp,
             warp_dummy_view,
         })
+    }
+
+    /// Make `dark` the photo behind `sample_image_alt` and return the level that
+    /// matches it to `lit`, decoding only if it isn't held already: plans rebuild on
+    /// every structural edit, and this runs on the render thread.
+    pub fn load_surface_alt(&mut self, dark: &std::path::Path, lit: &std::path::Path) -> Result<f32> {
+        let modified = std::fs::metadata(dark).and_then(|m| m.modified()).ok();
+        if let Some(held) = self.surface_alt.as_ref().filter(|a| a.path == dark && a.modified == modified) {
+            return Ok(held.level);
+        }
+        let source = crate::video::ImageSource::open(self, dark, 0.0, crate::video::ClipWindow::FULL)?;
+        let mean = |path: &std::path::Path| -> Result<f32> {
+            let rgba = image::open(path).with_context(|| format!("opening {}", path.display()))?.into_rgba8();
+            Ok(mean_linear_luma(rgba.as_raw()))
+        };
+        let level = (mean(lit)? / mean(dark)?.max(1e-4)).clamp(0.25, 32.0);
+        self.surface_alt = Some(SurfaceAlt { path: dark.to_path_buf(), modified, source, level });
+        Ok(level)
+    }
+
+    pub fn surface_alt_view(&self) -> Option<&wgpu::TextureView> {
+        self.surface_alt.as_ref().map(|a| a.source.view())
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -1236,6 +1289,7 @@ impl GpuContext {
             + self.final_buffer.size()
             + texture_bytes(&self.photo_texture)
             + self.photo_blend.as_ref().map_or(0, |b| texture_bytes(&b.lit) + texture_bytes(&b.target))
+            + self.surface_alt.as_ref().map_or(0, |a| a.source.gpu_bytes())
             + match &self.output {
                 Output::Window(_) => swapchain(&self.surface_config),
                 Output::Offscreen(o) => texture_bytes(&o.texture),
@@ -1963,13 +2017,36 @@ pub fn layer_bind_group(
     image: Option<&wgpu::TextureView>,
     image_from: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
+    bind_group_over(gpu, &gpu.mask_atlas_view, label, frame_state, layer_params, image, image_from)
+}
+
+/// [`layer_bind_group`] for a chain stage: its mask is white everywhere, at slice 0.
+pub fn stage_bind_group(
+    gpu: &GpuContext,
+    label: &str,
+    frame_state: wgpu::BufferBinding<'_>,
+    layer_params: wgpu::BufferBinding<'_>,
+    image: Option<&wgpu::TextureView>,
+) -> wgpu::BindGroup {
+    bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, None)
+}
+
+fn bind_group_over(
+    gpu: &GpuContext,
+    mask: &wgpu::TextureView,
+    label: &str,
+    frame_state: wgpu::BufferBinding<'_>,
+    layer_params: wgpu::BufferBinding<'_>,
+    image: Option<&wgpu::TextureView>,
+    image_from: Option<&wgpu::TextureView>,
+) -> wgpu::BindGroup {
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
         layout: &gpu.layer_bind_group_layout,
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(&gpu.mask_atlas_view),
+                resource: wgpu::BindingResource::TextureView(mask),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -2000,6 +2077,28 @@ pub fn layer_bind_group(
                 ),
             },
         ],
+    })
+}
+
+fn create_white_mask(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let texture = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("chain stage mask (1×1 white)"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &[255],
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
     })
 }
 

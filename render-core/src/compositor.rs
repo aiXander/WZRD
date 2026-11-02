@@ -8,9 +8,9 @@
 //! evaluate drivers, fill each drawing pass's slot of the plan's one
 //! uniform buffer (one `write_buffer` per leg), draw three verts per pass.
 //!
-//! Slow-path FBO routing (`layerRef`) is *not* implemented yet — Phase 3 was
-//! scoped to "a few effects so the surface works"; deferred per §3.6 once a
-//! real scene needs it.
+//! A layer's `stages` (roadmap §5.15) render offscreen first, each into a
+//! canvas-sized texture the next one reads as its `image`
+//! ([`PassPlan::encode_stages`]); only the layer's own effect reaches the composite.
 
 use anyhow::{anyhow, Result};
 
@@ -25,7 +25,7 @@ use crate::effects::{
     InlineEffectSpec, MAX_SCALAR_PARAMS,
 };
 use crate::gpu::{
-    layer_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
+    layer_bind_group, stage_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
     BUILTIN_PIPELINE_KEY,
 };
 use crate::video::{ClipWindow, ImageSource};
@@ -74,6 +74,13 @@ pub struct LayerPass {
     pub image: Option<(usize, [f32; 4], ImageEncoding)>,
     /// This pass's part in a clip fade on its layer.
     fade: Option<PassFade>,
+    /// It also reads the pack's other photo (`sample_image_alt`, [`layer_surface_alt`]),
+    /// raised by this level.
+    surface_alt: Option<f32>,
+    /// A chain stage: renders offscreen into this entry of `PassPlan::images`, one
+    /// pass over its layer's whole box, never into the composite. These sort first
+    /// in `layer_passes`, upstream first.
+    stage: Option<usize>,
     /// Pixel scissor `[x, y, w, h]` on the composite — the region's mask
     /// support, padded for the linear mask filter ([`region_scissor`]) —
     /// or `None` for a full-canvas pass (a [`Bounds::Canvas`] effect). A
@@ -302,6 +309,46 @@ pub struct PassPlan {
     leaving: Option<(f32, u32)>,
     /// What this plan was built from: what a removed layer plays out from.
     scene: SceneFile,
+    /// A [`RetiringLayers`] plan kept only for its stages: a layer that stays but
+    /// changed its source fades from a picture that must keep moving.
+    stages_only: bool,
+}
+
+/// One entry of a plan's flat run order: a stage or a layer's own effect.
+struct RunLayer {
+    spec: LayerSpec,
+    /// A stage: the layer or stage that reads its output.
+    feeds: Option<String>,
+    /// Its `image` is the previous entry's output, whatever its params say.
+    fed: bool,
+}
+
+fn run_order(scene: &SceneFile) -> Vec<RunLayer> {
+    let mut out = Vec::new();
+    for layer in &scene.layers {
+        for (k, stage) in layer.stages.iter().enumerate() {
+            out.push(RunLayer {
+                spec: layer.stage_as_layer(stage),
+                feeds: Some(layer.stages.get(k + 1).map_or(&layer.id, |next| &next.id).clone()),
+                fed: k > 0,
+            });
+        }
+        out.push(RunLayer { spec: layer.clone(), feeds: None, fed: !layer.stages.is_empty() });
+    }
+    out
+}
+
+/// The pixels of a stage's box, a pixel wider each way for the linear filter of
+/// whoever samples its edge.
+fn box_scissor(box_uv: [f32; 4], (cw, ch): (u32, u32)) -> [u32; 4] {
+    let axis = |lo: f32, hi: f32, px: u32| {
+        let a = ((lo * px as f32).floor() - 1.0).clamp(0.0, px as f32) as u32;
+        let b = ((hi * px as f32).ceil() + 1.0).clamp(0.0, px as f32) as u32;
+        (a, b.saturating_sub(a))
+    };
+    let (x, w) = axis(box_uv[0], box_uv[2], cw);
+    let (y, h) = axis(box_uv[1], box_uv[3], ch);
+    [x, y, w, h]
 }
 
 /// A `clip.energy` param and the clip on its target (`None` = nothing plays
@@ -400,9 +447,11 @@ impl PassPlan {
         // One uniform buffer for the whole plan (see `uniforms`), sized up
         // front: slot 0 + one slot per resolved region.
         let uniform_stride = uniform_stride(gpu);
+        let run = run_order(scene);
         let mut pass_count = 0usize;
-        for layer in &scene.layers {
-            pass_count += resolve_selector(&layer.select, pack)?.len();
+        for entry in &run {
+            let regions = resolve_selector(&entry.spec.select, pack)?.len();
+            pass_count += if entry.feeds.is_some() { regions.min(1) } else { regions };
         }
         let mut uniform_bytes = vec![0u8; uniform_stride * (pass_count + 1)];
         write_slot(
@@ -423,7 +472,11 @@ impl PassPlan {
         // so warnings stay deterministic).
         let mut opened = open_new_images(gpu, scene, pack, registry, scene_dir, carry, clock_sec);
 
-        for (bi, layer) in scene.layers.iter().enumerate() {
+        let canvas = (gpu.composite_width, gpu.composite_height);
+        // What the previous run entry rendered into, for the entry it feeds.
+        let mut stage_input: Option<usize> = None;
+        for (bi, entry) in run.iter().enumerate() {
+            let layer = &entry.spec;
             let def = resolve_effect_def(layer, registry)?;
             let (pipeline_key, effect_id) = ensure_pipeline(gpu, &def)?;
             let bounds = def.bounds;
@@ -440,17 +493,28 @@ impl PassPlan {
                 })
                 .collect();
 
-            let slices = resolve_selector(&layer.select, pack)?;
+            let mut slices = resolve_selector(&layer.select, pack)?;
+            // G4: `merge` on one member is a no-op — it keeps its own frame. A stage
+            // is always one surface: it renders once, over the layer's whole box.
+            let is_stage = entry.feeds.is_some();
+            let merged = ((layer.select.merge || is_stage) && slices.len() > 1).then(|| merged_surface(pack, &slices));
+            if is_stage {
+                slices.truncate(1);
+            }
             let sibling_count = slices.len() as u32;
-            // G4: `merge` on one member is a no-op — it keeps its own frame.
-            let merged = (layer.select.merge && slices.len() > 1).then(|| merged_surface(pack, &slices));
 
             // C5 — open the layer's image once; every resolved region
             // samples the same texture, each placed in its own box. A bad
             // clip is a warning, never a plan failure. A clip the
             // predecessor already plays keeps its position (and, on the same
             // leg, its very stream — see `Carry`).
-            let image_param = layer_image(&resolved, pack, &layer.id);
+            let fed_by = stage_input.take().filter(|_| entry.fed);
+            let image_param = if fed_by.is_some() { None } else { layer_image(&resolved, pack, &layer.id) };
+            let surface_alt = layer_surface_alt(&resolved, pack).filter(|_| !entry.fed).and_then(|(dark, lit)| {
+                gpu.load_surface_alt(&dark, &lit)
+                    .map_err(|e| warnings.push(format!("layer {:?}: second surface photo not loaded: {e:#}", layer.id)))
+                    .ok()
+            });
             let image = image_param.as_ref().and_then(|param| {
                 let path = scene_dir.join(&param.clip);
                 let (prev, offset_sec, raw_playhead) =
@@ -493,10 +557,46 @@ impl PassPlan {
                     }
                 }
             });
+            // A stage's output is a canvas-sized picture in canvas uv: it lands
+            // exactly where the stage drew it.
+            let image = match fed_by {
+                Some(i) => Some((i, ImagePlace::canvas_stretch(), ImageEncoding::Premultiplied, canvas)),
+                None => image,
+            };
+            // Where a stage renders: handed on from the plan it replaces, so an edit
+            // reallocates nothing.
+            let stage_output = entry.feeds.as_ref().map(|reader| {
+                let path = PathBuf::from(format!("stage:{}", layer.id));
+                let prev = match carry {
+                    Carry::Replace(p) => p
+                        .images
+                        .iter()
+                        .find(|i| i.layer_id == *reader && i.path == path && i.source().size() == canvas),
+                    _ => None,
+                };
+                let source = prev.map_or_else(
+                    || Arc::new(Mutex::new(ImageSource::stage_output(gpu))),
+                    |i| Arc::clone(&i.source),
+                );
+                images.push(LayerImage {
+                    layer_id: reader.clone(),
+                    path,
+                    source,
+                    rate: 1.0,
+                    offset_sec: 0.0,
+                    window: ClipWindow::FULL,
+                    duration_sec: 0.0,
+                    step_sec: 0.0,
+                    current: true,
+                    target: None,
+                });
+                images.len() - 1
+            });
+            stage_input = stage_output;
 
             // §5.2 pick — one group per picked layer. Members start
             // inactive; the first tick() runs the initial pick.
-            let pick_group = match &layer.select.pick {
+            let pick_group = match layer.select.pick.as_ref().filter(|_| !is_stage) {
                 Some(pick) => {
                     let rate = match pick.mode {
                         PickMode::RandomEach => {
@@ -535,8 +635,8 @@ impl PassPlan {
                     };
                     (identity, geom.region_box_uv())
                 });
-                let canvas = (gpu.composite_width, gpu.composite_height);
                 let scissor = match bounds {
+                    _ if is_stage => Some(box_scissor(region_box, canvas)),
                     Bounds::Region => Some(region_scissor(
                         geom.support_uv,
                         (pack.atlas_width, pack.atlas_height),
@@ -548,7 +648,8 @@ impl PassPlan {
                     (i, image_box(place, region_box, identity.bbox_uv, size, canvas), encoding)
                 });
                 let group = layer.select.group.clone();
-                let draw_slice = pack.feather.draw_slice(group.as_deref(), slice);
+                // A stage's mask is the one-slice white one.
+                let draw_slice = if is_stage { 0 } else { pack.feather.draw_slice(group.as_deref(), slice) };
                 let mut initial = LayerParamsGpu::build(
                     draw_slice,
                     effect_id,
@@ -564,14 +665,21 @@ impl PassPlan {
                 let slot = passes.len() + 1;
                 write_slot(&mut uniform_bytes, slot, uniform_stride, bytemuck::bytes_of(&initial));
                 let source = image.map(|(i, ..)| images[i].source());
-                let bind_group = layer_bind_group(
-                    gpu,
-                    &format!("layer bg [{} slice {}]", layer.id, slice),
-                    slot_binding(&uniforms, 0, uniform_stride, std::mem::size_of::<FrameStateGpu>()),
-                    slot_binding(&uniforms, slot, uniform_stride, std::mem::size_of::<LayerParamsGpu>()),
-                    source.as_ref().map(|s| s.view()),
-                    None,
-                );
+                let label = format!("layer bg [{} slice {}]", layer.id, slice);
+                let frame_binding = slot_binding(&uniforms, 0, uniform_stride, std::mem::size_of::<FrameStateGpu>());
+                let params_binding = slot_binding(&uniforms, slot, uniform_stride, std::mem::size_of::<LayerParamsGpu>());
+                let bind_group = if is_stage {
+                    stage_bind_group(gpu, &label, frame_binding, params_binding, source.as_ref().map(|s| s.view()))
+                } else {
+                    layer_bind_group(
+                        gpu,
+                        &label,
+                        frame_binding,
+                        params_binding,
+                        source.as_ref().map(|s| s.view()),
+                        surface_alt.and_then(|_| gpu.surface_alt_view()),
+                    )
+                };
                 drop(source);
 
                 passes.push(LayerPass {
@@ -581,7 +689,7 @@ impl PassPlan {
                     slice: draw_slice,
                     region_slice: slice,
                     group,
-                    z,
+                    z: if is_stage { i32::MIN } else { z },
                     scalars: resolved.scalars.clone(),
                     scalar_names: scalar_names.clone(),
                     colors: resolved.colors.clone(),
@@ -590,9 +698,11 @@ impl PassPlan {
                     pick_group,
                     // Picked passes start dark until the first tick() picks.
                     active: pick_group.is_none(),
+                    stage: stage_output,
                     opacity: 1.0,
                     image: pass_image,
                     fade: None,
+                    surface_alt,
                     scissor,
                     slot,
                     bind_group,
@@ -631,6 +741,7 @@ impl PassPlan {
             retiring: Vec::new(),
             leaving: None,
             scene: scene.clone(),
+            stages_only: false,
             drawn,
             uniforms,
             uniform_bytes,
@@ -644,6 +755,9 @@ impl PassPlan {
     pub fn feather_landed(&mut self, gpu: &GpuContext, pack: &LoadedPack, atlas_grew: bool) {
         for k in 0..self.layer_passes.len() {
             let pass = &mut self.layer_passes[k];
+            if pass.stage.is_some() {
+                continue; // its mask isn't the atlas
+            }
             pass.slice = pack.feather.draw_slice(pass.group.as_deref(), pass.region_slice);
             if atlas_grew {
                 self.layer_passes[k].bind_group = self.pass_bind_group(gpu, &self.layer_passes[k]);
@@ -655,18 +769,28 @@ impl PassPlan {
     fn pass_bind_group(&self, gpu: &GpuContext, pass: &LayerPass) -> wgpu::BindGroup {
         let stride = self.uniform_stride;
         let source = pass.image.map(|(i, ..)| self.images[i].source());
+        if pass.stage.is_some() {
+            return stage_bind_group(
+                gpu,
+                &format!("layer bg [{} stage]", pass.layer_id),
+                slot_binding(&self.uniforms, 0, stride, std::mem::size_of::<FrameStateGpu>()),
+                slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
+                source.as_ref().map(|s| s.view()),
+            );
+        }
         let from = pass
             .fade
             .and_then(|f| self.fades[f.slot].as_ref())
             .and_then(|f| f.outgoing.as_ref())
             .map(LayerImage::source);
+        let alt = pass.surface_alt.and_then(|_| gpu.surface_alt_view());
         layer_bind_group(
             gpu,
             &format!("layer bg [{} slice {}]", pass.layer_id, pass.slice),
             slot_binding(&self.uniforms, 0, stride, std::mem::size_of::<FrameStateGpu>()),
             slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
             source.as_ref().map(|s| s.view()),
-            from.as_ref().map(|s| s.view()),
+            from.as_ref().map(|s| s.view()).or(alt),
         )
     }
 
@@ -686,7 +810,8 @@ impl PassPlan {
         spec: ClipFadeSpec,
     ) {
         let mut layer_ids: Vec<String> = Vec::new();
-        for pass in &self.layer_passes {
+        // A stage has no fade of its own: its output fades where it is read.
+        for pass in self.layer_passes.iter().filter(|p| p.stage.is_none()) {
             if !layer_ids.contains(&pass.layer_id) {
                 layer_ids.push(pass.layer_id.clone());
             }
@@ -784,20 +909,39 @@ impl PassPlan {
             .filter(|l| !self.scene.layers.iter().any(|n| n.id == l.id) && drew(&l.id))
             .cloned()
             .collect();
-        if removed.is_empty() {
-            return;
-        }
-        let scene = SceneFile { layers: removed, ..prev.scene.clone() };
-        match PassPlan::build(gpu, pack, &scene, registry, scene_dir, Carry::Replace(prev)) {
-            Ok(plan) => self.retiring.push(RetiringLayers {
-                plan: Box::new(plan),
-                seconds: spec.seconds,
-                mode: spec.mode,
-                started: None,
-                mix: 0.0,
-            }),
-            // Whatever stopped them building (their effect just went): they cut.
-            Err(e) => log::warn!("removed layers won't fade out: {e:#}"),
+        // A layer that stays but left its stages fades from their output (the fade
+        // above), so they keep rendering for its length.
+        let stage_ids = |l: &LayerSpec| l.stages.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        let left_stages: Vec<LayerSpec> = prev
+            .scene
+            .layers
+            .iter()
+            .filter(|l| {
+                !l.stages.is_empty()
+                    && drew(&l.id)
+                    && self.scene.layers.iter().any(|n| n.id == l.id && stage_ids(n) != stage_ids(l))
+            })
+            .cloned()
+            .collect();
+        for (layers, stages_only) in [(removed, false), (left_stages, true)] {
+            if layers.is_empty() {
+                continue;
+            }
+            let scene = SceneFile { layers, ..prev.scene.clone() };
+            match PassPlan::build(gpu, pack, &scene, registry, scene_dir, Carry::Replace(prev)) {
+                Ok(mut plan) => {
+                    plan.stages_only = stages_only;
+                    self.retiring.push(RetiringLayers {
+                        plan: Box::new(plan),
+                        seconds: spec.seconds,
+                        mode: spec.mode,
+                        started: None,
+                        mix: 0.0,
+                    });
+                }
+                // Whatever stopped them building (their effect just went): they cut.
+                Err(e) => log::warn!("removed layers won't fade out: {e:#}"),
+            }
         }
     }
 
@@ -898,16 +1042,26 @@ impl PassPlan {
             .iter()
             .any(|p| layer_flag(overrides, &p.layer_id, LAYER_SOLO));
         for pass in &mut self.layer_passes {
-            pass.opacity = layer_opacity(overrides, &pass.layer_id, any_solo);
+            // A stage feeds its layer, whose own fader is the one the operator has.
+            pass.opacity = if pass.stage.is_some() { 1.0 } else { layer_opacity(overrides, &pass.layer_id, any_solo) };
         }
 
         // Per image: does any drawing pass sample it this frame (once per
         // tick; `encode_uploads` reuses it).
         self.drawn.clear();
         self.drawn.resize(self.images.len(), false);
-        for p in &self.layer_passes {
+        for p in self.layer_passes.iter().filter(|p| p.stage.is_none()) {
             if let Some((i, _, _)) = p.image {
                 self.drawn[i] |= p.active && p.opacity > 0.0;
+            }
+        }
+        // A stage runs only for a reader that draws, last stage first: a muted or
+        // picked-out layer costs nothing upstream.
+        for pass in self.layer_passes.iter_mut().rev() {
+            let Some(output) = pass.stage else { continue };
+            pass.active = self.drawn[output];
+            if let Some((i, _, _)) = pass.image {
+                self.drawn[i] |= pass.active;
             }
         }
 
@@ -1006,6 +1160,9 @@ impl PassPlan {
                     params = params.with_image(b, enc);
                 }
             }
+            if let Some(level) = pass.surface_alt {
+                params = params.with_surface_alt(level);
+            }
             if let Some(f) = pass.fade {
                 if let Some(fade) = &self.fades[f.slot] {
                     params = if fade.enters {
@@ -1015,7 +1172,7 @@ impl PassPlan {
                     };
                 }
             }
-            if let Some((mix, mode)) = self.leaving {
+            if let Some((mix, mode)) = self.leaving.filter(|_| pass.stage.is_none()) {
                 params = params.with_layer_fade(mix, mode, true);
             }
             write_slot(&mut self.uniform_bytes, pass.slot, stride, bytemuck::bytes_of(&params));
@@ -1163,6 +1320,61 @@ impl PassPlan {
         clips
     }
 
+    /// Render this plan's chain stages, upstream first, into their outputs: after
+    /// [`Self::encode_uploads`] (a stage may play a clip), before the composite that
+    /// reads them. Costs one branch without any.
+    pub fn encode_stages(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        timer: &mut Option<crate::gpu_timing::GpuTimer>,
+    ) {
+        for r in &self.retiring {
+            r.plan.encode_stages(gpu, encoder, &mut None);
+        }
+        let running = || self.layer_passes.iter().take_while(|p| p.stage.is_some()).filter(|p| p.active);
+        let count = running().count();
+        if count == 0 {
+            return;
+        }
+        // One timed span over them all: begin on the first pass, end on the last.
+        let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Stages));
+        for (k, lp) in running().enumerate() {
+            let output = self.images[lp.stage.expect("filtered above")].source();
+            let timestamp_writes = writes.as_ref().map(|w| wgpu::RenderPassTimestampWrites {
+                query_set: w.query_set,
+                beginning_of_pass_write_index: w.beginning_of_pass_write_index.filter(|_| k == 0),
+                end_of_pass_write_index: w.end_of_pass_write_index.filter(|_| k + 1 == count),
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("chain stage pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output.view(),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+                timestamp_writes,
+            });
+            // No pipeline (its effect went): transparent until the next rebuild.
+            let Some(pipeline) = gpu.pipeline_cache.get(&lp.pipeline_key) else { continue };
+            let [x, y, w, h] = lp.scissor.unwrap_or([0, 0, gpu.composite_width, gpu.composite_height]);
+            if w == 0 || h == 0 {
+                continue;
+            }
+            pass.set_pipeline(pipeline);
+            pass.set_scissor_rect(x, y, w, h);
+            pass.set_bind_group(0, &lp.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
     /// Encode the per-layer composite pass into `encoder`, targeting
     /// `target_view` — the plan's own leg composite (§5.6: live and design
     /// each own a target). Shared by the presented path and the
@@ -1190,11 +1402,11 @@ impl PassPlan {
             multiview_mask: None,
             timestamp_writes,
         });
-        self.draw_passes(gpu, &mut pass, |_| true);
-        for r in &self.retiring {
+        self.draw_passes(gpu, &mut pass, |p| p.stage.is_none());
+        for r in self.retiring.iter().filter(|r| !r.plan.stages_only) {
             // `draw_passes` starts from the full-target scissor.
             pass.set_scissor_rect(0, 0, gpu.composite_width, gpu.composite_height);
-            r.plan.draw_passes(gpu, &mut pass, |_| true);
+            r.plan.draw_passes(gpu, &mut pass, |p| p.stage.is_none());
         }
     }
 
@@ -1558,9 +1770,11 @@ fn open_new_images(
     carry: Carry<'_>,
     clock_sec: f64,
 ) -> Vec<Option<Result<ImageSource>>> {
-    let mut slots: Vec<Option<Result<ImageSource>>> = scene.layers.iter().map(|_| None).collect();
+    let run = run_order(scene);
+    let mut slots: Vec<Option<Result<ImageSource>>> = run.iter().map(|_| None).collect();
     let mut jobs: Vec<(usize, (PathBuf, f64, ClipWindow))> = Vec::new();
-    for (bi, layer) in scene.layers.iter().enumerate() {
+    for (bi, entry) in run.iter().enumerate().filter(|(_, e)| !e.fed) {
+        let layer = &entry.spec;
         let Ok(def) = resolve_effect_def(layer, registry) else { continue };
         let Ok(resolved) = LayerEffect::from_params(def, &layer.params) else { continue };
         let Some(param) = layer_image(&resolved, pack, &layer.id) else { continue };
@@ -1605,6 +1819,21 @@ fn layer_image(resolved: &LayerEffect, pack: &LoadedPack, layer_id: &str) -> Opt
     }))
     .map_err(|e| log::warn!("layer {layer_id:?}: surface photo: {e:#}"))
     .ok()
+}
+
+/// The files behind `sample_image_alt`, (dark, lit): a layer showing the lit crop by
+/// default also gets the darkened surface. A scene `image` param, or a pack with one
+/// photo, has none.
+fn layer_surface_alt(resolved: &LayerEffect, pack: &LoadedPack) -> Option<(PathBuf, PathBuf)> {
+    let wants_surface = resolved.def.inputs.iter().any(|i| {
+        matches!(i, crate::effects::InputSlot::Image { default: Some(ImageDefault::Surface), .. })
+    });
+    if resolved.image.is_some() || !wants_surface {
+        return None;
+    }
+    let manifest = &pack.manifest;
+    let file = |rel: &String| std::path::absolute(pack.pack_dir.join(rel)).ok();
+    Some((file(manifest.surface.as_ref()?)?, file(manifest.surface_lit.as_ref()?)?))
 }
 
 /// Make sure the pipeline for this effect is compiled. Returns the cache
@@ -1734,8 +1963,21 @@ pub(crate) mod tests {
         let canvas = [0.0, 0.0, 1.0, 1.0];
         assert_eq!(bound(manifest(r#""surface_lit":"surface_lit.png","#), "{}"), ("surface_lit.png".into(), canvas));
         assert_eq!(bound(manifest(""), "{}"), ("surface.png".into(), canvas));
+        // `tint` is retired but stays declared: shows saved with it must still load.
+        assert_eq!(bound(manifest(""), r##"{"tint":"#ff0000"}"##), ("surface.png".into(), canvas));
         let explicit = r#"{"image":{"clip":"other.png","placement":"canvas","fit":"stretch"}}"#;
         assert_eq!(bound(manifest(r#""surface_lit":"surface_lit.png","#), explicit).0, "other.png");
+
+        // The second photo: only with both in the pack, and only on the default image.
+        let mut alt = |manifest_json: String, params: &str| {
+            std::fs::write(dir.join("pack.json"), manifest_json).unwrap();
+            let pack = LoadedPack::load(&dir).unwrap();
+            let plan = PassPlan::build(&mut gpu, &pack, &scene(params), &registry, &dir, Carry::Fresh).unwrap();
+            plan.layer_passes[0].surface_alt.is_some()
+        };
+        assert!(alt(manifest(r#""surface_lit":"surface_lit.png","#), "{}"));
+        assert!(!alt(manifest(""), "{}"));
+        assert!(!alt(manifest(r#""surface_lit":"surface_lit.png","#), explicit));
     }
 
     /// Offscreen device for plan/clip tests; `None` (skip) without an
@@ -2140,6 +2382,7 @@ pub(crate) mod tests {
             mapped_at_creation: false,
         });
         let mut enc = gpu.device.create_command_encoder(&Default::default());
+        plan.encode_stages(gpu, &mut enc, &mut None);
         plan.encode_composite(gpu, &mut enc, &gpu.composite_view, None);
         enc.copy_texture_to_buffer(
             gpu.composite_texture.as_image_copy(),
@@ -2271,6 +2514,69 @@ pub(crate) mod tests {
         assert!(bounded + 1 >= cases.len(), "only {bounded}/{} effects region-bounded", cases.len());
     }
 
+    /// `lit_dark` reaches the pack's second photo, raised to the lit one's brightness.
+    #[test]
+    fn surface_photos_blend_at_matched_brightness() {
+        let Some(mut gpu) = test_gpu() else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("wzrd-surface-alt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        image::GrayImage::from_pixel(64, 32, image::Luma([255])).save(dir.join("a.png")).unwrap();
+        let photo = |name: &str, rgb: [u8; 3]| {
+            image::RgbaImage::from_pixel(16, 16, image::Rgba([rgb[0], rgb[1], rgb[2], 255])).save(dir.join(name)).unwrap();
+        };
+        photo("surface_lit.png", [128, 128, 128]);
+        photo("surface.png", [40, 10, 10]);
+        std::fs::write(
+            dir.join("pack.json"),
+            r#"{"version":1,"projector_resolution":[64,32],"surface":"surface.png","surface_lit":"surface_lit.png","regions":[{"id":"a","mask":"a.png"}]}"#,
+        )
+        .unwrap();
+        let pack = LoadedPack::load(&dir).unwrap();
+        let registry = EffectRegistry::new(Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/effects")));
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = FrameContext {
+            elapsed_sec: 1.0,
+            bpm: 120.0,
+            beat_offset: 0.0,
+            audio: &audio,
+            sliders: &sliders,
+            audio_listen: 1.0,
+        };
+        // The photo straight: no warp, no compensation, no grade.
+        let mut centre = |lit_dark: f32| -> [f32; 3] {
+            let scene = SceneFile::parse(
+                &serde_json::json!({
+                    "version": 1, "pack": ".",
+                    "layers": [{ "id": "w", "select": { "region": "a" }, "effect": "surfaceWarp", "params": {
+                        "amount": 0.0, "compensate": 0.0, "contrast": 1.0, "gain": 1.0, "lit_dark": lit_dark
+                    }}]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+            assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+            plan.tick(&gpu, &ctx, &overrides, true);
+            let bytes = render_composite(&gpu, &plan);
+            // Rgba16Float: decode the positive half-floats of pixel (32, 16).
+            let at = 16 * (64 * 8) + 32 * 8;
+            std::array::from_fn(|c| {
+                let bits = u16::from_le_bytes([bytes[at + c * 2], bytes[at + c * 2 + 1]]);
+                let (exp, frac) = (i32::from(bits >> 10 & 31), f32::from(bits & 1023) / 1024.0);
+                (1.0 + frac) * 2f32.powi(exp - 15)
+            })
+        };
+        let (lit, dark) = (centre(0.0), centre(1.0));
+        std::fs::remove_dir_all(&dir).ok();
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        assert!((lit[0] - lit[1]).abs() < 0.01, "lit is the grey photo: {lit:?}");
+        assert!(dark[0] > dark[1] * 3.0, "dark is the red photo: {dark:?}");
+        assert!((luma(dark) / luma(lit) - 1.0).abs() < 0.1, "same brightness: {lit:?} {dark:?}");
+    }
+
     /// A 128×128 pack: `tl` lights the top-left quadrant at half value, `br`
     /// the bottom-right one at full value. The `whole` group's union is the
     /// canvas, itself a native aspect, so its box is exactly the canvas.
@@ -2319,6 +2625,139 @@ pub(crate) mod tests {
             .to_string(),
         )
         .unwrap()
+    }
+
+    fn inline_fx(body: &str, takes_image: bool) -> serde_json::Value {
+        serde_json::json!({
+            "inline": true,
+            "wgsl": format!("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ {body} }}"),
+            "inputs": if takes_image { serde_json::json!([{ "name": "image", "type": "image" }]) } else { serde_json::json!([]) },
+        })
+    }
+
+    /// Red channel of the composite at a pixel of a 128-wide `render_composite`.
+    fn composite_rgb(bytes: &[u8], x: usize, y: usize) -> [f32; 3] {
+        let at = y * (128 * 8) + x * 8;
+        std::array::from_fn(|c| {
+            let bits = u16::from_le_bytes([bytes[at + c * 2], bytes[at + c * 2 + 1]]);
+            let (exp, frac) = (i32::from(bits >> 10 & 31), f32::from(bits & 1023) / 1024.0);
+            if exp == 0 { 0.0 } else { (1.0 + frac) * 2f32.powi(exp - 15) }
+        })
+    }
+
+    fn stage_ctx<'a>(audio: &'a AudioFeatures, sliders: &'a SliderBank) -> FrameContext<'a> {
+        FrameContext { elapsed_sec: 1.0, bpm: 120.0, beat_offset: 0.0, audio, sliders, audio_listen: 1.0 }
+    }
+
+    /// A generator through a clip effect: the generator paints its whole box unmasked
+    /// (alpha 0 still reads as light), only the layer's own effect is cut to the
+    /// region, and the stage itself never reaches the composite. A second stage reads
+    /// the first's output.
+    #[test]
+    fn a_stage_feeds_the_layers_effect() {
+        let (dir, pack) = merge_fixture("stage");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = stage_ctx(&audio, &sliders);
+        let gen = inline_fx("return vec4<f32>(mask, 0.0, 0.0, 0.0);", false);
+        let read = inline_fx("return sample_image(uv) * mask;", true);
+        let swap = inline_fx("let c = sample_image(uv); return vec4<f32>(0.0, c.r, 0.0, c.a);", true);
+
+        let mut render = |stages: serde_json::Value, select: serde_json::Value| {
+            let scene = SceneFile::parse(
+                &serde_json::json!({
+                    "version": 1, "pack": "pack",
+                    "layers": [{ "id": "fx", "select": select, "stages": stages, "effect": read }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+            assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+            plan.tick(&gpu, &ctx, &overrides, true);
+            render_composite(&gpu, &plan)
+        };
+
+        // `tl`'s mask is half: one cut by the layer's effect, not two.
+        let one = render(serde_json::json!([{ "id": "gen", "effect": gen }]), serde_json::json!({ "region": "tl" }));
+        let lit = composite_rgb(&one, 32, 32);
+        assert!(lit[0] > 0.4 && lit[0] < 0.6, "masked once: {lit:?}");
+        assert_eq!(composite_rgb(&one, 96, 96)[0], 0.0, "nothing outside the region");
+
+        // Without its stage the same effect has nothing to read.
+        let none = render(serde_json::json!([]), serde_json::json!({ "region": "tl" }));
+        assert_eq!(composite_rgb(&none, 32, 32)[0], 0.0);
+
+        // Two stages, and a group lit member by member from one source.
+        let two = render(
+            serde_json::json!([{ "id": "gen", "effect": gen }, { "id": "swap", "effect": swap }]),
+            serde_json::json!({ "group": "whole" }),
+        );
+        let (tl, br) = (composite_rgb(&two, 32, 32), composite_rgb(&two, 96, 96));
+        assert!(tl[0] == 0.0 && tl[1] > 0.4 && tl[1] < 0.6, "the second stage read the first: {tl:?}");
+        assert!(br[1] > 0.9, "each member reads the one source: {br:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A muted layer costs nothing upstream, and a layer that leaves its stage keeps
+    /// it rendering for the fade (offscreen: the raw generator never shows).
+    #[test]
+    fn stages_run_only_for_a_reader_and_through_a_fade() {
+        let (dir, pack) = merge_fixture("stage-fade");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = stage_ctx(&audio, &sliders);
+        let gen = inline_fx("return vec4<f32>(1.0, 1.0, 1.0, 1.0);", false);
+        let read = inline_fx("return sample_image(uv) * mask;", true);
+        let scene = |stages: serde_json::Value| {
+            SceneFile::parse(
+                &serde_json::json!({
+                    "version": 1, "pack": "pack",
+                    "layers": [{ "id": "fx", "select": { "region": "br" }, "stages": stages, "effect": read }]
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let with = scene(serde_json::json!([{ "id": "gen", "effect": gen }]));
+        let mut a = PassPlan::build(&mut gpu, &pack, &with, &registry, &dir, Carry::Fresh).unwrap();
+        a.tick(&gpu, &ctx, &overrides, true);
+        assert_eq!(a.layer_passes[0].layer_id, "gen", "stages sort first");
+        assert!(a.layer_passes[0].active);
+
+        overrides.set("fx", LAYER_MUTE, 1.0);
+        a.tick(&gpu, &ctx, &overrides, true);
+        assert!(!a.layer_passes[0].active, "muted: the stage doesn't run");
+        overrides.clear("fx", LAYER_MUTE);
+        a.tick(&gpu, &ctx, &overrides, true);
+
+        // The same output is handed on through an edit.
+        let mut b = PassPlan::build(&mut gpu, &pack, &with, &registry, &dir, Carry::Replace(&a)).unwrap();
+        assert!(Arc::ptr_eq(&a.images[0].source, &b.images[0].source), "an edit reallocates nothing");
+        b.tick(&gpu, &ctx, &overrides, true);
+
+        // Leaving the stage: a fade from its still-moving output, nothing composited raw.
+        let without = scene(serde_json::json!([]));
+        let mut c = PassPlan::build(&mut gpu, &pack, &without, &registry, &dir, Carry::Replace(&b)).unwrap();
+        c.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut b, ClipFadeSpec { seconds: 10.0, mode: 0 });
+        assert_eq!(c.retiring.len(), 1);
+        assert!(c.retiring[0].plan.stages_only);
+        c.tick(&gpu, &ctx, &overrides, true);
+        c.tick(&gpu, &ctx, &overrides, true);
+        assert!(c.retiring[0].plan.layer_passes[0].active, "the old stage still runs");
+        let bytes = render_composite(&gpu, &c);
+        let r = composite_rgb(&bytes, 96, 96)[0];
+        assert!(r > 0.5, "mid-fade the old source still shows: {r}");
+        assert_eq!(composite_rgb(&bytes, 32, 32)[0], 0.0, "and never raw, outside the region");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// G4: every pass of a merged layer reads the same frame (union bbox,

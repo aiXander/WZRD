@@ -1319,8 +1319,8 @@ impl Core {
             .map(|p| p.pipeline_keys().collect())
             .unwrap_or_default();
         let mut verdicts: Vec<probe::KeyVerdict> = Vec::new();
-        for layer in &scene.layers {
-            let Ok(def) = resolve_effect_def(layer, &self.registry) else {
+        for layer in scene.layers_and_stages() {
+            let Ok(def) = resolve_effect_def(&layer, &self.registry) else {
                 continue;
             };
             let EffectKind::User { pipeline_key, .. } = &def.kind else {
@@ -1383,8 +1383,8 @@ impl Core {
             return Ok(Vec::new());
         };
         let mut out: Vec<NewPipeline> = Vec::new();
-        for layer in &scene.layers {
-            let def = resolve_effect_def(layer, &self.registry)?;
+        for layer in scene.layers_and_stages() {
+            let def = resolve_effect_def(&layer, &self.registry)?;
             let EffectKind::User { pipeline_key, wgsl, .. } = &def.kind else {
                 continue;
             };
@@ -2410,10 +2410,18 @@ impl Core {
         let raw = self.live_scene_state.get().ok_or("no live scene state")?;
         let mut doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
         let key = if doc.get("layers").is_some() { "layers" } else { "bindings" };
+        let is_it = |b: &serde_json::Value| b.get("id").and_then(|i| i.as_str()) == Some(layer);
         let entry = doc
             .get_mut(key)
             .and_then(|l| l.as_array_mut())
-            .and_then(|l| l.iter_mut().find(|b| b.get("id").and_then(|i| i.as_str()) == Some(layer)))
+            .and_then(|l| {
+                l.iter_mut().find_map(|b| {
+                    if is_it(b) {
+                        return Some(b);
+                    }
+                    b.get_mut("stages")?.as_array_mut()?.iter_mut().find(|s| is_it(s))
+                })
+            })
             .ok_or_else(|| format!("no layer {layer:?} on the wall"))?;
         let plan = self.plan.as_mut().ok_or("no live plan")?;
         let mut warnings = Vec::new();
@@ -2421,11 +2429,17 @@ impl Core {
             return Err(format!("layer {layer:?} has no scalar param {param:?}"));
         }
         set_param(entry, param, &value);
-        if let Some(spec) = self.scene.layers.iter_mut().find(|b| b.id == layer) {
-            if spec.params.is_null() {
-                spec.params = serde_json::json!({});
+        let spec_params = self.scene.layers.iter_mut().find_map(|b| {
+            if b.id == layer {
+                return Some(&mut b.params);
             }
-            if let Some(params) = spec.params.as_object_mut() {
+            b.stages.iter_mut().find(|s| s.id == layer).map(|s| &mut s.params)
+        });
+        if let Some(spec) = spec_params {
+            if spec.is_null() {
+                *spec = serde_json::json!({});
+            }
+            if let Some(params) = spec.as_object_mut() {
                 params.insert(param.to_string(), value);
             }
         }
@@ -3329,6 +3343,7 @@ impl Core {
         }
         // 1) Live leg → live composite (clip uploads first, same encoder).
         plan.encode_uploads(gpu, &mut encoder);
+        plan.encode_stages(gpu, &mut encoder, &mut self.gpu_timer);
         plan.encode_composite(
             gpu,
             &mut encoder,
@@ -3344,6 +3359,7 @@ impl Core {
             if let (Some(d), Some(view)) = (self.design.as_mut(), gpu.design_view.as_ref()) {
                 if let Some(p) = d.plan.as_mut() {
                     p.encode_uploads(gpu, &mut encoder);
+                    p.encode_stages(gpu, &mut encoder, &mut self.gpu_timer);
                     p.encode_composite(
                         gpu,
                         &mut encoder,
@@ -3463,6 +3479,7 @@ impl Core {
             // only for a preview / JPEG consumer (`live_demand_occluded`).
             if live_demand {
                 plan.encode_uploads(gpu, &mut encoder);
+                plan.encode_stages(gpu, &mut encoder, &mut self.gpu_timer);
                 plan.encode_composite(
                     gpu,
                     &mut encoder,
@@ -3474,6 +3491,7 @@ impl Core {
                 if let (Some(d), Some(view)) = (self.design.as_mut(), gpu.design_view.as_ref()) {
                     if let Some(p) = d.plan.as_mut() {
                         p.encode_uploads(gpu, &mut encoder);
+                        p.encode_stages(gpu, &mut encoder, &mut self.gpu_timer);
                         p.encode_composite(
                             gpu,
                             &mut encoder,

@@ -166,13 +166,17 @@ pub enum GpuPass {
     Preview,
     /// The preview's dark↔lit wall photo bake (slider-triggered, its own submit).
     PhotoBake,
+    /// Offscreen chain stages: first to last of the first leg that runs any
+    /// (`PassPlan::encode_stages`). `GpuFrame::ran` is a u8, so this is the last
+    /// pass that fits without widening it.
+    Stages,
     /// §5.6 pre-flight probe frames (their own submits) — must stay last:
     /// its query pairs follow the fixed passes.
     Probe,
 }
 
 impl GpuPass {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
     pub const ALL: [GpuPass; GpuPass::COUNT] = [
         GpuPass::WarpBake,
         GpuPass::CompositeLive,
@@ -180,6 +184,7 @@ impl GpuPass {
         GpuPass::Final,
         GpuPass::Preview,
         GpuPass::PhotoBake,
+        GpuPass::Stages,
         GpuPass::Probe,
     ];
 
@@ -191,6 +196,7 @@ impl GpuPass {
             GpuPass::Final => "final",
             GpuPass::Preview => "preview",
             GpuPass::PhotoBake => "photo_bake",
+            GpuPass::Stages => "stages",
             GpuPass::Probe => "probe",
         }
     }

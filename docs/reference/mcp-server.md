@@ -131,7 +131,7 @@ hands-on act the UI already does is not an agent tool (decided with Xander
 
 - **App-only** — `tool(app_only=True)`: `smooth_clip` (the clip panel's Smooth),
   `set_project`, `import_photos`,
-  `rectify_surface`, `extract_color_regions`, `edit_regions`,
+  `rectify_surface`, `extract_color_regions`, `edit_regions`, `preview_fill_holes`,
   `build_pack`, the wizard's steps (corners, sliders and region ids are tuned by eye). The
   `app` tag + `mcp.disable(tags={"app"})` hides them from `/mcp` and refuses
   them there; `hub.run_tool` (`/api/tool`) looks them up on
@@ -303,7 +303,12 @@ with Xander 2026-10-15 (amends the Studio plan's S14).
   another region holds, or the additive overlap would double the light there.
   "Hole" means an unclaimed patch this region makes up at least half the outline
   of: holes at the canvas edge count (the kasbah test map has them), which
-  `binary_fill_holes`-style filling misses, and the sky doesn't.
+  `binary_fill_holes`-style filling misses, and the sky doesn't. A hole joined to
+  the outside by a thin crack is one patch with the outside, so it fails that test
+  whatever its size (why the fill's dial is `seal_gap`, closing cracks first, and a
+  minimum hole size isn't offered); `max_hole_fraction` keeps a window's panes open.
+  `preview_fill_holes` (app-only) answers with a data URL rather than a file, so
+  dragging a dial leaves no files or render records behind.
 - **Groups ride a rebuild, labels don't.** Groups live in the pack's
   `identity.json`, never `pack.json` (a rebuild rewrites that, into a fresh
   timestamped folder). `build_pack` copies the show's current groups into the

@@ -39,6 +39,7 @@ export function Slider({
   digits = 2,
   hint,
   pct,
+  format,
 }: {
   label: string;
   value: number;
@@ -51,8 +52,10 @@ export function Slider({
   hint?: string;
   /** Show the value as a percentage. */
   pct?: boolean;
+  /** Show the value this way instead (a slider on a non-linear scale). */
+  format?: (v: number) => string;
 }) {
-  const shown = pct ? `${(value * 100).toFixed(Math.max(0, digits - 2))} %` : value.toFixed(digits);
+  const shown = format ? format(value) : pct ? `${(value * 100).toFixed(Math.max(0, digits - 2))} %` : value.toFixed(digits);
   return (
     <div className="flex flex-col gap-1 min-w-0" title={hint}>
       <div className="flex items-baseline gap-2">

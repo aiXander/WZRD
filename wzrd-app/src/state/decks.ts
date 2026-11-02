@@ -44,7 +44,7 @@ import {
   swapClipInScene,
   type ClipSettings,
 } from './clips';
-import { parseScene, targetExists } from './scene';
+import { layersAndStages, parseScene, targetExists } from './scene';
 import { commitSceneMutation, settleCommits } from './sceneCommit';
 import { useStore } from './store';
 
@@ -206,7 +206,7 @@ let mirrorTimer = 0;
 /** A playing generator's dials, or an agent's edit of them, follow into its
  *  slot; the write trails a drag. */
 function mirrorGenerators(sceneJson: string) {
-  const playing = (parseScene(sceneJson)?.layers ?? []).filter((b) => isGeneratorLayer(b.id));
+  const playing = layersAndStages(parseScene(sceneJson)?.layers ?? []).filter((b) => isGeneratorLayer(b.id));
   if (!playing.length) return;
   window.clearTimeout(mirrorTimer);
   mirrorTimer = window.setTimeout(() => {

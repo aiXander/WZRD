@@ -1,13 +1,13 @@
 {
   "name": "surfaceWarp",
-  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (bulge, wave, ripple, melt, slices, ...) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Light at rest' 0 lights only what moved.",
+  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (bulge, wave, ripple, melt, slices, ...) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines, 'hue' and 'saturation' recolour the light. 'Light at rest' 0 lights only what moved.",
   "audio": "play = Audio or Hit (band picks low/mid/high), no driver needed. Or play = Manual with a driver on amount.",
   "bounds": "region",
   "inputs": [
     { "name": "image", "type": "image", "default": "surface" },
     { "name": "warp", "type": "float", "default": 3, "min": 0, "max": 11, "step": 1,
       "ui": { "section": "Warp", "options": ["Bulge", "Zoom", "Swirl", "Wobble", "Wave", "Ripple", "Liquid", "Melt", "Slices", "Blocks", "Parallax", "Shake"] } },
-    { "name": "amount", "type": "float", "default": 0.04, "min": 0, "max": 0.4, "step": 0.001 },
+    { "name": "amount", "type": "float", "default": 0.04, "min": 0, "max": 0.1, "step": 0.0005 },
     { "name": "scale", "type": "float", "default": 1.0, "min": 0.2, "max": 6, "step": 0.01,
       "ui": { "show_when": { "warp": [0, 2, 3, 4, 5, 6, 7, 8, 9] } } },
     { "name": "angle", "type": "float", "default": 0, "min": -180, "max": 180, "step": 1, "unit": "deg",
@@ -28,14 +28,19 @@
       "ui": { "options": ["Low", "Mid", "High"], "show_when": { "play": [3, 4] } } },
     { "name": "decay", "type": "float", "default": 1.5, "min": 0.1, "max": 6, "step": 0.01,
       "ui": { "show_when": { "play": [2, 4] } } },
-    { "name": "relief", "type": "float", "default": 0.5, "min": 0, "max": 3, "step": 0.01,
+    { "name": "wall_colour", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01,
       "ui": { "section": "Base image" } },
+    { "name": "lit_dark", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01,
+      "ui": { "needs": "both_photos" } },
     { "name": "compensate", "type": "float", "default": 0.8, "min": 0, "max": 1, "step": 0.01 },
     { "name": "light_at_rest", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01 },
-    { "name": "contrast", "type": "float", "default": 1.2, "min": 0.25, "max": 4, "step": 0.01 },
+    { "name": "relief", "type": "float", "default": 0.5, "min": 0, "max": 3, "step": 0.01 },
+    { "name": "edges", "type": "float", "default": 0, "min": 0, "max": 4, "step": 0.01 },
+    { "name": "hue", "type": "float", "default": 0, "min": -180, "max": 180, "step": 1, "unit": "deg" },
     { "name": "saturation", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01 },
+    { "name": "contrast", "type": "float", "default": 1.2, "min": 0.25, "max": 4, "step": 0.01 },
     { "name": "black", "type": "float", "default": 0, "min": 0, "max": 0.5, "step": 0.005 },
-    { "name": "tint", "type": "color", "default": "#ffffff" },
+    { "name": "tint", "type": "color", "default": "#ffffff", "widget": "hidden" },
     { "name": "gain", "type": "float", "default": 0.8, "min": 0, "max": 2, "step": 0.01 }
   ]
 }

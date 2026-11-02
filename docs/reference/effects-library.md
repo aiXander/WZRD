@@ -120,7 +120,8 @@ Why these, from how NPR and VJ practice treat footage:
 back, so the wall seems to move. It needs no clip (below). Twelve warps (Bulge, Zoom,
 Swirl, Wobble, Wave, Ripple, Liquid, Melt, Slices, Blocks, Parallax, Shake) under one
 `play` signal (Auto, Loop, Beat, Audio, Hit, Manual; `band` picks low/mid/high). About
-1 ms GPU for a full 1080p canvas. Audio needs no driver: `play` reads `state.*` itself.
+1 ms GPU for a full 1080p canvas; `edges` + `lit_dark` up costs about 3.4× that (measured
+0.22 → 0.75 ms on one kasbah region). Audio needs no driver: `play` reads `state.*` itself.
 
 - **One effect with a `warp` selector, not a warp filter + a base effect.** Chains
   don't exist yet (roadmap §5.15), and the operator wants everything in one place.
@@ -131,6 +132,25 @@ Swirl, Wobble, Wave, Ripple, Liquid, Melt, Slices, Blocks, Parallax, Shake) unde
   a flat flood. Its raw output looks like a pale emboss: judge it on the wall, or in
   the Design room with `surface` up, never on the raw monitor or the thumbnail.
   On a clip set it to 0; the ratio only means something against a photo of the wall.
+- **`wall_colour` keeps the light the wall's colour** (default 1: the operator found the
+  neutral flood looked nothing like the wall). Per-channel division also
+  cancels colour, so the flood is white with complementary fringes, and `saturation` and
+  `hue` have nothing to act on. Dividing by the photo's largest channel instead cancels the
+  same brightness detail and leaves the wall's colours, without going over range at rest.
+  0 is the old neutral flood, and is what the physics says at a calibrated projector.
+- **`lit_dark` blends the two photos, always dividing by the lit one.** So at 1 the wall ends
+  up looking like the dark photo, rather than the ratio flattening either photo to a flood.
+  The dark photo is level-matched to the lit one's mean (`sample_image_alt`,
+  render-engine.md §2.4): kasbah's is 22× dimmer in linear light, so a plain blend only faded
+  to black. Hidden (`ui.needs`) when the pack has one photo or the scene sets `image`. It
+  replaced the inspector's Lit/Dark switch; a show that picked Dark keeps a "back to photo" row.
+- **`tint` is retired but still declared** (`"widget": "hidden"`, the shader ignores it). It
+  multiplied the light by the colour twice, so any pick swamped the wall's colours; `hue` and
+  `saturation` replace it. Silent trap: the engine refuses a param the descriptor doesn't
+  declare, so deleting the input outright turns every show saved with `tint` dark.
+- **`edges` skips the divisor**, or dividing would cancel what it amplified. The ring is
+  fixed (2–5 px at 1376×768): the effect has used all 24 dial slots, so a new dial means
+  retiring one or growing `params_f`.
 - **`light_at_rest` 0 is WZRD's additive idea:** only what the warp changed gets light,
   and a still wall stays dark. Needs ambient light on the wall to read.
 - **A hit is stateless.** Progress is `1 − envelope`, and `pow(onset, 1/decay)` stretches
@@ -153,8 +173,8 @@ Light model, cost table and tested code: skill `shader-craft`
 
 - **One `image` input, one sampling site.** Every shader defines
   `fn fx_in(uv) -> vec4<f32> { return sample_image(uv); }` and reads the
-  clip only through it. Post-gig the toolbox re-cuts these as chain filters
-  by swapping `sample_image` → `sample_prev` in that one line.
+  clip only through it. A layer's `stages` feed the same call, so every clip
+  effect already reads a generator unchanged (`render-engine.md` §2.1).
 - **Self-contained WGSL.** Helpers (`tri`, `in_box`, `clamp_box`, `hash3`,
   noise) are duplicated per file until `#import` lands (roadmap §5.5).
 - **Additive-safe output.** Return premultiplied colour × `mask` (sampled
@@ -191,7 +211,8 @@ Light model, cost table and tested code: skill `shader-craft`
   `surface_default_binds_the_packs_photo`.
 - **A dial's `ui` blob is for the inspector, the engine never reads it:** `options`
   (names for a mode dial, a dropdown instead of a fader), `section` (a heading above the
-  dial), `show_when` (`{"play": [3, 4]}`: only while that dial has one of those values).
+  dial), `show_when` (`{"play": [3, 4]}`: only while that dial has one of those values),
+  `needs: "both_photos"` (only when the pack has a lit crop and the scene sets no `image`).
   Use `show_when` once an effect has more dials than one mode uses.
 - **Every dial declares `min`/`max`/`default` (+ `step`, `unit`)** — the
   UI's knobs and the MOD ranges read them through `effect.describe`.

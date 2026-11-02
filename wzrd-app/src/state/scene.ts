@@ -10,6 +10,17 @@ export type Layer = {
   select: any;
   effect: any;
   params?: Record<string, any>;
+  /** What this layer's effect reads as its `image`, first to last (roadmap §5.15
+   *  chains): each renders offscreen into the next, and `effect` is the last stage,
+   *  the only one that lights the wall. */
+  stages?: Stage[];
+};
+/** One effect upstream of a layer's own. Its id shares the scene's layer ids, so its
+ *  pins and dial telemetry are keyed like a layer's. */
+export type Stage = {
+  id: string;
+  effect: any;
+  params?: Record<string, any>;
 };
 export type Scene = {
   version?: number;
@@ -148,6 +159,13 @@ export function targetOfSelect(select: any): string | null {
   return typeof select?.group === 'string' && select.merge === true ? groupTarget(select.group) : null;
 }
 
+/** The deck row a selector sits on, however a group's members light: `each` and
+ *  `random` are still that group's row. Null for `all`. */
+export function rowOfSelect(select: any): string | null {
+  if (typeof select?.region === 'string') return select.region;
+  return typeof select?.group === 'string' ? groupTarget(select.group) : null;
+}
+
 export function targetExists(pack: PackInfo | null, target: string): boolean {
   const group = targetGroup(target);
   return group != null ? !!pack?.groups.some((g) => g.id === group) : !!pack?.regions.some((r) => r.id === target);
@@ -190,11 +208,31 @@ export function layerHow(layer: Layer): string | null {
 
 /** An effect that needs a clip and has none samples transparent, without an error. */
 export function layerIsDark(layer: Layer, catalog: Record<string, { inputs: EffectInput[] }>): boolean {
+  if (layer.stages?.length) return false;
   return inputsFor(layer.effect, catalog).some((i) => i.type === 'image' && i.default == null && !layer.params?.[i.name]?.clip);
+}
+
+/** A stage in the shape of a layer: its dials, slot link and row read the same. */
+export const stageAsLayer = (layer: Layer, stage: Stage): Layer => ({ ...stage, select: layer.select });
+
+/** Every effect these layers run, each layer's stages before it. */
+export const layersAndStages = (layers: Layer[]): Layer[] =>
+  layers.flatMap((b) => [...(b.stages ?? []).map((st) => stageAsLayer(b, st)), b]);
+
+/** The scene's own object for a layer or stage id, to read or edit in place. */
+export function findLayerOrStage(scene: Scene | null | undefined, id: string): Layer | Stage | null {
+  for (const b of scene?.layers ?? []) {
+    if (b.id === id) return b;
+    const stage = b.stages?.find((st) => st.id === id);
+    if (stage) return stage;
+  }
+  return null;
 }
 
 /** The clip a layer plays, as a file name without its extension. */
 export function layerClipName(layer: Layer): string | null {
+  const source = layer.stages?.at(-1)?.effect;
+  if (typeof source === 'string') return prettify(source);
   const clip = layer.params?.image?.clip;
   return typeof clip === 'string' ? clip.split('/').pop()!.replace(/\.[^.]+$/, '') : null;
 }
@@ -202,10 +240,8 @@ export function layerClipName(layer: Layer): string | null {
 /** The deck row a layer belongs to, or null when it has none (`all`, or a target
  *  the pack no longer has). */
 export function rowOfLayer(layer: Layer, pack: PackInfo | null): string | null {
-  const s = layer.select ?? {};
-  if (typeof s.region === 'string' && pack?.regions.some((r) => r.id === s.region)) return s.region;
-  if (typeof s.group === 'string' && pack?.groups.some((g) => g.id === s.group)) return groupTarget(s.group);
-  return null;
+  const row = rowOfSelect(layer.select);
+  return row != null && targetExists(pack, row) ? row : null;
 }
 
 /** Layers in the order of the Clips rows: groups, then regions, then those with

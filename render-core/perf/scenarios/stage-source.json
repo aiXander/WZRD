@@ -1,0 +1,9 @@
+{
+  "description": "A generator through an effect: one full-canvas chain stage rendered offscreen, read back by the layer's effect (GPU pass `stages`).",
+  "scene": "../scenes/stage-source.scene.json",
+  "warmup_frames": 120,
+  "frames": 900,
+  "gate": {
+    "steady": true
+  }
+}

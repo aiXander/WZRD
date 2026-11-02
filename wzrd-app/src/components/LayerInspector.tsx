@@ -13,7 +13,7 @@ import { useState } from 'react';
 import { clearSelection, deleteLayer } from '../state/actions';
 import { commitSceneMutation, commitSceneMutationNow } from '../state/sceneCommit';
 import { displayName, useEffectNames } from '../state/effectLibrary';
-import { prettify, regionName, uniqueId, type Layer } from '../state/scene';
+import { layersAndStages, prettify, regionName, rowOfSelect, stageAsLayer, uniqueId, type Layer } from '../state/scene';
 import { useStore, type EffectInput } from '../state/store';
 import { Btn, InlineEdit, Seg } from '../ui/primitives';
 import { EdgeFade } from './EdgeFade';
@@ -56,12 +56,34 @@ type MembersMode = 'each' | 'merge' | 'random_each' | 'random_static';
 const PLAIN_CLIP = 'videoClip';
 
 /** Put another effect on a layer: what the operator moved carries over, the rest
- *  starts at the new effect's defaults. */
-export function switchLayerEffect(id: string, name: string) {
+ *  starts at the new effect's defaults. Returns the layer now showing it: a playing
+ *  generator takes a clip effect as a new layer that reads it, and turning that effect
+ *  off gives the generator back its own. */
+export function switchLayerEffect(id: string, name: string): string {
   const { catalog } = useStore.getState();
+  let shown = id;
   commitSceneMutationNow((s) => {
-    const b = (s.layers ?? []).find((x: Layer) => x.id === id);
+    const i = (s.layers ?? []).findIndex((x: Layer) => x.id === id);
+    const b: Layer | undefined = s.layers?.[i];
     if (!b) return s;
+    const reads = (catalog[name]?.inputs ?? []).some((input) => input.type === 'image' && input.default == null);
+    if (isGeneratorLayer(b.id) && reads && name !== PLAIN_CLIP) {
+      const { select, ...stage } = b;
+      const taken = new Set<string>(layersAndStages(s.layers).map((x) => x.id));
+      shown = uniqueId(`fx_${rowOfSelect(select) ?? b.id}`, taken);
+      s.layers[i] = { id: shown, select, stages: [stage], effect: name, params: defaultsFor(catalog[name]?.inputs ?? [], {}) };
+      return s;
+    }
+    if (b.stages?.length && (!reads || name === PLAIN_CLIP)) {
+      const freed: Layer[] = b.stages.map((st) => stageAsLayer(b, st));
+      delete b.stages;
+      if (name === PLAIN_CLIP) {
+        s.layers.splice(i, 1, ...freed);
+        shown = freed[freed.length - 1].id;
+        return s;
+      }
+      s.layers.splice(i, 0, ...freed);
+    }
     const was = b.params ?? {};
     const kept = name === PLAIN_CLIP ? was : movedDials(was, catalog[b.effect]?.inputs ?? []);
     const inputs = catalog[name]?.inputs ?? [];
@@ -75,6 +97,7 @@ export function switchLayerEffect(id: string, name: string) {
     for (const k of Object.keys(b.params)) if (!declared.has(k)) delete b.params[k];
     return s;
   });
+  return shown;
 }
 
 const DETAILS_KEY = 'wzrd.inspector.details';
@@ -152,7 +175,7 @@ export function LayerInspector({
   function pick(name: string) {
     if (!layer) return onCreate(name);
     const next = name === current ? PLAIN_CLIP : name;
-    if (next !== current) switchLayerEffect(layer.id, next);
+    if (next !== current) useStore.getState().setSelectedLayerId(switchLayerEffect(layer.id, next));
   }
 
   // An effect with an `image` input samples transparent until a clip is bound,
@@ -160,6 +183,7 @@ export function LayerInspector({
   const missingClip =
     !!layer &&
     !!current &&
+    !layer.stages?.length &&
     (catalog[current]?.inputs ?? []).some((i) => i.type === 'image' && i.default == null && !layer.params?.[i.name]?.clip);
 
   return (
@@ -168,9 +192,12 @@ export function LayerInspector({
 
       <div data-drag-scroll className="flex-1 min-h-[96px] overflow-auto px-3 py-2">
         {layer && isGeneratorLayer(layer.id) ? (
-          <div className="text-[11px] leading-snug text-fg3">
-            <span className="font-semibold text-fg2">{current ? displayName(current) : 'Generator'}</span> is playing from its deck slot. Its dials are below and stay with the slot; click the slot to stop it.
-          </div>
+          <>
+            <div className="mb-2 text-[11px] leading-snug text-fg3">
+              <span className="font-semibold text-fg2">{current ? displayName(current) : 'Generator'}</span> is playing from its deck slot. Its dials are below and stay with the slot; click the slot to stop it. Pick an effect to run it through one.
+            </div>
+            <EffectPicker current={null} onPick={pick} />
+          </>
         ) : (
           <EffectPicker current={current} onPick={pick} />
         )}
@@ -244,7 +271,14 @@ function LayerHeader({ tabs, layer, layers }: { tabs: React.ReactNode; layer: La
     const id = uniqueId(layer.id + '_copy', new Set(layers.map((b) => b.id)));
     commitSceneMutation((s) => {
       const i = s.layers.findIndex((b: Layer) => b.id === layer.id);
-      s.layers.splice(i + 1, 0, { ...structuredClone(layer), id });
+      const taken = new Set<string>(layersAndStages(s.layers).map((x) => x.id));
+      const copy: Layer = { ...structuredClone(layer), id };
+      if (copy.stages) copy.stages = copy.stages.map((st) => {
+        const stageId = uniqueId(`${st.id}_copy`, taken);
+        taken.add(stageId);
+        return { ...st, id: stageId };
+      });
+      s.layers.splice(i + 1, 0, copy);
       return s;
     });
     setSelected(id);

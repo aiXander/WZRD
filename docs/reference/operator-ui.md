@@ -241,7 +241,7 @@ Resolume's clip stacks, per show, in `<project>/decks.json` (contract L6:
 [{path,id,fp,settings?,source?}|null…]}}]}`, a target = `<region id>` | `group:<id>`). Slots reference **library files in place by
 absolute path** (+ render id + fingerprint for Relink) — a clip from
 another show's folder plays without a copy. One deck is shown at a time;
-**switching decks never changes what plays**. A slot can also hold a **generator** (`{path:"generator:<id>",generator:<effect>,params}`): any effect with no clip-needing `image` input, added from a row's ✦ and played like a clip. Its `path` is an identity, not a file (`decks.rs::is_generator` exempts it from missing/relink); while it plays, its layer is `gen_<id>`, which is how the grid knows which slot is on and why knob overrides stay with the slot; the layer's params mirror back into the slot. The library's generators live on the Generators tab ("Effect picker" above), so removing a slot loses only its dials. The tile has a violet border and ✦ so it reads as a shader; the ModEditor's Clip section binds `clip.energy` to a row. `ClipGrid.tsx` (the Clips tab of both show rooms) + `state/decks.ts` + shell
+**switching decks never changes what plays**. A slot can also hold a **generator** (`{path:"generator:<id>",generator:<effect>,params}`): any effect with no clip-needing `image` input, added from a row's ✦ and played like a clip. Its `path` is an identity, not a file (`decks.rs::is_generator` exempts it from missing/relink); while it plays, its layer is `gen_<id>`, which is how the grid knows which slot is on and why knob overrides stay with the slot; the layer's params mirror back into the slot. **On a row with a clip effect it plays as that layer's stage instead** (same id, `render-engine.md` §2.1), so an effect keeps working across clips and generators: `playGeneratorOn` finds the reader, skipping `videoClip` and effects that read the surface by themselves, and with none the generator stays a layer of its own at no offscreen cost. A clip replaces the stage on the same effect, ■ leaves the effect dark. Picking a clip effect on a playing generator wraps it in a new `fx_<row>` layer and turning that effect off gives it back (`switchLayerEffect`, which returns the layer to select). `LayerParams` shows a dial section per stage above the effect's: the seed of the chains stack. A stage is never the selected layer; `mutateLayer` and `writeModParam` find its params through `findLayerOrStage`, so an edit that assumes every id is in `scene.layers` silently misses a stage's dials. The library's generators live on the Generators tab ("Effect picker" above), so removing a slot loses only its dials. The tile has a violet border and ✦ so it reads as a shader; the ModEditor's Clip section binds `clip.energy` to a row. `ClipGrid.tsx` (the Clips tab of both show rooms) + `state/decks.ts` + shell
 `src-tauri/src/decks.rs`.
 
 - **Rows = targets: the pack's groups (`group:<id>`), then regions, then
@@ -256,7 +256,12 @@ another show's folder plays without a copy. One deck is shown at a time;
   = `stopSlot` (a `videoClip` layer is removed, any other effect just
   loses `image`). TAKE as usual. DESIGN = design-colour ring, LIVE = red
   top bar (`clipsByTarget` over both legs, always absolute paths, so it compares
-  directly to a slot's `path`). **Every scene edit a slot makes is `stopOn` / `playOn` in
+  directly to a slot's `path`). **Whatever a row's layers play shows on that row,
+  however a group's members light** ("each" and "random" count: an invisible clip
+  made pixels no tile explained, with ■ saying NONE). A clicked tile replaces what
+  the row plays and keeps its "each"; what the row plays with no tile in this deck
+  (its layer moved here, or the deck tab changed) gets a dashed `OffDeckTile` after
+  the slots, so slot columns hold still; click stops it. **Every scene edit a slot makes is `stopOn` / `playOn` in
   `clips.ts`**, one commit per act; don't write `image.clip` from anywhere else.
 - **Deck tabs:** create (+), rename (double-click), reorder (drag),
   delete (✕ then "delete?" within 2.5 s; Design only; a show keeps ≥ 1).
@@ -623,7 +628,7 @@ warns when a lock-in would ignore tweaks not run yet.
 | Photos | `PhotosStep.tsx` | slots **Lit** / **Ambient**, either alone is enough (a single daylight photo goes in Ambient and gets a crop rectangle in Surface): Finder drop (`useFileDrop`; drops go to the targeted slot, two files = lit + ambient), Choose file…, Newest from Downloads (`import_photos` without paths, count 1), or the `captures/` gallery → `import_photos {conform: false}` + `pinAsset(photo_lit \| photo_ambient)`. **Project white** = `setTestPattern('white')` on the open show's output (hint + display buttons while OUTPUT is off); turned off when the step unmounts (leave the step / close the wizard) |
 | Surface | `SurfaceStep.tsx`, `QuadEditor.tsx` | the photo (`photo_lit`, else `photo_ambient`) in one of two framings: **Find the projector's light** = a free 4-corner quad over the detected throw (18 px grab radius, ⇧ = ¼ speed, a 4× loupe while dragging, arrow keys nudge a clicked corner; corners sent only when moved by hand), or **Crop a rectangle** (`lockAspect`) = a straight rectangle locked to the canvas shape, so nothing stretches — the only framing when just Ambient is pinned, and what a failed detection offers. Both call `rectifySurface`; a crop is plain manual `corners`, so a trial reloads as a crop when its manual corners have straight sides. **The run on screen is the run in use:** a fresh run or a clicked trial pins `surface_lit` + `surface` (+ `surface_ambient`, unpinned if the run has none) and clears Segmentation's picked input. The later steps read the pins, so without this a re-run silently fed them the previous crop; **Lock in this crop** re-pins the run if anything moved those pins, then moves on. **Trials** = `surfaces/` filtered to `*_surface.png`; a click reloads outputs, settings and corners from `libraryRecord(id).record.args` |
 | Segmentation | `SegmentationStep.tsx` | input `AssetPicker` (default `surface_lit`); `useStaleSegmentation` (`common.tsx`) warns here and in Regions when the pinned map's record shows it was rendered from another crop, because its regions won't line up; prompt = a fork of `listPrompts('segmentation', project)` (show scope first, then WZRD), `{n_regions}` from the stepper via `fillPrompt`, Save to project / Save to WZRD (`NamePrompt` → `savePrompt`), Reset; count 1–8, 1K/2K, thinking minimal/medium; estimate + spend-cap confirm exactly like the Render panel; **Generate** → `startRender('nano_banana', {…, aspect_ratio: 'auto', dest: <show>/segmentation}, count)`; a `MediaGallery` of that folder shows the job tiles; click chooses a map (`SegDraft.picked`), **Lock in this map** pins `segmentation` and, if the map changed, drops the old region extract |
-| Regions | `RegionsStep.tsx` | `segmentation` + `surface` pickers, the `extract_color_regions` sliders → `runTool` → an overview (surface + every mask tinted in its colour, hover a card to single one out — canvas compositing only, never `getImageData`: media URLs are another origin, the canvas is tainted) + a card per region (shape swatch, area %, **id** slug-unique, label) → per card **Merge into ▾** (hovering a target singles it out on the overview), **Fill holes**, **Split**, **✕**, plus **↶ Undo** (each `runTool('edit_regions', …)`; undo goes back to a snapshot in the draft and calls `restore`; **Extract again** asks a second click once there are edits) → **Build & open** = `runTool('build_layerpack', {masks, mask_ids, surface_image, surface_lit_image, source_capture: photo_lit, tags: {layers: {id: {label}}}, pack_name})`; then `openProject` and the wizard closes. **Build only** keeps the open show on the wall (G1's promise for preparing another show mid-gig); then, or when the scene couldn't take the pack (`note`, shown at the top; opening would show the old pack), the footer button is **Open show** (two clicks) until a region, id, label or pack name changes |
+| Regions | `RegionsStep.tsx` | `segmentation` + `surface` pickers, the `extract_color_regions` sliders → `runTool` → an overview (surface + every mask tinted in its colour, hover a card to single one out — canvas compositing only, never `getImageData`: media URLs are another origin, the canvas is tainted) + a card per region (shape swatch, area %, **id** slug-unique, label) → per card **Merge into ▾** (hovering a target singles it out on the overview), **Fill holes** (a popover: **Seal gaps** + **Largest hole** dials, a live `preview_fill_holes` picture of what they add, then Fill), **Split**, **✕**, plus **↶ Undo** (each `runTool('edit_regions', …)`; undo goes back to a snapshot in the draft and calls `restore`; **Extract again** asks a second click once there are edits) → **Build & open** = `runTool('build_layerpack', {masks, mask_ids, surface_image, surface_lit_image, source_capture: photo_lit, tags: {layers: {id: {label}}}, pack_name})`; then `openProject` and the wizard closes. **Build only** keeps the open show on the wall (G1's promise for preparing another show mid-gig); then, or when the scene couldn't take the pack (`note`, shown at the top; opening would show the old pack), the footer button is **Open show** (two clicks) until a region, id, label or pack name changes |
 
 ## Mechanisms worth knowing
 
@@ -680,8 +685,7 @@ warns when a lock-in would ignore tweaks not run yet.
   `header`/`after`; Live passes plain labels of the same width): the Layers and
   Regions panels merged into the deck's row labels, because they listed the same
   targets. A row's chips are its layers. A layer sits on its target's row however
-  its members light ("each" / "random" group layers are tagged, and can't play the
-  row's clips, which need one surface); layers with no row (`all`, a target the
+  its members light ("each" / "random" group layers are tagged); layers with no row (`all`, a target the
   pack lost) get an extra row only while they exist. Row clicks step through that
   row's own chips, while map clicks step through every layer covering the region
   (a region's row must not wander off to its group). A clip click only plays or
@@ -710,7 +714,9 @@ warns when a lock-in would ignore tweaks not run yet.
   already has selects that group instead (`createGroup`). Written through
   `identity.setGroups` to `identity.json`, like region names. Rename and
   delete refuse while LIVE names the group; delete also refuses while a design
-  layer does; rename rewrites design selectors and deck row
+  layer does, with a toast action that deletes those layers + the group, and an
+  Undo that restores the group before its layers (the engine refuses a layer
+  naming a missing group); rename rewrites design selectors and deck row
   keys, not looks. Inspector **Lights up** = Region | Group | All; **Members** =
   Each separately | As one (`merge: true`, clears `pick`) | One / 4 bars | One
   (a pick mode clears `merge`). A member edit on a group LIVE uses leaves
@@ -881,7 +887,11 @@ cover it without taking the operator's keyboard focus: `POST
 to switch rooms — not `localStorage` + reload: a stored `align` route boots
 into Live; the afk-session `room` helper does this), and `POST /cmd/debug_log {msg}` (callable from that script via
 `/__shell/cmd/debug_log`) writes `[webview] …` into the app log — the way
-to read a value back. The engine's `preview.snapshot` RPC returns exactly
+to read a value back. After a hot reload `import('/src/state/store.ts')` is a second,
+stale store: Vite serves the live one as `store.ts?t=…`, so take that URL from
+`performance.getEntriesByType('resource')`. To check a UI state without touching the
+operator's draft, `setState` a fixture `sceneJson` in a browser seat: it has its own store
+and nothing reaches the engine until a commit. The engine's `preview.snapshot` RPC returns exactly
 what the native slot shows; `screencapture -l <windowid>` grabs the real
 window (underlay included) even when it is covered.
 

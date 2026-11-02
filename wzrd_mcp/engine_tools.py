@@ -79,10 +79,23 @@ _LAYER_SCHEMA = {
         "effect": {"type": "string", "description": "Effect name: built-in (tint, hueCycle, flash, wobble, videoClip) or from the shared effect library (author with upsert_effect)."},
         "params": {
             "type": "object",
-            "description": 'Effect inputs: a constant ("#ffffff", 1.2) or a driver, e.g. {"driver": "audio.onset", "band": "low", "decay": 0.15}, {"driver": "clock.bars", "n": 4, "shape": "pingpong", "range": [0.2, 1.0]} (clock shapes: pingpong/sine = smooth, saw = default ramp+jump, ramp_down, square, random), {"driver": "ui.slider", "name": "x", "default": 0.1}, {"driver": "clip.energy", "target": "region_1", "feature": "level"|"warmth", "range": [0, 1]} (the brightness, or redness, of whatever clip that region or group:<id> plays, in sync with its playhead; 0 with nothing playing there). An `image`-type input takes a clip: {"clip": "/abs/library/x.mov", "placement": "region"|"bounds"|"canvas", "fit": "contain"|"fill"|"stretch"|"original", "rate": 1.0} (an absolute path — library clips — or one relative to the scene dir; HAP .mov or a .png/.jpg still). Defaults region + contain line a render up with the surface it was made for; bounds + fill makes any other footage cover the rectangle around the target. Also: "loop": "loop"|"bounce", "in"/"out" (trim, fractions), "restart": true, "zoom", "pan": [x, y], "flip_h", "flip_v".',
+            "description": 'Effect inputs of the layer\'s own effect: a constant ("#ffffff", 1.2) or a driver, e.g. {"driver": "audio.onset", "band": "low", "decay": 0.15}, {"driver": "clock.bars", "n": 4, "shape": "pingpong", "range": [0.2, 1.0]} (clock shapes: pingpong/sine = smooth, saw = default ramp+jump, ramp_down, square, random), {"driver": "ui.slider", "name": "x", "default": 0.1}, {"driver": "clip.energy", "target": "region_1", "feature": "level"|"warmth", "range": [0, 1]} (the brightness, or redness, of whatever clip that region or group:<id> plays, in sync with its playhead; 0 with nothing playing there). An `image`-type input takes a clip: {"clip": "/abs/library/x.mov", "placement": "region"|"bounds"|"canvas", "fit": "contain"|"fill"|"stretch"|"original", "rate": 1.0} (an absolute path — library clips — or one relative to the scene dir; HAP .mov or a .png/.jpg still). Defaults region + contain line a render up with the surface it was made for; bounds + fill makes any other footage cover the rectangle around the target. Also: "loop": "loop"|"bounce", "in"/"out" (trim, fractions), "restart": true, "zoom", "pan": [x, y], "flip_h", "flip_v".',
         },
     },
     "required": ["select", "effect"],
+}
+_LAYER_SCHEMA["properties"]["stages"] = {
+    "type": "array",
+    "description": "Optional chain feeding this layer's effect: each stage renders offscreen and its output is the next stage's `image`, ending in `effect` (which must declare an `image` input and is the only stage that lights the wall). Put a generator here to run it through a clip effect. A stage renders once over the layer's whole box, unmasked; pick/member lighting applies to `effect` only.",
+    "items": {
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "Stable and unique across the scene's layers and stages; dials and pins key on it."},
+            "effect": {"type": "string", "description": "Effect name, as for the layer."},
+            "params": {"type": "object", "description": "That effect's inputs, as for the layer."},
+        },
+        "required": ["id", "effect"],
+    },
 }
 _DESCRIPTOR_SCHEMA = {
     "type": "object",
@@ -416,6 +429,11 @@ def _render_layers(
         shown = ",".join(resolved[:6]) + ("…" if len(resolved) > 6 else "")
         effect = layer.get("effect")
         effect_name = effect if isinstance(effect, str) else "(inline wgsl)"
+        for stage in reversed(layer.get("stages") or []):
+            stage_effect = stage.get("effect")
+            stage_name = stage_effect if isinstance(stage_effect, str) else "(inline wgsl)"
+            stage_params = ", ".join(f"{k}={_fmt_param(v)}" for k, v in (stage.get("params") or {}).items())
+            effect_name = f"{stage.get('id')}:{stage_name}({stage_params}) → {effect_name}"
         params = layer.get("params") or {}
         pdesc = ", ".join(f"{k}={_fmt_param(v)}" for k, v in params.items())
         ov = overrides.get(layer.get("id"), {})
@@ -753,7 +771,10 @@ async def upsert_layer(
     "canvas" plays it full-frame cut by the mask. The playhead is the leg's
     clock × rate, looping. A clip that can't load comes back as a WARNING —
     that layer draws nothing; fix the path rather than reporting success.
-    Works on design only; going live stays the operator's TAKE.
+
+    A generator through a clip effect: add "stages": [{"id": "src", "effect":
+    "<generator>", "params": {...}}]; the layer's effect then reads it as its
+    image instead of a clip. Works on design only; going live stays the operator's TAKE.
     """
     state = await _client.request("scene.getState", {})
     try:

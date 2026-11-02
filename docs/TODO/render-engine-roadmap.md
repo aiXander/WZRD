@@ -311,40 +311,31 @@ real projector session to tune — see the corner-drift caveat in §2.8.
 
 ### 5.15 Per-binding effect chains (added 2026-10-10)
 
-Today one binding = one effect over its regions; stacking two bindings on a
-region only *adds* light, it can't *process* (no "clip → kaleido → strobe").
-Add a short **linear chain per binding** — the "flat per-layer stacks" the
-v1 D5 decision always allowed (reference §7 rejects a DAG, not this).
+**Engine slice landed (2026-11-02):** a layer's `stages`, rendered offscreen in order into
+per-leg textures, the last read by the layer's `effect`. Execution model (a),
+any number of stages in the engine and tests; the UI plays one (a generator through a clip
+effect). Contract and why the shape differs from the original `effect: [...]` sketch:
+[reference §2.1](../reference/render-engine.md). Stage ids are scene-unique, so overrides
+key on (stage id, param), which is this plan's (binding, stage, param).
 
-- **Scene shape:** `"effect"` may become an array of stages, each
-  `{ "effect": <name|inline>, "params": {…}, "id": <stable stage id> }`;
-  the single-effect form stays valid (a one-stage chain). Stage 0 is a
-  *source* (a generator or `videoClip`), later stages are *filters*.
-- **Filter contract:** filters implement the same `fn effect(uv, mask)` but
-  get a prelude accessor `sample_prev(uv)` — the previous stage's output.
-  Descriptors gain `"kind": "source" | "filter" | "transition"` (§5.17
-  uses the third) so UI, MCP and library can tell them apart; a filter at
-  stage 0 is a load error.
-- **Gig clip effects migrate here:** gig package F1's ten clip effects read
-  the clip themselves via `sample_image` (one effect per binding). With
-  chains they become `kind: "filter"` stages — swap `sample_image` →
-  `sample_prev` and move the clip to a `videoClip` stage 0. Old one-effect
-  clip bindings stay valid (a source that reads an image).
-- **Execution — decide in the design pass, leaning (a):** (a) each stage
-  renders into a pooled per-leg intermediate texture (region `source_box`-
-  sized when the binding is region-placed, canvas-sized otherwise), the
-  last stage composites additively with the mask as today — predictable
-  cost, each stage keeps its own uniform block and its own probe; (b)
-  compile-time fusion (stages renamed `stage_k`, `sample_prev` rewritten to a
-  call of `stage_{k-1}` at a displaced uv) — no textures, but cost multiplies
-  with every tap a filter takes. (a) is also the FBO machinery the unbuilt
-  `layerRef` slow path (reference §4 item 6) needs; build it once.
-- **Live knobs per stage:** overrides key on `(binding id, stage id,
-  param)`; a reserved per-stage `@bypass` override (like `@mute`, reference
-  §2.5) toggles a stage with zero rebuild. Content-hashed pipeline keys,
-  probe and the cross-leg GC (reference §2.6) apply per stage unchanged.
-- **MCP:** `upsert_layer` accepts the chain form; `get_scene_context`
-  digests it. Skill `live-engine` teaches source vs filter.
+Open:
+
+- **Stack UI** (toolbox T2c): add, reorder, per-card dials on any layer. `LayerParams`
+  already renders a section per stage. The app's deck edits (`clips.ts`) assume stages hold a
+  playing source; a filter stage needs a rule for what a clicked clip replaces (today the
+  engine ignores `image` on a fed effect, so a clip click under a filter stage does nothing).
+- **Per-stage `@bypass`** with no rebuild: the reader must rebind to the stage before it,
+  so it needs a bind group per bypass state or a blit.
+- **Clip as stage 0:** `{ "effect": "videoClip", "params": { "image": … } }` already runs as a
+  stage (a stage opens its own clip). Moving the library's clip effects to read a stage
+  rather than their own clip needs no shader change: `sample_image` reads either.
+  The original `sample_prev` rename and descriptor `kind` aren't needed: the operator UI
+  rejected a stored `kind` (derived `needsClip` instead), and `sample_image` already means it.
+- **Per-region stages:** a stage renders once over the layer's box, so a generator's
+  `region_seed()` doesn't vary across "each" members. Per-member outputs would cost a texture
+  (or atlas space) per member; build only if a look needs it.
+- **A mid-chain stage changing cuts** rather than fades: `begin_clip_fades` covers the
+  reader of the last stage only.
 
 Gate: a region-placed clip → kaleido → strobe chain on 7 regions at 60 fps
 on the M2; bypassing a stage mid-show is glitch-free; headless loads the
@@ -352,8 +343,8 @@ same scene.
 
 ### 5.16 Feedback texture + the global `post` chain (added 2026-10-10)
 
-Two primitives most classic VJ effects need. Both build on §5.15's filter
-contract.
+Two primitives most classic VJ effects need. Both build on §5.15's `stages`
+(a stage reads the previous output through `sample_image`).
 
 - **Feedback:** a chain may opt in (`"feedback": true` on the binding) to a
   per-binding, **per-leg** previous-frame texture, read via

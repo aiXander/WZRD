@@ -132,6 +132,12 @@ fn _clip_tap(tex: texture_2d<f32>, uv: vec2<f32>, b: vec4<f32>, info: vec4<f32>)
     }
     let t = textureSampleLevel(tex, image_sampler, local, 0.0);
     if (info.y > 0.5) {
+        if (info.y > 1.5) {
+            // A chain stage's output: already linear + premultiplied. A generator
+            // may return light with alpha 0 (it only adds), which a clip effect
+            // that reads alpha would take for nothing.
+            return vec4<f32>(t.rgb, clamp(max(t.a, max(t.r, max(t.g, t.b))), 0.0, 1.0));
+        }
         // Scaled YCoCg in DXT5 (HAP Q): rgba = (Co, Cg, scale, Y), values
         // sRGB-encoded — convert, then decode to linear light.
         let scale = t.z * (255.0 / 8.0) + 1.0;
@@ -216,4 +222,20 @@ fn sample_image(uv: vec2<f32>) -> vec4<f32> {
         return _clip_to(uv);
     }
     return _clip_fade(uv);
+}
+
+// An effect whose image defaults to the surface also gets the pack's other photo:
+// `sample_image` reads the lit crop, this the darkened surface, whole canvas, raised
+// to the lit crop's average brightness (`image_from_meta.y`; the raw file is ~20×
+// dimmer, so a blend would only ever fade to black). It shares the slot of a clip
+// fade's outgoing picture, so while the layer's image fades it reads as unbound.
+// Unbound too when the pack has one photo, or the scene sets `image`: check
+// `image_alt_bound()` and use `sample_image` alone then.
+fn image_alt_bound() -> bool {
+    return layer.fade.z < 0.5 && layer.image_from_meta.x > 0.5;
+}
+
+fn sample_image_alt(uv: vec2<f32>) -> vec4<f32> {
+    let t = textureSampleLevel(image_from_tex, image_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+    return vec4<f32>(t.rgb * t.a * layer.image_from_meta.y, t.a);
 }

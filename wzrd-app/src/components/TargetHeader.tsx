@@ -9,10 +9,10 @@
 // steps through a row's layers, and used to leave a new layer behind.
 //
 // A layer on the target goes on its row however its members light: "each
-// separately" and "random" group layers sit on the group's row, tagged. They just
-// can't play the row's clips (state/clips.ts::clipsByTarget), which need one
-// surface. Layers with no row at all (`all`, or a target the pack no longer has)
-// get `StrayLayersRow`.
+// separately" and "random" group layers sit on the group's row, tagged, and
+// what they play shows on that row's tiles (state/clips.ts::clipsByTarget).
+// Layers with no row at all (`all`, or a target the pack no longer has) get
+// `StrayLayersRow`.
 
 import { useEffect, useRef, useState } from 'react';
 import { clearSelection, createGroup, deleteGroup, deleteLayer, renameGroup, renameRegion } from '../state/actions';

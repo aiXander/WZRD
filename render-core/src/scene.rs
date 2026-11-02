@@ -50,9 +50,39 @@ fn default_bpm() -> f32 {
 pub struct LayerSpec {
     pub id: String,
     pub select: SelectorSpec,
+    /// What this layer's effect reads as its `image` (roadmap §5.15 chains): each
+    /// stage renders offscreen, its output is the next one's `image`, and the
+    /// layer's own `effect` is the last stage and the only one that lights the wall.
+    /// Empty = today's one-effect layer.
+    #[serde(default)]
+    pub stages: Vec<StageSpec>,
     pub effect: EffectRef,
     #[serde(default)]
     pub params: serde_json::Value,
+}
+
+/// One stage upstream of a layer's effect. Its `id` shares the scene's layer id
+/// space, so its dials, pins and telemetry use the same (layer, param) keys.
+#[derive(Debug, Clone, Deserialize)]
+pub struct StageSpec {
+    pub id: String,
+    pub effect: EffectRef,
+    #[serde(default)]
+    pub params: serde_json::Value,
+}
+
+impl LayerSpec {
+    /// A stage in the shape of a layer: everything that compiles, probes or prices
+    /// an effect takes one of these.
+    pub fn stage_as_layer(&self, stage: &StageSpec) -> LayerSpec {
+        LayerSpec {
+            id: stage.id.clone(),
+            select: self.select.clone(),
+            stages: Vec::new(),
+            effect: stage.effect.clone(),
+            params: stage.params.clone(),
+        }
+    }
 }
 
 /// Layer selector. Exactly one of `all` / `region` / `group` must be set
@@ -134,6 +164,14 @@ impl SceneFile {
             if !seen.insert(b.id.clone()) {
                 bail!("duplicate layer id {:?}", b.id);
             }
+            for stage in &b.stages {
+                if stage.id.is_empty() {
+                    bail!("layer {:?}: a stage with an empty id — every stage needs a stable id", b.id);
+                }
+                if !seen.insert(stage.id.clone()) {
+                    bail!("layer {:?}: stage id {:?} is already a layer or stage of this scene", b.id, stage.id);
+                }
+            }
             if b.select.merge && b.select.pick.is_some() {
                 bail!(
                     "layer {:?}: `merge` lights every member as one surface and `pick` \
@@ -165,6 +203,17 @@ impl SceneFile {
             }
         }
         Ok(scene)
+    }
+
+    /// Every effect this scene runs, as layers: each layer's stages, then the layer.
+    pub fn layers_and_stages(&self) -> impl Iterator<Item = LayerSpec> + '_ {
+        self.layers.iter().flat_map(|layer| {
+            layer
+                .stages
+                .iter()
+                .map(|stage| layer.stage_as_layer(stage))
+                .chain(std::iter::once(layer.clone()))
+        })
     }
 
     pub fn load(scene_path: &Path) -> Result<Self> {
@@ -233,6 +282,23 @@ pub fn layers_naming_group(raw: &str, group: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stage ids share the scene's layer id space: pins and dials key on them.
+    #[test]
+    fn stage_ids_are_unique_across_layers_and_stages() {
+        let scene = |stage_id: &str| {
+            format!(
+                r#"{{"version":1,"pack":"p","layers":[
+                    {{"id":"a","select":{{"all":true}},"effect":"tint"}},
+                    {{"id":"b","select":{{"all":true}},"effect":"videoClip","stages":[{{"id":"{stage_id}","effect":"tint"}}]}}
+                ]}}"#
+            )
+        };
+        assert_eq!(SceneFile::parse(&scene("gen")).unwrap().layers[1].stages[0].id, "gen");
+        assert!(SceneFile::parse(&scene("a")).is_err(), "a layer's id");
+        assert!(SceneFile::parse(&scene("b")).is_err(), "its own layer's id");
+        assert!(SceneFile::parse(&scene("")).is_err(), "empty");
+    }
 
     #[test]
     fn layers_naming_group_finds_group_and_its_tag_alias() {

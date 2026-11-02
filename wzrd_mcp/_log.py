@@ -7,6 +7,7 @@ import contextvars
 import functools
 import inspect
 import json
+import re
 import sys
 import time
 import traceback
@@ -81,6 +82,7 @@ def log_done(tool_name: str, start_time: float, result: object = None) -> None:
             formatted = json.dumps(result, indent=2, default=str)
         except (TypeError, ValueError):
             formatted = repr(result)
+        formatted = re.sub(r'"data:([\w/+.-]+);base64,[^"]*"', r'"data:\1;base64,…"', formatted)
         _emit(f"{_DIM}  Result: {formatted}{_RESET}")
 
 

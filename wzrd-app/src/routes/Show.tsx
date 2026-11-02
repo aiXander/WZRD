@@ -184,8 +184,7 @@ export function Show({ room }: { room: Room }) {
     const on = layers.filter((b) => rowOfLayer(b, pack) === target);
     const layer = on.find((b) => b.id === selected) ?? on[0];
     if (!layer) return createLayer(target, effect);
-    if (layer.effect !== effect) switchLayerEffect(layer.id, effect);
-    selectLayerOn(target, layer.id);
+    selectLayerOn(target, layer.effect !== effect ? switchLayerEffect(layer.id, effect) : layer.id);
   }
 
   // Map clicks. Empty map / the margin around it (null) clears both selections.

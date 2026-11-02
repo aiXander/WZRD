@@ -189,6 +189,20 @@ pub struct ImagePlace {
     pub flip_v: bool,
 }
 
+impl ImagePlace {
+    /// The whole canvas, exactly: where a chain stage's output sits.
+    pub fn canvas_stretch() -> Self {
+        Self {
+            placement: ImagePlacement::Canvas,
+            fit: ImageFit::Stretch,
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            flip_h: false,
+            flip_v: false,
+        }
+    }
+}
+
 /// The parsed `image` param of a layer (gig plan C5):
 /// `{ "clip": "<path rel. to scene dir>", "placement"?, "fit"?, "rate"?,
 /// "loop"?, "in"?, "out"?, "restart"?, "zoom"?, "pan"?, "flip_h"?, "flip_v"? }`.

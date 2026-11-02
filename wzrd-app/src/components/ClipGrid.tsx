@@ -29,7 +29,7 @@
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { libraryIncoming, libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
 import type { PackInfo } from '../api/ipc';
-import { clipsByTarget, playSlot, stopSlot } from '../state/clips';
+import { clipsByTarget, generatorEffect, isGeneratorPath, playSlot, stopSlot } from '../state/clips';
 import {
   UNASSIGNED,
   activeDeck,
@@ -443,6 +443,7 @@ function TargetRow({
   const playable = row.id !== UNASSIGNED;
   const { dropProps, hovering } = useSlotDrop(row.id);
   const fileHere = useDecks((s) => s.fileOver?.row === row.id);
+  const offDeck = [...new Set([...designClips, ...liveClips])].filter((p) => !slots.some((s) => s?.path === p));
   return (
     <div
       {...dropProps}
@@ -482,6 +483,9 @@ function TargetRow({
           )
         )}
         <AddGenerator row={row.id} />
+        {offDeck.map((path) => (
+          <OffDeckTile key={path} path={path} info={info[path]} target={row.id} onDesign={designClips.includes(path)} onLive={liveClips.includes(path)} />
+        ))}
       </div>
     </div>
   );
@@ -724,6 +728,42 @@ function SlotTile({
 }
 
 const noun = (target: string) => (targetGroup(target) != null ? 'group' : 'region');
+
+/** Something this row plays that no tile of this deck shows: its layer moved here
+ *  with its clip, or the deck tab changed under it. After the row's slots, so the
+ *  slot columns hold still. Click stops it on DESIGN, like its tile would. */
+function OffDeckTile({ path, info, target, onDesign, onLive }: { path: string; info?: SlotInfo; target: string; onDesign: boolean; onLive: boolean }) {
+  const design = useStore((s) => s.sceneJson);
+  const live = useStore((s) => s.liveSceneJson);
+  const generator = useMemo(() => (isGeneratorPath(path) ? generatorEffect(design, path) ?? generatorEffect(live, path) : null), [path, design, live]);
+  useEffectNames();
+  const generatorThumb = useEffectLibrary((s) => (generator ? s.thumbs[generator] : undefined));
+  const thumbUrl = generator ? generatorThumb : info?.thumb ? mediaUrl(info.thumb) : null;
+  const name = generator ? displayName(generator) : info?.name ?? path.split('/').pop();
+  return (
+    <button
+      data-deck-offdeck={path}
+      onClick={() => onDesign && stopSlot(target, path)}
+      title={`${name}\nNot in this deck, but this ${noun(target)} plays it${onDesign ? ' on DESIGN — click to stop it (TAKE to stop it on the wall too)' : ' on the wall until TAKE'}`}
+      className={
+        'relative shrink-0 rounded-md overflow-hidden border-2 border-dashed bg-black w-[114px] h-[64px] ' +
+        (onDesign ? 'border-design shadow-[0_0_10px_rgb(var(--design)/0.45)] cursor-pointer' : 'border-live/70 cursor-default')
+      }
+    >
+      {thumbUrl && <img src={thumbUrl} alt="" draggable={false} className="absolute inset-0 w-full h-full object-cover" />}
+      {onLive && <span className="absolute inset-x-0 top-0 h-[3px] bg-live" />}
+      <span className="absolute top-[4px] left-[3px] flex gap-[2px] text-[8px] font-bold tracking-wider leading-[12px] whitespace-nowrap">
+        {onDesign && <span className="px-1 rounded-sm bg-design text-black">DESIGN</span>}
+        {onLive && <span className="px-1 rounded-sm bg-live text-white">LIVE</span>}
+        <span className="px-1 rounded-sm bg-black/70 text-fg2">OFF DECK</span>
+      </span>
+      <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate text-left">
+        {generator && <span className="text-accent-violet">✦ </span>}
+        {name}
+      </span>
+    </button>
+  );
+}
 
 /** The row's "nothing" choice — the radio group's off position. */
 function StopSlot({ target, playing, liveOnly }: { target: string; playing: boolean; liveOnly: boolean }) {

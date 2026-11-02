@@ -713,19 +713,36 @@ SPLIT_MIN_PIECE_FRACTION = 0.001
 RegionEdit = Literal["merge", "fill_holes", "split", "remove", "restore"]
 
 
-def fill_region_holes(mask: np.ndarray, others: np.ndarray) -> np.ndarray:
+def fill_region_holes(
+    mask: np.ndarray,
+    others: np.ndarray,
+    seal_gap: int = 0,
+    max_hole_fraction: Optional[float] = None,
+) -> np.ndarray:
     """*mask* with its holes filled: never taking a pixel another region holds.
 
     A hole is a patch of unclaimed pixels (in neither *mask* nor *others*) of
     which *mask* makes up at least half the outline. So it needn't be fully
     enclosed: a bite at the canvas edge, or against a neighbour, counts. The sky
     around a wall doesn't, whatever it touches.
+
+    *seal_gap* first closes cracks up to that many pixels wide. A crack joins a
+    hole to the sky, making one patch the region hardly outlines, so without
+    this it stays open however big or small the hole is. *max_hole_fraction*
+    (share of the canvas) leaves bigger holes open, say a window's panes when
+    only specks should go. Sealed cracks are filled regardless of it.
     """
     region = mask > 0
-    free = ~(region | (others > 0))
-    count, labels = cv2.connectedComponents(free.astype(np.uint8), connectivity=4)
+    taken = others > 0
+    if seal_gap > 0:
+        # Odd, so the kernel has a centre: closes gaps up to size - 1 wide.
+        size = (seal_gap + 1) // 2 * 2 + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
+        region = region | ((cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel) > 0) & ~taken)
+    free = ~(region | taken)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(free.astype(np.uint8), connectivity=4)
     if count <= 1:
-        return mask
+        return region.astype(np.uint8) * 255
     # Outline per patch: its pixel edges against anything else, canvas border
     # included; `hugged` = those against this region.
     outline = np.zeros(count, dtype=np.int64)
@@ -741,8 +758,76 @@ def fill_region_holes(mask: np.ndarray, others: np.ndarray) -> np.ndarray:
         hugged += np.bincount(inner[edge & beyond_region], minlength=count)
     holes = np.flatnonzero(hugged * 2 >= outline)
     holes = holes[holes > 0]
+    if max_hole_fraction is not None:
+        holes = holes[stats[holes, cv2.CC_STAT_AREA] <= max_hole_fraction * mask.size]
     filled = region | np.isin(labels, holes)
     return filled.astype(np.uint8) * 255
+
+
+def _load_mask(output_dir: Path, name: str) -> np.ndarray:
+    img = cv2.imread(str(output_dir / name), cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        raise FileNotFoundError(f"can't read {output_dir / name}")
+    return (img > 127).astype(np.uint8) * 255
+
+
+def _others_mask(output_dir: Path, current: List[Dict], name: str, shape: Tuple[int, int]) -> np.ndarray:
+    """Every current region of the run but *name*, as one mask."""
+    others = np.zeros(shape, np.uint8)
+    for r in current:
+        if r["region_mask"] != name:
+            others = cv2.bitwise_or(others, _load_mask(output_dir, r["region_mask"]))
+    return others
+
+
+# The fill preview: fits the popover twice over (retina), brightens the dim dark surface.
+FILL_PREVIEW_MAX = (680, 520)
+FILL_PREVIEW_SURFACE_GAIN = 3.0
+
+
+def preview_fill_holes(
+    regions_dir: Union[str, Path],
+    mask: str,
+    surface: Optional[Union[str, Path]] = None,
+    seal_gap: int = 0,
+    max_hole_fraction: Optional[float] = None,
+) -> Tuple[float, bytes]:
+    """What a ``fill_holes`` with these settings would add; nothing is written.
+
+    Returns (added share of the canvas, a JPEG cut to the region: the surface,
+    the region in its colour, what the fill adds in white).
+    """
+    output_dir = Path(regions_dir)
+    with open(output_dir / "islands.json") as f:
+        current: List[Dict] = json.load(f)["regions"]
+    name = Path(mask).name
+    entry = next((r for r in current if r["region_mask"] == name), None)
+    if entry is None:
+        raise ValueError(f"not a current region: {name}")
+    before = _load_mask(output_dir, name)
+    others = _others_mask(output_dir, current, name, before.shape)
+    added = (fill_region_holes(before, others, seal_gap, max_hole_fraction) > 0) & (before == 0)
+
+    surface_img = cv2.imread(str(surface), cv2.IMREAD_COLOR) if surface else None
+    if surface_img is not None and surface_img.shape[:2] == before.shape:
+        canvas = np.clip(surface_img.astype(np.float32) * FILL_PREVIEW_SURFACE_GAIN, 0, 255)
+    else:
+        canvas = np.zeros((*before.shape, 3), np.float32)
+    hex_color = entry["color"].lstrip("#")
+    bgr = np.array([int(hex_color[i:i + 2], 16) for i in (4, 2, 0)], np.float32)
+    canvas[before > 0] = canvas[before > 0] * 0.45 + bgr * 0.55
+    canvas[added] = 255
+
+    x, y, w, h = cv2.boundingRect(((before > 0) | added).astype(np.uint8))
+    pad = max(8, int(0.03 * max(w, h)))
+    crop = canvas[max(0, y - pad):y + h + pad, max(0, x - pad):x + w + pad]
+    scale = min(1.0, FILL_PREVIEW_MAX[0] / crop.shape[1], FILL_PREVIEW_MAX[1] / crop.shape[0])
+    if scale < 1.0:
+        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    ok, jpeg = cv2.imencode(".jpg", crop.astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 85])
+    if not ok:
+        raise RuntimeError("couldn't encode the fill preview")
+    return float(added.mean()), jpeg.tobytes()
 
 
 def split_region(mask: np.ndarray) -> List[np.ndarray]:
@@ -769,6 +854,8 @@ def edit_regions(
     surface: Optional[Union[str, Path]] = None,
     output_min_size: Optional[int] = 512,
     standardize_output_aspect: bool = True,
+    seal_gap: int = 0,
+    max_hole_fraction: Optional[float] = None,
 ) -> Tuple[List[Dict], bool]:
     """Change an extracted run's regions by hand; returns (regions, changed).
 
@@ -779,7 +866,7 @@ def edit_regions(
     webview never shows a cached image.
 
     - ``merge``: ``[target, source, ...]``: the target takes in the sources, keeping its colour and place.
-    - ``fill_holes``: ``[mask]``: see `fill_region_holes`.
+    - ``fill_holes``: ``[mask]``: see `fill_region_holes` (*seal_gap*, *max_hole_fraction*).
     - ``split``: ``[mask]``: its pieces replace it where it stood, biggest first.
     - ``remove``: ``[mask, ...]``.
     - ``restore``: every mask of an earlier state, in order; no files are written.
@@ -802,10 +889,7 @@ def edit_regions(
         raise ValueError("can't remove every region")
 
     def load(name: str) -> np.ndarray:
-        img = cv2.imread(str(output_dir / name), cv2.IMREAD_GRAYSCALE)
-        if img is None:
-            raise FileNotFoundError(f"can't read {output_dir / name}")
-        return (img > 127).astype(np.uint8) * 255
+        return _load_mask(output_dir, name)
 
     def write(mask: np.ndarray, like: Dict) -> Dict:
         nonlocal next_index
@@ -834,11 +918,8 @@ def edit_regions(
                 mask = cv2.bitwise_or(mask, load(name))
             replaced = [write(mask, target)]
         elif op == "fill_holes":
-            others = np.zeros_like(mask)
-            for r in current:
-                if r is not target:
-                    others = cv2.bitwise_or(others, load(r["region_mask"]))
-            filled = fill_region_holes(mask, others)
+            others = _others_mask(output_dir, current, names[0], mask.shape)
+            filled = fill_region_holes(mask, others, seal_gap, max_hole_fraction)
             if np.array_equal(filled, mask):
                 return current, False
             replaced = [write(filled, target)]

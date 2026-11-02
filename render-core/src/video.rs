@@ -107,10 +107,31 @@ pub struct ImageSource {
 enum SourceKind {
     /// Held to keep the texture alive; the view is what bind groups use.
     Still { _texture: wgpu::Texture },
+    /// A chain stage's output: the same texture is its target and the next
+    /// stage's `image` (`PassPlan::encode_stages`).
+    Stage { texture: wgpu::Texture },
     Clip(Box<ClipStream>),
 }
 
 impl ImageSource {
+    /// A canvas-sized target for a chain stage. Linear light and premultiplied,
+    /// exactly what an effect returns, and starts transparent.
+    pub fn stage_output(gpu: &GpuContext) -> Self {
+        let size = (gpu.composite_width, gpu.composite_height);
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("chain stage output"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::gpu::COMPOSITE_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self { kind: SourceKind::Stage { texture }, view, encoding: ImageEncoding::Premultiplied, size }
+    }
+
     /// Open `path` by extension: `.mov` → clip stream, `.png`/`.jpg` →
     /// still. A clip starts with the frame at `playhead_sec` in its texture.
     pub fn open(gpu: &GpuContext, path: &Path, playhead_sec: f64, window: ClipWindow) -> Result<Self> {
@@ -200,7 +221,7 @@ impl ImageSource {
     /// never blinks.
     pub fn is_current(&self, playhead_sec: f64, step_sec: f64, window: ClipWindow) -> bool {
         match &self.kind {
-            SourceKind::Still { .. } => true,
+            SourceKind::Still { .. } | SourceKind::Stage { .. } => true,
             SourceKind::Clip(c) => c.current.is_some_and(|cur| {
                 let (lo, hi) = window.frames(&c.info);
                 near_playhead(cur, c.info.frame_at(playhead_sec), hi - lo, step_sec * c.info.fps())
@@ -212,7 +233,7 @@ impl ImageSource {
     /// the playhead's): safe to sample without a colour cast.
     pub fn has_frame(&self) -> bool {
         match &self.kind {
-            SourceKind::Still { .. } => true,
+            SourceKind::Still { .. } | SourceKind::Stage { .. } => true,
             SourceKind::Clip(c) => c.current.is_some(),
         }
     }
@@ -241,7 +262,7 @@ impl ImageSource {
     /// A clip's `(fps, frames, duration_sec)`; `None` for a still.
     pub fn clip_timing(&self) -> Option<(f64, u32, f64)> {
         match &self.kind {
-            SourceKind::Still { .. } => None,
+            SourceKind::Still { .. } | SourceKind::Stage { .. } => None,
             SourceKind::Clip(c) => Some((
                 c.info.fps(),
                 c.info.samples.len() as u32,
@@ -255,6 +276,7 @@ impl ImageSource {
     pub fn gpu_bytes(&self) -> u64 {
         match &self.kind {
             SourceKind::Still { _texture } => crate::perf::texture_bytes(_texture),
+            SourceKind::Stage { texture } => crate::perf::texture_bytes(texture),
             SourceKind::Clip(c) => {
                 crate::perf::texture_bytes(&c.texture)
                     + c.slots.iter().map(|b| b.size()).sum::<u64>()

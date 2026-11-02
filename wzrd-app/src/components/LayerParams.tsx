@@ -27,6 +27,7 @@ import {
   layerTitle,
   parseScene,
   prettify,
+  stageAsLayer,
   type Layer,
 } from '../state/scene';
 import { useControlLeg, useStore, type EffectInput } from '../state/store';
@@ -40,13 +41,11 @@ import { ModChip, ModEditor } from './ModEditor';
 export function LayerParams() {
   useEffectNames();
   const pack = useStore((s) => s.pack);
-  const catalog = useStore((s) => s.catalog);
   const selected = useStore((s) => s.selectedLayerId);
   const leg: LegName = useControlLeg();
   const json = useStore((s) => (leg === 'live' ? s.liveSceneJson || s.sceneJson : s.sceneJson));
   const scene = useMemo(() => parseScene(json), [json]);
   const id = selected;
-  const pins = useStore((s) => s.overrides[leg][id ?? '']);
   const index = (scene?.layers ?? []).findIndex((b) => b.id === id);
   const layer = index >= 0 ? scene!.layers![index] : null;
 
@@ -54,16 +53,6 @@ export function LayerParams() {
     return <div className="p-4 text-[12px] text-fg3">Select a layer to see its dials.</div>;
   }
 
-  const inputs = inputsFor(layer.effect, catalog);
-  // Params the scene sets that the descriptor doesn't declare still show.
-  const declared = new Set(inputs.map((i) => i.name));
-  const extras: EffectInput[] = Object.entries(layer.params ?? {})
-    .filter(([k]) => !declared.has(k))
-    .map(([name, v]) => ({
-      name,
-      type: typeof v === 'string' ? 'color' : v && typeof v === 'object' && 'clip' in v ? 'image' : 'float',
-    }));
-  const all = [...inputs, ...extras];
   const structural = leg === 'design';
 
   return (
@@ -88,31 +77,67 @@ export function LayerParams() {
         )}
       </div>
       <div className="flex-1 min-h-0 overflow-auto p-2.5 flex flex-col gap-1.5">
-        {all.length === 0 && <div className="text-[11px] text-fg3 p-1">This effect has no controls.</div>}
-        {all.map((input) =>
-          !shown(input, layer, all, pins) ? null : (
-            <Fragment key={input.name}>
-              {input.ui?.section && (
-                <div className="mt-1.5 first:mt-0 text-[10px] font-semibold uppercase tracking-wider text-fg3">{input.ui.section}</div>
-              )}
-              {input.type === 'image' ? (
-                input.default === 'surface' ? (
-                  <SurfaceBaseRow layer={layer} pack={scene?.pack} editable={structural} />
-                ) : (
-                  <ImageRow value={layer.params?.[input.name]} />
-                )
-              ) : input.type === 'color' ? (
-                <ColorRow layer={layer} input={input} editable={structural} />
-              ) : input.ui?.options ? (
-                <OptionRow layer={layer} input={input} leg={leg} />
-              ) : (
-                <ScalarRow layer={layer} input={input} leg={leg} />
-              )}
-            </Fragment>
-          )
-        )}
+        {/* A card per stage, in signal order: the seed of the chains stack. */}
+        {layer.stages?.map((stage) => (
+          <Fragment key={stage.id}>
+            <StageHeading effect={stage.effect} />
+            <Dials layer={stageAsLayer(layer, stage)} leg={leg} structural={structural} />
+          </Fragment>
+        ))}
+        {!!layer.stages?.length && <StageHeading effect={layer.effect} />}
+        <Dials layer={layer} leg={leg} structural={structural} />
       </div>
     </div>
+  );
+}
+
+function StageHeading({ effect }: { effect: any }) {
+  return <div className="mt-1.5 first:mt-0 pb-0.5 border-b border-line text-[11px] font-semibold text-fg2">{effectLabel(effect)}</div>;
+}
+
+/** Every dial one effect declares, for the layer or stage running it. */
+function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structural: boolean }) {
+  const pack = useStore((s) => s.pack);
+  const catalog = useStore((s) => s.catalog);
+  const pins = useStore((s) => s.overrides[leg][layer.id]);
+  const inputs = inputsFor(layer.effect, catalog);
+  // Params the scene sets that the descriptor doesn't declare still show.
+  const declared = new Set(inputs.map((i) => i.name));
+  const extras: EffectInput[] = Object.entries(layer.params ?? {})
+    .filter(([k]) => !declared.has(k))
+    .map(([name, v]) => ({
+      name,
+      type: typeof v === 'string' ? 'color' : v && typeof v === 'object' && 'clip' in v ? 'image' : 'float',
+    }));
+  const all = [...inputs, ...extras];
+  return (
+    <>
+      {all.length === 0 && <div className="text-[11px] text-fg3 p-1">This effect has no controls.</div>}
+      {all.map((input) =>
+        !shown(input, layer, all, pins) || (input.ui?.needs === 'both_photos' && (!pack?.has_surface_lit || layer.params?.image)) ? null : (
+          <Fragment key={input.name}>
+            {input.ui?.section && (
+              <div className="mt-1.5 first:mt-0 text-[10px] font-semibold uppercase tracking-wider text-fg3">{input.ui.section}</div>
+            )}
+            {input.type === 'image' ? (
+              layer.stages?.length ? (
+                <ImageRow source={effectLabel(layer.stages[layer.stages.length - 1].effect)} />
+              ) : input.default === 'surface' ? (
+                <SurfaceBaseRow layer={layer} editable={structural} />
+              ) : (
+                <ImageRow value={layer.params?.[input.name]} />
+              )
+            ) : input.type === 'color' ? (
+              <ColorRow layer={layer} input={input} editable={structural} />
+            ) : input.ui?.options ? (
+              <OptionRow layer={layer} input={input} leg={leg} />
+            ) : (
+              <ScalarRow layer={layer} input={input} leg={leg} />
+            )}
+          </Fragment>
+        )
+      )}
+    </>
   );
 }
 
@@ -124,6 +149,7 @@ function sceneNumber(layer: Layer, input: EffectInput): number {
 
 /** `ui.show_when`: a dial that means nothing under the other dials' current values. */
 function shown(input: EffectInput, layer: Layer, all: EffectInput[], pins?: Record<string, number>): boolean {
+  if (input.widget === 'hidden') return false;
   return Object.entries(input.ui?.show_when ?? {}).every(([name, values]) => {
     const other = all.find((i) => i.name === name);
     return !other || values.includes(Math.round(pins?.[name] ?? sceneNumber(layer, other)));
@@ -167,49 +193,43 @@ function OptionRow({ layer, input, leg }: { layer: Layer; input: EffectInput; le
 }
 
 /**
- * The base image of an effect that reads the surface by itself: the lit crop
- * (the default, no scene param) or the darkened surface. Only the lit crop is a
- * measurement of the wall; the dark one is histogram-processed.
+ * An effect that reads the surface by itself shows nothing here: its `lit_dark` dial
+ * picks between the photos. Only a file set in the scene gets a row (a clip from an
+ * agent, or Dark from the old Lit/Dark switch, which `lit_dark` 1 now replaces).
  */
-function SurfaceBaseRow({ layer, pack, editable }: { layer: Layer; pack?: string; editable: boolean }) {
+function SurfaceBaseRow({ layer, editable }: { layer: Layer; editable: boolean }) {
   const value = layer.params?.image;
   const clip: string | null = value && typeof value === 'object' ? value.clip ?? null : null;
-  const dark = pack ? `${pack}/surface.png` : null;
-  const current = !clip ? 'lit' : clip === dark ? 'dark' : 'clip';
-  const set = (v: string) =>
-    setSceneParam(layer.id, 'image', v === 'dark' ? { clip: dark, placement: 'canvas', fit: 'stretch' } : undefined);
+  if (!clip) return null;
   return (
     <div className="flex items-center gap-2 h-[26px] min-w-0" title={editable ? undefined : 'The base image is edited in the Design room'}>
       <span className="text-[11px] text-fg2 shrink-0 w-[72px]">Photo</span>
-      {current === 'clip' ? (
-        <>
-          <span className="num truncate flex-1 text-[11px] text-fg" title={clip!}>
-            {clip!.split('/').pop()}
-          </span>
-          {editable && (
-            <button className="text-[10px] text-fg3 hover:text-fg" onClick={() => set('lit')}>
-              back to photo
-            </button>
-          )}
-        </>
-      ) : (
-        <Seg
-          size="xs"
-          value={current}
-          onChange={(v) => editable && set(v)}
-          options={[
-            { id: 'lit', label: 'Lit' },
-            { id: 'dark', label: 'Dark', disabled: !dark },
-          ]}
-        />
+      <span className="num truncate flex-1 text-[11px] text-fg" title={clip}>
+        {clip.split('/').pop()}
+      </span>
+      {editable && (
+        <button className="text-[10px] text-fg3 hover:text-fg" onClick={() => setSceneParam(layer.id, 'image', undefined)}>
+          back to photo
+        </button>
       )}
     </div>
   );
 }
 
 /** A clip input (C5): shows what plays; clips are picked in the clip grid. */
-function ImageRow({ value }: { value: any }) {
+function ImageRow({ value, source }: { value?: any; source?: string }) {
   const clip: string | null = value && typeof value === 'object' ? value.clip ?? null : null;
+  if (source) {
+    return (
+      <div className="flex items-center gap-2 h-8 px-2 rounded-md bg-panel2 border border-line text-[11px]">
+        <span className="text-fg3 shrink-0">Reads</span>
+        <span className="truncate flex-1 text-fg">
+          <span className="text-accent-violet">✦ </span>
+          {source}
+        </span>
+      </div>
+    );
+  }
   return (
     <div className="flex items-center gap-2 h-8 px-2 rounded-md bg-panel2 border border-line text-[11px]">
       <span className="text-fg3 shrink-0">Clip</span>

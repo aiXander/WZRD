@@ -65,7 +65,7 @@ class Renderer:
         self.sampler = d.create_sampler(mag_filter="linear", min_filter="linear",
                                         address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge")
         self.state = d.create_buffer(size=64, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
-        self.layer = d.create_buffer(size=240, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+        self.layer = d.create_buffer(size=288, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         vis = wgpu.ShaderStage.FRAGMENT
         self.bgl = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "texture": {"sample_type": "float", "view_dimension": "2d-array"}},
@@ -74,6 +74,7 @@ class Renderer:
             {"binding": 3, "visibility": vis, "buffer": {"type": "uniform"}},
             {"binding": 4, "visibility": vis, "texture": {"sample_type": "float"}},
             {"binding": 5, "visibility": vis, "sampler": {"type": "filtering"}},
+            {"binding": 6, "visibility": vis, "texture": {"sample_type": "float"}},
         ])
         self.pipelines: dict[str, object] = {}
 
@@ -102,8 +103,9 @@ class Renderer:
         return tex, im.width, im.height
 
     def render(self, name: str, frame: Path, overrides: dict | None = None, time: float = 3.2, bpm: float = 120.0,
-               flip: bool = False, audio: tuple = (0.0,) * 6) -> np.ndarray:
-        """Returns the linear float output, h×w×4, unclamped. `audio`: low/mid/high level, then onset."""
+               flip: bool = False, audio: tuple = (0.0,) * 6, alt: Path | None = None, alt_level: float = 1.0) -> np.ndarray:
+        """Returns the linear float output, h×w×4, unclamped. `audio`: low/mid/high level, then onset.
+        `alt`: the file `sample_image_alt` reads (the pack's darkened surface), raised by `alt_level`."""
         d = self.device
         desc = json.loads((LIB / name / "descriptor.json").read_text())
         floats, colors = [], []
@@ -130,9 +132,12 @@ class Renderer:
         d.queue.write_buffer(self.state, 0, struct.pack(
             "<12f4f", bars_time, bar, beat, bpm, *audio, 0.0, 0.0, self.w, self.h, 0.0, 0.0))
         d.queue.write_buffer(self.layer, 0, struct.pack(
-            "<4I2f2f4f24f16f4f4f", 0, 0, 0, 1, 0.5, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
+            "<4I2f2f4f24f16f4f4f4f4f4f", 0, 0, 0, 1, 0.5, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
             *floats, *[v for c in colors for v in c], *box,
-            1.0, 0.0, 1.0 / (box[2] - box[0]), 1.0 / (box[3] - box[1])))
+            1.0, 0.0, 1.0 / (box[2] - box[0]), 1.0 / (box[3] - box[1]),
+            0.0, 0.0, 1.0, 1.0, float(alt is not None), alt_level, 1.0, 1.0,
+            0.0, 0.0, 0.0, 0.0))
+        alt_tex = self.image(alt)[0] if alt is not None else tex
         bg = d.create_bind_group(layout=self.bgl, entries=[
             {"binding": 0, "resource": self.mask.create_view(dimension="2d-array")},
             {"binding": 1, "resource": self.sampler},
@@ -140,6 +145,7 @@ class Renderer:
             {"binding": 3, "resource": {"buffer": self.layer}},
             {"binding": 4, "resource": tex.create_view()},
             {"binding": 5, "resource": self.sampler},
+            {"binding": 6, "resource": alt_tex.create_view()},
         ])
         enc = d.create_command_encoder()
         rp = enc.begin_render_pass(color_attachments=[{
