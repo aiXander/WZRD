@@ -74,6 +74,7 @@ point is one sitting.
 | B12 | Stylize footage effects | ≈ 12 min | the 14 footage effects hold 60 fps on seven clips and stay under the flash cap |
 | B11 | clip decks | ≈ 2 min | a real Finder drag highlights and lands on the row under the cursor (native drop coordinates) |
 | B13 | DXV clips | ≈ 10 min | a dropped DXV and an mp4 beside its `.mov` play at once; trim, bounce, reverse, free-run, TAKE, Relink and `clip.energy` work on a DXV |
+| B14 | Crowd CR6 | ≈ 5 min | a dial, fader and mute on one layer inside a playing piece work through the real shell's commands, and survive a webview reload |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -275,6 +276,22 @@ vertically, the fix is in `useFileDrop.ts`.
 **Commands:** through the browser bridge (`localhost:1420`, `operator-ui.md`), import a raw-frame DXV, a non-16-width DXV and one `Mutation/*.mp4` into a deck with `importFiles`, then play each in Design, TAKE to Live, and on one of them set a trim, bounce, reverse rate and free-run, Relink after a move, and point a `clip.energy` driver at it. Screenshot each state with the window in front.
 
 **Pass criteria:** the DXVs play at once with no job and no new file; a straight, unsheared picture; the mp4 plays its `.mov` with the toast "Using existing <name>", no job, `.mov` mtime unchanged; each control behaves as on HAP; no `frame … skipped` in the log; `perf` stale stays 0.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** delete this block.
+
+### B14 — Crowd CR6: per-layer controls inside a piece, through the real shell
+
+**Owner:** Crowd's CR6 ([crowd-live-gigs.md](crowd-live-gigs.md), [operator-ui.md](../reference/operator-ui.md) "Feeds in the app"). **Duration:** ≈ 5 min.
+
+**Why here:** every control was driven in a browser seat against a windowless engine, on rendered pixels. What that can't reach: the Tauri path of `param_override` with its `feed` argument, `last_payload('feeds')` from the shell's snapshot, and a fader drag staying smooth on the main thread with the output window up.
+
+**Preconditions:** the app rebuilt on the current tree (`touch wzrd-app/src-tauri/src/lib.rs`), a test show open whose regions include the ones the piece names, the Live room, Layers tab, output on (`WZRD_OUTPUT=window`).
+
+**Commands** (repo root, wrapped in `caffeinate -dims`): add a reader to the draft and TAKE (`upsert_layer` with `{ "id": "feed_crowd", "select": { "all": true, "merge": true }, "effect": "videoClip", "params": { "image": { "feed": "crowd" } } }`), then over a raw WS on :9123 `feed.cue` a two-layer piece of still images on two regions and `feed.go {fade_s: 0, quantize: "now"}`. Through `POST /cmd/webview_eval` on the debug port, call `pinFeedLayer` from `/src/state/actions.ts` for one layer's `gain`, `@opacity` and `@mute`, and reload the webview once with the piece playing.
+
+**Pass criteria:** `feed.get` shows each write in `overrides`; `preview.snapshot` shows that layer change and the other not; the section is back after the reload with the same values; `perf` stale stays 0. By hand when Xander is back: drag a dial in the section with the wall up and watch it follow.
 
 **Results:** _(filled by the runner)_
 

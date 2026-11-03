@@ -676,6 +676,7 @@ impl Core {
             log::info!("perf monitor off (--perf off)");
         }
         let gpu_timing_every = if perf.on() { cli.gpu_timing } else { 0 };
+        let feeds = Feeds::default();
         let rpc_ctx = RpcContext {
             pack: Arc::new(PackInfoCell::new(PackInfo::from_pack(&pack))),
             changes: Arc::clone(&changes),
@@ -692,6 +693,7 @@ impl Core {
             design_sliders: Arc::clone(&design_sliders),
             design_masters: Arc::clone(&design_masters),
             design_overrides: Arc::clone(&design_overrides),
+            feed_knobs: feeds.knobs(),
             session_dirty: Arc::clone(&session_dirty),
             probe_thresholds: Arc::clone(&probe_thresholds),
             alignment: Arc::clone(&alignment),
@@ -738,7 +740,7 @@ impl Core {
             probe_thresholds,
             probe_overhead_ms: None,
             pending_apply: None,
-            feeds: Feeds::default(),
+            feeds,
             feather_job: None,
             feather_rebake: false,
             precompiler: None,

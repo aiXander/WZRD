@@ -13,7 +13,7 @@ import { useState } from 'react';
 import { clearSelection, deleteLayer } from '../state/actions';
 import { commitSceneMutation, commitSceneMutationNow } from '../state/sceneCommit';
 import { displayName, useEffectNames } from '../state/effectLibrary';
-import { layersAndStages, prettify, regionName, rowOfSelect, stageAsLayer, uniqueId, type Layer } from '../state/scene';
+import { imageIsBound, layersAndStages, prettify, regionName, rowOfSelect, stageAsLayer, uniqueId, type Layer } from '../state/scene';
 import { useStore, type EffectInput } from '../state/store';
 import { Btn, InlineEdit, Seg } from '../ui/primitives';
 import { EdgeFade } from './EdgeFade';
@@ -184,7 +184,7 @@ export function LayerInspector({
     !!layer &&
     !!current &&
     !layer.stages?.length &&
-    (catalog[current]?.inputs ?? []).some((i) => i.type === 'image' && i.default == null && !layer.params?.[i.name]?.clip);
+    (catalog[current]?.inputs ?? []).some((i) => i.type === 'image' && i.default == null && !imageIsBound(layer.params?.[i.name]));
 
   return (
     <div className="flex flex-col h-full min-h-0">

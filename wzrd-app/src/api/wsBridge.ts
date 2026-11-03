@@ -19,7 +19,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   param_set: (a) => ['param.set', { name: a.name, value: a.value, leg: a.leg }],
   param_override: (a) => [
     'param.set',
-    { layer: a.layer, param: a.param, value: a.value, leg: a.leg },
+    { layer: a.layer, param: a.param, value: a.value, leg: a.leg, feed: a.feed },
   ],
   live_set_param: (a) => ['live.setParam', { layer: a.layer, param: a.param, value: a.value }],
   param_list: (a) => ['param.list', { leg: a.leg ?? null }],

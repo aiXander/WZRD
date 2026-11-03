@@ -142,12 +142,13 @@ pub fn param_override(
     param: String,
     value: Option<f64>,
     leg: Option<String>,
+    feed: Option<String>,
 ) -> Result<Value, String> {
     state
         .engine()?
         .request(
             "param.set",
-            json!({ "layer": layer, "param": param, "value": value, "leg": leg }),
+            json!({ "layer": layer, "param": param, "value": value, "leg": leg, "feed": feed }),
             DEFAULT_TIMEOUT,
         )
         .map_err(|e| format!("{e:#}"))

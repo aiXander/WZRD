@@ -133,6 +133,8 @@ struct LayerFade {
 /// given fades of its own.
 struct RetiringLayers {
     plan: Box<PassPlan>,
+    /// A feed's piece leaves under its own overrides; otherwise the owning leg's apply.
+    overrides: Option<Arc<ParamOverrides>>,
     seconds: f32,
     mode: u32,
     /// Set once the plan that replaced them shows its clips, so what comes in
@@ -997,6 +999,7 @@ impl PassPlan {
                     plan.stages_only = stages_only;
                     self.retiring.push(RetiringLayers {
                         plan: Box::new(plan),
+                        overrides: None,
                         seconds: spec.seconds,
                         mode: spec.mode,
                         started: None,
@@ -1011,15 +1014,15 @@ impl PassPlan {
     }
 
     /// Take over a feed's target from the plan playing there (`feeds.rs`): the
-    /// whole of `old` moves into `retiring` and this plan's layers enter over
-    /// `spec`, one pointer swap with no rebuild. `begin_clip_fades` is the same idea
+    /// whole of `old` moves into `retiring`, under the overrides it played with, and
+    /// this plan's layers enter over `spec`, one pointer swap with no rebuild. `begin_clip_fades` is the same idea
     /// layer by layer, for two versions of one scene; here nothing is shared.
     /// `seconds` 0 is a cut, and `old` drops here. Holding off the fade until the
     /// new clips show a frame is the existing gate in [`Self::advance_clip_fades`].
     ///
     /// Starts every clip at its in point: a plan cued long ago was built at clock 0
     /// and would otherwise join the transport wherever it is now.
-    pub fn take_over(&mut self, old: Option<PassPlan>, spec: ClipFadeSpec, clock_sec: f64) {
+    pub fn take_over(&mut self, old: Option<(PassPlan, Arc<ParamOverrides>)>, spec: ClipFadeSpec, clock_sec: f64) {
         self.clock_sec = clock_sec;
         for img in &mut self.images {
             if img.source().is_clip() {
@@ -1054,13 +1057,14 @@ impl PassPlan {
                 pass.fade = Some(PassFade { slot, from: None });
             }
         }
-        let Some(mut old) = old else { return };
+        let Some((mut old, overrides)) = old else { return };
         // No nesting: what `old` was still retiring carries on beside it, on its own
         // clock. A piece caught still fading in leaves from the level it reached.
         self.retiring.append(&mut old.retiring);
         let reached = old.fades.iter().flatten().filter(|f| f.enters).map(|f| f.mix.clamp(0.0, 1.0)).fold(1.0, f32::min);
         self.retiring.push(RetiringLayers {
             plan: Box::new(old),
+            overrides: Some(overrides),
             seconds: spec.seconds,
             mode: spec.mode,
             started: None,
@@ -1254,7 +1258,7 @@ impl PassPlan {
         }
         for r in &mut self.retiring {
             r.plan.leaving = Some((r.mix, r.mode));
-            r.plan.tick(gpu, ctx, overrides, upload);
+            r.plan.tick(gpu, ctx, r.overrides.as_deref().unwrap_or(overrides), upload);
             self.draws_clips |= r.plan.draws_clips();
         }
 

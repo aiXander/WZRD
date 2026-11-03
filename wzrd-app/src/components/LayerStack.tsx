@@ -105,6 +105,21 @@ export function GroupChip({ members, pack, className = 'w-4 h-3' }: { members: s
   );
 }
 
+export function MuteButton({ on, title, onClick }: { on: boolean; title: string; onClick: () => void }) {
+  return (
+    <button
+      title={title}
+      onClick={onClick}
+      className={
+        'w-6 h-6 rounded text-[10px] font-bold border ' +
+        (on ? 'bg-bad/80 border-bad text-white' : 'border-line2 text-fg3 hover:text-fg hover:border-fg4')
+      }
+    >
+      M
+    </button>
+  );
+}
+
 function useLegScene() {
   const leg = useControlLeg();
   const design = useStore((s) => s.sceneJson);
@@ -211,16 +226,7 @@ export function LayerStack() {
               </div>
             </div>
             <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
-              <button
-                title="Mute (M)"
-                onClick={() => toggleMute(b.id)}
-                className={
-                  'w-6 h-6 rounded text-[10px] font-bold border ' +
-                  (mute ? 'bg-bad/80 border-bad text-white' : 'border-line2 text-fg3 hover:text-fg hover:border-fg4')
-                }
-              >
-                M
-              </button>
+              <MuteButton on={mute} title="Mute (M)" onClick={() => toggleMute(b.id)} />
               <button
                 title="Solo (S) — ⇧-click to add to the solo set"
                 onClick={(e) => toggleSolo(b.id, !e.shiftKey)}

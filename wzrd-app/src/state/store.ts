@@ -110,8 +110,36 @@ export type EffectInput = {
    *  dial, or only show it while another dial has one of these values. */
   ui?: { options?: string[]; section?: string; show_when?: Record<string, number[]>; needs?: 'both_photos' } | null;
 };
+/** A layer of a piece playing on a feed, as the engine expands it: its effect's inputs
+ *  come along, since a piece's inline shaders aren't in the catalog. */
+export type FeedLayer = {
+  id: string;
+  select: any;
+  effect: string;
+  params: Record<string, any>;
+  inputs: EffectInput[];
+  stages: { id: string; effect: string; params: Record<string, any>; inputs: EffectInput[] }[];
+};
+export type FeedState = {
+  playing: string | null;
+  cued: string | null;
+  /** The live leg has a reader drawing this feed. */
+  reading: boolean;
+  layers: FeedLayer[];
+  overrides: OverrideTable;
+};
 /** The cost cue: an effect judged alone. Absent until it has been measured. */
 export type CostBand = 'green' | 'yellow' | 'orange' | 'red';
+/** One override table edited: a null value lets go of it, an empty row goes too. */
+function patchedTable(table: OverrideTable, layer: string, param: string, value: number | null): OverrideTable {
+  const next = { ...table };
+  const row = { ...(next[layer] ?? {}) };
+  if (value == null) delete row[param];
+  else row[param] = value;
+  if (Object.keys(row).length) next[layer] = row;
+  else delete next[layer];
+  return next;
+}
 export type Catalog = Record<string, { kind: string; description?: string; inputs: EffectInput[]; costBand?: CostBand; costMs?: number }>;
 export type Toast = {
   id: number;
@@ -183,6 +211,10 @@ export interface Store {
   // pins + the layer mixer). Writes land here first, the engine follows.
   overrides: Record<LegName, OverrideTable>;
   setOverrides: (leg: LegName, t: OverrideTable) => void;
+  /** The `feeds` channel: what plays on each feed, with the playing piece's layers. */
+  feeds: Record<string, FeedState>;
+  setFeeds: (feeds: Record<string, FeedState>) => void;
+  patchFeedOverride: (feed: string, layer: string, param: string, value: number | null) => void;
   patchOverride: (leg: LegName, layer: string, param: string, value: number | null) => void;
 
   catalog: Catalog;
@@ -326,6 +358,7 @@ const PROJECT_INITIAL = {
   liveSceneJson: '',
   transport: null,
   overrides: { live: {}, design: {} },
+  feeds: {},
   catalog: {},
   looks: [],
   cuedLook: null,
@@ -393,14 +426,15 @@ export const useStore = create<Store>((set) => ({
   overrides: { live: {}, design: {} },
   setOverrides: (leg, t) => set((s) => ({ overrides: { ...s.overrides, [leg]: t } })),
   patchOverride: (leg, layer, param, value) =>
+    set((s) => ({ overrides: { ...s.overrides, [leg]: patchedTable(s.overrides[leg], layer, param, value) } })),
+
+  feeds: {},
+  setFeeds: (feeds) => set({ feeds }),
+  patchFeedOverride: (feed, layer, param, value) =>
     set((s) => {
-      const table = { ...s.overrides[leg] };
-      const row = { ...(table[layer] ?? {}) };
-      if (value == null) delete row[param];
-      else row[param] = value;
-      if (Object.keys(row).length) table[layer] = row;
-      else delete table[layer];
-      return { overrides: { ...s.overrides, [leg]: table } };
+      const f = s.feeds[feed];
+      if (!f) return {};
+      return { feeds: { ...s.feeds, [feed]: { ...f, overrides: patchedTable(f.overrides, layer, param, value) } } };
     }),
 
   catalog: {},

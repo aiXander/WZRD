@@ -8,7 +8,7 @@
 
 Boots `render-core --bench --ws-addr` on a free port (never :9123 if the app holds it) with a reader on a small
 synthetic pack, then speaks plain JSON-RPC: cue, go, swap on the bar, the reader's fader, an effect over the
-whole piece through a real TAKE, a playing clip, KILL. Each step is checked on `preview.snapshot`, a JPEG of the
+whole piece through a real TAKE, one layer's dial, fader and mute inside a piece, a playing clip, KILL. Each step is checked on `preview.snapshot`, a JPEG of the
 live composite, not on the replies. Exit 0 = every check passed. Needs `cargo build --release` first.
 """
 from __future__ import annotations
@@ -170,7 +170,8 @@ async def run(url: str, root: Path) -> None:
         await rpc.call("param.set", layer="feed_crowd", param="@opacity", value=0.0, leg="live")
         await rpc.until("fader down: dark", is_black)
         got = await rpc.call("feed.get")
-        check(got["crowd"] == {"playing": "blue", "cued": None, "reading": False}, "reading goes false, the piece holds", got)
+        check((got["crowd"]["playing"], got["crowd"]["cued"], got["crowd"]["reading"]) == ("blue", None, False),
+              "reading goes false, the piece holds", got)
         await rpc.call("param.set", layer="feed_crowd", param="@opacity", value=None, leg="live")
         await rpc.until("fader up: back, same piece", blue_on(RIGHT))
         check((await rpc.call("feed.get"))["crowd"]["reading"] is True, "reading goes true")
@@ -187,6 +188,68 @@ async def run(url: str, root: Path) -> None:
         await rpc.call("scene.load", json=json.dumps(scene(root)), base_rev=state["rev"])
         await rpc.call("promote", fade_ms=0, quantize="now")
         await rpc.until("and back", blue_on(RIGHT))
+
+        print("One layer inside a piece", flush=True)
+        await rpc.call("feed.cue", name="crowd", id="two", dir=str(root),
+                       layers=[still("left", "red.png"), still("right", "blue.png")])
+        await rpc.call("feed.go", name="crowd", id="two", fade_s=0, quantize="now")
+        wall = await rpc.until("both layers up", lambda img: red_on(LEFT)(img) and blue_on(RIGHT)(img))
+        right_before = mean(wall, RIGHT)
+        got = await rpc.call("feed.get")
+        layers = got["crowd"]["layers"]
+        left_layer = next(layer for layer in layers if layer["id"] == "left_red.png")
+        gain = next((i for i in left_layer["inputs"] if i["name"] == "gain"), None)
+        check(len(layers) == 2 and gain is not None and left_layer["select"] == {"region": "left"},
+              "feed.get carries the piece's layers, with their inputs", [layer["id"] for layer in layers])
+
+        async def feed_knob(layer: str, param: str, value: float | None) -> dict:
+            return await rpc.call("param.set", feed="crowd", layer=layer, param=param, value=value)
+
+        async def only_left_moved(wall: Image.Image, what: str) -> None:
+            moved = max(abs(x - y) for x, y in zip(mean(wall, RIGHT), right_before))
+            check(moved <= 2, f"{what}: the other layer didn't move", f"right {mean(wall, RIGHT)} vs {right_before}")
+
+        await feed_knob("left_red.png", "gain", 0.4)
+        wall = await rpc.until("a dial on one layer dims it", lambda img: 30 < mean(img, LEFT)[0] < 190)
+        await only_left_moved(wall, "the dial")
+        await feed_knob("left_red.png", "gain", None)
+        await rpc.until("null lets go of it", red_on(LEFT))
+        await feed_knob("left_red.png", "@opacity", 0.4)
+        wall = await rpc.until("that layer's fader dims it", lambda img: 30 < mean(img, LEFT)[0] < 190)
+        await only_left_moved(wall, "the fader")
+        await feed_knob("left_red.png", "@mute", 1)
+        wall = await rpc.until("that layer's mute darkens it", lambda img: is_dark(img, LEFT))
+        await only_left_moved(wall, "the mute")
+        await asyncio.sleep(0.3)
+        await rpc.call("feed.get")  # events are read while waiting for a reply
+        last = [e["payload"] for e in rpc.events if e["channel"] == "feeds"][-1]
+        held = last["crowd"]["overrides"].get("left_red.png", {})
+        check(held.get("@mute") == 1 and abs(held.get("@opacity", 0) - 0.4) < 1e-3,
+              "the `feeds` channel carries the current values", held)
+
+        for what, kwargs, needle in (
+            ("an unknown feed", {"feed": "nope", "layer": "left_red.png", "param": "gain"}, "no piece playing"),
+            ("an unknown layer", {"feed": "crowd", "layer": "nope", "param": "gain"}, "no layer"),
+            ("an unknown dial", {"feed": "crowd", "layer": "left_red.png", "param": "nope"}, "no dial"),
+        ):
+            try:
+                await rpc.call("param.set", value=0.5, **kwargs)
+                check(False, f"{what} is refused")
+            except RuntimeError as e:
+                check(needle in str(e), f"{what} is refused", str(e)[:100])
+
+        state = await rpc.call("scene.getState", leg="design")
+        await rpc.call("scene.load", json=json.dumps(scene(root, reader(gain=1.0))), base_rev=state["rev"])
+        await rpc.call("promote", fade_ms=0, quantize="now")
+        await asyncio.sleep(0.3)
+        wall = await rpc.wall()
+        check(is_dark(wall, LEFT) and blue_on(RIGHT)(wall), "a TAKE leaves them alone", mean(wall, LEFT))
+
+        await rpc.call("feed.cue", name="crowd", id="two", dir=str(root),
+                       layers=[still("left", "red.png"), still("right", "blue.png")])
+        await rpc.call("feed.go", name="crowd", id="two", fade_s=0, quantize="now")
+        await rpc.until("the next go starts clean", red_on(LEFT))
+        check((await rpc.call("feed.get"))["crowd"]["overrides"] == {}, "with nothing held over")
 
         print("A clip plays, and a piece with a broken shader is refused", flush=True)
         bad = {"id": "x", "select": {"all": True},

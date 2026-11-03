@@ -8,7 +8,7 @@
 // Nothing modal mid-set: errors surface inline or as a toast.
 
 import { useEffect, useRef } from 'react';
-import { useStore, type MastersState } from './state/store';
+import { useStore, type FeedState, type MastersState } from './state/store';
 import { loadCatalog } from './state/effectLibrary';
 import {
   engineStatus,
@@ -129,6 +129,12 @@ async function hydrate() {
     console.warn('last_payload(deck):', e);
   }
   try {
+    const f = await lastPayload<Record<string, FeedState>>('feeds');
+    if (f) st.setFeeds(f);
+  } catch (e) {
+    console.warn('last_payload(feeds):', e);
+  }
+  try {
     const s = await lastPayload<PerfSpike>('perf_spike');
     if (s) st.setPerfSpike(s);
   } catch (e) {
@@ -237,6 +243,9 @@ export default function App() {
             break;
           case 'masters':
             st.setMasters(frame.payload);
+            break;
+          case 'feeds':
+            st.setFeeds(frame.payload);
             break;
           case 'deck': {
             const d = frame.payload as DeckPayload;

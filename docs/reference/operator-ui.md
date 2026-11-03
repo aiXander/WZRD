@@ -88,6 +88,15 @@ The dot is the engine's OSC freshness, not the server's process state: a running
 - **FFT off goes over the WS (`set_fft`), not a CLI flag:** it works on any checkout with no change in that repo. The server persists it in its `main.yaml`, so the setting sticks for manual runs too. Only a server this app started gets it; one started by hand keeps its setting.
 - **Mic permission belongs to whoever launched the app** (the terminal under `pnpm tauri dev`). Expect a denied mic to look like silence, not an error: green lamp, flat levels on the server's page.
 
+## Feeds in the app: a reader and the piece behind it
+
+A reader (`image: { feed }`, [render-engine.md](render-engine.md) §2.11) is an ordinary layer: its row reads "feed crowd", its panel "Reads ✦ Feed crowd", and its fader, mute, solo, effect and dials work as on any layer. **`image.feed` must stand alone,** any other key is a load error, so nothing may spread into it: `ImageRow` is read-only, an effect switch carries the object whole, and `clips.ts` replaces `image` rather than merging.
+
+- **A reader on `all` has no deck row,** so a deck click can't touch it, and the Console adds it that way. Aimed at a region or group by hand, it is that row's clipless clip layer, and a deck click there turns it into a clip layer.
+- **A generator or `surfaceWarp` card drops its `image`** as on any layer, and TAKE then takes the feed off the wall. Accepted: picking one is a visible act and `reading` goes false.
+
+**The section under the Layers tab's mixer** (`components/FeedPieces.tsx`) shows the piece playing on each feed, one mixer row per layer; a click unfolds its dials, stages included, and colours and clips aren't dials. It reads the sticky `feeds` channel (`store.feeds`, hydrated with `last_payload`), not a scene, so it is the same in both rooms, follows a piece change on its own, and isn't there when nothing plays. **Writes go through `actions.ts::pinFeedLayer`:** throttled like a pin, on no leg and never through `sceneCommit`, because these layers are in neither leg. They end with the piece. The section is keyed by piece id so a change ends a drag, and a trailing write for a piece that has left is dropped, or a layer id shared with the next piece would catch it. A modulated dial shows its rest value with a ∿ (the channel doesn't stream); dragging pins it for the turn, double-click releases.
+
 ## Effect picker: groups, thumbnails, rename/delete (2026-10-26)
 
 The inspector's effect cards (`components/EffectPicker.tsx`; state + disk in `state/effectLibrary.ts`, its only writer; menu `ui/ContextMenu.tsx`). Each card has a tiny **cost dot** (green / yellow / orange; hollow = not measured yet; tooltip gives ms): that effect's GPU cost judged alone (render-engine.md §2.6), so the operator weighs it against the live fps. The picker re-polls `effect.describe` while any effect is unmeasured.
@@ -873,6 +882,13 @@ project switches (the old Vite file middleware was pinned to
 reconnect → hydrate. Use it to drive and screenshot the UI with browser
 tooling while `pnpm tauri dev` runs. Two seats are independent: edits from
 one aren't mirrored into the other's store (both declare actor `ui`).
+**A seat without the app:** a windowless `render-core --bench <scenario> --ws-addr` on a free port,
+`WZRD_DEVPORT=<stub> pnpm exec vite --port <free> --strictPort`, and `?ws=ws://127.0.0.1:<port>`.
+The stub answers `POST /cmd/<name>` with `{result}` or a 500 `{error}`: `project_current`,
+`engine_status`, `read_mask_png`, `list_effects`, `decks_read` (`{doc, mtime_ms, missing}`) and the
+file reads and writes are enough for the show rooms. Without `WZRD_DEVPORT`, Vite proxies to the running app.
+The JPEG monitor can stay on "no preview frames" after a page load (a demand race in the bridge, seen
+only here; a second reload clears it), so judge the picture with `preview.snapshot`.
 Browser-tooling traps (Claude in Chrome): CDP's synthetic mouse drag
 doesn't fire HTML5 drag-and-drop (deck drags are pointer drags, so they work,
 but only Chrome has exercised them, not the shell's webview); and the screenshot's coordinate frame can

@@ -206,10 +206,20 @@ export function layerHow(layer: Layer): string | null {
   return 'each';
 }
 
+/** An `image` param with something bound: a clip, or a feed (`{ feed }`, which stands
+ *  alone: the engine refuses any other key beside it). */
+export const imageIsBound = (image: any): boolean => !!image?.clip || !!image?.feed;
+
 /** An effect that needs a clip and has none samples transparent, without an error. */
 export function layerIsDark(layer: Layer, catalog: Record<string, { inputs: EffectInput[] }>): boolean {
   if (layer.stages?.length) return false;
-  return inputsFor(layer.effect, catalog).some((i) => i.type === 'image' && i.default == null && !layer.params?.[i.name]?.clip);
+  return inputsFor(layer.effect, catalog).some((i) => i.type === 'image' && i.default == null && !imageIsBound(layer.params?.[i.name]));
+}
+
+/** The feed a layer shows: its own `image`, or the one its chain starts from. */
+function layerFeed(layer: Layer): string | null {
+  const feed = [layer, ...(layer.stages ?? [])].map((b) => b.params?.image?.feed).find((f) => typeof f === 'string');
+  return feed ?? null;
 }
 
 /** A stage in the shape of a layer: its dials, slot link and row read the same. */
@@ -229,8 +239,10 @@ export function findLayerOrStage(scene: Scene | null | undefined, id: string): L
   return null;
 }
 
-/** The clip a layer plays, as a file name without its extension. */
+/** What a layer shows: its feed, or the clip it plays, as a file name without its extension. */
 export function layerClipName(layer: Layer): string | null {
+  const feed = layerFeed(layer);
+  if (feed != null) return `feed ${feed}`;
   const source = layer.stages?.at(-1)?.effect;
   if (typeof source === 'string') return prettify(source);
   const clip = layer.params?.image?.clip;

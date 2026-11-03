@@ -24,6 +24,7 @@ import { ClipGrid, TargetGlyph, memberNames, type RowHeader } from '../component
 import { DeckPanel } from '../components/DeckPanel';
 import { GroupHeader, LayerInspector, RegionHeader, defaultsFor, switchLayerEffect } from '../components/LayerInspector';
 import { LayerParams } from '../components/LayerParams';
+import { FeedPieces } from '../components/FeedPieces';
 import { LayerStack } from '../components/LayerStack';
 import { LooksBank } from '../components/LooksBank';
 import { GeneratorPanel } from '../components/GeneratorPanel';
@@ -348,7 +349,10 @@ export function Show({ room }: { room: Room }) {
                 bodyClassName={panelTab === 'layers' ? 'overflow-auto' : 'min-h-0'}
               >
                 {panelTab === 'layers' ? (
-                  <LayerStack />
+                  <>
+                    <LayerStack />
+                    <FeedPieces />
+                  </>
                 ) : room === 'live' ? (
                   <ClipGrid header={liveHeader} />
                 ) : (

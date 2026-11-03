@@ -364,6 +364,10 @@ export const paramOverride = (
   value: number | null,
   leg?: LegName
 ) => invoke<unknown>('param_override', { layer, param, value, leg: leg ?? null });
+/** One dial, fader or mute on a layer inside the piece playing on a feed. No leg, not
+ *  in any sidecar: it ends with the piece. */
+export const feedParamSet = (feed: string, layer: string, param: string, value: number | null) =>
+  invoke<unknown>('param_override', { layer, param, value, leg: null, feed });
 /** Route or re-route one scalar on the wall (number or driver object), no rebuild. */
 export const liveSetParam = (layer: string, param: string, value: unknown) =>
   invoke<unknown>('live_set_param', { layer, param, value });

@@ -16,33 +16,41 @@
 //!   `id: null` clears the target, or KILL would freeze the last frame.
 //! - Each frame: [`Feeds::tick`] after the legs, on live's clock; [`Feeds::encode`]
 //!   first in the encoder, only when a rendered leg's reader draws.
+//! - `param.set {feed, layer, param, value}`: a dial, fader or mute on one layer of
+//!   the playing piece ([`FeedKnobs`]). Written inline like every knob; the values
+//!   belong to the piece, so a new `go` starts clean.
 //!
 //! General-purpose on purpose: nothing here knows who cues or why.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossbeam_channel::Sender;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::compositor::{resolve_effect_def, Carry, PassPlan};
+use crate::compositor::{resolve_effect_def, Carry, PassPlan, LAYER_MUTE, LAYER_OPACITY};
 use crate::drivers::{ClipFadeSpec, FrameContext, ParamOverrides};
-use crate::effects::{EffectKind, EffectRegistry, LayerEffect};
+use crate::effects::{EffectKind, EffectRegistry, InputSlot, LayerEffect};
 use crate::gpu::GpuContext;
 use crate::gpu_timing::GpuTimer;
 use crate::pack::LoadedPack;
 use crate::perf::GpuPass;
-use crate::scene::{resolve_selector, SceneFile};
+use crate::scene::{resolve_selector, EffectRef, LayerSpec, SceneFile};
 use crate::telemetry::Bus;
 use crate::video::{ClipWindow, ImageSource};
 
 /// A compile on the real device taking this long means the shadow device's work
 /// didn't reach the OS shader cache (it normally takes about 0.5 ms).
 const COLD_COMPILE_WARN_MS: f32 = 5.0;
+
+/// A fader drag writes at about 40 Hz and the channel's payload is mostly the same
+/// each time: it carries a stream of knob writes at this interval, the last one always.
+const KNOB_EMIT_INTERVAL: Duration = Duration::from_millis(200);
 
 type Reply = Sender<Result<Value, String>>;
 
@@ -82,6 +90,67 @@ pub struct Legs<'a> {
 struct Piece {
     id: Option<String>,
     plan: PassPlan,
+    /// Its layers as the `feeds` channel shows them (see [`expand`]).
+    layers: Vec<Value>,
+    knobs: Arc<PieceKnobs>,
+}
+
+/// One piece's operator state. Its own, not the feed's: a new `go` starts clean, one
+/// fading out keeps what the operator did to it, and two pieces can share a layer id.
+struct PieceKnobs {
+    /// Layer or stage id -> what `param.set` may write on it.
+    dials: Dials,
+    overrides: Arc<ParamOverrides>,
+}
+
+type Dials = HashMap<String, HashSet<String>>;
+
+impl Default for PieceKnobs {
+    fn default() -> Self {
+        Self { dials: Dials::new(), overrides: ParamOverrides::new() }
+    }
+}
+
+/// The playing piece on each feed, for `param.set {feed, layer, param, value}`. Shared
+/// with the RPC surface because a knob write doesn't hop to the render thread: a plain
+/// Tauri command runs on the UI's main thread and would wait a frame for each fader step.
+#[derive(Default)]
+pub struct FeedKnobs {
+    playing: RwLock<HashMap<String, Arc<PieceKnobs>>>,
+    /// A write the `feeds` channel hasn't carried yet.
+    moved: AtomicBool,
+}
+
+impl FeedKnobs {
+    /// `value: None` clears. Errors name what's missing and change nothing.
+    pub fn set(&self, feed: &str, layer: &str, param: &str, value: Option<f32>) -> Result<(), String> {
+        let playing = self.playing.read().expect("feed knobs lock");
+        let piece = playing.get(feed).ok_or_else(|| format!("param.set: feed {feed:?} has no piece playing"))?;
+        let dials = piece
+            .dials
+            .get(layer)
+            .ok_or_else(|| format!("param.set: the piece on feed {feed:?} has no layer {layer:?}"))?;
+        if !dials.contains(param) {
+            return Err(format!("param.set: layer {layer:?} on feed {feed:?} has no dial {param:?}"));
+        }
+        match value {
+            Some(v) => piece.overrides.set(layer, param, v),
+            None => {
+                piece.overrides.clear(layer, param);
+            }
+        }
+        self.moved.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// A `go` landed: writes now reach what's playing, or are refused.
+    fn follow(&self, feed: &str, playing: Option<&Piece>) {
+        let mut table = self.playing.write().expect("feed knobs lock");
+        match playing.filter(|p| p.id.is_some()) {
+            Some(piece) => table.insert(feed.to_string(), Arc::clone(&piece.knobs)),
+            None => table.remove(feed),
+        };
+    }
 }
 
 /// A piece's clips being opened on a worker: (run entry, result) once done. Build on
@@ -126,6 +195,8 @@ struct PendingCue {
     keys: Vec<String>,
     /// The ones the cache didn't hold, as (key, wgsl).
     new: Vec<(String, String)>,
+    layers: Vec<Value>,
+    dials: Dials,
     waiting: HashSet<String>,
     error: Option<String>,
     opening: Option<Opening>,
@@ -153,8 +224,6 @@ struct Feed {
     cued: Option<Piece>,
     cueing: Option<PendingCue>,
     going: Option<PendingGo>,
-    /// Empty until per-layer controls inside a piece exist.
-    overrides: ParamOverrides,
     /// The live leg's reader draws: someone is watching the wall. What the channel
     /// last said, and this frame's finding.
     reading: bool,
@@ -173,15 +242,22 @@ pub struct Feeds {
     /// The `feeds` channel owes an emit. Starts true: it's sticky, so a client that
     /// subscribes before the first cue hears "no feeds", not silence.
     dirty: bool,
+    knobs: Arc<FeedKnobs>,
+    last_emit: Instant,
 }
 
 impl Default for Feeds {
     fn default() -> Self {
-        Self { feeds: BTreeMap::new(), dirty: true }
+        Self { feeds: BTreeMap::new(), dirty: true, knobs: Arc::default(), last_emit: Instant::now() }
     }
 }
 
 impl Feeds {
+    /// The RPC surface's handle on the playing pieces' knobs.
+    pub fn knobs(&self) -> Arc<FeedKnobs> {
+        Arc::clone(&self.knobs)
+    }
+
     /// Validate a cue and send its new shaders to the shadow device. Bad pieces are
     /// answered here. A newer cue on a feed supersedes one still compiling.
     pub fn cue(
@@ -198,7 +274,11 @@ impl Feeds {
             let _ = reply.send(Err("feed.cue: name and id must be non-empty".to_string()));
             return;
         }
-        let (scene, keys, new) = match prepare(&cue, gpu, pack, registry) {
+        let prepared = prepare(&cue, gpu, pack, registry).and_then(|(scene, keys, new)| {
+            let (layers, dials) = expand(&scene, &cue.layers, registry)?;
+            Ok((scene, keys, new, layers, dials))
+        });
+        let (scene, keys, new, layers, dials) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
                 let _ = reply.send(Err(format!("{label}: {e:#}")));
@@ -216,6 +296,8 @@ impl Feeds {
             keys,
             waiting: new.iter().map(|(k, _)| k.clone()).collect(),
             new,
+            layers,
+            dials,
             error: None,
             opening,
             reply,
@@ -258,7 +340,8 @@ impl Feeds {
                     log::warn!("{label}: {w}");
                 }
                 feed.target = Some(gpu.feed_target(name));
-                feed.cued = Some(Piece { id: Some(cue.id.clone()), plan });
+                let knobs = Arc::new(PieceKnobs { dials: std::mem::take(&mut cue.dials), overrides: ParamOverrides::new() });
+                feed.cued = Some(Piece { id: Some(cue.id.clone()), plan, layers: std::mem::take(&mut cue.layers), knobs });
                 self.dirty = true;
                 let ms = cue.started.elapsed().as_secs_f32() * 1000.0;
                 log::info!("{label}: ready in {ms:.1} ms");
@@ -360,17 +443,24 @@ impl Feeds {
             if due {
                 let go = feed.going.take().expect("checked above");
                 feed.land(name, go, clock, mode);
+                self.knobs.follow(name, feed.playing.as_ref());
                 self.dirty = true;
             }
             if let Some(piece) = feed.playing.as_mut() {
-                piece.plan.tick(gpu, ctx, &feed.overrides, feed.demanded);
+                piece.plan.tick(gpu, ctx, &piece.knobs.overrides, feed.demanded);
                 if piece.id.is_none() && !piece.plan.is_fading() {
                     feed.playing = None;
                     feed.clear_target = true;
                 }
             }
         }
+        if self.knobs.moved.load(Ordering::Relaxed) && self.last_emit.elapsed() >= KNOB_EMIT_INTERVAL {
+            self.dirty = true;
+        }
         if std::mem::take(&mut self.dirty) {
+            // Before the snapshot: a write racing it sets this again and gets its own emit.
+            self.knobs.moved.store(false, Ordering::Relaxed);
+            self.last_emit = Instant::now();
             bus.emit("feeds", self.snapshot());
         }
     }
@@ -460,14 +550,28 @@ impl Feeds {
             .sum()
     }
 
-    /// `feed.get` and the sticky `feeds` channel: `{ <name>: { playing, cued, reading } }`.
+    /// `feed.get` and the sticky `feeds` channel:
+    /// `{ <name>: { playing, cued, reading, layers, overrides } }`. `layers` and
+    /// `overrides` are the playing piece's, empty when nothing plays.
     pub fn snapshot(&self) -> Value {
         let feeds: serde_json::Map<String, Value> = self
             .feeds
             .iter()
             .map(|(name, f)| {
                 let id = |p: &Option<Piece>| p.as_ref().and_then(|p| p.id.clone());
-                (name.clone(), json!({ "playing": id(&f.playing), "cued": id(&f.cued), "reading": f.reading }))
+                let mut overrides = BTreeMap::<String, BTreeMap<String, f32>>::new();
+                for (layer, param, value) in f.playing.iter().flat_map(|p| p.knobs.overrides.snapshot()) {
+                    overrides.entry(layer).or_default().insert(param, value);
+                }
+                let layers = f.playing.as_ref().map_or(&[][..], |p| &p.layers);
+                let state = json!({
+                    "playing": id(&f.playing),
+                    "cued": id(&f.cued),
+                    "reading": f.reading,
+                    "layers": layers,
+                    "overrides": overrides,
+                });
+                (name.clone(), state)
             })
             .collect();
         Value::Object(feeds)
@@ -484,26 +588,67 @@ impl Feed {
         match go.id {
             Some(id) => {
                 let cued = self.cued.take_if(|c| c.id.as_deref() == Some(id.as_str()));
-                let Some(Piece { mut plan, .. }) = cued else {
+                let Some(Piece { mut plan, layers, knobs, .. }) = cued else {
                     // Another cue replaced it while this waited for the bar.
                     log::warn!("feed.go {name:?}: piece {id:?} is no longer cued, keeping what plays");
                     return;
                 };
-                plan.take_over(self.playing.take().map(|p| p.plan), spec, clock);
-                self.playing = Some(Piece { id: Some(id), plan });
+                plan.take_over(self.playing.take().map(Piece::leaving), spec, clock);
+                self.playing = Some(Piece { id: Some(id), plan, layers, knobs });
             }
             None => {
-                let old = self.playing.take().map(|p| p.plan);
+                let old = self.playing.take().map(Piece::leaving);
                 match go.empty.filter(|_| seconds > 0.0 && old.is_some()) {
                     Some(mut empty) => {
                         empty.take_over(old, spec, clock);
-                        self.playing = Some(Piece { id: None, plan: empty });
+                        self.playing = Some(Piece { id: None, plan: empty, layers: Vec::new(), knobs: Arc::default() });
                     }
                     None => self.clear_target = true,
                 }
             }
         }
     }
+}
+
+impl Piece {
+    /// What [`PassPlan::take_over`] takes: the plan and the overrides it fades out under.
+    fn leaving(self) -> (PassPlan, Arc<ParamOverrides>) {
+        (self.plan, Arc::clone(&self.knobs.overrides))
+    }
+}
+
+/// A piece's layers for the `feeds` channel: a scene's layers with each effect's name
+/// and declared inputs resolved, so a client can draw their dials without knowing the
+/// effect (a piece's inline shaders aren't in any catalog), and no shader source. Also
+/// what `param.set` may write: every scalar, plus the fader and mute on a layer (a
+/// stage feeds its layer, whose own fader is the one that counts).
+fn expand(scene: &SceneFile, raw: &Value, registry: &EffectRegistry) -> Result<(Vec<Value>, Dials)> {
+    let mut dials = Dials::new();
+    let mut entry = |spec: &LayerSpec, mixer: &[&str]| -> Result<Value> {
+        let def = resolve_effect_def(spec, registry)?;
+        let scalars = def.inputs.iter().filter(|i| matches!(i, InputSlot::Scalar { .. })).map(InputSlot::name);
+        dials.insert(spec.id.clone(), scalars.chain(mixer.iter().copied()).map(String::from).collect());
+        let effect = match &spec.effect {
+            EffectRef::Named(name) => name.as_str(),
+            EffectRef::Inline(_) if def.name.starts_with("inline:") => "inline",
+            EffectRef::Inline(_) => def.name.as_str(),
+        };
+        let inputs: Vec<Value> = def.inputs.iter().map(InputSlot::describe).collect();
+        let params = if spec.params.is_null() { json!({}) } else { spec.params.clone() };
+        Ok(json!({ "id": spec.id, "effect": effect, "params": params, "inputs": inputs }))
+    };
+    let mut layers = Vec::with_capacity(scene.layers.len());
+    for (i, layer) in scene.layers.iter().enumerate() {
+        let mut stages = Vec::with_capacity(layer.stages.len());
+        for stage in &layer.stages {
+            stages.push(entry(&layer.stage_as_layer(stage), &[])?);
+        }
+        let mut out = entry(layer, &[LAYER_OPACITY, LAYER_MUTE])?;
+        out["select"] = raw[i]["select"].clone();
+        out["stages"] = Value::Array(stages);
+        layers.push(out);
+    }
+    Ok((layers, dials))
 }
 
 /// Parse a cue and find its effects: everything that can be wrong with a piece short
@@ -699,8 +844,18 @@ mod tests {
             self.call(|reply| Command::FeedGo { go, reply })
         }
 
+        /// What the feed is doing, without the playing piece's layers.
         fn state(&self) -> Value {
-            self.core.feed_parts().0.snapshot()["crowd"].clone()
+            let mut state = self.core.feed_parts().0.snapshot()["crowd"].clone();
+            let object = state.as_object_mut().expect("the feed exists");
+            object.remove("layers");
+            object.remove("overrides");
+            state
+        }
+
+        /// `param.set {feed, ...}` as a client sends it.
+        fn knob(&self, layer: &str, param: &str, value: Value) -> Result<Value, String> {
+            knob_on(&self.core, "crowd", layer, param, value)
         }
 
         fn scene_load(&mut self, layers: Value) {
@@ -724,6 +879,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    fn knob_on(core: &Core, feed: &str, layer: &str, param: &str, value: Value) -> Result<Value, String> {
+        let (ctx, tx) = core.control_channel();
+        let req = rpc::JsonRpcRequest {
+            jsonrpc: None,
+            id: None,
+            method: "param.set".into(),
+            params: json!({ "feed": feed, "layer": layer, "param": param, "value": value }),
+        };
+        rpc::dispatch(&ctx, &tx, &req, &mut Actor::Ui).map_err(|e| e.message)
     }
 
     fn read_rgb(gpu: &GpuContext, texture: &wgpu::Texture) -> Vec<[f32; 3]> {
@@ -1193,10 +1359,213 @@ mod tests {
         rig.frames(1);
         let last = rx.try_iter().last().expect("a cue emits");
         assert_eq!(last.channel, "feeds");
-        assert_eq!(last.payload, json!({ "crowd": { "playing": null, "cued": "a", "reading": false } }));
+        assert_eq!(
+            last.payload,
+            json!({ "crowd": { "playing": null, "cued": "a", "reading": false, "layers": [], "overrides": {} } })
+        );
 
         rig.frames(5);
         assert!(rx.try_recv().is_err(), "nothing changed, nothing emitted");
         ctx.bus.unsubscribe(id);
+    }
+
+    /// Two layers on two regions, one with a dial not at its default. Red left, blue right.
+    fn two_layers() -> Value {
+        let mut hot = still("hot", "left", "red.png");
+        hot["params"]["gain"] = json!(0.8);
+        json!([hot, still("cool", "right", "blue.png")])
+    }
+
+    /// A dial, fader and mute reach one layer of a playing piece, on rendered pixels:
+    /// the other layer doesn't move, the leg's own tables aren't touched, a TAKE
+    /// doesn't reset them, and the next `go` starts clean.
+    #[test]
+    fn a_knob_inside_a_piece_moves_one_layer_and_ends_with_the_piece() {
+        let Some(mut rig) = Rig::new("knob", json!([reader()])) else { return };
+        rig.frames(2);
+        rig.cue("a", two_layers()).unwrap();
+        rig.go(json!("a"), 0.0, "now").unwrap();
+        rig.frames(2);
+        let before = rig.wall();
+        let (l0, r0) = (at(&before, 10, 10)[0], at(&before, 50, 10)[2]);
+        assert!((l0 - 0.8).abs() < 0.02 && r0 > 0.9, "left {l0}, right {r0}");
+
+        rig.knob("hot", "gain", json!(0.4)).unwrap();
+        rig.frames(2);
+        let wall = rig.wall();
+        assert!((at(&wall, 10, 10)[0] - 0.4).abs() < 0.02, "the dial: {:?}", at(&wall, 10, 10));
+        assert_eq!(at(&wall, 50, 10), at(&before, 50, 10), "the other layer didn't move");
+
+        rig.knob("hot", "@opacity", json!(0.5)).unwrap();
+        rig.frames(2);
+        let wall = rig.wall();
+        assert!((at(&wall, 10, 10)[0] - 0.2).abs() < 0.02, "the fader: {:?}", at(&wall, 10, 10));
+
+        rig.knob("hot", "@mute", json!(1.0)).unwrap();
+        rig.frames(2);
+        let wall = rig.wall();
+        assert!(!lit(at(&wall, 10, 10)), "the mute");
+        assert_eq!(at(&wall, 50, 10), at(&before, 50, 10), "still only that layer");
+        rig.knob("hot", "@mute", Value::Null).unwrap();
+
+        // Neither leg holds any of it.
+        let (ctx, _) = rig.core.control_channel();
+        assert!(ctx.overrides.snapshot().is_empty() && ctx.design_overrides.snapshot().is_empty());
+
+        // A TAKE of another look on the reader: the piece keeps its knobs.
+        rig.core.control_channel().0.clip_fade.set_seconds(0.0);
+        let mut with_fx = reader();
+        with_fx["params"]["gain"] = json!(1.0);
+        rig.scene_load(json!([with_fx, still("own", "right", "red.png")]));
+        rig.call(|reply| Command::Promote { fade_ms: 0.0, quantize: Quantize::Now, reply }).unwrap();
+        rig.frames(3);
+        let wall = rig.wall();
+        assert!((at(&wall, 10, 10)[0] - 0.2).abs() < 0.02, "after a TAKE: {:?}", at(&wall, 10, 10));
+        assert_eq!(rig.state()["playing"], json!("a"));
+        rig.scene_load(json!([reader()]));
+        rig.call(|reply| Command::Promote { fade_ms: 0.0, quantize: Quantize::Now, reply }).unwrap();
+
+        // Null lets go of one; the other stays.
+        rig.knob("hot", "gain", Value::Null).unwrap();
+        rig.frames(2);
+        assert!((at(&rig.wall(), 10, 10)[0] - 0.4).abs() < 0.02, "the scene's 0.8 under the fader's 0.5");
+
+        // The same piece again is a new turn: full level, whatever was set.
+        rig.cue("a", two_layers()).unwrap();
+        rig.go(json!("a"), 0.0, "now").unwrap();
+        rig.frames(2);
+        assert_eq!(at(&rig.wall(), 10, 10), at(&before, 10, 10), "a new go starts clean");
+        assert_eq!(rig.core.feed_parts().0.snapshot()["crowd"]["overrides"], json!({}));
+    }
+
+    /// A piece fading out keeps what the operator did to it: its muted layer doesn't
+    /// come back for the fade. And the next piece owes it nothing, even a layer with
+    /// the same id.
+    #[test]
+    fn a_leaving_piece_keeps_its_knobs_and_the_next_one_owes_it_nothing() {
+        let Some(mut rig) = Rig::new("leaving", json!([reader()])) else { return };
+        rig.frames(2);
+        rig.cue("a", two_layers()).unwrap();
+        rig.go(json!("a"), 0.0, "now").unwrap();
+        rig.frames(2);
+        rig.knob("hot", "@mute", json!(1.0)).unwrap();
+        rig.frames(2);
+        assert!(!lit(at(&rig.wall(), 10, 10)));
+
+        // `hot` again, on the other region.
+        rig.cue("b", json!([still("hot", "right", "blue.png")])).unwrap();
+        rig.go(json!("b"), 0.3, "now").unwrap();
+        let t0 = Instant::now();
+        while t0.elapsed().as_secs_f32() < 0.2 {
+            rig.frames(1);
+            assert!(!lit(at(&rig.wall(), 10, 10)), "the muted layer stays down through the fade");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        rig.frames(2);
+        assert!(at(&rig.wall(), 50, 10)[2] > 0.9, "the new `hot` isn't muted: {:?}", at(&rig.wall(), 50, 10));
+    }
+
+    /// What a client draws the panel from, on the wire: effect names, declared inputs,
+    /// the piece's own values and the current knobs; no shader source. It follows a
+    /// write without streaming, and it's empty again when nothing plays.
+    #[test]
+    fn the_channel_carries_the_playing_pieces_layers() {
+        let Some(mut rig) = Rig::new("layers", json!([reader()])) else { return };
+        rig.frames(2);
+        let (ctx, _) = rig.core.control_channel();
+        let (sub, rx) = ctx.bus.subscribe(["feeds".to_string()].into_iter().collect());
+
+        let inline = json!({ "inline": true,
+            "wgsl": "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(f_param(0), 0.0, 0.0, 1.0) * mask; }\n",
+            "inputs": [{ "name": "level", "type": "float", "default": 0.5, "min": 0.0, "max": 1.0 }] });
+        let mut layers = two_layers();
+        layers.as_array_mut().unwrap().push(json!({ "id": "chain", "select": { "region": "right" }, "effect": "videoClip",
+            "stages": [{ "id": "src", "effect": inline.clone(), "params": { "level": 0.25 } }] }));
+        rig.cue("a", layers).unwrap();
+        rig.frames(1);
+        let cued = &rx.try_iter().last().expect("a cue emits").payload["crowd"];
+        assert_eq!(cued["layers"], json!([]), "cued isn't playing");
+
+        rig.go(json!("a"), 0.0, "now").unwrap();
+        rig.frames(1);
+        let state = rx.try_iter().last().expect("a go emits").payload["crowd"].clone();
+        let layer = |id: &str| state["layers"].as_array().unwrap().iter().find(|l| l["id"] == id).unwrap().clone();
+        let hot = layer("hot");
+        assert_eq!(hot["effect"], json!("videoClip"));
+        assert_eq!(hot["select"], json!({ "region": "left" }));
+        assert_eq!(hot["params"]["gain"], json!(0.8));
+        let gain = hot["inputs"].as_array().unwrap().iter().find(|i| i["name"] == "gain").expect("declared inputs");
+        assert_eq!(gain["type"], json!("float"));
+        assert!(gain["max"].is_number(), "with its range: {gain}");
+        let stage = &layer("chain")["stages"][0];
+        assert_eq!((&stage["id"], &stage["effect"]), (&json!("src"), &json!("inline")));
+        assert_eq!(stage["inputs"][0]["name"], json!("level"));
+        assert!(!state.to_string().contains("fn effect"), "no shader source on the channel");
+
+        // A burst of writes: the first emits, the rest coalesce, the last always lands.
+        let t0 = Instant::now();
+        for i in 0..20 {
+            rig.knob("hot", "gain", json!(0.1 + i as f32 * 0.01)).unwrap();
+            rig.frames(1);
+        }
+        rig.knob("hot", "@mute", json!(1.0)).unwrap();
+        rig.knob("src", "level", json!(0.75)).unwrap();
+        let on_time = 2 + (t0.elapsed().as_millis() / KNOB_EMIT_INTERVAL.as_millis()) as usize;
+        std::thread::sleep(KNOB_EMIT_INTERVAL);
+        rig.frames(1);
+        let emits: Vec<_> = rx.try_iter().collect();
+        assert!(!emits.is_empty() && emits.len() <= on_time + 1, "{} emits for 22 writes, {on_time} due", emits.len());
+        let last = &emits.last().unwrap().payload["crowd"]["overrides"];
+        assert_eq!(last["hot"]["@mute"], json!(1.0));
+        assert_eq!(last["src"]["level"], json!(0.75));
+
+        std::thread::sleep(KNOB_EMIT_INTERVAL);
+        rig.frames(5);
+        assert!(rx.try_recv().is_err(), "nothing moved, nothing emitted");
+
+        rig.go(Value::Null, 0.2, "now").unwrap();
+        rig.frames(1);
+        let cleared = &rx.try_iter().last().expect("a clear emits").payload["crowd"];
+        assert_eq!((&cleared["layers"], &cleared["overrides"]), (&json!([]), &json!({})));
+        ctx.bus.unsubscribe(sub);
+    }
+
+    /// Nothing to write to answers an error, by name, and changes nothing.
+    #[test]
+    fn a_knob_with_nothing_to_reach_is_refused() {
+        let Some(mut rig) = Rig::new("knobbad", json!([reader()])) else { return };
+        rig.frames(2);
+        let refused = |rig: &Rig, feed: &str, layer: &str, param: &str, hint: &str| {
+            let e = knob_on(&rig.core, feed, layer, param, json!(0.5)).unwrap_err();
+            assert!(e.contains(hint), "{e}");
+        };
+        refused(&rig, "crowd", "hot", "gain", "no piece playing");
+        rig.cue("a", two_layers()).unwrap();
+        refused(&rig, "crowd", "hot", "gain", "no piece playing"); // cued isn't playing
+        rig.go(json!("a"), 0.0, "now").unwrap();
+        rig.frames(2);
+        let before = rig.wall();
+
+        refused(&rig, "nope", "hot", "gain", "no piece playing");
+        refused(&rig, "crowd", "nope", "gain", "no layer");
+        refused(&rig, "crowd", "hot", "nope", "no dial");
+        refused(&rig, "crowd", "hot", "@solo", "no dial");
+        refused(&rig, "crowd", "hot", "image", "no dial");
+        let (ctx, tx) = rig.core.control_channel();
+        let req = rpc::JsonRpcRequest {
+            jsonrpc: None,
+            id: None,
+            method: "param.set".into(),
+            params: json!({ "feed": "crowd", "value": 0.5 }),
+        };
+        assert!(rpc::dispatch(&ctx, &tx, &req, &mut Actor::Ui).is_err(), "a feed write names its layer and dial");
+
+        rig.frames(2);
+        assert_eq!(rig.wall(), before);
+        assert_eq!(rig.core.feed_parts().0.snapshot()["crowd"]["overrides"], json!({}));
+
+        rig.go(Value::Null, 0.0, "now").unwrap();
+        rig.frames(1);
+        refused(&rig, "crowd", "hot", "gain", "no piece playing");
     }
 }

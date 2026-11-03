@@ -16,7 +16,7 @@
 // over from the wall shows amber there too; moving the dial turns it into the scene value.
 
 import { Fragment, useMemo, useState } from 'react';
-import { paramSet, type LegName } from '../api/ipc';
+import { paramSet, type LegName, type PackInfo } from '../api/ipc';
 import { useTelemetryDemand } from '../api/telemetryDemand';
 import { editInDesign, pin, setModRange, setSceneParam } from '../state/actions';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
@@ -107,14 +107,14 @@ function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structu
     .filter(([k]) => !declared.has(k))
     .map(([name, v]) => ({
       name,
-      type: typeof v === 'string' ? 'color' : v && typeof v === 'object' && 'clip' in v ? 'image' : 'float',
+      type: typeof v === 'string' ? 'color' : v && typeof v === 'object' && ('clip' in v || 'feed' in v) ? 'image' : 'float',
     }));
   const all = [...inputs, ...extras];
   return (
     <>
       {all.length === 0 && <div className="text-[11px] text-fg3 p-1">This effect has no controls.</div>}
       {all.map((input) =>
-        !shown(input, layer, all, pins) || (input.ui?.needs === 'both_photos' && (!pack?.has_surface_lit || layer.params?.image)) ? null : (
+        !dialVisible(input, layer, all, pins, pack) ? null : (
           <Fragment key={input.name}>
             {input.ui?.section && (
               <div className="mt-1.5 first:mt-0 text-[10px] font-semibold uppercase tracking-wider text-fg3">{input.ui.section}</div>
@@ -122,7 +122,7 @@ function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structu
             {input.type === 'image' ? (
               layer.stages?.length ? (
                 <ImageRow source={effectLabel(layer.stages[layer.stages.length - 1].effect)} />
-              ) : input.default === 'surface' ? (
+              ) : input.default === 'surface' && !layer.params?.image?.feed ? (
                 <SurfaceBaseRow layer={layer} editable={structural} />
               ) : (
                 <ImageRow value={layer.params?.[input.name]} />
@@ -142,7 +142,7 @@ function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structu
 }
 
 /** A dial's value as the scene holds it (a driven dial reads its default). */
-function sceneNumber(layer: Layer, input: EffectInput): number {
+export function sceneNumber(layer: Layer, input: EffectInput): number {
   const raw = layer.params?.[input.name];
   return typeof raw === 'number' ? raw : Number(input.default ?? 0) || 0;
 }
@@ -156,19 +156,21 @@ function shown(input: EffectInput, layer: Layer, all: EffectInput[], pins?: Reco
   });
 }
 
-/** A mode dial (`ui.options`): named choices, not a fader. Pins while playing, like the faders. */
-function OptionRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: LegName }) {
-  const pinned = useStore((s) => s.overrides[leg][layer.id]?.[input.name]);
-  const value = Math.round(pinned ?? sceneNumber(layer, input));
+/** Whether a dial shows at all, under the other dials' current values and this pack. */
+export function dialVisible(
+  input: EffectInput,
+  layer: Layer,
+  all: EffectInput[],
+  pins: Record<string, number> | undefined,
+  pack: PackInfo | null
+): boolean {
+  if (!shown(input, layer, all, pins)) return false;
+  return input.ui?.needs !== 'both_photos' || (!!pack?.has_surface_lit && !layer.params?.image);
+}
+
+/** Named choices, not a fader. */
+export function OptionPicker({ input, value, onChange }: { input: EffectInput; value: number; onChange: (v: number) => void }) {
   const options = input.ui!.options!;
-  const set = (v: number) => {
-    if (leg === 'design') {
-      if (pinned != null) pin(layer.id, input.name, null, 'design');
-      setSceneParam(layer.id, input.name, v);
-    } else {
-      pin(layer.id, input.name, v, leg);
-    }
-  };
   return (
     <div className="flex items-center gap-2 h-[26px] min-w-0">
       <span className="text-[11px] text-fg2 shrink-0 w-[72px] truncate">{prettify(input.name)}</span>
@@ -176,11 +178,11 @@ function OptionRow({ layer, input, leg }: { layer: Layer; input: EffectInput; le
         <Seg
           size="xs"
           value={String(value)}
-          onChange={(v) => set(Number(v))}
+          onChange={(v) => onChange(Number(v))}
           options={options.map((label, i) => ({ id: String(i), label }))}
         />
       ) : (
-        <select value={value} onChange={(e) => set(Number(e.target.value))} className="flex-1 min-w-0 h-6 text-[11px]">
+        <select value={value} onChange={(e) => onChange(Number(e.target.value))} className="flex-1 min-w-0 h-6 text-[11px]">
           {options.map((label, i) => (
             <option key={label} value={i}>
               {label}
@@ -190,6 +192,20 @@ function OptionRow({ layer, input, leg }: { layer: Layer; input: EffectInput; le
       )}
     </div>
   );
+}
+
+/** A mode dial (`ui.options`). Pins while playing, like the faders. */
+function OptionRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: LegName }) {
+  const pinned = useStore((s) => s.overrides[leg][layer.id]?.[input.name]);
+  const set = (v: number) => {
+    if (leg === 'design') {
+      if (pinned != null) pin(layer.id, input.name, null, 'design');
+      setSceneParam(layer.id, input.name, v);
+    } else {
+      pin(layer.id, input.name, v, leg);
+    }
+  };
+  return <OptionPicker input={input} value={Math.round(pinned ?? sceneNumber(layer, input))} onChange={set} />;
 }
 
 /**
@@ -216,16 +232,18 @@ function SurfaceBaseRow({ layer, editable }: { layer: Layer; editable: boolean }
   );
 }
 
-/** A clip input (C5): shows what plays; clips are picked in the clip grid. */
+/** A clip input (C5): shows what plays; clips are picked in the clip grid. Read-only,
+ *  so it can't put a key beside a reader's `feed`, which must stand alone. */
 function ImageRow({ value, source }: { value?: any; source?: string }) {
   const clip: string | null = value && typeof value === 'object' ? value.clip ?? null : null;
-  if (source) {
+  const reads = source ?? (typeof value?.feed === 'string' ? `Feed ${value.feed}` : null);
+  if (reads) {
     return (
       <div className="flex items-center gap-2 h-8 px-2 rounded-md bg-panel2 border border-line text-[11px]">
         <span className="text-fg3 shrink-0">Reads</span>
         <span className="truncate flex-1 text-fg">
           <span className="text-accent-violet">✦ </span>
-          {source}
+          {reads}
         </span>
       </div>
     );
@@ -242,7 +260,7 @@ function ImageRow({ value, source }: { value?: any; source?: string }) {
   );
 }
 
-function rangeFor(input: EffectInput, v: number): [number, number] {
+export function rangeFor(input: EffectInput, v: number): [number, number] {
   let lo = input.min ?? null;
   let hi = input.max ?? null;
   if (lo == null || hi == null) {

@@ -14,6 +14,7 @@
 //     events arrive every ~16 ms — so faders only "landed" when you paused.)
 
 import {
+  feedParamSet,
   identitySet,
   packInfo,
   lookDelete,
@@ -429,6 +430,20 @@ function writePin(layer: string, param: string, value: number | null, leg: LegNa
   useStore.getState().patchOverride(leg, layer, param, value);
   throttled(`pin:${leg}:${layer}:${param}`, 25, () => {
     paramOverride(layer, param, value, leg).catch(warn('param.set override'));
+  });
+}
+
+/** A dial, fader or mute on one layer of the piece playing on a feed. Not scene
+ *  content and on no leg, so neither `sceneCommit` nor the pins above: the engine holds
+ *  it for that piece's turn. A write still waiting when the piece changes is dropped,
+ *  or a shared layer id would catch it. */
+export function pinFeedLayer(feed: string, layer: string, param: string, value: number | null) {
+  const st = useStore.getState();
+  const piece = st.feeds[feed]?.playing;
+  st.patchFeedOverride(feed, layer, param, value);
+  throttled(`feed:${feed}:${layer}:${param}`, 25, () => {
+    if (useStore.getState().feeds[feed]?.playing !== piece) return;
+    feedParamSet(feed, layer, param, value).catch(warn('param.set feed'));
   });
 }
 

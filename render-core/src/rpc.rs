@@ -315,6 +315,9 @@ pub struct RpcContext {
     pub design_sliders: Arc<SliderBank>,
     pub design_masters: Arc<Masters>,
     pub design_overrides: Arc<ParamOverrides>,
+    /// The piece playing on each feed: `param.set {feed, layer, param, value}`,
+    /// inline like the tables above.
+    pub feed_knobs: Arc<crate::feeds::FeedKnobs>,
     /// §5.4 crossfade-time master — the engine-wide default promote fade
     /// (seconds). Not per leg: `master.set {name:"crossfade"}` ignores `leg`.
     pub crossfade: Arc<crate::drivers::Crossfade>,
@@ -986,6 +989,8 @@ pub fn dispatch(
                 value: Option<f32>,
                 #[serde(default)]
                 leg: Option<String>,
+                #[serde(default)]
+                feed: Option<String>,
             }
             let p: Params = serde_json::from_value(req.params.clone())
                 .map_err(|e| RpcError::message(format!("params: {e}")))?;
@@ -993,6 +998,16 @@ pub fn dispatch(
                 if !v.is_finite() {
                     return Err(RpcError::message("value must be finite"));
                 }
+            }
+            // A layer inside the piece playing on a feed (`feeds.rs`): no leg, and
+            // nothing for the session sidecar, because it ends with the piece.
+            if let Some(feed) = p.feed {
+                let (None, Some(layer), Some(param)) = (p.name, p.layer, p.param) else {
+                    return Err(RpcError::message("param.set with `feed` takes { feed, layer, param, value }"));
+                };
+                ctx.feed_knobs.set(&feed, &layer, &param, p.value).map_err(RpcError::message)?;
+                ctx.perf.knob_written();
+                return Ok(json!({ "ok": true, "feed": feed, "layer": layer, "param": param, "value": p.value }));
             }
             let leg = parse_leg(p.leg.as_deref())?;
             let (sliders, overrides) = match leg {
@@ -1028,7 +1043,8 @@ pub fn dispatch(
                 }
                 _ => Err(RpcError::message(
                     "param.set takes either { name, value } or { layer, param, value } \
-                     (value: null clears an override; optional leg: \"design\" | \"live\")",
+                     (value: null clears an override; optional leg: \"design\" | \"live\"), \
+                     or { feed, layer, param, value } for a layer inside a playing piece",
                 )),
             }
         }

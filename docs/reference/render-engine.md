@@ -639,12 +639,13 @@ Rules an edit must keep:
 | `wgsl.validate {source}` | inline | naga diagnostics remapped to user-source lines (drives Monaco squiggles). |
 | `feed.cue {name, id, dir, layers}` | queued | §2.11. Compile new shaders and open clips off-thread, build the plan; `dir` is what relative clip paths resolve against. The reply waits for all that: `{ok, name, id, warnings, ms}`. A clip that won't open is a `warnings` entry; a bad selector, effect or shader is an error and the feed is untouched. A newer cue on the feed answers the older one with an error. |
 | `feed.go {name, id, fade_s?, quantize?}` | queued | §2.11. Swap in the cued piece: `quantize` `"bar"` (default) or `"now"`, `fade_s` defaulting to the clip-fade master. `id: null` clears (KILL: `fade_s: 0, quantize: "now"`); `id` is required, leaving it out is an error, not a clear. `{ok, state: pending\|now\|playing}`, `playing` = that id already plays and isn't cued (a retry). A newer go replaces a waiting one. An id that isn't cued is an error. |
-| `feed.get` | queued | Every feed: `{<name>: {playing, cued, reading}}`, as the channel. |
+| `feed.get` | queued | Every feed, as the channel. |
 | `telemetry.channels` | inline | The list of live channel names (`telemetry::ALL_CHANNELS`). |
 | `perf.snapshot` | inline | §2.9 — the latest `perf` aggregate (same object as the channel). Errors when started with `--perf off` or before the first aggregate (~0.5 s). |
 | `perf.setTrigger {ms}` | inline | §2.9 — spike-capture threshold in ms of frame interval, (0, 10000]; default 2× budget = 33.3. Runtime-only. Returns `{ok, trigger_ms}`. |
 | `param.set {name, value, leg?}` | **inline** | Writes the target leg's `SliderBank` (§2.6 — `leg` default `"design"`; the UI passes the room's leg); bound `ui.slider` params update next frame. **No rebuild, no disk write — this is the live knob path.** |
 | `param.set {layer, param, value, leg?}` | **inline** | §5.5 override form — pins any *scalar* param on a layer (const or driver output alike) in the target leg's override table; `value: null` clears. Same zero-rebuild property; survives plan rebuilds as long as a scalar param with that name exists (the carry-forward rule). |
+| `param.set {feed, layer, param, value}` | **inline** | §2.11. One layer inside the piece playing on a feed: a scalar (a stage's too, by its id), or `@opacity` / `@mute` on a layer. `value: null` clears. No leg, no sidecar. An unknown feed, layer or dial, or a feed with nothing playing, is an error. |
 | `param.list {leg?}` | inline | `{ sliders, overrides, leg }` — the target leg's knob values + override table (design default). |
 | `transport.set {bpm?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
 | `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `crossfade` (engine-wide crossfade-time master in seconds, 0–30) and `clipFade` / `clipFadeMode` (engine-wide clip-fade master, seconds 0–30 / mode index, §2.4) — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
@@ -677,7 +678,7 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 | `deck` | on promote/pull/preview transitions + ~10 Hz while ramping | §2.6 snapshot `{promote: idle\|pending\|ramping, mix, fade_ms, quantize, preview_source, two_leg}` (sticky). |
 | `perf` | 2 Hz | §2.9 — the frame-profiler aggregate (headroom, per-stage p50/p95/max, per-pass GPU p50/p95 (`gpu`, null when GPU timing is off/unsupported), threads, clips, latency, process, telemetry bytes/s). Not sticky. |
 | `perf_spike` | on a frame over the trigger (≤ 1 per 2 s) | §2.9 — that frame ± 5 neighbours with per-stage ms and what ran in each (sticky). |
-| `feeds` | on change | §2.11: `{<name>: {playing, cued, reading}}`, ids or null (sticky; `{}` until a feed exists). `reading` = the **live** leg has a reader drawing it. |
+| `feeds` | on change | §2.11: `{<name>: {playing, cued, reading, layers, overrides}}` (sticky; `{}` until a feed exists). `playing`, `cued`: ids or null. `reading` = the **live** leg has a reader drawing it. `layers`, `overrides`: the playing piece's, empty when nothing plays. |
 | `alignment` | at boot, on every accepted mutation, on output resize | §2.8 — the whole document (incl. `flip_h`, `flip_v`, `fit`, `edge_fade`) plus `weights` and `{output, points_max, test_pattern, solve_ok}` (sticky, so the Align tab hydrates from `lastPayload` and an external camera script sees the UI's edits). |
 
 ### 2.4 Effect WGSL contract
@@ -1817,8 +1818,26 @@ anything. Cost: `tick.feeds`, GPU pass `feeds`; a cue's render-thread half lands
   `load_surface_alt`'s photo decode to the render thread at its first cue, if nothing has
   loaded that photo yet: one hitch per boot.
 
-**Not built:** `param.set {feed, layer, param, value}` and layers on the channel. Each feed
-holds its own `ParamOverrides` for that, empty today.
+**One layer inside a piece:** `param.set {feed, layer, param, value}` (RPC table, §2.3) and the
+channel's expanded piece. Each `layers` entry is `{id, select, effect, params, inputs, stages}`:
+`inputs` in `effect.describe`'s shape, so a client can draw dials for a piece's inline shaders,
+which are in no catalog; `effect` is `"inline"` for an unnamed one, and no shader source is sent.
+`stages` entries have the same fields without `select`. `overrides` is `{<layer or stage id>: {<param>: value}}`,
+`param.list`'s shape. A driven dial reports its driver in `params`, not a moving value: the
+channel is on-change. A pin stops the driver, as on a leg.
+
+- **Overrides belong to the piece (`PieceKnobs`), not the feed.** A new `go` starts clean with no
+  clearing step, and a piece fading out keeps its own (`RetiringLayers::overrides`), or a muted
+  layer would pop back for the fade and the next piece would inherit knobs through a shared layer id
+  (`a_leaving_piece_keeps_its_knobs_and_the_next_one_owes_it_nothing`).
+- **Written inline through `FeedKnobs`, not queued.** `param_override` is a plain Tauri command on
+  the UI's main thread, and a queued method there would wait a frame per fader step. So the render
+  thread publishes the playing piece's table at each `go`, and the RPC surface validates and writes.
+- **A stream of writes re-emits at 5 Hz, the last one always.** A drag writes at 40 Hz and most of
+  the payload is static (`the_channel_carries_the_playing_pieces_layers`).
+- **`@solo` is refused:** nothing would show that one is stuck. It would work in a piece's plan.
+- Pinned on pixels: `a_knob_inside_a_piece_moves_one_layer_and_ends_with_the_piece` (only that layer,
+  through a TAKE, gone at the next `go`), `a_knob_with_nothing_to_reach_is_refused`.
 
 ---
 
