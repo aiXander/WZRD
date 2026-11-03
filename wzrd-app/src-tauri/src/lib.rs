@@ -401,6 +401,7 @@ pub fn run() {
             hub::hub_call,
             library::library_dir,
             library::library_roots,
+            library::library_names,
             library::library_record,
             library::library_tags,
             library::library_items,

@@ -42,7 +42,10 @@ from typing import Any, Iterable, Optional
 from . import identity
 from ._log import _emit
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+#: A file's `variant`: the original, or the engine-playable clip beside it (files
+#: tagged before 2026-11-03 say "hap", read as "playable").
+PLAYABLE = "playable"
 INBOX = "inbox"
 WZRD_DIR = ".wzrd"
 TRASH_DIR = "trash"  # <media_root>/.wzrd/trash/<id>/<name>
@@ -128,7 +131,7 @@ _MIGRATIONS: list[str] = [
         dir         TEXT NOT NULL,
         name        TEXT NOT NULL,
         render_id   TEXT NOT NULL,
-        variant     TEXT NOT NULL DEFAULT 'master',   -- 'master' | 'hap'
+        variant     TEXT NOT NULL DEFAULT 'master',   -- 'master' | 'playable'
         fp          TEXT NOT NULL,
         size        INTEGER NOT NULL,
         mtime       REAL NOT NULL,
@@ -195,6 +198,10 @@ _MIGRATIONS: list[str] = [
     ALTER TABLE jobs ADD COLUMN backend TEXT;      -- texture_flow: 'modal' | 'local'
     ALTER TABLE jobs ADD COLUMN lane_rank REAL;    -- set while queued (hub lane / desktop queue), NULL once running
     ALTER TABLE jobs ADD COLUMN progress TEXT;     -- JSON, the last progress block (tf_queue)
+    """,
+    # v4 — the playable clip's variant is called what it is, whatever its codec
+    """
+    UPDATE files SET variant='playable' WHERE variant='hap';
     """,
 ]
 
@@ -479,7 +486,7 @@ def _legacy_record(path: Path) -> Optional[dict]:
     except (OSError, ValueError):
         return None
     return {
-        "schema": identity.TAG_SCHEMA, "variant": "hap" if path.suffix.lower() == ".mov" else "master",
+        "schema": identity.TAG_SCHEMA, "variant": PLAYABLE if path.suffix.lower() == ".mov" else "master",
         "tool": meta.get("tool"), "args": meta.get("args") or {},
         "inputs": [{"name": Path(i).name, "path": i, "fp": None} for i in meta.get("inputs") or []],
         "parent": None, "parent_path": meta.get("parent"), "created": meta.get("created"),
@@ -490,14 +497,20 @@ def _legacy_record(path: Path) -> Optional[dict]:
     }
 
 
+def _variant(value: Optional[str]) -> str:
+    """A tag's variant, with the pre-rename "hap" read as "playable"."""
+    return PLAYABLE if value == "hap" else (value or "master")
+
+
 def upsert_render(c: sqlite3.Connection, record: dict, kind: str = "wzrd") -> None:
     """Insert a render row from its L2 record; an existing row keeps its labels.
-    A HAP variant's record never replaces its master's (a DXV's HAP leaves the
-    DXV's foreign row as it is)."""
-    if record.get("variant") == "hap" and c.execute("SELECT 1 FROM renders WHERE id=?", (record["id"],)).fetchone():
+    A playable variant's record never replaces its master's (a clip made from a
+    DXV leaves the DXV's foreign row as it is)."""
+    playable = _variant(record.get("variant")) == PLAYABLE
+    if playable and c.execute("SELECT 1 FROM renders WHERE id=?", (record["id"],)).fetchone():
         c.execute("UPDATE renders SET purged=0 WHERE id=?", (record["id"],))
         return
-    if record.get("variant") == "hap" and str(record["id"]).startswith("fp_"):
+    if playable and str(record["id"]).startswith("fp_"):
         kind = "foreign"
     c.execute(
         """INSERT INTO renders(id, kind, tool, created, project, region, job, parent, record, updated)
@@ -541,7 +554,7 @@ def index_file(path: str | Path, force: bool = False, record: Optional[dict] = N
     tag = record or identity.read_tag(p, probe)
     kind = "wzrd"
     if tag:
-        rid, variant = tag["id"], tag.get("variant") or "master"
+        rid, variant = tag["id"], _variant(tag.get("variant"))
     else:
         known = query_one("SELECT render_id, variant FROM files WHERE fp=? ORDER BY missing, last_seen DESC", (fp,))
         legacy = None if known else _legacy_record(p)
@@ -593,7 +606,7 @@ def link_variant(clip: str | Path, source: str | Path) -> None:
         return
     old, new = clip_item["render_id"], source_item["render_id"]
     with tx() as c:
-        c.execute("UPDATE files SET render_id=?, variant='hap' WHERE path=?", (new, clip))
+        c.execute("UPDATE files SET render_id=?, variant=? WHERE path=?", (new, PLAYABLE, clip))
         if old == new or c.execute("SELECT 1 FROM files WHERE render_id=?", (old,)).fetchone():
             return
         labels = "SELECT score, tags, agent_tags, notes FROM renders WHERE id=?"

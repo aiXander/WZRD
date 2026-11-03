@@ -403,7 +403,7 @@ async def _clips_import(request, body):
     from .media_tools import plan_import
 
     plan = await _thread(plan_import, [str(p) for p in body["paths"]])
-    t = await mcp.get_tool("to_hap")
+    t = await mcp.get_tool("make_playable")
     token = jobs.current_by.set("app")
     try:
         for entry in plan:

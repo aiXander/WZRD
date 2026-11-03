@@ -685,7 +685,7 @@ impl BlockFormat {
                 String::from_utf8_lossy(f)
             ),
             other => bail!(
-                "codec {:?} is not HAP or DXV — make it playable first (the MCP `to_hap` tool)",
+                "codec {:?} is not HAP or DXV — make it playable first (the MCP `make_playable` tool)",
                 String::from_utf8_lossy(other)
             ),
         })

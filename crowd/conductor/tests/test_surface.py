@@ -4,7 +4,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from crowd_conductor.fakes import write_fixture_show
-from crowd_conductor.surface import NoPack, _label_point, build_kit, make_qr
+from crowd_conductor.surface import NoPack, _label_point, _phone_shape, build_kit, make_qr
 
 
 def test_regions_md_uses_the_specs_line_format(tmp_path):
@@ -46,6 +46,53 @@ def test_map_outlines_each_region_on_the_lit_photo(tmp_path):
     assert drawn.size == photo.size
     assert drawn.getpixel((105, 150)) != photo.getpixel((105, 150)), "the left tower's inner edge is drawn"
     assert drawn.getpixel((60, 30)) == photo.getpixel((60, 30)), "inside the region the photo shows"
+
+
+def _points(path: str) -> list[set[tuple[int, int]]]:
+    """Each subpath of an `M x yL x y...Z` path as its set of corners."""
+    return [{tuple(int(n) for n in pair.split()) for pair in sub[1:].split("L")} for sub in path.split("Z") if sub]
+
+
+def test_phone_outlines_lie_on_the_photo_at_any_size_with_small_regions_on_top(tmp_path):
+    kit = build_kit(write_fixture_show(tmp_path / "show"), tmp_path / "out")
+    assert [r["id"] for r in kit.phone_regions][-2:] in (["clock", "door"], ["door", "clock"]), "the small ones stack last"
+    clock = next(r for r in kit.phone_regions if r["id"] == "clock")
+    assert clock["label"] == "Clock" and clock["group"] is None
+    # The clock's box is x 106-213 of 320, y 0-90 of 180.
+    assert _points(clock["shape"]) == [{(331, 0), (666, 0), (666, 500), (331, 500)}]
+    assert 331 <= clock["at"][0] <= 666 and 0 <= clock["at"][1] <= 500
+
+
+def test_a_ring_keeps_its_hole_and_loses_its_specks():
+    mask = Image.new("L", (320, 320), 0)
+    draw = ImageDraw.Draw(mask)
+    draw.rectangle([40, 40, 279, 279], fill=255)
+    draw.rectangle([120, 120, 199, 199], fill=0)
+    draw.rectangle([0, 0, 1, 1], fill=255)  # a speck
+    shape, at, _ = _phone_shape(mask)
+    outer, hole = sorted(_points(shape), key=min)
+    near = lambda got, want: all(any(abs(g[0] - w[0]) <= 4 and abs(g[1] - w[1]) <= 4 for g in got) for w in want)  # one cell
+    assert near(outer, [(125, 125), (875, 125), (875, 875), (125, 875)]) and len(outer) == 4
+    assert near(hole, [(375, 375), (625, 375), (625, 625), (375, 625)]) and len(hole) == 4
+    assert mask.getpixel((at[0] * 320 // 1000, at[1] * 320 // 1000)) == 255, "the name sits on the ring, not in the hole"
+
+
+def test_phones_get_the_clean_lit_photo_and_the_dark_one_only_without_it(tmp_path):
+    show = write_fixture_show(tmp_path / "show")
+    lit = build_kit(show, tmp_path / "out")
+    assert Image.open(lit.wall_jpg).convert("RGB").getpixel((105, 150)) == pytest.approx((200, 190, 170), abs=4), "no outlines"
+    (show / "packs/p/surface_lit.png").unlink()
+    dark = build_kit(show, tmp_path / "out2")
+    assert Image.open(dark.wall_jpg).convert("RGB").getpixel((105, 150)) == pytest.approx((40, 40, 50), abs=4)
+
+
+async def test_the_conductor_sends_phones_the_clean_photo_with_the_shapes(rig):
+    rig.c.store.set("surface_pushed", False)
+    await rig.c.push_surface()
+    assert rig.cloud.assets[-1] == "wall.jpg", "not the map with names burned in: that one is the Maker's"
+    pushed = rig.cloud.gig_pushes[-1]
+    assert pushed["map_url"].endswith("wall.jpg")
+    assert all(r["shape"].startswith("M") for r in pushed["regions"]) and len(pushed["regions"]) == 4
 
 
 def test_a_label_lands_on_its_region_even_when_the_centroid_is_elsewhere():

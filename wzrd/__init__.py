@@ -24,14 +24,19 @@ Example usage:
 __version__ = "0.1.0"
 
 # Background subtraction (always available)
-from .subtract_frame import (
+from .subtract import (
     subtract_background,
     subtract_background_file,
+    subtract_background_video,
+    subtract_media,
 )
 
 # Core image-processing primitives (always available via utils)
 from .utils import (
     extract_creature,
+    # Video files
+    get_video_info,
+    iter_video_frames,
     # Aspect ratio handling
     parse_aspect_ratio,
     get_aspect_ratio,
@@ -61,9 +66,10 @@ __all__ = [
     # Subtract
     'subtract_background',
     'subtract_background_file',
-    'extract_creature',
-    # Video (lazy)
     'subtract_background_video',
+    'subtract_media',
+    'extract_creature',
+    # Video files
     'get_video_info',
     'iter_video_frames',
     # Islands (lazy)
@@ -83,6 +89,9 @@ __all__ = [
     'AlignmentResult',
     # Pack (lazy)
     'build_pack',
+    # Wall model (lazy)
+    'WallModel',
+    'simulate',
     # Utils
     'parse_aspect_ratio',
     'get_aspect_ratio',
@@ -114,10 +123,9 @@ def __getattr__(name):
                 'crop_islands_file', 'extract_color_regions', 'reassemble_regions'):
         from . import islands
         return getattr(islands, name)
-    if name in ('subtract_background_video', 'get_video_info',
-                'iter_video_frames'):
-        from . import subtract_video
-        return getattr(subtract_video, name)
+    if name in ('WallModel', 'simulate'):
+        from . import wall_model
+        return getattr(wall_model, name)
     if name in ('detect_projection_area', 'detect_projection_from_array'):
         from . import detect
         return getattr(detect, name)

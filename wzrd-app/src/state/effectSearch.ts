@@ -16,7 +16,7 @@ export type Searchable = {
   needsClip: boolean;
 };
 
-type Field = { words: string[]; joined: string };
+export type Field = { words: string[]; joined: string };
 
 const clean = (s: string) =>
   s
@@ -25,10 +25,12 @@ const clean = (s: string) =>
     .replace(/\p{M}/gu, '')
     .toLowerCase();
 
-function field(s: string): Field {
-  const words = clean(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+export function field(s: string): Field {
+  const words = queryTokens(s);
   return { words, joined: words.join('') };
 }
+
+export const queryTokens = (s: string) => clean(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 /** All of `token`'s letters in order, without straying far: "hlftn" in "halftone". */
 function scattered(token: string, text: string): boolean {
@@ -53,7 +55,7 @@ function oneTypo(a: string, b: string): boolean {
   return a.length > b.length ? rest(i + 1, i) : rest(i, i + 1);
 }
 
-function nameScore(t: string, f: Field, typos: boolean): number {
+export function nameScore(t: string, f: Field, typos: boolean): number {
   if (f.joined === t) return 100;
   if (f.joined.startsWith(t)) return 90;
   if (f.words.some((w) => w.startsWith(t))) return 80;
@@ -63,7 +65,7 @@ function nameScore(t: string, f: Field, typos: boolean): number {
   return 0;
 }
 
-function textScore(t: string, f: Field, typos: boolean): number {
+export function textScore(t: string, f: Field, typos: boolean): number {
   if (f.words.some((w) => w.startsWith(t))) return 15;
   if (t.length >= 3 && f.words.some((w) => w.includes(t))) return 10;
   if (typos && t.length >= 5 && f.words.some((w) => w.length >= 4 && oneTypo(t, w))) return 5;
@@ -72,7 +74,7 @@ function textScore(t: string, f: Field, typos: boolean): number {
 
 /** Names matching `query`, best first (ties alphabetical). Empty query → []. */
 export function searchEffects(query: string, items: Searchable[]): string[] {
-  const tokens = clean(query).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const tokens = queryTokens(query);
   if (!tokens.length) return [];
   const exact = run(tokens, items, false);
   return exact.length ? exact : run(tokens, items, true);

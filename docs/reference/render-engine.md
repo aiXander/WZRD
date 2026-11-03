@@ -109,9 +109,10 @@ agents.
   the deck-toggle leg, each with its own leg's brightness/saturation masters (DESIGN was un-mastered until 2026-10-25, so Master/Sat looked dead while authoring);
   Design = design + the pack's surface photo; any view may set
   `surface` (0..1), which replaces the legacy additive `photo_weight` /
-  `light_weight` with the wall model `projected_on_surface` in `final_pass.wgsl`:
+  `light_weight` with the wall model, `shaders/wall_model.wgsl` (the one definition,
+  shared with `--still` and `--simulate`; [wall-model.md](wall-model.md)):
   `min(light, 1) × mix(1, reflectance ÷ wall luma, surface) + room × surface`, then
-  a hue-keeping roll-off. **Why each piece:** the projector clips overdrive before it
+  a hue-keeping roll-off, with the show's dials (`<show>/wall_model.json`, read at attach). **Why each piece:** the projector clips overdrive before it
   reaches the wall. Reflectance is always the bright crop, because the darkened
   surface is histogram-processed, not a measurement; it is normalised by the crop's
   luma *under the region masks* (`LoadedPack::coverage`, `Gpu::wall_luma`), because a
@@ -260,6 +261,7 @@ not "fix" it to alpha blending.
 | `perf.rs` | §2.9 always-on frame profiler (perf-monitor PM1): the fixed `Stage` enum, `Perf` recorder (span/lap/enter tokens into a `[u32; Stage::COUNT]`, 300-frame ring, spike capture, 2 Hz aggregate), the cross-thread `Shared` half in `RpcContext` (knob stamps, trigger, latest snapshot), and the process-global lock-free side probes: `ThreadCpu`, `ClipStats`, `count_telemetry`, plus `wgpu_resources` / `texture_bytes`. Also the PM2 `GpuPass` taxonomy, the `GpuFrame` ring + `gpu` aggregate, and `gpu_pass_recent` (E2's per-leg accessor). |
 | `bench.rs` | §2.10 PM3 windowless bench host (`render-core --bench`): `BenchArgs`, the scenario format, scene staging, the timeline RPC worker + rate threads, OSC audio pin, telemetry subscribers, the report + machine info. |
 | `still.rs` | §2.12 `render-core --still`: a scene's moments → JPEGs + `still.json`, its own windowless process. |
+| `wall_model.rs`, `simulate.rs` | The wall model's dials + `<show>/wall_model.json`; `render-core --simulate`: the wall model over frames from stdin, its own windowless process ([wall-model.md](wall-model.md)). |
 | `overlay.rs` | §2.13 `overlay.set`: settings, patching, image decode, the rect (`final_pass.wgsl` `over_overlay` draws it). |
 | `gpu_timing.rs` | §2.9 PM2 `GpuTimer`: per-slot timestamp query sets, the 4-slot resolve/readback ring (resolve in the *next* frame's main encoder, `map_async`, collect when the callback fired), sampling stride, per-submit span + pass-charging math (`collect_frame`). Its tests include a real-device round trip and the `Rig` the `perf_overhead` measurement drives. |
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |

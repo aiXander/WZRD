@@ -142,11 +142,12 @@ python -m wzrd.darken surface.jpg -o dark.png --max-brightness 0.25 --aspect 16:
 # Align a source image to a target (SIFT/AKAZE + RANSAC, template-match fallback, ECC refinement)
 python -m wzrd.align source.png target.png -o aligned.png
 
-# Isolate the "creature" (changed regions) from a generated frame against its background
-python -m wzrd.subtract_frame generated.png background.png -o creature.png --preview
+# A render of the surface (still or video) → the light the projector sends
+python -m wzrd.subtract generated.png background.png -o light.png --preview
+python -m wzrd.subtract animation.mp4 background.png -o light.mp4 --threshold 10 --codec libx264
 
-# Same, over a whole video (expensive mask ops run in parallel; ffmpeg codec is a flag)
-python -m wzrd.subtract_video animation.mp4 background.png -o output.mp4 --threshold 10 --codec libx264
+# Projector light → what the audience will see on this wall (still or video)
+python -m wzrd.wall_model light.png --lit surface_lit.png --dark surface.png -o wall.jpg
 
 # Segment into color regions via K-means + connected components (needs the `islands` extra)
 python -m wzrd.islands input.png -o regions/ --max-colors 6 --surface surface.png
@@ -158,17 +159,17 @@ python -m wzrd.prepare_surface lit.jpg ambient.jpg --size 1376x768 -o surfaces/
 python -m wzrd.pack masks_dir/ --surface surface.png --tags tags.json -o pack/
 ```
 
-Smoke tests: `python test.py --all`, or a subset: `python test.py subtract_frame darken`. Assets in `test_imgs/`, outputs in `test_results/`.
+Smoke tests: `python test.py --all`, or a subset: `python test.py subtract darken`. Assets in `test_imgs/`, outputs in `test_results/`.
 
 ## Python API
 
 ```python
 import wzrd
 
-creature, mask, info = wzrd.subtract_background(generated, background,
+light, mask, info = wzrd.subtract_background(generated, background,
     threshold=10, ramp=20, gamma=0.85)
-wzrd.subtract_background_video("video.mp4", "background.png",
-    output_path="output.mp4", threshold=10, codec="libx264")
+wzrd.subtract_media("video_or_still.mp4", "background.png", "output.mp4", threshold=10, codec="libx264")
+wzrd.simulate("light.mp4", wzrd.WallModel(lit="surface_lit.png", dark="surface.png"), "wall.mp4")
 
 from wzrd import darken_image, detect_projection_area, align_images
 from wzrd import extract_color_regions

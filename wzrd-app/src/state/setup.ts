@@ -80,10 +80,24 @@ export const REGIONS_DEFAULTS: RegionsSettings = {
 /** What an undo of a hand edit (merge, fill…) goes back to. */
 export type RegionsSnapshot = { result: RegionsResult; ids: string[]; labels: string[] };
 
+/** What the show's current pack holds, to tell whether the screen differs from it. */
+export type RegionsOrigin = {
+  pack: string;
+  result: RegionsResult;
+  ids: string[];
+  labels: string[];
+  surface: string | null;
+  packName: string;
+};
+
 export type RegionsDraft = {
   settings: RegionsSettings;
-  /** The last extract, with any hand edits applied, and the inputs it came from. */
+  /** On screen: the saved pack's regions or the last extract, with any hand edits applied. */
   result: RegionsResult | null;
+  /** The saved pack this draft started from (or built last); null = none known. */
+  origin: RegionsOrigin | null;
+  /** A new map was pinned and nothing has been extracted from it yet. */
+  newMap: boolean;
   /** The states before each hand edit since that extract, oldest first. */
   undo: RegionsSnapshot[];
   /** `tweakKey` of the settings + inputs that made `result`: a mismatch = tweaks not extracted yet. */
@@ -196,6 +210,8 @@ export function patchSurface(project: string, patch: Partial<SurfaceDraft>) {
 const EMPTY_REGIONS: RegionsDraft = {
   settings: REGIONS_DEFAULTS,
   result: null,
+  origin: null,
+  newMap: false,
   undo: [],
   segmentation: null,
   surface: null,

@@ -170,7 +170,7 @@ and `allow_over_cap`, and refuse a call that would cross the project's spend
 cap. Gate: a TextureFlow render with `region="region_1"` wrote a sidecar with
 region + box `[-30, 2, 382, 734]` and $0.0122; over the cap → refused with
 "$0.01 of its $0.01 cap". Done — see [mcp-server.md](../reference/mcp-server.md)
-"Provenance sidecars and the spend cap". P5 builds on it: `to_hap` must
+"Provenance sidecars and the spend cap". P5 builds on it: `make_playable` must
 copy `region`/`source_box` into the `.mov` sidecar with `parent` = the mp4.
 
 ### P4 — `source_box` in the pack + starter `scene.json` — done 2026-10-10
@@ -184,10 +184,10 @@ all four boxes equal `islands.json`; the HEAD engine boots it (`4 layers @
 1376x768`, 0 passes). Done — see [mcp-server.md](../reference/mcp-server.md)
 "The project folder and its locked canvas".
 
-### P5 — Clip pipeline: `to_hap`, thumbnails, `extract_frames` — done 2026-10-10
+### P5 — Clip pipeline: `make_playable`, thumbnails, `extract_frames` — done 2026-10-10
 
 `texture_flow` / `kling_*` write the C3 clip set after download
-(`hap=True`); `to_hap` and `extract_frames` tools; ffmpeg side in
+(`playable=True`); `make_playable` and `extract_frames` tools; ffmpeg side in
 `wzrd/clips.py`. Gate: a `texture_flow(region="region_1")` render arrived as
 mp4 + `Hap1` `.mov` (90/90 frames, 24 fps) + both sidecars (region + box on
 the `.mov`) + thumb; `check_frames` scores its loop seam 1.61× a frame step
@@ -263,7 +263,7 @@ click + T. See [../reference/operator-ui.md](../reference/operator-ui.md)
 **Still open — the real end-to-end gate:** agent render → on the wall in
 < 2 min, hands on design only. HAP decode (E1b) landed after the grid
 (`d03e78e`); run the gate once **E1c** (region placement from
-`source_box`; in progress on 2026-10-10) and **P5** (`to_hap` +
+`source_box`; in progress on 2026-10-10) and **P5** (`make_playable` +
 thumbnails written by the MCP — landed 2026-10-10) land: one `texture_flow(region=…)` render
 from an external Claude session, then click + T. Fixtures:
 `uv run python wzrd-app/scripts/fixture_projects.py`.
@@ -281,7 +281,7 @@ flashes/s, real previews. Done — see [effects-library.md](../reference/effects
 to the `texture_flow` call; style images downscaled to 768 px so they're
 committed) and `texture_flow(recipe=…)` (recipe args as defaults, caller
 wins; refuses a shaped recipe without `control_input`). Verified in-process
-with Modal stubbed: save from a `to_hap` `.mov`, list, merge, sidecar
+with Modal stubbed: save from a `make_playable` `.mov`, list, merge, sidecar
 round-trip, refusals. Seeded with one demo recipe, `tree-of-life` (the
 TextureFlow smoke render) — `projects/` had no real TextureFlow renders to
 seed from, so **seed real recipes from the first venue drafts** (≈ 10-24).
@@ -297,7 +297,7 @@ effects copied in → clip library from recipes with drafts + `check_frames`
 → show checklist); `textureflow` teaches recipes, `region=`,
 `check_frames`, the HAP clip; `live-engine` teaches C5 clip bindings,
 `sample_image` and the 15-effect library; `region-animation` routes region
-clips to the engine and gained "A story on one region". `to_hap` got a
+clips to the engine and gained "A story on one region". `make_playable` got a
 `region=` arg on the way (a stitched story loses its region). See
 [mcp-server.md](../reference/mcp-server.md) "Skills".
 

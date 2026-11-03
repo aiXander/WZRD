@@ -13,7 +13,7 @@ that knows more returns a private `_provenance` dict, popped before the result
 reaches the agent:
 
     {"est_usd": {path: usd}, "args": {...}, "region": target, "source_box": [...],
-     "parent": path | render id | {output path: path}, "variant_of": {hap path: source path},
+     "parent": path | render id | {output path: path}, "variant_of": {clip path: source path},
      "paid": bool, "record": {extra top-level record fields}, "reused": [existing files in the result, never tagged]}
 
 `record` adds tool-specific fields to every master record of the call
@@ -21,8 +21,8 @@ reaches the agent:
 always win.
 
 `est_usd` is keyed per output so a multi-output call is counted once, on the
-file that cost the money. `variant_of` marks a HAP made from a source in the
-same call (or by `to_hap`): it shares the source's render id (S8).
+file that cost the money. `variant_of` marks a playable clip made from a source in the
+same call (or by `make_playable`): it shares the source's render id (S8).
 
 Old sidecars are still read (`legacy_sidecar`) wherever a record is looked
 up, and absorbed into the database when their folder is indexed.
@@ -171,7 +171,7 @@ def record_outputs(tool: str, client_args: dict, result: dict, since: float,
             master = library.render(rid)["record"] if library.query_one(
                 "SELECT 1 FROM renders WHERE id=?", (rid,)) else {}
             if master and prov.get("region") and not master.get("region"):
-                # to_hap(region=) files a source that records none (a stitched story).
+                # make_playable(region=) files a source that records none (a stitched story).
                 master = {**master, "region": prov["region"], "source_box": prov.get("source_box")}
                 with library.tx() as c:
                     c.execute("UPDATE renders SET region=?, record=? WHERE id=?",
@@ -179,8 +179,8 @@ def record_outputs(tool: str, client_args: dict, result: dict, since: float,
             if not master and prov.get("region"):
                 with library.tx() as c:
                     c.execute("UPDATE renders SET region=? WHERE id=? AND region IS NULL", (prov["region"], rid))
-            record = {**master, "id": rid, "variant": "hap"} if master else {
-                "schema": RECORD_SCHEMA, "id": rid, "variant": "hap", "tool": tool, "args": args,
+            record = {**master, "id": rid, "variant": library.PLAYABLE} if master else {
+                "schema": RECORD_SCHEMA, "id": rid, "variant": library.PLAYABLE, "tool": tool, "args": args,
                 "inputs": [_input_ref(src)], "parent": None, "created": created, "est_usd": 0.0,
                 "duration_s": duration, "job": job, **shown, "canvas": None,
                 "region": prov.get("region"), "source_box": prov.get("source_box"),

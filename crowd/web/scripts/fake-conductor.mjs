@@ -64,28 +64,6 @@ async function uploadAsset(name, svg) {
   return (await res.json()).url;
 }
 
-// A made-up facade, standing in for the real surface kit's regions_map.png.
-const REGIONS = [
-  { id: "roof_l", label: "Left roof", group: "roof", box: [60, 40, 260, 90] },
-  { id: "roof_r", label: "Right roof", group: "roof", box: [680, 40, 260, 90] },
-  { id: "clock", label: "Clock", group: "centre", box: [430, 30, 140, 140] },
-  { id: "dormer_1", label: "First dormer", group: "dormers", box: [120, 150, 70, 80] },
-  { id: "dormer_2", label: "Second dormer", group: "dormers", box: [810, 150, 70, 80] },
-  { id: "wall_l", label: "Left wall", group: "walls", box: [60, 250, 300, 190] },
-  { id: "wall_r", label: "Right wall", group: "walls", box: [640, 250, 300, 190] },
-  { id: "door", label: "Door", group: "centre", box: [440, 300, 120, 140] },
-];
-
-function mapSvg() {
-  const shapes = REGIONS.map(({ label, box: [x, y, w, h] }) => {
-    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="rgba(255,229,138,0.08)" stroke="#ffe58a" stroke-width="3"/>
-      <text x="${x + w / 2}" y="${y + h / 2 + 7}" fill="#fff" font-family="Helvetica" font-size="22" text-anchor="middle">${label}</text>`;
-  }).join("");
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470">
-    <rect width="1000" height="470" fill="#141831"/>
-    <path d="M40 470V230L200 30H800L960 230V470Z" fill="#2e3254"/>${shapes}</svg>`;
-}
-
 function stillSvg(title, hue) {
   const safe = title.replace(/[<&>]/g, "");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470">
@@ -233,8 +211,7 @@ async function run() {
 switch (command) {
   case "push": {
     const startsIn = Number(flags["starts-in-min"] ?? 60);
-    // /asset needs no gig row: only its blob path names the gig.
-    const map_url = await uploadAsset("regions_map.png", mapSvg());
+    // The wall photo and regions are real ones: `crowd gig surface <slug> <show dir>`.
     const result = await call("gig", {
       gig: GIG,
       public: {
@@ -246,8 +223,6 @@ switch (command) {
         max_images: 4,
         prompt_max: 5000,
       },
-      regions: REGIONS.map(({ id, label, group }) => ({ id, label, group })),
-      map_url,
       ...(flags.state ? { state: flags.state } : {}),
     });
     console.log(result);

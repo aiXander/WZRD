@@ -132,7 +132,7 @@ pub struct PreviewParams {
     pub light_weight: f32,
     /// Surface shine-through, 0..1: when set, replaces `photo_weight` /
     /// `light_weight` with the physical approximation in `final_pass.wgsl`
-    /// (`projected_on_surface`): 0 = pure light on a black wall, 1 = the
+    /// (`shaders/wall_model.wgsl`): 0 = pure light on a black wall, 1 = the
     /// light reflected off the photographed wall plus the wall under room
     /// light. Each UI view keeps its own value.
     pub surface: Option<f32>,
@@ -2856,7 +2856,12 @@ impl Core {
     /// not on headless runs. Missing or unreadable → the 1×1 black default,
     /// i.e. photo weight is moot.
     fn load_preview_photos(&mut self) {
+        let calibration = crate::wall_model::Calibration::load_for_show(scene_dir(&self.scene_path)).unwrap_or_else(|e| {
+            log::warn!("wall model: {e:#}; using the default dials");
+            Default::default()
+        });
         let Some(gpu) = self.gpu.as_mut() else { return };
+        gpu.set_wall_calibration(&calibration);
         if let Some(rel) = self.pack.manifest.surface.as_deref() {
             let path = self.pack.pack_dir.join(rel);
             match image::open(&path) {
@@ -2877,7 +2882,9 @@ impl Core {
             match image::open(&path) {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
-                    gpu.set_surface_photo_lit(rgba.as_raw(), rgba.width(), rgba.height(), &self.pack.coverage);
+                    let (w, h) = rgba.dimensions();
+                    let reflectance = wall_reflectance(&self.pack, &calibration, rgba.as_raw(), w, h);
+                    gpu.set_surface_photo_lit(rgba.as_raw(), reflectance.as_deref().unwrap_or(rgba.as_raw()), w, h, &self.pack.coverage);
                 }
                 Err(e) => log::warn!("lit surface photo {} unreadable: {e}", path.display()),
             }
@@ -3060,7 +3067,7 @@ impl Core {
         let Some(gpu) = self.gpu.as_ref() else { return };
         let p = self.preview_params;
         let extra = PreviewExtraUniforms::new(p.dim, p.photo_weight, p.light_weight)
-            .with_surface(p.surface, gpu.wall_luma(), gpu.room_gain());
+            .with_surface(p.surface, gpu.wall_luma(), gpu.room_gain(), gpu.wall_dials());
         // Upload only on change (masters, mix, params move rarely).
         let write = !self.last_preview_uniforms.is_some_and(|(i, u, x)| {
             i == input
@@ -4178,6 +4185,41 @@ fn set_param(layer: &mut serde_json::Value, param: &str, value: &serde_json::Val
 }
 
 /// The directory C5 clip paths resolve against (the scene file's own).
+/// The lit photo with the show's region gains baked in; None without any. The masks
+/// come from their files: the pack's atlas is freed once it's on the GPU.
+fn wall_reflectance(
+    pack: &LoadedPack,
+    calibration: &crate::wall_model::Calibration,
+    lit: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<Vec<u8>> {
+    if calibration.region_gain.is_empty() {
+        return None;
+    }
+    let mut masks = Vec::with_capacity(pack.manifest.regions.len());
+    for region in &pack.manifest.regions {
+        let path = pack.pack_dir.join(&region.mask);
+        match image::open(&path) {
+            Ok(img) => masks.push((region, img.into_luma8())),
+            Err(e) => log::warn!("wall model: mask {} unreadable: {e}", path.display()),
+        }
+    }
+    let named: Vec<_> = masks.iter().map(|(region, mask)| crate::wall_model::RegionMask {
+        id: &region.id,
+        label: pack.identity.labels.get(&region.id).map(String::as_str).or(region.label.as_deref()),
+        mask: mask.as_raw(),
+        width: mask.width() as usize,
+        height: mask.height() as usize,
+    }).collect();
+    let mut out = lit.to_vec();
+    let missing = calibration.bake_region_gain(&mut out, width, height, &named);
+    if !missing.is_empty() {
+        log::warn!("{}: region_gain names {missing:?}, not regions of this pack", crate::wall_model::CALIBRATION_FILE);
+    }
+    Some(out)
+}
+
 fn scene_dir(scene_path: &std::path::Path) -> &std::path::Path {
     scene_path.parent().unwrap_or(std::path::Path::new("."))
 }

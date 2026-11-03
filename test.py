@@ -34,15 +34,212 @@ def test_darken():
     assert result['image'] is not None, "darken returned None image"
 
 
-def test_subtract_video():
-    from wzrd import subtract_video
+def test_subtract():
+    """One entry point for stills and video; additive mode sends light, never the wall."""
+    from pathlib import Path
+
+    import numpy as np
+    from PIL import Image
+    from wzrd.subtract import subtract_background, subtract_media
+    from wzrd.utils import get_video_info, iter_video_frames
+
     _require(TEST_VIDEO, TEST_BACKGROUND)
-    out_dir = _result_dir("subtract_video")
-    _copy_input(TEST_VIDEO, out_dir)
-    _copy_input(TEST_BACKGROUND, out_dir)
-    out = os.path.join(out_dir, "output.mp4")
-    info = subtract_video.subtract_background_video(TEST_VIDEO, TEST_BACKGROUND, output_path=out)
-    assert os.path.isfile(out), f"output video not created: {out}"
+    out_dir = _result_dir("subtract")
+    made = subtract_media(TEST_VIDEO, TEST_BACKGROUND, os.path.join(out_dir, "output.mp4"))
+    assert made["kind"] == "video" and os.path.isfile(made["path"]), made
+    assert made["frames"] == sum(1 for _ in iter_video_frames(TEST_VIDEO)), made
+    assert get_video_info(made["path"])[:2] == get_video_info(TEST_VIDEO)[:2], "a video keeps its own frame"
+
+    # A textured wall; a render = the wall, a bright square, and a soft glow beside it.
+    rng = np.random.default_rng(1)
+    wall = rng.integers(40, 90, (240, 320, 3), dtype=np.uint8)
+    render = wall.copy()
+    render[60:120, 40:100] = 240
+    glow = (np.asarray(wall, float) / 255) ** 2.2 + 0.08  # the same light on every pixel, in linear light
+    render[60:180, 160:280] = (np.clip(glow, 0, 1)[60:180, 160:280] ** (1 / 2.2) * 255).astype(np.uint8)
+    still = Path(out_dir) / "render.png"
+    surface = Path(out_dir) / "surface.png"
+    Image.fromarray(render).save(still)
+    Image.fromarray(wall).save(surface)
+
+    out = subtract_media(still, surface, Path(out_dir) / "light.png")
+    assert out["kind"] == "image", out
+    light = np.asarray(Image.open(out["path"]))
+    assert light[80:100, 60:80].mean() > 200, "the subject stays"
+    assert light[190:230, 20:300].max() == 0, "the untouched wall goes black"
+
+    glow_of = lambda arr: arr[80:160, 180:260].astype(float)  # noqa: E731
+    masked = glow_of(subtract_background(render, wall, color_correction=False)[0])
+    additive = glow_of(subtract_background(render, wall, color_correction=False, mode="additive")[0])
+    assert additive.std() < masked.std() / 2, f"additive sends flat light, not the wall's texture: {additive.std()} vs {masked.std()}"
+
+
+def test_wall_model():
+    """What a wall does to light, from whichever photos a show has, through the engine."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    import cv2
+    import numpy as np
+    from PIL import Image
+    from wzrd import wall_model as wm
+    from wzrd.wall_model import WallModel, simulate
+    from wzrd.utils import iter_video_frames, srgb_decode
+
+    if not wm.engine_binary().is_file():
+        raise AssertionError(f"build the engine first: {wm.engine_binary()}")
+
+    def seen(view, box):
+        x0, y0, x1, y1 = box
+        return srgb_decode(view[y0:y1, x0:x1]).mean(axis=(0, 1))
+
+    # A wall: pale stone left, brick right, and a blazing sky band on top outside the regions.
+    h, w = 90, 160
+    lit = np.zeros((h, w, 3), np.uint8)
+    lit[:30] = 255                    # sky
+    lit[30:, :80] = (190, 190, 190)   # pale stone
+    lit[30:, 80:] = (150, 70, 50)     # brick
+    dark = (lit * 0.2).astype(np.uint8)
+    stone = np.zeros((h, w), np.float32); stone[30:, :80] = 1
+    brick = np.zeros((h, w), np.float32); brick[30:, 80:] = 1
+    regions = {"r1": stone, "r2": brick}
+    labels = {"r1": "stone", "r2": "brick"}
+    exact = {"black_level": 0.0}
+    model = WallModel(lit=lit, dark=dark, regions=regions, labels=labels, calibration=exact)
+    S, B = (10, 40, 70, 80), (90, 40, 150, 80)
+
+    # Black sends nothing: what's seen is the room, and the wall's own colours.
+    black = model.render(np.zeros((h, w, 3), np.uint8))
+    assert np.allclose(black.seen, srgb_decode(dark) * 0.25, atol=2e-3), "default room level"
+
+    # White: pale stone returns more than a typical patch, brick less, and tinted.
+    white = model.render(np.full((h, w, 3), 255, np.uint8))
+    assert seen(white.view, S)[1] > 2 * seen(white.view, B)[1], "materials differ"
+    r, g, b = seen(white.view, B)
+    assert r > 1.5 * g > 1.5 * b, f"brick tints light: {r, g, b}"
+    typical = float((white.reflected @ wm.LUMA)[30:].mean())
+    assert 0.9 < typical < 1.1, f"a typical patch on the wall returns light 1:1, whatever the sky: {typical}"
+    assert white.seen[10, 10].max() < 0.05, "no region, no light"
+
+    # Blue light on brick mostly vanishes; on stone it stays blue.
+    blue = np.zeros((h, w, 3), np.uint8); blue[..., 2] = 255
+    frame = model.render(blue)
+    assert seen(frame.view, S)[2] > 3 * seen(frame.view, B)[2], "blue dies on brick"
+
+    # Dials do what they say: gain doubles what returns, a region gain darkens one region.
+    grey = np.full((h, w, 3), 40, np.uint8)
+    dim = model.render(grey).reflected[40, 40]
+    bright = WallModel(lit=lit, dark=dark, regions=regions, calibration={"black_level": 0.0, "projector_gain": 2.0})
+    assert np.allclose(bright.render(grey).reflected[40, 40], dim * 2, rtol=1e-2)
+    glass = WallModel(lit=lit, dark=dark, regions=regions, labels=labels,
+                      calibration={"black_level": 0.0, "region_gain": {"brick": 0}})
+    assert glass.render(np.full((h, w, 3), 255, np.uint8)).reflected[40, 120].max() == 0, "region_gain by label"
+
+    # Past white, saturated light keeps its hue instead of turning pale.
+    orange = np.zeros((h, w, 3), np.uint8); orange[...] = (255, 180, 60)
+    blazing = WallModel(lit=lit, dark=dark, regions=regions, calibration={"black_level": 0.0, "projector_gain": 8.0})
+    plain = model.render(orange).seen[50, 40]
+    hot = blazing.render(orange).seen[50, 40]
+    assert hot.max() <= 1.0 and abs(hot[0] / hot[1] - plain[0] / plain[1]) < 0.02, (hot, plain)
+
+    # A target keeps the light to its regions.
+    only_stone = WallModel(lit=lit, dark=dark, regions=regions, calibration=exact, target=["r1"])
+    both = only_stone.render(np.full((h, w, 3), 255, np.uint8)).reflected
+    assert both[50, 40].max() > 0 and both[50, 120].max() == 0, "a region clip stays on its region"
+
+    for bad in ({"region_gain": {"nope": 0}}, {"projector_gain": -1}, {"brightness": 2}):
+        try:
+            WallModel(lit=lit, regions=regions, labels=labels, calibration=bad)
+        except ValueError as exc:
+            assert str(exc), bad
+            continue
+        raise AssertionError(f"accepted a bad calibration: {bad}")
+
+    # Whichever photos exist: each alone predicts, and says what it used.
+    only_lit = WallModel(lit=lit, regions=regions)
+    assert (only_lit.reflectance_from, only_lit.room_from) == ("lit", "lit")
+    only_dark = WallModel(dark=dark, regions=regions)
+    assert (only_dark.reflectance_from, only_dark.room_from) == ("dark", "dark") and only_dark.notes
+    only_ambient = WallModel(ambient=lit, regions=regions)
+    assert only_ambient.reflectance_from == "ambient" and only_ambient.notes
+    assert any("same lighting" in n for n in WallModel(lit=lit, ambient=(lit * 0.7).astype(np.uint8)).notes)
+    assert not WallModel(lit=lit, regions=regions).notes
+    try:
+        WallModel()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a wall with no photo")
+
+    # A region clip lands in its box, cut at the canvas edge.
+    placed = model.place(np.full((20, 40, 3), 200, np.uint8), [-10, 70, 30, 100])
+    assert placed.shape == (h, w, 3) and placed[80, 10].max() == 200 and placed[80, 40].max() == 0
+
+    # Stills and videos give the same picture and the same kind of report.
+    out_dir = Path(_result_dir("wall_model"))
+    light = np.zeros((h, w, 3), np.uint8)
+    light[40:80, 20:60] = (240, 200, 120)   # on stone
+    light[5:25, 20:140] = (240, 200, 120)   # outside every region: lost
+    Image.fromarray(light).save(out_dir / "light.png")
+    still = simulate(out_dir / "light.png", model, out_dir / "wall.png", compare_path=out_dir / "cmp.jpg")
+    assert still["kind"] == "image" and Path(still["compare"]).is_file(), still
+    rows = {row["label"]: row for row in still["report"]["regions"]}
+    assert rows["stone"]["transfer"] > 1 and "brick" not in rows, rows
+    assert still["report"]["outside_regions"] > 0.3 and still["report"]["warnings"], still["report"]
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-t", "1", "-r", "8", "-i", str(out_dir / "light.png"),
+                    "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-crf", "1", "-pix_fmt", "yuv444p",
+                    str(out_dir / "light.mp4")], check=True)
+    video = simulate(out_dir / "light.mp4", model, out_dir / "wall.mp4")
+    assert video["kind"] == "video" and video["frames"] == 8, video
+    _, first = next(iter_video_frames(out_dir / "wall.mp4"))
+    assert np.abs(first.astype(float) - np.asarray(Image.open(out_dir / "wall.png")).astype(float)).mean() < 3
+    assert abs(video["report"]["efficiency"] - still["report"]["efficiency"]) < 0.1, (video["report"], still["report"])
+
+    # One physics: the engine's own view (`--still`, the Design room's path) agrees with
+    # `--simulate`, and reads the show's saved dials, region gains by label included.
+    show = out_dir / "show"
+    (show / "pack").mkdir(parents=True, exist_ok=True)
+    Image.fromarray(lit).save(show / "pack/surface_lit.png")
+    Image.fromarray(dark).save(show / "pack/surface.png")
+    entries = []
+    for i, (rid, mask) in enumerate(regions.items()):
+        Image.fromarray((mask * 255).astype(np.uint8)).save(show / f"pack/m{i}.png")
+        entries.append({"id": rid, "label": labels[rid], "mask": f"m{i}.png", "bbox": [0, 0, w, h],
+                        "centroid": [w / 2, h / 2], "area_px": int(mask.sum()), "z": i})
+    (show / "pack/pack.json").write_text(json.dumps({"version": 1, "projector_resolution": [w, h], "surface": "surface.png",
+                                                     "surface_lit": "surface_lit.png", "regions": entries}))
+    (show / "scene.json").write_text(json.dumps({"version": 1, "pack": "pack", "transport": {"bpm": 120}, "post": [], "layers": [
+        {"id": "flood", "select": {"all": True}, "effect": "tint", "params": {"color": [1, 1, 1, 1]}}]}))
+    (show / "fx").mkdir(exist_ok=True)
+
+    def engine_view(calibration):
+        cal_file = show / "wall_model.json"
+        cal_file.unlink(missing_ok=True)
+        if calibration:
+            cal_file.write_text(json.dumps({"schema": 1, "calibration": calibration}))
+        done = subprocess.run([str(wm.engine_binary()), "--still", "--scene", str(show / "scene.json"), "--effects", str(show / "fx"),
+                               "--at", "0", "--out", str(show / "out"), "--surface", "1"], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr[-800:]
+        return np.asarray(Image.open(show / "out/still_00.jpg").convert("RGB"), dtype=float)
+
+    flood = np.full((h, w, 3), 255, np.uint8)
+    for calibration in (None, {"projector_gain": 0.5, "room_level": 0.0, "region_gain": {"brick": [1, 0.5, 0.5]}}):
+        with WallModel(lit=lit, dark=dark, regions=regions, labels=labels, calibration=calibration) as same:
+            ours = cv2.resize(same.render(flood, measure=False).view, (w, h)).astype(float)
+        theirs = cv2.resize(engine_view(calibration).astype(np.uint8), (w, h)).astype(float)
+        assert np.abs(ours - theirs).mean() < 3, (calibration, np.abs(ours - theirs).mean())
+
+    # The wall's own picture sent as "light": the wrong input, and the report says so.
+    Image.fromarray(lit).save(out_dir / "wall_as_light.png")
+    wrong = simulate(out_dir / "wall_as_light.png", WallModel(lit=lit), out_dir / "wrong.jpg")
+    assert any("subtract" in x for x in wrong["report"].get("warnings", [])), wrong["report"]
+    render = dark.copy()
+    render[40:80, 20:60] = 240  # a keyframe: the dark photo + a subject, passed as if it were light
+    Image.fromarray(render).save(out_dir / "keyframe.png")
+    wrong = simulate(out_dir / "keyframe.png", model, out_dir / "wrong.jpg")
+    assert any("subtract" in x for x in wrong["report"].get("warnings", [])), wrong["report"]
+    assert not still["report"]["warnings"][0].count("subtract"), "real light isn't mistaken for a render"
 
 
 def test_islands():
@@ -128,6 +325,29 @@ def test_region_edits():
         pass
     else:
         raise AssertionError("removing every region should refuse")
+
+    # A built pack comes back as a run that edits and rebuilds like a fresh one.
+    from wzrd.pack import build_pack
+
+    pack_dir = os.path.join(out_dir, "saved_pack")
+    built = build_pack(run, pack_dir, projector_resolution=(200, 100), tags={"regions": {
+        name: {"id": f"r{i}"} for i, name in enumerate(start)}})
+    color_map = np.zeros((100, 200, 3), np.uint8)
+    color_map[wall > 0] = (0, 0, 250)  # BGR: red
+    map_path = os.path.join(out_dir, "saved_map.png")
+    cv2.imwrite(map_path, color_map)
+    back_dir = os.path.join(out_dir, "saved_run")
+    back, ids = islands.regions_from_pack(pack_dir, built["regions"], back_dir, segmentation=map_path)
+    assert ids == ["r0", "r1", "r2"], ids
+    for entry, region, mask in zip(back, built["regions"], (wall, neighbour, island)):
+        got = cv2.imread(os.path.join(back_dir, entry["region_mask"]), cv2.IMREAD_GRAYSCALE) > 127
+        assert (got == (mask > 0)).mean() > 0.999, "the feather a build adds should threshold away"
+        x0, y0, x1, y1 = region["source_box"]
+        assert entry["source_box"] == {"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0}, "a saved region keeps its clip box"
+    assert back[0]["color"] == "#fa0000", f"the colour comes from the map: {back[0]['color']}"
+    assert back[1]["color"] == f"#{islands.PACK_FALLBACK_COLORS[1]}", "black under a mask falls back to the palette"
+    merged_back, changed = islands.edit_regions(back_dir, "merge", [back[0]["region_mask"], back[2]["region_mask"]])
+    assert changed and len(merged_back) == 2, "a saved run takes hand edits"
 
     # A rebuilt pack: the show's scene and design draft follow it, unless a
     # layer targets an id it lost (the engine would refuse that scene at boot).
@@ -316,7 +536,7 @@ def test_clips():
     import subprocess
     from pathlib import Path
     import numpy as np
-    from wzrd.clips import _writes_dxv, clip_codec_for, default_clip_codec, dxv_tag, extract_frame, has_alpha, thumbnail, to_hap
+    from wzrd.clips import _writes_dxv, clip_codec_for, default_clip_codec, dxv_tag, extract_frame, has_alpha, thumbnail, encode_clip
     from wzrd_mcp import identity
     from wzrd.utils import VideoWriter
     out_dir = _result_dir("clips")
@@ -331,14 +551,14 @@ def test_clips():
                               capture_output=True, text=True).stdout.strip()
 
     assert default_clip_codec() == "dxv"
-    dxv = to_hap(src)
+    dxv = encode_clip(src)
     assert dxv["codec"] == "dxv" and dxv["size"] == [202, 114] and not dxv["padded"], dxv
     assert fourcc(dxv["path"]) == "DXD3" and dxv_tag(dxv["path"]) == "DXT1"
     assert not has_alpha(dxv["path"]), "a DXT1 has no alpha, whatever its decoder reports"
-    info = to_hap(src, os.path.join(out_dir, "clip_hap.mov"), "hap")
+    info = encode_clip(src, os.path.join(out_dir, "clip_hap.mov"), "hap")
     assert info["size"] == [204, 116] and info["padded"], info
     assert fourcc(info["path"]) == "Hap1", fourcc(info["path"])
-    hap_q = to_hap(src, os.path.join(out_dir, "clip_q.mov"), "hap_q")["path"]
+    hap_q = encode_clip(src, os.path.join(out_dir, "clip_q.mov"), "hap_q")["path"]
     assert clip_codec_for(hap_q) == "hap_q" and clip_codec_for(info["path"]) == "dxv"
 
     # The DXV variants the engine doesn't play: the header alone says which, and what a conversion keeps.
@@ -356,8 +576,8 @@ def test_clips():
     # A phone video: rotation metadata turns the frame before the pad sees it.
     rotated = os.path.join(out_dir, "rotated.mov")
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-display_rotation", "90", "-i", src, "-c", "copy", rotated], check=True)
-    assert to_hap(rotated, os.path.join(out_dir, "rotated_hap.mov"), "hap")["size"] == [116, 204]
-    assert to_hap(rotated, os.path.join(out_dir, "rotated_dxv.mov"))["size"] == [114, 202]
+    assert encode_clip(rotated, os.path.join(out_dir, "rotated_hap.mov"), "hap")["size"] == [116, 204]
+    assert encode_clip(rotated, os.path.join(out_dir, "rotated_dxv.mov"))["size"] == [114, 202]
 
     # An alpha source is spotted, so an import keeps its alpha.
     alpha = os.path.join(out_dir, "alpha.mov")
@@ -392,7 +612,7 @@ def test_clips():
         with open(fake, "w") as f:
             f.write('#!/bin/sh\nprintf " V....D dxv  an encoder\\n"\n')
         try:
-            to_hap(src, os.path.join(out_dir, "never.mov"), "hap")
+            encode_clip(src, os.path.join(out_dir, "never.mov"), "hap")
             raise AssertionError("converted without a hap encoder")
         except RuntimeError as exc:
             assert "`hap`" in str(exc) and "ffmpeg-full" in str(exc), exc
@@ -876,7 +1096,7 @@ def test_textureflow():
                 # the spec doesn't know is dropped with a warning, not sent.
                 snap = json.loads(tf_spec.SNAPSHOT_PATH.read_text())["spec"]
                 tool = next(t for t in await c.list_tools() if t.name == "texture_flow")
-                own = {"region", "allow_over_cap", "hap", "recipe", "backend", "dest", "wait"}
+                own = {"region", "allow_over_cap", "playable", "recipe", "backend", "dest", "wait"}
                 assert set(tool.inputSchema["properties"]) == set(snap["parameters"]) | own, tool.inputSchema
                 assert "Range 256-3840, step 2. Default 1920." in tool.inputSchema["properties"]["output_width"]["description"]
                 rdir = tmp / "recipes" / "old-look"
@@ -1366,7 +1586,7 @@ def _active_show():
     from fastmcp.exceptions import ToolError
     from PIL import Image
     from wzrd_mcp.server import mcp  # first: it registers the tool modules in their working order
-    from wzrd_mcp import engine_tools, google_tools, jobs, library, project
+    from wzrd_mcp import assets, engine_tools, google_tools, jobs, library, project
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_show_"))
     keys = ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT", "WZRD_PROJECT")
@@ -1416,9 +1636,9 @@ def _active_show():
 
     async def surface(c):
         published = {t.name: set(t.inputSchema.get("properties", {})) for t in await c.list_tools()}
-        assert "show_info" in published and "nano_banana" in published and "subtract_background_video" in published
+        assert "show_info" in published and "nano_banana" in published and "subtract_background" in published
         assert not [n for n, props in published.items() if "project" in props], published
-        assert "dest" in published["subtract_background_video"]
+        assert "dest" in published["subtract_background"]
         wizard = await mcp.local_provider.get_tool("import_photos")
         assert "project" in wizard.parameters["properties"], "app-only tools keep their argument"
         library.set_selection({"project": "a"})
@@ -1440,7 +1660,7 @@ def _active_show():
         assert "project" not in record, record
         await refused(c, "nano_banana", {"prompt": "x", "region": "r"}, project.NO_SHOW)
         await refused(c, "nano_banana", {"prompt": "x", "dest": "project"}, project.NO_SHOW)
-        await refused(c, "subtract_background_video", {"video": str(video), "background_image": str(photo)},
+        await refused(c, "subtract_background", {"media": str(video), "background": str(photo)},
                       project.NO_SHOW)
         # WZRD_PROJECT is the headless fallback; the app's selection comes first, a bad one included.
         os.environ["WZRD_PROJECT"] = "headless"
@@ -1466,13 +1686,66 @@ def _active_show():
 
     async def subtract_destinations(c):
         library.set_selection({"project": "a"})
-        args = {"video": str(video), "background_image": str(photo)}
-        default = await tool(c, "subtract_background_video", args)
-        assert Path(default["output_video"]).parent == project.project_dir("a") / "video", default
-        assert default["show"] == "a", default
+        moved = await tool(c, "subtract_background", {"media": str(video), "background": str(photo)})
+        made = moved["outputs"][0]
+        assert made["kind"] == "video" and Path(made["path"]).parent == project.project_dir("a") / "video", moved
+        assert moved["show"] == "a", moved
+        stills = await tool(c, "subtract_background", {"media": [str(photo), str(photo)], "background": str(photo)})
+        assert [o["kind"] for o in stills["outputs"]] == ["image", "image"], stills
+        assert {Path(o["path"]).parent for o in stills["outputs"]} == {project.project_dir("a") / "generated"}, stills
         folder = tmp / "story"
-        chosen = await tool(c, "subtract_background_video", {**args, "dest": str(folder)})
-        assert Path(chosen["output_video"]).parent == folder.resolve(), chosen
+        chosen = await tool(c, "subtract_background", {"media": str(video), "background": str(photo), "dest": str(folder)})
+        assert Path(chosen["outputs"][0]["path"]).parent == folder.resolve(), chosen
+
+    async def simulated(c):
+        library.set_selection({"project": "a"})
+        await refused(c, "simulate_projection", {"media": str(photo)}, "no surface photos")
+        assets.pin("surface_lit", str(photo), by="app", name="a")
+        assets.pin("surface", str(photo), by="app", name="a")
+        args = {"media": str(photo), "subtracted": False}
+        first = await tool(c, "simulate_projection", args)
+        made = first["outputs"][0]
+        assert Path(made["path"]).parent == project.project_dir("a") / "generated" and Path(made["light"]).is_file(), first
+        assert first["albedo_from"] == "lit" and first["room_from"] == "dark" and not first["calibrated"], first
+        assert library.render(made["path"])["record"]["tool"] == "simulate_projection"
+        clip = (await tool(c, "simulate_projection", {"media": str(video)}))["outputs"][0]
+        assert clip["kind"] == "video" and Path(clip["path"]).parent == project.project_dir("a") / "video", clip
+        # A dial for one call doesn't stick; a saved one does, and a call can still move it.
+        once = await tool(c, "simulate_projection", {**args, "calibration": {"projector_gain": 2}})
+        assert once["calibration"] == {"projector_gain": 2.0} and not once["calibrated"], once
+        assert not (project.project_dir("a") / "wall_model.json").exists()
+        kept = await tool(c, "simulate_projection", {**args, "calibration": {"projector_gain": 2}, "save_calibration": True})
+        assert kept["calibrated"] and Path(kept["saved"]).is_file(), kept
+        later = await tool(c, "simulate_projection", {**args, "calibration": {"room_level": 0.1}})
+        assert later["calibration"] == {"projector_gain": 2.0, "room_level": 0.1} and later["calibrated"], later
+        await refused(c, "simulate_projection", {**args, "calibration": {"brightness": 2}}, "brightness")
+
+    async def keyframes(c):
+        import cv2
+        import numpy as np
+
+        library.set_selection({"project": "b"})
+        rng = np.random.default_rng(1)
+        wall = cv2.GaussianBlur(rng.integers(0, 90, (256, 256, 3), dtype=np.uint8), (5, 5), 0) + 15
+        lit = wall.copy()
+        cv2.circle(lit, (128, 128), 50, (230, 150, 60), -1)
+        files = {name: tmp / f"{name}.png" for name in ("surface", "pool", "moved")}
+        Image.fromarray(wall).save(files["surface"])
+        Image.fromarray(lit).save(files["pool"])
+        # A building that moved 3 px already shows on a wall; 1 px doesn't.
+        Image.fromarray(np.roll(lit, 3, axis=1)).save(files["moved"])
+        args = {"keyframes": [str(files["pool"]), str(files["moved"])], "background": str(files["surface"])}
+        reply = (await c.call_tool("check_keyframes", args)).content
+        assert [b.type for b in reply] == ["text", "image", "text", "image"], reply
+        clean, moved = json.loads(reply[0].text), json.loads(reply[2].text)
+        assert clean["do"] == "Fine as it is." and clean["shift_px"] < 0.5, clean
+        assert moved["do"].startswith("Regenerate") and 2.5 < moved["shift_px"] < 3.5, moved
+        assert not list(project.project_dir("b").rglob("*.png")), "a check leaves no files"
+        # The reading: empty, saved, read back; too long a one is refused, since every prompt pays for it.
+        assert (await tool(c, "show_info", {}))["surface_reading"] is None
+        await tool(c, "save_surface_reading", {"reading": "Pale stone wall, slate roof.\n"})
+        assert (await tool(c, "show_info", {}))["surface_reading"] == "Pale stone wall, slate roof."
+        await refused(c, "save_surface_reading", {"reading": "x" * 1501}, "1500")
 
     async def explicit_shows(api):
         library.set_selection({"project": "a"})
@@ -1529,6 +1802,8 @@ def _active_show():
             await read_order(c, api)
             await pinned_across_a_switch(c)
             await subtract_destinations(c)
+            await simulated(c)
+            await keyframes(c)
             await explicit_shows(api)
             await status_line(c)
 
@@ -1645,9 +1920,9 @@ def test_groups():
                 assert (mask.getpixel(xy) == 255) == lit and (shape.getpixel(xy) > 200) == lit, xy
 
             # What a render's record says (every generator spreads `region_meta` into `_provenance`).
-            # A stitched video records no region; to_hap(region=) files it.
+            # A stitched video records no region; make_playable(region=) files it.
             stitched = json.loads((await c.call_tool("concat_videos", {"videos": [str(video), str(video)]})).content[0].text)
-            hap = json.loads((await c.call_tool("to_hap", {"video": stitched["output_video"], "region": "group:row"})).content[0].text)
+            hap = json.loads((await c.call_tool("make_playable", {"video": stitched["output_video"], "region": "group:row"})).content[0].text)
             record = library.render(hap["clip"])["record"]
             assert record["region"] == "group:row" and record["source_box"] == row["source_box"], record
 
@@ -1975,7 +2250,7 @@ def test_clip_import():
         assert entry["codec"] is None and not entry.get("job"), entry
         assert sorted(f.name for f in mp4.parent.iterdir()) == ["x.mov", "x.mp4"]
         assert library.resolve_id(str(mov)) == library.resolve_id(str(mp4)), "linked in the library"
-        assert library.item(str(mov))["variant"] == "hap" and library.item(str(mov))["codec"] == "dxv"
+        assert library.item(str(mov))["variant"] == "playable" and library.item(str(mov))["codec"] == "dxv"
         assert library.item(str(mp4))["score"] == 7, "labels move over to a render that has none"
         # A second drop answers without looking at a frame.
         real_same = media_tools._same_picture
@@ -1991,12 +2266,12 @@ def test_clip_import():
         assert mov.read_bytes() == before and mov.stat().st_mtime_ns == stamp, "the .mov was written to"
 
         # The tool: no codec reuses, an explicit codec always encodes (and leaves the match alone).
-        t = await mcp.get_tool("to_hap")
+        t = await mcp.get_tool("make_playable")
         res = json.loads((await t.run({"video": str(mp4)})).content[0].text)
-        assert res["reused"] and res["clip"] == str(mov) and res["hap"]["codec"] == "dxv", res
-        assert res["hap"]["size"] == [64, 32] and not res["hap"]["padded"], res
+        assert res["reused"] and res["clip"] == str(mov) and res["clip_info"]["codec"] == "dxv", res
+        assert res["clip_info"]["size"] == [64, 32] and not res["clip_info"]["padded"], res
         res = json.loads((await t.run({"video": str(mp4), "codec": "hap_q"})).content[0].text)
-        assert not res.get("reused") and res["clip"] != str(mov) and res["hap"]["codec"] == "hap_q", res
+        assert not res.get("reused") and res["clip"] != str(mov) and res["clip_info"]["codec"] == "hap_q", res
         assert mov.read_bytes() == before, "the .mov was written to"
 
         # Everything that isn't the same footage converts, beside it.
@@ -2231,7 +2506,8 @@ TESTS = {    "darken": test_darken,
     "detect": test_detect,
     "align": test_align,
     "rectify": test_rectify,
-    "subtract_video": test_subtract_video,
+    "subtract": test_subtract,
+    "wall_model": test_wall_model,
     "islands": test_islands,
     "region_edits": test_region_edits,
     "pack": test_pack,

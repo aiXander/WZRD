@@ -131,7 +131,7 @@ function useConversions(): Record<string, Job> {
     const out: Record<string, Job> = {};
     // Newest first: the first job seen for a file is the one that counts.
     for (const j of jobs) {
-      const clip = j.tool === 'to_hap' ? j.args?.out : null;
+      const clip = j.tool === 'make_playable' ? j.args?.out : null;
       if (typeof clip === 'string' && !out[clip]) out[clip] = j;
     }
     return out;

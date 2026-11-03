@@ -26,11 +26,3 @@ export function ordinal(n: number): string {
   if (rem >= 11 && rem <= 13) return `${n}th`;
   return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 }
-
-const COLOURS = ["Violet", "Amber", "Silver", "Scarlet", "Indigo", "Ochre", "Pale", "Golden", "Ember", "Moss", "Rose", "Midnight"];
-const CREATURES = ["Moth", "Owl", "Fox", "Heron", "Hare", "Bat", "Lynx", "Swift", "Stag", "Otter", "Crane", "Newt"];
-
-export function randomNickname(): string {
-  const pick = (list: string[]) => list[Math.floor(Math.random() * list.length)];
-  return `${pick(COLOURS)} ${pick(CREATURES)}`;
-}

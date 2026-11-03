@@ -1,4 +1,4 @@
-"""`crowd conduct | gig push | gig purge | simulate`."""
+"""`crowd conduct | gig push | gig surface | gig purge | simulate`."""
 
 from __future__ import annotations
 
@@ -7,7 +7,9 @@ import asyncio
 import logging
 import os
 import sys
+import tempfile
 from collections.abc import Callable
+from pathlib import Path
 
 import uvicorn
 
@@ -15,6 +17,7 @@ from .conductor import PORT, Conductor, from_env
 from .dispatcher import Maker
 from .paths import GigPaths
 from .settings import load_gig
+from .surface import build_kit
 from .sync import CloudClient, CloudDown
 
 
@@ -60,6 +63,23 @@ def gig_push(args: argparse.Namespace) -> int:
     return 0
 
 
+def gig_surface(args: argparse.Namespace) -> int:
+    """Publishes a show's wall photo and regions, so phones have them before the Conductor first runs."""
+    with tempfile.TemporaryDirectory() as out:
+        kit = build_kit(Path(args.show_dir), Path(out))
+
+        async def go() -> None:
+            await _cloud().push_surface(args.slug, Path(kit.wall_jpg), kit.phone_regions)
+
+        try:
+            asyncio.run(go())
+        except CloudDown as exc:
+            sys.exit(str(exc))
+    names = ", ".join(r["label"] for r in kit.phone_regions)
+    print(f"{args.slug}: wall photo and {len(kit.phone_regions)} regions published: {names}")
+    return 0
+
+
 def gig_purge(args: argparse.Namespace) -> int:
     """Deletes the gig's blobs and rows in the cloud. The local folder is a plain delete, left to the operator."""
     async def go() -> dict:
@@ -97,6 +117,10 @@ def main() -> None:
     p = gig.add_parser("push", help="publish gig.yaml's public: section")
     p.add_argument("slug")
     p.set_defaults(fn=gig_push)
+    p = gig.add_parser("surface", help="publish a show's wall photo and regions to the phones")
+    p.add_argument("slug")
+    p.add_argument("show_dir")
+    p.set_defaults(fn=gig_surface)
     p = gig.add_parser("purge", help="delete the gig's blobs and rows in the cloud")
     p.add_argument("slug")
     p.set_defaults(fn=gig_purge)

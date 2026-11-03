@@ -42,6 +42,9 @@ Needs the engine running locally (Tauri shell or headless render-core with
             "color": "#ffd27a"}}
 ```
 
+- Only regions get light: each layer is cut by its regions' masks, so a subject
+  crossing an unmapped part of the building disappears there. Light adds:
+  overlapping layers sum, and a wall lit everywhere is a grey wash.
 - Selector: exactly one of `region` | `group` | `all: true`; optional
   `pick: {"mode": "random_each", "rate": {"driver": "clock.bars", "n": 4}}`
   plays one member at a time (`random_static` = one pick at load, no rate).
@@ -88,16 +91,17 @@ for the left fabric") to that region.
 ```
 
 - `clip`: a HAP or DXV `.mov` (or a `.png`/`.jpg` still) — an absolute path (library
-  clips, as `get_scene_context` lists them) or relative to the project folder. Only `.mov` plays as video — an mp4 needs `to_hap` first.
+  clips, as `get_scene_context` lists them) or relative to the project folder. Only `.mov` plays as video — an mp4 needs `make_playable` first.
 - `placement`: `"region"` (default) fits the clip into each selected
   region's box — the box the region's clips were rendered for; `"canvas"`
   fits it to the whole frame and the region's mask cuts it out. Both
   contain-fit, never stretch.
 - `rate`: playback speed, negative plays backwards; the operator's speed
-  master bends it too.
+  master bends it too. `loop: "bounce"` hides a restart on a texture.
 - One layer over a group (`{"group": "fabrics"}`) plays the same clip in
   every member's own box. Several regions as one surface (one clip across
-  them): a group + `merge: true` (`{"group": "fabrics", "merge": true}`).
+  them): a group + `merge: true` (`{"group": "fabrics", "merge": true}`). A story
+  across the whole surface: `{"all": true, "merge": true}`, `"placement": "canvas"`.
 - A clip that can't open is a `WARNING:` line in the reply, not a failure:
   read it, fix the path, call again.
 - To swap a region's clip, upsert the same layer id with the new path —
@@ -156,8 +160,9 @@ the generator's frame time on top of the effect's.
 
 `upsert_effect(name, wgsl, descriptor, update=False)` (`update=True` for every write after the first) — the body implements
 `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>` returning premultiplied,
-additive RGBA (black = no light). Available: `state.*` (time, bar/beat phase,
-bpm, audio bands/onsets — already scaled by the operator's audio master),
+additive RGBA (black = no light). Available: `state.time`, `bar_phase`, `beat_phase`,
+`bpm`, `resolution`, `audio_low|mid|high`, `onset_low|mid|high` (audio already scaled
+by the operator's audio master),
 `f_param(N)` (24 floats) / `c_param(N)` (4 colors) in descriptor input order,
 `sample_mask(uv)`, `sample_image(uv)` (the clip of an `image` input, premultiplied, transparent outside its placement box), and per-region identity `region_seed()`, `region_index()`,
 `region_count()`, `region_centroid()`, `region_bbox()` — add `region_seed()` to a

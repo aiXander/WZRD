@@ -38,16 +38,20 @@ animation; more regions give finer control.
 
 A narrative confined to one oddly shaped region (a creature climbing a tall
 pillar) is skill `projection-story` with the region standing in for the
-surface:
+surface. Pick a region of pale material: a story on a dark one (a roof) barely
+shows. Cast light stops at the target's mask, so when the subject should light its
+surroundings, target a group or the whole canvas.
 
 1. **Keyframes** from that region's `shape` as `image_1`,
    `aspect_ratio="auto"` (the crop already has the box's aspect, so the
-   keyframe comes back fitting it), `region=<id>` on every call.
+   keyframe comes back fitting it), `region=<id>` on every call. Then
+   `check_keyframes(keyframes=[…], background=<shape>, region=<id>)`.
 2. **Segments**: `kling_v25_image_to_video` between keyframes, `region=<id>`
    — it renders at the keyframes' nearest aspect, so it still fits the box.
 3. **Stitch**: `concat_videos(…, seamless_loop=true)` →
-   `subtract_background_video(video=<stitched>, background_image=<shape>)`
-   (only the added light) → `to_hap(<subtracted>, region=<id>)`. Stitching
+   `subtract_background(media=<stitched>, background=<shape>)`
+   (only the added light) → `simulate_projection(media=<subtracted>, region=<id>)`
+   (played in the region's box, on its material) → `make_playable(<subtracted>, region=<id>)`. Stitching
    drops the region, so name it again here — that files the clip under the
    region.
 4. **Place it**: bind it with `placement: "region"` (skill `live-engine`).

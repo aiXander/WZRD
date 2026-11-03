@@ -289,7 +289,7 @@ export function RenderPanel() {
       estimateRender(TOOL[kind], args, count)
         .then(setEst)
         .catch((e) => setEstErr(String(e)));
-      // (to_hap has no estimate — it's free; it never runs from here.)
+      // (make_playable has no estimate — it's free; it never runs from here.)
     }, 350);
     return () => clearTimeout(t);
   }, [argsKey, hubUp]);

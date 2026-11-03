@@ -15,7 +15,7 @@ async def test_a_job_belongs_to_the_idea_whose_folder_holds_its_dest(rig):
     await making(rig)
     t = rig.clock.now()
     rig.hub.add_job("mine", "nano_banana", str(rig.paths.piece("a")), 0.05, t)
-    rig.hub.add_job("deeper", "to_hap", str(rig.paths.piece("a") / "clips"), 0.0, t)
+    rig.hub.add_job("deeper", "make_playable", str(rig.paths.piece("a") / "clips"), 0.0, t)
     rig.hub.add_job("studio", "kling", "/some/where/else", 9.0, t)
     rig.hub.add_job("no-dest", "kling", "", 9.0, t)
     await rig.c.ledger.poll_once()
@@ -23,7 +23,7 @@ async def test_a_job_belongs_to_the_idea_whose_folder_holds_its_dest(rig):
     assert rig.c.store.gig_usd() == 0.05
     summary = rig.c.ledger.summary()
     assert summary["per_piece"] == {"a": 0.05}
-    assert summary["per_tool"] == {"nano_banana": 0.05, "to_hap": 0.0}
+    assert summary["per_tool"] == {"nano_banana": 0.05, "make_playable": 0.0}
 
 
 async def test_over_piece_usd_fails_the_idea_stops_the_run_and_cancels_jobs(rig):

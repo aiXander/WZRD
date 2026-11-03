@@ -3,8 +3,7 @@ Playable clips for the realtime engine: DXV / HAP transcode, thumbnails, stills.
 
 The engine plays DXV3 DXT1 and HAP (all-intra → seamless loops, free seeks,
 GPU-native BC textures), so every rendered mp4 that should reach the wall
-goes through :func:`to_hap`, whose name stays although DXV is now the default
-it writes. The clip-file layout around it (gig contract C3: ``<stem>.mp4`` →
+goes through :func:`encode_clip` (DXV by default). The clip-file layout around it (gig contract C3: ``<stem>.mp4`` →
 ``<stem>.mov`` + ``<stem>.thumb.jpg``) is the MCP's job; this module only runs
 ffmpeg.
 
@@ -26,7 +25,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Union
 
-from .subtract_video import get_video_info
+from .utils import get_video_info
 
 PathLike = Union[str, Path]
 
@@ -174,7 +173,7 @@ def has_alpha(path: PathLike) -> bool:
     return _colour(path) == "alpha"
 
 
-def to_hap(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[str] = None) -> Dict:
+def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[str] = None) -> Dict:
     """Transcode a video to a ``.mov`` the engine can play.
 
     DXV keeps the source size: the encoder pads its own texture. HAP's encoder
@@ -257,7 +256,7 @@ def _cli() -> None:
     p.add_argument("video")
     p.add_argument("--codec", choices=CLIP_CODECS, help="default: DXV, unless the source needs alpha or HAP Q")
     args = p.parse_args()
-    info = to_hap(args.video, codec=args.codec)
+    info = encode_clip(args.video, codec=args.codec)
     info["thumb"] = thumbnail(args.video, Path(info["path"]).with_suffix(".thumb.jpg"))
     print(json.dumps(info, indent=2))
 

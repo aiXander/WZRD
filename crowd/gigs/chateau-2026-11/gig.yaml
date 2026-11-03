@@ -25,13 +25,15 @@ agent:   # never leaves this machine
     - load_skill
     - view_media
     - check_frames
+    - check_keyframes
+    - simulate_projection
     - get_scene_context
     - nano_banana
     - kling_v25_image_to_video
     - extract_frames
     - concat_videos
-    - subtract_background_video
-    - to_hap
+    - subtract_background
+    - make_playable
     - texture_flow
     - list_recipes
     - jobs

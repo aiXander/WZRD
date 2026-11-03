@@ -219,7 +219,8 @@ async def nano_banana(
     image_1, image_2, … in list order and the prompt addresses them by those
     names, e.g. "Place the character from image_2 on the wall in image_1".
     Before writing a prompt, load skill `image-prompting` (background lock,
-    reference handling, additive-light rules, anti-slop formula, templates).
+    reference handling, additive-light rules, cast light on the structure,
+    anti-slop formula, templates).
 
     Args:
         prompt: Text description of the desired image(s). When reference images

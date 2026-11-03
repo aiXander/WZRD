@@ -18,6 +18,7 @@ At import time:
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from fastmcp import FastMCP
@@ -70,7 +71,7 @@ def tool(
     project_arg: bool = False,
     render: bool = False,
     dest_arg: bool = False,
-    dest_default: str | None = None,
+    dest_default: str | Callable[[dict], str] | None = None,
     uses_show: bool = False,
     app_only: bool = False,
 ):
@@ -92,7 +93,8 @@ def tool(
     the daily spend), and the tag `render` is added. `dest_arg` alone adds
     `dest=` without a job (quick library writers: extract_frames,
     concat_videos); `dest_default` is where an omitted `dest=` goes instead
-    of the library.
+    of the library: a string, or a function of the call's args whose docstring
+    says what it picks (it's how the published `dest` doc reads).
 
     `app_only` keeps a tool off the agent's surface: hidden from /mcp and
     refused there, still run by the app through /api/tool. For the
@@ -128,6 +130,7 @@ def tool(
 from . import project_tools as _project_tools  # noqa: E402, F401
 from . import skill_tools as _skill_tools  # noqa: E402, F401
 from . import tools as _tools  # noqa: E402, F401
+from . import light_tools as _light_tools  # noqa: E402, F401
 from . import recipe_tools as _recipe_tools  # noqa: E402, F401
 from . import media_tools as _media_tools  # noqa: E402, F401
 from . import fal_tools as _fal_tools  # noqa: E402, F401
@@ -178,9 +181,13 @@ mcp.disable(tags={APP_ONLY})
 _PREAMBLE = """\
 WZRD turns physical surfaces (buildings, rocks, trees, stages) into animated light by additive \
 projection mapping. A projector only ADDS light: black = no light = the real surface shows, dark \
-subjects vanish, so content must be bright and luminous; areas that reflect nothing (sky, glass, \
-voids) stay dark whatever you send. The real surface never moves: generated media keeps the \
-background pixel-static (no camera motion, no global flicker).
+subjects vanish, so content must be bright and luminous. The audience sees your light times the \
+material it lands on: pale stone returns most of it, dark materials (slate roofs, foliage) little, \
+and sky, glass and voids nothing, so anything that must read goes on the palest materials. The real \
+surface never moves: generated media keeps the background pixel-static (no camera motion, no global \
+flicker), and the one change it may show is light. A subject that gives off light (flame, torch, \
+glowing creature) usually should light the structure around it too: that sells it as really there, \
+and it is won in the keyframes (skill image-prompting, "Cast light").
 
 How calls work: files are local and every tool returns absolute paths that chain into the next \
 call (inputs also take URLs). A show is a project folder. You work on the show open in the WZRD \
@@ -196,15 +203,17 @@ settings live there; tool docs hold only the contract."""
 # (job, skills to load first, tools)
 _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("The show open in the app (canvas, regions, named assets) and a venue day's "
-     "clip library + pre-show checklist", ("run-sheet",), ("show_info",)),
+     "clip library + pre-show checklist", ("run-sheet",), ("show_info", "save_surface_reading")),
     ("Separate animation per region (windows, panels, trunk vs canopy)", ("region-animation",),
      ("show_info", "texture_flow")),
-    ("Images: keyframes on the surface, masks", ("image-prompting",), ("nano_banana",)),
+    ("Images: keyframes on the surface, masks", ("image-prompting",), ("nano_banana", "check_keyframes")),
     ("A story or creature animated on the surface", ("projection-story", "video-prompting"),
-     ("kling_v25_image_to_video", "extract_frames", "concat_videos", "subtract_background_video")),
+     ("kling_v25_image_to_video", "extract_frames", "concat_videos", "subtract_background")),
+    ("See how a finished clip will really look on the wall (materials, colour shifts, what gets "
+     "lost), or try other dials on any light", (), ("simulate_projection", "subtract_background")),
     ("Abstract looping textures, VJ loops, region fills, style recipes", ("textureflow",),
      ("texture_flow", "list_recipes", "save_recipe")),
-    ("Check a clip and make it engine-playable", (), ("view_media", "check_frames", "to_hap")),
+    ("Check a clip and make it engine-playable", (), ("view_media", "check_frames", "make_playable")),
     ("The operator's Studio selection (\"these styles\", \"these clips\") and render jobs", (),
      ("studio_selection", "jobs")),
     ("Change what the engine renders now (the design leg; promoting to live is the operator's; "

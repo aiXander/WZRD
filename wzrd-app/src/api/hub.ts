@@ -28,7 +28,7 @@ export type LibraryItem = {
   name: string;
   dir: string;
   render_id: string;
-  variant: 'master' | 'hap' | null;
+  variant: 'master' | 'playable' | null;
   fp: string | null;
   size: number | null;
   mtime: number | null;
@@ -271,6 +271,10 @@ export async function listFolder(dir: string, hubUp: boolean): Promise<FolderLis
 }
 
 export const libraryRoots = () => call<Root[]>('library_roots');
+/** Every folder and media file below one root, relative to it (the root is
+ *  `""` in `dirs`): from disk, so never-opened folders count, hub up or down. */
+export type RootNames = { root: string; dirs: string[]; files: string[] };
+export const libraryNames = () => call<RootNames[]>('library_names');
 export const libraryRecord = (id: string) => call<RenderRecord>('library_record', { id });
 export const libraryTags = () => call<Record<string, number>>('library_tags');
 /** Items for many paths (deck slots): indexed rows, else bare `{path, name}`;
@@ -325,7 +329,7 @@ export const jobsFeed = (version?: number, wait = 20) =>
 // ---------- rendering (H2: every render is a non-blocking job) ----------
 
 /** The render-tracked tools `/api/render` runs. */
-export type RenderTool = 'texture_flow' | 'nano_banana' | 'kling_v25_image_to_video' | 'to_hap';
+export type RenderTool = 'texture_flow' | 'nano_banana' | 'kling_v25_image_to_video' | 'make_playable';
 type StartedJob = { job: string; status: string; dest: string | null; eta_s: number | null; note?: string };
 export type Estimate = { tool: string; usd: number; spend: Spend };
 

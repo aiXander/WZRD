@@ -60,56 +60,6 @@ def _check_canvas_image(path: str, size: tuple[int, int], what: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Background subtraction
-# ---------------------------------------------------------------------------
-@tool(title="Subtract background (video)", tags={"content"}, dest_default=f"project/{project.VIDEO}")
-async def subtract_background_video(
-    video: str,
-    background_image: str,
-    threshold: int = 10,
-    gamma: float = 0.85,
-    ramp: int = 20,
-    blur_radius: float = 0.004,
-    codec: str = "libx264",
-    crf: int = 23,
-    ctx: Optional[Context] = None,
-) -> dict:
-    """Turn a generated video of the surface into projector output: per frame, keep only what differs from the static surface photo; everything else goes black.
-
-    Camera drift or global flicker in the source shows up here as noise across
-    the whole frame — inspect the result (view_media) before using it.
-    Slow-ish: scales with length and resolution.
-
-    Args:
-        video: Path or URL of the generated video (surface + animation).
-        background_image: Path or URL of the bare surface (the video's start frame or the surface photo).
-        threshold: Luminance difference cutoff (0-255). Raise it if the result is noisy.
-        gamma: Gamma correction. Values < 1.0 brighten output.
-        ramp: Soft transition width above threshold.
-        blur_radius: Mask feathering as fraction of image size.
-        codec: ffmpeg video codec (libx264 everywhere; h264_videotoolbox on a Mac is faster).
-        crf: Video quality — lower is better (0-51).
-    """
-    from wzrd.subtract_video import subtract_background_video as _subtract_bg_video
-
-    vid_path, bg_path = await asyncio.gather(
-        resolve_input_async(video, suffix=".mp4"),
-        resolve_input_async(background_image, suffix=".png"),
-    )
-    out_path = library.output_path("subtract_background_video", ".mp4")
-    log_progress("subtract_background_video", "Processing video frames...")
-    info = await asyncio.to_thread(
-        _subtract_bg_video,
-        video_path=vid_path, background_path=bg_path, output_path=out_path,
-        threshold=threshold, ramp=ramp, gamma=gamma, blur_radius=blur_radius, codec=codec, crf=crf,
-    )
-    return {
-        "output_video": out_path,
-        "info": {k: info.get(k) for k in ("frames_processed", "fps", "video_size")},
-    }
-
-
-# ---------------------------------------------------------------------------
 # Surface preparation
 # ---------------------------------------------------------------------------
 def _surface_run(folder: Path) -> str:
@@ -281,6 +231,40 @@ async def extract_color_regions(
         standardize_output_aspect=standardize_output_aspect, frame_size=size,
     )
     return _published_regions(regions, Path(output_dir))
+
+
+@tool(title="Load saved regions", tags={"regions"}, project_arg=True, app_only=True)
+async def load_pack_regions(segmentation: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
+    """The regions of the show's current pack as a new run in regions/, ready for edit_regions and build_pack. The pack itself isn't touched.
+
+    Returns what extract_color_regions returns, plus `pack` (the pack's folder
+    name, null when the show has no pack: then no regions), and `ids` + `labels`
+    parallel to `regions` (a label is "" when the region has none of its own).
+
+    Args:
+        segmentation: The show's segmentation map, for each region's colour.
+    """
+    import json
+
+    from wzrd.islands import regions_from_pack
+
+    try:
+        pack_json = provenance._pack_json()
+    except ToolError:
+        return {"regions": [], "regions_dir": None, "metadata_path": None, "pack": None, "ids": [], "labels": []}
+    pack_dir = pack_json.parent
+    manifest = json.loads(pack_json.read_text())
+    saved = pack_regions(manifest)
+    out = Path(project.output_dir("load_pack_regions", kind=project.REGIONS))
+    surface = pack_dir / manifest["surface"] if manifest.get("surface") else None
+    regions, ids = await asyncio.to_thread(regions_from_pack, pack_dir, saved, out, surface, segmentation)
+    # The engine's own order: the identity sidecar's label over the manifest's.
+    # A manifest label defaults to the id, which isn't a label anyone gave it.
+    overrides = provenance._identity(pack_dir).get("labels") or {}
+    by_id = {region["id"]: region for region in saved}
+    labels = [overrides.get(i) or by_id[i].get("label") or "" for i in ids]
+    return {**_published_regions(regions, out), "pack": pack_dir.name, "ids": ids,
+            "labels": ["" if label == i else label for label, i in zip(labels, ids)]}
 
 
 def _published_regions(regions: list[dict], out: Path) -> dict:
@@ -496,7 +480,7 @@ scratch under the library's .wzrd/intermediates/."""
 _TF_OWN_DOCS = {
     "region": 'Optional target this render is for: a region id (e.g. "fabric_left") or "group:<group id>" (several regions as one surface). Recorded in the render\'s record with that target\'s box (resolved against the open show).',
     "allow_over_cap": "Only after Xander OKs it: run even though it takes the project past its spend cap.",
-    "hap": "Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.",
+    "playable": "Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.",
     "recipe": "A style recipe name (list_recipes): its style images and settings become the defaults; every argument you pass wins. Add output_width/output_height (the region's aspect; density for the content scale), and control_input or diffusion_mask for the target.",
     "backend": '"modal" (WZRD\'s Modal GPU, paid, counts toward the spend cap) or "local" (Xander\'s desktop RTX 3090: $0, same args, outputs and seed handling, renders anything Modal can; the desktop must be on — if it\'s off the call fails in ~2 s). Omitted = $TEXTUREFLOW_BACKEND, else "modal". Xander picks it; never switch backends on your own or retry a failed call on the other one.',
 }
@@ -514,9 +498,9 @@ class _TfCall:
     """One texture_flow call's resolved inputs (shared by a fresh call and a re-adopted local job)."""
 
     def __init__(self, args: dict, sent: dict, backend: str, finish: Optional[str], source: Optional[dict],
-                 recipe: Optional[str], region_info: dict, warnings: list[str], hap: Any):
+                 recipe: Optional[str], region_info: dict, warnings: list[str], playable: Any):
         self.args, self.sent, self.backend, self.finish = args, sent, backend, finish
-        self.source, self.recipe, self.region_info, self.warnings, self.hap = source, recipe, region_info, warnings, hap
+        self.source, self.recipe, self.region_info, self.warnings, self.playable = source, recipe, region_info, warnings, playable
         self.moved = False  # the operator moved it to the other backend while it was queued
 
     @property
@@ -537,7 +521,7 @@ class _TfCall:
         return Path(str(imgs[0])).name if imgs else "texture_flow"
 
 
-def _tf_prepare(region: Optional[str] = None, hap: Any = True, recipe: Optional[str] = None,
+def _tf_prepare(region: Optional[str] = None, playable: Any = True, recipe: Optional[str] = None,
                 backend: Optional[str] = None, **spec_args: Any) -> _TfCall:
     """Validate + resolve a call's args (recipe, finish routing, region) — no I/O beyond the library."""
     args = {k: v for k, v in spec_args.items() if v is not None}
@@ -565,7 +549,7 @@ def _tf_prepare(region: Optional[str] = None, hap: Any = True, recipe: Optional[
         elif not images:
             raise ToolError("texture_flow needs images= (style images) or recipe=")
     region_info = provenance.region_meta(region) if region else {}
-    return _TfCall(args, dict(args), backend, finish, source, recipe, region_info, warnings, hap)
+    return _TfCall(args, dict(args), backend, finish, source, recipe, region_info, warnings, playable)
 
 
 _MODAL_HOST = "api.modal.com"
@@ -690,13 +674,13 @@ async def _tf_collect(res: dict, call: _TfCall, backend: str, job: Optional[str]
         response["_provenance"]["parent"] = source["id"]
     if call.warnings:
         response["warnings"] = call.warnings
-    return await attach_clip(response, "output_video", call.hap)
+    return await attach_clip(response, "output_video", call.playable)
 
 
 async def _texture_flow(
     region: Optional[str] = None,
     allow_over_cap: bool = False,
-    hap: bool = True,
+    playable: bool = True,
     recipe: Optional[str] = None,
     backend: Optional[str] = None,
     ctx: Optional[Context] = None,
@@ -707,7 +691,7 @@ async def _texture_flow(
     Checks (args, spend cap) → tracked by `tf_queue` → Modal: wait for a lane slot, spawn; local: hold
     while the desktop is unreachable, submit (the server queues it) → files into the library. A queued
     job the operator moves re-routes here (`tf_queue.Moved` / `acquire_modal` returning "local")."""
-    call = _tf_prepare(region=region, hap=hap, recipe=recipe, backend=backend, **spec_args)
+    call = _tf_prepare(region=region, playable=playable, recipe=recipe, backend=backend, **spec_args)
     args = call.args
     if call.backend == "local":
         textureflow_local.config()  # unconfigured: a clear error now
@@ -762,6 +746,8 @@ async def adopt_local(row: dict) -> None:
 
     job, t0 = row["id"], float(row["started"])
     client_args = library._loads(row["args"], {})
+    if "hap" in client_args:  # a job row from before the hap= → playable= rename
+        client_args["playable"] = client_args.pop("hap")
     server_id = (row["remote"] or "").split("|", 1)[1]
     tokens = [(jobs.current_job, jobs.current_job.set(job)),
               (library.current_dest, library.current_dest.set(row.get("dest"))),
@@ -771,7 +757,7 @@ async def adopt_local(row: dict) -> None:
             call = _tf_prepare(**{k: v for k, v in client_args.items() if k != "allow_over_cap"})
         except Exception:  # noqa: BLE001 — a recipe gone since: keep what the job row has
             call = _TfCall(dict(client_args), dict(client_args), "local", client_args.get("finish_from"),
-                           None, None, {}, [], client_args.get("hap", True))
+                           None, None, {}, [], client_args.get("playable", True))
         call.backend = "local"
         await tf_queue.track(job, "local", call.eta_args, pinned=True, est={"local": 0.0}, label=call.label)
         e = tf_queue.entry(job)

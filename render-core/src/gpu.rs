@@ -61,7 +61,12 @@ pub const MAX_WARP_POINTS: usize = 64;
 pub const WARP_LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 /// Prepend the shared vertex stage to an output-side fragment shader.
-fn compose_output_shader(fragment_src: &str) -> String {
+/// The final pass with the wall model it calls (`wall_model.wgsl`).
+fn final_pass_shader() -> String {
+    compose_output_shader(&format!("{}\n{FINAL_PASS_WGSL}", crate::wall_model::WALL_MODEL_WGSL))
+}
+
+pub(crate) fn compose_output_shader(fragment_src: &str) -> String {
     let mut s = String::with_capacity(FULLSCREEN_VS_WGSL.len() + fragment_src.len() + 1);
     s.push_str(FULLSCREEN_VS_WGSL);
     s.push('\n');
@@ -413,14 +418,14 @@ pub enum PreviewInput {
 
 /// `fs_preview`'s group-1 uniform: `weights` = (dim, photo_weight,
 /// light_weight, _); `surface` = (amount 0..1, the wall's linear luminance
-/// where light lands, enabled, the room photo's gain) — the physical wall model
-/// (`projected_on_surface` in `final_pass.wgsl`), which replaces the two weights
-/// when enabled.
+/// where light lands, enabled, the room photo's gain) + `dials` — the physical wall
+/// model (`wall_model.wgsl`), which replaces the two weights when enabled.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct PreviewExtraUniforms {
     pub weights: [f32; 4],
     pub surface: [f32; 4],
+    pub dials: crate::wall_model::WallDials,
 }
 
 impl PreviewExtraUniforms {
@@ -428,22 +433,20 @@ impl PreviewExtraUniforms {
         Self {
             weights: [dim, photo_weight, light_weight, 0.0],
             surface: [0.0; 4],
+            dials: Default::default(),
         }
     }
 
     /// Switch to the physical model at `amount` (0 = pure light), with the
     /// wall's luminance as its reflectance reference.
-    pub fn with_surface(mut self, amount: Option<f32>, wall_luma: f32, room_gain: f32) -> Self {
+    pub fn with_surface(mut self, amount: Option<f32>, wall_luma: f32, room_gain: f32, dials: crate::wall_model::WallDials) -> Self {
         if let Some(a) = amount {
             self.surface = [a.clamp(0.0, 1.0), wall_luma.max(1e-3), 1.0, room_gain];
+            self.dials = dials;
         }
         self
     }
 }
-
-/// The room photo's gain at dark ↔ lit 0, where the darkened surface should read
-/// as a dim room. It eases to 1 at the lit crop, geometrically like the bake.
-const ROOM_GAIN_DARK: f32 = 0.25;
 
 /// The opened darkened surface, with what says it's still the file on disk.
 struct SurfaceAlt {
@@ -803,6 +806,8 @@ pub struct GpuContext {
     /// The photo's mean linear luminance (the shine-through model's albedo
     /// reference); 0.18 until a photo is set.
     photo_wall_luma: f32,
+    wall_dials: crate::wall_model::WallDials,
+    wall_room_level: f32,
     /// `set_surface_photo_lit`; None = the pack has no bright crop.
     photo_blend: Option<PhotoBlend>,
     /// `set_preview_lit`: how far the shown wall is from dark (0) to lit (1).
@@ -1098,6 +1103,8 @@ impl GpuContext {
             photo_texture,
             photo_view,
             photo_wall_luma: 0.18,
+            wall_dials: Default::default(),
+            wall_room_level: crate::wall_model::Calibration::default().room_level,
             photo_blend: None,
             photo_lit_amount: 0.0,
             composite_texture,
@@ -1244,8 +1251,12 @@ impl GpuContext {
 
     /// Upload the pack's bright crop. Both photos stay on the GPU so moving
     /// the preview's dark↔lit slider costs no decode on the render thread.
-    pub fn set_surface_photo_lit(&mut self, rgba: &[u8], width: u32, height: u32, coverage: &[u8]) {
-        let (lit, lit_view) = create_photo_texture(&self.device, &self.queue, width, height, rgba);
+    ///
+    /// `reflectance` is the same photo with the show's region gains baked in: the
+    /// wall's luminance is measured on `rgba`, since a gain corrects a material,
+    /// not the exposure.
+    pub fn set_surface_photo_lit(&mut self, rgba: &[u8], reflectance: &[u8], width: u32, height: u32, coverage: &[u8]) {
+        let (lit, lit_view) = create_photo_texture(&self.device, &self.queue, width, height, reflectance);
         self.photo_blend = Some(create_photo_blend(
             &self.device,
             &self.photo_view,
@@ -1311,9 +1322,21 @@ impl GpuContext {
         self.photo_blend.as_ref().map_or(self.photo_wall_luma, |b| b.lit_wall_luma)
     }
 
-    /// The gain on the shown room photo.
+    /// The gain on the shown room photo: the calibrated room level at dark ↔ lit 0,
+    /// where the darkened surface should read as a dim room. It eases to 1 at the lit
+    /// crop, geometrically like the bake.
     pub fn room_gain(&self) -> f32 {
-        ROOM_GAIN_DARK.powf(1.0 - self.shown_lit_amount())
+        self.wall_room_level.powf(1.0 - self.shown_lit_amount())
+    }
+
+    /// The show's calibration, for every view that draws the wall model.
+    pub fn set_wall_calibration(&mut self, calibration: &crate::wall_model::Calibration) {
+        self.wall_dials = calibration.dials();
+        self.wall_room_level = calibration.room_level;
+    }
+
+    pub fn wall_dials(&self) -> crate::wall_model::WallDials {
+        self.wall_dials
     }
 
     pub fn warp_size(&self) -> (u32, u32) {
@@ -2517,8 +2540,9 @@ mod tests {
 
     #[test]
     fn output_shaders_parse_and_validate() {
+        let final_pass = format!("{}\n{FINAL_PASS_WGSL}", crate::wall_model::WALL_MODEL_WGSL);
         for (name, src) in [
-            ("final_pass", FINAL_PASS_WGSL),
+            ("final_pass", final_pass.as_str()),
             ("warp_bake", WARP_BAKE_WGSL),
             ("downscale", DOWNSCALE_WGSL),
             ("file_preview", FILE_PREVIEW_WGSL),
@@ -3355,10 +3379,10 @@ mod tests {
         // 1×1 dummy LUT (`render_preview` also clears the flag for them).
         assert_eq!(FinalPassUniforms::identity().adjust[3], 0.0);
         assert_eq!(FinalPassUniforms::new(0.5, 1.0, 0.0).adjust[3], 0.0);
-        assert_eq!(std::mem::size_of::<PreviewExtraUniforms>(), 32);
+        assert_eq!(std::mem::size_of::<PreviewExtraUniforms>(), 64);
         // The legacy weights stay in charge until a surface amount is set.
-        assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(None, 0.2, 0.25).surface[2], 0.0);
-        assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(Some(2.0), 0.2, 0.25).surface[0], 1.0);
+        assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(None, 0.2, 0.25, Default::default()).surface[2], 0.0);
+        assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(Some(2.0), 0.2, 0.25, Default::default()).surface[0], 1.0);
         // sRGB mid-grey (128) is ~0.216 linear.
         assert!((mean_linear_luma(&[128, 128, 128, 255]) - 0.216).abs() < 0.01);
         // The wall's luminance ignores what no mask covers (a bright sky) and
@@ -3446,7 +3470,7 @@ fn create_final_pipeline(
         ],
     });
 
-    let source = compose_output_shader(FINAL_PASS_WGSL);
+    let source = final_pass_shader();
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("final pass shader"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -3751,7 +3775,7 @@ fn create_preview_pipeline(
     });
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("preview shader"),
-        source: wgpu::ShaderSource::Wgsl(compose_output_shader(FINAL_PASS_WGSL).into()),
+        source: wgpu::ShaderSource::Wgsl(final_pass_shader().into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("preview pipeline layout"),
@@ -4052,7 +4076,7 @@ fn encode_photo_blend_bake(
 /// `rgba` is tightly packed, `width × height × 4` bytes.
 /// The photo's mean linear luminance under `coverage` (`LoadedPack::coverage`),
 /// or over the whole frame when the masks cover nothing.
-fn wall_luma(rgba: &[u8], width: u32, height: u32, coverage: &[u8]) -> f32 {
+pub(crate) fn wall_luma(rgba: &[u8], width: u32, height: u32, coverage: &[u8]) -> f32 {
     let n = crate::pack::COVERAGE_GRID;
     let (w, h) = (width as usize, height as usize);
     let (mut sum, mut weight) = (0.0f64, 0.0f64);

@@ -204,6 +204,25 @@ def describe(name: str | None = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# surface_reading.md — what a keyframe prompt needs to know about this wall. A file
+# on purpose: the operator can edit it, and Crowd reads it from the show folder.
+# ---------------------------------------------------------------------------
+SURFACE_READING = "surface_reading.md"
+SURFACE_READING_MAX = 1500
+
+
+def surface_reading(name: str | None = None) -> str | None:
+    path = project_dir(name) / SURFACE_READING
+    return path.read_text(encoding="utf-8").strip() or None if path.is_file() else None
+
+
+def save_surface_reading(reading: str) -> str:
+    path = project_dir() / SURFACE_READING
+    path.write_text(reading.strip() + "\n", encoding="utf-8")
+    return str(path)
+
+
+# ---------------------------------------------------------------------------
 # project.json — the locked canvas (C1, D7). Its old `spend_cap_usd` is
 # ignored: the cap is daily and global now (`jobs.py`).
 # ---------------------------------------------------------------------------

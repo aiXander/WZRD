@@ -123,6 +123,7 @@ export async function refreshListing() {
     const listing = await listFolder(dir, hubUp());
     if (seq !== listSeq || useStudio.getState().dir !== dir) return;
     useStudio.setState((s) => mergeListing(s, listing));
+    landWanted();
     loadSelection();
     // Files still being indexed: re-list soon (one at a time), so tiles land
     // as the hub indexes them instead of on the 2 s poll.
@@ -165,6 +166,35 @@ export async function openDir(dir: string) {
     }
   }
   await refreshListing();
+}
+
+/** A file the search asked to show; its listing may not carry it yet. */
+let wanted: { dir: string; path: string } | null = null;
+
+/** Open the folder a file sits in, with that file selected and on the monitor.
+ *  In a folder never opened it's still being indexed: `wanted` waits for the
+ *  re-list that brings its tile (browsing elsewhere drops it). */
+export async function openFile(path: string) {
+  const dir = path.slice(0, path.lastIndexOf('/'));
+  wanted = { dir, path };
+  await openDir(dir);
+}
+
+function landWanted() {
+  if (!wanted) return;
+  const s = useStudio.getState();
+  if (s.dir !== wanted.dir) {
+    wanted = null;
+    return;
+  }
+  const { path } = wanted;
+  if (!s.listing?.items.some((i) => i.path === path)) return;
+  wanted = null;
+  // A score filter hiding the file would make the search look wrong.
+  const hidden = !visibleItems(s).some((i) => i.path === path);
+  useStudio.setState({ focus: path, selected: [path], ...(hidden ? { scoreRange: FULL_SCORES } : {}) });
+  writeSelection({ items: [path] });
+  showInMonitor(path, 0);
 }
 
 export function lastDir(): string | null {

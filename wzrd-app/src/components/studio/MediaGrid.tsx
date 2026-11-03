@@ -385,13 +385,13 @@ function QueueToggle() {
 }
 
 /** Videos in this folder the engine can't play yet and that have no clip
- *  beside them (S8) — "Make playable" queues a `to_hap` job for each. */
+ *  beside them (S8) — "Make playable" queues a `make_playable` job for each. */
 function MakeFolderPlayable() {
   const listing = useStudio((s) => s.listing);
   const [busy, setBusy] = useState(false);
   const items = listing?.items ?? [];
-  const hasHap = new Set(items.filter((i) => i.variant === 'hap' || i.codec === 'hap' || i.codec === 'dxv').map((i) => i.render_id));
-  const todo = items.filter((i) => i.kind === 'video' && !i.playable && !hasHap.has(i.render_id));
+  const hasClip = new Set(items.filter((i) => i.variant === 'playable' || i.codec === 'hap' || i.codec === 'dxv').map((i) => i.render_id));
+  const todo = items.filter((i) => i.kind === 'video' && !i.playable && !hasClip.has(i.render_id));
   if (!todo.length) return null;
   return (
     <Btn
@@ -402,7 +402,7 @@ function MakeFolderPlayable() {
       onClick={async () => {
         setBusy(true);
         try {
-          for (const it of todo) await startRender('to_hap', { video: it.path });
+          for (const it of todo) await startRender('make_playable', { video: it.path });
           useStore.getState().toast(`Making ${todo.length} file${todo.length === 1 ? '' : 's'} playable`, 'ok');
           refreshJobs();
         } catch (e) {

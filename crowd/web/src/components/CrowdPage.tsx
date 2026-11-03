@@ -4,13 +4,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CrowdState } from "@/lib/contract";
 import { longCountdown } from "@/lib/format";
 import { useCrowdState, useTick, useWakeLock } from "@/lib/hooks";
-import { localIdeas, saveLocalIdeas, saveLocalLastSent } from "@/lib/local-store";
+import { localIdeas, localName, saveLocalIdeas, saveLocalLastSent, saveLocalName } from "@/lib/local-store";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Gallery } from "./Gallery";
 import { IdeaSheet } from "./IdeaSheet";
 import { LookUp } from "./LookUp";
+import { NameGate } from "./NameGate";
 import { Queue, type PendingIdea } from "./Queue";
-import { RegionMap } from "./RegionMap";
+import { Wall } from "./Wall";
 
 const STALE_AFTER_MS = 15_000;
 const ACTIVE_TICKET = new Set(["submitted", "waiting", "making", "ready", "on_wall"]);
@@ -25,11 +26,13 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
   const [openId, setOpenId] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [hydrated, setHydrated] = useState(false);
+  const [name, setName] = useState<string | null>(null);
   const composer = useRef<ComposerHandle>(null);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage only exists after hydration
     setMineIds(localIdeas(slug));
+    setName(localName(slug));
     setHydrated(true);
   }, [slug]);
 
@@ -56,6 +59,11 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
     wallNow?.title ?? state.ideas.find((i) => i.id === lookingUp)?.title ?? "";
   const lookUpEndsIn = wallNow?.ends_at ? new Date(wallNow.ends_at).getTime() - now : null;
 
+  function saveName(next: string) {
+    saveLocalName(slug, next);
+    setName(next);
+  }
+
   function onSent(id: string, preview: string) {
     const next = [...localIdeas(slug), id];
     saveLocalIdeas(slug, next);
@@ -76,6 +84,11 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
 
   const startsIn = gig.starts_at ? new Date(gig.starts_at).getTime() - now : null;
 
+  // After the night there's nothing left to send, so the gallery needs no name.
+  if (!name && gig.state !== "closed") {
+    return <NameGate title={gig.title} photo={state.map_url} ready={hydrated} onEnter={saveName} />;
+  }
+
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col">
       {stale && (
@@ -84,7 +97,7 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
         </p>
       )}
 
-      <header className="px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-1">
+      <header className="px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-4">
         <h1 className="font-display text-[2.5rem] leading-[1.02] [text-wrap:balance]">{gig.title}</h1>
       </header>
 
@@ -103,13 +116,13 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
               Then you can send it an idea: a few words, a photo, or both. An AI agent turns it into a piece, and the pieces take turns on this building.
             </p>
           </section>
-          <RegionMap url={state.map_url} regions={state.regions} />
+          <Wall url={state.map_url} regions={state.regions} />
         </>
       )}
 
       {(gig.state === "open" || gig.state === "paused") && (
         <>
-          <RegionMap
+          <Wall
             url={state.map_url}
             regions={state.regions}
             onPick={gig.state === "open" ? (label) => composer.current?.insert(label) : undefined}
@@ -129,11 +142,12 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
               Last call. The wall plays out what&apos;s made, so new ideas may not reach it tonight.
             </p>
           )}
-          {gig.state === "open" && hydrated && (
+          {gig.state === "open" && hydrated && name && (
             <Composer
               slug={slug}
               gig={gig}
               regions={state.regions}
+              name={name}
               serverNow={serverNow}
               onSent={onSent}
               handleRef={composer}

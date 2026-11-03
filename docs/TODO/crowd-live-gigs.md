@@ -14,16 +14,16 @@
 
 1. **Agent: rehearsal tooling (CR11).** `crowd simulate --rate N` posting fixture ideas through the real web (a private test gig) and a real windowless engine, using the real `gig.yaml`: `simulate` on fakes never loads that file and missed a parse bug in it. Plus the fixes in "Found while building, not fixed yet": `upsert_layer`'s schema, the stale docs.
 2. **Xander: keys and cap.** Add `FAL_KEY` to `.env` and restart the hub from its lamp; raise the hub's daily cap above the night's budget (default $20 against `budget.gig_usd` $100).
-3. **Xander: deploy.** `git push` from the repo root runs the phone page's first git-driven deploy; check it builds (`crowd/web/src/lib/` must be in the commit, and is). Then, from `crowd/conductor` with the env in `crowd/CLAUDE.md`, `uv run crowd gig push chateau-2026-11`, after replacing the placeholder title and hours in `gig.yaml`.
-4. **The real surface.** The regions have real labels, but `photo_lit` and `photo_ambient` are still the same daytime photo; the wizard wants a lit one with the projector on white. Decide there whether six regions are enough: there's no "left tower" to name (see "The first surface"). Redoing the pack means re-running "refresh surface" in the Console.
-5. **A real story, Xander's go-ahead (it spends money and Max).** One Kling piece end to end. Never exercised for real: `crowd_wait` on a real job, `to_hap` with `wait=false`, a Kling clip through the Gate's `loop_seam` check, a real usage-limit stream.
+3. **Xander: deploy.** `git push` from the repo root runs the phone page's first git-driven deploy; check it builds (`crowd/web/src/lib/` must be in the commit, and is). Then, from `crowd/conductor` with the env in `crowd/CLAUDE.md`, `uv run crowd gig push chateau-2026-11`, after replacing the placeholder title and hours in `gig.yaml`, then `uv run crowd gig surface chateau-2026-11 ../../projects/glitch` so phones have the wall before the Conductor runs.
+4. **The real surface.** The regions have real labels, but `photo_lit` and `photo_ambient` are still the same daytime photo; the wizard wants a lit one with the projector on white. Decide there whether six regions are enough: there's no "left tower" to name (see "The first surface"). Redoing the pack means re-running "refresh surface" in the Console. The labels are now public: a tap on the phone's wall shows and copies them, so `facade_bright` and `facade_dark` need names people would say.
+5. **A real story, Xander's go-ahead (it spends money and Max).** One Kling piece end to end. Never exercised for real: `crowd_wait` on a real job, `make_playable` with `wait=false`, a Kling clip through the Gate's `loop_seam` check, a real usage-limit stream.
 6. **Tuning, on the wall.** `crowd/agent/hand-phase.md`: 5 ideas written by other people, `maker.md` counts as tuned when at least 3 are good enough unedited. Fill `brief.md`: theme, music, voice, every `[confirm]`. Record numbers under "Measurements", then set `makers`, `horizon`, turn length and `model` from them.
 7. **On-screen and on-site checks.**
    - `docs/TODO/afk-test-session.md` blocks B14 (per-layer controls through the real shell) and B15 (a feed and the QR on the real output window). Nothing has run on a real window or projector.
    - The Console on the real screen, in the dark.
    - QR scanned on the wall from the farthest spot: pale flat stone, opacity below 1 lets the piece show through the dark squares. A code scans from about 10× its width, and each module should be about 5 projector pixels or more. `size` is a fraction of canvas width, so measure the projected width. The size sliders allow one that runs off the canvas.
    - A real iPhone: send with photos, Wake Lock while a ticket is active, Safari's WebP fallback. Test page: `https://wzrd-crowd.vercel.app/g/<slug>`, with `<slug>` from `CROWD_TEST_GIG` in the untracked `crowd/web/.env.local` (kept out of git since the repo is public), and `node scripts/fake-conductor.mjs run --gig <slug>` running from `crowd/web`, or it shows the stale banner.
-   - `feed-go` with Maker load running (`subtract_background_video`, `to_hap`, `--still` all run on this Mac). Only if it misses, lower `subtract_background_video`'s priority.
+   - `feed-go` with Maker load running (`subtract_background`, `make_playable`, `--still` all run on this Mac). Only if it misses, lower `subtract_background`'s priority.
 8. **Rehearsal on the real show,** then the show. No other agents on the Max account that night.
 
 ## Open decisions
@@ -136,7 +136,7 @@ existing perf baselines pass without an update. Feed costs get their own new sce
 - **A silent audio input** fails preflight, but Makers still get `AUDIO: live`, because only freshness is watched.
 - **`crowd simulate` doesn't load `gig.yaml`,** so a real gig file's parse bug can't show there (one already did: YAML reads `on:` as `True`). Rehearsal must run the real file.
 - **A reader aimed by hand at a region or group** becomes a clip layer on a deck click. The Console's `all` reader is immune.
-- **`maker.md` is at 2,700 words,** over its 2,500 target. Trim in tuning: every word costs every Maker.
+- **Makers now load the shared skills** instead of inlining recipes (`maker.md` 1,400 words, plus 3,000-4,000 of skills per form). Not yet run with a real Maker: check on the first one that it loads them and doesn't burn turns on denied calls.
 - **The `fallow` complexity gate flags `FeedPieces.tsx`** (`FeedLayerRow`, one arrow function), with no unit tests behind it. Other findings in that audit predate it.
 
 ## The first surface

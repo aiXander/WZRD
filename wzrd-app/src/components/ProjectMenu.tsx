@@ -270,7 +270,7 @@ function ShowSetupRow({ onClose }: { onClose: () => void }) {
         New show…
       </Btn>
       {project && (
-        <Btn size="sm" onClick={() => go(false)} title="Photos, surface, segmentation and regions for this show">
+        <Btn size="sm" tone="deck" active onClick={() => go(false)} title="Photos, surface, segmentation and regions for this show">
           Show setup…
         </Btn>
       )}

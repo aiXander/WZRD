@@ -25,7 +25,9 @@ default.
 - "Harsh direct flash"
 
 For projection, prefer lighting that makes the *subject* the light source
-(motivated, volumetric, halation) — it reads as emitted light on the wall.
+(motivated, halation). A style word only colours the subject; light on the wall
+comes from the "Cast light" brief in the skill. "Volumetric" tends to paint a
+glow in the air, which lands on the wall as a flat disc.
 
 ## Illustrated: the 8-layer style stack
 

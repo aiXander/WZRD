@@ -101,6 +101,7 @@ const SHELL_COMMANDS = new Set([
   'hub_call',
   'library_dir',
   'library_roots',
+  'library_names',
   'library_record',
   'library_tags',
   'library_items',

@@ -136,6 +136,14 @@ reasoning and each one's measured cost).
 - **Look without the screen:** `uv run scripts/fx_still.py sheet <effect> --frames a.png b.png`,
   and `check` for the black floor and noise sensitivity.
 
+## A keyframe that breathes
+
+One striking image rather than a clip. Ask `nano_banana` for the subject and its light
+with everything else pure black (`#000000`), positions kept from `image_1`; `check_frames`
+shows `haze` if it isn't. Declare `{"name": "image", "type": "image"}` (it takes no
+`f_param` slot), pass `"image": {"clip": "<keyframe>", "placement": "canvas"}`, read it
+with `sample_image(uv)`, and displace or sweep light across it.
+
 ## Staying fast
 
 Cost = pixels shaded × work per pixel, summed over every layer. **The probe judges your
@@ -179,7 +187,7 @@ noise calls per pixel; micro-tuning `sin` and `pow` buys nothing.
 | Many clip reads | There is no previous-pass buffer, so a wide blur means dozens of taps | A few taps; bake big blurs and glows into the clip |
 
 **Bake what needn't be live.** A look too heavy for real time can be rendered ahead
-(`texture_flow`, then `to_hap`); clip + a light effect often beats any heavy shader.
+(`texture_flow`, then `make_playable`); clip + a light effect often beats any heavy shader.
 
 ## Compile traps
 

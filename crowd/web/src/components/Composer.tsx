@@ -4,17 +4,15 @@ import { upload } from "@vercel/blob/client";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { ulid } from "ulid";
 import type { CrowdState, Region } from "@/lib/contract";
-import { randomNickname } from "@/lib/format";
 import { resizeForUpload } from "@/lib/image";
-import { localLastSent, localNickname, saveLocalLastSent, saveLocalNickname } from "@/lib/local-store";
-import { RegionChips } from "./RegionMap";
+import { localLastSent, saveLocalLastSent } from "@/lib/local-store";
 
 function hintFrom(regions: Region[]): string {
-  if (regions.length >= 3) {
-    const [a, b, c] = [regions[0].label, regions[Math.floor(regions.length / 2)].label, regions[regions.length - 1].label];
-    return `The tiger starts at ${a}, walks down to ${b} and jumps to ${c}`;
+  if (regions.length >= 2) {
+    const [from, to] = [regions[0].label, regions[regions.length - 1].label].map((l) => l.toLowerCase());
+    return `A tiger walks from the ${from} to the ${to} and stops to look at us`;
   }
-  return "A tiger walks across the wall and jumps through the door";
+  return "A tiger walks across the wall and stops to look at us";
 }
 
 export interface ComposerHandle {
@@ -25,6 +23,7 @@ export function Composer({
   slug,
   gig,
   regions,
+  name,
   serverNow,
   onSent,
   handleRef,
@@ -32,6 +31,7 @@ export function Composer({
   slug: string;
   gig: CrowdState["gig"];
   regions: Region[];
+  name: string;
   serverNow: () => number;
   onSent: (id: string, preview: string) => void;
   handleRef?: Ref<ComposerHandle>;
@@ -41,18 +41,12 @@ export function Composer({
   const [expanded, setExpanded] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [nickname, setNickname] = useState("");
-  const [editingName, setEditingName] = useState(false);
   const [lastSent, setLastSent] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const saved = localNickname(slug);
-    const name = saved ?? randomNickname();
-    if (!saved) saveLocalNickname(slug, name);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage only exists after hydration
-    setNickname(name);
     setLastSent(localLastSent(slug));
     const reset = () => setLastSent(0);
     window.addEventListener("crowd:cooldown-reset", reset);
@@ -126,7 +120,7 @@ export function Composer({
       const res = await fetch(`/api/g/${slug}/ideas`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: text, images, nickname }),
+        body: JSON.stringify({ prompt: text, images, nickname: name }),
       });
       const body = (await res.json()) as { id?: string; error?: string; retry_after_s?: number };
       if (!res.ok || !body.id) throw new Error(body.error ?? "The idea didn't go through. Send it again.");
@@ -148,126 +142,111 @@ export function Composer({
 
   const sendLabel = progress ?? (cooldownLeft > 0 ? `Next idea in ${cooldownLeft} s` : "Send to the wall");
 
+  const photoButton = (
+    <button
+      type="button"
+      aria-label="Add photos"
+      disabled={files.length >= gig.max_images}
+      onClick={() => picker.current?.click()}
+      className="text-haze active:text-beam flex h-11 w-11 shrink-0 items-center justify-center rounded-lg disabled:opacity-40"
+    >
+      <svg aria-hidden viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M20 13v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h8" />
+        <path d="m3 17 5-5 4 4 3-3 5 5" />
+        <path d="M18.5 3v6M15.5 6h6" />
+      </svg>
+    </button>
+  );
+
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         void send();
       }}
-      className="bg-night border-line sticky bottom-0 z-10 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+      className="bg-night/95 border-line sticky bottom-0 z-10 border-t px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur"
     >
       {error && (
-        <p role="alert" className="text-rose mb-2 text-base">
+        <p role="alert" className="text-rose mb-2 px-1 text-base">
           {error}
         </p>
       )}
 
-      {expanded && (
-        <>
-          {files.length > 0 && (
-            <ul className="mb-2 flex gap-2 overflow-x-auto">
-              {files.map(({ url }) => (
-                <li key={url} className="relative shrink-0">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={url} alt="" className="h-20 w-20 rounded-sm object-cover" />
-                  <button
-                    type="button"
-                    aria-label="Remove this photo"
-                    onClick={() => removeFile(url)}
-                    className="bg-night/90 absolute top-0 right-0 h-8 w-8 rounded-sm text-lg"
-                  >
-                    ×
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="mb-2">
-            <RegionChips regions={regions} onPick={insert} />
-          </div>
-        </>
-      )}
+      <input
+        ref={picker}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        data-testid="photo-input"
+        onChange={(e) => {
+          addFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
 
-      {/* Collapsed: + beside a one-line field. Expanded: field on top, + beside Send, so all of it fits above a phone keyboard. */}
-      <div className={`flex flex-wrap gap-2 ${expanded ? "" : "items-end"}`}>
-        <textarea
-          ref={area}
-          value={text}
-          rows={expanded ? 3 : 1}
-          maxLength={gig.prompt_max + 200}
-          placeholder={expanded ? hintFrom(regions) : "Send the wall an idea"}
-          aria-label="Your idea"
-          onFocus={() => setExpanded(true)}
-          onChange={(e) => setText(e.target.value)}
-          className={`bg-dusk placeholder:text-haze order-2 min-h-12 resize-none rounded-sm px-3 py-3 text-base leading-snug focus:outline-none ${
-            expanded ? "order-1 w-full" : "min-w-0 flex-1"
-          }`}
-        />
-        <button
-          type="button"
-          aria-label="Add photos"
-          disabled={files.length >= gig.max_images}
-          onClick={() => picker.current?.click()}
-          className={`border-line text-stone h-13 w-13 shrink-0 rounded-sm border text-2xl leading-none disabled:opacity-40 ${
-            expanded ? "order-2" : "order-1"
-          }`}
-        >
-          +
-        </button>
-        <input
-          ref={picker}
-          type="file"
-          accept="image/*"
-          multiple
-          hidden
-          data-testid="photo-input"
-          onChange={(e) => {
-            addFiles(e.target.files);
-            e.target.value = "";
-          }}
-        />
+      <div className="bg-dusk border-line focus-within:border-beam/70 rounded-xl border transition-colors">
+        {expanded && files.length > 0 && (
+          <ul className="flex gap-2 overflow-x-auto px-2 pt-2">
+            {files.map(({ url }) => (
+              <li key={url} className="relative shrink-0">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={url} alt="" className="h-20 w-20 rounded-lg object-cover" />
+                <button
+                  type="button"
+                  aria-label="Remove this photo"
+                  onClick={() => removeFile(url)}
+                  className="bg-night/90 absolute top-0 right-0 h-8 w-8 rounded-lg text-lg"
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <div className={expanded ? "" : "flex items-center pl-1"}>
+          {!expanded && photoButton}
+          <textarea
+            ref={area}
+            value={text}
+            rows={expanded ? 3 : 1}
+            maxLength={gig.prompt_max + 200}
+            placeholder={expanded ? hintFrom(regions) : "Send the wall an idea"}
+            aria-label="Your idea"
+            onFocus={() => setExpanded(true)}
+            onChange={(e) => setText(e.target.value)}
+            className={`placeholder:text-haze block min-w-0 resize-none bg-transparent py-3 text-base leading-snug focus:outline-none ${
+              expanded ? "w-full px-3.5" : "flex-1 pr-3 pl-1"
+            }`}
+          />
+        </div>
+
         {expanded && (
-          <button
-            type="submit"
-            disabled={!canSend}
-            className="bg-beam text-night disabled:bg-dusk disabled:text-haze order-3 min-h-13 min-w-0 flex-1 rounded-sm text-lg font-bold"
-          >
-            {sendLabel}
-          </button>
+          <div className="flex min-h-11 items-center gap-1 px-1 pb-1">
+            {photoButton}
+          </div>
         )}
       </div>
 
       {expanded && (
         <>
-          {tooLong && <p className="text-rose mt-2 text-sm">Keep it under {gig.prompt_max} characters.</p>}
-          <div className="text-haze mt-1 flex min-h-10 items-center justify-between gap-3 text-sm">
-            {editingName ? (
-              <input
-                autoFocus
-                value={nickname}
-                maxLength={40}
-                aria-label="Your name on the queue"
-                onChange={(e) => setNickname(e.target.value)}
-                onBlur={() => {
-                  const name = nickname.trim() || randomNickname();
-                  setNickname(name);
-                  saveLocalNickname(slug, name);
-                  setEditingName(false);
-                }}
-                className="bg-dusk text-stone min-h-10 flex-1 rounded-sm px-2 text-base focus:outline-none"
-              />
-            ) : (
-              <button type="button" onClick={() => setEditingName(true)} className="min-h-10 text-left">
-                Sending as <span className="text-stone underline underline-offset-2">{nickname}</span>
-              </button>
-            )}
-            <button type="button" onClick={collapse} className="min-h-10 shrink-0 px-1">
-              Close
+          {tooLong && <p className="text-rose mt-2 px-1 text-sm">Keep it under {gig.prompt_max} characters.</p>}
+          <div className="mt-2 flex gap-2">
+            <button type="submit" disabled={!canSend} className="send-button min-h-13 min-w-0 flex-1 rounded-xl text-lg font-bold">
+              {sendLabel}
+            </button>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={collapse}
+              className="border-line text-haze flex h-13 w-13 shrink-0 items-center justify-center rounded-xl border"
+            >
+              <svg aria-hidden viewBox="0 0 20 20" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m5 8 5 5 5-5" />
+              </svg>
             </button>
           </div>
-          <p className="text-haze text-xs leading-snug">
-            What you send appears on the wall and this page, goes to AI services, and is deleted after 30 days.
-          </p>
         </>
       )}
     </form>

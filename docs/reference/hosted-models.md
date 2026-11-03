@@ -99,6 +99,39 @@ image: $0.034 / $0.050 / $0.113 at 1K / 2K / 4K, plus ~$0.002 per input image;
 a 2-ref 1K `medium` call ≈ $0.045. Batch API is half price (≤24 h) — not
 wired up. Search grounding (`enable_web_search`) works with image output.
 
+**Cast light** (a subject lighting the structure around it; the prompt craft is
+in skill `image-prompting`). Tested on the chateau and kasbah surfaces, 14
+keyframes at 1K, judged after subtraction and through `wzrd/wall_model.py`:
+- A physical light brief (source + depth, what catches it, what blocks it, what
+  stays dark) beats "light spill onto the surrounding surface". The model then
+  throws moulding shadows the right way, including upward from a low source, and
+  stops light at a tower corner. The vague wording gives a round disc. The brief
+  need not be long: since 2026-11-03 the skill asks for one or two physical
+  sentences ("casts natural shadows behind the character and the protruding
+  elements"), since the models handle the rest themselves (Xander's call).
+- Rejected: `surface_lit` as a second reference "for depth". The dark surface alone
+  reads depth as well; of 3 tries, one re-exposed the whole picture (67 % of the
+  frame passed the mask) and one brightened far-off windows.
+- Trap: "the flame is the only light" turns the figure holding it into a black
+  silhouette, which sends no light. Name the holder as brightly lit.
+- Trap: about 1 call in 4 shifts the whole picture's exposure, with or without the lit
+  reference. Subtraction absorbs it: even a keyframe whose plain light reached 64 % of
+  the frame faintly sent light only 0.1-0.8 levels (of 255) off the same keyframe
+  rebuilt on the bare surface.
+- Trap: a prompt that worked can come back with the whole building redrawn (seen
+  once in 20 calls). `shift_px` reads null.
+- Rejected: re-locking keyframes (the bare surface plus only the light a keyframe
+  added) before video. It cleans the frame itself, but subtraction does the same job at
+  the end: the projector light differed by 0.1-0.8 levels out of 255 over 8 keyframes
+  (shifted ones included), and the one clip pair showed nothing better, with more pumping.
+- A building that moved more than about 2 px (0.15 % of the long side) is regenerated:
+  3 px already shows as light along every edge. Warping it back isn't built: none of the
+  20 real keyframes drifted a little (at most 0.17 px, or a whole redraw).
+- `shift_px` skips tiles holding added content, read off the low-frequency difference
+  (a moved building's edges cancel there, added light doesn't). Blanking the content
+  inside tiles was worse (2.5 px off on a true 8), since it invents edges. Worst error
+  now 0.15 px, under pools and opaque figures covering most of the frame.
+
 **Open questions** (not blocking):
 - **Default `thinking_level`:** `medium` won the shootout; `minimal` tied on
   the kasbah case and is ~30 % faster. Flip once Xander has seen more
@@ -118,6 +151,14 @@ wired up. Search grounding (`enable_web_search`) works with image output.
 standard $0.084/s ($0.126/s with audio). **No `FAL_KEY` in `.env` on this
 machine yet** (backlog: own `FAL_KEY`), so the Kling tools fail until one is
 added.
+
+**Cast light on v2.5:** with two keyframes that have it, the pool of light travels
+with the flame on its own, under every wording tried (4 clips, same keyframes).
+Prompts spelling out how the wall brightens added stray light outside the pool: a
+streak in one clip, a 1.6 s ghost of the door in another. Swapping the negative
+prompt's "background change, flicker" for "overall brightness change, exposure
+change, building moving" gave steadier light (frame-to-frame jitter 0.17 vs 0.40)
+with nothing stray, on one clip per wording, so this is a lead rather than a proof.
 
 `kling_v3_image_to_video` only knows 16:9 / 9:16 / 1:1; its `aspect_ratio`
 defaults to the one nearest the start frame (a tall region keyframe stays

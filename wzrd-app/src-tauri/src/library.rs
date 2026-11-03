@@ -14,7 +14,7 @@
 //! (scope: the library home, every root, the projects root — `allow_scope`)
 //! and, for the browser bridge, the devport's `GET /file` (`file_allowed`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
@@ -153,6 +153,57 @@ pub fn list_dir(dir: &str) -> Result<Value, String> {
                 .map(str::to_string)
         });
     Ok(json!({ "dir": dir, "root": root, "dirs": dirs, "items": items, "pending": pending }))
+}
+
+/// Every folder and media file below the library roots, for Studio's search:
+/// `[{root, dirs, files}]` with paths relative to the root (the root itself is
+/// `""` in `dirs`). Read from disk, so a folder never opened is searchable too,
+/// and the same with the hub down. Hidden entries are skipped like in a
+/// listing; symlinked folders are named but not walked (no loops). Roots can
+/// nest: deepest first, so an entry belongs to the root the tree shows it under.
+pub fn names() -> Result<Value, String> {
+    let rs = roots()?;
+    let mut paths: Vec<PathBuf> = rs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.get("path")?.as_str().map(PathBuf::from))
+        .collect();
+    paths.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for root in &paths {
+        if !seen.insert(root.clone()) {
+            continue;
+        }
+        let (mut dirs, mut files) = (vec![String::new()], Vec::new());
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for e in entries.flatten() {
+                let path = e.path();
+                if e.file_name().to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                let Ok(rel) = path.strip_prefix(root) else { continue };
+                let rel = rel.to_string_lossy().into_owned();
+                let Ok(meta) = e.metadata() else { continue };
+                if meta.is_dir() {
+                    if seen.insert(path.clone()) {
+                        dirs.push(rel);
+                        if !e.file_type().is_ok_and(|t| t.is_symlink()) {
+                            stack.push(path);
+                        }
+                    }
+                } else if is_media(&path) {
+                    files.push(rel);
+                }
+            }
+        }
+        out.push(json!({ "root": root.to_string_lossy(), "dirs": dirs, "files": files }));
+    }
+    Ok(Value::Array(out))
 }
 
 /// The library home plus every extra root (L1 `roots` table). Works with no
@@ -363,8 +414,9 @@ pub fn find_files(id: Option<&str>, fp: Option<&str>) -> Result<Vec<Value>, Stri
 /// The newest playable renders made for `project` (D1's incoming strip).
 pub fn recent_for_project(project: &str, limit: u32) -> Result<Vec<Value>, String> {
     let Some(conn) = open_db()? else { return Ok(Vec::new()) };
+    // 'hap': a database the hub hasn't migrated yet (schema v4 renamed the variant).
     let sql = format!(
-        "{ITEM_SELECT} WHERE r.project = ?1 AND f.variant = 'hap' AND f.missing = 0
+        "{ITEM_SELECT} WHERE r.project = ?1 AND f.variant IN ('playable', 'hap') AND f.missing = 0
          ORDER BY f.mtime DESC LIMIT ?2"
     );
     let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
@@ -489,6 +541,13 @@ pub async fn library_dir(dir: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
+pub async fn library_names() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(names)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn library_roots(app: AppHandle) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         allow_scope(&app);
@@ -527,6 +586,7 @@ pub fn devport_dispatch(cmd: &str, a: &Value, app: &AppHandle) -> Option<Result<
             Some(d) => list_dir(&d),
             None => Err("library_dir: missing dir".into()),
         },
+        "library_names" => names(),
         "library_roots" => {
             allow_scope(app);
             roots_for_ui(app)

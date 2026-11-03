@@ -141,8 +141,7 @@ class Conductor:
         if self.kit is None or self.cloud is None or self.store.get("surface_pushed", False):
             return
         try:
-            map_url = await self.cloud.upload_asset(self.gig.slug, Path(self.kit.map_png))
-            await self.cloud.push_gig({"gig": self.gig.slug, "regions": self.kit.regions, "map_url": map_url})
+            await self.cloud.push_surface(self.gig.slug, Path(self.kit.wall_jpg), self.kit.phone_regions)
             self.store.set("surface_pushed", True)
         except (CloudDown, OSError, KeyError) as exc:
             log.info("surface not pushed yet: %s", exc)

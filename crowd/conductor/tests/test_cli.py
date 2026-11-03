@@ -1,10 +1,10 @@
-"""`crowd gig push` and `crowd gig purge` as a person runs them."""
+"""`crowd gig push`, `surface` and `purge` as a person runs them."""
 
 import asyncio
 import subprocess
 import sys
 
-from crowd_conductor.fakes import FakeCloud
+from crowd_conductor.fakes import FakeCloud, write_fixture_show
 
 
 def crowd(env: dict, *args: str) -> subprocess.CompletedProcess:
@@ -37,5 +37,20 @@ async def test_gig_push_publishes_public_and_nothing_else(tmp_path, monkeypatch)
 
         wrong = await asyncio.to_thread(crowd, {**env, "CROWD_CONDUCTOR_TOKEN": "nope"}, "gig", "push", "night")
         assert wrong.returncode != 0
+    finally:
+        await cloud.stop()
+
+
+async def test_gig_surface_publishes_a_shows_wall_without_a_gig_folder(tmp_path):
+    show = write_fixture_show(tmp_path / "show")
+    cloud = FakeCloud()
+    await cloud.start()
+    env = {"PATH": "/usr/bin", "CROWD_GIGS_DIR": str(tmp_path / "gigs"), "CROWD_DATA_ROOT": str(tmp_path / "data"),
+           "CROWD_WEB_URL": cloud.url, "CROWD_CONDUCTOR_TOKEN": cloud.token}
+    try:
+        done = await asyncio.to_thread(crowd, env, "gig", "surface", "night", str(show))
+        assert done.returncode == 0, done.stderr
+        assert cloud.assets == ["wall.jpg"]
+        assert {r["label"] for r in cloud.gig_pushes[0]["regions"]} == {"Left tower", "Clock", "Door", "Right tower"}
     finally:
         await cloud.stop()

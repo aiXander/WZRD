@@ -216,6 +216,11 @@ function MoreLikeThis({ rec }: { rec: RenderRecord }) {
     const src = ((finish ? rec.record.args : rec.job_args ?? rec.record.args) ?? {}) as Record<string, unknown>;
     const { seed: _seed, model: _model, finish_from: _finish, ...args } = src;
     if (rec.tool === 'nano_banana') delete args.num_images;
+    if ('hap' in args) {
+      // A job from before the hap= → playable= rename.
+      args.playable = args.hap;
+      delete args.hap;
+    }
     setBusy(true);
     try {
       const r = await startRender(rec.tool as RenderTool, args, n);
@@ -308,7 +313,7 @@ function MakePlayable({ item }: { item: LibraryItem }) {
       onClick={async () => {
         setBusy(true);
         try {
-          await startRender('to_hap', { video: item.path });
+          await startRender('make_playable', { video: item.path });
           refreshJobs();
         } catch (e) {
           useStore.getState().toast(`Make playable failed: ${e}`, 'bad');

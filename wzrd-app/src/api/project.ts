@@ -66,7 +66,7 @@ export const unpinAsset = (project: string, name: string) =>
 // ---------- any non-render tool, synchronously (G8) ----------
 
 /** Run one MCP tool in the hub and get its JSON result. Render tools
- *  (nano_banana, texture_flow, kling_*, to_hap) go through `startRender`. */
+ *  (nano_banana, texture_flow, kling_*, make_playable) go through `startRender`. */
 export const runTool = <T = Record<string, any>>(tool: string, args: Record<string, unknown>) =>
   hubCall<T>('POST', '/api/tool', { tool, args });
 
@@ -106,6 +106,8 @@ export type ExtractedRegion = {
   area_fraction?: number;
 };
 export type RegionsResult = { regions: ExtractedRegion[]; regions_dir: string; metadata_path: string | null };
+/** `load_pack_regions`: the show's current pack as an editable run. `pack` null = the show has none. */
+export type PackRegions = RegionsResult & { pack: string | null; ids: string[]; labels: string[] };
 /** `edit_regions`: `changed` false = nothing to do (no holes, one piece). */
 export type RegionsEdit = RegionsResult & { changed: boolean };
 /** `preview_fill_holes`: `image` is a data URL cut to the region, additions in white. */

@@ -117,7 +117,7 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
         return;
       }
       // Regions extracted from the old map no longer apply.
-      patchRegions(project, { segmentation: null, result: null, resultKey: null, built: null });
+      patchRegions(project, { segmentation: null, result: null, resultKey: null, built: null, newMap: true });
     }
     nextSetupStep();
   };

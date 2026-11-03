@@ -1,16 +1,17 @@
-// Studio's left column (A2): the library home + extra roots (L1), each a
-// lazily expanded folder tree, "Index this folder" (S3 — a deep index so
-// search sees the whole tree; opening a folder already indexes it), and
+// Studio's left column (A2): a fuzzy search over folder and file names, the
+// library home + extra roots (L1), each a lazily expanded folder tree, "Index
+// this folder" (S3 — a deep index; opening a folder already indexes it), and
 // "+ Add folder…" for a new root indexed in place (S2: never moved). The
 // open folder is always revealed (ancestors expanded, row highlighted and
 // scrolled into view) — the grid's breadcrumb opens folders too.
 
-import { useEffect, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { addRoot, indexFolder, removeRoot, type Root } from '../../api/hub';
+import { addRoot, indexFolder, libraryNames, removeRoot, type Root, type RootNames } from '../../api/hub';
 import { IN_TAURI } from '../../api/transport';
 import { useHub } from '../../state/hub';
-import { loadRoots, openDir, revealInTree, short, toggleTree, useStudio } from '../../state/studio';
+import { prepareEntries, searchLibrary, type LibraryEntry } from '../../state/librarySearch';
+import { loadRoots, openDir, openFile, revealInTree, short, toggleTree, useStudio } from '../../state/studio';
 import { useStore } from '../../state/store';
 import { Modal } from '../../ui/media/Modal';
 import { Btn } from '../../ui/primitives';
@@ -54,11 +55,11 @@ export function FolderTree() {
           + Add folder…
         </Btn>
       </header>
-      <div className="flex-1 min-h-0 overflow-y-auto py-1 text-[12px]">
+      <LibrarySearch roots={roots}>
         {roots.map((r) => (
           <RootRow key={r.path} root={r} onRemoved={reload} />
         ))}
-      </div>
+      </LibrarySearch>
       <footer className="p-2 border-t border-line shrink-0">
         <IndexButton dir={dir} />
       </footer>
@@ -66,8 +67,146 @@ export function FolderTree() {
   );
 }
 
+const rootName = (root: Root) => (root.home ? 'WZRD media' : root.path.split('/').pop() || root.path);
+
+/** Rows drawn per search: the good hits are on top, more only slows typing. */
+const SHOWN_HITS = 200;
+/** Arrow keys walk the hits with the grid + monitor following, once they settle. */
+const ARROW_OPEN_MS = 150;
+
+/** The search box above the tree. With text in it, a ranked flat list of folders
+ *  and files replaces the tree (`children`). A click opens the hit and keeps the
+ *  list, to try several; ↑↓ does the same; Enter opens it and goes back to the
+ *  tree; Esc clears. The names are re-read from disk each time the box takes focus. */
+function LibrarySearch({ roots, children }: { roots: Root[]; children: React.ReactNode }) {
+  const [query, setQuery] = useState('');
+  const [names, setNames] = useState<RootNames[] | null>(null);
+  const [active, setActive] = useState(0);
+  const deferred = useDeferredValue(query);
+  const list = useRef<HTMLDivElement | null>(null);
+  const arrowTimer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(arrowTimer.current), []);
+
+  const entries = useMemo(() => {
+    if (!names) return [];
+    const label = (path: string) => {
+      const root = roots.find((r) => r.path === path);
+      return root ? rootName(root) : path.split('/').pop() || path;
+    };
+    return prepareEntries(names, label);
+  }, [names, roots]);
+  const hits = useMemo(() => searchLibrary(deferred, entries), [deferred, entries]);
+  const shown = hits.slice(0, SHOWN_HITS);
+
+  useEffect(() => setActive(0), [deferred]);
+  useEffect(() => {
+    list.current?.children[active]?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
+
+  const load = () =>
+    libraryNames()
+      .then(setNames)
+      .catch((e) => useStore.getState().toast(`Library search: ${e}`, 'bad'));
+  const open = (entry: LibraryEntry) => (entry.isDir ? openDir(entry.path) : openFile(entry.path));
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      if (query) setQuery('');
+      else e.currentTarget.blur();
+    } else if (e.key === 'Enter') {
+      if (!shown[active]) return;
+      clearTimeout(arrowTimer.current);
+      open(shown[active].entry);
+      setQuery('');
+      e.currentTarget.blur();
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && shown.length) {
+      e.preventDefault();
+      const next = Math.max(0, Math.min(shown.length - 1, active + (e.key === 'ArrowDown' ? 1 : -1)));
+      setActive(next);
+      clearTimeout(arrowTimer.current);
+      arrowTimer.current = setTimeout(() => open(shown[next].entry), ARROW_OPEN_MS);
+    }
+  };
+
+  return (
+    <>
+      <div className="relative p-1.5 border-b border-line shrink-0">
+        <input
+          value={query}
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
+          placeholder="Search folders and files…"
+          aria-label="Search the library"
+          onFocus={load}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={onKeyDown}
+          className="h-6 w-full rounded border border-line bg-panel2 pl-1.5 pr-5 text-[11px] outline-none placeholder:text-fg4 focus:border-line2"
+        />
+        {query && (
+          <button
+            type="button"
+            aria-label="Clear search"
+            title="Clear (Esc)"
+            onClick={() => setQuery('')}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 px-0.5 text-[11px] leading-none text-fg3 hover:text-fg1"
+          >
+            ×
+          </button>
+        )}
+      </div>
+      {!query.trim() ? (
+        <div className="flex-1 min-h-0 overflow-y-auto py-1 text-[12px]">{children}</div>
+      ) : (
+        <div ref={list} className="flex-1 min-h-0 overflow-y-auto py-1 text-[12px]">
+          {shown.map(({ entry }, i) => (
+            <HitRow
+              key={entry.path}
+              entry={entry}
+              active={i === active}
+              onClick={() => {
+                clearTimeout(arrowTimer.current);
+                setActive(i);
+                open(entry);
+              }}
+            />
+          ))}
+          {!shown.length && (
+            <div className="px-3 py-2 text-[11px] text-fg3">{names ? 'Nothing matches' : 'Reading folders…'}</div>
+          )}
+          {hits.length > shown.length && (
+            <div className="px-3 py-2 text-[10px] text-fg3">
+              Best {shown.length} of {hits.length}: type more to narrow it down
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function HitRow({ entry, active, onClick }: { entry: LibraryEntry; active: boolean; onClick: () => void }) {
+  return (
+    <div
+      className={
+        'flex flex-col justify-center h-9 px-3 cursor-pointer ' +
+        (active ? 'bg-raised text-fg' : 'text-fg2 hover:bg-panel2 hover:text-fg')
+      }
+      title={entry.path}
+      onClick={onClick}
+    >
+      <div className="truncate">
+        {entry.isDir && <span className="text-fg3">▸ </span>}
+        {entry.name}
+      </div>
+      {entry.where && <div className="truncate text-[10px] text-fg3">{entry.where}</div>}
+    </div>
+  );
+}
+
 function RootRow({ root, onRemoved }: { root: Root; onRemoved: () => void }) {
-  const name = root.home ? 'WZRD media' : root.path.split('/').pop() || root.path;
+  const name = rootName(root);
   const [removing, setRemoving] = useState(false);
   return (
     <>
@@ -216,7 +355,7 @@ function IndexButton({ dir }: { dir: string | null }) {
       size="sm"
       className="w-full"
       disabled={!dir || hubState !== 'up' || busy}
-      title="Index every media file below this folder (fingerprint, probe, thumbnail) so search sees it"
+      title="Index every media file below this folder (fingerprint, probe, thumbnail)"
       onClick={async () => {
         if (!dir) return;
         setBusy(true);

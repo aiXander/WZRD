@@ -135,7 +135,7 @@ def smooth_clip(
     tmp = dst.with_name(f".{dst.stem}.tmp{dst.suffix}")
     procs: list[subprocess.Popen] = []
     try:
-        # Niced like to_hap: this may run while the engine plays a show.
+        # Niced like make_playable: this may run while the engine plays a show.
         decode = subprocess.Popen(
             ["nice", "-n", "10", "ffmpeg", "-v", "error", "-i", str(source), "-map", "0:V:0", "-an",
              "-vf", "pad=ceil(iw/4)*4:ceil(ih/4)*4:(ow-iw)/2:(oh-ih)/2:black", "-fps_mode", "passthrough",

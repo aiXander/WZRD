@@ -66,6 +66,11 @@ class CloudClient:
                                  files={"file": (path.name, path.read_bytes())})
         return reply["url"]
 
+    async def push_surface(self, slug: str, wall: Path, regions: list[dict]) -> None:
+        """What a phone's wall needs: the clean photo, and each region's name and outline."""
+        map_url = await self.upload_asset(slug, wall)
+        await self.push_gig({"gig": slug, "regions": regions, "map_url": map_url})
+
     async def fetch_image(self, url: str) -> bytes:
         async with self.images.stream("GET", url) as r:
             r.raise_for_status()

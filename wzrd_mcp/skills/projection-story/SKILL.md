@@ -19,8 +19,9 @@ in an output, say so and iterate.
 Inputs are usually (1) a photo of the projection surface and (2) optional
 images of a character / key elements, plus a mood or idea. Read the surface
 first: its features, edges, openings, the large calm areas (textures project
-well there), and what reflects light at all. Propose 2-3 story directions that
-use those features as compositional anchors, and iterate on the narrative.
+well there), and how much light each material returns (skill `image-prompting`).
+Propose 2-3 story directions that use those features as compositional anchors
+and keep the action on the palest materials, and iterate on the narrative.
 
 Lock these in before generating anything — confirm them in one short message:
 
@@ -30,6 +31,7 @@ Lock these in before generating anything — confirm them in one short message:
 | Number of keyframes | 3-5 |
 | Seamless loop? | yes for installations: adds a final segment back to keyframe 1 |
 | The storyline, one line per keyframe | — |
+| Does the subject light the structure? (`image-prompting`, "Cast light") | yes for anything that gives off light; no for a flat, graphic look |
 
 Proceed to generation only when the user says go (or told you to run unattended).
 
@@ -50,10 +52,19 @@ Load skill `image-prompting` before writing the first prompt. Then per keyframe:
 
 - `nano_banana` with `image_urls = [surface, character refs…]`, the locked
   `aspect_ratio`, `num_images=1`.
+- Make the keyframe showing the subject most fully first, then pass it as a reference
+  after the surface, so the others show the same subject.
 - At least 2 variations per keyframe: parallel calls with slightly different
   prompts (≤6 calls in flight at once).
-- `view_media` on the results. Check: background untouched, subject bright and
-  sized for the surface, pose varied, nothing off-canvas that should be there.
+- `check_keyframes(keyframes=[…])` on the results: each one on this wall, for free,
+  before paying for video (`view_media` a keyframe when pose or likeness matters). Check: `issues` empty, subject
+  bright and sized for the surface, whole body in front of pale material (reject a
+  body over a dark roof or foliage, however good it looks), pose varied, nothing
+  off-canvas that should be there. With cast light: the same light colour and
+  reach in every keyframe, written the same way, and only the pool's position
+  changing, because the video model interpolates whatever differs. A keyframe
+  always looks better than the wall will, and the wall numbers are estimates until
+  the show is calibrated, so use them to compare options.
 - Let the user pick (unless told to choose yourself). Regenerate what fails.
 
 Then propose the final ordering as a script: keyframe → what happens → next
@@ -66,17 +77,21 @@ Load skill `video-prompting`. For each consecutive pair (K1→K2, K2→K3, …) 
 the image→video tool (`kling_v25_image_to_video`: `image_url` = start,
 `tail_image_url` = end, `duration="5"`). For a loop, add Kn→K1. Track which
 file is which segment in a small table in your reply — order matters at
-stitching. `view_media` each segment; regenerate any with camera motion or a
-changing background.
+stitching. `view_media` each segment; regenerate any with camera motion, or with
+anything changing beyond the subject and its pool of light.
 
 ## 5. Stitch → projector output → preview
 
 1. `concat_videos(segments in order, seamless_loop=<locked>)`.
-2. `subtract_background_video(video=<stitched>, background_image=<surface>)` →
+2. `subtract_background(media=<stitched>, background=<surface>)` →
    the projector file: only the added light, black elsewhere. Noisy whole-frame
    output means drift in a segment: find it with `view_media`, regenerate it.
-3. Show the user the projector file (path + a `view_media` sheet). To see it
-   on the surface, bind it on design (skill `live-engine`) and `get_preview`.
+3. `simulate_projection(media=<projector file>)` → the same clip on the wall. Show the
+   user both (paths + `view_media` sheets), with any `warnings` from the report. For the
+   engine's own view, bind it on design (skill `live-engine`) and `get_preview`.
+
+4. `check_frames(media=<projector file>)` for flashes and the loop seam, then
+   `make_playable(video=<projector file>)` for the playable `.mov`.
 
 Done when the user has the projector-output video and has approved it. Optional next steps: play it in the live engine (skill
 `live-engine`), or split the surface into regions (skill `region-animation`).

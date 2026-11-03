@@ -410,7 +410,14 @@ the hub's own side (routes, `library.db` schema, jobs) is
   and toggles its children, the arrow only toggles; ✕ on an added root
   removes it after a confirm, none on the home or projects root (the
   shell's `library_roots` flags the latter) — "+ Add folder…" = a new root
-  indexed in place, "Index this folder" = deep index) · `MediaGrid` (a
+  indexed in place, "Index this folder" = deep index; a **search box** on
+  top: with text, a ranked flat list replaces the tree, matcher
+  `state/librarySearch.ts` on `effectSearch.ts`'s scoring, every word must
+  hit the name or a folder above it. It walks the disk (the shell's
+  `library_names`, re-read on each focus), not `library.db`, because
+  `library.db` only knows folders already opened — and works with the hub
+  down. A file hit goes through `openFile`, which waits for the re-list when
+  the file is still indexing and widens a score filter hiding it) · `MediaGrid` (a
   **breadcrumb** header: the part above the folder's library root dimmed,
   every segment from the root down opens that folder; static thumbs,
   score/tag badges + a codec badge on videos only, a dashed tile per file still being indexed, a
@@ -506,7 +513,7 @@ the hub's own side (routes, `library.db` schema, jobs) is
   the hub sends it, else each texture_flow item's record read once and cached
   per render id (`loadBriefs`). Contract: [textureflow.md](textureflow.md). **Make playable** (record footer, or the
   folder's "Make playable (n)" for every video without a playable sibling)
-  queues `to_hap`; the `.mov` lands beside the source, or a matching one already there is used. `+ Deck <name>`
+  queues `make_playable`; the `.mov` lands beside the source, or a matching one already there is used. `+ Deck <name>`
   adds to the open show's active deck (see "Clip decks").
 - **Render queue** (render queue plan, 2026-10-24) — `components/studio/RenderQueue.tsx`
   + `state/renderQueue.ts`, docked under the grid (`Split studio.center`, the grid
@@ -613,7 +620,7 @@ setup**. State: `state/setup.ts` — `openSetup({project?, step?, newShow?})`
 / `closeSetup()`, the wizard's **own `project`** (default = the open show;
 reopening on the same show resumes the last step), and per-show drafts
 (the last surface run + corners + sliders, the segmentation prompt fork +
-settings, the last region extract + typed ids/labels) so jumping between
+settings, the regions on screen + typed ids/labels) so jumping between
 steps loses nothing. It passes its show on every call (a top-level `project` on
 `startRender`, the tool's own `project` arg in `runTool`); the engine keeps
 playing the open show. Steps are chips (✓ = that step's assets are pinned
@@ -639,7 +646,7 @@ warns when a lock-in would ignore tweaks not run yet.
 | Photos | `PhotosStep.tsx` | slots **Lit** / **Ambient**, either alone is enough (a single daylight photo goes in Ambient and gets a crop rectangle in Surface): Finder drop (`useFileDrop`; drops go to the targeted slot, two files = lit + ambient), Choose file…, Newest from Downloads (`import_photos` without paths, count 1), or the `captures/` gallery → `import_photos {conform: false}` + `pinAsset(photo_lit \| photo_ambient)`. **Project white** = `setTestPattern('white')` on the open show's output (hint + display buttons while OUTPUT is off); turned off when the step unmounts (leave the step / close the wizard) |
 | Surface | `SurfaceStep.tsx`, `QuadEditor.tsx` | the photo (`photo_lit`, else `photo_ambient`) in one of two framings: **Find the projector's light** = a free 4-corner quad over the detected throw (18 px grab radius, ⇧ = ¼ speed, a 4× loupe while dragging, arrow keys nudge a clicked corner; corners sent only when moved by hand), or **Crop a rectangle** (`lockAspect`) = a straight rectangle locked to the canvas shape, so nothing stretches — the only framing when just Ambient is pinned, and what a failed detection offers. Both call `rectifySurface`; a crop is plain manual `corners`, so a trial reloads as a crop when its manual corners have straight sides. **The run on screen is the run in use:** a fresh run or a clicked trial pins `surface_lit` + `surface` (+ `surface_ambient`, unpinned if the run has none) and clears Segmentation's picked input. The later steps read the pins, so without this a re-run silently fed them the previous crop; **Lock in this crop** re-pins the run if anything moved those pins, then moves on. **Trials** = `surfaces/` filtered to `*_surface.png`; a click reloads outputs, settings and corners from `libraryRecord(id).record.args` |
 | Segmentation | `SegmentationStep.tsx` | input `AssetPicker` (default `surface_lit`); `useStaleSegmentation` (`common.tsx`) warns here and in Regions when the pinned map's record shows it was rendered from another crop, because its regions won't line up; prompt = a fork of `listPrompts('segmentation', project)` (show scope first, then WZRD), `{n_regions}` from the stepper via `fillPrompt`, Save to project / Save to WZRD (`NamePrompt` → `savePrompt`), Reset; count 1–8, 1K/2K, thinking minimal/medium; estimate + spend-cap confirm exactly like the Render panel; **Generate** → `startRender('nano_banana', {…, aspect_ratio: 'auto', dest: <show>/segmentation}, count)`; a `MediaGallery` of that folder shows the job tiles; click chooses a map (`SegDraft.picked`), **Lock in this map** pins `segmentation` and, if the map changed, drops the old region extract |
-| Regions | `RegionsStep.tsx` | `segmentation` + `surface` pickers, the `extract_color_regions` sliders → `runTool` → an overview (surface + every mask tinted in its colour, hover a card to single one out — canvas compositing only, never `getImageData`: media URLs are another origin, the canvas is tainted) + a card per region (shape swatch, area %, **id** slug-unique, label) → per card **Merge into ▾** (hovering a target singles it out on the overview), **Fill holes** (a popover: **Seal gaps** + **Largest hole** dials, a live `preview_fill_holes` picture of what they add, then Fill), **Split**, **✕**, plus **↶ Undo** (each `runTool('edit_regions', …)`; undo goes back to a snapshot in the draft and calls `restore`; **Extract again** asks a second click once there are edits) → **Build & open** = `runTool('build_layerpack', {masks, mask_ids, surface_image, surface_lit_image, source_capture: photo_lit, tags: {layers: {id: {label}}}, pack_name})`; then `openProject` and the wizard closes. **Build only** keeps the open show on the wall (G1's promise for preparing another show mid-gig); then, or when the scene couldn't take the pack (`note`, shown at the top; opening would show the old pack), the footer button is **Open show** (two clicks) until a region, id, label or pack name changes |
+| Regions | `RegionsStep.tsx` | A show with a pack opens on it: `load_pack_regions` gives its regions, ids and labels as a run, so the cards below work the same and **↶ Back to saved** re-runs it (two clicks). `draft.origin` is what that pack holds: screen = origin means the footer says **No changes to build**, because a rebuild would only add a duplicate pack folder (identity by object: undo gives back the same `result`). A newly pinned map still opens on the saved regions, with Extract again lit (`draft.newMap`). Otherwise: `segmentation` + `surface` pickers, the `extract_color_regions` sliders → `runTool` → an overview (surface + every mask tinted in its colour, hover a card to single one out — canvas compositing only, never `getImageData`: media URLs are another origin, the canvas is tainted) + a card per region (shape swatch, area %, **id** slug-unique, label) → per card **Merge into ▾** (hovering a target singles it out on the overview), **Fill holes** (a popover: **Seal gaps** + **Largest hole** dials, a live `preview_fill_holes` picture of what they add, then Fill), **Split**, **✕**, plus **↶ Undo** (each `runTool('edit_regions', …)`; undo goes back to a snapshot in the draft and calls `restore`; **Extract again** asks a second click once there are edits) → **Build & open** = `runTool('build_pack', {masks, mask_ids, surface_image, surface_lit_image, source_capture: photo_lit, tags: {regions: {id: {label}}}, pack_name})`; then `openProject` and the wizard closes. **Build only** keeps the open show on the wall (G1's promise for preparing another show mid-gig); then, or when the scene couldn't take the pack (`note`, shown at the top; opening would show the old pack), the footer button is **Open show** (two clicks) until a region, id, label or pack name changes |
 
 ## Mechanisms worth knowing
 

@@ -283,7 +283,7 @@ async def kling_v25_image_to_video(
     cfg_scale: float = 0.5,
     region: Optional[str] = None,
     allow_over_cap: bool = False,
-    hap: bool = True,
+    playable: bool = True,
     ctx: Optional[Context] = None,
 ) -> dict:
     """Animate a start frame (optionally into an end frame) as a 5 or 10 s video with Kling v2.5 Turbo Pro via FAL.
@@ -300,7 +300,7 @@ async def kling_v25_image_to_video(
         cfg_scale: Guidance scale 0.0-1.0. Lower = more creative, higher = closer to prompt.
         region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against the open show).
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
-        hap: Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.
+        playable: Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.
     """
     region_info = provenance.region_meta(region) if region else {}
     usd = _kling_v25_estimate({"duration": duration})
@@ -322,7 +322,7 @@ async def kling_v25_image_to_video(
         "kling_v25_image_to_video", endpoint, fal_args, output_type="video",
         response_info={"duration": duration}, ctx=ctx,
     )
-    return await attach_clip(_with_cost(result, usd, endpoint, region_info), "output_video", hap)
+    return await attach_clip(_with_cost(result, usd, endpoint, region_info), "output_video", playable)
 
 
 # ---------------------------------------------------------------------------
@@ -341,7 +341,7 @@ async def kling_v3_image_to_video(
     aspect_ratio: Optional[str] = None,
     region: Optional[str] = None,
     allow_over_cap: bool = False,
-    hap: bool = True,
+    playable: bool = True,
     ctx: Optional[Context] = None,
 ) -> dict:
     """Generate a 3-15 second video from a starting image using Kling v3.0 Standard via FAL.
@@ -360,7 +360,7 @@ async def kling_v3_image_to_video(
         aspect_ratio: "16:9", "9:16" or "1:1". Default: the one nearest the start image's aspect.
         region: Optional target this output is made for: a region id (e.g. "pillar_left") or "group:<group id>" (several regions as one surface). Recorded in the render's record with that target's box (resolved against the open show).
         allow_over_cap: Only after Xander OKs it: run even though it takes the project past its spend cap.
-        hap: Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.
+        playable: Also write the engine-playable clip (DXV) beside the mp4 (`clip` in the result; same render id) — default true.
     """
     region_info = provenance.region_meta(region) if region else {}
     usd = _kling_v3_estimate({"duration": duration, "generate_audio": generate_audio})
@@ -385,4 +385,4 @@ async def kling_v3_image_to_video(
         "kling_v3_image_to_video", endpoint, fal_args, output_type="video",
         response_info={"duration": duration, "aspect_ratio": aspect_ratio}, ctx=ctx,
     )
-    return await attach_clip(_with_cost(result, usd, endpoint, region_info), "output_video", hap)
+    return await attach_clip(_with_cost(result, usd, endpoint, region_info), "output_video", playable)

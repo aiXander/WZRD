@@ -8,7 +8,7 @@ to ensure consistency across AI-generated content.
 from PIL import Image
 import numpy as np
 import subprocess
-from typing import Tuple, Optional, Union
+from typing import Iterator, Tuple, Optional, Union
 from pathlib import Path
 import cv2
 import os
@@ -845,6 +845,28 @@ def frac_to_px(frac: float, ref_dim: int, *, odd: bool = False) -> int:
 
 
 # ---------------------------------------------------------------------------
+# sRGB <-> linear light
+# ---------------------------------------------------------------------------
+_SRGB_DECODE = np.where(
+    (_c := np.arange(256, dtype=np.float64) / 255.0) <= 0.04045, _c / 12.92, ((_c + 0.055) / 1.055) ** 2.4
+).astype(np.float32)
+_ENCODE_SIZE = 4096
+_SRGB_ENCODE = np.clip(np.round(255 * np.where(
+    (_x := np.linspace(0, 1, _ENCODE_SIZE)) <= 0.0031308, _x * 12.92, 1.055 * _x ** (1 / 2.4) - 0.055
+)), 0, 255).astype(np.uint8)
+
+
+def srgb_decode(u8: np.ndarray) -> np.ndarray:
+    """sRGB uint8 → linear float32."""
+    return _SRGB_DECODE[u8]
+
+
+def srgb_encode(linear: np.ndarray) -> np.ndarray:
+    """Linear float (clipped to 0-1) → sRGB uint8."""
+    return _SRGB_ENCODE[np.clip(linear * (_ENCODE_SIZE - 1) + 0.5, 0, _ENCODE_SIZE - 1).astype(np.int32)]
+
+
+# ---------------------------------------------------------------------------
 # Background subtraction primitives
 # ---------------------------------------------------------------------------
 
@@ -904,6 +926,110 @@ def extract_creature(
     creature = boosted * mask[:, :, np.newaxis]
 
     return np.clip(creature, 0, 255).astype(np.uint8)
+
+
+def extract_additive(
+    generated: np.ndarray,
+    background: np.ndarray,
+    mask: np.ndarray,
+    gamma: float = 1.0,
+) -> np.ndarray:
+    """The light that, added to the surface, makes the render: the difference in
+    linear light, where light really adds. Unlike `extract_creature` it never sends
+    the surface's own picture: under a soft glow the render is the wall plus a
+    little light, and only that little light comes out. A bright subject takes no
+    print of the wall either, since a dim wall is tiny next to it in linear light.
+
+    Args:
+        generated: Render frame float32 (HWC, 0-255).
+        background: Surface float32 (HWC, 0-255).
+        mask: Difference mask float32 (HW, 0.0-1.0): what cuts model noise.
+        gamma: Gamma correction on the result (1.0 = the exact light).
+
+    Returns:
+        The light as sRGB uint8 (HWC).
+    """
+    def linear(arr: np.ndarray) -> np.ndarray:
+        return srgb_decode(np.clip(arr + 0.5, 0, 255).astype(np.uint8))
+
+    light = srgb_encode(np.maximum(linear(generated) - linear(background), 0.0) * mask[:, :, np.newaxis])
+    if gamma == 1.0:
+        return light
+    return np.clip(np.power(light / 255.0, gamma) * 255.0, 0, 255).astype(np.uint8)
+
+
+# ---------------------------------------------------------------------------
+# Video files: what a path is, its metadata, its frames
+# ---------------------------------------------------------------------------
+
+VIDEO_EXTS = {'.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v', '.gif'}
+
+
+def is_video(path: Union[str, Path]) -> bool:
+    return Path(path).suffix.lower() in VIDEO_EXTS
+
+
+def get_video_info(video_path: Union[str, Path]) -> Tuple[int, int, float, Optional[int]]:
+    """(width, height, fps, frame_count) via ffprobe; frame_count may be None."""
+    cmd = [
+        'ffprobe', '-v', 'error',
+        '-select_streams', 'v:0',
+        '-show_entries', 'stream=width,height,r_frame_rate,nb_frames',
+        '-of', 'csv=p=0',
+        str(video_path),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    parts = result.stdout.strip().split(',')
+    width, height = int(parts[0]), int(parts[1])
+    fps_num, fps_den = map(int, parts[2].split('/'))
+    fps = fps_num / fps_den
+    try:
+        frame_count = int(parts[3])
+    except (ValueError, IndexError):
+        frame_count = None
+    return width, height, fps, frame_count
+
+
+def iter_video_frames(
+    video_path: Union[str, Path],
+    target_size: Optional[Tuple[int, int]] = None,
+) -> Iterator[Tuple[int, np.ndarray]]:
+    """Stream (frame_number from 1, RGB uint8 frame) through an ffmpeg pipe,
+    resized to *target_size* (width, height) when given."""
+    width, height, _, _ = get_video_info(video_path)
+    cmd = ['ffmpeg', '-i', str(video_path), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-v', 'error', '-']
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    frame_size = width * height * 3
+    frame_num = 0
+    try:
+        while True:
+            raw_frame = process.stdout.read(frame_size)
+            if len(raw_frame) < frame_size:
+                break
+            frame_num += 1
+            frame_arr = np.frombuffer(raw_frame, dtype=np.uint8).reshape((height, width, 3))
+            if target_size and (width, height) != target_size:
+                frame_arr = cv2.resize(frame_arr, target_size, interpolation=cv2.INTER_LANCZOS4)
+            yield frame_num, frame_arr
+    finally:
+        process.stdout.close()
+        process.wait()
+
+
+def iter_video_frames_batched(
+    video_path: Union[str, Path],
+    batch_size: int = 16,
+    target_size: Optional[Tuple[int, int]] = None,
+) -> Iterator[list]:
+    """`iter_video_frames` in lists of up to *batch_size*."""
+    batch = []
+    for item in iter_video_frames(video_path, target_size):
+        batch.append(item)
+        if len(batch) >= batch_size:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
 
 
 # ---------------------------------------------------------------------------

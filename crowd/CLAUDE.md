@@ -38,6 +38,7 @@ export CROWD_WEB_URL=https://wzrd-crowd.vercel.app
 export CROWD_CONDUCTOR_TOKEN=$(grep '^CROWD_CONDUCTOR_TOKEN=' ../web/.env.local | cut -d= -f2- | tr -d '"')
 uv run crowd conduct <slug>              # Console at http://127.0.0.1:8790
 uv run crowd gig push <slug>             # publish gig.yaml's public: section, no redeploy
+uv run crowd gig surface <slug> <show dir>   # the wall photo + regions on the phones, before the Conductor runs
 uv run crowd gig purge <slug>            # delete the gig's blobs and rows
 uv run python scripts/console_dev.py --port 8791   # the Console on fakes
 uv run python ../../scripts/perf_lock.py run --label "crowd engine" -- uv run python scripts/real_engine_check.py

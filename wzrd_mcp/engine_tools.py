@@ -492,8 +492,8 @@ def _render_clips(scene_dir: Optional[str], depth: str) -> str:
         return "clips: none (no scene dir)"
     clips = _show_clips(scene_dir)
     if not clips:
-        return ("clips: none made for this show yet (render with hap=true, or "
-                "to_hap an existing video)")
+        return ("clips: none made for this show yet (render with playable=true, or "
+                "make_playable an existing video)")
     limit = None if depth == "full" else 12
     lines = [f"clips ({len(clips)} made for this show, newest first; use the path as image.clip):"]
     for path, region, _ in clips[:limit]:

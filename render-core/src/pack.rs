@@ -821,7 +821,7 @@ fn geom_from_mask(mask: &[u8], width: u32, height: u32) -> RegionGeom {
 pub const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// Merge one mask slice into `coverage` (see [`LoadedPack::coverage`]).
-fn add_coverage(coverage: &mut [u8], mask: &[u8], width: usize, height: usize) {
+pub(crate) fn add_coverage(coverage: &mut [u8], mask: &[u8], width: usize, height: usize) {
     for (i, cell) in coverage.iter_mut().enumerate() {
         let x = (i % COVERAGE_GRID) * width / COVERAGE_GRID;
         let y = (i / COVERAGE_GRID) * height / COVERAGE_GRID;

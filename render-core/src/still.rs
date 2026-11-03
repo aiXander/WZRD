@@ -58,6 +58,11 @@ pub struct StillArgs {
     /// Where the stills and `still.json` go; created if missing.
     #[arg(long)]
     pub out: PathBuf,
+    /// How much of the wall model to show: 0 = what the projector is sent, 1 = what
+    /// the audience sees (the same physics as `--simulate`). Default: the Design
+    /// room's, so a still looks like the operator's monitor.
+    #[arg(long, default_value_t = 0.5)]
+    pub surface: f32,
 }
 
 /// Never faster: this may run beside a projector, and it shares that GPU.
@@ -73,8 +78,6 @@ const SNAPSHOT_WAIT: Duration = Duration::from_secs(10);
 /// Before the cost window: the GPU downclocks while the clock is held.
 const COST_WARMUP_FRAMES: usize = 30;
 const COST_FRAMES: usize = 90;
-/// The Design room's default, so a still looks like the operator's monitor.
-const SURFACE_AMOUNT: f32 = 0.5;
 /// The layers-heavy bench pin and the probe's worst case: every band at 1, onsets
 /// at 8 Hz. On for the stills too, so a reactive layer shows up rather than sitting
 /// dark, and one run has one audio state.
@@ -205,7 +208,7 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
     let (width, height) = core.composite_size();
     core.init_gpu_offscreen(width, height, None)?;
     core.attach_preview_offscreen(width, height)?;
-    core.set_preview_params(PreviewParams { surface: Some(SURFACE_AMOUNT), ..Default::default() });
+    core.set_preview_params(PreviewParams { surface: Some(args.surface), ..Default::default() });
     core.set_preview_visible(true);
 
     let plan = core.live_plan().ok_or_else(|| anyhow!("the scene's plan failed to build (see the log)"))?;

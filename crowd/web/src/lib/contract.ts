@@ -28,6 +28,10 @@ export interface Region {
   id: string;
   label: string;
   group?: string | null;
+  /** SVG path of its outline on `map_url`, 0-1000 on both axes. Regions come biggest first, so small ones stack on top. */
+  shape?: string;
+  /** Where its name sits, on the same axes. */
+  at?: [number, number];
 }
 
 export interface WallNow {

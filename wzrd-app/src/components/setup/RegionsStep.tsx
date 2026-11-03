@@ -7,12 +7,14 @@
 // another, fill holes, split into pieces, remove. Each edit makes new files, so
 // undo just goes back to the previous result.
 //
-// The last extract per show is kept in state/setup.ts, so jumping between
-// steps doesn't lose ids and labels you typed.
+// A show that already has a pack opens on that pack's regions, ids and labels
+// (`load_pack_regions`), editable like a fresh extract; Extract again starts
+// over and Back to saved returns. What's on screen is kept per show in
+// state/setup.ts, so jumping between steps doesn't lose ids and labels you typed.
 
 import { useEffect, useRef, useState } from 'react';
 import { mediaUrl } from '../../api/hub';
-import { runTool, type ExtractedRegion, type FillPreview, type FillSettings, type ProjectInfo, type RegionsEdit, type RegionsResult } from '../../api/project';
+import { runTool, type ExtractedRegion, type FillPreview, type FillSettings, type PackRegions, type ProjectInfo, type RegionsEdit, type RegionsResult } from '../../api/project';
 import { openProject } from '../../state/actions';
 import { showName } from '../../state/hub';
 import { refreshProjectInfo } from '../../state/projectAssets';
@@ -30,7 +32,7 @@ import { useStore } from '../../state/store';
 import { Popover } from '../../ui/Popover';
 import { Btn } from '../../ui/primitives';
 import { AssetPicker } from '../../ui/media/AssetPicker';
-import { Field, Img, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, StepBody, StepCommit, tweakKey, useStaleSegmentation } from './common';
+import { Field, Img, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, Spinner, StepBody, StepCommit, baseName, tweakKey, useStaleSegmentation } from './common';
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const FALLBACK = ['#ff4a52', '#3cc8ff', '#3ee08f', '#ffb02e', '#b48cff', '#ff7ad9', '#7af0ff', '#d4ff4a'];
@@ -41,11 +43,13 @@ const holeCapFraction = (t: number) => (t >= HOLE_CAP_MAX ? null : 1e-5 * 10 ** 
 export function RegionsStep({ info }: { info: ProjectInfo }) {
   const project = info.project;
   const d = useSetup((s) => regionsDraft(s, project));
-  const [busy, setBusy] = useState<'extract' | 'edit' | 'build' | 'open' | null>(null);
+  const [busy, setBusy] = useState<'load' | 'extract' | 'edit' | 'build' | 'open' | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [armOpen, setArmOpen] = useState(false);
   const [armExtract, setArmExtract] = useState(false);
+  const [armBack, setArmBack] = useState(false);
+  const triedLoad = useRef(false);
   const set = (p: Parameters<typeof patchRegions>[1]) => patchRegions(project, p);
   const setS = (p: Partial<RegionsSettings>) => set({ settings: { ...d.settings, ...p } });
 
@@ -56,11 +60,61 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
   const regions = d.result?.regions ?? [];
   const inputsKey = tweakKey(d.settings, seg, surface);
   const tweaked = !!d.result && !!d.resultKey && d.resultKey !== inputsKey;
+  const origin = d.origin;
+  // The screen is what the pack holds. Undo gives back the same result object.
+  const unchanged =
+    !!origin &&
+    d.result === origin.result &&
+    surface === origin.surface &&
+    d.packName === origin.packName &&
+    tweakKey(d.ids, d.labels) === tweakKey(origin.ids, origin.labels);
+
+  const loadSaved = async () => {
+    setBusy('load');
+    setErr(null);
+    setArmBack(false);
+    setArmExtract(false);
+    try {
+      const { pack, ids, labels, ...result } = await runTool<PackRegions>('load_pack_regions', {
+        ...(seg ? { segmentation: seg } : {}),
+        project,
+      });
+      if (!pack) return;
+      set({
+        result,
+        origin: { pack, result, ids, labels, surface, packName: '' },
+        undo: [],
+        resultKey: inputsKey,
+        ids,
+        labels,
+        packName: '',
+        built: null,
+      });
+      setHover(null);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    if (d.result || !info.has_scene || triedLoad.current) return;
+    triedLoad.current = true;
+    void loadSaved();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [d.result, info.has_scene]);
+
+  const backToSaved = () => {
+    if (!armBack) return setArmBack(true);
+    void loadSaved();
+  };
 
   const extract = async () => {
     if (!seg) return;
     if (d.undo.length && !armExtract) return setArmExtract(true);
     setArmExtract(false);
+    setArmBack(false);
     setBusy('extract');
     setErr(null);
     try {
@@ -76,6 +130,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
         result: r,
         undo: [],
         resultKey: inputsKey,
+        newMap: false,
         ids: keep ? d.ids : r.regions.map((_, i) => `region_${i + 1}`),
         labels: keep ? d.labels : r.regions.map(() => ''),
         built: null,
@@ -202,7 +257,11 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
         ...(packName ? { pack_name: packName } : {}),
         project,
       });
-      set({ built: { pack_dir: r.pack_dir, region_count: r.region_count, note: r.note, scene_json: r.scene_json } });
+      set({
+        built: { pack_dir: r.pack_dir, region_count: r.region_count, note: r.note, scene_json: r.scene_json },
+        // With a note the scene stayed on its old pack, so that one is still the saved one.
+        ...(r.note ? {} : { origin: { pack: baseName(r.pack_dir), result: d.result, ids: d.ids, labels: d.labels, surface, packName: d.packName } }),
+      });
       await refreshProjectInfo(project);
       useStore.getState().toast(`Built a ${r.region_count}-region pack`, 'ok');
       // With a note the scene couldn't take the pack: opening would show the old one.
@@ -246,10 +305,14 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
               busy={busy === 'build' || busy === 'open'}
               busyLabel={busy === 'open' ? 'Opening…' : 'Building…'}
               blocked={
-                busy === 'extract'
+                busy === 'load'
+                  ? 'Loading the saved regions…'
+                  : busy === 'extract'
                   ? 'Extracting…'
                   : busy === 'edit'
                   ? 'Editing regions…'
+                  : unchanged
+                  ? 'No changes to build'
                   : !d.result
                   ? seg
                     ? '↻ Extract the regions first (right panel)'
@@ -267,7 +330,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                     size="lg"
                     tone="ghost"
                     className="shrink-0"
-                    disabled={!d.result || !idsOk || !!busy}
+                    disabled={!d.result || !idsOk || !!busy || unchanged}
                     title="Build the pack and keep the open show on the wall"
                     onClick={() => build(false)}
                   >
@@ -282,12 +345,39 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
           {err && <Note tone="bad">{err}</Note>}
           {d.built?.note && <Note tone="warn">{d.built.note}</Note>}
           {!d.result ? (
-            <Note>
-              {seg ? '↻ Extract regions in the right panel splits the map into one mask per colour.' : 'Pin a segmentation map in the previous step (or pick one in the right panel).'}
-            </Note>
+            busy === 'load' ? (
+              <Note>
+                <span className="flex items-center gap-2">
+                  <Spinner /> Loading the saved regions…
+                </span>
+              </Note>
+            ) : (
+              <Note>
+                {seg ? '↻ Extract regions in the right panel splits the map into one mask per colour.' : 'Pin a segmentation map in the previous step (or pick one in the right panel).'}
+              </Note>
+            )
           ) : (
             <>
-              <SectionTitle right={<span className="text-[10px] text-fg3">{regions.length} regions · {d.result.regions_dir}</span>}>
+              {unchanged ? (
+                <Note>
+                  These are the saved regions of pack <b className="text-fg">{origin!.pack}</b>.{' '}
+                  {d.newMap ? 'They come from the previous map: ↻ Extract again to use the new one.' : 'Edit them below, or ↻ Extract again to start over from the map.'}
+                </Note>
+              ) : (
+                info.has_scene && (
+                  <Note tone="warn">
+                    <span className="flex items-center gap-3">
+                      <span className="flex-1 min-w-0">
+                        Not in the show yet: it still uses {origin ? <>pack <b>{origin.pack}</b></> : 'its saved pack'}. Build to apply these changes.
+                      </span>
+                      <Btn size="xs" tone={armBack ? 'amber' : 'solid'} active={armBack} className="shrink-0" disabled={!!busy} onClick={backToSaved}>
+                        {armBack ? 'Click again: drops these changes' : '↶ Back to saved'}
+                      </Btn>
+                    </span>
+                  </Note>
+                )
+              )}
+              <SectionTitle right={<span className="text-[10px] text-fg3" title={d.result.regions_dir}>{regions.length} regions</span>}>
                 Overview
               </SectionTitle>
               <Overview surface={surface} regions={d.result} hover={hover} />
@@ -410,7 +500,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
           label={armExtract ? `Click again: drops your ${d.undo.length} edit${d.undo.length > 1 ? 's' : ''}` : d.result ? 'Extract again' : 'Extract regions'}
           busy={busy === 'extract'}
           busyLabel="Extracting…"
-          highlight={!d.result || tweaked}
+          highlight={(!d.result && busy !== 'load') || tweaked || d.newMap}
           disabled={!seg || !!busy}
           onClick={extract}
         />

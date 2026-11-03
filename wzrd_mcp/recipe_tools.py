@@ -49,9 +49,10 @@ PREVIEW = "preview.jpg"
 STYLE_MAX_SIDE = 768  # IP-Adapter's CLIP sees 224 px; 768 keeps detail for a human eye
 PREVIEW_WIDTH = 640
 
-#: Not part of a look: media, the target's frame, the dice, and WZRD-local args.
+#: Not part of a look: media, the target's frame, the dice, and WZRD-local args
+#: ("hap" = `playable` in calls made before its rename).
 _TARGET_ARGS = {"images", "control_input", "diffusion_mask", "width", "height", "seed",
-                "region", "allow_over_cap", "hap", "recipe", "model"}
+                "region", "allow_over_cap", "playable", "hap", "recipe", "model"}
 
 
 def recipes_root() -> Path:
@@ -168,7 +169,7 @@ def _master_path(render_id: str, fallback: Path) -> Path:
 def _render_sidecar(clip: Path) -> tuple[Path, dict]:
     """(rendered video, its texture_flow record), following `parent` links
     from *clip*. A HAP shares its mp4's render id, so it resolves directly;
-    legacy sidecar chains (a to_hap .mov → its mp4) still work."""
+    legacy sidecar chains (a make_playable .mov → its mp4) still work."""
     if clip.name.endswith(THUMB_SUFFIX):
         stem = clip.name[: -len(THUMB_SUFFIX)]
         candidates = [clip.with_name(stem + ext) for ext in (".mp4", ".mov")]

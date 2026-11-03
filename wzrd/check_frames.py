@@ -17,8 +17,9 @@ an agent spends attention on it:
 - **lit** — share of the frame carrying real light (informational).
 - **shift** — a still (or a video's first/last frame) against the surface
   it was made on: residual misalignment in px, from an affine fit to tile
-  phase correlations. Fails above ``shift_tolerance`` of the long side
-  (0.1 % ≈ 1.4 px at 1376 — the measured drift was 0.78 %).
+  phase correlations, ignoring where the render added a subject or light.
+  Fails above ``shift_tolerance`` of the long side (0.15 % ≈ 2 px at 1376: 3 px
+  already shows on a wall; the worst drift measured was 0.78 %).
 
 Usage::
 
@@ -38,12 +39,9 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .subtract_video import get_video_info
-from .utils import align_to_reference
+from .utils import align_to_reference, get_video_info, is_video
 
 PathLike = Union[str, Path]
-
-VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"}
 
 # Defaults (each overridable per call)
 ANALYSIS_WIDTH = 160          # frames are judged downscaled to this width
@@ -54,7 +52,12 @@ MAX_FLASHES_PER_S = 3.0
 SEAM_PASS, SEAM_WARN = 3.0, 6.0
 HAZE_FLOOR_WARN = 10          # p10 luma (0-255) above this = lifted black
 LIT_THRESHOLD = 40            # luma above this counts as lit
-SHIFT_TOLERANCE = 0.001       # fraction of the long side
+SHIFT_TOLERANCE = 0.00145     # fraction of the long side: 2.0 px at 1376; 3 px already shows on a wall
+LIGHT_DIFF = 10.0             # low-frequency luma difference (0-255) that counts as added content, not drift
+LIGHT_SIGMA = 0.02            # its blur, as a fraction of the long side
+SHIFT_TILES = 8               # per side
+TILE_MAX_COVERED = 0.15       # a tile with more added content than this sits out...
+SHIFT_MIN_TILES = 16          # ...while at least this many remain
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -168,25 +171,47 @@ def _grad(im: Image.Image) -> np.ndarray:
     return m / (m.max() + 1e-6)
 
 
-def shift_px(still: Image.Image, surface: Image.Image, tiles: int = 4) -> Optional[float]:
-    """Residual misalignment (max corner displacement, px) of *still* on *surface*.
+def added_content(still: Image.Image, surface: Image.Image) -> np.ndarray:
+    """Where the render holds a subject, its light or its shadow: the low-frequency
+    difference from the surface. Blurring is what separates this from drift: a moved
+    building's edges differ both ways and cancel, added light only goes one way."""
+    a = np.asarray(still.convert("L"), np.float32)
+    b = np.asarray(surface.convert("L"), np.float32)
+    diff = a - b
+    diff -= np.median(diff)  # a re-exposed picture isn't content
+    sigma = LIGHT_SIGMA * max(a.shape)
+    mask = (np.abs(cv2.GaussianBlur(diff, (0, 0), sigma)) > LIGHT_DIFF).astype(np.uint8)
+    grow = int(sigma) * 2 + 1
+    return cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (grow, grow))) > 0
+
+
+def shift_px(still: Image.Image, surface: Image.Image, tiles: int = SHIFT_TILES) -> Optional[float]:
+    """Residual misalignment (max corner displacement, px) of the building in *still*
+    against *surface*, measured only where nothing was added.
 
     The still is first mapped into the surface frame exactly as the pipeline
-    does (`align_to_reference`, uncrop — never a stretch), then each tile's
-    translation is measured by phase correlation and an affine is fitted.
-    Tiles where the model added content (low correlation) drop out. None
-    when too few tiles agree to say anything.
+    does (`align_to_reference`, uncrop — never a stretch). Each tile's translation
+    is measured by phase correlation and an affine is fitted. Tiles holding added
+    content sit out, or if too few are left (a wall lit nearly everywhere), only the
+    worst of them; blanking the content inside a tile instead invents edges that
+    pull the reading (off by 2.5 px on a true 8). Low-correlation tiles drop out too.
+    None when too few tiles agree to say anything.
     """
     still = align_to_reference(still.convert("RGB"), surface.convert("RGB"))[0]
     t, i = _grad(surface), _grad(still)
+    content = added_content(still, surface)
     h, w = t.shape
     th, tw = h // tiles, w // tiles
     hann = cv2.createHanningWindow((tw, th), cv2.CV_32F)
     src, dst = [], []
+    covered = np.array([[content[r * th:(r + 1) * th, c * tw:(c + 1) * tw].mean() for c in range(tiles)] for r in range(tiles)])
+    limit = max(TILE_MAX_COVERED, np.sort(covered, axis=None)[min(SHIFT_MIN_TILES, covered.size) - 1])
     for r in range(tiles):
         for c in range(tiles):
             a = t[r * th:(r + 1) * th, c * tw:(c + 1) * tw]
             b = i[r * th:(r + 1) * th, c * tw:(c + 1) * tw]
+            if covered[r, c] > limit:
+                continue
             (dx, dy), resp = cv2.phaseCorrelate(a, b, hann)
             if resp < 0.05 or abs(dx) > tw / 4 or abs(dy) > th / 4:
                 continue
@@ -236,7 +261,7 @@ def check_frames(
     """
     media = Path(media)
     checks: Dict[str, Dict] = {}
-    if media.suffix.lower() in VIDEO_EXTS:
+    if is_video(media):
         frames, fps = _video_frames(media)
         if len(frames) < 2:
             raise ValueError(f"{media} has fewer than two frames")

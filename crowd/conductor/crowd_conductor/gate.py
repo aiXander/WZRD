@@ -128,13 +128,13 @@ def asset_problem(clip: object, piece_dir: Path) -> str | None:
             return f"{clip}: not a readable image ({exc})"
         return None
     if ext != ".mov":
-        return f"{clip}: not playable. `clip` takes a HAP or DXV .mov (to_hap makes one) or a .png / .jpg"
+        return f"{clip}: not playable. `clip` takes a HAP or DXV .mov (make_playable makes one) or a .png / .jpg"
     try:
         codecs = mov_codecs(path)
     except OSError as exc:
         return f"{clip}: unreadable ({exc})"
     if not codecs & PLAYABLE_CODECS:
-        return f"{clip}: not a HAP or DXV clip. to_hap makes one"
+        return f"{clip}: not a HAP or DXV clip. make_playable makes one"
     return None
 
 

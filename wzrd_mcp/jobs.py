@@ -48,7 +48,7 @@ SIZE_ARGS = {
     "nano_banana": ("resolution", "num_images", "thinking_level"),
     "kling_v25_image_to_video": ("duration",),
     "kling_v3_image_to_video": ("duration", "generate_audio"),
-    "to_hap": ("codec",),
+    "make_playable": ("codec",),
     "smooth_clip": ("factor",),
 }
 

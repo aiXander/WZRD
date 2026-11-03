@@ -944,6 +944,68 @@ def edit_regions(
     return regions, True
 
 
+# The swatch of a saved region when the segmentation map can't say (no map, or black under it).
+PACK_FALLBACK_COLORS = ("ff4a52", "3cc8ff", "3ee08f", "ffb02e", "b48cff", "ff7ad9", "7af0ff", "d4ff4a")
+
+
+def _color_under(mask: np.ndarray, color_map: Optional[np.ndarray]) -> Optional[str]:
+    """The map's most common colour under *mask* as hex; None if there's only black there."""
+    if color_map is None:
+        return None
+    px = color_map[mask > 0]
+    px = px[px.max(axis=1) > 40]
+    if not len(px):
+        return None
+    bins = (px >> 4).astype(np.int32) @ np.array([1, 16, 256])
+    values, counts = np.unique(bins, return_counts=True)
+    b, g, r = px[bins == values[counts.argmax()]].mean(axis=0).astype(int)
+    return f"{r:02x}{g:02x}{b:02x}"
+
+
+def regions_from_pack(
+    pack_dir: Union[str, Path],
+    regions: List[Dict],
+    output_dir: Union[str, Path],
+    surface: Optional[Union[str, Path]] = None,
+    segmentation: Optional[Union[str, Path]] = None,
+) -> Tuple[List[Dict], List[str]]:
+    """Turn a built pack's *regions* (its manifest entries) back into a run in
+    *output_dir*, so `edit_regions` and `build_pack` work on it as on a fresh
+    extract. Returns (islands.json entries, their region ids).
+
+    The pack is untouched. Its masks were feathered on build, so they're
+    thresholded back to hard edges (a rebuild feathers once, not once more). A
+    region keeps the pack's `source_box`, so its clips still fit a rebuild. The
+    pack doesn't store colours: *segmentation* supplies them, else a fixed palette.
+    """
+    pack_dir, output_dir = Path(pack_dir), Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    surface_img = cv2.imread(str(surface), cv2.IMREAD_COLOR) if surface else None
+    color_map = cv2.imread(str(segmentation), cv2.IMREAD_COLOR) if segmentation else None
+
+    entries: List[Dict] = []
+    ids: List[str] = []
+    size: Tuple[int, int] = (0, 0)
+    for region in regions:
+        mask = _load_mask(pack_dir, region["mask"])
+        if not mask.any():
+            continue
+        size = (mask.shape[1], mask.shape[0])
+        if color_map is not None and color_map.shape[:2] != mask.shape[:2]:
+            color_map = uncrop_array_to_size(color_map, size)
+        color = _color_under(mask, color_map) or PACK_FALLBACK_COLORS[len(entries) % len(PACK_FALLBACK_COLORS)]
+        entry = _write_region(mask, len(entries) + 1, color, output_dir, surface_img, 512, True)
+        box = region.get("source_box")
+        if box:
+            entry["source_box"] = {"x": box[0], "y": box[1], "width": box[2] - box[0], "height": box[3] - box[1]}
+        entries.append(entry)
+        ids.append(region["id"])
+
+    with open(output_dir / "islands.json", "w") as f:
+        json.dump({"source_resolution": list(size), "regions": entries}, f, indent=2)
+    return entries, ids
+
+
 def reassemble_regions(
     metadata_path: Union[str, Path],
     processed_dir: Optional[Union[str, Path]] = None,

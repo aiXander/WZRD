@@ -1,0 +1,71 @@
+# The wall model: from a render, to projector light, to what the audience sees
+
+Two steps every generated picture goes through. `subtract_background` turns a render of the surface into the light the projector sends. `simulate_projection` predicts how that light looks on the real wall: its materials return different amounts and colours, some of it lands nowhere, and the room adds its own light. Both take a still, a video or a list, so an agent can judge keyframes for free before paying for video, and judge a finished clip without an engine.
+
+## Where the code lives
+
+- `render-core/src/shaders/wall_model.wgsl`: **the physics, its only definition.** Change it here and the Design room, `--still` and `simulate_projection` all change. Rebuild for the tool to see it (`cargo build --release`; the reply's `notes` say when the binary is older than the shader).
+- `render-core/src/wall_model.rs`: `Calibration` (the dials, their defaults and limits), `<show>/wall_model.json`, region gains.
+- `render-core/src/simulate.rs` + `shaders/wall_simulate.wgsl`: `render-core --simulate`, the shader over frames from stdin. Its wire format is in the module doc.
+- `wzrd/wall_model.py`: everything that isn't physics. Runs the binary (`WZRD_RENDER_CORE`, else the release build), fits photos and masks to the frame, places a clip, writes the report and the comparison sheet.
+- `wzrd/subtract.py`: one pipeline for stills and video; `subtract_media` is the entry point.
+- `wzrd_mcp/light_tools.py`: both MCP tools, which surface photos and region masks a show offers, saving calibration.
+
+`check_keyframes` is the everyday entry point for keyframes: both steps plus misalignment, in one call. Rejected: re-locking a keyframe (rebuilding it as the surface plus only its added light) before video. Subtraction already does the same, so it changed the projector light by 0.1-0.8 levels out of 255 on 8 keyframes; evidence in [hosted-models.md](hosted-models.md).
+
+## The physics
+
+Per pixel and channel, in linear light, at `amount` 1 (the shader's header has the full account):
+
+    reflected = albedo × sent × projector_gain × projector_white
+    seen      = roll_off((albedo × black_level × gain × white + reflected + room) × exposure)
+
+Which photo does which job, and why:
+
+| Photo | Job | Note |
+|---|---|---|
+| `surface_lit` | albedo | Divided by its mean luminance *under the regions*, so a typical patch returns light 1:1. A whole-frame mean is ruled by a daylit sky (kasbah: 0.24 against 0.08 on the wall). |
+| `surface` (dark) | room light | Histogram-processed, not a measurement: the albedo only as a last resort. |
+| `surface_ambient` | albedo if there's no lit photo | |
+
+Any one alone works in `--simulate` (`albedo_from` and `room_from` in the reply). With no dark photo, the room is the albedo photo ÷ 20 (kasbah's lit crop is 20–33× its dark one).
+
+## Why the engine owns it
+
+The Design room needs this physics every frame on the GPU, where Python can't run, and Python can call the engine. So there is one WGSL function, and the offline tool is a separate windowless process running it: no app needed, can't stall a running show (it shares the GPU, so it runs under `nice`). Rejected: a Python copy kept in step by a test, which was the first version. A test can pin constants but not a changed formula.
+
+`amount` is the one thing that differs between views, and it is a view setting, not physics: the Design room's surface slider defaults to 0.5 (so does `--still`, `--surface` overrides), the tool always runs at 1.
+
+## The dials
+
+All in `Calibration`, documented there: gain, room level, exposure, albedo cap, projector gamma + white, black level, reflectance contrast, `region_gain`. **None has been measured;** defaults are estimates, so reports are for comparing options, not absolutes. Set per call (`calibration=`), or per show (`save_calibration=true` → `<show>/wall_model.json`). The engine reads that file when a show opens, so the Design room picks up a saved dial on the next project load or engine restart. The reply's `calibrated` says whether any were saved.
+
+`region_gain` exists for what a photo can't see: glass reads as bright in a daylight photo because it reflects sky, and a glossy roof looks brighter than it returns toward the audience. It is baked into the reflectance photo, so it can darken but not brighten past the photo, and in the Design room it needs a lit photo.
+
+Not a dial yet: lens blur. It needs a neighbourhood of pixels, and this function sees one.
+
+## The report
+
+`efficiency` (returned vs sent), `delta_e` (lit pixels, against the same light on a perfect neutral wall, so it isolates what the wall changes), and per region `light_share`, `returned_share`, `transfer`, `rgb` (per-channel transfer: the wall's tint), `over_room`. Warnings fire on hand-picked thresholds in `wall_model.py` (`LOW_TRANSFER`, `LOSS_WARN`). A video's report samples 16 frames.
+
+## Why subtraction has two modes
+
+`mask` (default) is the look every clip so far has: inside the mask it keeps the render's own pixels, gamma brightened. `additive` sends the difference in linear light: exactly what, added to the wall, makes the render.
+
+- A subtraction in sRGB imprints the wall's texture onto bright subjects and sends about half the light (subject 0.73 → 0.47 on one keyframe), which is why `mask` avoids subtracting there. In linear light a dim wall is tiny next to a bright subject, so `additive` needs no such trick.
+- Under a soft glow `mask` also sends some of the wall's own picture back. Measured in linear light on two keyframes, `mask` against `additive`: 16–22 % more light overall, 50–60 % more in the glow, about 7 % more on the subject; ΔE on the wall 1.6 and 0.3 worse. About 70 % of the extra light comes from the 0.85 gamma, which lifts dim values most, and the rest from the wall not being subtracted. Most of the wall texture visible in sent light under a glow is the keyframe's painted spill, in **both** modes: the cast light skill `image-prompting` asks for, not a subtraction fault.
+- The default stays `mask` until it has been judged on a real wall: see [wall-compensation](../TODO/wall-compensation.md).
+
+The frame rule differs on purpose: a still maps into the surface's frame (undoing the model's crop), a video keeps its frame and the surface is cropped to it. Neither stretches.
+
+## Invariants and traps
+
+- **`mask` mode's pixels must not change silently:** clips and the gig's look depend on them. The merge of the old still and video modules was verified by decoded pixel hash.
+- **Light only lands on regions,** as in the engine. So region masks decide the gate, and glass and sky left out of the regions correctly return nothing. A show with no pack has no gate.
+- **The model must stay closed-form and per-pixel,** monotonic in `sent`: that's what makes it invertible for compensation.
+- **The engine and the tool must agree:** `test.py wall_model` renders one show through `--still --surface 1` and through `--simulate`, with and without saved dials, and fails if they differ.
+- **A show's masks aren't in memory at photo load:** the pack frees `mask_atlas` after the GPU upload, so region gains read the mask files. Indexing the atlas there panics at every show open.
+- **Passing a keyframe as light lights the whole building.** `still_has_surface` catches it (real keyframes 8/8, real light 0/8 on the glitch show) and the report warns. It is a warning: a look built from the wall's own picture is legitimate.
+- **A daylight "lit" photo bakes in sun and shade.** `_same_lighting` notices when lit and ambient are one lighting and says so in `notes`; it can't notice a daylight lit photo with no ambient beside it.
+- **`get_preview` shows the raw design composite;** this tool shows the wall. `simulate_view` (an older, sRGB-space, luminance-only tool) was removed for that reason and this is its replacement, at the engine's physics.
+- **After editing `wzrd_mcp/`, restart the hub** (`docs/reference/mcp-server.md`); until then agents still see the old tools.

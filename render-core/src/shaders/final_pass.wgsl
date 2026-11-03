@@ -227,51 +227,11 @@ struct PreviewExtra {
     // (dim, photo_weight, light_weight, _)
     weights: vec4<f32>,
     // (amount 0..1, the wall's linear luminance where light lands, enabled,
-    // the room photo's gain): when enabled, `projected_on_surface` replaces
-    // the two weights.
+    // the room photo's gain): when enabled, the wall model (`wall_model.wgsl`,
+    // prepended by `gpu.rs`) replaces the two weights.
     surface: vec4<f32>,
+    dials: WallDials,
 };
-
-// What an audience sees: a matte wall lit by the room and by the projector.
-//
-//   wall = reflectance × projector + reflectance × room        (linear light)
-//
-// Two photos, two jobs, so the two sliders stay independent:
-//
-//   reflectance  the wall's: always the bright crop (the darkened photo
-//            is histogram-processed, not a measurement). Divided by the wall's
-//            luminance under the regions, so a typical lit patch sends the light
-//            back 1:1 (exposure adapted to the projection); cracks swallow light,
-//            pale stone throws it back, a tinted wall tints it.
-//   room     the wall under room light: the baked dark ↔ lit photo × its gain.
-//            The room adds light; it never changes how the projection reflects.
-//   amount   blends from the ideal black screen (0: exactly what the projector
-//            is sent) to the full model (1), and scales the room with it.
-//
-// `sent` clips first: the projector can't emit the composite's overdrive, so
-// that never reaches the wall. The total then rolls off instead of clipping per
-// channel, which would turn saturated light pale on bright patches.
-const SURFACE_ALBEDO_MAX: f32 = 2.5; // brightest patch vs a typical one
-const SURFACE_SHOULDER: f32 = 0.3; // the top of the range the roll-off claims at amount 1
-fn projected_on_surface(light: vec3<f32>, room_photo: vec3<f32>, reflectance: vec3<f32>, amount: f32, wall_luma: f32, room_gain: f32) -> vec3<f32> {
-    let sent = min(light, vec3<f32>(1.0));
-    let albedo = clamp(reflectance / wall_luma, vec3<f32>(0.0), vec3<f32>(SURFACE_ALBEDO_MAX));
-    let reflected = sent * mix(vec3<f32>(1.0), albedo, amount);
-    let room = room_photo * (room_gain * amount);
-    return wall_shoulder(reflected + room, amount);
-}
-
-// Identity below the knee; above it the brightest channel eases toward 1 and the
-// other two scale with it, which keeps the hue. Callers guarantee amount > 0.
-fn wall_shoulder(c: vec3<f32>, amount: f32) -> vec3<f32> {
-    let peak = max(c.r, max(c.g, c.b));
-    let span = SURFACE_SHOULDER * amount;
-    let knee = 1.0 - span;
-    if (peak <= knee) {
-        return c;
-    }
-    return c * (knee + span * (1.0 - exp((knee - peak) / span))) / peak;
-}
 
 // The photo the room term shows (`pack.json` `surface`, or the baked dark ↔ lit
 // mix) and the wall's reflectance (`surface_lit`, else `surface`). Rgba8UnormSrgb,
@@ -316,7 +276,9 @@ fn fs_preview(in: VsOut) -> @location(0) vec4<f32> {
             textureSample(reflect_tex, composite_sampler, uv).rgb,
             inside,
         );
-        let rgb = projected_on_surface(light.rgb, photo, reflectance, preview.surface.x, preview.surface.y, preview.surface.w);
+        let amount = preview.surface.x;
+        let sent = wall_sent(light.rgb, amount, preview.dials);
+        let rgb = wall_seen(sent, photo, reflectance, amount, preview.surface.y, preview.surface.w, preview.dials);
         return vec4<f32>(rgb * w.x, 1.0);
     }
     return vec4<f32>((light.rgb * w.z + photo * w.y) * w.x, 1.0);

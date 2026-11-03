@@ -95,8 +95,9 @@ async def view_media(
     """Look at images and videos: returns downscaled images, and one contact sheet of evenly spaced frames per video.
 
     Use it to check generated keyframes and clips before presenting or
-    building on them: is the background unchanged, the subject bright and
-    the right size, the camera static, the motion plausible?
+    building on them: is the structure unmoved and unchanged apart from
+    intended light, the subject bright and the right size, the camera static,
+    the motion plausible?
 
     Args:
         paths: Up to 6 local paths or URLs (images or videos).
@@ -221,7 +222,7 @@ def clip_path(src: Path) -> Path:
         if mov.exists() and not (_same_render(mov, src) and identity.read_tag(mov)):
             mov = project.unique(src.parent, mov.stem, ".mov")
         return mov
-    return Path(library.output_path("to_hap", ".mov", name=src.stem))
+    return Path(library.output_path("make_playable", ".mov", name=src.stem))
 
 
 #: The picture check: gray thumbnails compared at these points of the clip. True
@@ -309,21 +310,21 @@ def make_clip(video: str, codec: Optional[str] = None, out: Optional[str] = None
     downloaded URL) or an unwritable one sends it to the library instead.
     *out* overrides that with an exact path (`plan_import` reserved it).
     """
-    from wzrd.clips import to_hap
+    from wzrd.clips import encode_clip
 
     src = Path(video).resolve()
     mov = Path(out) if out else clip_path(src)
-    info = to_hap(src, mov, codec)
-    return {"clip": str(mov), "hap": {k: info[k] for k in ("codec", "size", "padded", "mb")}}
+    info = encode_clip(src, mov, codec)
+    return {"clip": str(mov), "clip_info": {k: info[k] for k in ("codec", "size", "padded", "mb")}}
 
 
-async def attach_clip(result: dict, video_key: str, hap: Union[bool, str]) -> dict:
+async def attach_clip(result: dict, video_key: str, playable: Union[bool, str]) -> dict:
     """After a render tool downloads its mp4: add the playable clip to *result*,
-    recorded as a variant of the mp4 (same render id). `hap` = False, True
+    recorded as a variant of the mp4 (same render id). `playable` = False, True
     (the default codec) or a codec name."""
-    if not hap or not result.get(video_key):
+    if not playable or not result.get(video_key):
         return result
-    codec = hap if isinstance(hap, str) else None
+    codec = playable if isinstance(playable, str) else None
     clip = await asyncio.to_thread(make_clip, result[video_key], codec)
     result.update(clip)
     prov = result.setdefault("_provenance", {})
@@ -333,8 +334,8 @@ async def attach_clip(result: dict, video_key: str, hap: Union[bool, str]) -> di
 
 #: Conversions running at once: a dropped batch queues here instead of starting
 #: an ffmpeg per file while the engine is playing.
-HAP_SLOTS = max(1, min(4, (os.cpu_count() or 4) // 3))
-_hap_slots: Optional[asyncio.Semaphore] = None
+CLIP_SLOTS = max(1, min(4, (os.cpu_count() or 4) // 3))
+_clip_slots: Optional[asyncio.Semaphore] = None
 _smooth_slot: Optional[asyncio.Semaphore] = None
 
 
@@ -344,7 +345,7 @@ def plan_import(paths: list[str]) -> list[dict]:
 
     `{source, clip, action: "ready"|"convert"|"skip", codec, reason, item, running, reused}`.
     "ready" plays as it is (a HAP, a DXV, a still, or `reused`: a source with a clip
-    beside it), "convert" needs a `to_hap` job writing exactly `clip`. Clip paths are reserved across
+    beside it), "convert" needs a `make_playable` job writing exactly `clip`. Clip paths are reserved across
     the batch and against jobs already running: `a.mp4` + `a.webm` get two files,
     and a second drop of `a.mp4` joins the conversion it already started.
     """
@@ -360,7 +361,7 @@ def plan_import(paths: list[str]) -> list[dict]:
             files.append(p)
 
     converting = {j["args"].get("out"): j["job"] for j in jobs.recent(200, "running")
-                  if j["tool"] == "to_hap" and j["args"].get("out")}
+                  if j["tool"] == "make_playable" and j["args"].get("out")}
     taken: set[str] = set()
     with ThreadPoolExecutor(_PLAN_WORKERS, thread_name_prefix="wzrd-plan") as pool:
         plan = list(pool.map(_plan_file, files))
@@ -408,12 +409,12 @@ def _plan_file(p: Path) -> dict:
 
 
 @tool(title="Make video playable", tags={"content", "engine"}, idempotent=True, render=True)
-async def to_hap(video: str, codec: Optional[str] = None, region: Optional[str] = None, out: Optional[str] = None,
+async def make_playable(video: str, codec: Optional[str] = None, region: Optional[str] = None, out: Optional[str] = None,
                  ctx: Optional[Context] = None) -> dict:
     """Make a video playable by the engine: a DXV .mov beside the source (same stem, same render id — labels are shared).
 
     texture_flow and kling_* already do this for their own renders
-    (hap=True); use this for any other video. A DXV3 DXT1 or HAP file already
+    (playable=True); use this for any other video. A DXV3 DXT1 or HAP file already
     plays as it is. With neither `codec` nor `out`, a .mov beside the source
     showing the same picture is used as it is (`reused: true`) and nothing is
     encoded. Frame size and fps are kept. A clip is 5-10x bigger than H.264:
@@ -426,12 +427,12 @@ async def to_hap(video: str, codec: Optional[str] = None, region: Optional[str] 
         region: Region id or "group:<group id>" the clip is for, when the source records none (a stitched or subtracted video).
         out: Exact output path, instead of beside the source.
     """
-    global _hap_slots
+    global _clip_slots
     from .provenance import region_meta
 
     info = region_meta(region) if region else {}  # refuse an unknown id before transcoding
     path = await resolve_input_async(video, suffix=".mp4")
-    if job := jobs.current_job.get():  # the HAP lands beside its source, not in dest
+    if job := jobs.current_job.get():  # the clip lands beside its source, not in dest
         jobs.update(job, dest=str(Path(out).parent if out else clip_path(Path(path).resolve()).parent))
     jobs.submitted()  # checks passed: a wait=false caller gets its job id now
     if not codec and not out:
@@ -439,11 +440,11 @@ async def to_hap(video: str, codec: Optional[str] = None, region: Optional[str] 
         if found:
             clip = library.item(str(found)) or {}
             return {"video": path, "clip": str(found), "reused": True,
-                    "hap": {"codec": clip.get("codec"), "size": [clip.get("w"), clip.get("h")], "padded": False,
+                    "clip_info": {"codec": clip.get("codec"), "size": [clip.get("w"), clip.get("h")], "padded": False,
                             "mb": round((clip.get("size") or 0) / 1e6, 1)},
                     "_provenance": {"reused": [str(found)]}}
-    _hap_slots = _hap_slots or asyncio.Semaphore(HAP_SLOTS)
-    async with _hap_slots:
+    _clip_slots = _clip_slots or asyncio.Semaphore(CLIP_SLOTS)
+    async with _clip_slots:
         result = await asyncio.to_thread(make_clip, path, codec, out)
     result["_provenance"] = {**info, "variant_of": {result["clip"]: path}}
     return {"video": path, **result}

@@ -12,7 +12,7 @@ import sys
 import time
 import traceback
 from datetime import datetime
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
 
 # Global debug flag — toggled via --debug / --no-debug CLI flag
 DEBUG = True
@@ -157,7 +157,7 @@ _DEST_DOC = ('"library" = the Studio target folder, else the media library\'s in
 
 
 def _injected_params(project_arg: bool, dest_arg: bool, render: bool,
-                     dest_default: Optional[str]) -> list[inspect.Parameter]:
+                     dest_default: Any) -> list[inspect.Parameter]:
     from pydantic import Field
 
     out = []
@@ -165,7 +165,8 @@ def _injected_params(project_arg: bool, dest_arg: bool, render: bool,
         out.append(inspect.Parameter("project", inspect.Parameter.KEYWORD_ONLY, default=None,
                                      annotation=Annotated[Optional[str], Field(description=_PROJECT_DOC)]))
     if dest_arg:
-        doc = f'Where outputs land: omit = "{dest_default or "library"}"; {_DEST_DOC}'
+        default = dest_default.__doc__ if callable(dest_default) else f'"{dest_default or "library"}"'
+        doc = f"Where outputs land: omit = {default}; {_DEST_DOC}"
         out.append(inspect.Parameter("dest", inspect.Parameter.KEYWORD_ONLY, default=None,
                                      annotation=Annotated[Optional[str], Field(description=doc)]))
     if render:
@@ -175,7 +176,7 @@ def _injected_params(project_arg: bool, dest_arg: bool, render: bool,
 
 
 def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg: bool = False,
-                uses_show: bool = False, dest_default: Optional[str] = None):
+                uses_show: bool = False, dest_default: Any = None):
     """Log a tool call end to end and turn any failure into a `ToolError`.
 
     Logs the client-supplied params on entry, the result (or the error +
@@ -191,7 +192,8 @@ def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg
 
     Around the body it also sets the call's scope: the `dest=` routing of
     generator outputs (`dest_arg`, implied by `render` and `dest_default`,
-    which replaces the library as where an omitted `dest=` goes), and for
+    which replaces the library as where an omitted `dest=` goes; a function of
+    the call's args when that depends on them, its docstring saying so), and for
     `render` tools a `jobs` row from start to finish plus `wait=false` (the
     body runs as a hub task, see `jobs.detach`). A dict result gets its
     outputs tagged and recorded (`provenance.record_outputs`).
@@ -275,7 +277,7 @@ def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg
 
         try:
             if dest_arg:
-                dest = scope.get("dest") or dest_default
+                dest = scope.get("dest") or (dest_default(kwargs) if callable(dest_default) else dest_default)
                 try:
                     library.check_dest(dest)
                     tokens.append((library.current_dest, library.current_dest.set(dest)))

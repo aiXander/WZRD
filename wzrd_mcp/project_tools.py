@@ -120,7 +120,23 @@ async def show_info(region: Optional[str] = None, ctx: Optional[Context] = None)
 
     info = await asyncio.to_thread(project.describe)
     out = {**info, "regions": await asyncio.to_thread(provenance.regions),
-           "groups": await asyncio.to_thread(provenance.groups), "roles": assets.ROLES}
+           "groups": await asyncio.to_thread(provenance.groups), "roles": assets.ROLES,
+           "surface_reading": await asyncio.to_thread(project.surface_reading)}
     if region:
         out["region_inputs"] = await asyncio.to_thread(provenance.region_inputs, region)
     return out
+
+
+@tool(title="Save surface reading", tags={"project"}, idempotent=True, uses_show=True)
+async def save_surface_reading(reading: str, ctx: Optional[Context] = None) -> dict:
+    """Save this show's surface reading: its named features, materials and depth, which every later keyframe prompt draws on. `show_info` returns it. Replaces the last one.
+
+    Write it per skill `image-prompting`, "Surface reading", and have the operator
+    confirm it first.
+
+    Args:
+        reading: Plain text, at most 1500 characters: it is read before every keyframe, so every word costs.
+    """
+    if len(reading) > project.SURFACE_READING_MAX:
+        raise ToolError(f"at most {project.SURFACE_READING_MAX} characters (got {len(reading)}): keep what a light brief needs")
+    return {"saved": await asyncio.to_thread(project.save_surface_reading, reading)}

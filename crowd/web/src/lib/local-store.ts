@@ -19,7 +19,15 @@ function write(key: string, value: unknown): void {
 
 export const localIdeas = (slug: string) => read<string[]>(`crowd:${slug}:ideas`, []);
 export const saveLocalIdeas = (slug: string, ids: string[]) => write(`crowd:${slug}:ideas`, ids);
-export const localNickname = (slug: string) => read<string | null>(`crowd:${slug}:nickname`, null);
-export const saveLocalNickname = (slug: string, name: string) => write(`crowd:${slug}:nickname`, name);
+
+// Here and not a cookie: a cookie would ride along on every state poll. A night's use, so it forgets after a day.
+const NAME_KEPT_MS = 24 * 60 * 60 * 1000;
+export function localName(slug: string): string | null {
+  const saved = read<{ name: string; until: number } | null>(`crowd:${slug}:name`, null);
+  return saved && saved.until > Date.now() ? saved.name : null;
+}
+export const saveLocalName = (slug: string, name: string) =>
+  write(`crowd:${slug}:name`, { name, until: Date.now() + NAME_KEPT_MS });
+
 export const localLastSent = (slug: string) => read<number>(`crowd:${slug}:last_sent`, 0);
 export const saveLocalLastSent = (slug: string, at: number) => write(`crowd:${slug}:last_sent`, at);

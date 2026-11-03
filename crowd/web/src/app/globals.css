@@ -28,9 +28,12 @@ body {
   overscroll-behavior-y: none;
 }
 
-:focus-visible {
-  outline: 2px solid var(--color-beam);
-  outline-offset: 2px;
+/* In the base layer so a utility can replace it: an unlayered rule would beat `focus:outline-none`. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-beam);
+    outline-offset: 2px;
+  }
 }
 
 dialog::backdrop {
@@ -57,6 +60,90 @@ dialog::backdrop {
   box-shadow:
     0 0 0 5px rgb(255 229 138 / 0.18),
     0 0 26px 8px rgb(255 229 138 / 0.45);
+}
+
+/* The Send button is a lamp: unlit until there's something to send. */
+.send-button {
+  background: var(--color-beam);
+  color: var(--color-night);
+  box-shadow: 0 0 22px rgb(255 229 138 / 0.35);
+  transition:
+    background-color 160ms,
+    box-shadow 160ms;
+}
+
+.send-button:disabled {
+  background: var(--color-dusk);
+  color: var(--color-haze);
+  box-shadow: none;
+}
+
+/* The way in: the facade sinks into the night sky behind the title. */
+.gate-photo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, rgb(15 20 54 / 0.15) 40%, var(--color-night) 100%);
+}
+
+/* The wall: each region a soft tint until tapped. */
+.wall-fill {
+  fill-opacity: 0.18;
+}
+
+.wall-hit {
+  cursor: pointer;
+  outline: none;
+}
+
+.wall-hit:focus-visible {
+  stroke: var(--color-beam);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Once, when the photo arrives: each part flashes in turn, which also says they can be tapped. */
+  .wall-ready .wall-fill {
+    animation: wall-scan 1100ms ease-out both;
+    animation-delay: calc(var(--i) * 110ms + 200ms);
+  }
+  .wall-lit {
+    animation: wall-light 220ms ease-out both;
+  }
+  .wall-name {
+    animation: wall-name 180ms ease-out both;
+  }
+}
+
+@keyframes wall-scan {
+  0% {
+    fill-opacity: 0;
+  }
+  25% {
+    fill-opacity: 0.45;
+  }
+  100% {
+    fill-opacity: 0.18;
+  }
+}
+
+@keyframes wall-light {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wall-name {
+  from {
+    opacity: 0;
+    scale: 0.94;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
 }
 
 /* LOOK UP: the phone becomes a lamp, and the words run up the screen towards the wall. */

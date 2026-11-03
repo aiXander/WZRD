@@ -57,7 +57,7 @@ show checklist; the entry point for a venue day, delegating to the others),
 `region-animation` (per-region TextureFlow on the operator's regions, inputs
 from `show_info(region=)`; + "A story on one region": keyframes from the
 region's `shape` crop with `aspect_ratio="auto"`, `region=` on every call,
-`to_hap(region=)` after stitching), `live-engine` (+ C5 clip layers and
+`make_playable(region=)` after stitching), `live-engine` (+ C5 clip layers and
 the effects library); guides `image-prompting` (+ `references/anti-slop.md`),
 `video-prompting`, `textureflow` (+ style recipes, `region=`,
 `check_frames`). Skills name tools directly, so **renaming or
@@ -88,9 +88,9 @@ idempotent=, open_world=)` — never `@mcp.tool` by hand:
 - **Injected params.** `tool(project_arg=True)` adds `project=` (app-only
   tools only: no agent tool may publish it); `tool(render=True)` adds `dest=`, `wait=`,
   the tag `render` and a job row per call (`nano_banana`, `texture_flow`,
-  `kling_*`, `to_hap`); `dest_arg=True` adds `dest=` alone (`extract_frames`,
+  `kling_*`, `make_playable`); `dest_arg=True` adds `dest=` alone (`extract_frames`,
   `concat_videos`); `dest_default=` also changes where an omitted `dest=` goes
-  (`subtract_background_video`: `project/video`, the show's folder, not the library). They are
+  (a string, or a function of the call's args: `subtract_background` and `simulate_projection` pick the show's `video/` or `generated/` by what the media is, not the library). They are
   spliced into the published signature and stripped before the body runs, so
   bodies never see them. `uses_show=True` (implied by the others) pins the show
   and names it in the reply, with no param (`show_info`).
@@ -134,7 +134,7 @@ hands-on act the UI already does is not an agent tool (decided with Xander
 
 - **App-only** — `tool(app_only=True)`: `smooth_clip` (the clip panel's Smooth),
   `set_project`, `import_photos`,
-  `rectify_surface`, `extract_color_regions`, `edit_regions`, `preview_fill_holes`,
+  `rectify_surface`, `extract_color_regions`, `load_pack_regions`, `edit_regions`, `preview_fill_holes`,
   `build_pack`, the wizard's steps (corners, sliders and region ids are tuned by eye). The
   `app` tag + `mcp.disable(tags={"app"})` hides them from `/mcp` and refuses
   them there; `hub.run_tool` (`/api/tool`) looks them up on
@@ -148,8 +148,7 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   (agent tags), `textureflow_warm` (a cold start is ~1 min). Removed as
   obsolete, with their `wzrd/` modules: `prepare_surface` (→
   `rectify_surface`), `reproject_video` (the engine places region clips),
-  `simulate_view` (→ `get_preview` on the real design leg), and the
-  disabled `subtract_background_frame` / `detect_projection_surface` /
+  and the disabled `detect_projection_surface` /
   `align_images` / `darken_surface` wrappers.
 - **The agent reads a show with `show_info`**: canvas, regions (id, label,
   `source_box`), groups (each with its box), named assets, folder map;
@@ -177,6 +176,8 @@ aren't in the map: every show shares one library
 ([effects-library.md](effects-library.md)), which `upsert_effect` writes to
 through the engine. The
 UI's `MediaGallery` still treats a missing folder (an older show) as empty.
+
+**Surface reading** (`<show>/surface_reading.md`, `save_surface_reading`, `show_info`): the wall's named features, materials and depth, written once per show and confirmed by the operator, because every keyframe brief names real features. A plain file so the operator can edit it.
 
 **Named assets** (`assets.py`, `<project>/assets.json`, contract A1): a show
 names its key files once — `ROLES` are the well-known ones the setup wizard
@@ -316,6 +317,12 @@ and locks its canvas for that call only.
   are cut to the region's box (TextureFlow `diffusion_mask`, Nano Banana
   reference). Before 2026-10-10 `region_mask` pointed at the crop, so packs
   built from it stretched crops over the whole canvas.
+- **`load_pack_regions`** turns the show's current pack back into a run, because
+  the pack is the only durable record of a show's final regions (runs carry no
+  ids or labels, and nothing links a pack to its run). Rebuilding from it must not
+  drift: masks are thresholded back to hard edges (a build feathers them) and each
+  region keeps the pack's `source_box`, or its clips stop fitting (`test.py
+  region_edits`). The pack holds no colours, so they're read from the segmentation map.
 - **`edit_regions`** fixes a run by hand (`merge`, `fill_holes`, `split`,
   `remove`, `restore`). `islands.json` always lists the current regions, because
   the build reads each mask's `source_box` from it; replaced entries go to its
@@ -420,7 +427,7 @@ browse while the hub is down (the Rust reader ignores `user_version`).
 | Table | Key | Holds |
 |---|---|---|
 | `renders` | `r_<ulid>` (a WZRD render) or `fp_<fingerprint>` (a foreign file) | the creation record (JSON), denormalised `tool/created/project/region/job/parent`, labels `score` (0–9, Xander only) / `tags` / `agent_tags` / `notes`, `signals` (deck adds, plays, live seconds), `purged`, `thumb` (abs path) |
-| `files` | absolute `path` | `dir` (abs), `render_id`, `variant` (`master`/`hap` = "the playable file", whatever its codec), `fp`, size/mtime, probe (`kind`, `codec`: a DXV is `dxv` = DXT1, plays, or `dxv_other`, `w/h/frames/fps/duration_s`), `last_seen`, `missing` |
+| `files` | absolute `path` | `dir` (abs), `render_id`, `variant` (`master`/`playable` = the clip the engine plays, whatever its codec; schema v4 renamed the old `hap`, and a file tagged before that still says `hap`, read as `playable`), `fp`, size/mtime, probe (`kind`, `codec`: a DXV is `dxv` = DXT1, plays, or `dxv_other`, `w/h/frames/fps/duration_s`), `last_seen`, `missing` |
 | `jobs` | `j_<ulid>` | render-tool calls: args, `by`, `pid`, `started`/`ended` (epoch s), `ok`, `error`, `outputs`, `est_usd`, `duration_s`, `cancelled`, `dest`, `size_key`, `remote`, `project` |
 | `roots`, `selection`, `settings` | | extra roots (home row `home=1`; the projects root is always a row too — show-setup G9, so Studio's tree and the Rust reader show every show's folders; `remove_root` refuses it); the Studio selection `{styles, items, target, project}`; `daily_cap_usd` |
 | `trash` (v2) | `t_<ulid>` | soft-deleted files: `path` (where it lived), `trash_path`, `render_id`, `size`, `deleted`, `flushed` (NULL while restorable) |
@@ -445,7 +452,7 @@ record outlives a deleted file.
   that knows more returns a private `_provenance` dict: `est_usd` keyed per
   output path, `args` extras, `region`/`source_box`, `parent` (a path, or a
   render id — a TextureFlow finish names its draft's), `paid`,
-  `variant_of: {hap path: source path}` — that clip shares the source's id —
+  `variant_of: {clip path: source path}` — that clip shares the source's id —
   and `record` (extra top-level record fields: `rectify_surface` stores the
   rectified quad as `corners` + `manual_corners`, so the UI can reload a
   trial's quad and slider args from its record; `texture_flow` stores
@@ -464,7 +471,7 @@ record outlives a deleted file.
 every render-tool call is a `jobs` row. `wait=false` runs the body as an
 asyncio task in the hub (`jobs.detach`) and replies `{job, status:
 "running", dest, eta_s}` once the call is *submitted* — it passed its
-checks (`check_spend` signals it; `to_hap` calls `jobs.submitted()`) — or
+checks (`check_spend` signals it; `make_playable` calls `jobs.submitted()`) — or
 straight away with the error/result if it ends first, so a cap refusal or
 bad `region=` still fails synchronously. Remote calls register with
 `jobs.set_remote` (`modal|<call id>` via `.spawn` + `.get`; `fal|<endpoint>|<request id>`
@@ -479,7 +486,7 @@ the last 20 successful jobs with the same tool + size args (`SIZE_ARGS`).
 Queued jobs count for the idle exit and (Modal, with their pre-estimate) the spend cap.
 Pre-call estimates live in `jobs.ESTIMATORS` (registered by the tool
 modules; shared by `check_spend` and `/api/estimate`). A job's `dest` is
-the folder its outputs land in — `to_hap` records its source's folder.
+the folder its outputs land in — `make_playable` records its source's folder.
 
 **The agent's Studio tools** (`studio_tools.py`, S18 permissions): it may
 read the selection (`studio_selection` — "these styles" = its `styles`,
@@ -507,7 +514,7 @@ Prices: [hosted-models.md](hosted-models.md). `project.json`'s old
 `spend_cap_usd` is ignored.
 
 **`region=<target>`** on `nano_banana`, `kling_*`, `texture_flow`,
-`to_hap`, where a target is `<region id>` or `group:<group id>` (the same string
+`make_playable`, where a target is `<region id>` or `group:<group id>` (the same string
 in render records and `decks.json` row keys; region ids can't contain `:`):
 `provenance.region_meta` looks it up in the pack the call's show's
 `scene.json` points at (else the newest `packs/*/pack.json`) and records the
@@ -523,9 +530,9 @@ its box, so clips already rendered for it no longer line up: re-render.
 
 The engine plays DXV3 DXT1 and HAP, so a render that should reach the wall
 gets a playable `.mov` **beside its source, same stem, same render id**
-(`variant: "hap"` — labels are shared; the mp4 stays the master, the clip is a
-disposable cache). The names `to_hap`, `hap=` and `make_clip` stayed on
-purpose: they're in skills, the job map, the jobs table and UI filters. **What it
+(`variant: "playable"` — labels are shared; the mp4 stays the master, the clip is a
+disposable cache). The tool is `make_playable` (the library side
+`wzrd.clips.encode_clip`); a reply describes the clip under `clip_info`. **What it
 writes** is `clips.clip_codec_for`: `hap_alpha` for alpha (a DXT1 has none, and
 a DXV goes by its header tag since ffmpeg reports every DXV as `rgba`),
 `hap_q` for a HAP Q or `YCG6` source, else `default_clip_codec()`: `dxv` on an
@@ -540,10 +547,10 @@ to the library instead; re-running replaces the render's own `.mov` (written
 temp + rename, so the engine playing the old one keeps its inode). A `.mov`
 source's clip is `<stem>_hap.mov`, even holding DXV. **Only a file with our
 embedded tag is ever replaced:** a foreign file of that name stays, including
-one linked to this render (below), or `to_hap(codec=)` would overwrite
+one linked to this render (below), or `make_playable(codec=)` would overwrite
 Resolume's original.
 **Reuse on drop:** `find_existing_clip` runs first in `plan_import`, and in
-`to_hap` with neither `codec` nor `out` (an explicit codec always encodes:
+`make_playable` with neither `codec` nor `out` (an explicit codec always encodes:
 asking for `hap_q` mustn't return a DXT1). It looks only in the source's own
 folder at `<stem>.mov`, `<stem>_hap.mov`, `<stem>_<n>.mov`, and matches by content,
 since a foreign file's render id and dates say nothing: playable, keeps alpha,
@@ -560,18 +567,18 @@ gives the next drop its answer with no ffmpeg. A clip with its own embedded
 tag isn't linked, as the tag would win on re-index. A first look costs about 2 s
 of ffmpeg a file (mostly seeking in the mp4), so `_PLAN_WORKERS` runs four and the
 deck waits for the plan: 97 unindexed 1080p files took 158 s on a loaded machine, 1.8 s on the second drop.
-`texture_flow` and `kling_*` run it after download (`hap=True`;
-`attach_clip` sets `variant_of`); `to_hap` does it for any video
+`texture_flow` and `kling_*` run it after download (`playable=True`;
+`attach_clip` sets `variant_of`); `make_playable` does it for any video
 (`region=` files a source that records none). **Files dropped on a clip deck**
 go through `/api/clips/import` → `media_tools.plan_import`: each file is
 ready as it is (a HAP, a DXV, a still, or a source with a clip beside it),
 converts, or skips with a reason, and one bad file only skips itself. Clip
-paths are reserved up front and passed as `to_hap(out=)`, because two sources
+paths are reserved up front and passed as `make_playable(out=)`, because two sources
 can share a stem (`a.mp4`, `a.mkv`) and the deck must know the path before the
 file exists; `out` is left out of a call's inputs in `record_outputs`, or the
 file it just wrote would read as an input and never get its record (and a
 re-drop would convert again). Conversions
-queue on `HAP_SLOTS` and run niced, since a batch may land during a show. **Smoothing** (`smooth_clip`, app-only,
+queue on `CLIP_SLOTS` and run niced, since a batch may land during a show. **Smoothing** (`smooth_clip`, app-only,
 `/api/clips/smooth`) bakes in-between frames: `wzrd/interpolate.py` pipes ffmpeg → `wzrd/native/vt_interpolate.swift`
 (Apple's `VTFrameRateConversion`, built on first use into `~/.cache/wzrd/`, macOS 15.4+ and the Xcode tools) → the clip
 encoder (the default codec; HAP Q stays HAP Q; a clip with alpha is refused), to `<stem>_smooth<N>x.mov`: n × N frames, same duration, same render id, different stem, so a delete never
@@ -611,7 +618,7 @@ D16: the default is what a Finder-launched app sees). Code:
   images were made with, lifted from their own sidecars when known.
 - **`save_recipe(name, from_clip, when_to_use, …)`** walks the clip's
   render record (the library database, else a legacy sidecar chain;
-  `parent` links to the `texture_flow` call — a HAP shares its mp4's
+  `parent` links to the `texture_flow` call — a playable clip shares its mp4's
   record directly), copies the style
   images downscaled to 768 px JPEG (IP-Adapter sees 224 px; ~100 kB each,
   so they're committed) plus a 640 px preview frame. Folder names are
@@ -639,8 +646,9 @@ D16: the default is what a Finder-launched app sees). Code:
 |---|---|
 | `server.py` | FastMCP instance, `tool()` stack, config gate, module imports, instructions (preamble + `_JOB_MAP`) |
 | `skill_catalog.py` / `skill_tools.py` | skills scan + index / `load_skill`, resources provider, prompts |
-| `tools.py` | wzrd wrappers: `subtract_background_video`, the app-only setup steps (`rectify_surface`, `extract_color_regions`, `build_pack`), `texture_flow` |
-| `media_tools.py` | `view_media` (downscaled images; one contact sheet per video), `concat_videos` (→ `wzrd/concat.py`), `to_hap` / `extract_frames` + the C3 clip helpers (→ `wzrd/clips.py`), `check_frames` (→ `wzrd/check_frames.py`: numeric clip QC — flash rate, loop seam, haze, lit share, still-vs-surface shift; thresholds and their reasons in the module docstring) |
+| `light_tools.py` | `check_keyframes` (one call: subtraction, misalignment and the wall view, with a `do` line per keyframe), `subtract_background`, `simulate_projection` (runs `render-core --simulate`, so it needs a built engine, not the app), `<show>/wall_model.json` — [wall-model.md](wall-model.md) |
+| `tools.py` | wzrd wrappers: the app-only setup steps (`rectify_surface`, `extract_color_regions`, `build_pack`), `texture_flow` |
+| `media_tools.py` | `view_media` (downscaled images; one contact sheet per video), `concat_videos` (→ `wzrd/concat.py`), `make_playable` / `extract_frames` + the C3 clip helpers (→ `wzrd/clips.py`), `check_frames` (→ `wzrd/check_frames.py`: numeric clip QC — flash rate, loop seam, haze, lit share, still-vs-surface shift; thresholds and their reasons in the module docstring) |
 | `google_tools.py`, `fal_tools.py` | hosted models — [hosted-models.md](hosted-models.md) |
 | `engine_tools.py` | engine authoring slice — [render-engine.md](render-engine.md) §2.7 |
 | `project.py`, `project_tools.py` | the local project folder (a render-core scene dir), `LAYOUT`, `project.json` + canvas, which project a call uses; tools `set_project`, `import_photos` (app-only), `show_info` (the agent's read of a show: canvas, regions, assets, a region's inputs) |
