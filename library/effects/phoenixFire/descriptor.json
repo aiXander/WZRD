@@ -1,0 +1,71 @@
+{
+  "audio": "audio (flares on the low band; 0 = none)",
+  "description": "Generator: a wall of fire climbing the region, from coals through flames to a white-hot blaze with sparks. Drive energy and warmth with clip.energy to tie it to the clip on another row.",
+  "inputs": [
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1.6,
+      "min": 0.2,
+      "name": "height",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.75,
+      "max": 3,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 12,
+      "min": 1,
+      "name": "scale",
+      "step": 0.05,
+      "type": "float"
+    },
+    {
+      "name": "energy",
+      "type": "float",
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "warmth",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "default": 0.5,
+      "max": 1.5,
+      "min": 0,
+      "name": "audio",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "sparks",
+      "step": 0.01,
+      "type": "float"
+    }
+  ],
+  "name": "phoenixFire"
+}

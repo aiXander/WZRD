@@ -1,20 +1,17 @@
 {
-  "version": 1,
   "groups": [
     {
-      "id": "main",
-      "name": "Main",
       "effects": [
         "glyphs",
         "isoLines",
         "stainedGlass",
         "streak",
         "engrave"
-      ]
+      ],
+      "id": "main",
+      "name": "Main"
     },
     {
-      "id": "clip-fx",
-      "name": "Clip FX",
       "effects": [
         "dither",
         "edgeGlow",
@@ -31,11 +28,11 @@
         "transform",
         "vignette",
         "waveWarp"
-      ]
+      ],
+      "id": "clip-fx",
+      "name": "Clip FX"
     },
     {
-      "id": "footage",
-      "name": "Stylize footage",
       "collapsed": true,
       "effects": [
         "filmGrade",
@@ -47,14 +44,25 @@
         "solarize",
         "hueIsolate",
         "halftone"
-      ]
+      ],
+      "id": "footage",
+      "name": "Stylize footage"
     },
     {
-      "id": "surface",
-      "name": "Surface",
       "effects": [
         "surfaceWarp"
-      ]
+      ],
+      "id": "surface",
+      "name": "Surface"
+    },
+    {
+      "effects": [
+        "phoenixFire"
+      ],
+      "id": "generators",
+      "name": "Generators"
     }
-  ]
+  ],
+  "labels": {},
+  "version": 1
 }

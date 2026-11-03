@@ -4,6 +4,7 @@
 import argparse
 import os
 import shutil
+import subprocess
 import sys
 import time
 import traceback
@@ -1494,7 +1495,11 @@ def _show_setup():
             # seeded from library/effects/, whose groups file every shipped effect
             assert not (project.project_dir(show) / "effects").exists()
             shipped_fx = Path(__file__).parent / "library" / "effects"
-            shipped = sorted(p.name for p in shipped_fx.iterdir() if p.is_dir())
+            # tracked only: on a dev machine ~/WZRD/effects symlinks here, so an
+            # agent's unfiled draft can sit in the folder without shipping
+            tracked = subprocess.run(["git", "ls-files", "*/shader.wgsl"], cwd=shipped_fx,
+                                     capture_output=True, text=True).stdout.split()
+            shipped = sorted({Path(f).parts[0] for f in tracked})
             filed = json.loads((shipped_fx / "library.json").read_text())["groups"]
             assert shipped and sorted(n for g in filed for n in g["effects"]) == shipped
             photos = (await call("import_photos", {"paths": [os.path.abspath(TEST_NIGHT_IMAGE),

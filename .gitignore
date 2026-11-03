@@ -64,3 +64,6 @@ alignment.json
 
 # Local project folders (per-job assets: surfaces, generated content, packs)
 projects/
+
+# per-machine seeding manifest (~/WZRD/effects may symlink here on a dev machine)
+library/effects/.seeded.json

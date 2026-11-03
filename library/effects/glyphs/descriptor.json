@@ -1,14 +1,57 @@
 {
-  "name": "glyphs",
-  "description": "ASCII: a 5×5 character per cell, chosen by brightness, lit in the clip's colour or a tint. Snaps to whole projector pixels so the type stays crisp.",
   "audio": "contrast (audio.band mid, range ~[1, 2.5])",
+  "description": "ASCII: a 5×5 character per cell, chosen by brightness, lit in the clip's colour or a tint. Snaps to whole projector pixels so the type stays crisp.",
   "inputs": [
-    {"name": "image", "type": "image"},
-    {"name": "size", "type": "float", "default": 14, "min": 7, "max": 42, "step": 1, "unit": "px"},
-    {"name": "contrast", "type": "float", "default": 1.5, "min": 0.5, "max": 4, "step": 0.01},
-    {"name": "colorize", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
-    {"name": "blacks", "type": "float", "default": 0.05, "min": 0, "max": 0.5, "step": 0.01},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "tint", "type": "color", "default": "#6bff8f"}
-  ]
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 14.368918318089433,
+      "max": 42,
+      "min": 7,
+      "name": "size",
+      "step": 1,
+      "type": "float",
+      "unit": "px"
+    },
+    {
+      "default": 1.5,
+      "max": 4,
+      "min": 0.5,
+      "name": "contrast",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "colorize",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.05000000074505806,
+      "max": 0.5,
+      "min": 0,
+      "name": "blacks",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.0102896341463414,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#000000",
+      "name": "tint",
+      "type": "color"
+    }
+  ],
+  "name": "glyphs"
 }
