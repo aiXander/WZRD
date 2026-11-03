@@ -41,6 +41,7 @@ import {
 import { demandChannel } from '../api/telemetryDemand';
 import { renameDeckRow, retireDeckRow } from './decks';
 import { effectLabel } from './effectLibrary';
+import { newestEntryId, recordPin, recordSceneChange, resetHistory, setPinWriter, undo } from './history';
 import { commitSceneMutation, commitSceneNow, commitSceneText, settleCommits } from './sceneCommit';
 import {
   canonical,
@@ -52,7 +53,6 @@ import {
   parseScene,
   prettify,
   regionName,
-  uniqueId,
   type Layer,
   targetOfSelect,
 } from './scene';
@@ -90,8 +90,7 @@ export function resetActionState() {
     delete trailing[k];
   }
   preBlackout = preFlash = preFreeze = null;
-  deletedLayers.length = 0;
-  notifyUndo();
+  resetHistory();
 }
 
 // ---------- projects (A1) ----------
@@ -256,9 +255,11 @@ export async function pullLive() {
   const st = useStore.getState();
   const undo = draftHasEdits() ? draftSnapshot() : null;
   try {
+    const before = st.sceneJson;
     await pull();
     st.setCuedLook(st.liveLook);
     await resyncDesign();
+    recordSceneChange(before, useStore.getState().sceneJson, 'you', 'Pulled the wall into the draft');
     st.toast('Draft replaced by what’s on the wall', 'info', undo ? { action: { label: 'Undo', run: undo } } : undefined);
   } catch (e) {
     st.toast(`PULL refused — ${e}`, 'warn');
@@ -418,6 +419,9 @@ export function toggleFreeze() {
 export const MIX = { opacity: '@opacity', mute: '@mute', solo: '@solo' } as const;
 
 export function pin(layer: string, param: string, value: number | null, leg = controlLeg()) {
+  // Design pins are undoable (history.ts); the wall's aren't — undo never
+  // touches it, and the live → design copy below is a side effect, not an edit.
+  if (leg === 'design') recordPin(layer, param, useStore.getState().overrides.design[layer]?.[param] ?? null, value);
   writePin(layer, param, value, leg);
   // What you play on the wall survives a TAKE: live adopts design's overrides at
   // the swap, so a live pin also goes on the draft (when it has that layer).
@@ -425,6 +429,8 @@ export function pin(layer: string, param: string, value: number | null, leg = co
   // the crowd. Solo stays apart: it never crosses (`clearDesignSolo`).
   if (leg === 'live' && param !== MIX.solo && draftHasLayer(layer)) writePin(layer, param, value, 'design');
 }
+
+setPinWriter((layer, param, value) => writePin(layer, param, value, 'design'));
 
 function writePin(layer: string, param: string, value: number | null, leg: LegName) {
   useStore.getState().patchOverride(leg, layer, param, value);
@@ -517,13 +523,11 @@ export function clearSelection() {
   st.setRegionSet([]);
 }
 
-// ---------- layer delete + undo (design scene edits) ----------
+// ---------- layer delete (design scene edits) ----------
 //
 // Deleting a layer is one click/key (inspector, the Layers tab in Design,
-// Delete/⌫), so it must be cheap to take back: each delete stacks the removed
-// layer + its index, ⌘Z (or the Undo in Prepare's map toolbar) puts the newest
-// back. DESIGN-only like every structural edit — the wall
-// keeps the layer until TAKE. The stack is per project (resetActionState).
+// Delete/⌫); ⌘Z takes it back like any draft edit (`history.ts`). DESIGN-only
+// like every structural edit — the wall keeps the layer until TAKE.
 
 /** Name a region. The engine saves it to the pack's `identity.json`; the
  *  region's id (what layers, decks and renders point at) never changes. */
@@ -702,7 +706,7 @@ export async function renameGroup(from: string, to: string): Promise<void> {
  *  it, with a one-click way through for the draft's; the wall's need a TAKE. Its
  *  deck clips move to Unassigned. Undo brings the group back, then the layers
  *  that went with it (a layer naming a missing group would be refused). */
-export async function deleteGroup(id: string, layersDeleted = 0): Promise<void> {
+export async function deleteGroup(id: string, layersEntry: number | null = null): Promise<void> {
   const st = useStore.getState();
   const group = st.pack?.groups.find((g) => g.id === id);
   if (!group || groupOnLive(id)) return;
@@ -712,8 +716,8 @@ export async function deleteGroup(id: string, layersDeleted = 0): Promise<void> 
       action: {
         label: 'Delete with its layers',
         run: () => {
-          used.forEach(deleteLayer);
-          void deleteGroup(id, used.length);
+          deleteLayers(used);
+          void deleteGroup(id, newestEntryId());
         },
       },
     });
@@ -729,43 +733,36 @@ export async function deleteGroup(id: string, layersDeleted = 0): Promise<void> 
       label: 'Undo',
       run: () =>
         void writeGroups({ [id]: group.members }, 'Couldn’t restore the group', group.edge_fade ? { [id]: group.edge_fade } : undefined).then((ok) => {
-          if (ok) for (let i = 0; i < layersDeleted; i++) undoDeleteLayer();
+          // Only while the layers' delete is still the newest edit: undo pops
+          // the newest, and anything later would go with it.
+          if (ok && layersEntry != null && newestEntryId() === layersEntry) undo();
         }),
     },
   });
 }
 
-const deletedLayers: { layer: Layer; index: number }[] = [];
-const undoListeners = new Set<() => void>();
-const notifyUndo = () => undoListeners.forEach((f) => f());
-
-export function subscribeLayerUndo(fn: () => void): () => void {
-  undoListeners.add(fn);
-  return () => undoListeners.delete(fn);
-}
-/** Id of the layer ⌘Z would restore, or null. */
-export const lastDeletedLayer = (): string | null => deletedLayers.at(-1)?.layer.id ?? null;
-
 export function deleteLayer(id: string): boolean {
   const st = useStore.getState();
-  const list = parseScene(st.sceneJson)?.layers ?? [];
-  const index = list.findIndex((b) => b.id === id);
-  if (index < 0) {
+  const layer = (parseScene(st.sceneJson)?.layers ?? []).find((b) => b.id === id);
+  if (!layer) {
     st.toast(`“${id}” isn’t in DESIGN — nothing to delete`, 'warn');
     return false;
   }
-  const layer = structuredClone(list[index]);
-  commitSceneMutation((s) => {
-    s.layers = (s.layers ?? []).filter((b: Layer) => b.id !== id);
-    return s;
-  });
-  deletedLayers.push({ layer, index });
-  if (deletedLayers.length > 20) deletedLayers.shift();
-  notifyUndo();
-  if (st.selectedLayerId === id) st.setSelectedLayerId(null);
-  if (st.hoveredLayerId === id) st.setHoveredLayerId(null);
+  deleteLayers([id]);
   st.toast(`Deleted “${layerTitle(layer, st.pack)} · ${effectLabel(layer.effect)}” from DESIGN — ⌘Z restores it`, 'info');
   return true;
+}
+
+/** Delete layers from the draft in one commit (one undo step). */
+function deleteLayers(ids: string[]) {
+  const st = useStore.getState();
+  const gone = new Set(ids);
+  commitSceneMutation((s) => {
+    s.layers = (s.layers ?? []).filter((b: Layer) => !gone.has(b.id));
+    return s;
+  });
+  if (st.selectedLayerId && gone.has(st.selectedLayerId)) st.setSelectedLayerId(null);
+  if (st.hoveredLayerId && gone.has(st.hoveredLayerId)) st.setHoveredLayerId(null);
 }
 
 /** Delete from the room you're in (the Layers tab, the ⌫ key). In Live this
@@ -794,24 +791,6 @@ export function editInDesign(id: string) {
       run: () => void pullLive().then(() => useStore.getState().setRoute('design')),
     },
   });
-}
-
-export function undoDeleteLayer(): boolean {
-  const d = deletedLayers.pop();
-  if (!d) return false;
-  notifyUndo();
-  const st = useStore.getState();
-  const taken = new Set((parseScene(st.sceneJson)?.layers ?? []).map((b) => b.id));
-  const id = taken.has(d.layer.id) ? uniqueId(d.layer.id, taken) : d.layer.id;
-  commitSceneMutation((s) => {
-    const list = s.layers ?? [];
-    list.splice(Math.min(d.index, list.length), 0, { ...d.layer, id });
-    s.layers = list;
-    return s;
-  });
-  st.setSelectedLayerId(id);
-  st.toast(`Restored “${layerTitle(d.layer, st.pack)} · ${effectLabel(d.layer.effect)}”`, 'ok');
-  return true;
 }
 
 /** Modulation sources — the words a VJ thinks in. The two clock sources are a
@@ -1173,7 +1152,8 @@ export async function recallLook(name: string, go = false) {
   const undo = !go && draftHasEdits() ? draftSnapshot() : null;
   try {
     const text = await lookRead(name);
-    // Pins on design would mask the look's own values.
+    // Pins on design would mask the look's own values. Cleared in the same task
+    // as the commit below, so the recall is one undo step.
     for (const [b, row] of Object.entries(st.overrides.design)) {
       for (const p of Object.keys(row)) if (!p.startsWith('@')) pin(b, p, null, 'design');
     }

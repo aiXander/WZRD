@@ -171,7 +171,7 @@ export function LayerInspector({
   const current = layer && typeof layer.effect === 'string' ? layer.effect : null;
 
   /** Clicking the active card turns the effect off: the layer falls back to
-   *  the plain clip player, keeping its clip and gain (or dark, with none). */
+   *  no effect (the built-in `videoClip`), keeping its clip and gain (or dark, with none). */
   function pick(name: string) {
     if (!layer) return onCreate(name);
     const next = name === current ? PLAIN_CLIP : name;
@@ -199,14 +199,21 @@ export function LayerInspector({
             <EffectPicker current={null} onPick={pick} />
           </>
         ) : (
-          <EffectPicker current={current} onPick={pick} />
+          <>
+            {current === PLAIN_CLIP && (
+              <div className="mb-2 text-[11px] leading-snug text-fg3">
+                <span className="font-semibold text-fg2">No effect:</span> the clip plays as-is. Pick an effect to run it through one; click it again to go back.
+              </div>
+            )}
+            <EffectPicker current={current} onPick={pick} />
+          </>
         )}
         {layer && !current && <div className="mt-1.5 text-[11px] text-fg3">Inline WGSL effect — edit it under Code.</div>}
       </div>
 
       {missingClip && (
         <div className="shrink-0 px-3 py-2 border-t border-design/40 bg-panel text-[11px] leading-snug text-fg2">
-          <span className="font-semibold text-design">{displayName(current!)} needs a clip.</span> Dark until you click one in the deck. Add clips from Studio with “+ Deck”.
+          <span className="font-semibold text-design">{current === PLAIN_CLIP ? 'No clip yet.' : `${displayName(current!)} needs a clip.`}</span> Dark until you click one in the deck. Add clips from Studio with “+ Deck”.
         </div>
       )}
     </div>

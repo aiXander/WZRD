@@ -20,8 +20,8 @@ import {
   toggleBlackout,
   toggleMute,
   toggleSolo,
-  undoDeleteLayer,
 } from './actions';
+import { redo, undo } from './history';
 import { flushScene } from './sceneCommit';
 import { layersInRowOrder, parseScene } from './scene';
 import { useStore, type Route } from './store';
@@ -68,9 +68,13 @@ export function useShortcuts() {
           bakeDesignPins();
           flushScene();
           st.toast('Design saved to scene.json', 'ok');
-        } else if ((e.key === 'z' || e.key === 'Z') && !e.shiftKey && !typing(e)) {
-          // ⌘Z = undo the last layer delete (the only undoable act so far).
-          if (undoDeleteLayer()) e.preventDefault();
+        } else if ((e.key === 'z' || e.key === 'Z') && !typing(e) && (st.route === 'design' || st.route === 'live')) {
+          // ⌘Z / ⇧⌘Z = undo / redo the last draft edit (history.ts). Draft only:
+          // the wall changes on TAKE, never here. Typing fields keep their own.
+          e.preventDefault();
+          const done = e.shiftKey ? redo() : undo();
+          if (!done) st.toast(e.shiftKey ? 'Nothing to redo' : 'Nothing to undo in the draft', 'info', { ms: 1500 });
+          else if (st.route === 'live') st.toast('Undo changed the draft (Design), not the wall', 'info', { ms: 2500 });
         }
         return;
       }

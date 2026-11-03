@@ -33,7 +33,7 @@
       "name": "Clip FX"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
         "filmGrade",
         "riso",

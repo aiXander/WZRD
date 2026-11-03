@@ -59,7 +59,7 @@ const toast: Store['toast'] = (...a) => useStore.getState().toast(...a);
 
 /** What the operator calls this shader. Never a key: that's the id. */
 export function displayName(id: string): string {
-  return useEffectLibrary.getState().doc?.labels?.[id] ?? (id === 'videoClip' ? 'Plain clip' : prettify(id));
+  return useEffectLibrary.getState().doc?.labels?.[id] ?? (id === 'videoClip' ? 'No effect' : prettify(id));
 }
 
 /** A layer's effect (a name or an inline shader), for display. */

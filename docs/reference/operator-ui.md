@@ -105,7 +105,7 @@ The inspector's effect cards (`components/EffectPicker.tsx`; state + disk in `st
 - **Search box** (header row, sticky; matcher `state/effectSearch.ts`): while it has text the sections give way to one flat grid ranked by score, ignoring fold state; Enter takes the top hit (never toggling the running effect off), Esc clears. Every query word must hit the name, section, a dial or the descriptor's `description` (`effect.describe` carries it, built-ins have none). Typos only count when nothing matches without them: tried first-class, "print" ranked oilPaint (one letter from "paint") above halftone.
 - **Sections:** **New** (effects no group lists — every agent-authored shader lands here until filed; hidden when empty), the operator's named, foldable **groups**, then unfiled **Built-in**. Groups + fold state live in `<effects>/library.json` (`{version, groups:[{id,name,collapsed,effects}], newCollapsed, builtinCollapsed}`; Tauri `effect_library_read/write`, the write names its scene path so a late write after a project switch is dropped). `<effects>` is one folder every show shares, `~/WZRD/effects` ([effects-library.md](effects-library.md)), so none of this is per project. A group holding only generators is hidden, or it would read as empty. **Writes run one at a time, latest doc wins** (`persist`): a new group + its first card is two edits at once, and two writes in flight landed out of order.
 - **Drag a card onto a deck row** = click the row, then the card: an empty row gets a new layer, a row with layers switches the selected one (else its first), and the row ends up selected (`Show.tsx::dropEffect`). The one difference: dropping the effect already there leaves it on. Drag onto a picker section to file it. Drag onto "+ Group" to start a group with it. A card lands at the cursor (bar marks the slot; a folded or fixed section takes it at the end / by name). A group's header drags to reorder groups (`effect-group:<id>`; deck rows must refuse that prefix). A `[data-drag-scroll]` panel scrolls when the cursor nears its top or bottom edge. All are pointer drags (`ui/media/pathDrag.ts`, payload `effect:<name>`): Tauri's native drop handler swallows HTML5 drags, so `draggable` never fires `drop` in the shell, only in a browser seat. Switching to an effect that reads the surface by itself drops the layer's clip (`switchLayerEffect`).
-- **Click the active card to turn the effect off:** the layer falls back to the built-in `videoClip` (a layer always has an effect), keeping its clip and gain; the effect's other dials are dropped like any effect switch. With no clip the layer goes dark.
+- **Click the active card to turn the effect off:** the layer falls back to the built-in `videoClip` (a layer always has an effect), keeping its clip and gain; the effect's other dials are dropped like any effect switch. With no clip the layer goes dark. **`videoClip` has no card** (`EffectPicker`'s `shown`): it is "no effect", labelled **No effect** everywhere (`displayName`), and the inspector says so above the picker. Rejected: a "Plain clip" card — redundant with the fallback, and clicking it with a generator layer selected swapped the generator for an empty player, leaving a dead ✦ slot.
 - **Clip effects are dark without a clip:** an effect with an `image` input samples transparent until a clip is bound, with no error. Its card says "needs clip", and a layer using one with no clip gets a notice pinned to the bottom of the inspector.
 - **Right-click a card:** Rename · Update thumbnail · Make current settings default · Move to ▸ (groups / New group…) · ✕ Delete (red, no confirm, Undo toast that re-upserts the saved source — the thumbnail isn't restored). Built-ins get Move only (their defaults item is greyed: no file to save into).
 - **Make current settings default** (`makeSettingsDefault`): writes the dials of the layer showing the effect (selected layer first; design pins count) into the `default`s of its `descriptor.json` through `effect.upsert`, with an Undo toast. So agents and the Fader's double-click see them too, in every show; the repo's `library/effects/` keeps its own. A modulated dial keeps its old default (the toast names it): a descriptor default is one value. **An effect switch carries only dials moved off the old effect's default** (`movedDials`, plus the clip), otherwise `gain`, on all 29 library effects, would never reach a saved default; turning the effect off still keeps everything, as above. Right-click / double-click a group header: rename, delete (its effects fall back to New). New groups go on top.
@@ -269,8 +269,10 @@ another show's folder plays without a copy. One deck is shown at a time;
   however a group's members light** ("each" and "random" count: an invisible clip
   made pixels no tile explained, with ■ saying NONE). A clicked tile replaces what
   the row plays and keeps its "each"; what the row plays with no tile in this deck
-  (its layer moved here, or the deck tab changed) gets a dashed `OffDeckTile` after
-  the slots, so slot columns hold still; click stops it. **Every scene edit a slot makes is `stopOn` / `playOn` in
+  (its layer moved here, the deck tab changed, or its slot was ✕-removed while live) gets a dashed `OffDeckTile` after
+  the slots, so slot columns hold still; click stops it on DESIGN, or, when only the wall plays it,
+  puts it back on the deck (`decks.ts::restoreToDeck`: a generator keeps its path, shader + dials
+  from the live layer). Neither touches LIVE: only TAKE does, so ✕ on a live tile says so (tooltip + toast). **Every scene edit a slot makes is `stopOn` / `playOn` in
   `clips.ts`**, one commit per act; don't write `image.clip` from anywhere else.
 - **Deck tabs:** create (+), rename (double-click), reorder (drag),
   delete (✕ then "delete?" within 2.5 s; Design only; a show keeps ≥ 1).
@@ -690,9 +692,27 @@ warns when a lock-in would ignore tweaks not run yet.
   TAKE keeps it and the draft doesn't read as changed (the same reasoning as `pin`).
 - **Layer delete** (`actions.ts::deleteLayer` / `deleteLayerOnHands`):
   × on the Layers tab's rows, the inspector header, and Delete/⌫. In Live it deletes nothing and moves you to the Design room (a
-  structural edit). An in-memory undo stack (20) restores at the old
-  index (⌘Z, the ↶ Undo in the stage header) — it only undoes layer deletes, it is
-  not a scene undo. Cleared on project switch (`resetActionState`).
+  structural edit). ⌘Z brings it back like any draft edit (below).
+- **Draft undo** (`state/history.ts`, `components/HistoryButton.tsx`): ⌘Z / ⇧⌘Z
+  in Design and Live, the ↶ Undo + `▾ n` history popover in Design's stage
+  header (click a row = jump there). An entry holds a **scene** snapshot (text
+  before + after), **Design pins** (each touched `layer/param`'s old + new value,
+  dials and the mixer's `@opacity`/`@mute`/`@solo`), or both. Scene: `sceneCommit`
+  reports every commit (`observeCommits`), so **a draft write that bypasses
+  `sceneCommit` isn't undoable** — the two that do (PULL's `resyncDesign`, the
+  reverse-sync of non-`ui` `changes` in `App.tsx`) call `recordSceneChange`
+  themselves; an agent's edit is an `Agent:` entry, a watcher reload an
+  `On disk:` one. Pins: `actions.ts::pin` calls `recordPin` for `leg === 'design'`
+  only (the wall's pins and the live → design copy aren't recorded); undo writes
+  back only the keys the entry touched, through `setPinWriter`. Merging:
+  everything recorded in one task joins one entry (an option pick that clears a
+  pin + edits the scene, exclusive solo, a look recall); a drag on the same dial
+  merges while moves keep coming within 1 s (scene: 1.2 s, same diff key).
+  Labels come from a diff. 40 entries, cleared on re-root (`resetActionState`),
+  baseline set at hydrate. Undo never touches the wall; groups/labels, decks and
+  alignment aren't in it. **Trap:** two UI clients on one engine (the Tauri
+  window + the browser at `:1420`) each see the other's persists as `On disk:`
+  reloads and fight over the draft — test undo in one client at a time.
 - **Selection** (Design): clicking a region selects it + the first layer
   lighting it; clicking it again steps through its layers, then
   deselects; clicking the selected layer chip again, an empty map spot, the
@@ -980,8 +1000,8 @@ window (underlay included) even when it is covered.
 D / L rooms · T take · ⇧T cut · P pull · B blackout · F (hold) flash · Z
 freeze · Tab tap · `` ` `` bar line · ↑↓ / 1–9 select layer · M / S mute /
 solo · [ ] opacity · ⇧1–9 cue look (⇧⌥ = GO) · ⌘S save design (inside the
-Code window: save the open file) · Delete/⌫ delete selected layer · ⌘Z
-restore last deleted layer · Esc deselect (Design) · ⌘0 Studio · ⌘1
+Code window: save the open file) · Delete/⌫ delete selected layer · ⌘Z /
+⇧⌘Z undo / redo a draft edit or Design dial · Esc deselect (Design) · ⌘0 Studio · ⌘1
 Design · ⌘2 Live · ⌘3 Align · ⌘4 Debug · ? help. Studio has its own
 single keys (see "Studio + the hub"); none of the above fire there.
 **While a modal or lightbox is open nothing here fires** (not even ⌘0–4;

@@ -44,6 +44,7 @@ import {
   moveSlot,
   relinkMissing,
   removeSlot,
+  restoreToDeck,
   renameDeck,
   retryConversion,
   rowFor,
@@ -706,9 +707,13 @@ function SlotTile({
         onClick={(e) => {
           e.stopPropagation();
           removeSlot(slot.path);
+          if (onLive) toast(`${name} is still on the wall: it stays as an OFF DECK tile until the next TAKE. Click that tile to put it back.`, 'info');
         }}
         className="absolute top-0 right-0 w-4 h-4 text-[10px] leading-none bg-black/70 text-fg3 hidden group-hover:block hover:text-bad"
-        title={generator ? 'Remove from this deck (the shader stays under Generators; these dials go with the slot)' : 'Remove from this deck (the file stays in the library)'}
+        title={
+          (generator ? 'Remove from this deck (the shader stays under Generators; these dials go with the slot)' : 'Remove from this deck (the file stays in the library)') +
+          (onLive ? '\nIt is on the wall (LIVE): it keeps playing there as an OFF DECK tile until the next TAKE' : '')
+        }
       >
         ✕
       </button>
@@ -730,8 +735,9 @@ function SlotTile({
 const noun = (target: string) => (targetGroup(target) != null ? 'group' : 'region');
 
 /** Something this row plays that no tile of this deck shows: its layer moved here
- *  with its clip, or the deck tab changed under it. After the row's slots, so the
- *  slot columns hold still. Click stops it on DESIGN, like its tile would. */
+ *  with its clip, the deck tab changed under it, or its slot was removed while it was
+ *  live. After the row's slots, so the slot columns hold still. Click stops it on
+ *  DESIGN, like its tile would; one only the wall plays goes back on the deck. */
 function OffDeckTile({ path, info, target, onDesign, onLive }: { path: string; info?: SlotInfo; target: string; onDesign: boolean; onLive: boolean }) {
   const design = useStore((s) => s.sceneJson);
   const live = useStore((s) => s.liveSceneJson);
@@ -743,11 +749,16 @@ function OffDeckTile({ path, info, target, onDesign, onLive }: { path: string; i
   return (
     <button
       data-deck-offdeck={path}
-      onClick={() => onDesign && stopSlot(target, path)}
-      title={`${name}\nNot in this deck, but this ${noun(target)} plays it${onDesign ? ' on DESIGN — click to stop it (TAKE to stop it on the wall too)' : ' on the wall until TAKE'}`}
+      onClick={() => (onDesign ? stopSlot(target, path) : void restoreToDeck(path, target))}
+      title={
+        `${name}\nNot in this deck, but this ${noun(target)} plays it` +
+        (onDesign
+          ? ' on DESIGN — click to stop it (TAKE to stop it on the wall too)'
+          : ' on the wall. It disappears at the next TAKE.\nClick to put it back on this deck (the wall is not touched)')
+      }
       className={
-        'relative shrink-0 rounded-md overflow-hidden border-2 border-dashed bg-black w-[114px] h-[64px] ' +
-        (onDesign ? 'border-design shadow-[0_0_10px_rgb(var(--design)/0.45)] cursor-pointer' : 'border-live/70 cursor-default')
+        'relative shrink-0 rounded-md overflow-hidden border-2 border-dashed bg-black w-[114px] h-[64px] cursor-pointer ' +
+        (onDesign ? 'border-design shadow-[0_0_10px_rgb(var(--design)/0.45)]' : 'border-live/70 hover:border-live')
       }
     >
       {thumbUrl && <img src={thumbUrl} alt="" draggable={false} className="absolute inset-0 w-full h-full object-cover" />}

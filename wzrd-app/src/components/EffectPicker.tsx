@@ -50,7 +50,9 @@ export function EffectPicker({ current, onPick, kind = 'effects' }: { current: s
   const generators = kind === 'generators';
   const noun = generators ? 'generator' : 'effect';
   // On the Effects tab, a layer already running a generator keeps its card, so it can be seen and turned off.
-  const shown = (name: string) => (generators ? !needsClip(name) : needsClip(name) || name === current);
+  // The built-in `videoClip` gets no card: it is "no effect", what a clip plays through by default and
+  // what clicking the active card falls back to.
+  const shown = (name: string) => name !== 'videoClip' && (generators ? !needsClip(name) : needsClip(name) || name === current);
 
   // Effects get measured in the background, so catch their cost cues as they land.
   const unmeasured = Object.values(catalog).some((e) => e.kind === 'user' && !e.costBand);

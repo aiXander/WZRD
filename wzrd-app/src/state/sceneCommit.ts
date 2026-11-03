@@ -14,12 +14,20 @@
 //     subsequent boot into a white projector window.)
 //   - The engine-side reload dedupe skips the file-watcher echo of our own
 //     write.
+//   - Every commit is recorded for undo (`history.ts`), so a new path that
+//     changes the draft without coming through here isn't undoable.
 
 import { sceneLoad, writeSceneFile } from '../api/ipc';
 import { parseScene } from './scene';
 import { useStore } from './store';
 
 let pushTimer: number | null = null;
+/** history.ts records every commit for undo (registered from there, so this
+ *  module doesn't import it). Called with the draft before and after. */
+let commitObserver: ((before: string, after: string) => void) | null = null;
+export function observeCommits(fn: (before: string, after: string) => void) {
+  commitObserver = fn;
+}
 let persistTimer: number | null = null;
 let pending: string | null = null;
 
@@ -28,6 +36,7 @@ const PERSIST_AFTER_ACCEPT_MS = 650;
 
 export function commitSceneText(text: string) {
   const st = useStore.getState();
+  commitObserver?.(st.sceneJson, text);
   st.setSceneJson(text);
   st.setSceneDirty(true);
   pending = text;
@@ -60,6 +69,7 @@ export async function commitSceneNow(text: string): Promise<void> {
   const st = useStore.getState();
   if (pushTimer != null) window.clearTimeout(pushTimer);
   pushTimer = null;
+  commitObserver?.(st.sceneJson, text);
   st.setSceneJson(text);
   st.setSceneDirty(true);
   pending = text;

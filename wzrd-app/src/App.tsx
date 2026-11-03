@@ -29,6 +29,7 @@ import {
   type PerfSpike,
 } from './api/ipc';
 import { ingestAlignment } from './state/alignment';
+import { recordSceneChange, setHistoryBaseline } from './state/history';
 import { hydrateOverrides, loadLooks, refreshLiveScene, resetActionState, syncPreviewSource } from './state/actions';
 import { dropPendingCommits } from './state/sceneCommit';
 import { useAutopilot } from './state/autopilot';
@@ -100,9 +101,12 @@ async function hydrate() {
   try {
     const d = await sceneGetState('design');
     st.setSceneJson(d.json);
+    setHistoryBaseline(d.json);
   } catch {
     try {
-      st.setSceneJson(await readSceneFile());
+      const text = await readSceneFile();
+      st.setSceneJson(text);
+      setHistoryBaseline(text);
     } catch (e) {
       console.warn('read_scene_file:', e);
     }
@@ -280,8 +284,13 @@ export default function App() {
                 .then((p) => useStore.getState().setPack(p))
                 .catch((e) => console.warn('changes re-sync pack_info:', e));
             } else {
+              // An agent's edit is an undo step of its own (history.ts).
               sceneGetState()
-                .then((r) => useStore.getState().setSceneJson(r.json))
+                .then((r) => {
+                  const now = useStore.getState();
+                  recordSceneChange(now.sceneJson, r.json, entry.actor === 'agent' ? 'agent' : 'disk');
+                  now.setSceneJson(r.json);
+                })
                 .catch((e) => console.warn('changes re-sync scene:', e));
               if (entry.facet === 'effects') {
                 listEffects()

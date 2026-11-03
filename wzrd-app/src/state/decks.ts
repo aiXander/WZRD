@@ -44,7 +44,7 @@ import {
   swapClipInScene,
   type ClipSettings,
 } from './clips';
-import { layersAndStages, parseScene, targetExists } from './scene';
+import { findLayerOrStage, layersAndStages, parseScene, targetExists } from './scene';
 import { commitSceneMutation, settleCommits } from './sceneCommit';
 import { useStore } from './store';
 
@@ -689,6 +689,20 @@ export function removeSlot(path: string) {
     if (!deck) return;
     takeSlot(deck, path);
     trimRows(deck);
+  });
+}
+
+/** An OFF DECK tile the wall still plays, put back on `row`'s deck: a clip as a
+ *  fresh slot, a generator under its old path (so the tile shows LIVE again)
+ *  with the shader + dials the wall runs. Never touches either leg. */
+export async function restoreToDeck(path: string, row: string): Promise<boolean> {
+  if (!isGeneratorPath(path)) return addToDeck([{ path, region: row, kind: 'video', playable: true }], row);
+  const live = findLayerOrStage(parseScene(useStore.getState().liveSceneJson), generatorLayerId(path));
+  if (!live || typeof live.effect !== 'string') return false;
+  const slot = { path, id: null, fp: null, generator: live.effect, params: structuredClone(live.params ?? {}) };
+  return editDecks((d) => {
+    const deck = activeDeck(d);
+    if (deck) putSlot(deck.rows, row, slot);
   });
 }
 

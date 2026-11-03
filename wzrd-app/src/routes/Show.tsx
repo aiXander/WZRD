@@ -19,7 +19,7 @@
 //
 // Sizes and order are one layout for both rooms (split ids `show.*`).
 
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ClipGrid, TargetGlyph, memberNames, type RowHeader } from '../components/ClipGrid';
 import { DeckPanel } from '../components/DeckPanel';
 import { GroupHeader, LayerInspector, RegionHeader, defaultsFor, switchLayerEffect } from '../components/LayerInspector';
@@ -32,7 +32,8 @@ import { MastersPanel } from '../components/MastersPanel';
 import { Stage } from '../components/Stage';
 import { GroupButton, GroupPicksOverlay, StrayLayersRow, TARGET_HEADER_W, TargetHeader } from '../components/TargetHeader';
 import { useAutoThumbs } from '../state/effectLibrary';
-import { clearSelection, lastDeletedLayer, shiftPickRegion, subscribeLayerUndo, undoDeleteLayer } from '../state/actions';
+import { clearSelection, shiftPickRegion } from '../state/actions';
+import { HistoryButton } from '../components/HistoryButton';
 import { commitSceneMutation } from '../state/sceneCommit';
 import { groupTarget, needsClip, parseScene, prettify, regionName, rowOfLayer, selectForTarget, selectorCovers, targetGroup, targetName, uniqueId, useScene } from '../state/scene';
 import { addGenerator } from '../state/decks';
@@ -112,7 +113,6 @@ export function Show({ room }: { room: Room }) {
   const liveJson = useStore((s) => s.liveSceneJson);
   const sceneJson = useStore((s) => s.sceneJson);
   const liveLayers = useMemo(() => parseScene(liveJson || sceneJson)?.layers ?? [], [liveJson, sceneJson]);
-  const undoable = useSyncExternalStore(subscribeLayerUndo, lastDeletedLayer);
   const [codeOpen, setCodeOpen] = useState(false);
   const [panelTab, setPanelTab] = useStoredFlag<PanelTab>('wzrd.show.panelTab', 'clips', isPanelTab);
   // One setting for both rooms, or the image would jump when you switch.
@@ -293,11 +293,7 @@ export function Show({ room }: { room: Room }) {
               overlay={room === 'design' ? <GroupPicksOverlay /> : undefined}
               tools={
                 <>
-                  {room === 'design' && undoable && (
-                    <Btn size="xs" tone="ghost" onClick={() => undoDeleteLayer()} title={`Restore “${prettify(undoable)}” (⌘Z)`}>
-                      ↶ Undo
-                    </Btn>
-                  )}
+                  {room === 'design' && <HistoryButton />}
                   {room === 'design' && (
                     <Btn size="xs" tone="ghost" onClick={() => setCodeOpen(true)} title="scene.json + effect shaders">
                       {'</>'} Code
