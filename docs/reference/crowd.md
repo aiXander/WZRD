@@ -2,7 +2,7 @@
 
 During a show, people scan a QR code and send an **idea** from a phone page with no login. A local **Conductor** runs one fresh AI agent, a **Maker**, per idea to compose a **piece**: a set of scene layers plus assets. Pieces take turns on the wall through an engine **feed**, shown by one ordinary scene layer, the **reader**. Three parts talk over HTTP, WebSocket and MCP only: `crowd/web` (Vercel), `crowd/conductor` (this Mac) and the engine (generic feeds, overlay, `--still`, documented in [render-engine.md](render-engine.md) §2.11–§2.13). Off means the Conductor isn't running and no scene has a reader; there is no build flag.
 
-Built so far: the web, the Conductor's core against fakes and the real engine's RPC, and the first Maker draft. Real Maker runs, the Gate and the Console aren't built: [crowd-live-gigs.md](../TODO/crowd-live-gigs.md).
+Vocabulary: **gig** (one event, one folder), **turn** (a piece's time on the wall), **wall queue**, **Gate** (coded checks at hand-in), **Console** (the operator's local page). Avoided on purpose: slot, lane, stage, job, which already mean something here. Open work: [crowd-live-gigs.md](../TODO/crowd-live-gigs.md).
 
 ## Where the code lives
 
@@ -17,13 +17,17 @@ Built so far: the web, the Conductor's core against fakes and the real engine's 
 | `scheduler.py` | Ties `wall` to `engine`: cue before turn end, `go` at turn end, re-cue on reconnect. |
 | `engine.py` | WS client on :9123. `sync.py`: the cloud call. `hub.py`, `ledger.py`: hub jobs and per-piece spend. `surface.py`: region map + `regions.md`, QR image. |
 | `store.py` | `gig.sqlite`, the only code that touches it. `settings.py`: `gig.yaml` + Console overrides. |
+| `maker.py` | One `claude -p` per idea: exact flags, `runs/<idea>.jsonl`, the `system/init` check, classifying the end. Comments there hold the CLI's traps. |
+| `maker_tools.py` | `crowd_status`, `crowd_layer`, `crowd_preview`, `crowd_submit`, `crowd_wait` at `/mcp/<run token>`; token → idea. |
+| `gate.py`, `still.py` | Hand-in checks; `--still`, one at a time, under `nice`. |
+| `console.py`, `console.html`, `preflight.py` | The local page (one file, no bundler) and the pre-show checks, each `{ok, detail, fix}`. |
 | `simulate.py`, `fakes.py` | A night on a compressed clock with fake engine, cloud and hub; its own 29 checks read the outcome from the outside. |
 
-`scripts/real_engine_check.py` runs the real `EngineClient` and `add_reader` against a windowless engine, judged on rendered pixels. **Plug-in points still empty:** `build_maker` in `maker.py`, `build_app(conductor, extra_routes)` with `/mcp/{token}` reserved, `preflight_checks.append(fn)`.
+`scripts/`: `real_engine_check.py` (client + `add_reader` on a windowless engine, judged on pixels), `real_gate_check.py` (real hub, binary and engine), `real_maker_check.py` (one real Maker, **spends the Max window**), `console_dev.py` (the page on fakes), `windowless.py`.
 
 **`crowd/web/`**: `src/app/g/[slug]` the page; `src/app/api/g/[slug]/*` the audience routes; `src/app/api/conductor/*` bearer-only; `src/lib/` the shared guards and schema. **`crowd/agent/`**: `maker.md`, `hand-phase.md`.
 
-**Env.** Conductor: `CROWD_WEB_URL`, `CROWD_CONDUCTOR_TOKEN` (in the untracked `crowd/web/.env.local`), `CROWD_ENGINE_URL`, `CROWD_HUB_URL`, `CROWD_DATA_ROOT`, `CROWD_GIGS_DIR`. Without a web URL and token the Conductor runs offline. Web: `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `BLOB_READ_WRITE_TOKEN`, `CROWD_COOKIE_SECRET`, `CROWD_CONDUCTOR_TOKEN`.
+**Env.** Conductor: `CROWD_WEB_URL`, `CROWD_CONDUCTOR_TOKEN` (in the untracked `crowd/web/.env.local`), `CROWD_ENGINE_URL`, `CROWD_HUB_URL`, `CROWD_DATA_ROOT`, `CROWD_GIGS_DIR`, `CROWD_CLAUDE`, `CROWD_RENDER_CORE`, `CROWD_EFFECTS_DIR`, `CROWD_TOOLS`, `CROWD_LOG`. Without a web URL and token the Conductor runs offline. Web: `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `BLOB_READ_WRITE_TOKEN`, `CROWD_COOKIE_SECRET`, `CROWD_CONDUCTOR_TOKEN`.
 
 **Provisioned:** Vercel project `wzrd-crowd` (`fra1`, git-connected, root `crowd/web`), Neon project `wzrd-crowd` (Gigabrain org, Frankfurt), public Blob store `wzrd-crowd-media`. Preview URLs are SSO-protected, so phones need the production alias. CLI deploys from `crowd/web` fail: deploy by git push.
 
@@ -33,6 +37,11 @@ Built so far: the web, the Conductor's core against fakes and the real engine's 
 - **Vercel + Neon + Blob, no inbound path to the wall Mac.** The Conductor makes one outbound call every ~2 s. Rejected: a tunnel (exposes the machine, ties phones to venue internet), a Modal API + Volume (more code, no CDN), images in Postgres. Phones upload straight to Blob because a Vercel Function body caps at 4.5 MB.
 - **Phones poll one cached JSON** every ~3 s, cached 2 s at the CDN, holding all tickets by idea id. Times are absolute so phones count down locally. Rejected: websockets, SSE, Pusher, since nothing needs sub-second updates.
 - **One fairness rule:** the next idea comes from the device with the fewest ideas started, ties to oldest; the order locks at `started_seq`. That gives newcomers priority and lets keen people stack without blocking anyone. No per-IP limit, because venue Wi-Fi puts everyone behind one address.
+- **Makers run on Xander's Max login, an accepted risk** he was told about: Anthropic's terms limit that login to ordinary use, not requests on behalf of users. So no other agents on the account during a show, hitting a limit is not a Maker failure, and this gets revisited before an open public gig. There is no Anthropic API key.
+- **Makers get limits by flag, not by trust:** `--strict-mcp-config`, `--tools ""`, an allow-list, `--setting-sources ""`, an empty cwd. They never get `upsert_layer`, `upsert_effect` or anything acting on the operator's draft or the shared effects library, and they compose in the Conductor's draft through `crowd_layer` so they don't re-type every shader. Audience text reaches a tool-bearing agent, so this holds even in a trusted room.
+- **Makers don't load skills for their main recipes:** `maker.md` inlines them, since four `load_skill` round trips per Maker cost tokens on a shared window and the skills name tools a Maker doesn't have.
+- **Arming is human.** Nothing reaches the wall unless the operator TAKEs a scene with a reader and arms the queue, and the first `feed.go` needs **Start**. Light adds up, so the operator pulls their own layers down by hand; no code touches them. If the Conductor dies the engine keeps looping the last piece: holding is the failure mode, never black.
+- **A slow piece never stalls the wall.** Running dry is normal: replays are least-replayed first, deprioritized last, removed never. Makers run only for the next `horizon` turns, so nobody pays for unseen pieces.
 - **Console on localhost, not a hidden URL:** it must keep working when venue internet dies, and budgets stay on the machine.
 - **Sync has no cursor.** An idea with no `idea_state` row is re-sent until acknowledged, so a lost response can't lose one.
 
@@ -53,4 +62,26 @@ Built so far: the web, the Conductor's core against fakes and the real engine's 
 - **`arm` refuses until regions are labelled,** because preflight checks labels. Unlabelled packs need the explicit override.
 - **Double-tap race, accepted:** two simultaneous posts can both pass the cooldown. The button disables; there's no server guard.
 - **Slug = URL, and the repo is public.** A committed `crowd/gigs/<slug>/` tells anyone reading GitHub how to reach the page. Accepted for a trusted-room show; revisit with the curator work before an open public gig.
+- **Check every run's first event.** An invalid `--mcp-config` entry is skipped and the run still exits cleanly, and without `--strict-mcp-config` the account's claude.ai connectors leak in. `--bare` breaks the subscription login. Pinned by `tests/test_maker_stream.py`.
+- **Infrastructure failure keeps the idea's place,** a Maker failure retries once. Submitted is success whatever else the stream says. The real usage-limit stream has never been observed; these signals come from docs, and an unrecognised `is_error` counts as infrastructure.
+- **Use `~/.local/bin/claude`, not c11's wrapper:** the wrapper injects flags inside c11 and can't find the real binary with no PATH. Don't update the CLI on show day. A Finder launch has no PATH at all, hence `CROWD_CLAUDE`.
+- **`loop_seam`:** the Gate refuses a clip whose status is `fail` with a jump of 20/255 or more, because `loop: "bounce"` fixes it for free. Tuned on TextureFlow clips and synthetic restarts; no real Kling clip has been through it.
+- **`wgsl.validate` only parses.** `--still` is what catches a missing return, so the Gate relies on it. `gpu_ms` can be null; gate on `total`.
+- **Region ids are `region_N`; the real names are labels.** A preflight `claude` check is a real run, about $0.25 estimated, so a pass is kept 30 minutes.
+- **A paused Dispatcher needs `resume`,** and its alert stays until then.
+- **The Console has no Origin check,** so a web page open in the same browser could POST to `/api/action/*`.
 - **QR images need many pixels per module:** the overlay samples with a linear filter and no mipmaps, and the Live and Design monitors don't show it, only the projector and program view.
+
+## Runbook
+
+| What | What happens |
+|---|---|
+| Venue internet dies | Ready pieces keep playing; Makers can't reach Kling, Google or Claude, so replays carry the wall. Console keeps working; phones show the banner. |
+| Conductor crash | Engine holds the last piece. Restart resumes from `gig.sqlite`. |
+| Engine restart | Feeds are runtime-only: the Conductor re-cues and re-sends the overlay on reconnect. |
+| Hub down | Dispatcher waits for `/api/hello`. A running hub keeps old code until restarted from its lamp. |
+| Claude down or Max limit hit | Ideas wait and keep their place; the wall replays. |
+| Hub's daily cap hit | Renders refused mid-show: raise it before a gig (default $20, global). |
+| TAKE of a look with no reader, or a generator or `surfaceWarp` picked on the reader | The feed stops being read and the turn clock waits. Console shows it; "Add reader to draft" puts it back. |
+| Operator opens another show | Dispatcher pauses, Console turns red. Feeds resume when the right show returns. |
+| Bad piece | Skip or KILL, one click. |
