@@ -1,8 +1,8 @@
 # crowd/
 
 Crowd is an **add-on** to WZRD: during a show the audience sends ideas from a phone, a local Conductor runs one AI agent
-(a Maker) per idea to compose a piece, and pieces take turns on the wall through an engine feed. Design + open work:
-[`docs/TODO/crowd-live-gigs.md`](../docs/TODO/crowd-live-gigs.md). What's built: [`docs/reference/crowd.md`](../docs/reference/crowd.md).
+(a Maker) per idea to compose a piece, and pieces take turns on the wall through an engine feed. Next steps and open work:
+[`docs/TODO/crowd-live-gigs.md`](../docs/TODO/crowd-live-gigs.md). What's built and why: [`docs/reference/crowd.md`](../docs/reference/crowd.md).
 
 ## The blast radius
 
@@ -33,11 +33,17 @@ Crowd is an **add-on** to WZRD: during a show the audience sends ideas from a ph
 cd crowd/conductor
 uv run python -m pytest -q && uv run ruff check
 uv run crowd simulate --fake-maker       # a whole night on fakes, self-checking
-uv run crowd conduct <slug> | crowd gig push <slug> | crowd gig purge <slug>
+# To reach the phone page (without these the Conductor runs offline and `gig push` refuses):
+export CROWD_WEB_URL=https://wzrd-crowd.vercel.app
+export CROWD_CONDUCTOR_TOKEN=$(grep '^CROWD_CONDUCTOR_TOKEN=' ../web/.env.local | cut -d= -f2- | tr -d '"')
+uv run crowd conduct <slug>              # Console at http://127.0.0.1:8790
+uv run crowd gig push <slug>             # publish gig.yaml's public: section, no redeploy
+uv run crowd gig purge <slug>            # delete the gig's blobs and rows
 uv run python scripts/console_dev.py --port 8791   # the Console on fakes
 uv run python ../../scripts/perf_lock.py run --label "crowd engine" -- uv run python scripts/real_engine_check.py
 
 cd crowd/web
+# Deploys by `git push` from the repo root, only when crowd/web changed. `vercel` from this folder fails (the project's root directory).
 pnpm build && pnpm exec tsc --noEmit
 pnpm exec drizzle-kit migrate            # DATABASE_URL_UNPOOLED from .env.local
 node scripts/check-guards.mjs            # the route guards, against the deployment

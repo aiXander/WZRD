@@ -51,6 +51,6 @@ If a piece buys too much of the Max window, try Sonnet 5.5 on shader and still p
 ## What to bring back
 
 - Tuned `crowd/agent/maker.md` and `crowd/gigs/chateau-2026-11/brief.md`.
-- The log, per form, for `docs/TODO/crowd-live-gigs.md` (D10's "to measure" rows): it sets `makers`, `horizon` and the turn length, and shows how many pieces a Max window buys.
+- The log, per form, for `docs/TODO/crowd-live-gigs.md` ("Measurements"): it sets `makers`, `horizon` and the turn length, and shows how many pieces a Max window buys.
 - How each form reads on this wall, as lines for the brief.
 - A piece worth keeping is already saved: `~/WZRD/media/crowd/chateau-2026-11/pieces/<idea>/piece.json` is a plain scene file, with its clips beside it.

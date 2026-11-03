@@ -75,6 +75,7 @@ point is one sitting.
 | B11 | clip decks | ≈ 2 min | a real Finder drag highlights and lands on the row under the cursor (native drop coordinates) |
 | B13 | DXV clips | ≈ 10 min | a dropped DXV and an mp4 beside its `.mov` play at once; trim, bounce, reverse, free-run, TAKE, Relink and `clip.energy` work on a DXV |
 | B14 | Crowd CR6 | ≈ 5 min | a dial, fader and mute on one layer inside a playing piece work through the real shell's commands, and survive a webview reload |
+| B15 | Crowd feeds + overlay | ≈ 10 min | a piece swap through a reader holds 60 fps with no flash on the real output window, and the QR stays up and decodes through brightness 0 and KILL |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -292,6 +293,22 @@ vertically, the fix is in `useFileDrop.ts`.
 **Commands** (repo root, wrapped in `caffeinate -dims`): add a reader to the draft and TAKE (`upsert_layer` with `{ "id": "feed_crowd", "select": { "all": true, "merge": true }, "effect": "videoClip", "params": { "image": { "feed": "crowd" } } }`), then over a raw WS on :9123 `feed.cue` a two-layer piece of still images on two regions and `feed.go {fade_s: 0, quantize: "now"}`. Through `POST /cmd/webview_eval` on the debug port, call `pinFeedLayer` from `/src/state/actions.ts` for one layer's `gain`, `@opacity` and `@mute`, and reload the webview once with the piece playing.
 
 **Pass criteria:** `feed.get` shows each write in `overrides`; `preview.snapshot` shows that layer change and the other not; the section is back after the reload with the same values; `perf` stale stays 0. By hand when Xander is back: drag a dial in the section with the wall up and watch it follow.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** delete this block.
+
+### B15 — Crowd: a feed and the QR overlay on the real output window
+
+**Owner:** Crowd ([crowd-live-gigs.md](crowd-live-gigs.md) next steps, [render-engine.md](../reference/render-engine.md) §2.11, §2.13). **Duration:** ≈ 10 min.
+
+**Why here:** feeds and the overlay have only been judged on windowless engines and `preview.snapshot`, and the Live and Design monitors don't show the overlay at all. What that can't reach: frame pacing on a real swapchain during a multi-layer swap, and the final pass as the projector sees it.
+
+**Preconditions:** the app rebuilt on the current tree (`touch wzrd-app/src-tauri/src/lib.rs`), a test show open, a reader TAKEn as in B14, output on (`WZRD_OUTPUT=window`), and a QR PNG from `make_qr` in `crowd/conductor/crowd_conductor/surface.py` at the test gig's URL. Two pieces of 3+ layers with HAP clips (`render-core/perf/.media`).
+
+**Commands** (repo root, wrapped in `caffeinate -dims`): over a raw WS on :9123, using `Rpc` from `scripts/feed_ws_check.py`: `overlay.set {on: true, image, x: 0.7, y: 0.1, size: 0.25, opacity: 1}`; `feed.cue` + `feed.go {fade_s: 3}` of piece A, wait 10 s, then piece B, recording the output window at 60 fps through the swap (recipes in the `afk-session` skill). `master.set` brightness to 0, screenshot the output window; restore; `feed.go {id: null, fade_s: 0, quantize: "now"}`, screenshot; `overlay.set {on: false}`.
+
+**Pass criteria:** `perf` stale 0 and frame times inside budget across both swaps; no flash or black frame in the recording; `cv2.QRCodeDetector` decodes the URL from both screenshots; the wall is dark after KILL except the QR, which is gone after `on: false`. By hand when Xander is back: scan with a phone.
 
 **Results:** _(filled by the runner)_
 

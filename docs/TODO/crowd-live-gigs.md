@@ -1,13 +1,50 @@
-# Crowd — the audience paints the wall (spec)
+# Crowd — the audience paints the wall (open work)
 
 > **Status: agreed with Xander (grilled 2026-11-02), being built. First show: Saturday 7 Nov 2026 at the chateau.**
 > **Hard rule: read "The add-on rule" below before putting anything outside `crowd/`.**
 > **Scope:** everything in this spec gets built for that show (Xander, 2026-11-02). There is no reduced fallback night.
 >
 > **Built (2026-11-03):** the whole loop in code: phone page, Conductor, real Makers, Gate, Console, feeds, `--still`, overlay,
-> per-layer controls ([crowd.md](../reference/crowd.md); engine [render-engine.md](../reference/render-engine.md) §2.11–§2.13).
-> **Open:** rehearsal tooling (`crowd simulate --rate`), then everything only the real wall can answer: keys + hub cap, Maker tuning
-> on real ideas, a real Kling story, on-screen checks, iPhone, QR scan. Status per package: "Work packages" below.
+> per-layer controls. How it works: [crowd.md](../reference/crowd.md); engine: [render-engine.md](../reference/render-engine.md) §2.11–§2.13.
+> Local `main` is ahead of GitHub; nothing since the engine commit `297e3d1` has been pushed.
+
+## Next steps (pick up here)
+
+**Xander wants everything built before testing, so step 1 comes first.** Tuning then happens through the real pipeline.
+
+1. **Agent: rehearsal tooling (CR11).** `crowd simulate --rate N` posting fixture ideas through the real web (a private test gig) and a real windowless engine, using the real `gig.yaml`: `simulate` on fakes never loads that file and missed a parse bug in it. Plus the fixes in "Found while building, not fixed yet": `upsert_layer`'s schema, the stale docs.
+2. **Xander: keys and cap.** Add `FAL_KEY` to `.env` and restart the hub from its lamp; raise the hub's daily cap above the night's budget (default $20 against `budget.gig_usd` $100).
+3. **Xander: deploy.** `git push` from the repo root runs the phone page's first git-driven deploy; check it builds (`crowd/web/src/lib/` must be in the commit, and is). Then, from `crowd/conductor` with the env in `crowd/CLAUDE.md`, `uv run crowd gig push chateau-2026-11`, after replacing the placeholder title and hours in `gig.yaml`.
+4. **The real surface.** The regions have real labels, but `photo_lit` and `photo_ambient` are still the same daytime photo; the wizard wants a lit one with the projector on white. Decide there whether six regions are enough: there's no "left tower" to name (see "The first surface"). Redoing the pack means re-running "refresh surface" in the Console.
+5. **A real story, Xander's go-ahead (it spends money and Max).** One Kling piece end to end. Never exercised for real: `crowd_wait` on a real job, `to_hap` with `wait=false`, a Kling clip through the Gate's `loop_seam` check, a real usage-limit stream.
+6. **Tuning, on the wall.** `crowd/agent/hand-phase.md`: 5 ideas written by other people, `maker.md` counts as tuned when at least 3 are good enough unedited. Fill `brief.md`: theme, music, voice, every `[confirm]`. Record numbers under "Measurements", then set `makers`, `horizon`, turn length and `model` from them.
+7. **On-screen and on-site checks.**
+   - `docs/TODO/afk-test-session.md` blocks B14 (per-layer controls through the real shell) and B15 (a feed and the QR on the real output window). Nothing has run on a real window or projector.
+   - The Console on the real screen, in the dark.
+   - QR scanned on the wall from the farthest spot: pale flat stone, opacity below 1 lets the piece show through the dark squares. A code scans from about 10× its width, and each module should be about 5 projector pixels or more. `size` is a fraction of canvas width, so measure the projected width. The size sliders allow one that runs off the canvas.
+   - A real iPhone: send with photos, Wake Lock while a ticket is active, Safari's WebP fallback. Test page: `https://wzrd-crowd.vercel.app/g/<slug>`, with `<slug>` from `CROWD_TEST_GIG` in the untracked `crowd/web/.env.local` (kept out of git since the repo is public), and `node scripts/fake-conductor.mjs run --gig <slug>` running from `crowd/web`, or it shows the stale banner.
+   - `feed-go` with Maker load running (`subtract_background_video`, `to_hap`, `--still` all run on this Mac). Only if it misses, lower `subtract_background_video`'s priority.
+8. **Rehearsal on the real show,** then the show. No other agents on the Max account that night.
+
+## Open decisions
+
+| Decision | Default until Xander says otherwise |
+|---|---|
+| **Console Origin check.** Any web page open in the same browser could POST to `127.0.0.1:8790/api/action/*`, including KILL. Very unlikely in a trusted room; a few lines to fix. | Not built for 7 Nov. |
+| **Slug in a public repo.** `crowd/gigs/chateau-2026-11/` makes the phone page's URL findable on GitHub, with no curator in place. | Accepted for a trusted room. Rename the folder before pushing to change it. |
+| **MiniMax H3,** a second video model. It would be an ordinary hub tool with a `hosted-models.md` entry. Third-party listings put it on FAL at about $0.08/s at 768p and $0.16/s at 1080p, against Kling's $0.07/s, with an end frame. Confirm on FAL's page, and measure speed: that, not price, looks like the reason to add it. | Not built. Add only if Kling is too slow in step 5. |
+
+## Measurements
+
+Fill these from real runs, per form. They decide how much of a night is new pieces rather than replays. A turn is about a minute, so with `makers: 2` Makers will finish fewer pieces than the wall shows when stories cost several minutes of renders.
+
+| Form | Time to ready | Render cost | Claude estimate | Max used | Wall-ready unedited? |
+|---|---|---|---|---|---|
+| Shader (1 run: the clock as an amber eye) | 281 s, 22 turns | $0 | $1.36 | `seven_day` 0.2 → 0.2, too coarse to read | Strong in stills; not seen on the wall |
+| Story (keyframes + Kling + subtract + HAP) | | ~$1.25 for a tiger, by list price | | | |
+| Keyframe + inline shader | | | | | |
+
+List prices: Nano Banana 1K keyframe ~$0.05 and ~18–30 s; Kling $0.35 per 5 s, $0.70 per 10 s. A `check_claude` preflight costs about $0.25 estimated, so a pass is kept 30 minutes.
 
 ## The idea
 
@@ -27,28 +64,27 @@ reactivity. **A piece is a scene fragment, not a video.**
 | Topic | Decision |
 |---|---|
 | First test | A small, low-stakes residency show on a chateau facade, with a trusted room. |
-| Safety | Not in v1: no curator, and raw inputs are public immediately. Comes back before any open public gig (D12). |
+| Safety | Not in v1: no curator, and raw inputs are public immediately. Comes back before any open public gig (below). |
 | The feed | Build the engine primitive in v1, no TAKE-based shortcut. |
 | Quality | Full quality always; no drafts, no quality tiers. |
-| Tools | The Maker picks per story, prompt and theme; no form is the default. Shaders are nice but limited, and the truly impressive animations will likely need a video model: Nano Banana keyframes + Kling start→end frames today, possibly MiniMax H3 too (D6). TextureFlow only where inputs are abstract (shapes, logos as control inputs). |
+| Tools | The Maker picks per story, prompt and theme; no form is the default. Shaders are nice but limited, and the truly impressive animations will likely need a video model: Nano Banana keyframes + Kling start→end frames today, possibly MiniMax H3 too (see "Open decisions"). TextureFlow only where inputs are abstract (shapes, logos as control inputs). |
 | The output | Multiple regions, clips and shaders composed into one scene that goes on the wall together. |
 | Ideas per person | More than one allowed. Keen people must not block others; newcomers get priority. |
 | Region names | Shown in the web UI so people can refer to them. Tap-to-place is optional. The agent must have the same names. |
 | Budget | Xander sets limits on the Kling and Google API keys; WZRD must make spend easy to track. |
-| Claude | Makers run on Xander's Max login, for the whole show. **Accepted risk** (D5). No Anthropic API key. |
-| Whole-piece effect | **Required before the first test.** The VJ must be able to put one effect over a whole piece (D7). |
+| Claude | Makers run on Xander's Max login, for the whole show. **Accepted risk** ([crowd.md](../reference/crowd.md)). No Anthropic API key. |
+| Whole-piece effect | **Required before the first test.** The VJ must be able to put one effect over a whole piece. Built: the reader's own effect. |
 | Active show | Landed: agents only see the show open in the app. |
 | Add-on | Crowd is an add-on. WZRD must work unchanged with it off (see "The add-on rule"). |
 | Wait target | None in v1. The agent does its best; timing gets optimized later. |
 | Time per piece | One Console setting (e.g. 60 s). Each piece loops until it's up, then the queue advances. Makers aim for short clips (~10 s), not turn-length ones. |
 | Between new pieces | Replay earlier pieces. The operator can remove or deprioritize pieces in the replay list and take over at any time. |
-| Show flow | Xander VJs normally with the QR on the wall. Xander starts the first piece by hand from the Console and brings it up at the mixer; turns then advance on their own (D7). In Crowd mode Xander mostly just adjusts effects and masters. |
-| QR | An always-on overlay with a Console checkbox and x, y, size and opacity (D7). |
+| Show flow | Xander VJs normally with the QR on the wall. Xander starts the first piece by hand from the Console and brings it up at the mixer; turns then advance on their own. In Crowd mode Xander mostly just adjusts effects and masters. |
+| QR | An always-on overlay with a Console checkbox and x, y, size and opacity. |
 | Defaults accepted | Maker model Opus 5.5. No credit on the wall. Uploads deleted after 30 days, no permanent gallery. `*.vercel.app` to start. |
-| Later, not v1 | Chain mode. Agent rejection. Modulation on one layer's dials inside a piece. Copy a piece to the draft. |
+| Later, not v1 | Chain mode. Agent rejection. Modulation on one layer's dials inside a piece (dials, fader and mute are built). Copy a piece to the draft. |
 
 ## The add-on rule
-
 
 **Xander's hard requirement: as little bespoke code in the WZRD engine as possible, and WZRD works fine with Crowd off.**
 
@@ -68,9 +104,9 @@ existing perf baselines pass without an update. Feed costs get their own new sce
 
 - **`FAL_KEY` isn't in this machine's `.env`** (checked), so every Kling call fails until it's added.
 - **Skills name tools a Maker doesn't have.** `shader-craft` and `projection-story` send it to `upsert_effect` and `get_preview`.
-  `maker.md` must say what replaces them (`crowd_layer`, `crowd_preview`), or Makers burn turns on denied calls.
+  `maker.md` says what replaces them; a Maker that burns turns on denied calls means that wording needs sharpening.
 - **Accepted, no guard:** `allow_over_cap` is a render tool arg a Maker could set. The key limits are the hard stop and the
-  Conductor stops a run at `piece_usd`, so a hub change isn't worth it for a trusted room. Revisit with D12.
+  Conductor stops a run at `piece_usd`, so a hub change isn't worth it for a trusted room. Revisit before an open public gig.
 - **Accepted, no filter:** a piece's HAP clips show up in the INCOMING strip (`library_incoming`, every playable render of
   this show), since Makers render against the open show. In Crowd mode that strip is rarely in use, and any filter would
   be WZRD code that knows about Crowd.
@@ -80,11 +116,10 @@ existing perf baselines pass without an update. Feed costs get their own new sce
 - **Crowd renders share the render queues** with the operator's Studio renders. Reorder exists.
 - **A piece's clip starts as its turn's fade starts**, so a story should open dark or quiet, or the fade eats its
   first second.
-- **A Finder-launched process has no shell PATH.** `claude`, `uv` and `ffmpeg` need absolute paths; here `claude`
-  resolves into the c11 app bundle. A Conductor setting.
+- **A Finder-launched process has no shell PATH.** `claude`, `uv` and `ffmpeg` need absolute paths. The Conductor defaults to `~/.local/bin/claude` (`CROWD_CLAUDE`).
 - **A running hub keeps old code** until restarted from its lamp.
 - **One Max window for the night.** Two Opus 5.5 Makers at once share the account's 5-hour window with everything else
-  on it. In the hand phase, read the usage meter before and after each piece to learn how many pieces a window buys; if
+  on it. In tuning, read the usage meter before and after each piece to learn how many pieces a window buys; if
   that is fewer than a night needs, set `model` to Sonnet 5.5 for shader and still pieces and keep Opus for stories.
 - **Input files are untrusted.** Validate and re-encode downloaded images with Pillow before a Maker sees them.
 - **Perf rule:** feed code is under `render-core/`, so the quick gate plus the new scenarios apply.
@@ -101,16 +136,18 @@ existing perf baselines pass without an update. Feed costs get their own new sce
 - **A silent audio input** fails preflight, but Makers still get `AUDIO: live`, because only freshness is watched.
 - **`crowd simulate` doesn't load `gig.yaml`,** so a real gig file's parse bug can't show there (one already did: YAML reads `on:` as `True`). Rehearsal must run the real file.
 - **A reader aimed by hand at a region or group** becomes a clip layer on a deck click. The Console's `all` reader is immune.
-- **`maker.md` is at 2,645+ words,** over its 2,500 target.
+- **`maker.md` is at 2,700 words,** over its 2,500 target. Trim in tuning: every word costs every Maker.
+- **The `fallow` complexity gate flags `FeedPieces.tsx`** (`FeedLayerRow`, one arrow function), with no unit tests behind it. Other findings in that audit predate it.
 
-## The first surface (proposal; the real list is made on site in the show-setup wizard)
+## The first surface
 
-A U-shaped courtyard facade with a central pavilion and wings angled forward. Regions that would give a Maker a real
-vocabulary:
+**On `glitch` now (`packs/main`, canvas 1376×768):** `roof`, `facade_bright`, `windows`, `facade_dark`, `doorway`, `clock`, ids `region_1`..`region_6`, no groups beyond `all`. Worth checking: the canvas is 16:9 while the facade is about 2.2:1 in the photo, so some frame goes to sky and gravel.
+
+**A larger vocabulary, if six proves too few on the wall.** The building is a U-shaped courtyard facade with a central pavilion and wings angled forward:
 
 | Group | Regions | Light behaviour |
 |---|---|---|
-| `centre` | `clock` (round face, its own region: an eye, a moon, a portal), `gable`, `pediment`, `door`, `brick_centre_l`, `brick_centre_r` | Pale stone is bright. Glass door is dead. |
+| `centre` | `clock` (round face: an eye, a moon, a portal), `gable`, `pediment`, `door`, `brick_centre_l`, `brick_centre_r` | Pale stone is bright. Glass door is dead. |
 | `dormers` | `dormer_1`…`dormer_4`, `dormer_tower`, `dormer_wing` | Natural row for sequences left to right. |
 | `shutters` | one per window, ground floor | White: the brightest thing on the wall. Check whether they stay open at night, since closed shutters change the shapes. |
 | `brick` | `brick_l`, `brick_r` | Red brick reflects warm light; cold colours die. Put this in `brief.md`. |
@@ -118,29 +155,21 @@ vocabulary:
 | `walls` + `tower` | `wall_l`, `wall_r`, `wing_l`, `tower_r` | Stone, good reflectors. |
 | Void | sky, glass, plus gravel and café tables in the foreground | Sky takes no light; don't plan on it. |
 
-Worth checking on site: the show's canvas is already locked at 1376×768 (16:9) while the facade is about 2.2:1 in the
-photo, so some frame goes to sky and gravel. The only photo pinned is a daytime one; the wizard wants a lit one with
-the projector on white.
+## Before an open public gig
 
-## Order of work (dependencies, not dates)
+Not needed for a trusted room, required before anything open:
 
-Xander chose to build everything first and test after (2026-11-03), so tuning happens through the real pipeline: `crowd/agent/hand-phase.md`.
-
-1. Rehearsal tooling: `crowd simulate --rate N` through the real web and engine, with the real `gig.yaml`, and the small fixes above.
-2. **Keys + cap:** add `FAL_KEY`, raise the hub's daily cap above the night's budget.
-3. **A real story:** one Kling piece end to end. Nothing has exercised `crowd_wait` on a real job, `to_hap` with `wait=false`, or the real usage-limit stream.
-4. **Tuning:** 5 ideas written by other people; `maker.md` counts as tuned when at least 3 are good enough for the wall unedited. Set `makers`, `horizon` and turn length from the measured time and Max usage per form.
-5. **On the wall:** `docs/TODO/afk-test-session.md` block B14 (per-layer controls through the real shell), QR scan from the farthest spot, brief filled in, real iPhone send.
+- **A Curator:** one tool-less vision call before an idea goes public or reaches a Maker: verdict, friendly reply, a rewritten idea to resend, raw inputs hidden until accepted, and a look at output frames in the Gate. Its slot is between `submitted` and `waiting`.
+- **Revisit the Max login** ([crowd.md](../reference/crowd.md)), `allow_over_cap` on render tools, the Console Origin check, the public slug.
+- Optionally a LAN bind with a token for the Console, to run it from a phone or give a helper moderation.
 
 ## Work packages
 
-Each is one agent's job; split or merge freely. `Needs` means the contract, not the finished code, except where marked.
-
 | Package | Status | What's left |
 |---|---|---|
-| CR0 Surface + keys | Regions named | `FAL_KEY` (missing from `.env`), hub cap. Six regions is a small vocabulary: no "left tower". |
-| CR1 Maker tuning | Runbook written; one shader piece made | Quality bar above. |
-| CR2 Active show, CR3 `--still`, CR4 Feeds, CR5 Overlay | Done | Never run on a real projector. |
+| CR0 Surface + keys | Regions named | `FAL_KEY`, hub cap, a lit photo. |
+| CR1 Maker tuning | Runbook written; one shader piece made | Quality bar in step 6. |
+| CR2 Active show, CR3 `--still`, CR4 Feeds, CR5 Overlay | Done | Never run on a real projector (B15). |
 | CR6 App + per-layer controls | Done in a browser against a windowless engine | Block B14 through the real shell. |
 | CR7 Conductor core, CR8 Makers + Gate, CR9 Console | Done | Real Kling story; Console on the real screen. |
 | CR10 Web | Done | Real iPhone; first git-driven deploy. |

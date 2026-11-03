@@ -27,9 +27,25 @@ Vocabulary: **gig** (one event, one folder), **turn** (a piece's time on the wal
 
 **`crowd/web/`**: `src/app/g/[slug]` the page; `src/app/api/g/[slug]/*` the audience routes; `src/app/api/conductor/*` bearer-only; `src/lib/` the shared guards and schema. **`crowd/agent/`**: `maker.md`, `hand-phase.md`.
 
-**Env.** Conductor: `CROWD_WEB_URL`, `CROWD_CONDUCTOR_TOKEN` (in the untracked `crowd/web/.env.local`), `CROWD_ENGINE_URL`, `CROWD_HUB_URL`, `CROWD_DATA_ROOT`, `CROWD_GIGS_DIR`, `CROWD_CLAUDE`, `CROWD_RENDER_CORE`, `CROWD_EFFECTS_DIR`, `CROWD_TOOLS`, `CROWD_LOG`. Without a web URL and token the Conductor runs offline. Web: `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `BLOB_READ_WRITE_TOKEN`, `CROWD_COOKIE_SECRET`, `CROWD_CONDUCTOR_TOKEN`.
+**Env.** Conductor: `CROWD_WEB_URL` (not stored anywhere: export it), `CROWD_CONDUCTOR_TOKEN` (in the untracked `crowd/web/.env.local`; the commands are in `crowd/CLAUDE.md`), `CROWD_ENGINE_URL`, `CROWD_HUB_URL`, `CROWD_DATA_ROOT`, `CROWD_GIGS_DIR`, `CROWD_CLAUDE`, `CROWD_RENDER_CORE`, `CROWD_EFFECTS_DIR`, `CROWD_TOOLS`, `CROWD_LOG`. Without a web URL and token the Conductor runs offline. Web: `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `BLOB_READ_WRITE_TOKEN`, `CROWD_COOKIE_SECRET`, `CROWD_CONDUCTOR_TOKEN`.
 
 **Provisioned:** Vercel project `wzrd-crowd` (`fra1`, git-connected, root `crowd/web`), Neon project `wzrd-crowd` (Gigabrain org, Frankfurt), public Blob store `wzrd-crowd-media`. Preview URLs are SSO-protected, so phones need the production alias. CLI deploys from `crowd/web` fail: deploy by git push.
+
+**Code comments cite decisions as D1–D12** from the original spec, whose text now lives here or in the code:
+
+| Key | Topic | Now in |
+|---|---|---|
+| D1, D2, D3 | Cloud stack; phones polling one JSON; identity + fairness | "Why it's built this way"; `fairness.py` |
+| D4 | Gig settings: `gig.yaml` seed, Console overrides | `settings.py` |
+| D5, D5a | Fresh agent per idea, CLI flags and traps; Conductor internals | `maker.py`, this doc |
+| D6 | What a Maker gets: surface kit, first prompt, recipes | `surface.py`, `maker.py`, `crowd/agent/maker.md` |
+| D7 | Feeds, `--still`, overlay; arming | [render-engine.md](render-engine.md) §2.11–§2.13, this doc |
+| D8, D9 | Gate; Console verbs | `gate.py`; `console.py`, `actions.py` |
+| D10 | Queue and timing | `wall.py`, `dispatcher.py` |
+| D11 | Web routes, sync contract, phone flow | `crowd/web/src/lib/contract.ts`, `src/app/api` |
+| D12 | Safety, the Curator | "Before an open public gig" in the plan |
+
+The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
 
 ## Why it's built this way
 
