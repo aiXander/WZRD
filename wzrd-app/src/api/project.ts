@@ -91,10 +91,36 @@ export type RectifyResult = {
   corners: [number, number][];
   /** True when `corners` came from the caller, false = auto-detected. */
   manual_corners: boolean;
+  /** The light finder's verdict on an auto-detected quad; null for manual corners. */
+  detection?: LightFound | null;
   align: { method: string | null; confidence: number | null; num_inliers: number | null } | null;
   size: [number, number];
 };
 export const rectifySurface = (args: RectifyArgs) => runTool<RectifyResult>('rectify_surface', args);
+
+/** What `snap_to_light` (and an auto-detected `rectify_surface` run) says about
+ *  the projector's light it found (wzrd/throw.py). */
+export type LightFound = {
+  /** Normalised TL, TR, BR, BL; may lie a little outside 0-1 where the light runs off the photo. */
+  corners: [number, number][];
+  /** 0-1; below 0.4 the finder is unsure. 0 = nothing found near the given corners. */
+  confidence: number;
+  /** Operator-worded doubts, most important first. */
+  warnings: string[];
+  method: string;
+  side_support: Record<'top' | 'right' | 'bottom' | 'left', number>;
+};
+export const LIGHT_UNSURE = 0.4;
+
+/** `snap_to_light`: find the projector's light in the lit photo; with `corners`
+ *  (a rough quad) the search stays near them and snaps them onto its edges. Writes nothing. */
+export const snapToLight = (args: { lit_photo: string; corners?: [number, number][] | null; ambient_photo?: string | null }) =>
+  runTool<LightFound>('snap_to_light', args);
+
+/** `estimate_tilt`: degrees to rotate the photo counter-clockwise to level it,
+ *  from its straight lines. `confidence` 0 = no estimate, < 0.25 a weak hint. */
+export type TiltEstimate = { angle: number; confidence: number; lines: number };
+export const estimateTilt = (photo: string) => runTool<TiltEstimate>('estimate_tilt', { photo });
 
 export type ExtractedRegion = {
   region_mask: string;

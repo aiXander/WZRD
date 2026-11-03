@@ -9,6 +9,12 @@
 // projector throw in it: straight sides, always that shape, so the crop maps
 // onto the canvas without a stretch. Drag inside to move, a corner to resize
 // (the opposite corner stays put), arrow keys move it.
+//
+// A crop can be levelled: `tilt` turns the photo under the rectangle (and
+// zooms it so no empty corner shows), a faint grid helps judge it, and the
+// rectangle's corners stay in that levelled view. `viewToPhoto` turns them
+// into the (rotated) quad on the photo that `rectify_surface` warps, and
+// `photoToView` reads such a quad back (a trial reloaded).
 
 import { useEffect, useRef, useState } from 'react';
 import { mediaUrl } from '../../api/hub';
@@ -21,6 +27,8 @@ const ZOOM = 4;
 /** `drag` value while the whole rectangle is being moved. */
 const BODY = 4;
 const MIN_CROP_W = 0.05;
+/** Cells per side of the levelling grid. */
+const GRID = 12;
 
 export function QuadEditor({
   path,
@@ -29,6 +37,7 @@ export function QuadEditor({
   height = 420,
   dim = false,
   lockAspect,
+  tilt = 0,
 }: {
   path: string;
   corners: Corners | null;
@@ -39,6 +48,8 @@ export function QuadEditor({
   dim?: boolean;
   /** Width / height of a crop rectangle (the canvas); unset = a free quad. */
   lockAspect?: number;
+  /** Crop mode: degrees the photo is turned counter-clockwise under the rectangle. */
+  tilt?: number;
 }) {
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [nat, setNat] = useState<{ w: number; h: number } | null>(null);
@@ -47,6 +58,7 @@ export function QuadEditor({
   const [sel, setSel] = useState<number | null>(null);
   const start = useRef<{ px: number; py: number; c: [number, number]; all: Corners } | null>(null);
   const url = mediaUrl(path);
+  const levelled = lockAspect && nat && tilt ? levelTransform(tilt, nat.w / nat.h) : undefined;
 
   useEffect(() => {
     setNat(null);
@@ -130,7 +142,21 @@ export function QuadEditor({
           draggable={false}
           onLoad={(e) => setNat({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
           className={'absolute inset-0 w-full h-full select-none transition-opacity ' + (dim ? 'opacity-40' : '')}
+          style={levelled ? { transform: levelled } : undefined}
         />
+        {lockAspect && (
+          <svg className="absolute inset-0 pointer-events-none" width={box.w} height={box.h}>
+            {Array.from({ length: GRID - 1 }, (_, i) => {
+              const f = (i + 1) / GRID;
+              return (
+                <g key={i} stroke="rgb(255 255 255 / 0.22)" strokeWidth={1}>
+                  <line x1={0} x2={box.w} y1={f * box.h} y2={f * box.h} />
+                  <line y1={0} y2={box.h} x1={f * box.w} x2={f * box.w} />
+                </g>
+              );
+            })}
+          </svg>
+        )}
         {pts && (
           <svg
             className="absolute inset-0"
@@ -192,12 +218,20 @@ export function QuadEditor({
               left: lp[0] > 0.5 ? 10 : undefined,
               right: lp[0] > 0.5 ? undefined : 10,
               backgroundColor: 'black',
-              backgroundImage: `url("${url}")`,
-              backgroundRepeat: 'no-repeat',
-              backgroundSize: `${box.w * ZOOM}px ${box.h * ZOOM}px`,
-              backgroundPosition: `${LOUPE / 2 - lp[0] * box.w * ZOOM}px ${LOUPE / 2 - lp[1] * box.h * ZOOM}px`,
             }}
           >
+            <img
+              src={url}
+              draggable={false}
+              className="absolute max-w-none select-none"
+              style={{
+                width: box.w * ZOOM,
+                height: box.h * ZOOM,
+                left: LOUPE / 2 - lp[0] * box.w * ZOOM,
+                top: LOUPE / 2 - lp[1] * box.h * ZOOM,
+                transform: levelled,
+              }}
+            />
             <div className="absolute left-1/2 top-0 bottom-0 w-px bg-deck/80" />
             <div className="absolute top-1/2 left-0 right-0 h-px bg-deck/80" />
           </div>
@@ -258,3 +292,61 @@ export const DEFAULT_QUAD: Corners = [
   [0.9, 0.9],
   [0.1, 0.9],
 ];
+
+// ---------- levelling (crop mode) ----------
+// The levelled view: the photo turned `tilt` degrees counter-clockwise about
+// its centre, zoomed by 1/levelScale so the largest same-shape rectangle with
+// no empty corner fills the frame. Maths in photo units where height = 1 and
+// width = `aspect`; `tilt` uses the sign of `wzrd/level.py` (+ = CCW).
+
+/** How much of the photo (per side) the levelled view shows. */
+export function levelScale(tilt: number, aspect: number): number {
+  const t = (Math.abs(tilt) * Math.PI) / 180;
+  const c = Math.cos(t);
+  const s = Math.sin(t);
+  return Math.min(aspect / (aspect * c + s), 1 / (aspect * s + c));
+}
+
+/** CSS for an element showing the whole photo, to show the levelled view (CSS rotates clockwise). */
+function levelTransform(tilt: number, aspect: number): string {
+  return `rotate(${-tilt}deg) scale(${1 / levelScale(tilt, aspect)})`;
+}
+
+/** Levelled-view corners → the quad on the photo (identity at tilt 0). */
+export function viewToPhoto(c: Corners, tilt: number, aspect: number): Corners {
+  if (!tilt) return c;
+  const k = levelScale(tilt, aspect);
+  const t = (tilt * Math.PI) / 180;
+  const cos = Math.cos(t);
+  const sin = Math.sin(t);
+  return c.map(([u, v]) => {
+    const dx = (u - 0.5) * k * aspect;
+    const dy = (v - 0.5) * k;
+    return [0.5 + (cos * dx - sin * dy) / aspect, 0.5 + (sin * dx + cos * dy)] as [number, number];
+  });
+}
+
+/** A quad on the photo that is a levelled crop of pixel shape `cropAspect`
+ *  (a turned rectangle, as `viewToPhoto` makes) → its view corners + tilt; null otherwise. */
+export function photoToView(c: Corners | null, aspect: number, cropAspect: number): { corners: Corners; tilt: number } | null {
+  if (!c || c.length !== 4) return null;
+  const px = c.map(([x, y]) => [x * aspect, y] as [number, number]);
+  const top = [px[1][0] - px[0][0], px[1][1] - px[0][1]];
+  const side = [px[3][0] - px[0][0], px[3][1] - px[0][1]];
+  const lt = Math.hypot(top[0], top[1]);
+  const ls = Math.hypot(side[0], side[1]);
+  if (!lt || !ls || Math.abs(top[0] * side[0] + top[1] * side[1]) / (lt * ls) > 2e-3) return null;
+  if (Math.abs(lt / ls / cropAspect - 1) > 0.02) return null;
+  const tilt = (Math.atan2(top[1], top[0]) * 180) / Math.PI;
+  if (Math.abs(tilt) > 15) return null;
+  const k = levelScale(tilt, aspect);
+  const t = (tilt * Math.PI) / 180;
+  const cos = Math.cos(t);
+  const sin = Math.sin(t);
+  const corners = px.map(([x, y]) => {
+    const dx = x - 0.5 * aspect;
+    const dy = y - 0.5;
+    return [0.5 + (cos * dx + sin * dy) / (k * aspect), 0.5 + (-sin * dx + cos * dy) / k] as [number, number];
+  }) as Corners;
+  return { corners, tilt };
+}

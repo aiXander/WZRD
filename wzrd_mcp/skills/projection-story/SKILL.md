@@ -73,9 +73,9 @@ model struggles with large jumps.
 
 ## 4. Segments
 
-Load skill `video-prompting`. For each consecutive pair (K1→K2, K2→K3, …) call
-the image→video tool (`kling_v25_image_to_video`: `image_url` = start,
-`tail_image_url` = end, `duration="5"`). For a loop, add Kn→K1. Track which
+Load skill `video-prompting` (it says which video model to use). For each
+consecutive pair (K1→K2, K2→K3, …) call that video tool (`image_url` = start,
+`tail_image_url` = end, 5 s). For a loop, add Kn→K1. Track which
 file is which segment in a small table in your reply — order matters at
 stitching. `view_media` each segment; regenerate any with camera motion, or with
 anything changing beyond the subject and its pool of light.

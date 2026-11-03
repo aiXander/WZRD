@@ -33,7 +33,7 @@ def rectify_surface(
     *,
     output_size: Tuple[int, int],
     corners: Optional[Sequence[Sequence[float]]] = None,
-    margin: float = 0.01,
+    margin: float = 0.0,
     min_projection_fraction: float = 0.10,
     max_brightness: float = MAX_BRIGHTNESS,
     detail_boost: float = DETAIL_BOOST,
@@ -45,8 +45,9 @@ def rectify_surface(
     Lit photo (+ optional ambient photo) -> the three surface images of a show.
 
     1. Rectify the projector's lit quad in *lit_image_path* to exactly
-       *output_size* (the canvas): auto-detected, or the manual normalised
-       *corners* (TL, TR, BR, BL) used as given (no margin).
+       *output_size* (the canvas): auto-detected (`wzrd.throw.find_throw`,
+       helped by the ambient photo when there is one), or the manual
+       normalised *corners* (TL, TR, BR, BL) used as given (no margin).
     2. With an ambient photo (same view, room lit): align it to the lit crop
        and darken that. Without one: darken the lit crop.
 
@@ -57,25 +58,30 @@ def rectify_surface(
         corners  — the quad actually rectified, normalised (round-trips as
                    `corners=`)
         manual_corners — bool
+        detection — the finder's verdict for an auto-detected quad
+                   (confidence 0-1, warnings, method, ...), else None
         align    — {method, confidence, num_inliers, num_matches} or None
         size     — (w, h)
     """
 
     w, h = int(output_size[0]), int(output_size[1])
+    ambient_bgr = None
+    if ambient_image_path is not None:
+        ambient_bgr = cv2.imread(str(ambient_image_path))
+        if ambient_bgr is None:
+            raise FileNotFoundError(f"Could not load ambient image: {ambient_image_path}")
     lit_bgr, info = detect_projection_area(
         lit_image_path,
         margin=margin,
         min_projection_fraction=min_projection_fraction,
         output_size=(w, h),
         corners=corners,
+        ambient=ambient_bgr,
     )
 
     align_info = None
     ambient_rgb = None
-    if ambient_image_path is not None:
-        ambient_bgr = cv2.imread(str(ambient_image_path))
-        if ambient_bgr is None:
-            raise FileNotFoundError(f"Could not load ambient image: {ambient_image_path}")
+    if ambient_bgr is not None:
         aligned_bgr, res = align_images(ambient_bgr, lit_bgr)
         ambient_rgb = cv2.cvtColor(aligned_bgr, cv2.COLOR_BGR2RGB)
         align_info = {
@@ -101,6 +107,7 @@ def rectify_surface(
         'ambient': Image.fromarray(ambient_rgb) if ambient_rgb is not None else None,
         'corners': [[round(float(x), 6), round(float(y), 6)] for x, y in info['corners_crop']],
         'manual_corners': bool(info['manual_corners']),
+        'detection': info.get('detection'),
         'align': align_info,
         'size': (w, h),
     }
@@ -120,7 +127,7 @@ def _main():
     parser.add_argument('ambient', nargs='?', default=None, help='Same view with the room lit (optional)')
     parser.add_argument('--size', required=True, help='Output canvas, WxH (e.g. 1376x768)')
     parser.add_argument('-o', '--output-dir', default='.', help='Folder for <stem>_{lit,surface,ambient}.png')
-    parser.add_argument('--margin', type=float, default=0.01, help='Shrink the detected quad inward (default 0.01)')
+    parser.add_argument('--margin', type=float, default=0.0, help='Shrink the detected quad inward (default 0)')
     parser.add_argument('--max-brightness', type=float, default=MAX_BRIGHTNESS,
                         help=f'Luminance budget ceiling (default {MAX_BRIGHTNESS})')
     args = parser.parse_args()

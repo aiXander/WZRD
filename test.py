@@ -474,6 +474,118 @@ def test_detect():
         output_path=os.path.join(out_dir, "output.jpg"),
     )
     assert cropped is not None, "detect returned None image"
+    det = info.get("detection")
+    assert det and 0 <= det["confidence"] <= 1 and isinstance(det["warnings"], list), \
+        f"auto-detection should report a confidence + warnings, got {det!r}"
+
+
+def _throw_cases():
+    """Synthetic lit (+ ambient) photos with a known throw quad, one per hard case.
+    Light multiplies the wall's albedo (as a projector's does)."""
+    import cv2
+    import numpy as np
+    rng = np.random.default_rng(0)
+
+    def scene(ambient=40):
+        im = np.full((1500, 2000, 3), ambient, np.uint8)
+        return cv2.add(im, rng.integers(0, 25, im.shape, dtype=np.uint8))
+
+    def throw(im, q, color=(230, 230, 230)):
+        cv2.fillConvexPoly(im, np.int32(np.round(q)), color)
+        return im
+
+    def lamp(im, c, r):
+        ov = im.copy()
+        cv2.circle(ov, c, int(r * 2.2), (200, 190, 150), -1)
+        im[:] = cv2.addWeighted(im, 0.6, ov, 0.4, 0)
+        cv2.circle(im, c, r, (255, 255, 255), -1)
+        return im
+
+    q5 = [(500, 400), (1300, 420), (1280, 1100), (520, 1080)]
+
+    def dusk(lit, lamp_on=False, glint=False, shift=(0, 0), gain=1.0):
+        im = scene(120)
+        im = np.clip(im + np.tile(np.linspace(0, 90, 2000, dtype=np.float32), (1500, 1))[..., None], 0, 255).astype(np.uint8)
+        for x in range(300, 1800, 260):
+            cv2.rectangle(im, (x, 200), (x + 120, 1300), (90, 100, 110), -1)
+        cv2.putText(im, "WZRD", (700, 1420), cv2.FONT_HERSHEY_SIMPLEX, 4, (30, 30, 30), 12)
+        if lit:
+            m = np.zeros(im.shape[:2], np.uint8)
+            cv2.fillConvexPoly(m, np.int32(q5), 1)
+            im = np.where(m[..., None] > 0, np.clip(im.astype(np.float32) * 1.45, 0, 255), im).astype(np.uint8)
+        if lamp_on:
+            lamp(im, (1310, 700), 45)
+        if glint:
+            cv2.rectangle(im, (900, 500), (1000, 620), (255, 255, 255), -1)
+        im = cv2.warpAffine(im, np.float32([[1, 0, shift[0]], [0, 1, shift[1]]]), (2000, 1500), borderMode=cv2.BORDER_REFLECT)
+        return np.clip(im.astype(np.float32) * gain, 0, 255).astype(np.uint8)
+
+    key = [(500, 300), (1500, 350), (1650, 1200), (350, 1150)]
+    box = [(600, 400), (1400, 400), (1400, 1000), (600, 1000)]
+    c, R = np.array([1000, 750]), cv2.getRotationMatrix2D((0, 0), 35, 1)[:, :2]
+    rolled = [tuple(R @ (np.array(p) - c) + c) for p in [(550, 450), (1450, 450), (1450, 1050), (550, 1050)]]
+    clipped = [(600, 200), (2150, -80), (1900, 1300), (500, 1200)]
+    facade = [(400, 300), (1600, 300), (1600, 1200), (400, 1200)]
+    win = throw(scene(), facade)
+    for x in range(500, 1550, 180):
+        for y in range(380, 1150, 200):
+            cv2.rectangle(win, (x, y), (x + 90, y + 120), (30, 30, 30), -1)
+    lamps = throw(scene(), box)
+    lamp(lamps, (1650, 250), 40)
+    lamp(lamps, (300, 1300), 25)
+    cv2.circle(lamps, (200, 150), 30, (250, 250, 250), -1)  # the moon
+    night_only_lamp_and_day_glint = (dusk(True, lamp_on=True), dusk(False, glint=True, shift=(18, -11), gain=1.25))
+    # name: (lit, ambient, true quad, seed)
+    return {
+        "keystone": (throw(scene(), key), None, key, None),
+        "lamps + moon": (lamps, None, box, None),
+        "lamp touching the edge": (lamp(throw(scene(), box), (1440, 700), 70), None, box, None),
+        "rolled 35°": (throw(scene(), rolled), None, rolled, None),
+        "dark windows": (win, None, facade, None),
+        "corner off the photo": (throw(scene(), clipped), None, clipped, None),
+        "dusk + ambient": (*night_only_lamp_and_day_glint, q5, None),
+        "dusk + ambient + seed": (*night_only_lamp_and_day_glint, q5,
+                                  [(440, 350), (1370, 470), (1230, 1160), (580, 1020)]),
+        "keystone + seed": (throw(scene(), key), None, key, [(560, 250), (1440, 410), (1700, 1150), (300, 1200)]),
+        # Cases the finder must call doubtful rather than get confidently wrong:
+        "dusk, lit photo alone": (dusk(True), None, None, None),
+        "side off the photo": (throw(scene(), [(700, 300), (2300, 250), (2300, 1300), (700, 1250)]), None, None, None),
+    }
+
+
+def test_throw():
+    """The projector-light finder (wzrd/throw.py) on synthetic hard cases:
+    corners within 4 px where the light can be found, an honest low
+    confidence / warning where it can't. Also a real photo with no throw."""
+    import cv2
+    import numpy as np
+    from wzrd.throw import LOW_CONFIDENCE, find_throw, order_quad
+    out_dir = _result_dir("throw")
+    lines, found = [], {}
+    for name, (lit, amb, truth, seed) in _throw_cases().items():
+        got = found[name] = find_throw(lit, ambient=amb, seed=None if seed is None else np.float32(seed))
+        assert got is not None, f"{name}: nothing found"
+        vis = lit.copy()
+        cv2.polylines(vis, [np.int32(got.corners)], True, (0, 0, 255), 4)
+        cv2.imwrite(os.path.join(out_dir, name.replace(" ", "_").replace("+", "and") + ".jpg"),
+                    cv2.resize(vis, None, fx=0.4, fy=0.4))
+        if truth is not None:
+            err = float(np.linalg.norm(got.corners - order_quad(np.float32(truth)), axis=1).max())
+            lines.append(f"{name}: max corner error {err:.1f} px, confidence {got.confidence:.2f} ({got.method})")
+            assert err <= 4.0, f"{name}: corners off by {err:.0f} px"
+            assert got.confidence >= 0.6, f"{name}: right answer but confidence only {got.confidence:.2f}"
+        else:
+            lines.append(f"{name}: confidence {got.confidence:.2f}, warnings {got.warnings}")
+            assert got.warnings, f"{name}: should warn"
+    assert found["dusk, lit photo alone"].confidence < LOW_CONFIDENCE, "ambiguous dusk photo must be called unsure"
+    _require(TEST_DAY_IMAGE)
+    day = find_throw(cv2.imread(TEST_DAY_IMAGE))
+    assert day is None or day.confidence < LOW_CONFIDENCE, \
+        f"a daytime photo with no throw must not be found confidently ({day.confidence:.2f})"
+    with open(os.path.join(out_dir, "report.txt"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    for line in lines:
+        print("  " + line)
 
 
 def test_align():
@@ -691,6 +803,16 @@ def test_mcp():
             library.set_selection({"project": "t"})
             r = await c.call_tool("show_info", {})
             assert len(r.content) == 1 and r.content[0].text.startswith("{")
+            tilt = await hub.run_tool("estimate_tilt", {"photo": str(Path("test_imgs/night.jpg").resolve())})
+            assert abs(tilt["angle"]) < 0.5 and tilt["confidence"] > 0, tilt
+            # snap_to_light: operator-only (hidden from /mcp), a rough quad snaps onto the light
+            assert "snap_to_light" in app_only, app_only
+            night = str(Path("test_imgs/night.jpg").resolve())
+            auto = await hub.run_tool("snap_to_light", {"lit_photo": night})
+            rough = [[x + d, y - d] for (x, y), d in zip(auto["corners"], (0.03, -0.02, 0.025, -0.03))]
+            snapped = await hub.run_tool("snap_to_light", {"lit_photo": night, "corners": rough})
+            moved = max(abs(a - b) for p, q in zip(snapped["corners"], auto["corners"]) for a, b in zip(p, q))
+            assert moved < 0.01 and snapped["confidence"] > 0 and isinstance(snapped["warnings"], list), (auto, snapped)
 
     try:
         asyncio.run(run())
@@ -2509,6 +2631,7 @@ Path(sys.argv[sys.argv.index("--bench-out") + 1]).write_text(json.dumps({{
 
 TESTS = {    "darken": test_darken,
     "detect": test_detect,
+    "throw": test_throw,
     "align": test_align,
     "rectify": test_rectify,
     "subtract": test_subtract,

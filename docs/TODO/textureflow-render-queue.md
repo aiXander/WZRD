@@ -7,12 +7,10 @@ Parallel GPUs, queue panel, draft badges + key U). How it works now: [../referen
 queue, Keys), lab `docs/reference/local-gpu.md` (job server additions, `textureflow-ctl`, `gpu.want`).
 
 ## Open — pick up here
-1. **Xander: two lab pushes (each redeploys Modal production).** (a) lab `main` (`95feb19`, `9ac773f`: job-server
-   queue routes, Modal render path unchanged), then on the desktop `git -C ~/textureflow-service checkout main &&
-   ~/textureflow-service/deploy/local/install.sh sync` and delete branch `local-server` (the service clone tracks it
-   until then). (b) merge lab branch `wzrd-progress` (Modal Dict progress, `capabilities: ["progress_dict"]`) and
-   push — WZRD shows estimate-only bars on Modal until then; restart the hub after (spec cache).
-2. **Live checks still owed:** Modal live progress after 1b; a drag reorder on both lanes with live progress in the
+1. **Both lab pushes are done** (checked 2026-11-03): lab `main` = `99459bc` incl. `wzrd-progress`, deploy CI green
+   2026-10-24, the hub's spec cache lists `progress_dict`. Left: on the desktop, `install.sh sync` (its clone is on
+   `main` at `9ac773f`, the Modal-only merge not pulled) and delete its stale `local-server` branch.
+2. **Live checks still owed:** Modal live progress; a drag reorder on both lanes with live progress in the
    real UI; a real draft → key U → finish; a live local → Modal move; a hub restart mid-local-render (the last two
    only fake-tested).
 3. **ETA:** fixed overheads are constants, so tiny renders read ≈ 2× long; refit them from records.

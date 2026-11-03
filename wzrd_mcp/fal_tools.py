@@ -288,8 +288,8 @@ async def kling_v25_image_to_video(
 ) -> dict:
     """Animate a start frame (optionally into an end frame) as a 5 or 10 s video with Kling v2.5 Turbo Pro via FAL.
 
-    For projection, write the prompt per skill `video-prompting` (static
-    camera, unchanged dark background, motion described plainly).
+    Which video model to use, and how to prompt one for projection: skill
+    `video-prompting`.
 
     Args:
         prompt: Text description of the desired video motion and content.
@@ -332,10 +332,10 @@ async def kling_v25_image_to_video(
       render=True)
 async def kling_v3_image_to_video(
     prompt: str,
-    start_image_url: str,
+    image_url: str,
     duration: str = "5",
     generate_audio: bool = False,
-    end_image_url: Optional[str] = None,
+    tail_image_url: Optional[str] = None,
     negative_prompt: str = "blur, distort, and low quality",
     cfg_scale: float = 0.5,
     aspect_ratio: Optional[str] = None,
@@ -346,15 +346,15 @@ async def kling_v3_image_to_video(
 ) -> dict:
     """Generate a 3-15 second video from a starting image using Kling v3.0 Standard via FAL.
 
-    Creates high-quality cinematic videos with optional native audio from a single
-    starting image. Optionally provide an end image for start→end transitions.
+    Optional native audio. Which video model to use, and how to prompt one for
+    projection: skill `video-prompting`.
 
     Args:
         prompt: Text description of the desired video motion and content.
-        start_image_url: URL *or local file path* of the image to use as the first frame.
+        image_url: URL *or local file path* of the image to use as the first frame.
         duration: Video length in seconds. Choices: "3" through "15".
         generate_audio: Generate native audio for the video (Chinese/English). Increases cost ~50%.
-        end_image_url: Optional URL or local path of an image for the last frame (start→end transition).
+        tail_image_url: Optional URL or local path of an image for the last frame (start→end transition).
         negative_prompt: Things to avoid in the generation.
         cfg_scale: Guidance scale 0.0-1.0. Lower = more creative, higher = closer to prompt.
         aspect_ratio: "16:9", "9:16" or "1:1". Default: the one nearest the start image's aspect.
@@ -365,20 +365,20 @@ async def kling_v3_image_to_video(
     region_info = provenance.region_meta(region) if region else {}
     usd = _kling_v3_estimate({"duration": duration, "generate_audio": generate_audio})
     provenance.check_spend(usd, allow_over_cap)
-    aspect_ratio = aspect_ratio or _nearest_aspect(start_image_url, ("16:9", "9:16", "1:1"))
-    start_image_url, end_image_url = await _to_fal_urls([start_image_url, end_image_url])
+    aspect_ratio = aspect_ratio or _nearest_aspect(image_url, ("16:9", "9:16", "1:1"))
+    image_url, tail_image_url = await _to_fal_urls([image_url, tail_image_url])
 
     fal_args = {
         "prompt": prompt,
-        "start_image_url": start_image_url,
+        "start_image_url": image_url,
         "duration": duration,
         "generate_audio": generate_audio,
         "negative_prompt": negative_prompt,
         "cfg_scale": cfg_scale,
         "aspect_ratio": aspect_ratio,
     }
-    if end_image_url:
-        fal_args["end_image_url"] = end_image_url
+    if tail_image_url:
+        fal_args["end_image_url"] = tail_image_url
 
     endpoint = "fal-ai/kling-video/v3/standard/image-to-video"
     result = await _run_fal_tool(

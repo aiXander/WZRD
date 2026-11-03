@@ -61,8 +61,9 @@ region's `shape` crop with `aspect_ratio="auto"`, `region=` on every call,
 the effects library); guides `image-prompting` (+ `references/anti-slop.md`),
 `video-prompting`, `textureflow` (+ style recipes, `region=`,
 `check_frames`). Skills name tools directly, so **renaming or
-swapping a tool means grepping `skills/` too** (e.g. the pending Kling →
-MiniMax video swap touches `video-prompting` and `projection-story`).
+swapping a tool means grepping `skills/` too** — except video models: only
+the "Video models" section of `video-prompting` names them
+([hosted-models.md](hosted-models.md)).
 
 ## The tool registration stack
 
@@ -134,7 +135,7 @@ hands-on act the UI already does is not an agent tool (decided with Xander
 
 - **App-only** — `tool(app_only=True)`: `smooth_clip` (the clip panel's Smooth),
   `set_project`, `import_photos`,
-  `rectify_surface`, `extract_color_regions`, `load_pack_regions`, `edit_regions`, `preview_fill_holes`,
+  `rectify_surface`, `estimate_tilt`, `snap_to_light`, `extract_color_regions`, `load_pack_regions`, `edit_regions`, `preview_fill_holes`,
   `build_pack`, the wizard's steps (corners, sliders and region ids are tuned by eye). The
   `app` tag + `mcp.disable(tags={"app"})` hides them from `/mcp` and refuses
   them there; `hub.run_tool` (`/api/tool`) looks them up on
@@ -218,9 +219,44 @@ aligned to the lit crop, else the darkened lit crop), `<run>_ambient.png`
 the whole quad rectified. Manual corners (normalised TL, TR, BR, BL in the
 lit photo — `wzrd/detect.py`'s `corners=` override) skip detection and are
 used as given, no margin; the reply's `corners` is the quad actually
-rectified, so auto → nudge → manual round-trips. A photo with no throw in it
+rectified, so auto → nudge → manual round-trips, and may lie a little outside
+0–1 (a corner the light runs past the photo; the crop is black there). An
+auto run also replies `detection` (confidence, operator-worded warnings).
+
+**Finding the light** (`wzrd/throw.py::find_throw`, behind auto-detect and the
+app-only, read-only **`snap_to_light`**, which snaps the operator's rough quad
+onto the light without running anything). The pipeline is in the module
+docstring; the why: seen from the projector the throw is a 4-sided shape even
+on a bumpy facade, so it fits four straight sides (RANSAC on the blob
+outline, then a snap onto the steepest bright→dark step along each side's
+normal at ≤ 4096 px) — never `minAreaRect` (a rectangle can't fit a keystoned
+throw: 169 px off). Point lights (moon, lamps, glints) are defended at every
+stage, not by one filter: isolated clipped hot spots + bloom are masked,
+maps scale by percentiles, an opening cuts lamp bridges, RANSAC outvotes a
+bulge. With an ambient photo the log-ratio lit/ambient (aligned) is one more
+candidate map; exposure and wall albedo cancel in it, and the ambient
+candidate snaps on the ratio image, where a building edge next to the throw
+cancels too. Candidates compete on one score (per-side edge support × the
+light really dropping across each side × contrast × fill), so a bad ambient
+can't make things worse. Margin defaults to 0: the edge is found to the
+pixel. Traps: from a **single photo** a straight building edge parallel to
+the throw's edge is indistinguishable from it (a seeded snap can land on it,
+~50 px); only the ambient photo fixes that, so the finder must say it's
+unsure rather than guess — `test.py throw` pins the error ≤ 4 px cases and the
+must-be-unsure ones (ambiguous dusk photo, a daytime photo with no throw).
+Synthetic test throws must *multiply* the wall (light × albedo); an additive
+throw makes the ratio map albedo-dependent and the ambient path look broken.
+The 0.4 "unsure" line lives twice: `throw.LOW_CONFIDENCE` and the app's
+`LIGHT_UNSURE`. A photo with no throw in it
 goes through the same path: the wizard's crop rectangle is just manual corners
-of the canvas's shape. Why three files, not one:
+of the canvas's shape — or, levelled, a *turned* rectangle of that shape (the
+wizard does the rotation maths, `QuadEditor.tsx::viewToPhoto`; the tool is
+unchanged). **`estimate_tilt`** (app-only, read-only → `wzrd/level.py`) gives
+the wizard's Auto-level its suggestion: the length-weighted mode of the
+near-horizontal LSD segments (verticals join only when horizontals are few or
+scattered: keystone skews them), `angle` = degrees CCW to level, `confidence`
+0 = no estimate. Expect a few tenths of a degree off on a real facade (line
+families disagree that much); the slider + grid are the final word. Why three files, not one:
 the lit crop and the dark surface are different pins with different jobs.
 `extract_color_regions` entries
 also carry `color` (the map's hex) and `area_fraction`, so a UI can show a

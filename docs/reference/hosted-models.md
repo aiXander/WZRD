@@ -1,14 +1,24 @@
 # Hosted models — which remote models the MCP calls, and why
 
-Two vendors, one module each. Toggles/timeouts: `tools_config.json`; how
+Three vendors, one module each. Toggles/timeouts: `tools_config.json`; how
 the tools register and how their prompting craft is split out into skills:
 [mcp-server.md](mcp-server.md).
 
 | Tool | Model | Module · key | Status |
 |---|---|---|---|
 | `nano_banana` | Nano Banana 2.1 (`gemini-nano-banana-2.1`), Google direct | `wzrd_mcp/google_tools.py` · `GEMINI_API_KEY` (fallback `VERTEX_API_KEY`) | default image tool |
-| `kling_v25_image_to_video` | Kling v2.5 Turbo Pro | `wzrd_mcp/fal_tools.py` · `FAL_KEY` | default video tool; challenger pending (see below) |
+| `kling_v25_image_to_video` | Kling v2.5 Turbo Pro | `wzrd_mcp/fal_tools.py` · `FAL_KEY` | enabled; video tool for best quality on request |
 | `kling_v3_image_to_video` | Kling v3 Standard | `wzrd_mcp/fal_tools.py` · `FAL_KEY` | disabled in `tools_config.json` |
+| `pika_h3_image_to_video` | Pika H3 Flex (`pika/pika-h3-flex/image-to-video`), Pika API | `wzrd_mcp/pika_tools.py` · `PIKA_API_KEY` | enabled; default video tool |
+
+**Which video model agents use is decided in one place:** the "Video models"
+section of `wzrd_mcp/skills/video-prompting/SKILL.md` (the default line + a
+comparison table). The server instructions, the workflow skills and the tool
+docstrings say "the video model" and point there, so adding, swapping or
+disabling a video tool means editing that section (and `tools_config.json`),
+not grepping the skills. That only holds while **every video tool takes the
+start frame as `image_url` and the end frame as `tail_image_url`**, whatever the
+vendor calls them (Kling v3 maps them to `start_image_url` / `end_image_url`).
 
 Shared: `wzrd_mcp/_keepalive.py` (`with_keepalive` — pings the MCP client with
 progress every 15 s while a remote call runs, returns the moment it finishes).
@@ -169,6 +179,37 @@ through outages, re-submit only on rate limits and 5xx + keepalive),
 `_to_fal_url` (uploads local inputs to FAL's CDN just in time — FAL's workers
 can't read this disk), `_run_fal_tool` (downloads results into the project's
 `generated/`).
+
+## Video: Pika H3 Flex on the Pika API
+
+Plain async REST, no SDK: presigned upload for local keyframes → submit with an
+`Idempotency-Key` → poll `/v1/media/jobs/{id}` → download. The key makes a
+`netwait` re-send after a dropped connection replay the same job instead of
+paying twice; a *failed* job also replays on its key, so `_run_job` re-submits
+retryable failures (`rate_limited`, `provider_unavailable`) with a fresh one.
+Pika has no cancel: a cancelled job just stops being waited on.
+
+**Source of truth is Pika's catalog, not this doc:** `https://dev.pika.art/llms.txt`
+→ the operation's `https://dev.pika.art/llms/pika/pika-h3-flex/image-to-video`
+spec, and the live schema at `https://api.dev.pika.art/catalog/apis/<api_id>?expand=inputs`
+(no key needed). Prices (2026-11-03, `_H3_PER_S`): $0.01/s 480p, $0.02/s 768p
+(default), $0.035/s 1080p, $0.04/s 2k, $0.08/s 4k — 1080p+ is made at 768p then
+upscaled. The spend record uses the job's settled `billing.charge_micro_usd`
+(a daily free i2v allowance makes some jobs $0), else the list estimate.
+Balance: `GET /billing/balance`.
+
+- **`rewrite` defaults off.** Pika's prompt rewriter makes prompts cinematic and
+  can add camera moves; a projection clip must stay locked off.
+- **No negative prompt**: the static-camera sentence lives in `prompt`.
+- **The mp4 has generated audio** (no switch to turn it off); the DXV clip drops it.
+- Either keyframe may be omitted (an end frame alone: the clip builds toward it); `aspect_ratio` defaults to the nearest of
+  Pika's 11 ratios to the start frame (keyframes are center-cropped to it).
+- First run: a 5 s 768p clip of a glowing horse rendered in 16 s (1.3 s of
+  inference) with a locked camera and a steady background.
+
+Not wired yet: `pika-h3-flex/draft-to-video` finishes a 768p draft at
+1080p/2k/4k for the price difference — the same draft → pick → finish loop
+TextureFlow has.
 
 ## Re-running the comparisons
 

@@ -72,19 +72,21 @@ def _surface_run(folder: Path) -> str:
     return run
 
 
-_CORNERS_DOC = ("Manual quad in the lit photo: 4 normalised [x, y] (0-1), TL, TR, BR, BL — used exactly "
-                "as given (no margin). Omit = auto-detect. A result's `corners` round-trip here.")
+_CORNERS_DOC = ("Manual quad in the lit photo: 4 normalised [x, y] (0-1; a corner the light runs past the "
+                "photo may lie a little outside), TL, TR, BR, BL — used exactly as given (no margin). "
+                "Omit = auto-detect. A result's `corners` round-trip here.")
+_CornersArg = Annotated[
+    Optional[list[Annotated[list[float], Field(min_length=2, max_length=2)]]],
+    Field(min_length=4, max_length=4, description=_CORNERS_DOC),
+]
 
 
 @tool(title="Rectify surface", tags={"surface"}, project_arg=True, app_only=True)
 async def rectify_surface(
     lit_photo: str,
     ambient_photo: Optional[str] = None,
-    corners: Annotated[
-        Optional[list[Annotated[list[float], Field(min_length=2, max_length=2)]]],
-        Field(min_length=4, max_length=4, description=_CORNERS_DOC),
-    ] = None,
-    margin: float = 0.01,
+    corners: _CornersArg = None,
+    margin: float = 0.0,
     min_projection_fraction: float = 0.10,
     max_brightness: float = 0.20,
     detail_boost: float = 1.15,
@@ -97,9 +99,10 @@ async def rectify_surface(
 
     The projector's lit quad in the lit photo (full white projected) is
     rectified to exactly the project canvas (legacy project: 1920x1080).
-    With an ambient photo (same view, room lit) it is aligned to the lit crop
-    and darkened; without one the lit crop is darkened and surface_ambient
-    is null. The app pins the keepers (surface_lit, surface,
+    With an ambient photo (same view, room lit) it also helps find the quad,
+    and is aligned to the lit crop and darkened; without one the lit crop is
+    darkened and surface_ambient is null. An auto-detected run returns
+    `detection` (confidence 0-1, operator-worded warnings), else null. The app pins the keepers (surface_lit, surface,
     surface_ambient); re-run with nudged `corners` when detection is off. A
     photo with no projector throw in it works with `corners` as a plain crop:
     a canvas-shaped rectangle maps onto the canvas without a stretch.
@@ -107,7 +110,7 @@ async def rectify_surface(
     Args:
         lit_photo: Photo with the projector showing full white, or any photo when `corners` are given (whole frame — import_photos(conform=false)).
         ambient_photo: Optional photo of the same view with the room lit.
-        margin: Auto-detect only: shrink the detected quad inward by this fraction (0-0.1).
+        margin: Auto-detect only: shrink the detected quad inward by this fraction (0-0.1). 0 = the light's edge itself.
         min_projection_fraction: Auto-detect only: the lit area's minimum share of the photo.
         max_brightness: Darkening luminance ceiling (0.0-1.0). Lower = darker surface.
         detail_boost: Darkening detail amplification (1 = keep).
@@ -159,6 +162,7 @@ async def rectify_surface(
         "surface_ambient": ambient_out,
         "corners": res["corners"],
         "manual_corners": res["manual_corners"],
+        "detection": res["detection"],
         "align": res["align"],
         "size": list(res["size"]),
         # The quad actually rectified goes into every output's record (top level
@@ -167,9 +171,72 @@ async def rectify_surface(
             "parent": {k: v for k, v in parents.items() if v},
             "args": {"corners": res["corners"], "manual_corners": res["manual_corners"]},
             "record": {"corners": res["corners"], "manual_corners": res["manual_corners"],
-                       "run": run, "align": res["align"]},
+                       "run": run, "align": res["align"], "detection": res["detection"]},
         },
     }
+
+
+@tool(title="Estimate photo tilt", tags={"surface"}, read_only=True, app_only=True)
+async def estimate_tilt(photo: str, ctx: Optional[Context] = None) -> dict:
+    """How far a photo is rolled off level, from its straight lines (gutters, string courses, window rows); writes nothing. Returns `angle` (degrees to rotate it counter-clockwise to level it), `confidence` (0-1 share of the line evidence agreeing; 0 = no estimate, below ~0.25 a weak hint) and `lines` (segments that voted).
+
+    Args:
+        photo: The photo, as the wizard shows it (EXIF orientation applied).
+    """
+    from wzrd.level import estimate_tilt as _estimate
+
+    path = await resolve_input_async(photo, suffix=".png")
+    return await asyncio.to_thread(_estimate, path)
+
+
+@tool(title="Snap to the light", tags={"surface"}, read_only=True, app_only=True)
+async def snap_to_light(
+    lit_photo: str,
+    corners: _CornersArg = None,
+    ambient_photo: Optional[str] = None,
+    min_projection_fraction: float = 0.10,
+    ctx: Optional[Context] = None,
+) -> dict:
+    """Find the projector's light in the lit photo and return its quad; writes nothing. With `corners` (a rough quad the operator dragged) the search stays near it and snaps it onto the light's edges.
+
+    Returns `corners` (normalised TL, TR, BR, BL; may lie a little outside 0-1
+    where the light runs off the photo), `confidence` (0-1; below 0.4 the
+    finder is unsure), `warnings` (operator-worded), `method` and per-side
+    `side_support`. With corners the result is never an error: if no edge is
+    found near them they come back unchanged with confidence 0.
+
+    Args:
+        lit_photo: Photo with the projector showing full white (whole frame).
+        ambient_photo: Optional photo of the same view with the projector off; the light that changed between the two is the strongest evidence.
+        min_projection_fraction: Without corners: the light's minimum share of the photo.
+    """
+    import cv2
+
+    from wzrd.detect import manual_corners_to_pixels
+    from wzrd.throw import find_throw
+
+    coros = [resolve_input_async(lit_photo, suffix=".png")]
+    if ambient_photo:
+        coros.append(resolve_input_async(ambient_photo, suffix=".png"))
+    resolved = await asyncio.gather(*coros)
+
+    def run() -> dict:
+        lit = cv2.imread(str(resolved[0]))
+        if lit is None:
+            raise ToolError(f"Could not read the lit photo: {lit_photo}")
+        amb = cv2.imread(str(resolved[1])) if ambient_photo else None
+        h, w = lit.shape[:2]
+        try:
+            seed = manual_corners_to_pixels(corners, (w, h)) if corners else None
+        except ValueError as exc:
+            raise ToolError(str(exc))
+        found = find_throw(lit, ambient=amb, seed=seed, min_projection_fraction=min_projection_fraction)
+        if found is None:
+            raise ToolError("Couldn't find the projector's light in the photo: drag the corners roughly into "
+                            "place and snap again, or crop a rectangle")
+        return found.as_dict((w, h))
+
+    return await asyncio.to_thread(run)
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 ---
 name: video-prompting
-description: "Writing image→video (kling) prompts: start/end keyframe segments, static camera, loop closure, projectability check. Load before any image→video call."
+description: "Image→video for projection: which video model to use, start/end keyframe segments, static camera, loop closure, projectability check. Load before any image→video call."
 metadata:
   kind: guide
 ---
@@ -11,11 +11,32 @@ The clip will be background-subtracted against the static surface, so the
 only things that may change between frames are the projected content itself and
 the light it casts on the structure.
 
+## Video models
+
+<!-- The one place that names video models and says which to use. Adding, swapping
+or disabling a video tool: update the default line and the table here; nothing else
+in the skills or server instructions names a model. -->
+
+**Default: `pika_h3_image_to_video` (Pika H3 Flex)** for every clip: fast, cheap
+and good. **Use `kling_v25_image_to_video` (Kling v2.5 Turbo Pro) only when the
+user explicitly asks for the absolute best quality.** Both are enabled.
+
+| | Pika H3 Flex (default) | Kling v2.5 Turbo Pro |
+|---|---|---|
+| Tool | `pika_h3_image_to_video` | `kling_v25_image_to_video` |
+| Price | $0.02/s at 768p ($0.10 per 5 s); 1080p $0.035/s | $0.35 per 5 s, $0.70 per 10 s |
+| Duration | any whole second, 3–15 | 5 or 10 |
+| Resolution | `768p` default; `480p`; `1080p` / `2k` / `4k` upscaled from 768p | no setting |
+| Keyframes | start, start + end, or an end frame alone | start, or start + end |
+| Negative prompt | none: the static-camera sentence in the prompt carries it alone | `negative_prompt`: keep blur and distortion, add "camera movement, zoom, pan, overall brightness change, exposure change, building moving" (names the global failure, leaves a flame free to flicker) |
+| Own dials | `rewrite` stays off (Pika's prompt rewrite can add camera moves); another `seed` = another take | `cfg_scale` |
+| Audio | the mp4 has generated audio; the playable clip drops it | none |
+
 ## Every call
 
-- **Pass keyframes as arguments**: start frame as `image_url`, end frame as
-  `tail_image_url` (Kling v3: `start_image_url` / `end_image_url`). Both,
-  whenever the segment goes keyframe → keyframe.
+- **Pass keyframes as arguments**: every video tool takes the start frame as
+  `image_url` and the end frame as `tail_image_url`. Both, whenever the
+  segment goes keyframe → keyframe.
 - **Static camera, static background.** Say it plainly: "Locked-off static
   camera. The background stays dark and completely unchanged; only the
   character and its light move." Ask for additive, luminous light on the
@@ -31,16 +52,12 @@ the light it casts on the structure.
   still have a path across a dark roof or foliage, where the subject dims or
   drops out on the real surface. Send it along the pale material, or make the
   crossing quick.
-- **Duration** `"5"` unless the user asks otherwise; 10 s for slow, long
+- **Duration** 5 s unless the user asks otherwise; 10 s for slow, long
   actions.
 - **`playable=false` on a segment you will stitch or subtract:** the default also writes
   a playable clip of the unsubtracted video, which lights the whole building.
 - **To continue from where a segment really ended:** `extract_frames(video,
   at=["last"])` gives the next start frame.
-- Keep `negative_prompt` covering blur and distortion, and add "camera
-  movement, zoom, pan, overall brightness change, exposure change, building
-  moving". That names the global failure while leaving a flame free to flicker
-  and its light free to move.
 
 ## Loops
 

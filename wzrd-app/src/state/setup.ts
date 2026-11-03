@@ -34,7 +34,7 @@ export type SurfaceSettings = {
   gradient_source: number;
 };
 export const SURFACE_DEFAULTS: SurfaceSettings = {
-  margin: 0.01,
+  margin: 0,
   min_projection_fraction: 0.1,
   max_brightness: 0.2,
   detail_boost: 1.15,
@@ -50,8 +50,12 @@ export type SurfaceDraft = {
    *  (corners = a free quad), or crop a canvas-shaped rectangle out of it (a
    *  photo with no throw). */
   framing: 'detect' | 'crop';
-  /** The quad on the photo (normalised, TL TR BR BL), or null = none drawn yet. */
+  /** The quad on the photo (normalised, TL TR BR BL), or null = none drawn yet.
+   *  In crop framing it is in the *levelled view* (the photo turned by `tilt`
+   *  and zoomed to fill): `viewToPhoto` gives the quad `rectify_surface` gets. */
   corners: Corners | null;
+  /** Crop framing only: degrees the photo is turned counter-clockwise to level it. */
+  tilt?: number;
   /** True once a handle was moved: Run sends `corners`; false = auto-detect. */
   manual: boolean;
   /** The run on screen (fresh or a trial loaded back). */
@@ -198,7 +202,7 @@ export const setSetupProject = (project: string) => useSetup.setState({ project,
 
 // Constant empties, so a selector over a show with no draft yet returns the
 // same object every time.
-const EMPTY_SURFACE: SurfaceDraft = { settings: SURFACE_DEFAULTS, framing: 'detect', corners: null, manual: false, run: null, litPath: null };
+const EMPTY_SURFACE: SurfaceDraft = { settings: SURFACE_DEFAULTS, framing: 'detect', corners: null, tilt: 0, manual: false, run: null, litPath: null };
 
 export function surfaceDraft(s: SetupState, project: string): SurfaceDraft {
   return s.surface[project] ?? EMPTY_SURFACE;

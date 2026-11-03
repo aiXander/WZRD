@@ -134,6 +134,7 @@ from . import light_tools as _light_tools  # noqa: E402, F401
 from . import recipe_tools as _recipe_tools  # noqa: E402, F401
 from . import media_tools as _media_tools  # noqa: E402, F401
 from . import fal_tools as _fal_tools  # noqa: E402, F401
+from . import pika_tools as _pika_tools  # noqa: E402, F401
 from . import google_tools as _google_tools  # noqa: E402, F401
 from . import local_tools as _local_tools  # noqa: E402, F401
 from . import studio_tools as _studio_tools  # noqa: E402, F401
@@ -207,8 +208,9 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("Separate animation per region (windows, panels, trunk vs canopy)", ("region-animation",),
      ("show_info", "texture_flow")),
     ("Images: keyframes on the surface, masks", ("image-prompting",), ("nano_banana", "check_keyframes")),
-    ("A story or creature animated on the surface", ("projection-story", "video-prompting"),
-     ("kling_v25_image_to_video", "extract_frames", "concat_videos", "subtract_background")),
+    ("A story or creature animated on the surface (keyframes → a video model; skill video-prompting "
+     "says which)", ("projection-story", "video-prompting"),
+     ("pika_h3_image_to_video", "kling_v25_image_to_video", "extract_frames", "concat_videos", "subtract_background")),
     ("See how a finished clip will really look on the wall (materials, colour shifts, what gets "
      "lost), or try other dials on any light", (), ("simulate_projection", "subtract_background")),
     ("Abstract looping textures, VJ loops, region fills, style recipes", ("textureflow",),

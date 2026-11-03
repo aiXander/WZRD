@@ -46,8 +46,9 @@ surroundings, target a group or the whole canvas.
    `aspect_ratio="auto"` (the crop already has the box's aspect, so the
    keyframe comes back fitting it), `region=<id>` on every call. Then
    `check_keyframes(keyframes=[…], background=<shape>, region=<id>)`.
-2. **Segments**: `kling_v25_image_to_video` between keyframes, `region=<id>`
-   — it renders at the keyframes' nearest aspect, so it still fits the box.
+2. **Segments**: the video model (skill `video-prompting` says which) between
+   keyframes, `region=<id>` — it renders at the keyframes' nearest aspect, so
+   it still fits the box.
 3. **Stitch**: `concat_videos(…, seamless_loop=true)` →
    `subtract_background(media=<stitched>, background=<shape>)`
    (only the added light) → `simulate_projection(media=<subtracted>, region=<id>)`
