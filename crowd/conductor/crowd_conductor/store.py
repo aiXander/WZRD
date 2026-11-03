@@ -293,6 +293,10 @@ class Store:
     def claude_usd(self) -> float:
         return float(self.db.execute("SELECT COALESCE(SUM(claude_usd), 0) AS s FROM runs").fetchone()["s"])
 
+    def claude_by_idea(self) -> dict[str, float]:
+        rows = self.db.execute("SELECT idea, SUM(claude_usd) AS s FROM runs WHERE claude_usd IS NOT NULL GROUP BY idea")
+        return {r["idea"]: float(r["s"]) for r in rows}
+
     # -- spend ------------------------------------------------------------------------------------------------------
     def upsert_spend(self, job: str, idea: str, tool: str | None, usd: float, status: str | None) -> None:
         self.db.execute(

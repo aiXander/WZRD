@@ -83,7 +83,10 @@ class Actions:
         return {"ok": True}
 
     async def start(self) -> dict:
-        return await self.c.scheduler.start()
+        result = await self.c.scheduler.start()
+        if result.get("ok"):
+            self.c.store.delete("killed_at")
+        return result
 
     async def hold(self, on: bool | None = None) -> dict:
         value = (not self.c.scheduler.hold) if on is None else bool(on)
@@ -95,6 +98,7 @@ class Actions:
         return await self.c.scheduler.skip()
 
     async def kill(self) -> dict:
+        self.c.store.set("killed_at", self.c.clock.now())
         return await self.c.scheduler.kill()
 
     # -- the queue --------------------------------------------------------------------------------------------------

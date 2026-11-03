@@ -203,7 +203,6 @@ async def test_the_http_surface_is_the_same_verbs_and_a_json_state(rig):
         reply = await http.post("/api/action/hold", content=json.dumps({"on": True}))
         assert reply.json() == {"ok": True, "hold": True}
         assert (await http.get("/api/state")).json()["hold"] is True
-        assert (await http.post("/mcp/tok")).status_code == 503, "reserved for the Maker tools"
         assert (await http.post("/mcp/unknown")).status_code == 404
         rig.c.store.end_run(token, "x", rig.clock.now())
         assert (await http.post("/mcp/tok")).status_code == 404, "a finished run's token is dead"

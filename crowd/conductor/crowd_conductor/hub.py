@@ -57,6 +57,15 @@ class HubClient:
             raise HubDown(f"cancel: {exc}") from exc
         return r.json() if r.content else {}
 
+    async def check_frames(self, media: str) -> dict:
+        """The hub's `check_frames` tool, through `/api/tool`. Decodes the clip, so it gets the tool's own time limit."""
+        try:
+            r = await self.http.post("/api/tool", json={"tool": "check_frames", "args": {"media": media}}, timeout=130.0)
+            r.raise_for_status()
+            return r.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise HubDown(f"check_frames: {exc}") from exc
+
     async def local_textureflow_up(self) -> bool:
         """Is the home GPU answering? (`texture_flow` is left out of a Maker's tools when it isn't.)"""
         block = (await self._get("/api/tf/backends", timeout=10.0)).get("local") or {}

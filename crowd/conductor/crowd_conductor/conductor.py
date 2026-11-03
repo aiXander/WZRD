@@ -14,6 +14,7 @@ import os
 from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from . import wall
 from .actions import Actions, scene_has_reader
@@ -54,6 +55,8 @@ class Conductor:
         self.show_dir: str | None = None
         self.kit: SurfaceKit | None = None
         self.alerts: dict[str, str] = {}  # turn the Console red
+        self.last_preflight: dict | None = None  # the Console shows the last run's results
+        self._qr_for: str | None = None
         self.preflight_checks: list[Callable[[Conductor], Awaitable[dict]]] = [
             _check_active_show, _check_regions, _check_reader, _check_hub_cap, _check_web]
         self.scheduler = Scheduler(self)
@@ -177,13 +180,30 @@ class Conductor:
     def qr_url(self) -> str | None:
         return f"{self.web_url.rstrip('/')}/g/{self.gig.slug}" if self.web_url else None
 
+    def qr_image(self) -> Path | None:
+        """The gig URL's code, written once per URL: the engine re-reads the file on every send, and a slider sends
+        often, so it must never meet a half-written one."""
+        url = self.qr_url()
+        if not url:
+            return None
+        path = self.paths.surface / "qr.png"
+        if self._qr_for != url:
+            make_qr(url, path)
+            self._qr_for = url
+        return path
+
     def overlay_message(self) -> dict:
         overlay = self.overlay_settings()
-        image = None
-        if url := self.qr_url():
-            image = str(make_qr(url, self.paths.surface / "qr.png"))
-        return {"on": bool(overlay["on"]) and image is not None, "image": image, "x": overlay["x"], "y": overlay["y"],
-                "size": overlay["size"], "opacity": overlay["opacity"]}
+        image = self.qr_image()
+        message = {"on": bool(overlay["on"]) and image is not None, "x": overlay["x"], "y": overlay["y"],
+                   "size": overlay["size"], "opacity": overlay["opacity"]}
+        return message if image is None else {**message, "image": str(image)}
+
+    # -- audio ------------------------------------------------------------------------------------------------------
+    def audio_field(self) -> str:
+        """The first prompt's `AUDIO:` line. With no server an `audio.*` driver reads 0 and a reactive piece sits still
+        with no error, so Makers are told to drive with clocks."""
+        return "live" if self.engine.audio_state == "fresh" else "none"
 
     # -- MakerHost: what a running Maker reports ----------------------------------------------------------------------
     def run_pid(self, run_id: int, pid: int) -> None:
@@ -227,12 +247,14 @@ class Conductor:
 
     # -- preflight --------------------------------------------------------------------------------------------------
     async def run_preflight(self) -> list[dict]:
-        out = []
-        for check in self.preflight_checks:
+        async def one(check: Callable[[Conductor], Awaitable[dict]]) -> dict:
             try:
-                out.append(await check(self))
+                return await check(self)
             except Exception as exc:  # noqa: BLE001 - a broken check is a failed check
-                out.append({"name": check.__name__, "ok": False, "detail": repr(exc), "fix": ""})
+                return {"name": check.__name__, "ok": False, "detail": repr(exc), "fix": ""}
+
+        out = list(await asyncio.gather(*(one(check) for check in self.preflight_checks)))
+        self.last_preflight = {"at": self.clock.now(), "checks": out}
         return out
 
     # -- the Console's one read -------------------------------------------------------------------------------------
@@ -243,42 +265,138 @@ class Conductor:
         views = sched.pieces()
         on = sched.on_wall()
         turn = store.open_turn()
-        by_id = {i["id"]: i for i in store.ideas()}
+        ideas = store.ideas()
+        by_id = {i["id"]: i for i in ideas}
+        nth: dict[str, int] = {}  # which of this device's ideas it is, "Violet Moth (2nd)"
+        seen: dict[str, int] = {}
+        for idea in ideas:
+            seen[idea["device"]] = nth[idea["id"]] = seen.get(idea["device"], 0) + 1
 
         def card(id: str) -> dict:
             idea, piece = by_id[id], store.piece(id) or {}
             return {"id": id, "title": idea["title"], "nickname": idea["nickname"], "prompt": idea["prompt"],
-                    "images": idea["images"], "note": idea["note"], "state": idea["state"],
-                    "stills": piece.get("stills", []), "replays": piece.get("replays", 0),
-                    "deprioritized": piece.get("deprioritized", False), "usd": store.idea_usd(id)}
+                    "images": idea["images"], "note": idea["note"], "state": idea["state"], "device": idea["device"],
+                    "nth": nth[id], "seq": idea["started_seq"], "inputs": self._media_urls(idea["inbox"] or []),
+                    "stills": piece.get("stills", []), "still_urls": self._still_urls(id),
+                    "replays": piece.get("replays", 0), "deprioritized": piece.get("deprioritized", False),
+                    "usd": store.idea_usd(id)}
 
+        next_id = sched.next_id()
         return {
-            "gig": {"slug": self.gig.slug, "state": self.gig_state(), "show": settings.show},
+            "gig": {"slug": self.gig.slug, "state": self.gig_state(), "show": settings.show, "url": self.qr_url()},
             "armed": sched.armed, "started": sched.started, "hold": sched.hold,
             "health": {"engine": self.engine.connected, "feeds": self.engine.feeds_ok, "hub": self.hub_ok,
                        "show_ok": self.show_ok, "cloud": self.sync.ok, "cloud_error": self.sync.last_error,
-                       "last_sync_at": self.sync.last_ok_at},
+                       "last_sync_at": self.sync.last_ok_at, "has_cloud": self.cloud is not None,
+                       "audio": self.engine.audio_state},
             "alerts": dict(self.alerts),
             "dispatcher_blocked": disp.blocked,
+            "problems": self._problems(),
+            "usage": self._usage(),
             "rate_limits": store.get("rate_limits", {}),
             "wall": {"now": card(on) if on else None, "replay": bool(turn and turn["kind"] == "replay"),
-                     "time_left_s": sched.time_left(), "reading": sched.reading, "playing": sched.playing,
-                     "cued": sched.cued, "first_piece_ready": sched.first_piece_ready()},
+                     "time_left_s": sched.time_left(), "turn_s": sched.turn_len(on) if on else None,
+                     "clock": self._turn_clock(on), "reading": sched.reading, "playing": sched.playing,
+                     "cued": sched.cued, "first_piece_ready": sched.first_piece_ready(),
+                     "next": card(next_id) if next_id else None, "killed_at": store.get("killed_at")},
             "up_next": [card(i) for i in wall.unplayed_order(views, sched.play_next())],
-            "making": disp.making(),
+            "making": [{**row, **{k: v for k, v in card(row["id"]).items() if k not in row}} for row in disp.making()],
             "waiting": [card(i) for i in disp.fair_order()],
             "replays": [card(i) for i in wall.replay_order(views, on)],
             "settings": {**settings.raw, "overrides": self.settings.overrides()},
-            "overlay": self.overlay_settings(),
+            "overlay": {**self.overlay_settings(), "error": sched.overlay_error,
+                        "image": self._media_urls([self.paths.surface / "qr.png"]) if self.qr_url() else []},
+            "preflight": self.last_preflight,
             "ledger": self.ledger.summary(),
             "surface": {"regions": self.kit.regions, "unlabelled": self.kit.unlabelled,
-                        "map": self.kit.map_png} if self.kit else None,
+                        "map": self.kit.map_png, "map_url": self._media_urls([self.kit.map_png])} if self.kit else None,
             "events": list(self.events.recent)[-30:],
             "now": now,
         }
 
+    # -- what `state()` works out so the page doesn't have to ---------------------------------------------------------
+    def _media_urls(self, paths: list[str | Path]) -> list[str]:
+        """`/media/...` for files under this gig's folder that exist. Anything else isn't servable, so isn't listed."""
+        root = self.paths.root.resolve()
+        urls = []
+        for path in paths:
+            try:
+                rel = Path(path).resolve().relative_to(root)
+            except ValueError:
+                continue
+            if (root / rel).is_file():
+                urls.append("/media/" + quote(rel.as_posix()))
+        return urls
 
-# -- the preflight checks this lane can reach; the Console lane appends keys, audio, claude, benches, home GPU ---------
+    def _still_urls(self, idea: str, limit: int = 6) -> list[str]:
+        """A piece's stills on disk, newest last: a running Maker's previews show here before any upload."""
+        folder = self.paths.piece(idea)
+        found = sorted((p for p in folder.rglob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")
+                        and (p.parent.name == "stills" or p.name.startswith("still"))), key=lambda p: p.stat().st_mtime)
+        return self._media_urls(found[-limit:])
+
+    def _turn_clock(self, on: str | None) -> str | None:
+        """Why the turn clock is or isn't moving (`wall.advance`)."""
+        sched = self.scheduler
+        if not on:
+            return None
+        if not self.engine.connected:
+            return "engine_down"
+        if not sched.armed:
+            return "disarmed"
+        if sched.hold:
+            return "held"
+        return "running" if sched.reading else "no_reader"
+
+    def _problems(self) -> dict:
+        """`red`: the Dispatcher is stopped by something the operator has to fix, or an alert is up. `notices`: it's
+        stopped on purpose. Each says why and what to do about it."""
+        red: list[dict] = []
+        notices: list[str] = []
+        blocked = self.dispatcher.blocked
+        store = self.store
+        show = self.settings.current().show
+        if blocked:
+            if store.get("dispatcher_paused"):
+                red.append({"why": f"Makers are stopped: {store.get('dispatcher_paused')}", "resume": True,
+                            "fix": "Fix the cause, then resume."})
+            elif blocked == "the gig is closed" or blocked.startswith("the night's budget"):
+                notices.append(blocked)
+            elif float(store.get("infra_until", 0.0)) > self.clock.now():
+                red.append({"why": f"Makers are stopped: {blocked}", "until": store.get("infra_until"),
+                            "fix": "Ideas keep their place and the wall replays. Nothing to press."})
+            elif blocked == "waiting for the hub":
+                red.append({"why": "Makers are stopped: the hub isn't answering.",
+                            "fix": "Start the hub: its lamp in the app."})
+            elif self.show_ok is False:
+                red.append({"why": self.alerts.get("show") or f"Makers are stopped: {blocked}",
+                            "fix": f"Open {show} in the app."})
+            else:
+                red.append({"why": f"Makers are stopped: {blocked}", "fix": "Run the show-setup wizard on the show."})
+        for key, message in self.alerts.items():
+            if key == "show" and self.show_ok is False and blocked:
+                continue  # said above
+            if key == "surface" and self.kit is None and blocked:
+                continue
+            red.append({"why": message, "fix": "Fix the cause, then resume." if key == "maker" else "",
+                        "resume": key == "maker"})
+        if self.engine.connected and not self.engine.feeds_ok:
+            red.append({"why": "This engine has no feeds, so no piece can reach the wall.",
+                        "fix": "Run a build of the app with feeds."})
+        return {"red": red, "notices": notices}
+
+    def _usage(self) -> list[dict]:
+        """The Max windows, from each one's latest `rate_limit_event` (D5)."""
+        out = []
+        for window, info in self.store.get("rate_limits", {}).items():
+            info = info if isinstance(info, dict) else {}
+            utilization = info.get("utilization")
+            out.append({"window": window, "utilization": utilization, "status": info.get("status"),
+                        "resets_at": info.get("resetsAt", info.get("resets_at"))})
+        return out
+
+
+# -- the preflight checks that need only the Conductor; `preflight.py` holds keys, audio, claude, home GPU, benches -----
 def _check(name: str, ok: bool, detail: str = "", fix: str = "") -> dict:
     return {"name": name, "ok": ok, "detail": detail, "fix": "" if ok else fix}
 

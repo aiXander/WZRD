@@ -30,19 +30,19 @@ def _maker_factory(args: argparse.Namespace) -> Callable[[Conductor], Maker]:
         from .simulate import FakeMaker
 
         return lambda c: FakeMaker(c, args.fake_make_s)
-    try:
-        from .maker import build_maker  # type: ignore[import-not-found]
-    except ModuleNotFoundError:
-        sys.exit("the real Maker (maker.py) isn't built yet: use --fake-maker")
+    from .maker import build_maker
+
     return build_maker
 
 
 def conduct(args: argparse.Namespace) -> int:
+    from . import console, preflight
     from .app import build_app
 
     gig = load_gig(args.slug)
     conductor = from_env(gig, GigPaths.for_slug(args.slug), _maker_factory(args), port=args.port)
-    uvicorn.run(build_app(conductor), host="127.0.0.1", port=args.port, log_level="warning")
+    preflight.register(conductor, real_claude=not args.fake_maker)
+    uvicorn.run(build_app(conductor, console.routes(conductor)), host="127.0.0.1", port=args.port, log_level="warning")
     return 0
 
 

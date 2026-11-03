@@ -8,16 +8,16 @@ Crowd is an **add-on** to WZRD: during a show the audience sends ideas from a ph
 
 - **Live:** `crowd/web` deploys to production `wzrd-crowd.vercel.app` on any git push touching it, with its own Neon
   project and Blob store (never Zwerm's database: motherbrain's `.env` points at live prod). Ask before changing production data or env.
-- **Paid or shared:** a real Maker spends Kling and Google money and the shared Max window. Ask before a real run.
-- **Free to run:** unit tests, `crowd simulate --fake-maker` (fakes only, temp data root), `real_engine_check.py` (windowless, own port).
+- **Paid or shared:** a real Maker (`real_maker_check.py`, `crowd conduct` with real ideas) spends Kling and Google money and the shared Max window. Ask before a real run. Nothing but the operator's own arm + Start reaches the wall.
+- **Free to run:** unit tests, `crowd simulate --fake-maker` and `console_dev.py` (fakes, temp data root), `real_engine_check.py`, `real_gate_check.py` (windowless, own port). Never send to the app's :9123.
 
 ## Layout
 
 | Folder | What | Trap |
 |---|---|---|
-| `conductor/` | Local uv project, one asyncio process; Console and Maker tools will live here too | No imports from `wzrd` or `wzrd_mcp`: only HTTP, WS and MCP |
+| `conductor/` | Local uv project, one asyncio process: wall logic, Makers, Gate, Console at `127.0.0.1:8790` | No imports from `wzrd` or `wzrd_mcp`: only HTTP, WS and MCP |
 | `web/` | Next.js phone page, standalone pnpm app | `GET state` must never touch a cookie, or the CDN stops caching it and every phone hits the database |
-| `agent/` | `maker.md` (the Maker's instructions) + `hand-phase.md` (tuning runbook) | Tool verbs stay confined to its marked sections, since they change for production |
+| `agent/` | `maker.md` (the Maker's instructions) + `hand-phase.md` (tuning runbook) | Every word costs every Maker, on a shared Max window |
 | `gigs/<slug>/` | `gig.yaml` (seed settings) + `brief.md` (the night's direction, re-read per Maker) | The folder name is the public URL slug, and this repo is public |
 
 ## The rules
@@ -34,6 +34,7 @@ cd crowd/conductor
 uv run python -m pytest -q && uv run ruff check
 uv run crowd simulate --fake-maker       # a whole night on fakes, self-checking
 uv run crowd conduct <slug> | crowd gig push <slug> | crowd gig purge <slug>
+uv run python scripts/console_dev.py --port 8791   # the Console on fakes
 uv run python ../../scripts/perf_lock.py run --label "crowd engine" -- uv run python scripts/real_engine_check.py
 
 cd crowd/web

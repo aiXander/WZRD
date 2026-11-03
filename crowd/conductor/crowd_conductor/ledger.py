@@ -103,6 +103,12 @@ class Ledger:
             tool = row["tool"] or "?"
             per_tool[tool] = per_tool.get(tool, 0.0) + (row["usd"] or 0.0)
         budget = self.c.settings.current().budget
-        return {"per_piece": per_piece, "per_tool": per_tool, "night_usd": self.c.store.gig_usd(),
+        claude = self.c.store.claude_by_idea()
+        pieces = []
+        for idea in sorted(per_piece.keys() | claude.keys()):
+            row = self.c.store.idea(idea) or {}
+            pieces.append({"id": idea, "title": row.get("title"), "nickname": row.get("nickname"),
+                           "usd": per_piece.get(idea, 0.0), "claude_usd": claude.get(idea, 0.0)})
+        return {"per_piece": per_piece, "per_tool": per_tool, "pieces": pieces, "night_usd": self.c.store.gig_usd(),
                 "gig_usd": budget["gig_usd"], "piece_usd": budget["piece_usd"],
                 "claude_estimate_usd": self.c.store.claude_usd()}

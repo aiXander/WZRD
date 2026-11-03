@@ -83,6 +83,8 @@ class FakeEngine:
         self.rev = 1
         self.fader = 1.0
         self.feeds_supported = True
+        self.audio_state = "down"  # the sticky `audio_freshness` channel
+        self.audio_level = 0.0  # what one `audio` frame reads
         self.go_delay_s = 0.0
         self.log: list[dict] = []
         self.actors: list[str] = []
@@ -142,6 +144,8 @@ class FakeEngine:
             await ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": str(exc)}}))
             return
         await ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}))
+        if method == "telemetry.subscribe":
+            await self._emit_audio(ws, params.get("channels", []))
         if method == "telemetry.subscribe" or method in ("feed.cue", "feed.go"):
             await self.emit()
 
@@ -185,7 +189,18 @@ class FakeEngine:
             self.design = json.loads(p["json"])
             self.rev += 1
             return {"ok": True, "epoch": 1, "rev": self.rev}
+        if method == "wgsl.validate":  # a line holding BROKEN doesn't parse
+            bad = [n for n, line in enumerate(p["source"].splitlines(), 1) if "BROKEN" in line]
+            return {"ok": not bad, "diagnostics": [{"severity": "error", "line": n, "column": 3, "end_line": n,
+                                                    "end_column": 4, "message": "expected expression"} for n in bad]}
         raise ValueError(f"unknown method: {method}")
+
+    async def _emit_audio(self, ws: Any, channels: list[str]) -> None:
+        for channel, payload in (("audio_freshness", {"state": self.audio_state, "last_packet_ms": 0}),
+                                 ("audio", {"band_low": self.audio_level, "band_mid": 0.0, "band_high": 0.0})):
+            if channel in channels:
+                await ws.send(json.dumps({"jsonrpc": "2.0", "method": "telemetry.event",
+                                          "params": {"channel": channel, "payload": payload}}))
 
     async def emit(self) -> None:
         msg = json.dumps({"jsonrpc": "2.0", "method": "telemetry.event",
@@ -353,6 +368,7 @@ class FakeHub(HttpFake):
     jobs: dict[str, FakeJob] = field(default_factory=dict)
     cancelled: list[str] = field(default_factory=list)
     version: int = 0
+    frames: dict[str, dict] = field(default_factory=dict)  # clip file name -> what check_frames finds in it
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -376,7 +392,8 @@ class FakeHub(HttpFake):
     def routes(self) -> list[Route]:
         return [Route("/api/hello", self._hello), Route("/api/project", self._project),
                 Route("/api/jobs", self._jobs), Route("/api/jobs/cancel", self._cancel, methods=["POST"]),
-                Route("/api/tf/backends", self._backends), Route("/api/spend", self._spend)]
+                Route("/api/tf/backends", self._backends), Route("/api/spend", self._spend),
+                Route("/api/tool", self._tool, methods=["POST"])]
 
     def _gone(self) -> Response | None:
         return Response(status_code=503) if self.down else None
@@ -415,6 +432,16 @@ class FakeHub(HttpFake):
 
     async def _backends(self, request: Request) -> Response:
         return self._gone() or JSONResponse({"modal": {}, "local": {"state": self.tf_local_state}})
+
+    async def _tool(self, request: Request) -> Response:
+        """`wzrd_mcp/hub.py::run_tool`, for the one tool the Conductor calls. Clean unless `frames` says otherwise."""
+        if gone := self._gone():
+            return gone
+        body = await request.json()
+        media = Path(body["args"]["media"])
+        clean = {"flash": {"status": "pass"}, "loop_seam": {"status": "pass"}, "haze": {"status": "pass"}}
+        return JSONResponse({"media": str(media), "verdict": "pass",
+                             "checks": {**clean, **self.frames.get(media.name, {})}})
 
     async def _spend(self, request: Request) -> Response:
         return self._gone() or JSONResponse({"today_usd": 0.0, "cap_usd": self.cap_usd, "running_usd": 0.0})

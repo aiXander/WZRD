@@ -38,6 +38,9 @@ def load_gig(slug: str) -> Gig:
     agent = data.get("agent") or {}
     if missing := [k for k in _REQUIRED if k not in agent]:
         raise ValueError(f"{path}: agent: is missing {', '.join(missing)}")
+    qr = agent["qr"]
+    if isinstance(qr, dict) and True in qr:  # YAML 1.1 reads a bare `on:` key as the boolean true
+        qr["on"] = qr.pop(True)
     return Gig(slug=slug, public=data.get("public") or {}, agent=agent, folder=folder)
 
 

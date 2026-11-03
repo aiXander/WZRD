@@ -48,6 +48,7 @@ class EngineClient:
         self.on_open, self.on_feeds, self.on_close = on_open, on_feeds, on_close
         self.connected = False
         self.feeds_ok = False  # an engine without feed.* would otherwise fail every cue and burn the queue
+        self.audio_state: str | None = None  # fresh | stale | down, from the sticky `audio_freshness` channel
         self._ws: Any = None
         self._next_id = 0
         self._pending: dict[int, asyncio.Future] = {}
@@ -72,7 +73,7 @@ class EngineClient:
     async def _open(self) -> None:
         try:
             await self.call("hello", {"actor": "system"})
-            await self.call("telemetry.subscribe", {"channels": ["feeds"]})
+            await self.call("telemetry.subscribe", {"channels": ["feeds", "audio_freshness"]})
             try:
                 feed = parse_feed(await self.call("feed.get"))
                 self.feeds_ok = True
@@ -88,6 +89,7 @@ class EngineClient:
     def _drop(self) -> None:
         was_connected = self.connected
         self.connected = self.feeds_ok = False
+        self.audio_state = None
         self._ws = None
         for fut in self._pending.values():
             if not fut.done():
@@ -102,6 +104,8 @@ class EngineClient:
             params = msg.get("params") or {}
             if params.get("channel") == "feeds":
                 self.on_feeds(parse_feed(params.get("payload")))
+            elif params.get("channel") == "audio_freshness":
+                self.audio_state = (params.get("payload") or {}).get("state")
             return
         fut = self._pending.pop(msg.get("id"), None)
         if fut is None or fut.done():

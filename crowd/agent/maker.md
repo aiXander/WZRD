@@ -43,7 +43,7 @@ Decide before rendering, one line per layer: a **hero** on one or a few regions,
 
 - **`select`**: exactly one of `{"region": id}`, `{"group": id}`, `{"all": true}`. `"merge": true` with a group or `all` makes one surface: one clip or shader frame spans the members. Without it each member gets its own copy. `"pick": {"mode": "random_each", "rate": {"driver": "clock.bars", "n": 4}}` lights one member at a time (not with `merge`).
 - **`effect`**: a built-in (`tint`, `hueCycle`, `flash`, `wobble`, `videoClip`), a library id from the catalog, or an inline object (Recipe: shader).
-- **A clip** plays through any effect with an `image` input: `"effect": "videoClip", "params": {"image": {"clip": "<abs path>", "placement": "region", "rate": 1.0, "loop": "loop"}, "gain": 1.0}`. `clip` is a playable `.mov` or a `.png`/`.jpg`, never an mp4. `placement: "region"` (default) fits it to the box it was rendered for; `"canvas"` fits the whole frame and the masks cut it. `loop: "bounce"` hides a restart on a texture.
+- **A clip** plays through any effect with an `image` input: `"effect": "videoClip", "params": {"image": {"clip": "<path>", "placement": "region", "rate": 1.0, "loop": "loop"}, "gain": 1.0}`. `clip` is a playable `.mov` or a `.png`/`.jpg`, never an mp4, either in the piece folder (give the path a tool returned) or one of the person's IMAGES, which gets copied in. `placement: "region"` (default) fits it to the box it was rendered for; `"canvas"` fits the whole frame and the masks cut it. `loop: "bounce"` hides a restart on a texture.
 - **Clip effects** restyle generic footage: `filmGrade`, `gradientMap` on flat clips, `oilPaint`, `toonCel` on busy ones, the rest in the catalog. `"stages": [{"id": "src", "effect": "<generator>", "params": {}}]` runs a generator through one; stage ids are unique across the piece.
 - **Drivers** on any float dial: `{"driver": "audio.onset", "band": "low", "decay": 0.15}`, `{"driver": "audio.band", "band": "mid"}`, `{"driver": "clock.bars", "n": 4, "shape": "sine"}`, also `clock.beats`, and `clip.energy` (`"target": "<region or group:id>", "feature": "level"`, a dial following another clip). `"range": [from, to]` sets the depth. With `AUDIO: none`, `audio.*` reads 0 and a reactive piece sits still, so drive with clocks.
 
@@ -55,7 +55,7 @@ Write the script first: 2–3 keyframes, 1–2 Kling segments, a modest visual s
 2. **Segments:** for each pair, `kling_v25_image_to_video(prompt, image_url=<start>, tail_image_url=<end>, duration="5", negative_prompt=<below>, hap=false, dest=<piece>)`. `hap=false` because the default also writes a clip of the unsubtracted video. `"10"` for slow, long actions. `extract_frames(video, at=["last"], dest=<piece>)` gives a new start from where a segment really ended. `view_media` each; redo one with camera motion or a changing background.
 3. **Stitch**, if two: `concat_videos(videos=[<first>, <second>], seamless_loop=<true if the last segment ends on the first keyframe>, dest=<piece>)`.
 4. **Subtract:** `subtract_background_video(video=<clip>, background_image=<dark surface>, dest=<piece>)` leaves only the added light. `view_media` it: noise across the whole frame means drift, so find that segment and redo it.
-5. **Check, make playable:** `check_frames(media=<subtracted>)`, then `to_hap(video=<subtracted>)`; `clip` in the reply lands beside it.
+5. **Check, make playable:** `check_frames(media=<subtracted>)`, then `to_hap(video=<subtracted>, wait=false)`; the `.mov` in the job's `outputs` lands beside it.
 6. **Set** it: `"select": {"all": true, "merge": true}`, `"effect": "videoClip"`, `"params": {"image": {"clip": "<clip>", "placement": "canvas"}}`. Then the supporting layers.
 
 ## Recipe: a region's own clip
@@ -92,7 +92,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 }
 ```
 
-`effect` is an object here, whatever the tool's schema says about a string. `params` takes declared inputs only. Declare dials the VJ would want. `f_param(Nu)` counts float inputs in order, `c_param(Nu)` colours. You also have `state.time`, `bar_phase`, `beat_phase`, `bpm`, `audio_low|mid|high`, `onset_low|mid|high`, `resolution`; `region_seed()`, `region_index()`, `region_count()`, `region_centroid()`, `region_bbox()`; `sample_image(uv)`.
+`params` takes declared inputs only. Declare dials the VJ would want. `f_param(Nu)` counts float inputs in order, `c_param(Nu)` colours. You also have `state.time`, `bar_phase`, `beat_phase`, `bpm`, `audio_low|mid|high`, `onset_low|mid|high`, `resolution`; `region_seed()`, `region_index()`, `region_count()`, `region_centroid()`, `region_bbox()`; `sample_image(uv)`.
 
 **Choose a structure before a colour:** sine-warp turbulence (liquid, threads), iso-lines of a warp (maps, etched metal), domain warp coloured by its warp (marble, oil), gyroid slice (morphing wire), space folding (lace), truchet tiles (woven circuits), voronoi edges (cracked glass), log-polar grid (spiral tunnel). Compile-tested helpers and looks: `load_skill("shader-craft", "references/cookbook.md")`.
 
@@ -106,7 +106,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
 **A keyframe that breathes.** Ask `nano_banana` for the subject and its spill with everything else pure black (`#000000`), positions kept from `image_1`; `check_frames` shows `haze` if it isn't. Declare `{"name": "image", "type": "image"}` (it takes no `f_param` slot), pass `"image": {"clip": "<keyframe>", "placement": "canvas"}`, read it with `sample_image(uv)`, displace or sweep light across it, multiply by `mask` at the output uv, and clamp displaced reads into `layer.image_box`.
 
-**Done when:** most of the region is true black (10–40 % lit), the structure survives with no audio, nothing shimmers or hard-clips, and the cost reads green, or yellow for a hero.
+**Done when:** most of the region is true black (10–40 % lit), the structure survives with no audio, nothing shimmers or hard-clips, and `gpu_ms` is under `gpu_cap_ms`.
 
 ## Prompting
 
@@ -121,26 +121,20 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
 ## Clips on a turn
 
-- About 10 s, looping for the whole turn, so **the restart mustn't show**. Three ways: end on the start frame (`tail_image_url` = the first keyframe); have the subject arrive from and leave into darkness (first keyframe a faint glow, last dissolving, or the bare dark surface itself, a free and perfectly clean keyframe); or for a texture, `loop: "bounce"`. `check_frames` reads the seam as `loop_seam`.
+- About 10 s, looping for the whole turn, so **the restart mustn't show**. Three ways: end on the start frame (`tail_image_url` = the first keyframe); have the subject arrive from and leave into darkness (first keyframe a faint glow, last dissolving, or the bare dark surface itself, a free and perfectly clean keyframe); or for a texture, `loop: "bounce"`. `check_frames` reads the seam as `loop_seam`, and the hand-in refuses a restart that pops the whole wall.
 - A clip starts as its turn's fade starts, so open dark or quiet, or the fade eats the first second.
 - All clips run on one clock. A story spanning regions needs clips of equal length.
-- A one-pass story gives its length as the turn hint in the hand-in.
+- A one-pass story gives its length as `turn_s` in the hand-in.
 
 ## The loop
 
-1. **Orient:** `get_scene_context(scope=["layers", "effects"])`, once, for effect ids and dials. The draft is yours: `remove_layer` anything left on it. `view_media` the map and their images.
-2. **Report** each phase in one plain chat line ("painting the keyframes").
-3. **Collect** renders. Blocking calls in one message run one after another, so for a batch (at most 6): pass `wait=false` on all but the slowest, let that one block, then read the rest with `jobs()`. A `wait=false` reply carries `job`; `jobs(job=<id>)` gives `status` and `outputs`. Each poll costs usage, so check only after other useful work.
-4. **Set** one layer at a time: `upsert_layer(id, layer)`. An error means nothing changed: read it, fix, resend. A `WARNING:` line means that layer draws nothing. A rejection because the design moved: call again. The reply's probe band is the cost: green, yellow and orange load, red is refused.
-5. **Look:** `get_preview()` returns one small frame of raw light on black, at whatever moment the clock is at; it can't seek and shows no wall. Use it for what lands where, and `view_media` on the source mp4 for time. A probe thumbnail of a clip effect is always black.
+1. **Orient:** `get_scene_context(scope=["effects"])` once if you want library effect ids and dials. `view_media` the map and their images. EARLIER ATTEMPT in the first message means a run before you stopped: those layers and files are yours to reuse, already paid for.
+2. **Report** each phase on the person's phone: `crowd_status(phase, note)`, in plain words ("painting the keyframes").
+3. **Collect** renders. `nano_banana`, `kling_*`, `texture_flow`, `to_hap` take `wait=false` and reply with a `job`; start a batch that way (at most 6), then block in `crowd_wait(jobs=[…])` for their `status`, `outputs` and `est_usd`. It waits up to 120 s: call again while `settled` is false. Never poll `jobs`. `concat_videos`, `extract_frames` and `subtract_background_video` have no `wait` and just block.
+4. **Set** one layer at a time: `crowd_layer(id, layer)`, or `layer: null` to remove one. An error means nothing changed: read it (region, file, or shader line), fix, resend.
+5. **Look:** `crowd_preview(at=[1, 4, 8])` shows your light at those seconds on the half-lit wall, with audio pinned at its peak, so reactive layers show their loudest. One call renders every moment you ask for and each call is slow, so ask for several at once, not one per call. It also reports shader errors and `gpu_ms`.
 6. Fix what's wrong and look again, three rounds at most.
-7. **Hand in** by ending your reply with these lines, then stop. The operator takes it to the wall.
-
-```
-TITLE: <short, for the queue>
-NOTE: <one line to the person, in the brief's voice: what you made and why this form>
-TURN_S: <optional length hint, inside the range given>
-```
+7. **Hand in:** `crowd_submit(title, note, turn_s)`. `title` is short, for the queue. `note` is one line to the person, in the brief's voice: what you made and why this form. `turn_s` is optional, inside the range given. A refusal lists what to fix, and you resubmit. When it says you're done, stop.
 
 ## Tool replacements
 
@@ -148,15 +142,18 @@ The server's instructions say to load a skill before each job and to let the use
 
 | A skill says | You do |
 |---|---|
-| `upsert_effect` | An inline effect through `upsert_layer`. `upsert_effect` writes into the library every show shares. |
+| `upsert_layer`, `remove_layer` | `crowd_layer`. |
+| `upsert_effect` | An inline effect in `crowd_layer`. `upsert_effect` writes into the library every show shares. |
+| `get_preview` | `crowd_preview`. |
+| Poll `jobs` | `crowd_wait`. |
 | Ask the user, offer choices | Decide. |
 | Promote, TAKE, ADOPT, `save_recipe`, `set_labels`, `set_groups` | The operator's. |
 | `backend` is Xander's call | Always `backend="local"` here. |
 
 ## Limits and failure
 
-- **Money:** LIMITS gives the renders budget; keep a running total from the prices above and the `est_usd` in `jobs()`. Near the limit, stop starting renders and finish with what exists. A render refused for spend stays refused: `allow_over_cap` needs the operator's word.
+- **Money:** LIMITS gives the renders budget; keep a running total from the prices above and the `est_usd` in `crowd_wait`. A run that goes over is stopped and its piece is lost, so near the limit stop starting renders and finish with what exists. A render refused for spend stays refused: `allow_over_cap` needs the operator's word.
 - **Time:** LIMITS gives minutes and you can't see a clock. A run stopped at the limit has handed in nothing, so hand in early rather than polish.
-- **Size:** at most 12 layers and 8 clips.
+- **Size:** at most 12 layers and 8 clips; `crowd_preview` reports both.
 - **A render failed twice:** change approach, for example a shader where video won't come. A job stuck waiting on a backend counts as failed.
 - **Always hand in the best honest piece.** The note says plainly what changed from what was asked. A run ending with no piece is the only real failure.

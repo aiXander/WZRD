@@ -35,6 +35,7 @@ class Scheduler:
         self._generation = 0  # bumped by KILL
         self._overlay_due = False
         self._feeds_due = False
+        self.overlay_error: str | None = None  # the engine refused the last overlay.set
 
     # -- what the engine tells us -----------------------------------------------------------------------------------
     async def engine_opened(self, feed: dict | None) -> None:
@@ -227,11 +228,13 @@ class Scheduler:
         try:
             await self.c.engine.overlay_set(**overlay)
             self._overlay_due = False
+            self.overlay_error = None
             self.c.events.emit("overlay", on=overlay["on"])
         except EngineDown:
             pass
         except EngineError as exc:
             self._overlay_due = False
+            self.overlay_error = str(exc)
             self.c.events.emit("overlay_refused", why=str(exc))
 
     async def overlay_changed(self) -> None:

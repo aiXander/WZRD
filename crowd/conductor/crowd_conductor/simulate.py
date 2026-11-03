@@ -191,7 +191,7 @@ async def _operator(rig: _Rig, plan: list[dict]) -> dict:
     async def at(fraction: float) -> None:
         await rig.clock.sleep(max(0.0, rig.t0 + fraction * night_s - rig.clock.now()))
 
-    await rig.until(lambda: rig.c.hub_ok and rig.c.engine.connected, 60)
+    await rig.until(lambda: rig.c.hub_ok and rig.c.engine.connected and rig.c.sync.ok, 60)
     await rig.act("overlay", on=True, x=0.8, y=0.75, size=0.15, opacity=1.0)
     await rig.act("add_reader")
     await rig.engine.take()

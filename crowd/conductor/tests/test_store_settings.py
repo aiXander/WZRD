@@ -75,6 +75,11 @@ def test_the_first_shows_gig_file_loads():
     assert "upsert_layer" not in gig.agent["tools"], "tools a Maker must never have (D5)"
 
 
+def test_the_qr_switch_survives_yaml():
+    """YAML reads a bare `on:` key as true. The overlay would then raise on every scheduler tick, and the wall never moves."""
+    assert load_gig("chateau-2026-11").agent["qr"]["on"] is False
+
+
 def test_a_gig_file_missing_a_setting_says_which(tmp_path, monkeypatch):
     monkeypatch.setenv("CROWD_GIGS_DIR", str(tmp_path))
     (tmp_path / "bad").mkdir()

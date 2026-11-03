@@ -10,7 +10,7 @@ the manifest's; a group of the same id replaces its members; `[]` is a tombstone
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import segno
@@ -32,6 +32,8 @@ class SurfaceKit:
     regions_md: str  # the text, inlined in a Maker's first prompt
     regions: list[dict]  # public part for the web: id, label, group
     unlabelled: list[str]  # regions still named by their id
+    pack_dir: str = ""  # `piece.json`'s `pack`
+    groups: dict[str, list[str]] = field(default_factory=dict)  # every group, for the Gate's selector check
 
 
 def find_pack(show_dir: Path) -> Path:
@@ -157,7 +159,7 @@ def build_kit(show_dir: Path, out_dir: Path) -> SurfaceKit:
     return SurfaceKit(
         canvas=canvas, dark=str(dark), lit=str(lit) if lit else None, map_png=str(map_path), regions_md=text,
         regions=[{"id": r["id"], "label": r["label"], "group": (groups_of[r["id"]] or [None])[0]} for r in regions],
-        unlabelled=[r["id"] for r in regions if r["label"] == r["id"]])
+        unlabelled=[r["id"] for r in regions if r["label"] == r["id"]], pack_dir=str(pack_dir), groups=groups)
 
 
 def make_qr(url: str, dest: Path) -> Path:
