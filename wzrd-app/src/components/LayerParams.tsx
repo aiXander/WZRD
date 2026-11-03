@@ -331,6 +331,7 @@ function ScalarRow({
         min={min}
         max={hi}
         live={liveValue ?? null}
+        curve={input.ui?.curve}
         onChange={(f, t) => setModRange(layer.id, input.name, f, t)}
         title="Drag an end to set rest (left mark) and peak (bright mark); drag the band to move both."
       />
@@ -348,6 +349,7 @@ function ScalarRow({
         min={min}
         max={hi}
         defaultValue={def}
+        curve={input.ui?.curve}
         color={pinned != null ? 'rgb(var(--amber))' : 'rgb(var(--design))'}
         ghost={pinned != null ? sceneVal : null}
         onChange={(v) => {
@@ -377,6 +379,7 @@ function ScalarRow({
         min={min}
         max={hi}
         color={pinned != null ? 'rgb(var(--amber))' : 'rgb(var(--deck))'}
+        curve={input.ui?.curve}
         ghost={pinned != null && !modded ? sceneVal : null}
         onChange={(v) => pin(layer.id, input.name, v, leg)}
         onReset={() => pin(layer.id, input.name, null, leg)}

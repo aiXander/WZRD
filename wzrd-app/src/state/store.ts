@@ -108,7 +108,14 @@ export type EffectInput = {
   widget?: string | null;
   /** Inspector hints from the descriptor: a named dropdown, a heading above this
    *  dial, or only show it while another dial has one of these values. */
-  ui?: { options?: string[]; section?: string; show_when?: Record<string, number[]>; needs?: 'both_photos' } | null;
+  ui?: {
+    options?: string[];
+    section?: string;
+    show_when?: Record<string, number[]>;
+    needs?: 'both_photos';
+    /** Fader taper: value = min + span · position^curve (1 = linear, 2 ≈ slightly logarithmic). */
+    curve?: number;
+  } | null;
 };
 /** A layer of a piece playing on a feed, as the engine expands it: its effect's inputs
  *  come along, since a piece's inline shaders aren't in the catalog. */

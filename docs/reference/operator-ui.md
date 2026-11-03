@@ -987,7 +987,8 @@ single keys (see "Studio + the hub"); none of the above fire there.
 **While a modal or lightbox is open nothing here fires** (not even ⌘0–4;
 `ui/media/modalState.ts::modalOpen()`, show-setup G11) — digits in a
 dialog must not select layers, T must not TAKE.
-Faders: press = jump, ⇧-drag = fine, double-click = reset. **No mouse
+Faders: press = jump, ⇧-drag = fine, double-click = reset; a dial's descriptor `ui.curve`
+tapers its bar (value = min + span · position^curve, `Fader.tsx::taper`, also in `RangeFader`). **No mouse
 wheel** — the wheel always scrolls the panel (a future MIDI bridge drives
 faders through the same `actions.ts` calls; gaps listed in
 [midi-controller.md](../TODO/midi-controller.md)).

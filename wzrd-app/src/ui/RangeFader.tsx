@@ -5,7 +5,7 @@
 // always scrolls the panel.
 
 import { useRef, useState } from 'react';
-import { defaultFormat } from './Fader';
+import { defaultFormat, taper } from './Fader';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -19,6 +19,7 @@ export function RangeFader({
   onChange,
   disabled,
   title,
+  curve,
 }: {
   from: number;
   to: number;
@@ -29,23 +30,25 @@ export function RangeFader({
   onChange: (from: number, to: number) => void;
   disabled?: boolean;
   title?: string;
+  /** Same taper as the Fader's (descriptor `ui.curve`). */
+  curve?: number;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [local, setLocal] = useState<[number, number] | null>(null);
   const drag = useRef<{ mode: 'from' | 'to' | 'both'; start: number; f0: number; t0: number } | null>(null);
   const span = max - min || 1;
   const [f, t] = local ?? [from, to];
-  const frac = (v: number) => clamp((v - min) / span, 0, 1);
-  const valAt = (clientX: number) => {
+  const { toPos: frac, fromPos } = taper(min, max, curve);
+  const posAt = (clientX: number) => {
     const r = ref.current!.getBoundingClientRect();
-    return min + clamp((clientX - r.left) / r.width, 0, 1) * span;
+    return clamp((clientX - r.left) / r.width, 0, 1);
   };
 
   function down(e: React.PointerEvent) {
     if (disabled || e.button !== 0) return;
     e.preventDefault();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    const v = valAt(e.clientX);
+    const v = posAt(e.clientX);
     const r = ref.current!.getBoundingClientRect();
     const px = (x: number) => frac(x) * r.width;
     const p = e.clientX - r.left;
@@ -59,15 +62,18 @@ export function RangeFader({
   function move(e: React.PointerEvent) {
     const d = drag.current;
     if (!d) return;
-    const v = valAt(e.clientX);
+    const p = posAt(e.clientX);
     let nf = d.f0;
     let nt = d.t0;
-    if (d.mode === 'from') nf = v;
-    else if (d.mode === 'to') nt = v;
+    if (d.mode === 'from') nf = fromPos(p);
+    else if (d.mode === 'to') nt = fromPos(p);
     else {
-      const delta = clamp(v - d.start, min - Math.min(d.f0, d.t0), max - Math.max(d.f0, d.t0));
-      nf = d.f0 + delta;
-      nt = d.t0 + delta;
+      // Slide the band along the bar (position space, so a tapered band keeps its look).
+      const pf = frac(d.f0);
+      const pt = frac(d.t0);
+      const delta = clamp(p - d.start, -Math.min(pf, pt), 1 - Math.max(pf, pt));
+      nf = fromPos(pf + delta);
+      nt = fromPos(pt + delta);
     }
     setLocal([nf, nt]);
     onChange(nf, nt);

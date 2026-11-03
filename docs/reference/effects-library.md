@@ -95,9 +95,28 @@ to a still frame (no motion; `edgeGlow` reads 5.05, `posterize` 0.88).
 | `halftone` | R/G/B or single-plate spot screen | `size` | 0.5 | 0.40 |
 | `engrave` | line screen; lines swell and bend with brightness | `warp` | 0.6 | 0.48 |
 | `riso` | warm/cool separations as two grainy misregistered inks | `offset` | 0.4 | 0.50 |
-| `glyphs` | ASCII, 5×5 bitmaps on whole projector pixels | `contrast` | 0.8 | 0.39 |
+| `glyphs` | 5×5 type in 9 sets (74-char ASCII, Blocks, Dots, Lines, Binary, katakana Code, Futhark Runes, Digits, Classic) at any size (`size` 1–25 = 7–35 px cells, tapered fader); `equalize`/`entropy` spread the characters used; `shuffle`/`churn`/`jitter`, square or LED `dot`s; `motion` Rain / Decode / Type | `contrast` | 0.8 (before the 2026-11 rework, unmeasured since) | 0.47 |
 | `stainedGlass` | Voronoi panes of one colour, unlit lead | `lead` | 1.6 | 0.38 |
 | `streak` | fake pixel-sort: brights drag along one direction in fibres | `length` | 1.1 / 1.2 | 0.76 |
+
+**`glyphs` in one paragraph** (reworked 2026-11-03). Glyphs are u32 bitmaps (bit `x + 5y`)
+in `glyph_at`, a set per `switch` case with its own length (`glyph_count`); a cell whose
+tone is under 0.1 is empty in every set and motion, so black stays black. Brightness picks
+one of **9 ink levels, never one of n glyphs**: with 74 fine steps every bit of clip noise
+flipped characters (`noise` 2.5); each cell instead keeps its own random glyph within its
+level (0.47). `entropy` spreads the level pick, `equalize` swaps tone for its rank among 64
+probes over the lit clip (rank compared in luma, the 0.1 threshold inverted in closed form,
+faded out when few probes are lit, where the coarse rank lumped cells together). Lines picks
+`- | / \` from the cell's 4-tap luma gradient; Binary, Code and Runes are random per cell,
+brightness only sets their light. All randomness is a per-cell hash of an epoch: `churn`
+re-rolls each cell on its own phase (no global flicker) and a fresh glyph glints in
+`accent_color`. `size` 1–25 maps to a glyph dot of 1–5 projector pixels (cells 7–35 px, `curve` 2, default
+7 = the old 14 px; before 2026-11-03 `size` was the cell in pixels, and saved shows were
+converted). Each pixel lights by its exact covered area, so any `size` is clean, and 1, 7, 13,
+19 and 25 (whole-pixel dots) are bit-crisp; `dot` > 0 switches to a rounded-square/circle SDF. **Decode is
+capped at 2 cycles/s** (every cell goes accent at a cycle's start, a whole-wall flash). Sets
+are drawn as ASCII art in `scripts/glyph_sets.py`, which sorts by ink and emits `glyph_count`/`glyph_at`,
+not by hand; `set` indices are saved in shows, so append new sets, never reorder.
 
 Why these, from how NPR and VJ practice treat footage:
 
@@ -213,6 +232,8 @@ Light model, cost table and tested code: skill `shader-craft`
   (names for a mode dial, a dropdown instead of a fader), `section` (a heading above the
   dial), `show_when` (`{"play": [3, 4]}`: only while that dial has one of those values),
   `needs: "both_photos"` (only when the pack has a lit crop and the scene sets no `image`).
+  `curve` (a fader taper: value = min + span · position^curve; 2 is "slightly logarithmic", gives the
+  low end twice the travel; drags, ⇧-fine, nudges and mod ranges all follow it, `ui/Fader.tsx::taper`).
   Use `show_when` once an effect has more dials than one mode uses.
 - **Every dial declares `min`/`max`/`default` (+ `step`, `unit`)** — the
   UI's knobs and the MOD ranges read them through `effect.describe`.

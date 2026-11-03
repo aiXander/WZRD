@@ -22,6 +22,11 @@
 // yank it. Optional overlays: `mod` (a modulation range band + the live value
 // riding inside it) and `ghost` (where the scene value sits when an override
 // pins the param elsewhere).
+//
+// `curve` (a descriptor's `ui.curve`, default 1 = linear) tapers the bar: the value
+// at position p is min + span · p^curve, so 2 gives the low end twice the travel
+// ("slightly logarithmic"). Everything visual and every gesture goes through
+// `taper`, so drags, ⇧-fine, nudges and the overlays agree.
 
 import { useCallback, useRef, useState } from 'react';
 
@@ -49,11 +54,23 @@ export type FaderProps = {
   ghost?: number | null;
   /** Live readout dot riding the bar (e.g. a driver's current output). */
   live?: number | null;
+  /** Taper: value = min + span · position^curve (descriptor `ui.curve`; 1 = linear). */
+  curve?: number;
   title?: string;
   className?: string;
 };
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** Bar position (0–1) ↔ value for a range with a power `curve` (1 = linear). */
+export function taper(min: number, max: number, curve = 1) {
+  const span = max - min || 1;
+  const k = curve > 0 ? curve : 1;
+  return {
+    toPos: (v: number) => Math.pow(clamp((v - min) / span, 0, 1), 1 / k),
+    fromPos: (p: number) => min + span * Math.pow(clamp(p, 0, 1), k),
+  };
+}
 
 export function defaultFormat(v: number, span: number): string {
   const a = Math.abs(v);
@@ -81,6 +98,7 @@ export function Fader({
   mod,
   ghost,
   live,
+  curve,
   title,
   className = '',
 }: FaderProps) {
@@ -91,6 +109,7 @@ export function Fader({
   const shown = drag ?? value;
   const fmt = format ?? ((v: number) => defaultFormat(v, span));
   const vert = orientation === 'v';
+  const { toPos, fromPos } = taper(min, max, curve);
 
   const quant = useCallback(
     (v: number) => {
@@ -122,7 +141,7 @@ export function Fader({
     ref.current?.focus();
     const fine = e.shiftKey;
     dragRef.current = { startPos: posOf(e), startVal: value, fine };
-    if (!fine) emit(quant(min + fracAt(e) * span));
+    if (!fine) emit(quant(fromPos(fracAt(e))));
     else setDrag(value);
   }
   function onPointerMove(e: React.PointerEvent) {
@@ -135,10 +154,10 @@ export function Fader({
         d.startPos = posOf(e);
         d.startVal = drag ?? value;
       }
-      const delta = ((posOf(e) - d.startPos) / lengthPx()) * span * 0.1;
-      emit(quant(d.startVal + delta));
+      const delta = ((posOf(e) - d.startPos) / lengthPx()) * 0.1;
+      emit(quant(fromPos(toPos(d.startVal) + delta)));
     } else {
-      emit(quant(min + fracAt(e) * span));
+      emit(quant(fromPos(fracAt(e))));
     }
   }
   function onPointerUp() {
@@ -157,14 +176,15 @@ export function Fader({
     }
   }
   function nudge(dir: number, fine: boolean) {
-    // At least one step: on a coarse dial 1% of the range would snap straight back.
-    const d = span * (fine ? 0.001 : 0.01);
-    const v = quant(value + dir * Math.max(d, step ?? 0));
+    // 1% of the bar (0.1% fine), and at least one step: on a coarse dial 1% of the
+    // range would snap straight back.
+    const moved = fromPos(toPos(value) + dir * (fine ? 0.001 : 0.01)) - value;
+    const v = quant(value + dir * Math.max(Math.abs(moved), step ?? 0));
     onChange(v);
     onCommit?.(v);
   }
 
-  const f = (v: number) => clamp((v - min) / span, 0, 1);
+  const f = toPos;
   const origin = bipolar && min < 0 && max > 0 ? f(0) : 0;
   const pos = f(shown);
   const lo = Math.min(origin, pos);

@@ -1,19 +1,187 @@
 {
   "audio": "contrast (audio.band mid, range ~[1, 2.5])",
-  "description": "ASCII: a 5×5 character per cell, chosen by brightness, lit in the clip's colour or a tint. Snaps to whole projector pixels so the type stays crisp.",
+  "description": "ASCII art and living type: a 5\u00d75 character per cell from one of nine sets (74-character ASCII, blocks, dots, edge-following lines, binary, katakana code, runes, digits, the classic 9-symbol ramp), chosen by brightness or at random; equalize and entropy spread the characters used; fixed or jittery, with digital rain, decode-scramble and typewriter motion. Lit in the clip's colour or a tint, changing glyphs glint in an accent colour. Matrix, terminal, text, letters, characters, typography.",
   "inputs": [
     {
       "name": "image",
       "type": "image"
     },
     {
-      "default": 14.368918318089433,
-      "max": 42,
-      "min": 7,
-      "name": "size",
+      "default": 8,
+      "max": 8,
+      "min": 0,
+      "name": "set",
       "step": 1,
       "type": "float",
-      "unit": "px"
+      "ui": {
+        "options": [
+          "ASCII",
+          "Blocks",
+          "Dots",
+          "Lines",
+          "Binary",
+          "Code",
+          "Runes",
+          "Digits",
+          "Classic"
+        ],
+        "section": "Type"
+      }
+    },
+    {
+      "default": 7,
+      "max": 25,
+      "min": 1,
+      "name": "size",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "shuffle",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "set": [
+            0,
+            1,
+            2,
+            3,
+            7,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "default": 0.04535060975609756,
+      "max": 1,
+      "min": 0,
+      "name": "entropy",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "set": [
+            0,
+            1,
+            2,
+            7,
+            8
+          ]
+        }
+      }
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "edges",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "set": [
+            3
+          ]
+        }
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "dot",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "jitter",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Life"
+      }
+    },
+    {
+      "default": 0,
+      "max": 8,
+      "min": 0,
+      "name": "churn",
+      "step": 0.01,
+      "type": "float",
+      "unit": "/bar"
+    },
+    {
+      "default": 0,
+      "max": 3,
+      "min": 0,
+      "name": "motion",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "None",
+          "Rain",
+          "Decode",
+          "Type"
+        ]
+      }
+    },
+    {
+      "default": 0.34604928930710277,
+      "max": 4,
+      "min": 0.05,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "motion": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "unit": "/bar"
+    },
+    {
+      "default": 0.18487995426829268,
+      "max": 1,
+      "min": 0,
+      "name": "amount",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "motion": [
+            1,
+            2,
+            3
+          ]
+        }
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "equalize",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Tone"
+      }
     },
     {
       "default": 1.5,
@@ -24,15 +192,7 @@
       "type": "float"
     },
     {
-      "default": 0,
-      "max": 1,
-      "min": 0,
-      "name": "colorize",
-      "step": 0.01,
-      "type": "float"
-    },
-    {
-      "default": 0.05000000074505806,
+      "default": 0.025581173780487805,
       "max": 0.5,
       "min": 0,
       "name": "blacks",
@@ -40,17 +200,41 @@
       "type": "float"
     },
     {
-      "default": 1.0102896341463414,
-      "max": 2,
+      "default": 0,
+      "max": 1,
       "min": 0,
-      "name": "gain",
+      "name": "colorize",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "ui": {
+        "section": "Colour"
+      }
     },
     {
       "default": "#000000",
       "name": "tint",
       "type": "color"
+    },
+    {
+      "default": 0.5914951727642277,
+      "max": 1,
+      "min": 0,
+      "name": "accent",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "accent_color",
+      "type": "color"
+    },
+    {
+      "default": 0.8247903963414634,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
     }
   ],
   "name": "glyphs"
