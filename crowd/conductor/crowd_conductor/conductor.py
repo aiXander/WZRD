@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import wall
+from . import archive, loops, wall
 from .actions import Actions, scene_has_reader
 from .clock import Clock, Events, log
 from .dispatcher import Dispatcher, Maker
@@ -81,6 +81,9 @@ class Conductor:
         self._tasks = [asyncio.create_task(coro, name=name) for name, coro in (
             ("engine", self.engine.run()), ("scheduler", self.scheduler.run()), ("dispatcher", self.dispatcher.run()),
             ("sync", self.sync.run()), ("ledger", self.ledger.run()))]
+        for piece in self.store.wall_pieces():  # pieces from before turns in loops, or a probe that failed
+            if piece["loop_s"] is None:
+                self.spawn(self.measure_loop(piece["idea"]))
 
     async def stop(self) -> None:
         """Stop the loops and any Makers, leaving the store exactly as a crash would."""
@@ -160,7 +163,10 @@ class Conductor:
             if only_if_changed and key == self._surface_key:
                 return
             self.kit = await asyncio.to_thread(build_kit, show_dir, self.paths.surface)
+            new_show = show_dir != self.show_dir
             self.show_dir, self.show_name, self._surface_key = show_dir, info.get("project"), key
+            if new_show:  # at start, or the app switched shows: every piece so far gets kept in it
+                self.spawn(archive.archive_all(self))
             self.store.set("surface_pushed", False)
             self.alerts.pop("surface", None)
             self.events.emit("surface", show=self.show_name, regions=len(self.kit.regions),
@@ -264,8 +270,19 @@ class Conductor:
         upload never blocks the wall (D8)."""
         self.store.submit_piece(idea, title, note, turn_s, self.clock.now())
         self.events.emit("ready", id=idea, title=title)
+        self.spawn(self.measure_loop(idea))
         if stills:
             self.spawn(self._upload_stills(idea, stills))
+
+    async def measure_loop(self, idea: str) -> None:
+        """The piece's clip loop, for turns of whole loops. Until it's in, the piece's turn is plain seconds."""
+        piece = self.store.piece(idea)
+        if piece is None:
+            return
+        loop_s = await loops.piece_loop_s(piece["draft"]["layers"], Path(piece["dir"]))
+        if loop_s is not None:
+            self.store.set_loop(idea, loop_s)
+            self.events.emit("loop", id=idea, seconds=loop_s)
 
     async def _upload_stills(self, idea: str, stills: list[str]) -> None:
         if self.cloud is None:
@@ -314,6 +331,8 @@ class Conductor:
                     "stills": piece.get("stills", []), "still_urls": self._still_urls(id),
                     "replays": piece.get("replays", 0), "deprioritized": piece.get("deprioritized", False),
                     "active": not piece.get("removed", False), "turn_set_s": piece.get("operator_turn_s"),
+                    "loop_s": piece.get("loop_s") or None, "loops_set": piece.get("operator_loops"),
+                    "loops_auto": self._auto_loops(piece),
                     "usd": store.idea_usd(id)}
 
         def shelf(piece: dict) -> dict:
@@ -359,6 +378,14 @@ class Conductor:
         }
 
     # -- what `state()` works out so the page doesn't have to ---------------------------------------------------------
+    def _auto_loops(self, piece: dict) -> int | None:
+        """The loop count the normal rule gives a piece with a clip: whole loops nearest its target."""
+        if not piece.get("loop_s"):
+            return None
+        s = self.settings.current()
+        target = wall.target_length(piece["turn_s"], s.turn_s, s.turn_range_s, piece["operator_turn_s"])
+        return wall.loops_for(target, piece["loop_s"])
+
     def _media_urls(self, paths: list[str | Path]) -> list[str]:
         """`/media/...` for files under this gig's folder that exist. Anything else isn't servable, so isn't listed."""
         root = self.paths.root.resolve()

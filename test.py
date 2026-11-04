@@ -69,7 +69,9 @@ def test_subtract():
     assert out["kind"] == "image", out
     light = np.asarray(Image.open(out["path"]))
     assert light[80:100, 60:80].mean() > 200, "the subject stays"
-    assert light[190:230, 20:300].max() == 0, "the untouched wall goes black"
+    assert light[205:240, 20:300].max() == 0, "the untouched wall goes black"
+    edge = light[184, 170:270].mean()   # the glow ends at row 180
+    assert 0 < edge < light[150, 170:270].mean() / 2, f"the cast light fades out past its edge, not stops: {edge}"
 
     glow_of = lambda arr: arr[80:160, 180:260].astype(float)  # noqa: E731
     masked = glow_of(subtract_background(render, wall, color_correction=False, separation=0)[0])

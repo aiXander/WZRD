@@ -37,6 +37,10 @@ background and one colour correction:
      detail that matches the surface's, a local structure similarity); a figure
      doesn't, nor do thin strokes brighter than their surround or blown-out pixels.
      Small dim fragments of "figure" are dropped (bright sparks are kept).
+     Both kinds of cast light then fade out at the mask's edge instead of stopping
+     there (`spill_fade`): near and past the edge the spill is swapped for a blurred
+     copy of itself, so it is at half strength on the old edge and tails off softly
+     beyond it, while the inside keeps its detail.
 
 The frame rule differs on purpose. A still is mapped into the surface's frame
 (`align_to_reference`, undoing the model's crop); a video keeps its own frame and
@@ -91,6 +95,7 @@ DEFAULT_COLOR_CORRECTION_THRESHOLD = 15  # max luminance diff to count as "backg
 DEFAULT_SEPARATION = 0.5             # 0 = cast light as rendered, 1 = fully separated
 DEFAULT_AMBIENT_RATIO = 0.35         # cast light ceiling, fraction of the figure's level (linear light)
 DEFAULT_AMBIENT_BLUR = 0.004         # cast light diffusion sigma, fraction of min(H,W)
+DEFAULT_SPILL_FADE = 0.02            # cast light's fade-out at the mask edge, sigma as a fraction of min(H,W)
 FIGURE_LEVEL_SMOOTHING = 0.9         # video: per-frame EMA weight of the previous figure level
 
 # Frames subsampled when looking for a video's most static frame
@@ -200,7 +205,8 @@ class _Separator:
     OPEN, CLOSE, STROKE, SURROUND = 5, 15, 9, 121  # px at TUNED_AT: kernels; how far "around" reaches
     EXCESS = (0.15, 0.5)              # log-gain above the surrounding light: brighter than its surround
 
-    def __init__(self, bg_arr: np.ndarray, ambient_ratio: float, ambient_blur: float, strength: float = 1.0):
+    def __init__(self, bg_arr: np.ndarray, ambient_ratio: float, ambient_blur: float, strength: float = 1.0,
+                 spill_fade: float = DEFAULT_SPILL_FADE):
         self.ratio = float(ambient_ratio)
         self.strength = float(np.clip(strength, 0, 1))
         self.hw = bg_arr.shape[:2]
@@ -221,6 +227,7 @@ class _Separator:
         self.se_open, self.se_close, self.se_stroke = kern(self.OPEN), kern(self.CLOSE), kern(self.STROKE)
         self.surround = px(self.SURROUND / 3)
         self.sigma = max(ambient_blur * m, 0.5)
+        self.fade = spill_fade * m
         self.ybar = cv2.GaussianBlur(self.yb, (0, 0), 0.04 * m)      # the wall's local mean brightness
         self.log_yb = np.log(self.yb + self.LOG_FLOOR)
         self.b = self.log_yb - cv2.GaussianBlur(self.log_yb, (0, 0), self.detail)  # the wall's texture
@@ -273,14 +280,29 @@ class _Separator:
         diff = cv2.GaussianBlur(np.clip(gen_lin - self.bg_lin, 0, None) * keep[..., None], (0, 0), 2 * self.sigma)
         colour = diff / np.maximum(_lin_lum(diff), 1e-5)[..., None]
         colour /= np.maximum(colour.max(axis=-1, keepdims=True), 1.0)            # stay in gamut
-        cast = upscale_arr((added * gate)[..., None] * colour, self.hw)
+        cast_h = (added * gate)[..., None] * colour
 
         wf_full = upscale_arr(wf, self.hw)[..., None]
         light_lin = srgb_decode(light)
         figure, rendered = light_lin * wf_full, light_lin * (1 - wf_full)
+        cast, rendered = self._fade_out(cast_h, rendered, mask_h)
         yf = _lin_lum(figure[::2, ::2])[wf_full[::2, ::2, 0] > 0.5]
         level = float(np.percentile(yf, 99)) if yf.size >= 50 else None
         return figure, cast, rendered, level
+
+    def _fade_out(self, cast_h: np.ndarray, rendered: np.ndarray, mask_h: np.ndarray):
+        """Both cast lights (*cast_h* half resolution, *rendered* full) with a soft outer
+        edge instead of the mask's: toward the edge each is swapped for a copy blurred by
+        `fade`, half strength on the old edge and a smooth tail past it. The weight is
+        the mask blurred by the same sigma, so the inside (where it is ≥ 0.5) keeps its
+        detail. Returns (cast, rendered), full resolution."""
+        if self.fade < 0.5:
+            return upscale_arr(cast_h, self.hw), rendered
+        inner = np.clip(cv2.GaussianBlur(mask_h, (0, 0), self.fade) * 2 - 1, 0, 1)[..., None]
+        blurred = lambda a: cv2.GaussianBlur(a, (0, 0), self.fade)  # noqa: E731
+        cast = cast_h * inner + blurred(cast_h) * (1 - inner)
+        tail = upscale_arr(blurred(downscale_arr(rendered, 2)) * (1 - inner), self.hw)
+        return upscale_arr(cast, self.hw), rendered * upscale_arr(inner, self.hw)[..., None] + tail
 
     def compose(self, figure: np.ndarray, cast: np.ndarray, rendered: np.ndarray, level: Optional[float]) -> np.ndarray:
         """The light to send: the figure plus its cast light, `strength` of the way from
@@ -309,6 +331,7 @@ def subtract_background(
     separation: float = DEFAULT_SEPARATION,
     ambient_ratio: float = DEFAULT_AMBIENT_RATIO,
     ambient_blur: float = DEFAULT_AMBIENT_BLUR,
+    spill_fade: float = DEFAULT_SPILL_FADE,
 ) -> Tuple[np.ndarray, np.ndarray, dict]:
     """One still → its projector light.
 
@@ -330,6 +353,8 @@ def subtract_background(
             to diffuse, texture-free and held under the figure (1).
         ambient_ratio: Cast light ceiling as a fraction of the figure's brightness.
         ambient_blur: Cast light diffusion as a fraction of min(H,W).
+        spill_fade: How softly the cast light fades out past the mask's edge, a blur
+            sigma as a fraction of min(H,W) (0 = it stops at the edge).
 
     Returns:
         (light uint8 HWC, mask float32 HW 0-1, info).
@@ -365,10 +390,10 @@ def subtract_background(
     light = _extract(gen_arr, bg_arr, mask, gamma, subtract_bg, mode)
     info["separation"] = separation
     if separation > 0:
-        sep = _Separator(bg_arr, ambient_ratio, ambient_blur, separation)
+        sep = _Separator(bg_arr, ambient_ratio, ambient_blur, separation, spill_fade)
         figure, cast, rendered, level = sep.split(gen_arr, light, mask)
         light = sep.compose(figure, cast, rendered, level)
-        info.update(ambient_ratio=ambient_ratio, ambient_blur=ambient_blur, figure_level=level)
+        info.update(ambient_ratio=ambient_ratio, ambient_blur=ambient_blur, spill_fade=spill_fade, figure_level=level)
 
     info["mask_coverage"] = float(np.mean(mask > 0.5) * 100)
     info["creature_max_brightness"] = int(light.max())
@@ -417,6 +442,7 @@ def subtract_background_video(
     separation: float = DEFAULT_SEPARATION,
     ambient_ratio: float = DEFAULT_AMBIENT_RATIO,
     ambient_blur: float = DEFAULT_AMBIENT_BLUR,
+    spill_fade: float = DEFAULT_SPILL_FADE,
     preview: bool = False,
     crf: int = 18,
     codec: str = "libx264",
@@ -469,7 +495,7 @@ def subtract_background_video(
     }
 
     masker = _Masker(bg_arr, threshold, ramp, blur_radius, morph_size)
-    separator = _Separator(bg_arr, ambient_ratio, ambient_blur, separation) if separation > 0 else None
+    separator = _Separator(bg_arr, ambient_ratio, ambient_blur, separation, spill_fade) if separation > 0 else None
 
     def compute(item):
         fn, frame = item
@@ -574,6 +600,8 @@ def _cli() -> None:
                    help="cast light ceiling, fraction of the figure's brightness")
     p.add_argument("--ambient-blur", type=float, default=DEFAULT_AMBIENT_BLUR,
                    help="cast light diffusion, fraction of min(H,W)")
+    p.add_argument("--spill-fade", type=float, default=DEFAULT_SPILL_FADE,
+                   help="cast light's fade-out past the mask edge, fraction of min(H,W); 0 = hard edge")
     p.add_argument("--preview", action="store_true", help="also save the light over the surface")
     p.add_argument("--crf", type=int, default=23, help="video: ffmpeg CRF")
     p.add_argument("--codec", default="libx264", help="video: ffmpeg codec")
@@ -591,7 +619,7 @@ def _cli() -> None:
         morph_size=args.morph_size, color_correction=not args.no_color_correction,
         color_correction_threshold=args.color_correction_threshold, subtract_bg=not args.no_subtract_bg,
         separation=args.separation, ambient_ratio=args.ambient_ratio, ambient_blur=args.ambient_blur,
-        preview=args.preview, crf=args.crf, codec=args.codec, progress_callback=progress,
+        spill_fade=args.spill_fade, preview=args.preview, crf=args.crf, codec=args.codec, progress_callback=progress,
     )
     print(f"Saved: {out['path']}  (light on {out['mask_coverage']:.1f} % of the frame)")
 

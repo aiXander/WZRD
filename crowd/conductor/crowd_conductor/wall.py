@@ -24,14 +24,15 @@ class Piece:
 
 
 def replay_order(pieces: Sequence[Piece], on_wall: str | None = None) -> list[str]:
-    """Pieces already shown, best replay first: least replayed, deprioritized last, removed never.
+    """Pieces already shown, best replay first: the one off the wall longest, deprioritized last, removed never.
 
-    Ties go to the one that has been off the wall longest, so equal pieces rotate. The piece on the wall isn't
-    listed: replaying it isn't something different to play.
+    A fixed cycle: each piece comes back once every other piece has had its turn. Not least-replayed first: a new
+    or re-enabled piece with few replays would then come back every other turn until it caught up. The piece on
+    the wall isn't listed: replaying it isn't something different to play.
     """
     shown = [p for p in pieces
              if not p.removed and p.state in ("played", "on_wall") and p.idea != on_wall]
-    shown.sort(key=lambda p: (p.deprioritized, p.replays, p.last_played_at or 0.0, p.started_seq or 0))
+    shown.sort(key=lambda p: (p.deprioritized, p.last_played_at or 0.0, p.started_seq or 0))
     return [p.idea for p in shown]
 
 
@@ -58,15 +59,35 @@ def next_piece(pieces: Sequence[Piece], on_wall: str | None = None, play_next: S
     return on_wall if on_wall in live else None
 
 
-def turn_length(piece_hint: float | None, turn_s: float, turn_range_s: Sequence[float],
-                operator_s: float | None = None) -> float:
-    """The operator's time for this piece, as set; else the piece's own `turn_s` hint clamped to the Console's range;
-    else the Console's time per piece."""
+MAX_LOOPS = 99
+
+
+def target_length(piece_hint: float | None, turn_s: float, turn_range_s: Sequence[float],
+                  operator_s: float | None = None) -> float:
+    """The time a turn aims for: the operator's seconds for this piece, as set; else the piece's own `turn_s` hint
+    clamped to the Console's range; else the Console's time per piece."""
     if operator_s is not None:
         return float(operator_s)
     if piece_hint is None:
         return float(turn_s)
     return float(max(turn_range_s[0], min(turn_range_s[1], piece_hint)))
+
+
+def loops_for(target_s: float, loop_s: float) -> int:
+    """Whole loops nearest the target, at least one."""
+    return max(1, min(MAX_LOOPS, round(target_s / loop_s)))
+
+
+def turn_length(piece_hint: float | None, turn_s: float, turn_range_s: Sequence[float],
+                operator_s: float | None = None, *, loop_s: float | None = None, operator_loops: int | None = None,
+                tail_s: float = 0.0) -> float:
+    """How long a piece stays up. A piece with a clip loop (`loop_s`, its longest clip's period) plays whole loops:
+    the operator's count, else the count nearest the target. `tail_s` is what a turn change adds on top so the old
+    piece's last loop ends as it fades out (`scheduler.turn_tail_s`). A piece without one plays the target."""
+    target = target_length(piece_hint, turn_s, turn_range_s, operator_s)
+    if not loop_s:
+        return target
+    return (operator_loops or loops_for(target, loop_s)) * loop_s + tail_s
 
 
 def advance(elapsed_s: float, dt: float, *, armed: bool, hold: bool, reading: bool) -> float:

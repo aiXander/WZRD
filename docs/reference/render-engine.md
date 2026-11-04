@@ -2046,9 +2046,15 @@ anything. Cost: `tick.feeds`, GPU pass `feeds`; a cue's render-thread half lands
   `retiring` and its layers enter over `fade_s`, in the clip-fade master's mode, so a
   turn's fade-out is drawn into the target and can't escape a whole-piece effect.
   `begin_clip_fades` isn't used: it diffs layer by layer and would rebuild.
-- **`go` starts the clips.** `restart` sets a clip's offset at plan build, and a cued plan
-  was built at clock 0, so without this a clip cued early joins the transport wherever it is
-  (`a_clip_cued_early_starts_at_its_in_point_at_go`).
+- **A piece starts when it starts to show.** `restart` sets a clip's offset at plan build, and a
+  cued plan was built at clock 0, so `take_over` restarts it: clips at their in point and the
+  plan's `time` uniform at 0 (`time_origin_sec`; leg plans keep 0, the transport's time). On a
+  cut that is the land; with a fade the piece is held there (clips paused at the in point so
+  the gate's frame decodes, `time` 0) until its entering fade reaches `ClipFadeSpec::shows_from`:
+  at once for alpha/add/luma, 60% in for `black`, whose first 60% hides it (`DIP_EDGE`, equal
+  to the prelude's `_DIP_EDGE`). Otherwise a 3 s black dip plays the first 1.8 s unseen.
+  Drivers (`clock.*`) stay on the transport. Tests: `a_clip_cued_early_starts_at_its_in_point_at_go`,
+  `a_black_dip_starts_the_new_piece_when_it_shows`.
 - **`reading` is the live leg only,** whatever the output is doing: a draft reader
   renders the feed for the Design preview but doesn't mean anyone is watching the wall.
 

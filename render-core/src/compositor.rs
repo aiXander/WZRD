@@ -498,6 +498,13 @@ pub struct PassPlan {
     /// This plan's leg transport time at the last tick — the C5 playhead
     /// clock (× each layer's rate).
     clock_sec: f64,
+    /// The clock at which this plan's `time` uniform reads 0: 0 on a leg (the
+    /// transport's own time), the moment a feed's piece starts to show
+    /// ([`Self::take_over`]).
+    time_origin_sec: f64,
+    /// A piece that took over is held at its start (clips paused at their in
+    /// point, `time` at 0) until its entering fade reaches this mix.
+    held_until: Option<f32>,
     /// Every clip a drawing pass samples shows its playhead frame (last
     /// tick). Promote waits on this so a TAKE never projects a stale or
     /// unbound clip frame.
@@ -1259,6 +1266,8 @@ impl PassPlan {
             images,
             warnings,
             clock_sec,
+            time_origin_sec: 0.0,
+            held_until: None,
             clips_ready: true,
             draws_clips: false,
             uniforms_fresh: false,
@@ -1659,18 +1668,25 @@ impl PassPlan {
     /// `seconds` 0 is a cut, and `old` drops here. Holding off the fade until the
     /// new clips show a frame is the existing gate in [`Self::advance_clip_fades`].
     ///
-    /// Starts every clip at its in point: a plan cued long ago was built at clock 0
-    /// and would otherwise join the transport wherever it is now.
+    /// Starts the piece from its beginning when it starts to show (at the swap for a
+    /// cut, when the entering fade reaches [`ClipFadeSpec::shows_from`] otherwise):
+    /// every clip at its in point and `time` at 0. A plan cued long ago was built at
+    /// clock 0 and would otherwise join the transport wherever it is now.
     pub fn take_over(&mut self, old: Option<(PassPlan, Arc<ParamOverrides>)>, spec: ClipFadeSpec, clock_sec: f64) {
         self.clock_sec = clock_sec;
+        // The piece starts from its beginning when it starts to show, not at the
+        // swap: a black dip hides the first 60% of the fade, and the fade itself
+        // waits for the first decoded frames. Until then clips hold their in
+        // point (so that frame decodes) and `time` stays at 0.
         for img in &mut self.images {
             if img.source().is_clip() {
-                img.offset_sec = -clock_sec * img.rate as f64;
-                img.paused = None;
+                img.paused = Some(0.0);
                 img.step_sec = 0.0;
             }
         }
+        self.held_until = Some(spec.shows_from());
         if spec.seconds <= 0.0 {
+            self.release_start();
             return;
         }
         let mut layer_ids: Vec<String> = Vec::new();
@@ -1713,6 +1729,20 @@ impl PassPlan {
         });
     }
 
+    /// A piece held by [`Self::take_over`] starts now: its clips run from their in
+    /// point and `time` counts from 0.
+    fn release_start(&mut self) {
+        let clock = self.clock_sec;
+        for img in &mut self.images {
+            if img.source().is_clip() {
+                img.offset_sec = -clock * img.rate as f64;
+                img.paused = None;
+            }
+        }
+        self.time_origin_sec = clock;
+        self.held_until = None;
+    }
+
     /// Visit the feeds a drawing pass of this plan reads this frame (as of the last
     /// tick): the reader's own image, or the one its fade is leaving.
     pub fn drawn_feeds(&self, visit: &mut impl FnMut(&str)) {
@@ -1741,6 +1771,12 @@ impl PassPlan {
     #[cfg(test)]
     pub(crate) fn clip_clock(&self) -> f64 {
         self.clock_sec
+    }
+
+    /// What the `time` uniform reads now, and whether the piece is still held at its start.
+    #[cfg(test)]
+    pub(crate) fn piece_time(&self) -> (f64, bool) {
+        (self.clock_sec - self.time_origin_sec, self.held_until.is_some())
     }
 
     /// Some layer of this plan reads a feed, whether it draws or not.
@@ -1780,6 +1816,13 @@ impl PassPlan {
                     self.layer_passes[k].fade = None;
                     self.rebind(gpu, k);
                 }
+            }
+        }
+        if let Some(from) = self.held_until {
+            let mut entering = self.fades.iter().flatten().filter(|f| f.enters).peekable();
+            let shows = entering.peek().is_none() || entering.any(|f| f.started.is_some() && f.mix >= from);
+            if shows {
+                self.release_start();
             }
         }
         if self.fades.iter().all(Option::is_none) {
@@ -1910,6 +1953,13 @@ impl PassPlan {
         if !self.fades.is_empty() || !self.retiring.is_empty() {
             self.advance_clip_fades(gpu);
         }
+        if self.held_until.is_some() {
+            if self.fades.is_empty() {
+                self.release_start();
+            } else {
+                self.time_origin_sec = self.clock_sec;
+            }
+        }
         for r in &mut self.retiring {
             r.plan.leaving = Some((r.mix, r.mode));
             r.plan.tick(gpu, ctx, r.overrides.as_deref().unwrap_or(overrides), upload);
@@ -1948,7 +1998,7 @@ impl PassPlan {
         // Audio reads go through `ctx` so the §5.4 audio-listen master scales
         // the FrameState uniform (what user WGSL sees) and the drivers alike.
         let frame = FrameStateGpu {
-            time: ctx.elapsed_sec,
+            time: (self.clock_sec - self.time_origin_sec) as f32,
             bar_phase: phase01(ctx.bar_time()),
             beat_phase: phase01(ctx.beat_time()),
             bpm: ctx.bpm,

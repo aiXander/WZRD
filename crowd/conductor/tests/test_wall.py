@@ -2,7 +2,18 @@
 
 import pytest
 
-from crowd_conductor.wall import Cue, Go, Piece, WallState, advance, decide, next_piece, replay_order, turn_length
+from crowd_conductor.wall import (
+    Cue,
+    Go,
+    Piece,
+    WallState,
+    advance,
+    decide,
+    loops_for,
+    next_piece,
+    replay_order,
+    turn_length,
+)
 
 
 def played(id, replays=0, last=None, **kw):
@@ -20,8 +31,8 @@ def ready(id, seq):
          [ready("late", 5), ready("early", 2)], None, (), "early"),
         ("a new piece goes ahead of replays",
          [played("old", 0, 1.0), ready("new", 9)], "old", (), "new"),
-        ("least replayed first", [played("a", 3, 1.0), played("b", 1, 2.0), played("c", 2, 3.0)], None, (), "b"),
-        ("equal replays: longest off the wall", [played("a", 1, 9.0), played("b", 1, 2.0)], None, (), "b"),
+        ("longest off the wall first, however often it played",
+         [played("a", 3, 1.0), played("b", 0, 2.0), played("c", 2, 3.0)], None, (), "a"),
         ("deprioritized last, however few replays",
          [played("low", 0, 1.0, deprioritized=True), played("busy", 9, 2.0)], None, (), "busy"),
         ("deprioritized still plays when it's all there is",
@@ -43,9 +54,21 @@ def test_next_piece(name, pieces, on_wall, play_next, expected):
 
 
 def test_replay_list_order_for_the_console():
-    pieces = [played("a", 2, 1.0), played("b", 0, 5.0), played("c", 0, 1.0), played("d", 0, 1.0, deprioritized=True),
+    pieces = [played("a", 2, 3.0), played("b", 0, 5.0), played("c", 9, 1.0), played("d", 0, 0.5, deprioritized=True),
               played("e", 0, 0.0, removed=True), Piece("f", "ready", started_seq=9)]
-    assert replay_order(pieces) == ["c", "b", "a", "d"]
+    assert replay_order(pieces) == ["c", "a", "b", "d"]
+
+
+def test_replays_are_a_fixed_cycle_even_when_one_piece_has_far_fewer_plays():
+    """The bug this replaced: least-replayed first put a new piece back on every other turn until it caught up."""
+    pieces = {"old1": played("old1", 30, 1.0), "old2": played("old2", 30, 2.0), "new": played("new", 0, 3.0)}
+    on, shown = "new", []
+    for t in range(4, 10):
+        on = next_piece(list(pieces.values()), on)
+        p = pieces[on]
+        pieces[on] = Piece(on, "played", started_seq=1, replays=p.replays + 1, last_played_at=t)
+        shown.append(on)
+    assert shown == ["old1", "old2", "new"] * 2
 
 
 @pytest.mark.parametrize(
@@ -55,6 +78,29 @@ def test_replay_list_order_for_the_console():
 )
 def test_turn_length_the_operators_time_then_the_pieces_hint_clamped_to_the_range(hint, operator, expected):
     assert turn_length(hint, 60.0, (30.0, 120.0), operator) == expected
+
+
+@pytest.mark.parametrize(
+    ("loop", "hint", "operator_s", "operator_loops", "expected"),
+    [(24.0, None, None, None, 48.0),       # 60 s target: 2.5 loops, rounded to 2
+     (5.0, None, None, None, 60.0),        # 12 loops of 5 s
+     (100.0, None, None, None, 100.0),     # longer than the target: still one whole loop
+     (24.0, 24.0, None, None, 24.0),       # the piece asks for 24 s, clamped to 30: one loop
+     (24.0, None, 45.0, None, 48.0),       # seconds set before loops: a target, rounded to loops
+     (24.0, None, 45.0, 4, 96.0),          # the operator's loop count wins
+     (0.0, None, None, None, 60.0)],       # no clip: plain seconds
+)
+def test_turn_length_in_whole_loops(loop, hint, operator_s, operator_loops, expected):
+    assert turn_length(hint, 60.0, (30.0, 120.0), operator_s, loop_s=loop, operator_loops=operator_loops) == expected
+
+
+def test_turn_length_adds_the_fade_tail_only_to_a_looping_piece():
+    assert turn_length(None, 60.0, (30.0, 120.0), loop_s=20.0, tail_s=0.6) == 60.6
+    assert turn_length(None, 60.0, (30.0, 120.0), loop_s=None, tail_s=0.6) == 60.0
+
+
+def test_loops_for_rounds_to_the_nearest_whole_loop_at_least_one():
+    assert [loops_for(60, 22.5), loops_for(60, 26), loops_for(60, 200), loops_for(60, 0.1)] == [3, 2, 1, 99]
 
 
 @pytest.mark.parametrize(

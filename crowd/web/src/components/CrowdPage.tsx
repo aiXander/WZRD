@@ -134,6 +134,21 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
         >
           {gig.title}
         </h1>
+        {/* How it works, until this phone's first idea; after that the queue tells the rest. */}
+        {gig.state === "open" && hydrated && mineIds.length === 0 && (
+          <ol className="hud text-dim mt-4 grid grid-cols-3 gap-3 text-[0.625rem] leading-snug">
+            {[
+              state.regions.some((r) => r.shape) ? "Tap a zone" : "Find the wall",
+              "Write an idea or add a photo",
+              "Look up",
+            ].map((step, i) => (
+              <li key={step}>
+                <span className="text-cyan block">0{i + 1}</span>
+                {step}
+              </li>
+            ))}
+          </ol>
+        )}
       </header>
 
       {gig.state === "before" && (

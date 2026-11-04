@@ -20,8 +20,18 @@ from .engine import EngineDown, EngineError
 if TYPE_CHECKING:
     from .conductor import Conductor
 
-# A turn change dips through black: the old piece out over the first half of fade_s, the new one in over the second.
+# A turn change dips through black (the engine's curve, compositor.rs): the old piece is gone at 40% of fade_s, the
+# new one starts (its clips at their in point, its shaders' time at 0) and fades in from 60%. A turn change lands on
+# the frame (`quantize: "now"`), not the next bar, so a turn of whole loops ends where its last loop does.
 TURN_FADE = "black"
+OLD_GONE_AT = 0.4
+NEW_STARTS_AT = 0.6
+
+
+def turn_tail_s(fade_s: float) -> float:
+    """Go to go, a turn of n loops is n loops plus this: the piece starts NEW_STARTS_AT into its own go, and the next
+    go comes OLD_GONE_AT before its last loop ends, so it is gone just as that loop ends."""
+    return (NEW_STARTS_AT - OLD_GONE_AT) * fade_s
 
 
 class Scheduler:
@@ -98,7 +108,9 @@ class Scheduler:
         piece = self.c.store.piece(idea) if idea else None
         if piece is None:
             return wall.turn_length(None, s.turn_s, s.turn_range_s)
-        return wall.turn_length(piece["turn_s"], s.turn_s, s.turn_range_s, piece["operator_turn_s"])
+        return wall.turn_length(piece["turn_s"], s.turn_s, s.turn_range_s, piece["operator_turn_s"],
+                                loop_s=piece["loop_s"], operator_loops=piece["operator_loops"],
+                                tail_s=turn_tail_s(s.fade_s))
 
     def time_left(self) -> float | None:
         on = self.on_wall()
@@ -206,7 +218,7 @@ class Scheduler:
         generation = self._generation
         fade_s = self.c.settings.current().fade_s
         try:
-            await self.c.engine.feed_go(id, fade_s, mode=TURN_FADE)
+            await self.c.engine.feed_go(id, fade_s, quantize="now", mode=TURN_FADE)
         except EngineDown as exc:
             self.c.events.emit("go_deferred", id=id, why=str(exc))
             return False
@@ -289,9 +301,11 @@ class Scheduler:
             return {"ok": True, "id": target}
 
     async def skip(self) -> dict:
+        """The operator's own move, so it works with auto-play (`armed`) off too: auto-play only says whether turns
+        change by themselves."""
         async with self._lock:
-            if not self.armed or not self.started:
-                return {"ok": False, "error": "not armed and started"}
+            if not self.started:
+                return {"ok": False, "error": "not started"}
             on, target = self.on_wall(), self.next_id()
             if target is None or target == on:
                 return {"ok": False, "error": "nothing different to play"}

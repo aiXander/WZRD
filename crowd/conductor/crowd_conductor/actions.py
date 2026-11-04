@@ -7,6 +7,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from . import wall
 from .dispatcher import MAKER_FAILURE
 from .engine import FEED, EngineDown, EngineError
 
@@ -49,7 +50,7 @@ class Actions:
             "kill": self.kill, "play_next": self.play_next, "remove": self.remove, "deprioritize": self.deprioritize,
             "ban": self.ban, "stop_run": self.stop_run, "add_reader": self.add_reader, "set": self.set,
             "overlay": self.overlay, "gig_state": self.gig_state, "preflight": self.preflight, "resume": self.resume,
-            "refresh_surface": self.refresh_surface, "set_active": self.set_active, "set_turn": self.set_turn,
+            "refresh_surface": self.refresh_surface, "set_active": self.set_active, "set_turn": self.set_turn, "set_loops": self.set_loops,
         }
 
     async def dispatch(self, verb: str, params: dict | None = None) -> dict:
@@ -168,6 +169,20 @@ class Actions:
         self.c.store.set_operator_turn(idea, value)
         self.c.events.emit("turn_set", id=idea, seconds=value)
         return {"ok": True, "seconds": value}
+
+    async def set_loops(self, idea: str, loops: int | str | None = None) -> dict:
+        """The library's per-piece count of whole loops, for a piece with a clip. Empty or None: the normal rule (the
+        count nearest the target). Replaces any seconds set on it before turns came in loops."""
+        piece = self._made(idea)
+        if not piece["loop_s"]:
+            raise Refused(f"{idea} has no clip loop: set its seconds")
+        value = None if loops is None or (isinstance(loops, str) and not loops.strip()) else int(float(loops))
+        if value is not None and not 1 <= value <= wall.MAX_LOOPS:
+            raise Refused(f"a piece plays 1 to {wall.MAX_LOOPS} loops")
+        self.c.store.set_operator_loops(idea, value)
+        self.c.store.set_operator_turn(idea, None)
+        self.c.events.emit("loops_set", id=idea, loops=value)
+        return {"ok": True, "loops": value}
 
     async def ban(self, device: str) -> dict:
         """Pushed to the cloud on the next sync; that device's waiting ideas are removed."""

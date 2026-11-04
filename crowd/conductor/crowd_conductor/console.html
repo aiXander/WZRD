@@ -172,7 +172,7 @@ img { display: block; }
 
 /* -- the floor: the library (wide) beside the queue (narrow) ------------------------------------------------------- */
 #floor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 27%); border-bottom: 1px solid var(--line); }
-#library { padding: 16px 18px 20px; min-width: 0; }
+#library { padding: 16px 18px 20px; min-width: 0; container: library / inline-size; }
 #queue { border-left: 1px solid var(--line); min-width: 0; }
 #queue > section { padding: 14px 14px 12px; }
 #queue > section + section { border-top: 1px solid var(--line); }
@@ -185,24 +185,24 @@ img { display: block; }
 .list { max-height: 42vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 #queue .empty { padding: 0; margin-top: -4px; }
 
-/* the library: one tile per finished piece, with its switch and its seconds */
-.shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(216px, 1fr)); gap: 10px; }
-.tile { background: var(--slate); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
-.tile.onwall { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber); }
-.tile .shot { position: relative; display: block; aspect-ratio: 16 / 9; background: #000; }
-.tile .shot img { width: 100%; height: 100%; object-fit: cover; }
-.tile .shot .none { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--faint); font-size: 13px; }
-.badge { position: absolute; left: 6px; top: 6px; font: 700 11px/1 var(--text); letter-spacing: .08em; text-transform: uppercase;
-  padding: 5px 7px 4px; border-radius: 3px; background: rgba(14,16,25,.86); color: var(--stone); }
+/* the library: one row per finished piece, with its switch and its length; the list scrolls */
+.shelf { display: flex; flex-direction: column; gap: 4px; max-height: 62vh; overflow-y: auto; padding-right: 4px; }
+.row { display: grid; grid-template-columns: 112px minmax(0, 1fr) auto auto auto; align-items: center; gap: 14px;
+  background: var(--slate); border: 1px solid var(--line); border-radius: 4px; padding: 6px 12px 6px 6px; min-width: 0; }
+.row.onwall { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber); }
+.row .shot { position: relative; display: block; width: 112px; aspect-ratio: 16 / 9; background: #000; border-radius: 2px; overflow: hidden; }
+.row .shot img { width: 100%; height: 100%; object-fit: cover; }
+.row .shot .none { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--faint); font-size: 12px; }
+.badge { font: 700 11px/1 var(--text); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap;
+  padding: 5px 7px 4px; border-radius: 3px; background: var(--raised); color: var(--stone); margin-left: 8px; vertical-align: 3px; }
 .badge.wall { background: var(--amber); color: var(--amber-ink); }
 .badge.next { color: var(--amber); box-shadow: inset 0 0 0 1px var(--amber); }
 .badge.off { color: var(--dim); }
-.tile.off .shot img { filter: grayscale(1) brightness(.4); }
-.tile.off .tt, .tile.off .sm { color: var(--faint); }
-.tbody { padding: 8px 10px 10px; display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.row.off .shot img { filter: grayscale(1) brightness(.4); }
+.row.off .tt, .row.off .sm { color: var(--faint); }
+.rbody { min-width: 0; }
 .tt { font: 22px/1.08 var(--cond); padding-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tbody .sm { font-size: 13px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tctl { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.rbody .sm { font-size: 13px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .switch { appearance: none; display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 11px 0 4px; border-radius: 15px; cursor: pointer;
   border: 1px solid var(--line); background: var(--raised); color: var(--dim); font: 600 13px/1 var(--text); white-space: nowrap; }
 .switch i { position: relative; width: 32px; height: 22px; border-radius: 11px; background: var(--line); flex: none; }
@@ -212,12 +212,17 @@ img { display: block; }
 .switch.on i::after { left: 14px; background: var(--sky); }
 .switch:hover:not(:disabled) { border-color: var(--stone); }
 .switch:disabled { opacity: .6; cursor: default; }
-.secs { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--dim); font-size: 13px; }
+.secs { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); font-size: 13px; white-space: nowrap; min-width: 190px; }
 .secs input[type=number], .thisturn input[type=number] { width: 68px; height: 30px; font-size: 16px; padding: 0 6px; }
 input[type=number].set { border-color: var(--amber); color: var(--amber); }
 input::placeholder { color: var(--faint); opacity: 1; }
-.tacts { display: flex; gap: 6px; margin-top: 8px; }
-.tacts .btn { flex: 1; min-width: 0; }
+.tacts { display: flex; gap: 6px; }
+.rctl { display: contents; }
+@container library (max-width: 900px) {
+  .row { grid-template-columns: 96px minmax(0, 1fr); row-gap: 6px; }
+  .row .shot { width: 96px; }
+  .rctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; grid-column: 1 / -1; }
+}
 .card { background: var(--slate); border: 1px solid transparent; border-radius: 4px; }
 .card.first { border-color: var(--hi); }
 .card.open { border-color: var(--line); background: var(--raised); }
@@ -315,7 +320,7 @@ td.n, th.n { text-align: right; font-family: var(--num); padding-right: 0; white
   <header id="top">
     <div id="phase" class="phase"></div>
     <div id="status"></div>
-    <button id="kill" type="button" data-verb="kill" aria-label="Kill: take the Crowd layer dark now" data-tip="Emergency stop. The Crowd layer goes dark at once, with no fade, and the queue disarms. Makers keep working and nothing is lost. To come back: Arm, then Start.">KILL</button>
+    <button id="kill" type="button" data-verb="kill" aria-label="Kill: take the Crowd layer dark now" data-tip="Emergency stop. The Crowd layer goes dark at once, with no fade, and auto-play turns off. Makers keep working and nothing is lost. To come back: turn on auto-play, then Start.">KILL</button>
   </header>
   <div id="alarm"></div>
 </div>
@@ -443,9 +448,9 @@ function steps(s) {
      detail: w.reading ? "The Crowd layer is live on the wall, fader up."
        : "Do this in the WZRD app: press TAKE so your draft goes to the wall, then in the mixer push the Crowd layer's fader up and pull your own layers down (light adds up). This ticks by itself.",
      act: `<span class="inapp">In the app</span>`},
-    {key: "arm", title: s.armed ? "Armed" : "Arm", done: s.armed,
-     detail: s.armed ? "The Conductor may change what's on the wall." : "Lets the Conductor change what's on the wall. It runs the preflight checks first.",
-     act: s.armed ? btn("Disarm", "disarm", {}, {cls: "small ghost"}) : btn("Arm", "arm", {}, {busy: "Checking"})},
+    {key: "arm", title: s.armed ? "Auto-play is on" : "Turn on auto-play", done: s.armed,
+     detail: s.armed ? "Pieces take turns on the wall by themselves." : "Lets the Conductor change what's on the wall by itself, piece after piece. It runs the preflight checks first.",
+     act: s.armed ? btn("Turn off", "disarm", {}, {cls: "small ghost"}) : btn("Turn on", "arm", {}, {busy: "Checking"})},
     {key: "ready", title: w.next ? "A piece is ready" : "Wait for a piece", done: !!w.next,
      detail: w.next ? `“${esc(ideaName(w.next))}” is first up.`
        : making ? `${plural(making, "Maker is", "Makers are")} working, ${waiting} more waiting. The first finished piece lands here.`
@@ -454,7 +459,7 @@ function steps(s) {
     {key: "start", title: "Start", done: s.started,
      detail: s.started ? "Turns advance by themselves." : "Plays the first piece. After that, turns advance by themselves.",
      act: s.started ? "" : btn("Start", "start", {}, {cls: "go startbtn", busy: "Starting", disabled: !s.armed || !w.next,
-       title: !s.armed ? "Arm first" : !w.next ? "No piece is ready yet" : "Put the first piece on the wall"})},
+       title: !s.armed ? "Turn on auto-play first" : !w.next ? "No piece is ready yet" : "Put the first piece on the wall"})},
   ];
 }
 function phaseOf(s) {
@@ -462,7 +467,7 @@ function phaseOf(s) {
   const w = s.wall;
   if (w.now) {
     const sub = {running: `${clock(w.time_left_s)} left on “${ideaName(w.now)}”`, held: "Held: the clock is stopped",
-      no_reader: "Clock waiting: the Crowd layer isn't live", disarmed: "Disarmed: nothing swaps", engine_down: "Engine not connected"}[w.clock] || "";
+      no_reader: "Clock waiting: the Crowd layer isn't live", disarmed: "Auto-play off: nothing swaps", engine_down: "Engine not connected"}[w.clock] || "";
     return {cls: "onair", word: "ON THE WALL", sub};
   }
   if (w.killed_at) return {cls: "stopped", word: "KILLED", sub: `at ${hhmm(w.killed_at)}: the feed is dark`};
@@ -526,9 +531,9 @@ const checkName = n => CHECK_NAMES[n] || n;
 function refusedBlock(s) {
   if (!armRefused || s.armed) return "";
   const failed = armRefused.filter(c => !c.ok);
-  return `<div class="refused"><p>Not armed: ${plural(failed.length, "check", "checks")} failed.</p>
+  return `<div class="refused"><p>Auto-play stays off: ${plural(failed.length, "check", "checks")} failed.</p>
     ${failed.map(c => `<div class="failcheck"><b>${esc(checkName(c.name))}</b><span class="dim">${esc(c.detail)}</span>${c.fix ? `<span class="fix">${esc(c.fix)}</span>` : ""}</div>`).join("")}
-    <div class="row2">${btn("Arm anyway", "arm", {override: true}, {confirm: "Really arm?"})}${btn("Dismiss", "_dismiss_arm", {}, {cls: "ghost"})}</div></div>`;
+    <div class="row2">${btn("Turn on anyway", "arm", {override: true}, {confirm: "Really turn on?"})}${btn("Dismiss", "_dismiss_arm", {}, {cls: "ghost"})}</div></div>`;
 }
 function renderGoLive(s) {
   const w = s.wall;
@@ -563,7 +568,7 @@ function renderGoLive(s) {
 const CLOCK_WHY = {
   held: "Held: the clock is stopped until you press Hold again.",
   no_reader: "The Crowd layer isn't live, so the clock waits: its fader is down, or the live scene has no Crowd layer. Add it to your draft, then TAKE in the app.",
-  disarmed: "Disarmed: this piece keeps looping and nothing swaps.",
+  disarmed: "Auto-play is off: this piece keeps looping until you Skip.",
   engine_down: "The engine isn't connected. If it's still running it holds this piece.",
 };
 function renderLive(s) {
@@ -571,7 +576,7 @@ function renderLive(s) {
   const pct = w.turn_s ? (w.time_left_s / w.turn_s * 100) : 0;
   const beam = w.clock === "running" ? "" : w.clock === "held" ? "held" : "idle";
   const fix = w.clock === "no_reader" ? btn("Add Crowd layer to draft", "add_reader", {}, {busy: "Adding"})
-    : w.clock === "disarmed" ? btn("Arm", "arm", {}, {cls: "on", busy: "Checking"}) : "";
+    : w.clock === "disarmed" ? btn("Turn on auto-play", "arm", {}, {cls: "on", busy: "Checking"}) : "";
   const nx = w.next && w.next.id !== c.id ? w.next : null;
   const more = s.up_next.filter(p => p.id !== c.id && (!nx || p.id !== nx.id)).length;
   patch($("spine"), `<div class="beam ${beam}"><i style="width:${pct.toFixed(2)}%"></i></div>
@@ -591,8 +596,8 @@ function renderLive(s) {
         </div>
         ${CLOCK_WHY[w.clock] ? `<div class="why">${esc(CLOCK_WHY[w.clock])}${fix ? `<div>${fix}</div>` : ""}</div>` : ""}
         ${c.active === false ? `<div class="why">Switched off: it leaves the wall when this turn ends and won't come back. Skip takes it off now.</div>` : ""}
-        <label class="thisturn">This piece stays ${secsInput(c, w.turn_s)} s a turn</label>
-        ${s.armed ? `<p class="armline">Armed: turns advance by themselves. ${btn("Disarm", "disarm", {}, {cls: "small ghost"})}</p>` : ""}
+        <label class="thisturn">This piece stays ${turnInput(c, w.turn_s)}${c.loop_s ? "" : " a turn"}</label>
+        ${s.armed ? `<p class="armline">Auto-play on: turns advance by themselves. ${btn("Turn off", "disarm", {}, {cls: "small ghost"})}</p>` : ""}
       </div>
       <div class="nextcard">
         <p class="label">Next up</p>
@@ -624,7 +629,18 @@ function column(title, sub, rows, empty) {
   return `<div class="colhead"><h2>${esc(title)}</h2><span class="count">${rows.length}</span></div>
     ${rows.length ? `<p class="colsub">${esc(sub)}</p><div class="list">${rows.join("")}</div>` : `<p class="empty">${esc(empty)}</p>`}`;
 }
-// A piece's seconds on the wall: empty follows the normal rule (shown faint), a number is the operator's and wins.
+// A piece's length on the wall. With a clip: whole loops (empty = the count nearest the target, shown faint).
+// Without: seconds (empty = the normal rule). A number is the operator's and wins.
+function turnInput(c, autoSecs) {
+  if (c.loop_s) {
+    const set = c.loops_set != null, n = set ? c.loops_set : c.loops_auto;
+    return `<input type="number" min="1" max="99" step="1" data-loops="${esc(c.id)}" value="${set ? esc(c.loops_set) : ""}"
+      placeholder="${esc(c.loops_auto)}" class="${set ? "set" : ""}" aria-label="Loops per turn"
+      title="${set ? "Your loop count for this piece. Empty it to go back to the normal rule." : `Normal rule: ${c.loops_auto} loops, nearest the target time. Type a number to set this piece's own.`}">
+      × ${esc(c.loop_s.toFixed(1))} s loop = ${esc(clock(n * c.loop_s))}`;
+  }
+  return `${secsInput(c, autoSecs)} s`;
+}
 function secsInput(c, auto) {
   const set = c.turn_set_s != null;
   return `<input type="number" min="5" max="3600" step="1" data-turn="${esc(c.id)}" value="${set ? esc(c.turn_set_s) : ""}"
@@ -633,7 +649,7 @@ function secsInput(c, auto) {
 }
 let libFilter = "all";
 const LIB_FILTERS = {all: ["All", () => true], on: ["Active", p => p.active], off: ["Off", p => !p.active]};
-function tile(p, s) {
+function libRow(p, s) {
   const onWall = s.wall.now && s.wall.now.id === p.id;
   const isNext = !onWall && s.wall.next && s.wall.next.id === p.id && p.active;
   const badge = onWall ? ["wall", "On the wall"] : isNext ? ["next", "Next"] : !p.active ? ["off", "Off"]
@@ -647,19 +663,17 @@ function tile(p, s) {
     p.state !== "ready" ? btn(p.deprioritized ? "Back in rotation" : "Play last", "deprioritize", {idea: p.id, on: !p.deprioritized},
       {cls: "small ghost", title: p.deprioritized ? "Replay it like the others" : "Replay it only after every other piece"}) : "",
   ].join("");
-  return `<article class="tile ${p.active ? "" : "off"} ${onWall ? "onwall" : ""}" data-key="lib-${esc(p.id)}">
-    ${pic ? `<a class="shot" href="${esc(pic)}" target="_blank" rel="noopener"><img src="${esc(pic)}" alt="" loading="lazy">` : `<a class="shot"><span class="none">No still</span>`}
-      ${badge ? `<span class="badge ${badge[0]}">${esc(badge[1])}</span>` : ""}</a>
-    <div class="tbody">
-      <b class="tt" title="${esc(p.prompt)}">${esc(ideaName(p))}</b>
+  return `<article class="row ${p.active ? "" : "off"} ${onWall ? "onwall" : ""}" data-key="lib-${esc(p.id)}">
+    ${pic ? `<a class="shot" href="${esc(pic)}" target="_blank" rel="noopener"><img src="${esc(pic)}" alt="" loading="lazy"></a>` : `<a class="shot"><span class="none">No still</span></a>`}
+    <div class="rbody">
+      <b class="tt" title="${esc(p.prompt)}">${esc(ideaName(p))}${badge ? `<span class="badge ${badge[0]}">${esc(badge[1])}</span>` : ""}</b>
       <p class="sm" title="${esc(p.prompt)}">${person(p)} · ${played}</p>
-      <div class="tctl">
-        <button type="button" class="switch ${p.active ? "on" : ""}" role="switch" aria-checked="${p.active}" data-verb="set_active"
-          data-params="${esc(JSON.stringify({idea: p.id, on: !p.active}))}" title="${p.active ? "Takes turns and replays. Click to keep it off the wall." : "Never picked. Click to put it back in rotation."}"${busy ? " disabled" : ""}><i></i>${p.active ? "Active" : "Off"}</button>
-        <label class="secs">${secsInput(p, p.turn_auto_s)} s</label>
-      </div>
-      <div class="tacts">${acts}</div>
-    </div></article>`;
+    </div>
+    <div class="rctl">
+    <button type="button" class="switch ${p.active ? "on" : ""}" role="switch" aria-checked="${p.active}" data-verb="set_active"
+      data-params="${esc(JSON.stringify({idea: p.id, on: !p.active}))}" title="${p.active ? "Takes turns and replays. Click to keep it off the wall." : "Never picked. Click to put it back in rotation."}"${busy ? " disabled" : ""}><i></i>${p.active ? "Active" : "Off"}</button>
+    <label class="secs">${turnInput(p, p.turn_auto_s)}</label>
+    <div class="tacts">${acts}</div></div></article>`;
 }
 function renderLibrary(s) {
   const lib = s.library, on = lib.filter(p => p.active).length;
@@ -670,9 +684,10 @@ function renderLibrary(s) {
   patch($("library"), `<div class="colhead"><h2>Pieces</h2><span class="count">${lib.length}</span>
       <span class="tally">${lib.length ? `${on} active${lib.length - on ? ` · ${lib.length - on} off` : ""}` : ""}</span>
       ${lib.length ? `<div class="filters">${filters}</div>` : ""}</div>
-    <p class="colsub">Every finished piece, newest first. Active ones take turns: new pieces first, then replays, least played first.
-      Seconds is how long a piece stays up per turn; empty follows the normal rule (shown faint: its own ask within ${esc(a.turn_range_s[0])}–${esc(a.turn_range_s[1])} s, else ${esc(a.turn_s)} s).</p>
-    ${shown.length ? `<div class="shelf">${shown.map(p => tile(p, s)).join("")}</div>`
+    <p class="colsub">Every finished piece, newest first. Active ones take turns: new pieces first, then the rest in a fixed cycle, the one off the wall longest first.
+      A piece with a clip plays whole loops, as many as come nearest ${esc(a.turn_s)} s (or its own ask within ${esc(a.turn_range_s[0])}–${esc(a.turn_range_s[1])} s); type a count to set its own.
+      One without a clip plays that many seconds. Each turn starts the piece from its beginning.</p>
+    ${shown.length ? `<div class="shelf">${shown.map(p => libRow(p, s)).join("")}</div>`
       : `<p class="empty">${lib.length ? "None here." : "Finished pieces land here, to switch on and off and time."}</p>`}`);
 }
 function renderFloor(s) {
@@ -732,7 +747,7 @@ function renderMore(s) {
 
   summary("sum-timing", `${a.turn_s} s a piece · ${a.makers} Makers · ${whole(a.budget.piece_usd)} a piece`);
   patch($("timing"), `
-    ${setting("Time per piece, s", "turn_s", a.turn_s)}
+    ${setting("Target time per piece, s (rounded to whole loops)", "turn_s", a.turn_s)}
     ${setting("Shortest a piece can ask for, s", "turn_range_0", a.turn_range_s[0])}
     ${setting("Longest a piece can ask for, s", "turn_range_1", a.turn_range_s[1])}
     ${setting("Fade through black between pieces, s", "fade_s", a.fade_s)}
@@ -907,7 +922,10 @@ document.addEventListener("click", ev => {
 // settings commit on Enter or leaving the field, never per keystroke
 document.addEventListener("change", ev => {
   const i = ev.target;
-  if (i.dataset.turn) {
+  if (i.dataset.loops) {
+    act("set_loops", {idea: i.dataset.loops, loops: i.value.trim() === "" ? null : Number(i.value)});
+    i.blur();
+  } else if (i.dataset.turn) {
     act("set_turn", {idea: i.dataset.turn, seconds: i.value.trim() === "" ? null : Number(i.value)});
     i.blur();
   } else if (i.dataset.set) {

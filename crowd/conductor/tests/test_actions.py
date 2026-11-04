@@ -168,6 +168,30 @@ async def test_a_pieces_set_time_beats_its_hint_and_moves_the_turn_on_the_wall(r
     assert not (await act(rig, "set_active", idea="waiting", on=False))["ok"]
 
 
+async def test_a_piece_with_a_clip_plays_whole_loops_and_the_operator_sets_the_count(rig):
+    rig.ready_piece("a")
+    rig.ready_piece("b")
+    rig.c.store.set_loop("a", 24.0)
+    tail = rig.c.settings.current().fade_s * 0.2
+    assert rig.c.scheduler.turn_len("a") == 2 * 24.0 + tail, "60 s target: 2.5 loops, rounded to 2"
+    assert (await act(rig, "set_loops", idea="a", loops=4))["ok"]
+    assert rig.c.scheduler.turn_len("a") == 4 * 24.0 + tail
+    library = {p["id"]: p for p in rig.c.state()["library"]}
+    assert (library["a"]["loop_s"], library["a"]["loops_set"], library["a"]["loops_auto"]) == (24.0, 4, 2)
+    assert (await act(rig, "set_loops", idea="a", loops=""))["ok"]
+    assert rig.c.scheduler.turn_len("a") == 2 * 24.0 + tail, "cleared: back to the normal rule"
+    for bad in (0, 100, "many"):
+        assert not (await act(rig, "set_loops", idea="a", loops=bad))["ok"], bad
+    assert not (await act(rig, "set_loops", idea="b", loops=2))["ok"], "no clip loop measured: seconds only"
+
+
+async def test_skip_works_with_auto_play_off(rig):
+    await rig.started_with("a", "b")
+    await act(rig, "disarm")
+    assert (await act(rig, "skip"))["ok"]
+    assert rig.gos() == ["a", "b"]
+
+
 async def test_the_library_lists_every_made_piece_and_keeps_its_switch_and_time_over_a_restart(rig):
     await rig.started_with("a", "b")
     await act(rig, "set_active", idea="b", on=False)

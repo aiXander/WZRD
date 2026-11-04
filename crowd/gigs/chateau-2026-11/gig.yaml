@@ -11,7 +11,7 @@ public:
 
 agent:   # never leaves this machine
   show: follow                    # the show open in the app; switching shows re-sends the wall + regions to phones
-  turn_s: 60                      # time per piece; the swap lands on the next bar line; pieces loop until it's up
+  turn_s: 60                      # target time per piece: a piece with a clip plays the whole loops nearest it
   turn_range_s: [30, 120]         # clamps a piece's own turn_s hint
   fade_s: 3
   qr: { on: false, x: 0.85, y: 0.8, size: 0.15, opacity: 1.0 }   # placeholder position; set on the wall

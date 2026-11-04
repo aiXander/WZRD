@@ -190,12 +190,24 @@ pub struct ClipFadeSpec {
     pub mode: u32,
 }
 
+impl ClipFadeSpec {
+    /// The fade's mix at which an entering layer starts to show: a black dip
+    /// holds it back until the old one is gone and the black has passed.
+    pub fn shows_from(&self) -> f32 {
+        if self.mode == ClipFade::BLACK { 1.0 - ClipFade::DIP_EDGE } else { 0.0 }
+    }
+}
+
 impl ClipFade {
     pub const DEFAULT_SECONDS: f32 = 0.5;
     pub const MAX_SECONDS: f32 = 30.0;
     pub const MODES: u32 = 4;
     /// The names `feed.go`'s `mode` takes, in index order.
     pub const MODE_NAMES: [&'static str; 4] = ["alpha", "add", "luma", "black"];
+    /// `black`: out over the first `DIP_EDGE` of the mix, black, in over the last
+    /// (`_DIP_EDGE` in `effect_prelude.wgsl`; keep the two equal).
+    pub const BLACK: u32 = 3;
+    pub const DIP_EDGE: f32 = 0.4;
 
     pub fn new() -> Arc<Self> {
         Arc::new(Self {

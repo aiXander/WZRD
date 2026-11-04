@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from . import fairness
+from . import archive, fairness
 from .clock import log
 from .hub import HubDown
 from .settings import DEFAULT_RENDERS
@@ -225,6 +225,7 @@ class Dispatcher:
         if run_id is not None:
             store.end_run(run_id, outcome, now, result.claude_usd, result.turns)
         self.c.events.emit("maker_end", id=idea_id, outcome=outcome, error=result.error)
+        self.c.spawn(archive.archive(self.c, idea_id))  # a no-op until the idea is settled (archive.SKIP_STATES)
         if result.pause:
             self.pause(result.pause)
         if submitted or idea["state"] != "making":

@@ -1176,6 +1176,49 @@ mod tests {
         assert!(lit(at(&rig.wall(), 10, 10)), "and it shows from there");
     }
 
+    /// A piece starts when it starts to show. Under a black dip that is 60% into the
+    /// fade: until then its clips hold their in point and `time` reads 0, so none of
+    /// its opening plays behind the black.
+    #[test]
+    fn a_black_dip_starts_the_new_piece_when_it_shows() {
+        let Some(mut rig) = Rig::new("dipstart", json!([reader()])) else { return };
+        let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hap_long.mov"); // 2 s
+        rig.frames(2);
+        rig.cue("a", json!([still("x", "left", "red.png")])).unwrap();
+        rig.go(json!("a"), 0.0, "now").unwrap();
+        rig.frames(2);
+        let piece = json!([{ "id": "c", "select": { "region": "right" }, "effect": "videoClip",
+            "params": { "image": { "clip": clip, "placement": "canvas", "fit": "stretch" } } }]);
+        rig.cue("b", piece).unwrap();
+        let go = Go { name: "crowd".into(), id: json!("b"), fade_s: Some(1.0), mode: Some("black".into()), quantize: Some("now".into()) };
+        rig.call(|reply| Command::FeedGo { go, reply }).unwrap();
+        let t0 = Instant::now();
+        let read = |rig: &Rig| {
+            let plan = &rig.core.feed_parts().0.feeds["crowd"].playing.as_ref().unwrap().plan;
+            (plan.first_clip().1, plan.piece_time())
+        };
+        rig.frames(3);
+        let (playhead, (time, held)) = read(&rig);
+        if t0.elapsed().as_secs_f32() < 0.5 {
+            assert!(held && playhead == 0.0 && time == 0.0, "held at its start: {playhead} {time} {held}");
+        }
+        let released = loop {
+            rig.frames(1);
+            let (playhead, (time, held)) = read(&rig);
+            if !held {
+                break (t0.elapsed().as_secs_f32(), playhead, time);
+            }
+            assert!(t0.elapsed().as_secs_f32() < 5.0, "never released");
+        };
+        let (at_s, playhead, time) = released;
+        assert!(at_s >= 0.6, "not before the black has passed: {at_s}");
+        assert!(playhead < 0.1 && time < 0.1, "from the very start: playhead {playhead}, time {time}");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        rig.frames(2);
+        let (playhead, (time, _)) = read(&rig);
+        assert!(playhead > 0.2 && (playhead - time).abs() < 0.05, "and both run together: {playhead} {time}");
+    }
+
     /// The GC keeps what a feed draws with: a cued piece's shader survives it, while
     /// a shader nobody references any more goes; miss one and its pass silently draws
     /// nothing. Pinned on the rendered pixel.

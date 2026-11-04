@@ -199,12 +199,12 @@ export function Wall({
                     onClick={() => onPick(active.label)}
                     className="border-cyan/70 text-cyan active:bg-cyan active:text-void min-h-10 shrink-0 border px-3 text-sm font-bold"
                   >
-                    + Insert in message
+                    + Add to my idea
                   </button>
                 )}
               </>
             ) : (
-              <p className="hud text-dim">Tap a zone to copy its name</p>
+              <p className="hud text-dim">{onPick ? "Tap a zone to aim your idea at it" : "Tap a zone to see its name"}</p>
             )}
           </div>
         </div>

@@ -153,19 +153,23 @@ export function Composer({
 
   const sendLabel = progress ?? (cooldownLeft > 0 ? `Next idea in ${cooldownLeft} s` : "Send to the wall");
 
+  // Open and still empty, it says what it's for, so nobody misses that a photo is an idea too; otherwise just the icon.
   const photoButton = (
     <button
       type="button"
       aria-label="Add photos"
       disabled={files.length >= gig.max_images}
       onClick={() => picker.current?.click()}
-      className="text-dim active:text-cyan flex h-11 w-11 shrink-0 items-center justify-center rounded-lg disabled:opacity-40"
+      className={`text-dim active:text-cyan flex h-11 shrink-0 items-center gap-2 rounded-lg disabled:opacity-40 ${
+        expanded && files.length === 0 ? "px-2.5" : "w-11 justify-center"
+      }`}
     >
-      <svg aria-hidden viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <svg aria-hidden viewBox="0 0 24 24" className="h-6 w-6 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
         <path d="M20 13v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h8" />
         <path d="m3 17 5-5 4 4 3-3 5 5" />
         <path d="M18.5 3v6M15.5 6h6" />
       </svg>
+      {expanded && files.length === 0 && <span className="text-sm">Add a photo</span>}
     </button>
   );
 
@@ -225,7 +229,7 @@ export function Composer({
             value={text}
             rows={expanded ? 3 : 1}
             maxLength={gig.prompt_max + 200}
-            placeholder={expanded ? hintFrom(regions) : "Send the wall an idea"}
+            placeholder={expanded ? hintFrom(regions) : "Type an idea, or add a photo"}
             aria-label="Your idea"
             onFocus={() => setExpanded(true)}
             onChange={(e) => setText(e.target.value)}

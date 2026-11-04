@@ -77,8 +77,8 @@ reactivity. **A piece is a scene fragment, not a video.**
 | Active show | Landed: agents only see the show open in the app. |
 | Add-on | Crowd is an add-on. WZRD must work unchanged with it off (see "The add-on rule"). |
 | Wait target | None in v1. The agent does its best; timing gets optimized later. |
-| Time per piece | One Console setting (e.g. 60 s). Each piece loops until it's up, then the queue advances. Makers aim for short clips (~10 s), not turn-length ones. |
-| Between new pieces | Replay earlier pieces. Built: the Console's piece library switches any piece off or on and sets its own seconds per turn; deprioritize and Play next stay ([crowd.md](../reference/crowd.md)). |
+| Time per piece | One Console target (e.g. 60 s), rounded per piece to whole loops of its clip (2026-11-05; [crowd.md](../reference/crowd.md) "Turns are whole loops"). Then the queue advances. Makers aim for short clips (~10 s), not turn-length ones. |
+| Between new pieces | Replay earlier pieces. Built: the Console's piece library switches any piece off or on and sets its own loop count (seconds for a piece with no clip); deprioritize and Play next stay ([crowd.md](../reference/crowd.md)). |
 | Show flow | Xander VJs normally with the QR on the wall. Xander starts the first piece by hand from the Console and brings it up at the mixer; turns then advance on their own. In Crowd mode Xander mostly just adjusts effects and masters. |
 | QR | An always-on overlay with a Console checkbox and x, y, size and opacity. |
 | Defaults accepted | Maker model Sonnet 5.5 at medium effort (Xander, 2026-11-04; `model` + `effort` in `gig.yaml`). No credit on the wall. Uploads deleted after 30 days, no permanent gallery. `*.vercel.app` to start. |
