@@ -14,6 +14,11 @@
 //
 // `decay` (K15): 0 = ink gone next frame, 1 = it never dries; retention per second =
 // decay⁴. Memory is canvas-texel aligned: a neighbour is one canvas pixel.
+// Surface (f_param 7–9, the map trio): Mask the picture by the picked map; Wet lets the
+// map decide where ink runs (on lineart it wicks along the wall's drawing and stops
+// between its lines); Drop lets the map decide where the clip drops ink (fresh ink only
+// on its white, which then bleeds outward). `update_mapped` carries both; `update` stays
+// the original line for line, so amount 0 is the same arithmetic.
 
 fn fx_in(uv: vec2<f32>) -> vec4<f32> {
     return sample_image(uv);
@@ -54,7 +59,65 @@ fn fibre(p: vec2<f32>) -> f32 {
     return 0.65 * vnoise2(p / 7.0) + 0.35 * vnoise2(p / 2.5 + vec2<f32>(19.3, 7.1));
 }
 
+// ── The surface-map trio: f_param 7 map (catalog index), 8 mode, 9 amount ──
+const M_MASK: u32 = 0u;
+const M_WET: u32 = 1u;
+const M_DROP: u32 = 2u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(7u) + 0.5), uv, blur);
+}
+
+// The update with the map acting (amount > 0, Wet or Drop).
+fn update_mapped(uv: vec2<f32>) -> vec4<f32> {
+    let thr = f_param(0u);
+    let flow = clamp(f_param(2u), 0.0, 1.0);
+    let grain = clamp(f_param(3u), 0.0, 1.0);
+    let res = max(state.resolution.xy, vec2<f32>(1.0));
+    // The diffusion step, in canvas pixels: a wider step spreads faster (∝ step²).
+    let step = (1.0 + 3.0 * flow) / res;
+
+    // The grain direction in pixels, and how sure the wall is of it.
+    let g = surface_flow(uv, 0.006);
+    let dir = normalize(vec2<f32>(g.x * res.x, g.y * res.y) + vec2<f32>(1e-6, 0.0));
+    let steer = grain * g.z;
+
+    let here = sample_feedback(uv).rgb;
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            if (i == 0 && j == 0) { continue; }
+            let o = vec2<f32>(f32(i), f32(j));
+            let along = dot(normalize(o), dir);
+            // Along the grain weighs up to 4×, across it fades out.
+            let w = max(mix(1.0, 4.0 * along * along, steer), 0.02) / length(o);
+            sum += sample_feedback(uv + o * step).rgb * w;
+            weight += w;
+        }
+    }
+    // Spreads where the wall is wet (pale) and the paper's fibre lets it.
+    let wick = smoothstep(0.25, 0.75, fibre(uv * res));
+    // The map: one read, at the pixel.
+    let sm_mode = u32(f_param(8u) + 0.5);
+    let sm_amt = clamp(f_param(9u), 0.0, 1.0);
+    let fm = sm_field(uv, 0.002);
+    // Wet: the map's white is wet paper, its black dry (a little creep stays, so the
+    // front can cross a gap of a pixel or two in the drawing).
+    let wet_k = select(1.0, mix(1.0, 0.04 + 0.96 * fm, sm_amt), sm_mode == M_WET);
+    let spread = clamp(wet(uv) * wet_k * mix(0.15, 1.0, wick) * state.dt * 40.0, 0.0, 0.9);
+    let ink = mix(here, sum / max(weight, 1e-4), spread) * decay_factor(f_param(1u));
+
+    let tint = c_param(0u).rgb * c_param(0u).rgb;
+    let c = fx_in(uv);
+    let b = sqrt(max(dot(c.rgb, LUMA), 0.0));
+    // Drop: the clip drops ink on the map's white only (and a little more readily there).
+    let drop_k = select(1.0, mix(1.0, smoothstep(0.2, 0.6, fm), sm_amt), sm_mode == M_DROP);
+    let drop = c.rgb * tint * smoothstep(thr, thr + 0.15, b) * drop_k;
+    return vec4<f32>(max(ink, drop), 0.0);
+}
+
 fn update(uv: vec2<f32>) -> vec4<f32> {
+    if (f_param(9u) > 0.0 && u32(f_param(8u) + 0.5) != M_MASK) { return update_mapped(uv); }
     let thr = f_param(0u);
     let flow = clamp(f_param(2u), 0.0, 1.0);
     let grain = clamp(f_param(3u), 0.0, 1.0);
@@ -97,6 +160,9 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
     let base = f_param(5u);
     let gain = f_param(6u);
-    let shown = max(fx_in(uv).rgb * base, sample_feedback(uv).rgb);
+    var shown = max(fx_in(uv).rgb * base, sample_feedback(uv).rgb);
+    if (f_param(9u) > 0.0 && u32(f_param(8u) + 0.5) == M_MASK) {
+        shown *= mix(1.0, sm_field(uv, 0.002), clamp(f_param(9u), 0.0, 1.0));
+    }
     return vec4<f32>(shown, clamp(max(shown.r, max(shown.g, shown.b)), 0.0, 1.0)) * (mask * gain);
 }

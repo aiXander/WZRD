@@ -10,6 +10,10 @@
 // fading out toward its anchor's edge so no seam shows. Each stroke takes one
 // colour, read at its own centre, so colour arrives in flat dabs; bristle
 // striation runs along it and its ends taper. 8 orientation taps + 4 colour taps.
+// `boil` is integrated: riding it changes the re-roll rate without a burst of re-rolls.
+// Surface (f_param 11–13, the map trio): Mask or Reveal by the picked map; Follow
+// turns the strokes along the map's contours instead of the clip's (paint laid along
+// the wall's lines and shapes; the clip's own direction where the map is flat).
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -93,6 +97,22 @@ fn stroke_layer(p: vec2<f32>, a: vec2<f32>, u: vec2<f32>, w: vec2<f32>, len: f32
     return out;
 }
 
+// ── The surface-map trio: f_param 11 map (catalog index), 12 mode, 13 amount ──
+const M_MASK: u32 = 0u;
+const M_FOLLOW: u32 = 1u;
+const M_REVEAL: u32 = 2u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(11u) + 0.5), uv, blur);
+}
+// The field's rise over `e` canvas heights rightward and downward (one-sided, three
+// reads at blur `e`), and the field itself in z.
+fn sm_slope(uv: vec2<f32>, e: f32) -> vec3<f32> {
+    let f0 = sm_field(uv, e);
+    let fx = sm_field(uv + vec2<f32>(e * state.resolution.y / max(state.resolution.x, 1.0), 0.0), e);
+    let fy = sm_field(uv + vec2<f32>(0.0, e), e);
+    return vec3<f32>(fx - f0, fy - f0, f0);
+}
+
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0 || !in_box(uv)) { return vec4<f32>(0.0); }
     let len = max(f_param(0u), 4.0);
@@ -124,11 +144,30 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     var tdir = vec2<f32>(-g.y, g.x);
     // a tangent's sign is arbitrary: flip it toward the fallback so blending can't cancel
     tdir = tdir * select(1.0, -1.0, dot(tdir, fallback) < 0.0);
-    let u = normalize(mix(fallback, normalize(tdir + vec2<f32>(1e-6, 0.0)), strength) + vec2<f32>(1e-6, 0.0));
+    var u = normalize(mix(fallback, normalize(tdir + vec2<f32>(1e-6, 0.0)), strength) + vec2<f32>(1e-6, 0.0));
+    // The map: one read (Mask, Reveal) or three (Follow's slope), none at amount 0.
+    let sm_mode = u32(f_param(12u) + 0.5);
+    let sm_amt = clamp(f_param(13u), 0.0, 1.0);
+    var sm_k = 1.0;
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_FOLLOW) {
+            // Along the map's contours (its slope turned 90°), a few strokes wide so the
+            // direction is smooth; signed toward the clip's so the blend can't cancel.
+            let sl = sm_slope(uv, max(len * 1.5 / res.y, 0.01));
+            var mt = vec2<f32>(-sl.y, sl.x);
+            mt = mt * select(1.0, -1.0, dot(mt, u) < 0.0);
+            let ms = smoothstep(0.0, 0.03, length(sl.xy)) * sm_amt;
+            u = normalize(mix(u, normalize(mt + vec2<f32>(1e-6, 0.0)), ms) + vec2<f32>(1e-6, 0.0));
+        } else {
+            let f = sm_field(uv, 0.003);
+            sm_k = select(mix(1.0, f, sm_amt), smoothstep(sm_amt - 0.1, sm_amt, f), sm_mode == M_REVEAL);
+        }
+    }
     let w = vec2<f32>(-u.y, u.x);
 
     // hand: stroke layout re-rolls `boil` times a second (0 = fixed canvas)
-    let seed = floor((state.time % 600.0) * boil);
+    // ∫ boil dt (descriptor `integrate`): one re-roll per whole step of the integral.
+    let seed = floor(i_param(8u));
 
     // two anchor grids, half a cell apart: B is laid over A
     let gs = len * 1.6;
@@ -154,5 +193,9 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let grey = vec3<f32>(dot(col, LUMA));
     col = max(mix(grey, col, saturation), vec3<f32>(0.0)) * keep;
     let a = clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0);
-    return vec4<f32>(col, a) * (mask * gain);
+    var out = vec4<f32>(col, a) * (mask * gain);
+    if (sm_amt > 0.0) {
+        out *= sm_k;
+    }
+    return out;
 }

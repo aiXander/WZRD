@@ -1,15 +1,19 @@
 {
+  "brief": "Zoom, rotate, spin, pan and tile the clip",
   "name": "transform",
-  "description": "Zoom, rotate, spin and pan the clip inside its box; tile mirror-repeats past the edges.",
+  "description": "Zoom, rotate, spin and pan the clip inside its box; tile mirror-repeats past the edges. Surface: mask or reveal it by a wall map, warp it through the wall's shapes, or zoom it locally (a lens shaped like the pale stone or the lines).",
   "audio": "zoom (audio.onset low, range ~[1.0, 1.25] — a kick punch-in)",
   "inputs": [
-    { "name": "image", "type": "image" },
-    { "name": "zoom", "type": "float", "default": 1.0, "min": 0.25, "max": 4, "step": 0.01 },
-    { "name": "rotate", "type": "float", "default": 0.0, "min": -0.5, "max": 0.5, "step": 0.005, "unit": "turns" },
-    { "name": "spin", "type": "float", "default": 0.0, "min": -1, "max": 1, "step": 0.005, "unit": "turns/bar" },
-    { "name": "pan_x", "type": "float", "default": 0.0, "min": -1, "max": 1, "step": 0.005 },
-    { "name": "pan_y", "type": "float", "default": 0.0, "min": -1, "max": 1, "step": 0.005 },
-    { "name": "tile", "type": "float", "default": 1, "min": 0, "max": 1, "step": 1 },
-    { "name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01 }
+    {"name": "image", "type": "image"},
+    {"name": "zoom", "type": "float", "default": 1.0, "min": 0.25, "max": 4, "step": 0.01},
+    {"name": "rotate", "type": "float", "default": 0.0, "min": -0.5, "max": 0.5, "step": 0.005, "unit": "turns"},
+    {"name": "spin", "type": "float", "default": 0.0, "min": -1, "max": 1, "step": 0.005, "unit": "turns/bar", "integrate": {"clock": "bars"}},
+    {"name": "pan_x", "type": "float", "default": 0.0, "min": -1, "max": 1, "step": 0.005},
+    {"name": "pan_y", "type": "float", "default": 0.0, "min": -1, "max": 1, "step": 0.005},
+    {"name": "tile", "type": "float", "default": 1, "min": 0, "max": 1, "step": 1},
+    {"name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 11, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp", "Zoom"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

@@ -116,6 +116,10 @@ export type EffectInput = {
     needs?: 'both_photos';
     /** Fader taper: value = min + span · position^curve (1 = linear, 2 ≈ slightly logarithmic). */
     curve?: number;
+    /** `"map"`: the value is a conditioning-map catalog index (library/conditioning_maps.json);
+     *  the inspector shows a picker of the open show's maps with thumbnails, not a fader
+     *  (LayerParams.tsx::MapRow, data from state/conditioningMaps.ts). */
+    picks?: 'map';
   } | null;
 };
 /** A layer of a piece playing on a feed, as the engine expands it: its effect's inputs
@@ -152,7 +156,7 @@ function patchedTable(table: OverrideTable, layer: string, param: string, value:
  *  layer gets a Clear; absent = false (older engines). */
 export type Catalog = Record<
   string,
-  { kind: string; description?: string; inputs: EffectInput[]; costBand?: CostBand; costMs?: number; memory?: boolean }
+  { kind: string; brief?: string; description?: string; inputs: EffectInput[]; costBand?: CostBand; costMs?: number; memory?: boolean }
 >;
 export type Toast = {
   id: number;

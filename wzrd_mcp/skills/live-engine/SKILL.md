@@ -17,16 +17,24 @@ Needs the engine running locally (Tauri shell or headless render-core with
 
 ## The loop
 
-1. **Orient**: `get_scene_context()` with no args, on every new operator
-   command — it reflects their UI edits instantly. It lists regions (ids,
-   labels, groups), layers, effects, driver values, recent changes and the
-   current `rev`. Later reads: scope them (`scope=["layers"]`), drill with
-   `ids`, pass `since_rev` to get only what changed.
+1. **Orient**: `get_scene_context()` with no args at the start (and again
+   if that read was compacted away) — it reflects the operator's UI edits
+   instantly. It lists regions (ids, labels, groups), layers, the show's
+   clips, driver values, recent changes and the current `rev`, plus the
+   whole effect library: each effect's brief and every dial with range,
+   choices and default, and the full spec of the effects the design plays
+   now. That is enough to pick and set any effect without another read.
+   On later commands pass `since_rev` to get only what changed.
+   `scope=["effects"], ids=[…]` adds an effect's paragraph, audio dial
+   and dial details; `depth="full"` with ids adds its WGSL, only for
+   rewriting or forking a shader.
 2. **Name the surface** if regions are unlabeled: `set_labels` / `set_groups`
    so the operator's words ("the trunk", "the canopy") resolve to ids.
 3. **Edit one thing at a time**: `upsert_layer(id, layer)` /
-   `remove_layer(id)`. A CAS rejection means the design moved — re-read and
-   call again.
+   `remove_layer(id)`; to only turn dials ("slower", "warmer", "on the
+   kick") `set_params(layer, {dial: value})`, which keeps the rest of the
+   layer (null resets a dial, `"<stage id>.<dial>"` reaches a stage). A CAS
+   rejection means the design moved — re-read and call again.
 4. **Read the verdict** in every write reply: probe band + a thumbnail of the
    design composite. Green, yellow and orange all load: they're the cost cue
    the operator sees for that effect. Red = refused, too heavy even alone:
@@ -64,7 +72,7 @@ Needs the engine running locally (Tauri shell or headless render-core with
   new clip's curve is scanned). Use this to tie a shader to footage, never a
   second copy of the clip in an `image` input.
 - Built-in effects: `tint`, `hueCycle`, `flash`, `wobble`, `videoClip`; plus
-  project-local ones (see the effects list in the context read).
+  the shared library (the effects list in the context read).
 - `"range": [from, to]` on any driver sweeps the param between the two as
   the driver goes 0 → 1: `{"driver": "audio.onset", "band": "low",
   "decay": 0.2, "range": [0.3, 1.5]}`.
@@ -110,18 +118,16 @@ for the left fabric") to that region.
   the operator's clip grid does the same on click.
 
 **Clip effects**: any effect with an `image` input plays a clip *through*
-it, so the clip responds to the music. The library has 15 clip FX (`kaleido`, `mirror`, `rgbSplit`, `pixelate`, `posterize`,
-`edgeGlow`, `noiseDisplace`, `strobeGate`, `hueShift`, `lumaKey`, `heat`,
-`waveWarp`, `dither`, `vignette`, `transform`) and 14 that restyle footage which
-looks generic by taking information out (`filmGrade`, `gradientMap`, `oilPaint`,
-`inkLines`, `toonCel`, `isoLines`, `solarize`, `hueIsolate`, `halftone`, `engrave`,
-`riso`, `glyphs`, `stainedGlass`, `streak`). Start a flat clip on `filmGrade` or
-`gradientMap`; a busy or flickering one on `oilPaint` or `toonCel`. Each
-descriptor's `description` and `audio` fields say what it does and which
-dial to put an `audio.*` driver on. Every show opens one shared library,
-`~/WZRD/effects` (the context read lists what's in it), so an effect you author
-with `upsert_effect` appears in all of them. Same layer shape,
-`"effect": "kaleido"`, plus its dials.
+it, so the clip responds to the music. The context read lists them by the
+operator's picker sections (Clip FX, Stylize footage, Style lock…), each with
+a one-line brief and its dials. The restyling ones make generic footage look
+made by taking information out: start a flat clip on `filmGrade` or
+`gradientMap`, a busy or flickering one on `oilPaint` or `toonCel`. Which dial
+takes an `audio.*` driver is each effect's `audio` line (`ids=[…]`). Every show
+opens one shared library, `~/WZRD/effects`, so an effect you author with
+`upsert_effect` appears in all of them; give it a `brief` so other agents and
+the operator's picker can say what it is. Same layer shape,
+`"effect": "kaleido"`, plus only the dials you change.
 
 ## Generators: shaders that make their own picture
 
@@ -191,4 +197,4 @@ close to 1, or update adds light faster than it fades. **dies** (all dark by 10 
 nothing passes into update, or decay is near 0. **blew up**: the memory hit its clamp (a
 factor above 1 in update) or update made NaN/Inf (division by zero, sqrt/log/pow of a
 negative). Fix and upsert again; the film needs a design layer using the effect, like the
-probe. How to write one: skill `shader-craft`, "Keeping a picture between frames".
+probe. How to write one: `load_skill("shader-craft", "references/state.md")`.

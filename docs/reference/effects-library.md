@@ -12,7 +12,7 @@ the catalog, the authoring conventions every effect follows, and how the gates a
 ```
 library/effects/<name>/
   shader.wgsl        # fn effect(uv, mask) -> premultiplied vec4
-  descriptor.json    # inputs with min/max/default/step; + "description" (the operator's effect search matches it: write the words someone would search for), "audio" (the engine reads neither)
+  descriptor.json    # inputs with min/max/default/step; + "brief" (one line, see Authoring conventions) + "description" (the operator's effect search matches it: write the words someone would search for), "audio" (the engine reads neither)
   preview.jpg        # 640×480, a real frame of the effect on a generated clip
 library/effects/library.json   # the picker's groups a fresh machine starts with
 ```
@@ -23,8 +23,8 @@ engine boot and hands it to the engine as `Cli::effects`, so rename, delete, def
 `upsert_effect` and thumbnails all act on it with no other code knowing.
 
 - **A new effect** in `library/effects/` reaches the running library on the next boot, in
-  the picker's "New" section. File it in `library.json` too (`test.py mcp` fails
-  otherwise), though that only decides a fresh machine's groups.
+  the picker's "New" section. File it in `library.json` too, though that only decides a
+  fresh machine's groups (no test enforces it).
 - **Improving a shipped effect does not reach an existing library**: the operator's copy
   wins, and it may hold their defaults. Change it there too (`upsert_effect`, or edit the
   file: the watcher hot-reloads).
@@ -51,9 +51,11 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (54)
+## Catalog (63)
 
-Every effect ends with a `gain` dial (0–2). "Audio" is the dial to put an
+Every effect has a `gain` dial (0–2) and ends with the surface-map trio (`map`, `map_mode`,
+`map_amount`; "Authoring conventions"): which modes each offers is in its descriptor's
+`map_mode` options. "Audio" is the dial to put an
 `audio.*` driver on (with a `range`, render-engine.md §2.1). Defaults look
 right with no audio (`--no-osc`).
 
@@ -262,27 +264,34 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 **Generators** (9, own picker group) make their own picture: no clip input, played from a
 deck slot (skill `live-engine`, "Generators"). ms: composite GPU of one layer over all four
 kasbah regions (≈ the whole 1376×768 canvas) via `render-core --still`, audio pinned at
-peak, on a machine shared with other agents.
+peak, on a machine shared with other agents. Rows marked † are the ISF ports measured on
+`fey` with one full-canvas pass at default dials (the `caustics` reference read 4.7–4.8 ms in
+the same windows), "max" with every cost dial at its max.
 
 | Effect | What it does | Audio dial | ms |
 |---|---|---|---|
 | `phoenixFire` | a wall of fire climbing the region: coals → flames → white-hot blaze, lava veins, sparks; `energy`/`warmth` take a `clip.energy` driver | `audio` | 3.3 |
 | `caustics` | pool caustics: a Voronoi edge net (F2 − F1) through a turbulence warp, a deeper rotated net, slanted light shafts that light the net; canvas space, one water body across regions | `ripple` (kick ring that refracts the net) | 3.6 |
-| `aurora` | up to 3 folded curtains per region box: fold brightening (brighter where the sheet turns edge-on), rays from a sharp lower edge, green → violet with height, gaps where a sheet starts/stops | `audio` (pulse along the curtain, mid shimmer) | 1.3 |
 | `warpStars` | hyperspace: 3 layers of one-star-per-wedge round each region's centroid (`x`/`y` move it), radius 1/(1 − z), streaks stretch as they near | `audio` (kick stretches streaks) | 0.8 |
-| `edgeRunner` | a line just inside each region's outline + inward glow, comets running round it; `cascade` hands them region to region by `region_index` | `kick` (pulse up both sides from the foot) | 1.3 |
-| `traces` | circuit grid: segmented horizontal/vertical lanes carrying packets with tails, pads flare at live crossings, lanes re-roll slowly | `kick` (ring lights the grid) | 1.8 |
 | `asciiWorld` | monochrome ASCII line-art world per region (after wibandwob.com's *Mutualism*): staggered tiles each type in a thing (bit table, crenellated ghost, triangle / stepped / cup critter, ray-sun with a face, marching dotted oval, ▓▒░ meter on the 3 bands), hold `rebuild` bars, erase; water + a walking critter along the bottom, flyers trailing `~~~~`, twinkling sky; everything moves a cell at a time | `audio` (kick ring of `* .` from the centroid, meter rows, star lift) | 1.5–2.1 |
 | `orbiters` | comets with momentum orbit each region's centre, overshoot and fall back with tapered tails; state lives in slots (`fn tick`, render-engine.md §2.4 "Slots"): slot `i` belongs to region `i % region_count`, physics in the region's own 0..1 box. Clear reseeds them | `kick` (flings the swarm outward, gravity pulls it home) | — |
+| `solarFlare` † | a sun on black from a polar filament fbm (nimitz "Flaring" via mojovideotech's CosmicFlare): white-hot core, corona, rays drifting out to exact black at `reach`; Sun / Eclipse (black disc + corona) / Starburst; Oklch `temperature` red dwarf → blue giant; `rake` lights relief facets facing the sun (normals), `catch` glints rays on canny edges | `gain` (kick swells the core + flare ring) | 2.3 (max 4.9) |
+| `jewelVortex` † | jewelled whirlpool (chunderfpv "jvr2"): power-law spiral arms with beads travelling along them, `morph` tight coil ↔ loose arms, 7 Oklch palettes; `relief` bends the radius into the deepest point, `glint` flashes beads on facets facing an orbiting light | `gain` (kick bead ring, mid twist) | 1.2 (max 1.9) |
+| `lavaFlow` † | lava-lamp / marbled filaments: an iterated cosine domain warp read as glowing contours; Contours / Liquid / Marble; 6 palettes; `grain` runs the contours along the wall's lines (`surface_flow`), `relief` makes them topographic (depth) | `amplitude` (low swells the big folds) | 2.8 (max 4.7) |
 | `noisePath` | port of Kamoshika's "3D Noise-Driven Path" (compute.toys/view/3353): a tangled 3D path per region seen by an orbiting camera with shallow depth of field, white-hot in focus, grainy bokeh tubes out of it; a new path draws in from its tip every `cycle` beats, the beat punches zoom + RGB split | `audio` (kick widens the punch) | 7–10 |
 
-- **`edgeRunner` reads the mask, so it's invisible in `fx_still.py`** (its mask is one white
-  texel: no edges). Look at it with `render-core --still` on a real pack. The edge distance is
-  the share of an 8-tap mask ring that falls outside, d = r·cos(π·share), exact for a straight
-  edge. One ring of 8 shows stair steps at wide radii and a per-pixel-rotated ring shows grain,
-  hence three fixed rings turned 15° apart for the glow, behind a 4-tap probe that skips the
-  region's interior. It declares `"bounds": "region"` (it calls `sample_mask`). Comet position is
-  the angle round the centroid, so on a strongly non-convex region comets jump across folds.
+- **The ISF ports (†, here, Patterns and `noiseResolve`) share a shape:** a region-local frame
+  by default (centroid, bbox height, `region_seed` desync) with `frame` = Canvas for one picture
+  across merged regions; black outside the marks (backgrounds and grey floors of the originals
+  are opt-in dials); a built-in `react` dial for kick rings from the centroid; 1–2 native wall
+  hooks beyond the trio that do nothing without depth or the map. On a façade cut into many
+  small regions (`fey`), Region frame looks like a patchwork; Canvas reads better there.
+- **Constant-width lines without `fwidth`:** carry the pattern's own scale analytically (the
+  warp Jacobian in `lavaFlow`, the cell's pixel size through `blueprintScan`'s recursion, the
+  push's stretch factor in `rippleLattice`, `|y|/|∇y|` in `waveLines`), so the mask early-out
+  can stay first and lines fade, instead of sparkling, once they get denser than ~2–3 px.
+- **`fx_still check`'s `floor` means nothing for a generator** (it is the max output on a black
+  input frame: `caustics` reads 0.91). Judge a generator's black floor on engine stills.
 - **`noisePath` turns a compute scatter into a gather, and that sets its cost.** The original
   splats ~1 M random points along the path per frame into an atomic buffer; effects here are
   per pixel and can't scatter. So every pixel rebuilds the whole path (64 points → Catmull-Rom
@@ -310,6 +319,23 @@ peak, on a machine shared with other agents.
   `caustics`' `speed` is integrated (`i_param`, seconds) so a ride bends the water; the
   wrap still holds because the integral grows like time.
 
+**Patterns** (7, own picker group): geometric generators ported from ISF shaders (†, measured
+as above). All have `frame` Region / Canvas and the trio.
+
+| Effect | What it does | Audio dial | ms |
+|---|---|---|---|
+| `matrixRain` | Matrix rain (IMIMOT lsXSDn): 5×5 glyphs (mirrored kana, digits, Latin, kanji, binary) down a fixed grid, heads travel and glyphs never slide (crisp on a projector); 1–4 parallax layers, 4 directions, 5 palettes; `depth_layers` puts the front layer on near relief, `splash` makes trails linger on canny edges | `speed` (integrated, so a mid driver surges it) | 2.8 (max 5.9) |
+| `ledGrid` | LED matrix (IQ 4dBSRK, CC BY-NC-SA): rounded dots with bloom, cells under `threshold` black; `source` Twinkle / Surface (the map at each cell centre against its neighbourhood: the wall as an LED picture) / Depth / Ripple / Audio bars | `react` (kick ring of lit cells) | 1.0 (max 1.8) |
+| `hexPipes` | hex Truchet pipes (dr2 ltVBDw via mojovideotech, CC BY-NC-SA) as neon tubes on black; arrow comets and dashed rails flow along them, ring swirl + drift; `depth_scale` grows hexes on near relief, `edge_glow` flares pipes on canny edges | `flow` (kick pulse runs through the pipes) | 1.4 (max 2.7) |
+| `blueprintScan` | kd-tree rectangles per region (glslsandbox 21290.5) in crisp lines; a scan front lights them in a staggered cascade: Diagonal / Radial / Depth sweep / Field sweep / Kick / Cell flicker; `edge_snap` brightens split lines on real edges | `gain` (kick ring) | 2.4 (max 5.8) |
+| `easedBars` | bars with one crest each sliding on any of 30 easings (Batty M3fyRs), staggered into a mirrored wave; layouts Columns / Rows / Rings / Spokes / Depth bands / Field bands (map contours: region outlines rippling inward), beat sync | `gain` (kick crest pulse) | 0.8 (max 2.1) |
+| `rippleLattice` | Silexars "Creation" (XsXXDn): ripples warp a neon lattice of points/lines with an RGB fringe; one or twin sources; `relief` delays the rings by depth | `ripple_amount` | 1.6 (max 3.1) |
+| `waveLines` | xLights "waves" (4ljGD1): 1–12 glowing wave lines, one audio band each (low → high, no FFT: synthesised harmonics); Horizontal / Vertical / Rings / Contours (depth level sets) / Field contours (map level sets) | `react` (kick pulse along every line) | 2.1 (max 5.8; Field contours + Warp 6–7) |
+
+- **Licences:** `ledGrid` and `hexPipes` derive from CC BY-NC-SA 3.0 sources (non-commercial,
+  credit in the shader header); the other Shadertoy-derived ports state none, which Shadertoy
+  defaults to the same licence.
+
 **Trails & memory** holds the effects that keep a picture between frames (`fn update`,
 render-engine.md §2.4 "Memory"); each row gets the app's Clear button.
 
@@ -318,6 +344,7 @@ render-engine.md §2.4 "Memory"); each row gets the app's Clear button.
 | `lightTrails` | light over `threshold` leaves a trail that rises and curls, cools gold → ember and breaks into dust | `decay` |
 | `echo` | feedback tunnel: bright parts echo outward (`zoom` > 1) or inward, spiralling (`spin`) and drifting in hue, around each region's centroid | `zoom` |
 | `reactionDiffusion` | generator: Gray–Scott coral / cells / labyrinth (`pattern`) that feeds on pale stone and starves on slate, glass and sky (`surface_albedo`, `stone`); kicks drop seeds | `kick` |
+| `noiseResolve` | clip effect (VIDVOX "Noise Adapt"): pixels that change explode into RGB / mono / tinted static and lock back channel by channel at `decay`⁴ per second; still parts stay clean; static only where the clip has been lit (`noise_where`), so black stays black; `block`, `levels`, `boil`; map Drive sets the threshold; kicks scramble a ring | `react` / `threshold` |
 | `inkBleed` | bright parts drop ink that bleeds along the wall's grain, pools on pale stone and stops where the wall turns dark; a fixed paper-fibre noise makes the front creep | `flow` |
 
 - **Memory holds only what persists; `effect()` composes clip × `base` with it** (`max`, so the
@@ -330,6 +357,9 @@ render-engine.md §2.4 "Memory"); each row gets the app's Clear button.
   shows the wall's grain with `--show`. GPU: `memory-trails` (lightTrails on 5 regions) 0.56 ms
   median for the updates.
 
+- **`noiseResolve` stores a flag as an offset, not a sign:** a noisy channel holds `2 + r`.
+  `memory_stats`' "grows" check compares means and misread negative flags; read flags with
+  `load_feedback`, never the filtered `sample_feedback`. ≈ 0.64 ms memory + 0.36 draw (canvas).
 - **`reactionDiffusion` is the steps + scale reference** (`"memory": {"steps": 4, "scale": 0.5}`,
   `load_feedback` on the exact grid, reflecting edges: without them a stripe grew along the
   box and canvas edges). It stores (1 − A, B, |∇B|) because f16 is precise near 0, not near 1.
@@ -345,6 +375,11 @@ them writable now) and the global `post` chain (roadmap §5.16).
 Light model, cost table and tested code: skill `shader-craft`
 (`wzrd_mcp/skills/shader-craft/`). These are the library's own rules on top.
 
+- **A `brief` in every descriptor**: one line, under ~70 characters, saying what it looks like on the
+  wall. It is each effect's line in every agent's catalog (`get_scene_context`) and the first line of
+  the picker's hover, so write what someone choosing an effect needs. Without one, both fall back to the
+  description's first sentence. `upsert_effect` keeps the old `brief`/`description`/`audio` when an update's
+  descriptor leaves them out.
 - **One `image` input, one sampling site.** Every shader defines
   `fn fx_in(uv) -> vec4<f32> { return sample_image(uv); }` and reads the
   clip only through it. A layer's `stages` feed the same call, so every clip
@@ -371,8 +406,8 @@ Light model, cost table and tested code: skill `shader-craft`
 - **A flipped clip's box has its min edge past its max edge** (`flip_h`/`flip_v`,
   Clip settings), so compare against `min`/`max` of the corners, as the footage
   effects do (`box_lo`, `box_hi`). No error: the plain `all(uv >= b.xy)` test fails
-  everywhere and the clip goes black. `kaleido`, `mirror`, `noiseDisplace`,
-  `rgbSplit`, `transform`, `vignette` and `waveWarp` still do that.
+  everywhere and the clip goes black. Every library effect handles it since 2026-11-04;
+  `rgbSplit`'s offset stays in screen space, so its flipped picture is lit but not mirrored.
 - **Marks that carry brightness need a biased edge** so value 0 gives no mark at
   all: a plain `smoothstep(s - aa, s + aa, v)` lights half a pixel at every dot
   centre on black (`dots` in `halftone`, `line_at` in `engrave`).
@@ -388,6 +423,43 @@ Light model, cost table and tested code: skill `shader-craft`
   fades. Map it the one shared way, retention per second = `decay⁴`
   (`select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0)`), so the fader means the same in every
   effect and at any frame rate. Pinned by `every_library_memory_effect_has_a_decay_dial`.
+- **Every effect carries the surface-map trio** (the operator's ask, 2026-11-04: pick any of
+  the show's conditioning maps live, choose how it acts, ride one strength fader). Three
+  float dials, last among the floats, under one `Surface` heading:
+  ```json
+  {"name": "map", "type": "float", "default": 4, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+  {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp"]}},
+  {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ```
+  - `map` is a catalog index (`library/conditioning_maps.json`); `ui.picks: "map"` makes the
+    inspector a dropdown of the open show's maps with thumbnails. The shader reads it as one
+    0..1 field: `conditioning_field(u32(f_param(N)), uv, blur)` (prelude; it folds the
+    colour-coded maps to a scalar). Default: the map that suits the effect among those every
+    show has (`edges_canny`, `lineart_xdog`, `surface_soft`, `surface_pale`,
+    `regions_*`, `surface_reflectance`); depth maps are absent without a depth map.
+  - **`map_amount` 0 is the effect as it was, bit for bit, and costs nothing**: every map
+    read sits inside `if (amount > 0.0) { … }` on the uniform dial, so default dials run
+    no extra tap. 1 = the mode at full strength. **Every mode is continuous at 0** (a
+    tiny `amount` looks like the effect as it was), so riding the fader up from 0 never pops.
+  - **Modes share one vocabulary** so the operator learns them once; an effect offers the 2–5
+    that mean something for it, `Mask` first:
+    **Mask** light only where the field is white (`out *= mix(1, field, amount)`);
+    **Reveal** a threshold the fader rides: pushing it up hides the field's dark parts first,
+    and at 1 only the brightest stays (`out *= smoothstep(amount - 0.1, amount, field)`);
+    **Warp** the effect's sampling uv pushed along the field's gradient (one-sided
+    differences: three reads at a blur);
+    **Drive** the field sets the effect's own main dial locally (its label names that dial:
+    "Density", "Size", "Threshold", "Speed"…);
+    **Delay** the field offsets the effect's phase/time, so motion travels across it
+    (contours, distance, depth);
+    **Tint** the field shifts hue/palette. A mode specific to the effect is fine when none fits.
+  - Budget at `amount` > 0: ≤ 3 `conditioning_field` reads per pixel (a blurred read is 4
+    taps), no `region_sdf` / `sample_mask` (they make the effect shade the whole canvas).
+    Read at the displaced uv where the effect displaces, at the output uv otherwise.
+  - Measured: full-strength modes on five regions add ≈ 0.2 ms GPU (benches `surface-maps`
+    vs `surface-maps-off`, generators; `surface-maps-clips*`, neon + oilPaint on clips).
+  - A map the show lacks reads 0: `Mask` and `Reveal` then go dark. That is the operator's
+    cue to pick another map, not a bug.
 - **Don't gate light to the wall in an effect.** The operator's `@wall` fader does it
   for every layer after `effect()`; call `wall_weight(uv)` only to move light onto the
   stone.
@@ -417,6 +489,16 @@ Light model, cost table and tested code: skill `shader-craft`
   20–400 BPM even at the worst dials (max 3.0/s; defaults max 2.5/s).
 
 ## Gates and how to re-run them
+
+**Two jobs, two tools.** *Looking* at an effect (does a mode read the wall, does it move
+right, what survives on this wall) is the hub's **`view_media`**: `layer:<id>` /
+`effect:<id>` render through the real engine on the open show's regions, at the moments you
+pick, as light and `on_wall` (skill `shader-craft`, "The loop" step 6). A dial setting is a
+design layer (`upsert_layer`), so one agent at a time per show. **Numbers** (bit-identity of a
+change, black floor, NaN, a sweep over dials or over the whole library) are `fx_still` /
+`fx_video` below: raw float arrays, no app, no show open, safe to run from parallel agents.
+They render one full-canvas region with a newer naga than the engine's, fake `region_sdf`
+and show nothing that reads the mask, so never judge a look on them alone.
 
 **`scripts/fx_video.py`** is the same renderer over a real clip, frame by frame: a
 source | effect mp4, a 6-frame sheet, a full-size frame, and lit / floor / boil. Use it for
@@ -461,8 +543,8 @@ per layer — M2 on battery, `projects/fx-bench`):** all 15 pass — live p95
 17.11–17.30 ms (baseline `videoClip` 17.12), live+design ≤ 17.44, 0
 dropped, flashes/s ≤ 2.5 (edgeGlow; strobeGate 1.5), no region visibly cut
 at its mask box. Headroom with the design leg awake ≥ 0.86 for every
-effect (edgeGlow was 0.35 before the pass). Recordings in
-`test_results/fx_gate_b6/`.
+effect (edgeGlow was 0.35 before the pass). The run's recordings were
+pruned (pre-upgrade shaders); re-run the gate for fresh ones.
 
 **Why not record the `preview` channel (~15 fps)?** Simulated square-wave
 strobes through `check_flash` (2026-10-12): at 15 fps a 7.5 Hz strobe reads

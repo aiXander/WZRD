@@ -1,6 +1,7 @@
 {
+  "brief": "Risograph print: two grainy misregistered inks",
   "name": "riso",
-  "description": "Risograph: warm and cool parts of the clip printed as two grainy, misregistered inks of light. Grain is a fixed stochastic screen, static unless boil animates it.",
+  "description": "Risograph: warm and cool parts of the clip printed as two grainy, misregistered inks of light. Grain is a fixed stochastic screen, static unless boil animates it. Surface map: mask or reveal by the wall, plates that slip further off register on its features, or inks swapped by its shapes.",
   "audio": "offset (audio.onset low, range ~[2, 10])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -12,6 +13,9 @@
     {"name": "boil", "type": "float", "default": 0, "min": 0, "max": 12, "step": 1, "unit": "fps"},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
     {"name": "inkA", "type": "color", "default": "#ff4d6d"},
-    {"name": "inkB", "type": "color", "default": "#2f6bff"}
+    {"name": "inkB", "type": "color", "default": "#2f6bff"},
+    {"name": "map", "type": "float", "default": 5, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Offset", "Tint"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

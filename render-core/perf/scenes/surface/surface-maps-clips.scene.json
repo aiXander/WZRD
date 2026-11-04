@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "pack": "../../../../test_results/layerpack/pack",
+  "transport": {
+    "bpm": 120
+  },
+  "layers": [
+    {
+      "id": "r_background",
+      "select": {
+        "region": "background"
+      },
+      "effect": "neon",
+      "params": {
+        "image": {
+          "clip": "../../.media/clip_0.mov"
+        },
+        "map_mode": 1,
+        "map_amount": 1.0
+      }
+    },
+    {
+      "id": "r_main_facade",
+      "select": {
+        "region": "main_facade"
+      },
+      "effect": "neon",
+      "params": {
+        "image": {
+          "clip": "../../.media/clip_1.mov"
+        },
+        "map_mode": 1,
+        "map_amount": 1.0
+      }
+    },
+    {
+      "id": "r_left_tower",
+      "select": {
+        "region": "left_tower"
+      },
+      "effect": "neon",
+      "params": {
+        "image": {
+          "clip": "../../.media/clip_2.mov"
+        },
+        "map_mode": 1,
+        "map_amount": 1.0
+      }
+    },
+    {
+      "id": "r_right_wing",
+      "select": {
+        "region": "right_wing"
+      },
+      "effect": "oilPaint",
+      "params": {
+        "image": {
+          "clip": "../../.media/clip_3.mov"
+        },
+        "map_mode": 3,
+        "map_amount": 1.0
+      }
+    },
+    {
+      "id": "r_base_wall",
+      "select": {
+        "region": "base_wall"
+      },
+      "effect": "oilPaint",
+      "params": {
+        "image": {
+          "clip": "../../.media/clip_4.mov"
+        },
+        "map_mode": 3,
+        "map_amount": 1.0
+      }
+    }
+  ]
+}

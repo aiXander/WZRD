@@ -7,6 +7,11 @@
 // through the whole lump. Each lump breathes on its own slow phase (no global
 // flicker) and now and then a tiny hot speck flares. Colour is a fire ramp
 // (deep red → orange → yellow-white), so every clip comes out the same material.
+// `rate` is integrated: riding it slows the breathing, never jumps it.
+// Surface (f_param 10–12, the map trio): Mask by the picked map; Heat lets the map
+// set the temperature (hot on its white, cold on its black); Delay offsets each lump's
+// breath by the field, so a slow wave of breathing rolls across its contours; Seams
+// splits the charcoal along the map's lines, which smoulder wherever the clip is warm.
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -43,6 +48,15 @@ fn fire(t0: f32) -> vec3<f32> {
     return vec3<f32>(t, pow(t, 3.0) * 0.62, pow(t, 7.0) * 0.25);
 }
 
+// ── The surface-map trio: f_param 10 map (catalog index), 11 mode, 12 amount ──
+const M_MASK: u32 = 0u;
+const M_HEAT: u32 = 1u;
+const M_DELAY: u32 = 2u;
+const M_SEAMS: u32 = 3u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(10u) + 0.5), uv, blur);
+}
+
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0 || !in_box(uv)) { return vec4<f32>(0.0); }
     let size = max(f_param(0u), 3.0);
@@ -67,8 +81,18 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
               + tap(uv + vec2<f32>(d.x, -d.y)).rgb + tap(uv + vec2<f32>(-d.x, d.y)).rgb) / 6.0;
     let l = (luma(blur) - blacks) / max(1.0 - blacks, 1e-3);
     if (l <= 0.0) { return vec4<f32>(0.0); }
+    // The map: one read (at the lump's centre for Delay), none at amount 0.
+    let sm_mode = u32(f_param(11u) + 0.5);
+    let sm_amt = clamp(f_param(12u), 0.0, 1.0);
+    var sm_f = 0.0;
+    if (sm_amt > 0.0 && sm_mode != M_DELAY) {
+        sm_f = sm_field(uv, select(0.0, 0.004, sm_mode == M_HEAT));
+    }
     // Highlights compress toward the top of the ramp rather than all reading white.
-    let temp = 1.15 * (1.0 - exp(-1.6 * l * heat));
+    var temp = 1.15 * (1.0 - exp(-1.6 * l * heat));
+    if (sm_amt > 0.0 && sm_mode == M_HEAT) {
+        temp = 1.15 * (1.0 - exp(-1.6 * l * heat * mix(1.0, 2.0 * sm_f, sm_amt)));
+    }
 
     // Charcoal lumps: F1, F2 and the nearest seed's id.
     // A gentle fixed warp makes the lumps irregular instead of a honeycomb.
@@ -90,17 +114,30 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let h = hash22(id + vec2<f32>(91.0, 17.0));
 
     // Breathing: each lump its own slow phase and depth.
-    let b = 1.0 + breathe * (0.55 * sin(TAU * (t * rate * (0.6 + 0.8 * h.x) + h.y)) - 0.15);
+    // ∫ rate dt (descriptor `integrate`): riding `rate` never jumps a lump's phase.
+    var ph = i_param(6u) * (0.6 + 0.8 * h.x) + h.y;
+    if (sm_amt > 0.0 && sm_mode == M_DELAY) {
+        // The field at the lump's centre (not the pixel), so each lump breathes whole.
+        ph += sm_field((id + vec2<f32>(0.5)) * size / res, size / res.y) * sm_amt * 1.5;
+    }
+    let b = 1.0 + breathe * (0.55 * sin(TAU * ph) - 0.15);
     let lt = temp * b;
 
     // Cracks open with heat; a lump's face lights only once it's hot (each its own point).
     let width = crack_w * (0.15 + lt) * 0.18 * (0.5 + h.y);
-    let crack = 1.0 - smoothstep(width * 0.5, width * 1.5 + 0.02, edge);
+    var crack = 1.0 - smoothstep(width * 0.5, width * 1.5 + 0.02, edge);
+    if (sm_amt > 0.0 && sm_mode == M_SEAMS) {
+        crack = max(crack, sm_f * sm_amt);
+    }
     let face_on = smoothstep(0.42 + 0.3 * h.x, 0.9 + 0.3 * h.x, lt);
     let face = face_on * (0.8 + 0.2 * smoothstep(0.0, 0.5, edge)) * (0.75 + 0.5 * h.y);
     var glow = max(crack * smoothstep(0.18, 0.6, lt) * cracks, face);
     // A lump's own face never goes fully dark where the clip is mid-bright: an ash glow.
     glow = max(glow, smoothstep(0.35, 0.9, lt) * 0.15 * (1.0 - cracks * 0.5));
+    if (sm_amt > 0.0 && sm_mode == M_SEAMS) {
+        // The wall's seams open earlier and burn brighter than the charcoal's own.
+        glow = max(glow, sm_f * sm_amt * smoothstep(0.08, 0.4, lt) * 1.6);
+    }
 
     // Hot specks: a few lumps flare a point now and then.
     let hs = hash22(id + vec2<f32>(5.0, 311.0));
@@ -114,5 +151,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     col = mix(vec3<f32>(dot(col, LUMA)) * normalize(c0 + vec3<f32>(1e-4)) * 1.7, col, colour);
     col = max(col, vec3<f32>(0.0));
     col = vec3<f32>(1.0) - exp(-col * 1.3);
+    if (sm_amt > 0.0 && sm_mode == M_MASK) {
+        col *= mix(1.0, sm_f, sm_amt);
+    }
     return vec4<f32>(col, max(col.r, max(col.g, col.b))) * (mask * gain);
 }

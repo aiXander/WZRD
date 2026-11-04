@@ -1,0 +1,9 @@
+{
+  "description": "Surface-map trio (2026-11-04): five upgraded generators, one per fixture region, in their costliest map mode (Warp / Trace / Torch / Focus: three map reads or a blurred one per pixel) at map_amount 1. Compare against surface-maps-off: the cost the operator adds by raising map_amount.",
+  "scene": "../scenes/surface/surface-maps.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "gate": {
+    "steady": true
+  }
+}

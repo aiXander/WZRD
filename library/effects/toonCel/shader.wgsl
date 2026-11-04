@@ -6,6 +6,10 @@
 // hue survives and a pixel near a band edge slides across instead of popping;
 // that is what gave the paper its temporal coherence. Outlines are the DoG of
 // the same taps, cut as unlit gaps. Band 0 is black.
+//
+// Surface (the map trio): Mask / Reveal gate the light by the picked map;
+// Lines cuts the map's white as more unlit ink, so the wall's own drawing
+// (`lineart_xdog`) becomes the cartoon's outlines.
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -25,6 +29,13 @@ const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 const RING_COS = array<f32, 8>(1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071, 0.0, 0.7071);
 const RING_SIN = array<f32, 8>(0.0, 0.7071, 1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071);
 
+// Mask and Reveal, the shared map modes; 1 for this effect's own modes.
+fn map_gate(mode: u32, f: f32, amount: f32) -> f32 {
+    if (mode == 0u) { return mix(1.0, f, amount); }
+    if (mode == 1u) { return smoothstep(amount - 0.1, amount, f); }
+    return 1.0;
+}
+
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0 || !in_box(uv)) { return vec4<f32>(0.0); }
     let blur = max(f_param(0u), 0.25);
@@ -33,6 +44,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let outline = clamp(f_param(3u), 0.0, 1.0);
     let saturation = f_param(4u);
     let gain = f_param(5u);
+    let map_mode = u32(f_param(7u) + 0.5);
+    let map_amount = clamp(f_param(8u), 0.0, 1.0);
 
     var cs = RING_COS;
     var sn = RING_SIN;
@@ -75,5 +88,14 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let edge = smoothstep(0.012, 0.05, -dog);
     col *= 1.0 - outline * edge;
     let lin = max(col, vec3<f32>(0.0));
-    return vec4<f32>(lin * lin, c.a) * (mask * gain);
+    var out = vec4<f32>(lin * lin, c.a) * (mask * gain);
+    if (map_amount > 0.0) {
+        let f = conditioning_field(u32(f_param(6u) + 0.5), uv, 0.0);
+        if (map_mode == 2u) {
+            let ink = 1.0 - f * map_amount;
+            out = vec4<f32>(out.rgb * (ink * ink), out.a);
+        }
+        out *= map_gate(map_mode, f, map_amount);
+    }
+    return out;
 }

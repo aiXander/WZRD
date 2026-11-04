@@ -6,6 +6,10 @@
 // regions blur, edges are never crossed. Kyprianidis' full filter squeezes the
 // kernel along a smoothed structure tensor; here a wide gradient stands in for
 // it, so strokes follow the forms at 4 extra taps. 29 taps in all.
+// Surface (`map`, `map_mode`, `map_amount`), one read only while the fader is
+// up: Mask / Reveal gate the paint; Size sets the brush locally (a third to three times
+// `radius`: broad strokes on the field, fine detail off it); Flow reads
+// `surface_flow` instead and lays the strokes along the wall's grain.
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -33,14 +37,33 @@ fn scurve(x0: f32, c: f32) -> f32 {
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0 || !in_box(uv)) { return vec4<f32>(0.0); }
-    let radius = max(f_param(0u), 0.5);
+    var radius = max(f_param(0u), 0.5);
     let sharpness = f_param(1u);
     let flow = clamp(f_param(2u), 0.0, 1.0);
     let saturation = f_param(3u);
     let contrast = max(f_param(4u), 0.2);
     let gain = f_param(5u);
+    let map_mode = round(f_param(7u));
+    let amount = clamp(f_param(8u), 0.0, 1.0);
 
     let px = 1.0 / max(state.resolution.xy, vec2<f32>(1.0));
+    // Surface: one read while the fader is up.
+    var lift = 1.0;
+    var grain = vec4<f32>(0.0);    // Flow: (along.xy in pixels, weight, coherence)
+    if (amount > 0.0) {
+        let res = max(state.resolution.xy, vec2<f32>(1.0));
+        if (map_mode < 1.5) {
+            let f = conditioning_field(u32(f_param(6u)), uv, radius / res.y);
+            lift = select(mix(1.0, f, amount), smoothstep(amount - 0.1, amount, f), map_mode > 0.5);
+        } else if (map_mode < 2.5) {
+            radius = radius * exp2(amount * 1.5 * (2.0 * conditioning_field(u32(f_param(6u)), uv, 2.0 * radius / res.y) - 1.0));
+        } else {
+            let fl = surface_flow(uv, 2.0 * radius / res.y);
+            var fd = vec2<f32>(fl.x * res.x, fl.y * res.y);
+            fd = select(vec2<f32>(1.0, 0.0), normalize(fd), dot(fd, fd) > 1e-12);
+            grain = vec4<f32>(fd, amount * smoothstep(0.05, 0.35, fl.z), fl.z);
+        }
+    }
     let c = fx_in(uv);
     let c_enc = sqrt(max(c.rgb, vec3<f32>(0.0)));
 
@@ -51,9 +74,16 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
            - dot(sqrt(max(tap(uv - vec2<f32>(0.0, radius) * px).rgb, vec3<f32>(0.0))), LUMA);
     let g = vec2<f32>(gx, gy);
     let glen = length(g);
-    let across = select(vec2<f32>(1.0, 0.0), g / max(glen, 1e-4), glen > 1e-4);
-    let along = vec2<f32>(-across.y, across.x);
-    let stretch = 1.0 + flow * 1.6 * glen / (glen + 0.08);
+    var across = select(vec2<f32>(1.0, 0.0), g / max(glen, 1e-4), glen > 1e-4);
+    var along = vec2<f32>(-across.y, across.x);
+    var stretch = 1.0 + flow * 1.6 * glen / (glen + 0.08);
+    if (amount > 0.0 && map_mode > 2.5) {
+        // Flow: turn the brush to the grain (its sign is arbitrary) and lengthen it with coherence
+        let gd = select(-grain.xy, grain.xy, dot(grain.xy, along) >= 0.0);
+        along = normalize(mix(along, gd, grain.z) + vec2<f32>(1e-5, 0.0));
+        across = vec2<f32>(along.y, -along.x);
+        stretch = mix(stretch, 1.0 + 2.6 * max(flow, 0.5) * grain.w, grain.z);
+    }
 
     var sum = vec3<f32>(0.0);
     var total = 0.0;
@@ -93,5 +123,6 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let y = scurve(l, contrast);
     let col = mix(vec3<f32>(y), enc * (y / max(l, 1e-3)), saturation);
     let lin = max(col, vec3<f32>(0.0));
+    if (amount > 0.0) { return vec4<f32>(lin * lin, a_out) * (mask * gain * lift); }
     return vec4<f32>(lin * lin, a_out) * (mask * gain);
 }

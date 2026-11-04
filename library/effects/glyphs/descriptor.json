@@ -1,6 +1,7 @@
 {
+  "brief": "ASCII art and living type, characters chosen by brightness",
   "audio": "contrast (audio.band mid, range ~[1, 2.5])",
-  "description": "ASCII art and living type: a 5×5 character per cell from one of nine sets (74-character ASCII, blocks, dots, edge-following lines, binary, katakana code, runes, digits, the classic 9-symbol ramp), chosen by brightness or at random; equalize and entropy spread the characters used; fixed or jittery, with digital rain, decode-scramble and typewriter motion. Lit in the clip's colour or a tint, changing glyphs glint in an accent colour. Matrix, terminal, text, letters, characters, typography.",
+  "description": "ASCII art and living type: a 5×5 character per cell from one of nine sets (74-character ASCII, blocks, dots, edge-following lines, binary, katakana code, runes, digits, the classic 9-symbol ramp), chosen by brightness or at random; equalize and entropy spread the characters used; fixed or jittery, with digital rain, decode-scramble and typewriter motion. Lit in the clip's colour or a tint, changing glyphs glint in an accent colour. Matrix, terminal, text, letters, characters, typography. Surface: the wall's map masks or reveals whole glyphs, Delay sweeps churn, rain, decode and typing across the wall in the map's order, Ink picks each character by the map's tone (the wall written in type).",
   "inputs": [
     {
       "name": "image",
@@ -114,6 +115,9 @@
     },
     {
       "default": 0,
+      "integrate": {
+        "clock": "bars"
+      },
       "max": 8,
       "min": 0,
       "name": "churn",
@@ -139,6 +143,9 @@
     },
     {
       "default": 0.3460492789745331,
+      "integrate": {
+        "clock": "bars"
+      },
       "max": 4,
       "min": 0.05,
       "name": "speed",
@@ -233,6 +240,42 @@
       "max": 2,
       "min": 0,
       "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 3,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 3,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Delay",
+          "Ink"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
       "step": 0.01,
       "type": "float"
     }

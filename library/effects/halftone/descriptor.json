@@ -1,6 +1,7 @@
 {
+  "brief": "Print halftone in light: dots sized by the image",
   "name": "halftone",
-  "description": "Print screen in light: dots whose size carries the image. 0 RGB (R/G/B screens at 15°/45°/75°), 1 one screen in the clip's colour, 2 one screen in a tint.",
+  "description": "Print screen in light: dots whose size carries the image. 0 RGB (R/G/B screens at 15°/45°/75°), 1 one screen in the clip's colour, 2 one screen in a tint. Surface: the wall's map masks or reveals the dots, sets the screen size (bigger dots on the field) or bends the dot rows over its forms (relief).",
   "audio": "size (audio.band low, range ~[8, 16])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -9,6 +10,9 @@
     {"name": "angle", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.005, "unit": "turns"},
     {"name": "curve", "type": "float", "default": 0.95, "min": 0.4, "max": 2.5, "step": 0.01},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "tint", "type": "color", "default": "#fff1d6"}
+    {"name": "tint", "type": "color", "default": "#fff1d6"},
+    {"name": "map", "type": "float", "default": 3, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Size", "Relief"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

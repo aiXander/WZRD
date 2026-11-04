@@ -10,6 +10,10 @@
 // level (a 4-colour palette), the clip, or one tint. Tubes buzz on their own
 // phases and an occasional patch drops out and stutters back: never the whole
 // wall at once.
+// Surface (f_param 11–13, the map trio): Mask by the picked map; Shape bends the tubes
+// into the map's own contours (the field is blended into the clip's, so at 1 the
+// tubes outline the wall: concentric insets on regions_distance, the wall's broad
+// shapes on surface_soft); Tint walks the tube colour through the palette by the field.
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -59,6 +63,22 @@ fn palette(k: f32) -> vec3<f32> {
     return c * c;
 }
 
+// ── The surface-map trio: f_param 11 map (catalog index), 12 mode, 13 amount ──
+const M_MASK: u32 = 0u;
+const M_SHAPE: u32 = 1u;
+const M_TINT: u32 = 2u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(11u) + 0.5), uv, blur);
+}
+// The field's rise over `e` canvas heights rightward and downward (one-sided, three
+// reads at blur `e`), and the field itself in z.
+fn sm_slope(uv: vec2<f32>, e: f32) -> vec3<f32> {
+    let f0 = sm_field(uv, e);
+    let fx = sm_field(uv + vec2<f32>(e * state.resolution.y / max(state.resolution.x, 1.0), 0.0), e);
+    let fy = sm_field(uv + vec2<f32>(0.0, e), e);
+    return vec3<f32>(fx - f0, fy - f0, f0);
+}
+
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let levels = max(f_param(0u), 1.0);
     let blur = max(f_param(1u), 1.0);
@@ -96,11 +116,27 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     grad = grad / (3.75 * rad);
     if (mask <= 0.0 || !in_box(uv)) { return vec4<f32>(0.0); }
     let g = acc / wsum;
-    let v = clamp((g - blacks) / max(1.0 - blacks, 1e-3), 0.0, 1.0);
+    var v = clamp((g - blacks) / max(1.0 - blacks, 1e-3), 0.0, 1.0);
+    var slope = length(grad) * levels / max(1.0 - blacks, 1e-3);
+    // The map: one read (Mask, Tint) or three (Shape's slope), none at amount 0.
+    let sm_mode = u32(f_param(12u) + 0.5);
+    let sm_amt = clamp(f_param(13u), 0.0, 1.0);
+    var sm_f = 1.0;
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_SHAPE) {
+            // At the tubes' own blur, so the map's contours bend as smoothly as the clip's.
+            let e = max(rad / res.y, 0.006);
+            let sl = sm_slope(uv, e);
+            v = mix(v, sl.z, sm_amt);
+            slope = length(mix(grad / max(1.0 - blacks, 1e-3), sl.xy / (e * res.y), sm_amt)) * levels;
+        } else {
+            sm_f = sm_field(uv, select(0.003, 0.01, sm_mode == M_TINT));
+        }
+    }
     if (v <= 0.0) { return vec4<f32>(0.0); }
     // contour field: level k sits at v = (k + 0.5) / levels; its slope per pixel
     let f = v * levels;
-    let fw = max(length(grad) * levels / max(1.0 - blacks, 1e-3), 1e-5);
+    let fw = max(slope, 1e-5);
 
     let k = floor(f);
     // distance to the nearest contour (between level k and k+1, at f = k + 0.5... use fract)
@@ -124,6 +160,12 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         tube = h * h;
     } else if (colour_mode > 1.5) {
         tube = palette(0.0);
+    }
+    if (sm_amt > 0.0 && sm_mode == M_TINT) {
+        // Walk the palette by the field, blending between neighbours (no hard steps).
+        let ps = lev + sm_f * 3.0;
+        let pf = floor(ps);
+        tube = mix(tube, mix(palette(pf), palette(pf + 1.0), smoothstep(0.0, 1.0, ps - pf)), sm_amt);
     }
 
     // buzz and dropout: a slow spatial field, so a stretch of tube flickers
@@ -155,6 +197,9 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // of boil and its halo floods the plateau. Tubes need a real slope.
     col = col * smoothstep(0.012, 0.04, fw);
     col = 1.0 - exp(-max(col, vec3<f32>(0.0)) * 1.4);
+    if (sm_amt > 0.0 && sm_mode == M_MASK) {
+        col *= mix(1.0, sm_f, sm_amt);
+    }
     let a = clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0);
     return vec4<f32>(col, a) * (mask * gain);
 }

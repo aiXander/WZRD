@@ -2987,16 +2987,19 @@ mod tests {
         }
     }
 
-    /// skill `shader-craft`'s cookbook promises every block compiles on this engine:
-    /// the helpers plus each `fn effect` block, through the real prelude.
+    /// skill `shader-craft`'s cookbook and state reference promise every block compiles
+    /// on this engine: the cookbook's helpers plus each `fn effect` block (the state
+    /// reference's carry their own `update` / `tick` / `prepare`), through the real prelude.
     #[test]
     fn cookbook_blocks_compile() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../wzrd_mcp/skills/shader-craft/references/cookbook.md");
-        let Ok(md) = std::fs::read_to_string(&path) else { return };
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../wzrd_mcp/skills/shader-craft/references");
+        let Ok(md) = std::fs::read_to_string(dir.join("cookbook.md")) else { return };
+        let state = std::fs::read_to_string(dir.join("state.md")).unwrap_or_default();
         let blocks: Vec<&str> = md.split("```wgsl\n").skip(1).map(|b| b.split("```").next().unwrap_or("")).collect();
         let helpers = blocks.first().copied().unwrap_or("");
+        let state_blocks = state.split("```wgsl\n").skip(1).map(|b| b.split("```").next().unwrap_or(""));
         let mut n = 0;
-        for body in blocks.iter().skip(1).filter(|b| b.contains("fn effect(")) {
+        for body in blocks.iter().skip(1).copied().chain(state_blocks).filter(|b| b.contains("fn effect(")) {
             let composed = compose_shader(&format!("{helpers}\n{body}"));
             let module = naga::front::wgsl::parse_str(&composed)
                 .unwrap_or_else(|e| panic!("{}\n{body}", e.emit_to_string(&composed)));
@@ -3012,7 +3015,7 @@ mod tests {
     /// the error names it.
     #[test]
     fn prelude_names_are_reserved() {
-        for name in ["surface_lit", "region_sdf", "wall_albedo", "wall_weight", "i_param", "sample_prepared", "MAP_EDGES_CANNY", "load_feedback", "feedback_texel", "slot", "slots_age"] {
+        for name in ["surface_lit", "conditioning_field", "region_sdf", "wall_albedo", "wall_weight", "i_param", "sample_prepared", "MAP_EDGES_CANNY", "load_feedback", "feedback_texel", "slot", "slots_age"] {
             let body = if name.starts_with("MAP_") {
                 format!("const {name}: u32 = 7u;\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(mask); }}")
             } else {

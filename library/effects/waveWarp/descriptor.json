@@ -1,13 +1,17 @@
 {
+  "brief": "Travelling sine waves ripple the clip",
   "name": "waveWarp",
-  "description": "Travelling sine waves ripple the clip; angle turns the wave fronts.",
+  "description": "Travelling sine waves ripple the clip; angle turns the wave fronts. Surface: mask or reveal it by a wall map, set the ripple's amplitude by the map, or delay the wave by it so the fronts bend around the wall's shapes (rings inside each region, relief bands on depth).",
   "audio": "amp (audio.band low, range ~[0.005, 0.04])",
   "inputs": [
-    { "name": "image", "type": "image" },
-    { "name": "amp", "type": "float", "default": 0.012, "min": 0, "max": 0.1, "step": 0.001 },
-    { "name": "freq", "type": "float", "default": 5.0, "min": 0.5, "max": 40, "step": 0.1 },
-    { "name": "speed", "type": "float", "default": 1.0, "min": -8, "max": 8, "step": 0.05, "unit": "waves/bar" },
-    { "name": "angle", "type": "float", "default": 0.0, "min": 0, "max": 1, "step": 0.01, "unit": "turns" },
-    { "name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01 }
+    {"name": "image", "type": "image"},
+    {"name": "amp", "type": "float", "default": 0.012, "min": 0, "max": 0.1, "step": 0.001},
+    {"name": "freq", "type": "float", "default": 5.0, "min": 0.5, "max": 40, "step": 0.1},
+    {"name": "speed", "type": "float", "default": 1.0, "min": -8, "max": 8, "step": 0.05, "unit": "waves/bar", "integrate": {"clock": "bars"}},
+    {"name": "angle", "type": "float", "default": 0.0, "min": 0, "max": 1, "step": 0.01, "unit": "turns"},
+    {"name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 8, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Amp", "Delay"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

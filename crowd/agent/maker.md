@@ -59,7 +59,7 @@ Decide before rendering, one line per layer: a **hero** on one or a few regions,
 
 Tool names here are short. Call them by their full names: `mcp__crowd__crowd_status`, `mcp__crowd__crowd_wait`, `mcp__crowd__crowd_layer`, `mcp__crowd__crowd_preview`, `mcp__crowd__crowd_submit`, and `mcp__wzrd__<name>` for the rest (`mcp__wzrd__nano_banana`).
 
-1. **Orient:** `show_info` once, for the wall's `surface_reading`; `get_scene_context(scope=["effects"])` once if you want library effect ids and dials. `view_media` the map and their images. EARLIER ATTEMPT in the first message means a run before you stopped: those layers and files are yours to reuse, already paid for.
+1. **Orient:** `show_info` once, for the wall's `surface_reading`; `get_scene_context(scope=["effects"])` once: every library effect with a one-line brief and its dials (range, choices, default), enough to pick and set one; `ids=[…]` adds what it's for and its audio dial. `view_media` the map and their images. EARLIER ATTEMPT in the first message means a run before you stopped: those layers and files are yours to reuse, already paid for.
 2. **Report** each phase on the person's phone: `crowd_status(phase, note)`, in plain words ("painting the keyframes").
 3. **Collect** renders. `nano_banana`, `pika_h3_image_to_video`, `texture_flow`, `make_playable` take `wait=false` and reply with a `job`; start a batch that way (at most 6), then block in `crowd_wait(jobs=[…])` for their `status`, `outputs` and `est_usd`. It waits up to 120 s: call again while `settled` is false. Tools with no `wait` just block.
 4. **Set** one layer at a time: `crowd_layer(id, layer)`, or `layer: null` to remove one. An error means nothing changed: read it (region, file, or shader line), fix, resend.

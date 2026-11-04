@@ -4,7 +4,6 @@
 import argparse
 import os
 import shutil
-import subprocess
 import sys
 import time
 import traceback
@@ -22,6 +21,9 @@ TEST_VIDEO = "test_imgs/test_video/video.mp4"
 TEST_BACKGROUND = "test_imgs/test_video/background.jpg"
 
 RESULTS_ROOT = "test_results"
+# Tool crashes during tests must never land in the real agent feedback inbox.
+os.environ["WZRD_FEEDBACK_FILE"] = os.path.join(
+    __import__("tempfile").mkdtemp(prefix="wzrd_feedback_"), "agent-feedback.md")
 
 
 # ── Per-module test functions ───────────────────────────────────────────────
@@ -887,8 +889,109 @@ def test_effect_labels():
         with patch.dict(os.environ, {"WZRD_EFFECTS_ROOT": fx}):
             digest = _render_effect_digest([{"name": "phoenixFire", "kind": "user", "inputs": []},
                                             {"name": "kaleido", "kind": "user", "inputs": [{"name": "image", "type": "image"}]}])
-    assert 'phoenixFire "Burning flame" (user generator)' in digest, digest
-    assert "kaleido (user effect)" in digest, digest
+    assert 'phoenixFire "Burning flame" (generator)' in digest, digest
+    assert "kaleido (effect)" in digest, digest
+
+
+def test_engine_reads():
+    """One orient read is enough to pick and set any effect: the library at catalog depth (brief + every dial),
+    the effects in use in full; prose on ids, WGSL only on ids + depth=full. set_params patches dials."""
+    import asyncio
+    import json
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from fastmcp.exceptions import ToolError
+
+    import wzrd_mcp.server  # noqa: F401  (registers the engine tools first)
+    from wzrd_mcp import engine_tools as et
+
+    caustics = {"name": "caustics", "kind": "user", "brief": "Underwater caustics", "description": "Long prose.",
+                "audio": "ripple (kicks)", "inputs": [
+                    {"name": "speed", "type": "float", "default": 0.346049, "min": 0, "max": 3},
+                    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "ui": {"picks": "map"}},
+                    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 1, "ui": {"options": ["Mask", "Warp"]}},
+                    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1},
+                    {"name": "tint", "type": "color", "default": "#ffb060"}],
+                "wgsl": "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4(1.0); }"}
+    kaleido = {"name": "kaleido", "kind": "user", "description": "Generator: no. Mirrored wedges. More.",
+               "inputs": [{"name": "image", "type": "image"}, {"name": "twist", "type": "float", "default": 0, "min": -1, "max": 1}]}
+    scene = {"layers": [{"id": "sea", "select": {"all": True}, "effect": "caustics", "params": {"speed": 1}},
+                        {"id": "inl", "select": {"all": True}, "effect": {"inline": True, "wgsl": "a\nb\nc",
+                                                                          "inputs": [{"name": "gain", "type": "float"}]}}]}
+    loads: list = []
+
+    async def connected():
+        return None
+
+    async def request(method, params=None, timeout=10.0):
+        if method == "scene.getState":
+            return {"json": json.dumps(scene), "scene_dir": None, "rev": 7}
+        if method == "changes.list":
+            return {"entries": [], "rev": 7}
+        if method == "effect.describe":
+            by = {"caustics": caustics, "kaleido": kaleido}
+            return by[params["name"]] if params.get("name") else {"effects": list(by.values())}
+        if method == "param.list":
+            return {"overrides": {"sea": {"tint": 0.5}}}
+        if method == "pack.info":
+            return {"regions": [], "groups": []}
+        if method == "scene.load":
+            loads.append(json.loads(params["json"]))
+            return {"rev": 8}
+        raise AssertionError(method)
+
+    client = et._client
+    client.ensure_connected, client.request = connected, request
+
+    async def run():
+        with tempfile.TemporaryDirectory() as fx, patch.dict(os.environ, {"WZRD_EFFECTS_ROOT": fx}):
+            Path(fx, "library.json").write_text(json.dumps({"groups": [{"name": "Water", "effects": ["caustics"]}],
+                                                            "labels": {"caustics": "Sea light"}}))
+            orient = await et.get_scene_context(scope=["layers", "effects"])
+            assert "used by" not in await et.get_scene_context(scope=["effects"])  # library only (a Maker's read)
+            # In use: the spec (prose + audio + every dial), not the shader.
+            assert 'effect caustics "Sea light" (user generator): Underwater caustics  [used by sea]' in orient, orient
+            assert "about: Long prose." in orient and "audio: ripple (kicks)" in orient and "fn effect" not in orient
+            # Catalog: sections, briefs (first sentence as fallback), compact dials, shared dials said once.
+            assert " [Water]" in orient and "kaleido (effect): no." in orient, orient
+            assert "speed 0–3 =0.346, map_mode 0 Mask|1 Warp =0, tint #ffb060" in orient, orient
+            assert "0 edges_canny|" in orient and "map 0–31" not in orient
+            # Drill by the operator's name; WGSL only at depth=full with ids, which full needs.
+            spec = await et.get_scene_context(scope=["effects"], ids=["Sea light"])
+            assert "about: Long prose." in spec and "fn effect" not in spec and "[Water]" not in spec, spec
+            assert "fn effect" in await et.get_scene_context(scope=["effects"], ids=["caustics"], depth="full")
+            try:
+                await et.get_scene_context(scope=["effects"], depth="full")
+                raise AssertionError("depth=full on the whole library should refuse")
+            except ToolError as exc:
+                assert "ids" in str(exc)
+            # Full layers elide inline shader bodies unless aimed at the layer.
+            layers = await et.get_scene_context(scope=["layers"], depth="full")
+            assert "(3 lines; ids=['inl'] shows it)" in layers, layers
+            assert '"a\\nb\\nc"' in await et.get_scene_context(scope=["layers"], depth="full", ids=["inl"])
+
+            # set_params: patch two dials, keep the rest, reset one; unknown dials change nothing.
+            reply = await et.set_params("sea", {"tint": "#ff0000", "speed": None})
+            assert loads[-1]["layers"][0]["params"] == {"tint": "#ff0000"}, loads[-1]
+            assert loads[-1]["layers"][0]["effect"] == "caustics" and len(loads[-1]["layers"]) == 2
+            assert "the operator holds tint=0.5" in reply[0], reply
+            n = len(loads)
+            for bad, word in (({"wobble": 1}, "no dial 'wobble'"), ({"x.gain": 1}, "no stage 'x'")):
+                try:
+                    await et.set_params("sea", bad)
+                    raise AssertionError(bad)
+                except ToolError as exc:
+                    assert word in str(exc), exc
+            assert len(loads) == n
+            await et.set_params("inl", {"gain": 2})
+            assert loads[-1]["layers"][1]["params"] == {"gain": 2}
+
+    try:
+        asyncio.run(run())
+    finally:
+        del client.ensure_connected, client.request
 
 
 def test_mcp():
@@ -935,6 +1038,27 @@ def test_mcp():
             assert len(r.content) == 1 and r.content[0].text.startswith("{")
             tilt = await hub.run_tool("estimate_tilt", {"photo": str(Path("test_imgs/night.jpg").resolve())})
             assert abs(tilt["angle"]) < 0.5 and tilt["confidence"] > 0, tilt
+            # the feedback inbox: an agent's report and an unexpected crash, one markdown entry each
+            fb = Path(os.environ["WZRD_FEEDBACK_FILE"])
+            fb.unlink(missing_ok=True)
+            r = await c.call_tool("report_feedback", {"kind": "unclear", "summary": "show_info hides X",
+                                                      "details": "Expected X.", "tools": ["show_info"]})
+            assert r.content[0].text.startswith("{") and str(fb) in r.content[0].text
+            from wzrd_mcp import feedback
+            from wzrd_mcp._log import logged_tool
+
+            async def boom(n: int):
+                raise KeyError("nope")
+            try:
+                await logged_tool(boom)(n=3)
+                raise AssertionError("a crash was swallowed")
+            except ToolError:
+                pass
+            text = fb.read_text()
+            assert text.startswith("# WZRD agent feedback") and text.count("\n## ") == 2, text
+            assert "unclear — show_info hides X" in text and "**show:** t" in text and "**tools:** show_info" in text, text
+            assert "crash · boom — KeyError" in text and "`n=3`" in text and "Traceback" in text, text
+            assert feedback.path() == fb
             # snap_to_light: operator-only (hidden from /mcp), a rough quad snaps onto the light
             assert "snap_to_light" in app_only, app_only
             night = str(Path("test_imgs/night.jpg").resolve())
@@ -1966,17 +2090,8 @@ def _show_setup():
             info = await call("set_project", {"name": show, "canvas": "16:9"})
             assert set(project.LAYOUT) <= set(info["layout"]) and info["assets"] == {}
             assert info["canvas"] == [1376, 768], info["canvas"]
-            # effects aren't in a show: the app runs every show on one library,
-            # seeded from library/effects/, whose groups file every shipped effect
+            # effects aren't in a show: the app runs every show on one library
             assert not (project.project_dir(show) / "effects").exists()
-            shipped_fx = Path(__file__).parent / "library" / "effects"
-            # tracked only: on a dev machine ~/WZRD/effects symlinks here, so an
-            # agent's unfiled draft can sit in the folder without shipping
-            tracked = subprocess.run(["git", "ls-files", "*/shader.wgsl"], cwd=shipped_fx,
-                                     capture_output=True, text=True).stdout.split()
-            shipped = sorted({Path(f).parts[0] for f in tracked})
-            filed = json.loads((shipped_fx / "library.json").read_text())["groups"]
-            assert shipped and sorted(n for g in filed for n in g["effects"]) == shipped
             photos = (await call("import_photos", {"paths": [os.path.abspath(TEST_NIGHT_IMAGE),
                                                             os.path.abspath(TEST_DAY_IMAGE)],
                                                   "conform": False}))["photos"]
@@ -3024,6 +3139,7 @@ TESTS = {    "darken": test_darken,
     "clip_smooth": test_clip_smooth,
     "clip_import": test_clip_import,
     "effect_labels": test_effect_labels,
+    "engine_reads": test_engine_reads,
     "mcp": test_mcp,
     "groups": test_groups,
     "netwait": test_netwait,

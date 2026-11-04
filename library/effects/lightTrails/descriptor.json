@@ -1,6 +1,7 @@
 {
+  "brief": "Moving light leaves trails that cool from gold to sparks",
   "name": "lightTrails",
-  "description": "Moving light leaves a trail that drifts, cools from gold to red and breaks up into sparks as it fades. Long-exposure light painting, comet tails, torches and glowing creatures leaving a wake. Memory effect: Clear wipes the trails.",
+  "description": "Moving light leaves a trail that drifts, cools from gold to red and breaks up into sparks as it fades. Long-exposure light painting, comet tails, torches and glowing creatures leaving a wake. Memory effect: Clear wipes the trails. Surface map: mask by a wall map, Flow (trails stream round the map's contours and cling to its lines instead of rising straight), Decay (trails linger on the map's white, burn out fast off it).",
   "audio": "decay (audio.low, range ~[0.6, 0.9])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -12,6 +13,9 @@
     {"name": "dust", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
     {"name": "base", "type": "float", "default": 1, "min": 0, "max": 1.5, "step": 0.01},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 8, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Flow", "Decay"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
     {"name": "trail", "type": "color", "default": "#ffd9a0"}
   ]
 }

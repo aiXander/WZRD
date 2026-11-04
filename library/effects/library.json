@@ -40,7 +40,8 @@
         "lightTrails",
         "echo",
         "inkBleed",
-        "reactionDiffusion"
+        "reactionDiffusion",
+        "noiseResolve"
       ],
       "id": "memory",
       "name": "Trails & memory"
@@ -94,10 +95,27 @@
         "warpStars",
         "noisePath",
         "asciiWorld",
-        "orbiters"
+        "orbiters",
+        "solarFlare",
+        "jewelVortex",
+        "lavaFlow"
       ],
       "id": "generators",
       "name": "Generators"
+    },
+    {
+      "collapsed": false,
+      "effects": [
+        "matrixRain",
+        "ledGrid",
+        "hexPipes",
+        "blueprintScan",
+        "easedBars",
+        "rippleLattice",
+        "waveLines"
+      ],
+      "id": "patterns",
+      "name": "Patterns"
     }
   ],
   "labels": {},

@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "pack": "../../../../test_results/layerpack/pack",
+  "transport": {
+    "bpm": 120
+  },
+  "layers": [
+    {
+      "id": "r_background",
+      "select": {
+        "region": "background"
+      },
+      "effect": "caustics",
+      "params": {
+        "map_mode": 2,
+        "map_amount": 0.0
+      }
+    },
+    {
+      "id": "r_main_facade",
+      "select": {
+        "region": "main_facade"
+      },
+      "effect": "grainLight",
+      "params": {
+        "map_mode": 2,
+        "map_amount": 0.0
+      }
+    },
+    {
+      "id": "r_left_tower",
+      "select": {
+        "region": "left_tower"
+      },
+      "effect": "orbiters",
+      "params": {
+        "map_mode": 2,
+        "map_amount": 0.0
+      }
+    },
+    {
+      "id": "r_right_wing",
+      "select": {
+        "region": "right_wing"
+      },
+      "effect": "phoenixFire",
+      "params": {
+        "map_mode": 2,
+        "map_amount": 0.0
+      }
+    },
+    {
+      "id": "r_base_wall",
+      "select": {
+        "region": "base_wall"
+      },
+      "effect": "noisePath",
+      "params": {
+        "map_mode": 3,
+        "map_amount": 0.0
+      }
+    }
+  ]
+}

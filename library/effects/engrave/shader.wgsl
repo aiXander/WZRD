@@ -5,6 +5,11 @@
 // (blurred) brightness, and adding that brightness to the coordinate bends them
 // over the image like a relief. Mostly black, so it stacks and reads from far.
 // fwidth comes before any branch: a line keeps a clean edge at any warp.
+// Surface (`map`, `map_mode`, `map_amount`): one conditioning map read, only
+// while the fader is up (a uniform branch, so fwidth stays legal). Mask /
+// Reveal gate the lines; Relief bends both line sets over the wall's field
+// (the relief of the stone instead of the clip's); Trace swells the lines
+// wherever the wall has a line of its own, so its drawing shows engraved.
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -52,6 +57,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let cross_amt = clamp(f_param(4u), 0.0, 1.0);
     let colorize = clamp(f_param(5u), 0.0, 1.0);
     let gain = f_param(6u);
+    let map_mode = round(f_param(8u));
+    let amount = clamp(f_param(9u), 0.0, 1.0);
 
     let res = max(state.resolution.xy, vec2<f32>(1.0));
     let p = uv * res;
@@ -64,8 +71,25 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
     let ca = cos(angle);
     let sa = sin(angle);
-    let y1 = (p.x * sa + p.y * ca) / spacing + warp * v;
-    let y2 = (p.x * ca - p.y * sa) / spacing - warp * v;
+    var y1 = (p.x * sa + p.y * ca) / spacing + warp * v;
+    var y2 = (p.x * ca - p.y * sa) / spacing - warp * v;
+    // Surface: one map read while the fader is up.
+    var lift = 1.0;     // Mask / Reveal
+    var trace = 0.0;    // Trace: the wall's own lines
+    if (amount > 0.0) {
+        let id = u32(f_param(7u));
+        if (map_mode < 1.5) {
+            let f = conditioning_field(id, uv, spacing / res.y);
+            lift = select(mix(1.0, f, amount), smoothstep(amount - 0.1, amount, f), map_mode > 0.5);
+        } else if (map_mode < 2.5) {
+            let f = conditioning_field(id, uv, 2.0 * spacing / res.y);
+            y1 = y1 + amount * 3.0 * f;
+            y2 = y2 - amount * 3.0 * f;
+        } else {
+            // lit by the clip: no clip light, no line (black stays black)
+            trace = amount * conditioning_field(id, uv, 1.0 / res.y) * smoothstep(0.03, 0.2, l);
+        }
+    }
     let aa1 = clamp(fwidth(y1) * 1.2, 0.02, 0.5);
     let aa2 = clamp(fwidth(y2) * 1.2, 0.02, 0.5);
     if (mask <= 0.0 || !in_box(uv)) { return vec4<f32>(0.0); }
@@ -75,5 +99,12 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let on = clamp(max(a, b), 0.0, 1.0);
     let tint = c_param(0u).rgb;
     let colour = mix(hue_of(rgb), tint * tint, colorize);
+    if (amount > 0.0) {
+        // Trace: a wall line swells the line it crosses, toward the tint.
+        let tr = line_at(y1, trace * 0.9, aa1) * trace;
+        let on_s = clamp(max(on, tr), 0.0, 1.0) * lift;
+        let col_s = mix(tint * tint, colour, on / max(max(on, tr), 1e-4));
+        return vec4<f32>(col_s * on_s, on_s) * (mask * gain);
+    }
     return vec4<f32>(colour * on, on) * (mask * gain);
 }

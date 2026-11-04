@@ -18,6 +18,11 @@
 // Left out: the original inverts the frame every other cycle (a grey flood over the whole
 // wall), which isn't additive light.
 // Audio: `audio` (a low-band kick adds to the beat punch: zoom + RGB split; 0 = none).
+// Surface (f_param 15–17, the map trio): Mask / Reveal light by the picked map; Warp
+// bends the picture round the map's shapes (the strands curve over the wall's relief);
+// Focus racks the lens by the map: strands go thin and white-hot on its white and melt
+// into bokeh on its dark, so the wall's features come into focus. Focus only narrows
+// the bokeh (never past the `blur` dial), so it never costs more than the dial does.
 
 const TAU: f32 = 6.2831853;
 const PI: f32 = 3.1415927;
@@ -98,6 +103,23 @@ fn seg_hits(x: vec2<f32>, a: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
     return frac / r2;
 }
 
+// ── The surface-map trio: f_param 15 map (catalog index), 16 mode, 17 amount ──
+const M_MASK: u32 = 0u;
+const M_REVEAL: u32 = 1u;
+const M_WARP: u32 = 2u;
+const M_FOCUS: u32 = 3u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(15u) + 0.5), uv, blur);
+}
+// The field's rise over `e` canvas heights rightward and downward (one-sided, three
+// reads at blur `e`), and the field itself in z.
+fn sm_slope(uv: vec2<f32>, e: f32) -> vec3<f32> {
+    let f0 = sm_field(uv, e);
+    let fx = sm_field(uv + vec2<f32>(e * state.resolution.y / max(state.resolution.x, 1.0), 0.0), e);
+    let fy = sm_field(uv + vec2<f32>(0.0, e), e);
+    return vec3<f32>(fx - f0, fy - f0, f0);
+}
+
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
     let curl = f_param(0u);
@@ -115,13 +137,25 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let tint = f_param(12u);
     let audio = f_param(13u);
     let gain = f_param(14u);
+    let sm_mode = u32(f_param(16u) + 0.5);
+    let sm_amt = clamp(f_param(17u), 0.0, 1.0);
 
     let res = state.resolution.xy;
     let b = region_bbox();
     let box_px = max((b.zw - b.xy) * res, vec2<f32>(1.0));
     scr_m = 0.5 * min(box_px.x, box_px.y) * size;
     scr_c = region_centroid() * res;
-    let x = uv * res;
+    var x = uv * res;
+    // The map: one read (Mask, Reveal, Focus) or three (Warp's slope), none at amount 0.
+    var sm_f = 1.0;
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_WARP) {
+            let sl = sm_slope(uv, 0.03);
+            x -= sl.xy * (0.12 * sm_amt * res.y);
+        } else {
+            sm_f = sm_field(uv, select(0.004, 0.012, sm_mode == M_FOCUS));
+        }
+    }
 
     // Musical clock: a new path every `cycle` beats, drawn in over the cycle.
     let beats = state.time * max(state.bpm, 1.0) / 60.0;
@@ -143,6 +177,9 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     cam_tan = tan((60.0 - amp * 10.0) * PI / 360.0);
     cam_focus = 0.05 + focus;
     cam_blur = blur;
+    if (sm_amt > 0.0 && sm_mode == M_FOCUS) {
+        cam_blur = blur * mix(1.0, 0.06 + 0.94 * (1.0 - sm_f), sm_amt);
+    }
 
     // RGB split: red and blue read the picture scaled out / in round the centre, fading
     // out toward the region box's edge.
@@ -219,5 +256,12 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     var col = vec3<f32>(1.0) - exp(-0.1 * max(hits, vec3<f32>(0.0)));
     col = col * oklch(1.0, 0.13 * tint, hue);
     col = max(col, vec3<f32>(0.0)) * mask * gain;
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_MASK) {
+            col *= mix(1.0, sm_f, sm_amt);
+        } else if (sm_mode == M_REVEAL) {
+            col *= smoothstep(sm_amt - 0.1, sm_amt, sm_f);
+        }
+    }
     return vec4<f32>(col, clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0));
 }

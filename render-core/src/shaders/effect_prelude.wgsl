@@ -538,6 +538,36 @@ fn conditioning(map: u32, uv: vec2<f32>, blur: f32) -> vec4<f32> {
     return _sr_read(conditioning_tex, uv, i32(map), blur);
 }
 
+// Any catalog map as one 0..1 field (white = the feature), for a dial that picks the
+// map at run time (the operator's map picker, descriptor `"ui": {"picks": "map"}`):
+// `conditioning_field(u32(f_param(N)), uv, blur)`. Colour-coded maps fold to the one
+// number that reads as "more of the feature": `edges_direction` → edge strength (its
+// brightest channel above the map's indigo floor), `depth_normals` → relief (how far
+// the surface turns from facing the projector: 0 flat wall, 1 a steep moulding),
+// `regions_color` → its luma (a distinct grey per region). Everything else is its red
+// channel (`surface_soft` stays perceptual, like the picture). 0 when the show lacks
+// the map or the index is past the catalog. One read of `conditioning` (blur 0: one
+// tap; > 0: four).
+fn conditioning_field(map: u32, uv: vec2<f32>, blur: f32) -> f32 {
+    let t = conditioning(map, uv, blur);
+    if (map == MAP_EDGES_DIRECTION) {
+        // `align_aids.sobel_hsv` lifts every pixel to an indigo floor (blue ≈ 100/255).
+        return clamp((max(t.r, max(t.g, t.b)) - 0.392) / 0.608, 0.0, 1.0);
+    }
+    if (map == MAP_DEPTH_NORMALS) {
+        if (max(t.r, max(t.g, t.b)) < 0.02) {
+            return 0.0;
+        }
+        let n = normalize(t.rgb * 2.0 - 1.0 + vec3<f32>(0.0, 0.0, 1e-4));
+        // 1 − z is ≈ 0.001 on a flat wall and ≈ 0.02 at the 90th percentile (`fey`).
+        return clamp(sqrt(max(1.0 - n.z, 0.0) * 8.0), 0.0, 1.0);
+    }
+    if (map == MAP_REGIONS_COLOR) {
+        return dot(t.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    }
+    return t.r;
+}
+
 // Surface normals (from the depth map): x right, **y up**, z toward the viewer. uv.y
 // runs down, so moving along a normal is `uv + vec2(n.x, -n.y) * k`. (0, 0, 1) off
 // the surface or without the map.

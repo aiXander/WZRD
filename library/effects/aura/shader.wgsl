@@ -6,7 +6,12 @@
 // the subject and passes through crisp; the falloff around it is cut into flat
 // steps and/or thin rings of equal width (contours of the field, divided by its
 // own derivative), shading from the light's colour toward `outer` as they leave
-// it. `travel` lets the rings drift outward like ripples.
+// it. `travel` lets the rings drift outward like ripples (integrated: riding it
+// bends the drift, never jumps it).
+// Surface (f_param 12–14, the map trio): Mask the halo by the picked map; Source
+// lights the map's white as light sources of its own (the wall's lines glow and
+// grow drawn rings, colour pulled to white where no clip light is); Delay offsets
+// the ring phase by the field, so the ripples bend and travel across its contours.
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -39,6 +44,14 @@ fn hue_mix(a: vec3<f32>, b: vec3<f32>, t: f32) -> vec3<f32> {
     let c = mix(length(ya.yz), length(yb.yz), t);
     let y = mix(ya.x, yb.x, t);
     return max(to_rgb * vec3<f32>(y, c * cos(h), c * sin(h)), vec3<f32>(0.0));
+}
+
+// ── The surface-map trio: f_param 12 map (catalog index), 13 mode, 14 amount ──
+const M_MASK: u32 = 0u;
+const M_SOURCE: u32 = 1u;
+const M_DELAY: u32 = 2u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(12u) + 0.5), uv, blur);
 }
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
@@ -80,10 +93,33 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // The glow field comes only from light over the threshold (the wall's own
     // brightness never makes rings): 1 on the subject, falling off around it.
     let subj = smoothstep(threshold, threshold + 0.08, l0);
-    let field = max(subj, 1.0 - exp(-near / max(1.0 - src_thr, 1e-3) * spread * 4.0));
+    var field = max(subj, 1.0 - exp(-near / max(1.0 - src_thr, 1e-3) * spread * 4.0));
+    // The map: one read (Mask, Delay) or two (Source: the line + its glow), none at amount 0.
+    let sm_mode = u32(f_param(13u) + 0.5);
+    let sm_amt = clamp(f_param(14u), 0.0, 1.0);
+    var sm_f = 1.0;
+    var wall_line = 0.0;
+    var wall_share = 0.0;
+    var delay = 0.0;
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_SOURCE) {
+            // The line itself sits in the inner bands, its glow falls through the outer
+            // ones: a drawn halo, not a flood (lineart's filled windows would go white).
+            wall_line = sm_field(uv, 0.0) * sm_amt;
+            let glow = sm_field(uv, radius * 0.5 / res.y);
+            let wall = max(wall_line * 0.7, (1.0 - exp(-glow * spread * 1.2)) * 0.55) * sm_amt;
+            wall_share = clamp(wall / max(field + wall, 1e-4), 0.0, 1.0);
+            field = max(field, wall);
+        } else if (sm_mode == M_DELAY) {
+            delay = sm_field(uv, 0.012) * sm_amt * bands * 0.6;
+        } else {
+            sm_f = mix(1.0, sm_field(uv, 0.002), sm_amt);
+        }
+    }
     // Bands live between the floor and the threshold; 0 at the floor, 1 at the subject.
     let x = clamp((field - floor_v) / max(1.0 - floor_v, 1e-3), 0.0, 1.0);
-    let pos = x * bands + (state.time % 600.0) * travel;
+    // ∫ travel dt (descriptor `integrate`): riding `travel` never jumps the rings.
+    let pos = x * bands + i_param(6u) + delay;
     let w = fwidth(pos);      // before any return
     if (mask <= 0.0 || !in_box(uv)) { return vec4<f32>(0.0); }
     if (x <= 0.0) { return vec4<f32>(0.0); }
@@ -91,7 +127,11 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // The light's colour (from the rings, else the pixel's own).
     let lc = acc.rgb / max(acc.a, 1e-4);
     let own = c0.rgb / max(max(c0.r, max(c0.g, c0.b)), 1e-4);
-    let light_rgb = select(own, lc / max(max(lc.r, max(lc.g, lc.b)), 1e-4), near > 1e-3);
+    var light_rgb = select(own, lc / max(max(lc.r, max(lc.g, lc.b)), 1e-4), near > 1e-3);
+    if (sm_amt > 0.0) {
+        // Source: the wall's own lines burn white (no clip colour to borrow there).
+        light_rgb = mix(light_rgb, vec3<f32>(1.0), wall_share);
+    }
 
     // Steps: flat brightness per band, stepping down outward (band 0 is the outermost).
     // Antialiased floor: the step edge ramps over one pixel.
@@ -110,8 +150,12 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let hue = hue_mix(light_rgb, outer * 1.6, 1.0 - mix(1.0, x, shift));
     var col = max(hue, vec3<f32>(0.0)) * lvl * halo;
 
-    // The subject: crisp, its own colour.
-    col = mix(col, c0.rgb, subj * keep);
+    // The subject: crisp, its own colour (Source: the wall's line, white).
+    if (sm_amt > 0.0) {
+        col = mix(col, vec3<f32>(0.8), wall_line * 0.5 * keep * (1.0 - subj));
+        col *= sm_f;
+    }
+    col = mix(col, c0.rgb * sm_f, subj * keep);
     col = max(col, vec3<f32>(0.0));
     return vec4<f32>(col, max(col.r, max(col.g, col.b))) * (mask * gain);
 }

@@ -1,6 +1,7 @@
 {
+  "brief": "Feedback tunnel: bright parts echo outward in a fading spiral",
   "name": "echo",
-  "description": "Video feedback tunnel: every frame the picture is copied slightly zoomed and turned around the region's centre, so bright parts of the clip leave echoes that spiral outward (or inward) and fade, shifting hue as they go. Infinite zoom, droste, vortex, recursive trails. Memory effect: Clear wipes the echoes.",
+  "description": "Video feedback tunnel: every frame the picture is copied slightly zoomed and turned around the region's centre, so bright parts of the clip leave echoes that spiral outward (or inward) and fade, shifting hue as they go. Infinite zoom, droste, vortex, recursive trails. Memory effect: Clear wipes the echoes. Surface map: mask by a wall map, Warp (echoes are pulled onto the map's white as they travel: the tunnel catches on the wall's lines), Decay (echoes linger on the map's white, die fast off it).",
   "audio": "zoom (audio.low, range ~[1.1, 1.8])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -10,6 +11,9 @@
     {"name": "spin", "type": "float", "default": 20, "min": -180, "max": 180, "step": 1, "unit": "°/s"},
     {"name": "hue", "type": "float", "default": 0.15, "min": -1, "max": 1, "step": 0.01, "unit": "turns/s"},
     {"name": "base", "type": "float", "default": 1, "min": 0, "max": 1.5, "step": 0.01},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Warp", "Decay"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

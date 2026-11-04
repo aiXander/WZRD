@@ -139,6 +139,7 @@ from . import google_tools as _google_tools  # noqa: E402, F401
 from . import local_tools as _local_tools  # noqa: E402, F401
 from . import studio_tools as _studio_tools  # noqa: E402, F401
 from . import engine_tools as _engine_tools  # noqa: E402, F401  (no-op without `websockets`)
+from . import feedback as _feedback  # noqa: E402, F401
 from . import hub as _hub  # noqa: E402, F401  (the app's /api/* routes)
 
 
@@ -201,6 +202,10 @@ work with no show open unless they need a region. Look at what you made before p
 user judge: view_media shows any image, video or shader (layer:<id>, effect:<id>, design) as a contact sheet \
 at the moments you pick (at=[…]), on the real wall with on_wall; at most 6 generations in parallel.
 
+When something goes wrong or is unclear (an error, a retry, a doc or skill that misled you, code \
+you had to read to get unstuck, a missing tool), call report_feedback right then, one entry per \
+issue, then carry on: it is how the stack gets fixed.
+
 Jobs → tools. Before a job, load its skill with load_skill(name): the workflow, prompt formulas and \
 settings live there; tool docs hold only the contract."""
 
@@ -225,10 +230,11 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("Change what the engine renders now (the design leg; promoting to live is the operator's; "
      "get_scene_context first)",
      ("live-engine",),
-     ("get_scene_context", "upsert_layer", "remove_layer", "upsert_effect", "set_groups",
+     ("get_scene_context", "upsert_layer", "set_params", "remove_layer", "upsert_effect", "set_groups",
       "set_labels", "view_media")),
     ("Write or rework a WGSL shader (an effect on a clip, or a generator that makes its own picture) that holds frame rate and looks rich", ("shader-craft", "live-engine"),
      ("upsert_effect", "view_media")),
+    ("Something went wrong or was unclear, or an idea that would have helped", (), ("report_feedback",)),
 ]
 
 

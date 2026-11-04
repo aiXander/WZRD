@@ -14,6 +14,12 @@
 // clip's own hue in. A cell whose brightest corner is below `blacks` is empty,
 // so black stays black.
 // Font is bit-packed by `scripts/ascii_pack.py` (shared with asciiWorld).
+// Surface (`map`, `map_mode`, `map_amount`): one map read per cell, at its
+// centre, only while the fader is up. Mask / Reveal gate whole characters;
+// Trace writes the map's lines as line characters (- | / \) turned along the
+// wall's grain (`surface_flow`, a second read) wherever the clip gives light:
+// the fader lowers the bar, so more of the wall gets drawn; Fill sprinkles the
+// marks by the map instead of the `fill` dial.
 
 // The one place this effect reads its clip.
 fn fx_in(uv: vec2<f32>) -> vec4<f32> {
@@ -133,6 +139,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let churn = max(f_param(9u), 0.0);
     let colorize = clamp(f_param(10u), 0.0, 1.0);
     let gain = max(f_param(11u), 0.0);
+    let map_mode = round(f_param(13u));
+    let amount = clamp(f_param(14u), 0.0, 1.0);
 
     let res = state.resolution.xy;
     let cpx = vec2<f32>(6.0, 9.0) * dpx;
@@ -157,6 +165,26 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let mid_rgb = tap(cc);
     let t0 = tone(sqrt(max(dot(mid_rgb.rgb, LUMA), 0.0)), blacks, contrast);
     let fine = 0.5 * t0 + 0.125 * (tl + tr + bl + br);
+
+    // Surface: one read at the cell's centre (two for Trace) while the fader is up.
+    var lift = 1.0;
+    var traced = 0.0;                  // Trace: this cell's share of the wall's line
+    var trace_dir = vec2<f32>(1.0, 0.0);
+    var sprinkle = fill;
+    if (amount > 0.0) {
+        let field = conditioning_field(u32(f_param(12u)), cc, 0.5 * cpx.y / res.y);
+        if (map_mode < 1.5) {
+            lift = select(mix(1.0, field, amount), smoothstep(amount - 0.1, amount, field), map_mode > 0.5);
+        } else if (map_mode < 2.5) {
+            let bar = 1.0 - 0.85 * amount;
+            // a thin line reads faint at cell scale (sqrt); lit by the clip (below)
+            traced = smoothstep(bar, bar + 0.15, sqrt(field));
+            let fl = surface_flow(cc, cpx.y / res.y);
+            trace_dir = vec2<f32>(fl.x * res.x, fl.y * res.y);
+        } else {
+            sprinkle = mix(fill, field, amount);
+        }
+    }
 
     let fv = blur * cpx / res;
     var w3: array<f32, 9>;
@@ -208,10 +236,21 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
             code = select(G_BSLASH, G_SLASH, gx * gy > 0.0);
         }
         bright = lines * mix(0.55, 1.0, top);
-    } else if (fill > 0.0 && tm > 0.1) {
-        let epoch = floor(state.time * state.bpm / 240.0 * churn + hsh(c, 7u) * 8.0);
+    } else if (traced > 0.0) {
+        // Trace: the wall's line through this cell, along its grain (y down: x·y < 0 is '/')
+        let ad = abs(trace_dir);
+        if (ad.x > ad.y * 2.2) {
+            code = G_DASH;
+        } else if (ad.y > ad.x * 2.2) {
+            code = G_BAR;
+        } else {
+            code = select(G_BSLASH, G_SLASH, trace_dir.x * trace_dir.y < 0.0);
+        }
+        bright = traced * smoothstep(0.06, 0.25, top) * mix(0.55, 1.0, top);
+    } else if (sprinkle > 0.0 && tm > 0.1) {
+        let epoch = floor(i_param(9u) + hsh(c, 7u) * 8.0);   // `churn` integrated in bars
         let roll = hsh(c, 11u + u32(epoch) * 3u);
-        if (roll < fill * min(tm * 1.3, 1.0)) {
+        if (roll < sprinkle * min(tm * 1.3, 1.0)) {
             switch mark_set {
                 case 1u: {
                     code = select(G_ZERO, G_ONE, hsh(c, 13u + u32(epoch)) < 0.5);
@@ -244,6 +283,6 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let ink = c_param(0u).rgb * c_param(0u).rgb;
     let hue = mid_rgb.rgb / max(max(mid_rgb.r, max(mid_rgb.g, mid_rgb.b)), 1e-3);
     let colour = mix(ink, hue, colorize) * bright;
-    let on = cov;
+    let on = cov * lift;
     return vec4<f32>(max(colour, vec3<f32>(0.0)) * on, on) * (mask * gain);
 }

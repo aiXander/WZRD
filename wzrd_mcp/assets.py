@@ -156,11 +156,13 @@ def resolve(asset: str, name: Optional[str] = None) -> str:
 
 
 def list_maps(name: Optional[str] = None) -> dict[str, dict]:
-    """The show's conditioning maps on disk: id -> {path, what} (catalog order)."""
-    from wzrd.conditioning import FOLDER, MAPS
+    """The show's conditioning maps on disk: id -> {path, what, index} (catalog order).
+    `index` is the catalog index: the value an effect's map-picker dial (`map`) takes."""
+    from wzrd.conditioning import CATALOG, FOLDER, MAPS
 
     folder = project.project_dir(name) / FOLDER
-    return {mid: {"path": str(folder / f"{mid}.png"), "what": what}
+    index = {e["id"]: e["index"] for e in CATALOG}
+    return {mid: {"path": str(folder / f"{mid}.png"), "what": what, "index": index[mid]}
             for mid, (what, _) in MAPS.items() if (folder / f"{mid}.png").is_file()}
 
 

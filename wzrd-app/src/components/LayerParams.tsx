@@ -15,10 +15,19 @@
 // authoring is what the scene *is*; pins are how you play it. A pin that came
 // over from the wall shows amber there too; moving the dial turns it into the scene value.
 
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { paramSet, type LegName, type PackInfo } from '../api/ipc';
 import { useTelemetryDemand } from '../api/telemetryDemand';
 import { editInDesign, pin, setModRange, setSceneParam } from '../state/actions';
+import {
+  MAP_CATALOG,
+  ensureMapThumb,
+  loadShowMaps,
+  mapAt,
+  useConditioningMaps,
+  useShowMaps,
+  type MapEntry,
+} from '../state/conditioningMaps';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
 import {
   inputsFor,
@@ -112,6 +121,12 @@ function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structu
       type: typeof v === 'string' ? 'color' : v && typeof v === 'object' && ('clip' in v || 'feed' in v) ? 'image' : 'float',
     }));
   const all = [...inputs, ...extras];
+  // The surface-map trio (effects-library.md): map + mode do nothing while the
+  // amount sits at 0, so they dim (still playable: set them up, then ride the amount).
+  const amount = all.find((i) => i.name === 'map_amount');
+  const mapIdle =
+    !!amount && !isDriver(layer.params?.map_amount) && (pins?.map_amount ?? sceneNumber(layer, amount)) <= 0;
+  const idle = (i: EffectInput) => mapIdle && (i.ui?.picks === 'map' || i.name === 'map_mode');
   return (
     <>
       {all.length === 0 && <div className="text-[11px] text-fg3 p-1">This effect has no controls.</div>}
@@ -136,8 +151,17 @@ function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structu
               )
             ) : input.type === 'color' ? (
               <ColorRow layer={layer} input={input} editable={structural} />
-            ) : input.ui?.options ? (
-              <OptionRow layer={layer} input={input} leg={leg} />
+            ) : input.ui?.picks === 'map' || input.ui?.options ? (
+              <div
+                className={idle(input) ? 'opacity-50 hover:opacity-80 transition-opacity' : undefined}
+                title={idle(input) ? 'Does nothing while Map Amount is 0' : undefined}
+              >
+                {input.ui?.picks === 'map' ? (
+                  <MapRow layer={layer} input={input} leg={leg} />
+                ) : (
+                  <OptionRow layer={layer} input={input} leg={leg} />
+                )}
+              </div>
             ) : (
               <ScalarRow layer={layer} input={input} leg={leg} />
             )}
@@ -197,8 +221,9 @@ export function OptionPicker({ input, value, onChange }: { input: EffectInput; v
   );
 }
 
-/** A mode dial (`ui.options`). Pins while playing, like the faders. */
-function OptionRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: LegName }) {
+/** A stepped dial's value + its write: Design writes the scene (dropping a pin that
+ *  came over from the wall), Live pins, like the faders. */
+function useSteppedDial(layer: Layer, input: EffectInput, leg: LegName): [number, (v: number) => void] {
   const pinned = useStore((s) => s.overrides[leg][layer.id]?.[input.name]);
   const set = (v: number) => {
     if (leg === 'design') {
@@ -208,7 +233,144 @@ function OptionRow({ layer, input, leg }: { layer: Layer; input: EffectInput; le
       pin(layer.id, input.name, v, leg);
     }
   };
-  return <OptionPicker input={input} value={Math.round(pinned ?? sceneNumber(layer, input))} onChange={set} />;
+  return [Math.round(pinned ?? sceneNumber(layer, input)), set];
+}
+
+/** A mode dial (`ui.options`). Pins while playing, like the faders. */
+function OptionRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: LegName }) {
+  const [value, set] = useSteppedDial(layer, input, leg);
+  return <OptionPicker input={input} value={value} onChange={set} />;
+}
+
+/** One map's thumbnail (made on first sight, `conditioningMaps.ts::ensureMapThumb`). */
+function MapThumb({ id, missing, w, h }: { id: string | null; missing?: boolean; w: number; h: number }) {
+  const thumb = useShowMaps((s) => (id ? s.thumbs[id] : undefined));
+  const [broken, setBroken] = useState<string | null>(null);
+  useEffect(() => {
+    if (id && !missing) ensureMapThumb(id);
+  }, [id, missing, thumb]);
+  const box = 'shrink-0 rounded-[3px] border border-line overflow-hidden bg-black';
+  if (!id || missing || !thumb || broken === thumb) {
+    return (
+      <span className={box + ' grid place-items-center text-[8px] text-fg4'} style={{ width: w, height: h }}>
+        {missing ? '—' : ''}
+      </span>
+    );
+  }
+  return (
+    <img
+      src={thumb}
+      className={box + ' object-cover'}
+      style={{ width: w, height: h }}
+      draggable={false}
+      onError={() => setBroken(thumb)}
+    />
+  );
+}
+
+/**
+ * `ui.picks: "map"`: a conditioning-map catalog index, picked from the open show's
+ * maps (thumbnail + name) instead of dragged. ‹ › and the arrow keys step through the
+ * maps the show has; the list stays open so clicking down it auditions each map.
+ * A held map the show lacks still shows, marked missing.
+ */
+function MapRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: LegName }) {
+  const [value, set] = useSteppedDial(layer, input, leg);
+  const maps = useConditioningMaps();
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const current = mapAt(value);
+  const have = maps.have ? new Set(maps.have) : null;
+  const usable = MAP_CATALOG.filter((m) => !have || have.has(m.id));
+  const lacks = (m: MapEntry | null) => !!m && !!have && !have.has(m.id);
+  // The list: the show's maps, plus the held one when the show lacks it.
+  const rows = current && lacks(current) ? [...usable, current].sort((a, b) => a.index - b.index) : usable;
+  const absent = have ? MAP_CATALOG.filter((m) => !have.has(m.id) && m !== current) : [];
+
+  const step = (dir: 1 | -1) => {
+    if (!usable.length) return;
+    const after = usable.filter((m) => (dir > 0 ? m.index > value : m.index < value));
+    const next = after.length ? (dir > 0 ? after[0] : after[after.length - 1]) : dir > 0 ? usable[0] : usable[usable.length - 1];
+    if (next.index !== value) set(next.index);
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    const k = e.key;
+    if (k === 'ArrowRight' || k === 'ArrowDown') step(1);
+    else if (k === 'ArrowLeft' || k === 'ArrowUp') step(-1);
+    else if (k === 'Enter' && menu) setMenu(null);
+    else return;
+    // Not the global ↑↓ layer select (state/shortcuts.ts).
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  const open = (el: HTMLElement) => {
+    setMenu((m) => (m ? null : el));
+    void loadShowMaps(maps.dir, useStore.getState().pack, true);
+  };
+
+  const name = current ? current.label : `Map ${value}`;
+  const arrow = 'shrink-0 w-5 h-6 rounded text-[11px] text-fg3 hover:text-fg hover:bg-panel2 disabled:opacity-30';
+  return (
+    <div className="flex items-center gap-2 h-[26px] min-w-0">
+      <span className="text-[11px] text-fg2 shrink-0 w-[72px] truncate">{prettify(input.name)}</span>
+      <div className="flex-1 min-w-0 flex items-center gap-0.5">
+        <button className={arrow} disabled={!usable.length} onClick={() => step(-1)} title="Previous map (←)">
+          ‹
+        </button>
+        <button
+          className={
+            'flex-1 min-w-0 flex items-center gap-1.5 h-[26px] pl-0.5 pr-1.5 rounded-[5px] border bg-panel2 text-left ' +
+            (menu ? 'border-line2' : 'border-line hover:border-line2')
+          }
+          onClick={(e) => open(e.currentTarget)}
+          onKeyDown={onKey}
+          title={current ? `${current.what}${lacks(current) ? ' (this show has no such map)' : ''}` : 'Not a map in the catalog'}
+        >
+          <MapThumb id={current?.id ?? null} missing={lacks(current)} w={36} h={20} />
+          <span className={'flex-1 truncate text-[11px] ' + (lacks(current) || !current ? 'text-fg3 line-through' : 'text-fg')}>
+            {name}
+          </span>
+          {lacks(current) && <span className="shrink-0 text-[9px] text-amber">missing</span>}
+          <span className="shrink-0 text-[9px] text-fg4">▾</span>
+        </button>
+        <button className={arrow} disabled={!usable.length} onClick={() => step(1)} title="Next map (→)">
+          ›
+        </button>
+      </div>
+      {menu && (
+        <Popover anchor={menu} width={232} onClose={() => setMenu(null)}>
+          <div className="flex flex-col py-1 max-h-[420px] overflow-auto" onKeyDown={onKey}>
+            {rows.length === 0 && (
+              <div className="px-2 py-1.5 text-[11px] text-fg3">This show has no conditioning maps yet: show setup makes them with the pack.</div>
+            )}
+            {rows.map((m) => {
+              const missing = lacks(m);
+              const on = m.index === value;
+              return (
+                <button
+                  key={m.id}
+                  className={
+                    'flex items-center gap-2 px-1.5 py-1 text-left text-[11px] border-l-2 ' +
+                    (on ? 'bg-panel2 border-design text-fg' : 'border-transparent text-fg2 hover:bg-panel2 hover:text-fg')
+                  }
+                  title={m.what + (missing ? ' (this show has no such map)' : '')}
+                  onClick={() => !missing && set(m.index)}
+                >
+                  <MapThumb id={m.id} missing={missing} w={48} h={27} />
+                  <span className={'flex-1 truncate ' + (missing ? 'line-through text-fg3' : '')}>{m.label}</span>
+                  {missing && <span className="text-[9px] text-amber">missing</span>}
+                </button>
+              );
+            })}
+            {absent.length > 0 && (
+              <div className="px-2 pt-1.5 pb-0.5 text-[10px] text-fg4 border-t border-line mt-1">
+                Not in this show: {absent.map((m) => m.label).join(', ')}
+              </div>
+            )}
+          </div>
+        </Popover>
+      )}
+    </div>
+  );
 }
 
 /**

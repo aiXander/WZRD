@@ -646,7 +646,7 @@ Rules an edit must keep:
 | `effect.remove {name}` | queued | Deletes `effects/<name>/` (name must be `[A-Za-z0-9_-]`). The registry **keeps the old definition resolvable until restart** (a scene still naming it keeps building, the live leg never goes dark) but drops it from the `effect.describe` catalog (`EffectRegistry::gone`, recomputed on every rescan from the folder names actually listed — not `Path::exists`, which a case-insensitive disk fools). |
 | `effect.rename {from, to}` | queued | Renames the folder (both names `[A-Za-z0-9_-]`; refuses a taken name, built-ins included; a case-only rename is allowed). Same keep-resolvable semantics as remove: the **caller** rewrites the design layers (the webview does it through `sceneCommit`); live is never rewritten — the UI refuses while live plays it. |
 | `effect.thumbnail {layer, width?}` | queued | The effect library's thumbnail: renders that **design** layer's passes alone (current params, last tick's uniforms) into a scratch composite (`PassPlan::render_layer_alone`), crops to the union of its scissors, JPEG (≤ 320 px default) → `effects/<effect>/preview.jpg` (tmp + rename; the watcher's echo is a no-op — mtimes cover only shader + descriptor). Raw light: no surface photo, masters or warp. Errors for an inline effect, a built-in, or a layer drawing nothing (muted / faded / picked out). One blocking readback on the render thread, like the probe thumbnail (`probe::read_jpeg`, shared). |
-| `effect.describe {name?}` | queued | §5.5 — input descriptors (type, default, `min`/`max`/`step`/`unit`/`widget`) + `bounds` (§2.4) + `memory` (the effect defines `fn update`, §2.4), `memory_shape` (steps + scale), `slots` (`fn tick`), `prepare` (`fn prepare`) + the descriptor's `description` for one effect, or the whole catalog (built-ins included) when `name` is omitted. |
+| `effect.describe {name?}` | queued | §5.5 — input descriptors (type, default, `min`/`max`/`step`/`unit`/`widget`) + `bounds` (§2.4) + `memory` (the effect defines `fn update`, §2.4), `memory_shape` (steps + scale), `slots` (`fn tick`), `prepare` (`fn prepare`) + the descriptor's `description`, `brief` and `audio` (passed through, never read by the engine) for one effect, or the whole catalog (built-ins included) when `name` is omitted. |
 | `wgsl.validate {source}` | inline | naga diagnostics remapped to user-source lines (drives Monaco squiggles). |
 | `feed.cue {name, id, dir, layers}` | queued | §2.11. Compile new shaders and open clips off-thread, build the plan; `dir` is what relative clip paths resolve against. The reply waits for all that: `{ok, name, id, warnings, ms}`. A clip that won't open is a `warnings` entry; a bad selector, effect or shader is an error and the feed is untouched. A newer cue on the feed answers the older one with an error. |
 | `feed.go {name, id, fade_s?, quantize?}` | queued | §2.11. Swap in the cued piece: `quantize` `"bar"` (default) or `"now"`, `fade_s` defaulting to the clip-fade master. `id: null` clears (KILL: `fade_s: 0, quantize: "now"`); `id` is required, leaving it out is an error, not a clear. `{ok, state: pending\|now\|playing}`, `playing` = that id already plays and isn't cued (a retry). A newer go replaces a waiting one. An id that isn't cued is an error. |
@@ -1021,6 +1021,11 @@ touching it:
     every catalog map at texel centres, region distance, an index naming another pack,
     a live landing without rebuild), `pack_depth_map_reaches_sample_depth`,
     `surface_photos_blend_at_matched_brightness` and `frame_state_layout_matches_wgsl`.
+  - **`conditioning_field(map, uv, blur)`** reads any catalog map as one 0..1 field, for a
+    map index that arrives on a dial (the library's surface-map trio, effects-library.md):
+    colour-coded maps fold to a scalar there (`edges_direction` → strength above its indigo
+    floor, `depth_normals` → relief `sqrt(8·(1 − n.z))`, `regions_color` → luma). A new
+    colour-coded map needs its fold added there, or it reads as its red channel.
   - **Traps.** The catalog file `library/conditioning_maps.json` is the only list of
     maps (render-core `include_str!`s it; indices are frozen, append-only): a map added
     in Python without a catalog entry never reaches a shader. `region_sdf` counts like
@@ -1395,7 +1400,7 @@ splice + `scene.load`), `effects` (`effect.describe`/`effect.upsert`),
 read (`get_scene_context {scope?, depth, ids?, since_rev?}` — unscoped
 digest is the orient call; `full` requires a scope; single-effect full depth
 includes WGSL via `effect.describe {name}`), facet-bound writes
-(`upsert_layer`/`remove_layer` as read-splice-CAS, `upsert_effect` —
+(`upsert_layer`/`set_params`/`remove_layer` as read-splice-CAS, `upsert_effect` —
 which naga-validates before writing — and `set_groups`/`set_labels`). Looking
 is the hub's `view_media` (`layer:`/`effect:`/`design` refs render offscreen
 with `--still`, §2.12), so no agent tool subscribes to `preview`. `effect.remove`, `wgsl.validate` and whole-scene
@@ -2116,9 +2121,13 @@ channel is on-change. A pin stops the driver, as on a leg.
 layer with `update` the moments are reached by running every frame from 0 at a fixed 1/60
 s (the transport is seeked per frame, so `dt` is the step whatever the speed master; the
 settle frames before a snapshot don't move it, so they run no update). Paced by its own GPU
-time, at most 2 ms of GPU per 16.7 ms of wall clock (`SIM_GPU_SHARE`, from the timestamps;
-the 60 fps cap until they read back, and for good without `TIMESTAMP_QUERY`): a ½-res 10 s
-film takes a second or two. Warns past 60 s simulated, and when simulated frames drew a
+time to at most half the GPU (`SIM_GPU_SHARE`, from the timestamps; the 60 fps cap until
+they read back, and for good without `TIMESTAMP_QUERY`), on running totals (`SimPacer`):
+it sleeps only when ahead, in chunks. Per-frame sleeps at a small share are a trap on Apple:
+the idle GPU clocks down, each frame reads ≈ 2.5× its cost, the sleeps grow and oversleep,
+and a 10 s film took ≈ 15 s. Films looped beside a paced `layers-heavy` left its
+frame-interval p95 unchanged even unthrottled, so the share only guards a pathologically
+heavy effect. A ½-res 10 s film takes ≈ 3 s, 1.4 s of it engine boot. Warns past 60 s simulated, and when simulated frames drew a
 clip off its playhead. **Diagnosis (K14, the hub's film verdict):** `blew up` = a value at
 the ±65 000 clamp or a NaN/Inf (marked there); `dies` = all 0 at the end; `grows` = the last
 2 s mean beats every earlier 2 s window by 10 % (a clip's wobble under a steady memory

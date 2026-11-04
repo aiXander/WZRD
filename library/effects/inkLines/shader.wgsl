@@ -5,6 +5,11 @@
 // soft threshold on S. Because it reads two blurs, per-frame noise that makes
 // a Sobel crawl mostly cancels: the scale (`radius`) picks which forms get a
 // line. Two 8-tap rings and the centre stand in for the Gaussians.
+// Surface (`map`, `map_mode`, `map_amount`), one read only while the fader is
+// up: Mask / Reveal gate the lines; Trace inks the map's own lines (the wall's
+// drawing: lineart, edges, region outlines) in the `ink` colour where the clip
+// gives light, lit in modes 0 and 2, cut as black ink in the woodcut; Detail draws more of the clip's
+// lines where the map is bright and fewer where it is dark.
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -38,6 +43,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let mode = round(f_param(4u));
     let colorize = clamp(f_param(5u), 0.0, 1.0);
     let gain = f_param(6u);
+    let map_mode = round(f_param(8u));
+    let amount = clamp(f_param(9u), 0.0, 1.0);
 
     var cs = RING_COS;
     var sn = RING_SIN;
@@ -60,7 +67,25 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     a2 /= 8.0;
     let g1 = mix(l0, a1, 0.7);
     let g2 = mix(a1, a2, 0.75);
-    let dog = g1 - g2;
+    var dog = g1 - g2;
+
+    // Surface: one read while the fader is up.
+    var lift = 1.0;     // Mask / Reveal
+    var drawn = 0.0;    // Trace: the map's lines
+    if (amount > 0.0) {
+        let id = u32(f_param(7u));
+        if (map_mode < 1.5) {
+            let f = conditioning_field(id, uv, radius / max(state.resolution.y, 1.0));
+            lift = select(mix(1.0, f, amount), smoothstep(amount - 0.1, amount, f), map_mode > 0.5);
+        } else if (map_mode < 2.5) {
+            drawn = amount * smoothstep(0.15, 0.6, conditioning_field(id, uv, 1.0 / max(state.resolution.y, 1.0)))
+                  * smoothstep(0.0, 0.14, g2);    // lit by the clip: black stays black
+        } else {
+            // Detail: the edge response ×0.35 off the field … ×2.8 on it
+            let f = conditioning_field(id, uv, 4.0 * radius / max(state.resolution.y, 1.0));
+            dog = dog * exp2(amount * (2.0 * f - 1.0) * 1.5);
+        }
+    }
     let s = g1 + sharpen * dog;
     // T(u) = 1 for u >= eps, else 1 + tanh(phi (u - eps)): the paper's soft threshold
     let paper = select(1.0 + tanh(softness * (s - threshold)), 1.0, s >= threshold);
@@ -77,5 +102,17 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
     let ink = c_param(0u).rgb;
     let colour = mix(hue_of(body / 9.0), ink * ink, colorize);
+    if (amount > 0.0) {
+        var rgb = colour * light;
+        var a = light;
+        if (mode > 0.5 && mode < 1.5) {
+            rgb = rgb * (1.0 - drawn);              // woodcut: the wall's lines cut as ink
+            a = a * (1.0 - drawn);
+        } else {
+            rgb = max(rgb, ink * ink * drawn);      // lit lines: the wall's lines in ink
+            a = max(a, drawn);
+        }
+        return vec4<f32>(rgb, a) * (mask * gain * lift);
+    }
     return vec4<f32>(colour * light, light) * (mask * gain);
 }

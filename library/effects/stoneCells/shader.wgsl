@@ -22,6 +22,13 @@
 //
 // Output of the bake: (cell id 0..1, inset: 0 on the cell's border → 1 a cell deep,
 // the wall's line strength at the pixel, 1).
+//
+// Surface (f_param 8–10, the map trio; read in `effect()`, never in the bake, which
+// must stay a pure function of the wall): Mask / Reveal light the cells by the picked
+// map; Delay shifts each hit's timing by the map (read broad, about a cell wide), so
+// a hit sweeps across the wall along it: from each region's rim to its heart on
+// `regions_distance`, front to back on depth; Tint colours the cells from `tint` on
+// the map's dark to `tint2` on its white.
 
 const CELL: f32 = 0.07;     // cell spacing, canvas heights
 const STEPS: i32 = 10;      // line samples between a pixel and a seed
@@ -135,6 +142,15 @@ fn prepare(uv: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(id, inset, wall_line(uv), 1.0);
 }
 
+// ── The surface-map trio: f_param 8 map (catalog index), 9 mode, 10 amount ──
+const M_MASK: u32 = 0u;
+const M_REVEAL: u32 = 1u;
+const M_DELAY: u32 = 2u;
+const M_TINT: u32 = 3u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(8u) + 0.5), uv, blur);
+}
+
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let density = clamp(f_param(0u), 0.0, 1.0);
     let rate = max(f_param(1u), 0.0);
@@ -155,6 +171,13 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     }
     let id = cell.r;
     let inset = cell.g;
+    // The map: one read in every mode, none at amount 0.
+    let sm_mode = u32(f_param(9u) + 0.5);
+    let sm_amt = clamp(f_param(10u), 0.0, 1.0);
+    var sm_f = 1.0;
+    if (sm_amt > 0.0) {
+        sm_f = sm_field(uv, select(0.004, 0.035, sm_mode == M_DELAY || sm_mode == M_TINT));
+    }
 
     // Hits on the beat grid. A lying-down audience: never more than 2.5 changes a
     // second, by halving the rate (so it stays on the grid), as strobeGate does.
@@ -167,7 +190,10 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         r = r * 0.5;
     }
     let beats = state.time * bpm / 60.0;
-    let t = beats * r;
+    var t = beats * r;
+    if (sm_amt > 0.0 && sm_mode == M_DELAY) {
+        t -= sm_f * sm_amt;
+    }
     let hit = floor(t);
     let ph = t - hit;
     // Which cells this hit lights, and the one before (still fading out of its tail).
@@ -181,7 +207,16 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let fill = smoothstep(0.0, 0.18, inset) * (0.55 + 0.45 * inset);
     let border = 1.0 - smoothstep(0.02, 0.12, inset);
     let shape = mix(fill, border, outline);
-    let col = mix(tint, tint2, step(1.0 - spread, fract(id * 7.31)));
-    let i = clamp(level * shape * gain, 0.0, 1.0);
+    var col = mix(tint, tint2, step(1.0 - spread, fract(id * 7.31)));
+    var i = clamp(level * shape * gain, 0.0, 1.0);
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_MASK) {
+            i *= mix(1.0, sm_f, sm_amt);
+        } else if (sm_mode == M_REVEAL) {
+            i *= smoothstep(sm_amt - 0.1, sm_amt, sm_f);
+        } else if (sm_mode == M_TINT) {
+            col = mix(col, mix(tint, tint2, smoothstep(0.1, 0.9, sm_f)), sm_amt);
+        }
+    }
     return vec4<f32>(col * i, i) * mask;
 }

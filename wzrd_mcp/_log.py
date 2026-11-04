@@ -270,6 +270,9 @@ def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg
                 if job:
                     jobs.finish(job, ok=False, error=str(exc))
                 log_error(fn.__name__, exc, t0)
+                from . import feedback  # a crash is a bug: into the agent feedback inbox
+
+                await asyncio.to_thread(feedback.record_crash, fn.__name__, client_args, exc)
                 raise ToolError(str(exc)) from exc
             finally:
                 if job:

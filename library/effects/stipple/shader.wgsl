@@ -9,6 +9,11 @@
 // image drawn in stars), 2 short strokes laid along the image's contours
 // (hatching). Tone 0 gives no mark at all, so black stays black. `twinkle`
 // breathes each point on its own slow phase: never a global flicker.
+// Surface (`map`, `map_mode`, `map_amount`), one read only while the fader is
+// up: Mask / Reveal gate the marks; Density thins the points where the map is
+// dark (each point shrinks away at its own threshold, so the fader never pops);
+// Flow reads `surface_flow` instead: dots stretch into dashes, stars and
+// strokes turn to run along the wall's grain (mortar, planks, carvings).
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -54,6 +59,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let flare = max(f_param(7u), 0.0);
     let colour = clamp(f_param(8u), 0.0, 1.0);
     let gain = f_param(9u);
+    let map_mode = round(f_param(11u));
+    let amount = clamp(f_param(12u), 0.0, 1.0);
 
     let res = max(state.resolution.xy, vec2<f32>(1.0));
     let p = uv * res / size;                 // in cells
@@ -73,7 +80,38 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // contour tangent for strokes, from the four ring taps
     let l1 = dot(c1, w); let l2 = dot(c2, w); let l3 = dot(c3, w); let l4 = dot(c4, w);
     let g = vec2<f32>((l1 + l3) - (l2 + l4), (l1 + l2) - (l3 + l4));
-    let tang = select(vec2<f32>(1.0, 0.0), normalize(vec2<f32>(-g.y, g.x)), dot(g, g) > 1e-10);
+    var tang = select(vec2<f32>(1.0, 0.0), normalize(vec2<f32>(-g.y, g.x)), dot(g, g) > 1e-10);
+
+    // Surface: one read while the fader is up.
+    var lift = 1.0;                      // Mask / Reveal
+    var thin = 1.0;                      // Density: the share of points kept
+    var ax = vec2<f32>(1.0, 0.0);        // Flow: the mark frame's long axis
+    var stretch = 1.0;                   // Flow: dots drawn this many times longer
+    let density = amount > 0.0 && map_mode > 1.5 && map_mode < 2.5;
+    let flow = amount > 0.0 && map_mode > 2.5;
+    if (amount > 0.0) {
+        if (map_mode < 2.5) {
+            let f = conditioning_field(u32(f_param(10u)), uv, select(1.0, 2.0, density) * size / res.y);
+            if (density) {
+                thin = mix(1.0, f, amount);
+            } else {
+                lift = select(mix(1.0, f, amount), smoothstep(amount - 0.1, amount, f), map_mode > 0.5);
+            }
+        } else {
+            let fl = surface_flow(uv, 2.0 * size / res.y);
+            let w = amount * smoothstep(0.05, 0.35, fl.z);
+            var fd = vec2<f32>(fl.x * res.x, fl.y * res.y);
+            fd = select(vec2<f32>(1.0, 0.0), normalize(fd), dot(fd, fd) > 1e-12);
+            // strokes: turn the contour tangent toward the grain (the grain's sign is arbitrary)
+            let tf = select(-fd, fd, dot(fd, tang) >= 0.0);
+            tang = normalize(mix(tang, tf, w) + vec2<f32>(1e-5, 0.0));
+            // dots and stars: a frame turned to the grain, folded to the nearest quarter turn
+            var q4 = select(fd, vec2<f32>(fd.y, -fd.x), abs(fd.y) > abs(fd.x));
+            q4 = select(q4, -q4, q4.x < 0.0);
+            ax = normalize(mix(vec2<f32>(1.0, 0.0), q4, w));
+            stretch = 1.0 + 1.4 * w;
+        }
+    }
 
     let aa = 1.0 / size;                     // a projector pixel, in cells
     let t = state.time % 3600.0;
@@ -84,10 +122,20 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
             let cell = base + vec2<f32>(f32(i), f32(j));
             let h = hash32(cell);
             let pt = cell + 0.5 + (h.xy - 0.5) * jitter;
-            let d = p - pt;
+            var d = p - pt;
             // each point breathes on its own slow phase (0.15–0.45 Hz)
             let tw = 1.0 - twinkle * (0.5 + 0.5 * sin(t * TAU * (0.15 + 0.3 * h.z) + h.x * TAU));
-            let v = tone * tw;
+            var v = tone * tw;
+            if (density) {
+                // each point leaves at its own threshold, shrinking: never a pop
+                let k = fract(h.x * 7.31 + h.y * 3.17);
+                v *= clamp((thin * 1.2 - k) / 0.2, 0.0, 1.0);
+            }
+            if (flow && mark < 1.5) {
+                d = vec2<f32>(dot(d, ax), dot(d, vec2<f32>(-ax.y, ax.x)));
+                // a dash of about the dot's area, kept inside the 3×3 search
+                if (mark < 0.5) { d = d * vec2<f32>(1.0 / stretch, sqrt(stretch)); }
+            }
             var m = 0.0;
             if (mark < 0.5) {
                 // dot: area tracks tone; biased so v 0 is no dot
@@ -124,6 +172,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let tint = c_param(0u).rgb;
     let hue = mix(tint * tint, hue_of(rgb), colour);
     // dots carry the image by area; keep a little of its level so darks recede
-    let col = max(hue * light * (0.35 + 0.65 * tone), vec3<f32>(0.0));
+    var col = max(hue * light * (0.35 + 0.65 * tone), vec3<f32>(0.0));
+    if (amount > 0.0) { col *= lift; }
     return vec4<f32>(col, min(max(col.r, max(col.g, col.b)), 1.0)) * (mask * gain);
 }

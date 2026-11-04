@@ -13,6 +13,11 @@
 //   - Torch flicker: the clip's dimmer light (what the source casts on stone)
 //     breathes on a slow multi-sine, the bright core barely, so the wall seems
 //     lit by a flame. Smooth, ≤ ±35 %, never a hard flash.
+// `rise` is integrated: riding it speeds the plume up, never jumps the lattice.
+// Surface (f_param 12–14, the map trio): Mask by the picked map; Spawn lets the map's
+// white shed particles of its own (embers rise off the wall's lines, fireflies gather
+// on them, in the ember / firefly colour), no clip light needed; Density thins the
+// particles on the map's black and fills them in on its white.
 
 fn fx_in(uv: vec2<f32>) -> vec4<f32> {
     return sample_image(uv);
@@ -43,24 +48,35 @@ fn bright(c: vec4<f32>) -> f32 {
 
 // One particle layer. `p` is in pixels, `s` the cell size, `k` the layer.
 // Returns premultiplied light.
+// ── The surface-map trio: f_param 12 map (catalog index), 13 mode, 14 amount ──
+const M_MASK: u32 = 0u;
+const M_SPAWN: u32 = 1u;
+const M_DENSITY: u32 = 2u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(12u) + 0.5), uv, blur);
+}
+
 fn particles(p: vec2<f32>, s: f32, k: f32, mode: u32, rise: f32, life: f32,
-             thr: f32, size: f32, tint: vec3<f32>, res: vec2<f32>) -> vec3<f32> {
+             thr: f32, size: f32, tint: vec3<f32>, res: vec2<f32>, sm_mode: u32, sm_amt: f32) -> vec3<f32> {
     let t = state.time % 3600.0;
     let rising = mode != 1u;
     // Rise: the whole lattice drifts up (y-down pixels), each column at its own speed.
+    // ∫ rise dt (descriptor `integrate`) for the drift: riding `rise` never jumps it.
     let col_h = hash3(vec3<f32>(floor(p.x / s), k * 31.0, 7.0));
     let v = select(0.0, rise * (0.6 + 0.8 * col_h.x) * (0.7 + 0.3 * k), rising);
-    let q = vec2<f32>(p.x, p.y + v * t);
+    let vt = select(0.0, i_param(4u) * (0.6 + 0.8 * col_h.x) * (0.7 + 0.3 * k), rising);
+    let q = vec2<f32>(p.x, p.y + vt);
     let cell = floor(q / s);
     let h = hash3(vec3<f32>(cell, k * 17.0 + 3.0));
     let h2 = hash3(vec3<f32>(cell, k * 17.0 + 9.0));
-    // Sparse: only some cells hold a particle.
-    if (h2.z > 0.7) { return vec3<f32>(0.0); }
+    // Sparse: only some cells hold a particle (Density: up to nearly all, decided below).
+    let density = sm_amt > 0.0 && sm_mode == M_DENSITY;
+    if (h2.z > select(0.7, 0.98, density)) { return vec3<f32>(0.0); }
     let ph = h.z * 6.2831853;
     // Wander within the cell (amplitude keeps the particle inside it).
     let wob = vec2<f32>(sin(t * (0.7 + h2.x) + ph), cos(t * (0.9 + h2.y) + ph * 1.3)) * 0.12;
     let centre_q = (cell + vec2<f32>(0.5) + (h.xy - 0.5) * 0.26 + wob) * s;
-    let centre_p = vec2<f32>(centre_q.x, centre_q.y - v * t);
+    let centre_p = vec2<f32>(centre_q.x, centre_q.y - vt);
     let d = length(p - centre_p);
     // Kept under an eighth of the cell, so a disc never crosses into the next one.
     let r = min(size * (0.6 + 0.8 * h2.x) * (0.8 + 0.25 * k), 0.12 * s);
@@ -69,6 +85,8 @@ fn particles(p: vec2<f32>, s: f32, k: f32, mode: u32, rise: f32, life: f32,
     var energy = 0.0;
     var heat = 1.0;
     var src = vec4<f32>(0.0);
+    var at = centre_p;       // where it reads its light: its birth point, or where it hovers
+    var life_k = 1.0;        // its envelope (age or blink), apart from the light
     if (rising) {
         // Each particle cycles through a life; it is born at a fixed point and
         // reads the light there (so a plume rises from wherever the light is now).
@@ -76,16 +94,30 @@ fn particles(p: vec2<f32>, s: f32, k: f32, mode: u32, rise: f32, life: f32,
         let cyc = (t + h.y * period) / period;
         let age = fract(cyc);
         let birth = centre_p + vec2<f32>(0.0, v * age * period);
+        at = birth;
         src = tap(birth / res);
         let b = bright(src);
-        energy = smoothstep(thr, thr + 0.25, b) * pow(1.0 - age, 1.3) * smoothstep(0.0, 0.05, age);
+        life_k = pow(1.0 - age, 1.3) * smoothstep(0.0, 0.05, age);
+        energy = smoothstep(thr, thr + 0.25, b) * life_k;
         heat = 1.0 - age;
     } else {
         // Hover: a slow blink, each fly its own phase and rate.
         src = tap(centre_p / res);
         let b = bright(src);
         let blink = pow(max(sin(t * (0.8 + 1.2 * h.x) + ph), 0.0), 3.0);
+        life_k = blink;
         energy = smoothstep(thr * 0.5, thr * 0.5 + 0.3, b) * blink;
+    }
+    // The map, read once per particle where it reads its light (≤ 3 reads a pixel).
+    var wall = 0.0;
+    if (sm_amt > 0.0 && sm_mode != M_MASK) {
+        let fb = sm_field(at / res, 0.003);
+        if (sm_mode == M_DENSITY) {
+            if (h2.z > 0.7 * mix(1.0, 1.4 * fb, sm_amt)) { return vec3<f32>(0.0); }
+        } else {
+            wall = smoothstep(0.15, 0.6, fb) * sm_amt * life_k;
+            energy = max(energy, wall);
+        }
     }
     if (energy <= 0.0) { return vec3<f32>(0.0); }
     // Per-particle twinkle, own phase: never in step across the wall.
@@ -95,7 +127,11 @@ fn particles(p: vec2<f32>, s: f32, k: f32, mode: u32, rise: f32, life: f32,
     let shape = exp(-x * x * 2.2) + 1.5 * exp(-x * x * 14.0);
     // Colour: the light it was born from, pulled toward the tint; embers cool
     // from white-gold to red as they age.
-    let hue = mix(sqrt(max(src.rgb / max(src.a, 1e-4), vec3<f32>(0.0))), sqrt(tint), 0.6);
+    var hue = mix(sqrt(max(src.rgb / max(src.a, 1e-4), vec3<f32>(0.0))), sqrt(tint), 0.6);
+    if (sm_amt > 0.0) {
+        // Spawned off the wall: no clip light to borrow, so the tint itself.
+        hue = mix(hue, sqrt(tint), clamp(wall / max(energy, 1e-4), 0.0, 1.0));
+    }
     var col = hue * hue;
     if (rising) {
         let cool = vec3<f32>(1.0, 0.35 + 0.65 * heat, 0.15 + 0.85 * heat * heat);
@@ -125,6 +161,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let p = uv * res;
     let c = fx_in(uv);
     let b = bright(c);
+    let sm_mode = u32(f_param(13u) + 0.5);
+    let sm_amt = clamp(f_param(14u), 0.0, 1.0);
 
     // Torch flicker: three incommensurate sines plus a per-region phase, the
     // dim cast light moves most, the source itself least.
@@ -159,13 +197,13 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         var sp = vec3<f32>(0.0);
         if (mode == 2u) {
             // Swarm: embers in the two near layers, fireflies in the far one.
-            sp += particles(p, cell, 0.0, 0u, rise, life, threshold, size, tint, res);
-            sp += particles(p, cell * 1.7, 1.0, 0u, rise, life, threshold, size, tint, res);
-            sp += particles(p, cell * 2.9, 2.0, 1u, rise, life, threshold, size, fly, res);
+            sp += particles(p, cell, 0.0, 0u, rise, life, threshold, size, tint, res, sm_mode, sm_amt);
+            sp += particles(p, cell * 1.7, 1.0, 0u, rise, life, threshold, size, tint, res, sm_mode, sm_amt);
+            sp += particles(p, cell * 2.9, 2.0, 1u, rise, life, threshold, size, fly, res, sm_mode, sm_amt);
         } else {
-            sp += particles(p, cell, 0.0, mode, rise, life, threshold, size, ember, res);
-            sp += particles(p, cell * 1.7, 1.0, mode, rise, life, threshold, size, ember, res);
-            sp += particles(p, cell * 2.9, 2.0, mode, rise, life, threshold, size, ember, res);
+            sp += particles(p, cell, 0.0, mode, rise, life, threshold, size, ember, res, sm_mode, sm_amt);
+            sp += particles(p, cell * 1.7, 1.0, mode, rise, life, threshold, size, ember, res, sm_mode, sm_amt);
+            sp += particles(p, cell * 2.9, 2.0, mode, rise, life, threshold, size, ember, res, sm_mode, sm_amt);
         }
         col += sp * sparks;
     }
@@ -174,5 +212,9 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     col = max(col, vec3<f32>(0.0));
     col = col / (1.0 + 0.25 * max(col - vec3<f32>(1.0), vec3<f32>(0.0)));
     let a = clamp(max(c.a * base, max(col.r, max(col.g, col.b))), 0.0, 1.0);
-    return vec4<f32>(col, a) * (mask * gain);
+    var out = vec4<f32>(col, a) * (mask * gain);
+    if (sm_amt > 0.0 && sm_mode == M_MASK) {
+        out *= mix(1.0, sm_field(uv, 0.002), sm_amt);
+    }
+    return out;
 }

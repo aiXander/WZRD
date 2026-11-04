@@ -1,6 +1,7 @@
 {
+  "brief": "The clip's brightness smoulders as embers in cracked coal",
   "name": "ember",
-  "description": "Smouldering charcoal / embers / lava: the clip's brightness becomes heat on a fixed cracked-coal texture. Dim parts glow only in the cracks, bright parts burn through whole lumps; lumps breathe on their own and hot specks flare. Every clip comes out as the same fire material.",
+  "description": "Smouldering charcoal / embers / lava: the clip's brightness becomes heat on a fixed cracked-coal texture. Dim parts glow only in the cracks, bright parts burn through whole lumps; lumps breathe on their own and hot specks flare. Every clip comes out as the same fire material. Surface map: mask by a wall map, Heat (the map sets the temperature), Delay (breathing rolls across the map's contours), Seams (the wall's lines crack open and smoulder where the clip is warm).",
   "audio": "heat (audio.band low, range ~[0.8, 1.6])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -10,9 +11,12 @@
     {"name": "cracks", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01},
     {"name": "crack_width", "type": "float", "default": 1, "min": 0, "max": 3, "step": 0.01},
     {"name": "breathe", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
-    {"name": "rate", "type": "float", "default": 0.25, "min": 0, "max": 2, "step": 0.01, "unit": "Hz"},
+    {"name": "rate", "type": "float", "default": 0.25, "min": 0, "max": 2, "step": 0.01, "unit": "Hz", "integrate": true},
     {"name": "specks", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
     {"name": "colour", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Heat", "Delay", "Seams"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

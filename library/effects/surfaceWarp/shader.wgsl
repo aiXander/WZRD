@@ -391,7 +391,9 @@ fn grade(c: vec3<f32>, gain: f32) -> vec3<f32> {
     return max(c, vec3<f32>(0.0)) * gain;
 }
 
-fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+// The whole effect. `delay` (cycles) offsets the motion's phase, `drive` scales
+// the travel: 0 and 1 without a surface map (`effect` below).
+fn warped(uv: vec2<f32>, mask: f32, delay: f32, drive: f32) -> vec4<f32> {
     let warp = i32(f_param(0u) + 0.5);
     let amount = f_param(1u);
     let scale = max(f_param(2u), 0.05);
@@ -416,7 +418,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let smooth_r = f_param(22u);
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
-    let pl = play_signal(mode, speed, i_param(9u), band, decay);
+    var pl = play_signal(mode, speed, i_param(9u), band, decay);
+    pl.phi += TAU * delay;
 
     // The frame the warp lives in: the canvas when several regions move as one
     // surface (so the field runs continuously across their borders), else its region.
@@ -441,6 +444,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (real_depth) {
         raw = depth_parallax(uv, parallax_view(pl, n) * amount * 1.5 * pl.env, aspect, focus, near, far, smooth_r);
     }
+
+    raw *= drive;
 
     // Pin: travel fades out toward the frame's edge, so the outline stays attached.
     var hold = 1.0;
@@ -489,4 +494,26 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let peak = max(max(out.r, out.g), out.b);
     let final_c = out / max(1.0, peak);
     return vec4<f32>(final_c, min(peak, 1.0)) * mask;
+}
+
+// Surface (`map`, `map_mode`, `map_amount`): one broad read of the picked map. Mask
+// gates the light by it; Amount scales the travel by it (× 0 on black … × 2 on white:
+// only the wall's lines, pale stone or region centres move); Delay offsets the
+// motion's phase by up to one cycle, so it travels across the map's contours (in
+// depth order on `depth_contours`, inward on `regions_distance`). The branch is on
+// a dial, uniform, so `warped`'s derivatives stay legal.
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    let map_mode = round(f_param(30u));
+    let map_amt = clamp(f_param(31u), 0.0, 1.0);
+    if (map_amt > 0.0) {
+        let f = conditioning_field(u32(f_param(29u) + 0.5), uv, 0.006);
+        if (map_mode < 0.5) {
+            return warped(uv, mask * mix(1.0, f, map_amt), 0.0, 1.0);
+        }
+        if (map_mode < 1.5) {
+            return warped(uv, mask, 0.0, mix(1.0, 2.0 * f, map_amt));
+        }
+        return warped(uv, mask, f * map_amt, 1.0);
+    }
+    return warped(uv, mask, 0.0, 1.0);
 }

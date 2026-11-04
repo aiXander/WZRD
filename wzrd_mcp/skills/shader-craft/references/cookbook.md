@@ -354,6 +354,28 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 }
 ```
 
+### inset-sweep
+
+Every region drawn as contour rings of its own shape, and a front running from the rim
+to the heart once a bar: the wall sets the delay (`Delay` in the surface-map trio's
+words). `region_inset` keeps it region-bound, so it costs no canvas shading. Note the
+derivative taken before the mask early-out. 0.67 ms for seven regions on `fey`.
+
+```wgsl
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    let inset = region_inset(uv);                   // 0 at the edge → 1 deepest
+    let rings = inset * 10.0;
+    let w = max(fwidth(rings), 1e-4);               // derivatives before the early-out
+    if (mask <= 0.0) { return vec4<f32>(0.0); }
+    let d = 0.5 - abs(fract(rings) - 0.5);          // distance to the nearest ring
+    let line = 1.0 - smoothstep(0.0, 1.0, d / (w * 1.5));
+    let ph = fract(state.bar_phase - 0.8 * inset);  // rim first, heart last
+    let front = exp(-ph * 6.0);                     // sharp front, a tail behind it
+    let i = line * (0.03 + front * (0.7 + 0.3 * state.onset_low));
+    return out(oklch(0.82, 0.12, 0.8 + floor(rings) * 0.3) * i, mask);
+}
+```
+
 ### grain-flow
 
 Streaks travelling along the wall's grain, only on its lines (more edge here than

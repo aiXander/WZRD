@@ -1,11 +1,15 @@
 {
+  "brief": "Big square pixels or round LED dots",
   "name": "pixelate",
-  "description": "Big square pixels anchored on the clip box; dot rounds them into LED dots with dark gaps.",
+  "description": "Big square pixels anchored on the clip box; dot rounds them into LED dots with dark gaps. Surface: mask or reveal the blocks by a wall map (the wall's lines drawn in blocks), or Detail: a quadtree that splits blocks fine on the wall's carvings and lines, coarse on plain stone.",
   "audio": "size (audio.band low, range ~[8, 40])",
   "inputs": [
-    { "name": "image", "type": "image" },
-    { "name": "size", "type": "float", "default": 14, "min": 2, "max": 128, "step": 1, "unit": "px" },
-    { "name": "dot", "type": "float", "default": 0.0, "min": 0, "max": 1, "step": 0.01 },
-    { "name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01 }
+    {"name": "image", "type": "image"},
+    {"name": "size", "type": "float", "default": 14, "min": 2, "max": 128, "step": 1, "unit": "px"},
+    {"name": "dot", "type": "float", "default": 0.0, "min": 0, "max": 1, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Detail"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

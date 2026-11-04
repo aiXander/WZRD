@@ -9,6 +9,9 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     host: false,
+    // The conditioning-map catalog is compiled in from the repo's library/
+    // (state/conditioningMaps.ts), outside this package root.
+    fs: { allow: ['.', '../library/conditioning_maps.json'] },
     // The engine rewrites scene/session/alignment sidecars, the app writes
     // looks, the MCP drops clips into generated/ — none of that is source;
     // don't full-reload on it.

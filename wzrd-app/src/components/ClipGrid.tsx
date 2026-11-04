@@ -471,7 +471,7 @@ function AddGenerator({ row }: { row: string }) {
     .sort((a, b) => (catalog[a].kind === catalog[b].kind ? displayName(a).localeCompare(displayName(b)) : catalog[a].kind === 'user' ? -1 : 1));
   const items: MenuItem[] = [
     { heading: 'Add a generator' },
-    ...names.map((n) => ({ label: displayName(n), title: catalog[n].description, onClick: () => void addGenerator(n, row) })),
+    ...names.map((n) => ({ label: displayName(n), title: [catalog[n].brief, catalog[n].description].filter(Boolean).join('\n\n'), onClick: () => void addGenerator(n, row) })),
   ];
   return (
     <>

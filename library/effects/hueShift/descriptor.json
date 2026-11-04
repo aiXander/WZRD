@@ -1,12 +1,16 @@
 {
+  "brief": "Rotates and cycles the clip's hues, sets saturation",
   "name": "hueShift",
-  "description": "Rotates the clip's hues (offset + slow cycle per bar) and sets saturation; black stays black.",
+  "description": "Rotates the clip's hues (offset + slow cycle per bar) and sets saturation; black stays black. Surface map: mask or reveal by the wall, a different hue per region or shape, or saturation the wall sets (grey off its features).",
   "audio": "shift (audio.band mid, range ~[0, 0.3])",
   "inputs": [
     { "name": "image", "type": "image" },
     { "name": "shift", "type": "float", "default": 0.0, "min": 0, "max": 1, "step": 0.005, "unit": "turns" },
-    { "name": "speed", "type": "float", "default": 0.0625, "min": -1, "max": 1, "step": 0.005, "unit": "turns/bar" },
+    { "name": "speed", "type": "float", "default": 0.0625, "min": -1, "max": 1, "step": 0.005, "unit": "turns/bar", "integrate": { "clock": "bars", "wrap": 1 } },
     { "name": "saturation", "type": "float", "default": 1.2, "min": 0, "max": 2.5, "step": 0.01 },
-    { "name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01 }
+    { "name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01 },
+    {"name": "map", "type": "float", "default": 6, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Tint", "Saturate"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

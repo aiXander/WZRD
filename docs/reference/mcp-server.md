@@ -26,6 +26,18 @@ persona, workflow and prompt formulas now live in the skills.
 
 Why a job map rather than a skills index: Claude Code defers MCP tool schemas (tool search), so the model sees only the bare tool **names** until it loads one — the map is what tells it which tool and skill a job needs. Every agent-visible tool and every skill must appear in `_JOB_MAP` (boot warns on stderr, `test.py mcp` fails); a skill name it doesn't know is a boot failure.
 
+**The engine read is the exception: rich on purpose.** Xander prefers tokens over round trips here.
+`get_scene_context()` (orient) carries the whole effect library at catalog depth (`engine_tools.py`
+`_render_effect_digest`: the operator's picker sections, each effect's `brief`, every dial with
+range, choices and default, ~5.5k tokens for ~65 effects), plus the full spec of the effects the
+design plays now. One read is enough to pick and set any effect. Prose (`description`, `audio`) waits for
+`ids=[…]`, and WGSL for `ids` + `depth="full"`, which refuses without ids (the whole library's
+source is ~140k tokens). The in-use specs ride only with the `layers` scope, so a crowd Maker's
+`scope=["effects"]` read gets the library without the operator's design. Dial-only edits go through
+`set_params` (merge into one layer's params, names checked, the operator's mixer holds reported), not a
+full `upsert_layer`. Add a cheaper search rung only if the library outgrows one read. Pinned by
+`test.py engine_reads`.
+
 Tool descriptions carry only the **contract** (args, ranges, traps, cost) and
 point at a skill for craft ("load skill `image-prompting` before writing a
 prompt"). Recipes, use-case lists and prompt formulas belong in skills, never
@@ -50,7 +62,7 @@ one source (`skill_catalog.py` scans, `skill_tools.py` serves):
   Claude Code lists them as `/mcp__wzrd__<name>`. They only tell the agent
   to load the skill and start.
 
-Current skills: `shader-craft` (guide: what makes a WGSL effect slow here, what makes projected light look rich; API stays in `live-engine`; + `references/cookbook.md`, whose WGSL blocks must compile on the engine's naga, so re-check when wgpu moves); workflows `run-sheet` (gig S1, from a show the operator set
+Current skills: `shader-craft` (guide: what makes a WGSL effect slow here, what makes projected light look rich; API stays in `live-engine`; + `references/cookbook.md` and `references/state.md` (memory, sims, slots, bakes), whose WGSL blocks must compile on the engine's naga: `gpu.rs::cookbook_blocks_compile` checks both, so re-run it when wgpu moves); workflows `run-sheet` (gig S1, from a show the operator set
 up in the app's wizard: `show_info` → clip library from recipes per region →
 show checklist; the entry point for a venue day, delegating to the others),
 `projection-story` (the old Mastra agent's keyframe → video → loop flow),
@@ -246,7 +258,8 @@ what}]`, indices frozen and append-only, a retired map keeps its index): render-
 reads ids + lines from it and keeps only the functions, so a new map is a catalog
 entry + a function (`test.py conditioning` checks both ways, and that skills
 `shader-craft` / `textureflow` share one map table covering it). `show_info` → `maps`
-lists the ones on disk. No pins: the file name is the name,
+lists the ones on disk, each with its catalog `index` (the value an effect's `map` dial
+takes, so an agent can set the surface-map trio on a layer). No pins: the file name is the name,
 and **`map:<id>`** expands exactly like `asset:` (same `expand_args`, so top-level
 and list args only: a path nested in a dict, e.g. `upsert_layer`'s
 `image.clip`, must be the absolute path). The hub remakes the whole set from the
@@ -759,6 +772,22 @@ D16: the default is what a Finder-launched app sees). Code:
   and args — a demo look, not venue-tuned); `projects/` held no real
   `texture_flow` sidecars to seed from on 2026-10-12.
 
+## Agent feedback
+
+One growing markdown inbox the stack gets fixed from: `~/WZRD/agent-feedback.md`
+(`WZRD_FEEDBACK_FILE` moves it; `test.py` points it at a temp file). It sits
+outside the repo so every worktree and every client (the hub, `--stdio`, crowd
+agents) writes the same file, and agents need no filesystem access: they call
+`report_feedback(kind, summary, details, tools?)`, which stamps the time, show
+and MCP client. The instructions' preamble tells agents to report the moment
+something goes wrong or is unclear. `logged_tool` also appends a `crash` entry
+(args + traceback tail) for every non-`ToolError` exception, so bugs land even
+when the agent doesn't report; refusals (`ToolError`) don't, being the
+expected path. Appends only: the triage pass (repo skill
+`.claude/skills/agent-feedback`) renames the inbox before reading it, records
+an outcome per entry in `agent-feedback.archive.md`, and that archive is how a
+returning issue shows up as a regression.
+
 ## File map
 
 | File | Role |
@@ -785,6 +814,7 @@ D16: the default is what a Finder-launched app sees). Code:
 | `recipe_tools.py` | style recipe library: `list_recipes`, `save_recipe`, `apply_recipe` (the `texture_flow(recipe=)` merge) |
 | `tf_spec.py`, `textureflow_spec.json` | TextureFlow's published arg spec: cache → committed snapshot, background refresh from the app's `spec()`, the generated `texture_flow` params/docs, unknown-arg checks — [textureflow.md](textureflow.md) |
 | `textureflow_local.py`, `tf_queue.py`, `tf_eta.py`, `tf_eta_3090_samples.json` | TextureFlow's desktop client (wire contract v1 + the additive queue routes), the render queue (Modal lane, local view, moves, SSH start, re-adoption, progress) and the stage-time ETA model + its 3090 priors — [textureflow.md](textureflow.md) |
+| `feedback.py` | the agent feedback inbox: `report_feedback`, `record_crash` (called from `_log.py`) |
 | `local_tools.py` | `capture_camera_snapshot` (off by default) |
 | `file_io.py`, `auth.py`, `modal_app.py`, `upload.py` | input resolution; parked cloud path |
 

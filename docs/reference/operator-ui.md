@@ -128,6 +128,17 @@ The inspector's effect cards (`components/EffectPicker.tsx`; state + disk in `st
 - **Delete acts on the folder** (`effect.remove`, render-engine.md §2.3 RPC table). It refuses while the **live** leg or a design layer uses the effect (toast names the layers). Its slots in other shows read "shader gone".
 - **Thumbnails:** `effects/<name>/preview.jpg` (same file the global effects library ships), read as data URLs by `effect_thumbs`. "Update thumbnail" = `effect.thumbnail` on the selected layer if it shows that effect, else the first design layer that does. `useAutoThumbs()` (mounted in Design) captures one automatically 1.5 s after a design layer first shows a thumbnail-less project effect — i.e. at the defaults `switchEffect` sets, or the agent's params — once per effect per session.
 
+## Map picker: a dial that picks a conditioning map (2026-11-04)
+
+A dial with `ui.picks: "map"` (the `map` dial of every effect's surface-map trio, [effects-library.md](effects-library.md)) renders in the inspector as a picker, not a fader (`LayerParams.tsx::MapRow`). Its value is a catalog index into `library/conditioning_maps.json`.
+
+- **Closed:** ‹ [thumbnail + short name ▾] ›. ‹ › and the arrow keys (while the control or the open list has focus) step through the maps the show has, in catalog order, wrapping; the keys stop propagation so ↑↓ don't select layers. **No mouse wheel**, like the faders (the wheel scrolls the panel). The list stays open on a click, so clicking down it auditions each map; Esc / outside click closes it. Writes go through `useSteppedDial`, shared with `OptionRow`: Design writes the scene, Live pins.
+- **Data** (`state/conditioningMaps.ts`): the catalog is **compiled in** (imported JSON, as the engine `include_str!`s it), so app and engine agree on every index; short labels live in its `LABELS` table (a new catalog id shows its prettified id until one is added); `what` is the tooltip. Which maps the show has: `<project.dir>/conditioning/maps.json`, fetched through `hub.ts::mediaUrl` (asset protocol in the shell, the devport's `/file` in a browser seat). Thumbnails: each `<id>.png` shrunk once to a 128 px data URL, cached per show.
+- **Missing:** a held map the show lacks (the default `surface_mask` on a show built before it existed, depth maps without depth) still shows, struck through and marked "missing"; the list's footer names the catalog maps the show doesn't have. maps.json unreadable (403, no shell): the whole catalog is offered, thumbnails that fail stay blank.
+- **Refresh:** on a show or pack change, and maps.json is re-read each time the list opens (the hub rewrites it when a depth map lands). Trap: PNGs remade in place with an identical maps.json keep their old thumbnails until the pack reloads; there is no file watcher on purpose.
+- **Dimmed** (`Dials`): `map` and `map_mode` at half opacity while `map_amount` is 0 and not modulated (they do nothing then); still playable.
+- `vite.config.ts` `server.fs.allow` lists `../library/conditioning_maps.json`, or the dev server refuses the import from outside the package root (a build doesn't care).
+
 ## Projects + engine restart (gig A1)
 
 A **project** is a folder with a `scene.json` under the projects root

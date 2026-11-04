@@ -4,6 +4,10 @@
 // brightest, and a kick sends a ripple out from the region's centre that bends the
 // net as it passes. One continuous body of water across every region (canvas space).
 // Audio: `ripple` (rings on the low-band onset; 0 = none).
+// Surface (f_param 7–9, the map trio): Mask / Reveal light by the picked map; Warp
+// refracts the water round the map's shapes (the net bends along its slope, as light
+// through a lens of the wall's relief); Focus sharpens the net to thin cores on the
+// map's white and blurs it to a soft glow on its dark (depth of field on a depth map).
 
 const TAU: f32 = 6.2831853;
 
@@ -81,6 +85,23 @@ fn lines(e: f32, w: f32) -> f32 {
     return core + glow;
 }
 
+// ── The surface-map trio: f_param 7 map (catalog index), 8 mode, 9 amount ──
+const M_MASK: u32 = 0u;
+const M_REVEAL: u32 = 1u;
+const M_WARP: u32 = 2u;
+const M_FOCUS: u32 = 3u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(7u) + 0.5), uv, blur);
+}
+// The field's rise over `e` canvas heights rightward and downward (one-sided, three
+// reads at blur `e`), and the field itself in z.
+fn sm_slope(uv: vec2<f32>, e: f32) -> vec3<f32> {
+    let f0 = sm_field(uv, e);
+    let fx = sm_field(uv + vec2<f32>(e * state.resolution.y / max(state.resolution.x, 1.0), 0.0), e);
+    let fy = sm_field(uv + vec2<f32>(0.0, e), e);
+    return vec3<f32>(fx - f0, fy - f0, f0);
+}
+
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
     let scale = f_param(0u);
@@ -89,9 +110,21 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let hue = f_param(4u);
     let ripple = f_param(5u);
     let gain = f_param(6u);
+    let sm_mode = u32(f_param(8u) + 0.5);
+    let sm_amt = clamp(f_param(9u), 0.0, 1.0);
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
-    let a = vec2<f32>(uv.x * aspect, uv.y);
+    var a = vec2<f32>(uv.x * aspect, uv.y);
+    // The map: one read (Mask, Reveal, Focus) or three (Warp's slope), none at amount 0.
+    var sm_f = 1.0;
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_WARP) {
+            let sl = sm_slope(uv, 0.03);
+            a -= sl.xy * (0.16 * sm_amt);
+        } else {
+            sm_f = sm_field(uv, select(0.006, 0.015, sm_mode == M_FOCUS));
+        }
+    }
     // Orbits and turbulence phases all run at whole multiples of t: a 2π·64 wrap never jumps.
     // ∫ speed dt (descriptor `integrate`): riding `speed` bends the water, never jumps it.
     let phase = i_param(1u);
@@ -108,7 +141,13 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
     let cells = scale * 4.5;                       // cells across the canvas height
     let px = cells / max(state.resolution.y, 1.0); // one projector pixel, in cells
-    let w = 1.4 * px + 0.025;
+    var w = 1.4 * px + 0.025;
+    var focus_k = 1.0;
+    if (sm_amt > 0.0 && sm_mode == M_FOCUS) {
+        // White: a thin core; dark: a wide glow (dimmed after the tone map below).
+        focus_k = mix(1.0, 0.5 + 2.5 * (1.0 - sm_f), sm_amt);
+        w *= focus_k;
+    }
     // A gentle, broad warp: the surface swells; it doesn't crumple the net.
     let base = (a + bend) * 1.8;
     let p = (a + bend) * cells + (turbulence(base, t) - base) * 1.3;
@@ -134,6 +173,16 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
             + oklch(0.60, 0.13, hue + 0.45) * e_far
             + oklch(0.55, 0.10, hue + 0.2) * haze;
     col = vec3<f32>(1.0) - exp(-col);
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_MASK) {
+            col *= mix(1.0, sm_f, sm_amt);
+        } else if (sm_mode == M_REVEAL) {
+            col *= smoothstep(sm_amt - 0.1, sm_amt, sm_f);
+        } else if (sm_mode == M_FOCUS) {
+            // About the same light: the wide glow dimmer, the thin core hotter.
+            col *= min(inverseSqrt(focus_k), 1.25);
+        }
+    }
     col = dither(max(col, vec3<f32>(0.0)), uv) * mask * gain;
     return vec4<f32>(col, clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0));
 }

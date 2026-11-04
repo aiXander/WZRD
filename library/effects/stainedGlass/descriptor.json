@@ -1,6 +1,7 @@
 {
+  "brief": "Stained-glass panes coloured by the clip",
   "audio": "lead (audio.band high, range ~[1.5, 6])",
-  "description": "Voronoi panes: each cell one flat colour from the clip, unlit lead lines between them, lit from the pane's middle. Few cells turn any mush into a graphic.",
+  "description": "Voronoi panes: each cell one flat colour from the clip, unlit lead lines between them, lit from the pane's middle. Few cells turn any mush into a graphic. Surface: the wall's map masks or reveals whole panes, or tints each pane's hue by it (every region its own glass).",
   "inputs": [
     {
       "name": "image",
@@ -49,6 +50,10 @@
     },
     {
       "default": 0.25,
+      "integrate": {
+        "clock": "seconds",
+        "wrap": 628.3185307179587
+      },
       "max": 2,
       "min": 0,
       "name": "drift",
@@ -60,6 +65,41 @@
       "max": 2,
       "min": 0,
       "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 6,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Tint"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
       "step": 0.01,
       "type": "float"
     }

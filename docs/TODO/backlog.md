@@ -29,22 +29,11 @@ Promote an item into a real plan if it grows past a few hours.
 What the shader-memory plan (surface reads, memory, sim steps, slots, `fn prepare`
 bakes; contracts in [render-engine.md](../reference/render-engine.md) §2.4) left open.
 
-- **Awaiting Xander's call: the memory film's pacing.** The 10 s verdict film that
-  `upsert_effect` runs for a memory effect takes ≈ 15–18 s of wall time (2.7 s boot).
-  `still.rs::sim_frame` sleeps so the film uses ≤ 12 % of the GPU (`SIM_GPU_SHARE`), and an
-  Apple GPU kept that idle clocks down, inflating each frame's measured time, so the sleep
-  grows too (likely; unverified). 5 s isn't a drop-in: `diagnose` calls a memory `grows`
-  when its last 2 s beat every earlier 2 s window by 10 %, and a slow decay is still
-  filling at 5 s. Options: (a) keep 10 s, fix the pacing (no throttle when no output is
-  live, or pace by the bench's measured cost) — recommended; (b) 5 s with `diagnose`
-  judging against the layer's own `decay` time constant.
-- **Awaiting Xander's call: two Phase 4 cost targets missed by a hair.** (1) P2 said a
-  bake tile is ≤ 2 ms GPU; a serial-loop `prepare` has a ≈ 1.3 ms per-tile floor (one
-  pixel's latency) and an idle 60 Hz GPU clocks down, so heavy bakes' tiles read p95
-  2–3.7 ms; live's frame-interval p95 is unchanged (bench `prepare-tiles`). (2) The `tick`
-  pass reads p50 ≈ 0.05 ms, p95 0.06–0.09 ms against "under 0.05 ms", and costs the frame
-  ≈ +0.1 ms per slots layer (half of it a gap at the pass boundary). Batching every
-  layer's ticks into one texture is the lever if many slots layers ever matter.
+- **Slots cost, deferred (Xander: later, if needed).** The `tick` pass reads p50 ≈ 0.05 ms,
+  p95 0.06–0.09 ms (target was "under 0.05 ms") and costs the frame ≈ +0.1 ms per slots
+  layer, half of it a gap at the pass boundary (bench `slots`). Fine for a few layers. If a
+  show ever stacks many slots layers: batch every layer's ticks into one pass over one
+  shared slots texture.
 - **SDF slots are never freed** (`surface.rs`, `sdf_slots`). Every distinct shape an engine
   ever requested keeps its atlas slice; past 256, new shapes stay unlanded and
   `region_sdf` reads +1 ("deep inside") with only a log warning (≈ 135 MB at 1376×768).
@@ -66,6 +55,31 @@ bakes; contracts in [render-engine.md](../reference/render-engine.md) §2.4) lef
 - **On a real wall, at the next venue:** `@wall`'s thresholds (tuned on photos);
   `inkBleed`'s grain-following (subtle on photos); `reactionDiffusion`, `orbiters`,
   `stoneCells`.
+
+## Effects: the surface-map trio (2026-11-04 sweep)
+
+Every library effect got `map` / `map_mode` / `map_amount` (effects-library.md, "Authoring
+conventions"). What the sweep left:
+
+- **`noisePath` renders black in the engine on `fey`**, at default dials and at HEAD before
+  the sweep (`render-core --still`, `lit` 0 % at 1/3/6 s), while `fx_still` shows its strands.
+  Unexplained: find out whether it's this wall or the effect.
+- **Weak modes, judged on stills:** Reveal on a line map hides almost everything by ½ (the
+  rule hides the field's dark parts first; it's for broad maps); `oilPaint` Size/Flow,
+  `neon` Tint, `aura` Delay and the Warp modes of `noisePath`/`orbiters` are subtle;
+  `lightTrails` Flow creases where `regions_distance`'s slope flips; `stoneCells` Delay cuts
+  cells along the wavefront (`effect()` doesn't know a cell's centre); `glyphs` Decode can
+  still jump when `speed` is ridden past its cap. Judge them on the wall before tuning.
+- **Four modes light where the clip is black** on purpose (the wall's lines are the source):
+  `aura` Source, `fireflies` Spawn, `neon` Shape, `rays` Source. Mask stays at floor 0.
+- **Ideas held back** (each needs memory, a bake or a tick, which cost every frame or can't
+  read a dial-picked map): a per-show bake of every map's gradient so Warp/Follow/Flow cost
+  one read; chalk/glyphs/asciiWorld marks that persist and fade (memory + `decay`); inkBleed
+  seeded from the wall's lines; heat/gradientMap thermal afterglow; stoneCells cell centres
+  in its bake (whole cells in Delay); stainedGlass seeds along region outlines; a blue-noise
+  bake for stipple Density; reactionDiffusion advected along `surface_flow`.
+- **Map thumbnails go stale** when maps are rebuilt in place with an unchanged
+  `maps.json`, until the pack reloads (`state/conditioningMaps.ts`).
 
 ## Clips
 

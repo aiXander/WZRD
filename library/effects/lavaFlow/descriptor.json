@@ -1,0 +1,28 @@
+{
+  "brief": "Flowing marbled filaments: lava lamp, smoke, molten veins",
+  "name": "lavaFlow",
+  "description": "Generator: flowing marbled filaments on black, like lava-lamp contours, smoke or molten veins. An iterated cosine domain warp read as glowing contour lines; styles Contours (thin luminous lines), Liquid (soft filled bands with dark gaps), Marble (fine veins). Palettes Mono, Lava (black-red-orange-white), Ocean, Aurora, Rainbow, Custom. Surface: the filaments follow the wall's grain (mortar, planks, carvings) and its relief draws topographic contour lines; the surface-map trio masks, reveals, warps or delays them. Kicks send a bright ring out from the region's centre. Lava lamp, magma, marble, smoke, oil, psychedelic, liquid lines, topographic.",
+  "audio": "amplitude (audio.band low, range ~[0.45, 0.85]: the lava boils). Built in, scaled by react: the low band swells the big folds, kicks send a ring of brighter contours out from the region's centre, the high band thins the lines",
+  "inputs": [
+    {"name": "style", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Contours", "Liquid", "Marble"], "section": "Look"}},
+    {"name": "iterations", "type": "float", "default": 8, "min": 1, "max": 12, "step": 0.01},
+    {"name": "amplitude", "type": "float", "default": 0.6, "min": 0, "max": 1.2, "step": 0.01},
+    {"name": "freq_x", "type": "float", "default": 2.5, "min": 0.5, "max": 4, "step": 0.01},
+    {"name": "freq_y", "type": "float", "default": 1.5, "min": 0.5, "max": 4, "step": 0.01},
+    {"name": "scale", "type": "float", "default": 1, "min": 0.25, "max": 4, "step": 0.01, "ui": {"curve": 2}},
+    {"name": "speed", "type": "float", "default": 0.5, "min": 0, "max": 3, "step": 0.01, "integrate": {"clock": "seconds", "wrap": 62.831853}, "ui": {"section": "Motion"}},
+    {"name": "frame", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Region", "Canvas"]}},
+    {"name": "line_width", "type": "float", "default": 1, "min": 0.2, "max": 3, "step": 0.01, "ui": {"section": "Lines"}},
+    {"name": "line_count", "type": "float", "default": 2, "min": 0.25, "max": 4, "step": 0.01},
+    {"name": "palette", "type": "float", "default": 1, "min": 0, "max": 5, "step": 1, "ui": {"options": ["Mono", "Lava", "Ocean", "Aurora", "Rainbow", "Custom"], "section": "Colour"}},
+    {"name": "tint", "type": "color", "default": "#ffc58a", "ui": {"show_when": {"palette": [0, 5]}}},
+    {"name": "color_b", "type": "color", "default": "#3f7bff", "ui": {"show_when": {"palette": [5]}}},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "grain", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Wall"}},
+    {"name": "relief", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01},
+    {"name": "react", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Audio"}},
+    {"name": "map", "type": "float", "default": 3, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp", "Delay"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ]
+}

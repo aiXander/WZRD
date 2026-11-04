@@ -4,6 +4,10 @@
 // Voronoi by true edge distance (two 3×3 passes). Each pane reads the clip round
 // its seed once, so everything inside a pane is one colour and clip noise only
 // breathes the pane. Lead is plain absence of light.
+// Surface (`map`, `map_mode`, `map_amount`): one map read per pane, at its
+// seed, only while the fader is up, so whole panes answer the wall: Mask dims
+// them, Reveal puts the panes on the map's dark parts out first, Tint turns
+// each pane's hue by the map (on regions_color every region its own glass).
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -42,13 +46,16 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let saturation = f_param(4u);
     let drift = f_param(5u);
     let gain = f_param(6u);
+    let map_mode = round(f_param(8u));
+    let amount = clamp(f_param(9u), 0.0, 1.0);
 
     let res = max(state.resolution.xy, vec2<f32>(1.0));
     let to_cell = cells / res.y;
     let x = uv * res * to_cell;
     let n = floor(x);
     let f = x - n;
-    let t = (state.time * drift) % 628.318;
+    // `drift` is integrated (radians so far, wrapped at 100 turns): riding it never jumps.
+    let t = i_param(5u);
 
     var m = vec2<f32>(0.0);
     var seed = vec2<f32>(0.0);
@@ -80,5 +87,18 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
     let edge_px = edge / to_cell;
     col *= smoothstep(lead * 0.5 - 0.7, lead * 0.5 + 0.7, edge_px);
+    if (amount > 0.0) {
+        // Surface: one read at the pane's seed, a quarter pane wide.
+        let f = conditioning_field(u32(f_param(7u)), clamp(seed_uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.25 / cells);
+        if (map_mode < 1.5) {
+            col *= select(mix(1.0, f, amount), smoothstep(amount - 0.1, amount, f), map_mode > 0.5);
+        } else {
+            // Tint: turn the pane's colour about the grey axis, up to a full turn
+            let a = amount * f * TAU;
+            let k = vec3<f32>(0.57735027);
+            col = max(col * cos(a) + cross(k, col) * sin(a) + k * dot(k, col) * (1.0 - cos(a)), vec3<f32>(0.0));
+        }
+        return vec4<f32>(col, max(col.r, max(col.g, col.b))) * (mask * gain);
+    }
     return vec4<f32>(col, max(col.r, max(col.g, col.b))) * (mask * gain);
 }

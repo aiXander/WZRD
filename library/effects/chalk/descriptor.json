@@ -1,6 +1,7 @@
 {
+  "brief": "Chalk on a blackboard: grainy outlines and hand-drawn hatching",
   "name": "chalk",
-  "description": "Chalk or pastel on a blackboard: outlines as firm grainy strokes, tone as up to three families of wobbly hand-drawn hatching, every stroke broken by chalk dust. White chalk, the clip's colours faded to pastel, or two coloured chalks. boil re-draws it a few times a second like animated chalk. Drawing, sketch, hand-drawn, pencil, crayon, blackboard.",
+  "description": "Chalk or pastel on a blackboard: outlines as firm grainy strokes, tone as up to three families of wobbly hand-drawn hatching, every stroke broken by chalk dust. White chalk, the clip's colours faded to pastel, or two coloured chalks. boil re-draws it a few times a second like animated chalk. Drawing, sketch, hand-drawn, pencil, crayon, blackboard. Surface: the wall's map masks or reveals the chalk, Trace draws the wall's own lines in chalk, Shade hatches the wall's tones (the building drawn on itself).",
   "audio": "hatch (audio.band mid, range ~[0.6, 1.4])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -12,12 +13,15 @@
     {"name": "blacks", "type": "float", "default": 0.08, "min": 0, "max": 0.5, "step": 0.01},
     {"name": "wobble", "type": "float", "default": 0.6, "min": 0, "max": 2, "step": 0.01},
     {"name": "grain", "type": "float", "default": 0.7, "min": 0, "max": 1, "step": 0.01},
-    {"name": "boil", "type": "float", "default": 0, "min": 0, "max": 12, "step": 1, "unit": "fps"},
+    {"name": "boil", "type": "float", "default": 0, "min": 0, "max": 12, "step": 1, "unit": "fps", "integrate": {"clock": "seconds", "wrap": 7200}},
     {"name": "colour", "type": "float", "default": 1, "min": 0, "max": 2, "step": 1, "ui": {"options": ["White", "Pastel", "Two chalks"]}},
     {"name": "saturation", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01, "ui": {"show_when": {"colour": [1]}}},
     {"name": "angle", "type": "float", "default": 0.13, "min": 0, "max": 1, "step": 0.01, "unit": "turns"},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
     {"name": "chalkA", "type": "color", "default": "#f2eee4"},
-    {"name": "chalkB", "type": "color", "default": "#7fb8ff"}
+    {"name": "chalkB", "type": "color", "default": "#7fb8ff"},
+    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Trace", "Shade"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

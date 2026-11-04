@@ -21,6 +21,12 @@
 // Decode (cells scramble then settle each cycle) or Type (cells appear in reading
 // order, hold, then erase in the same order).
 // Bitmaps are u32s, bit (x + 5 y), drawn as ASCII art and packed by a script.
+// Surface (`map`, `map_mode`, `map_amount`): one map read per cell, at its
+// centre, only while the fader is up. Mask / Reveal gate whole glyphs; Delay
+// puts the map into every clock (churn re-rolls, Rain, Decode, Type) so they
+// sweep across the wall in the map's order instead of at random (Type writes
+// the map's brightest cells first); Ink picks the glyph by the map's tone
+// while the clip still lights it: the wall's own picture written in type.
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -123,6 +129,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let colorize = clamp(f_param(14u), 0.0, 1.0);
     let accent = clamp(f_param(15u), 0.0, 1.0);
     let gain = f_param(16u);
+    let map_mode = round(f_param(18u));
+    let map_amt = clamp(f_param(19u), 0.0, 1.0);    // `amount` is the motion's own dial
 
     let res = max(state.resolution.xy, vec2<f32>(1.0));
     let origin = round((box_lo() + box_hi()) * 0.5 * res);
@@ -167,12 +175,27 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         let trust = smoothstep(2.0, 10.0, lit_n);
         v = mix(v, 0.1 + 0.9 * below / max(lit_n, 1.0), equalize * trust);
     }
-    let band = u32(clamp(floor(v * 10.0), 1.0, 9.0));
+    // Surface: one read at the cell's centre while the fader is up.
+    var lift = 1.0;     // Mask / Reveal
+    var delay = -1.0;   // Delay: the field as a phase (≥ 0 only in Delay)
+    var vi = v;         // Ink: the tone the glyph is picked by
+    if (map_amt > 0.0) {
+        let field = conditioning_field(u32(f_param(17u)), centre, 0.5 * cell_px / res.y);
+        if (map_mode < 1.5) {
+            lift = select(mix(1.0, field, map_amt), smoothstep(map_amt - 0.1, map_amt, field), map_mode > 0.5);
+        } else if (map_mode < 2.5) {
+            delay = field;
+        } else {
+            vi = mix(v, 0.1 + 0.9 * field, map_amt);
+        }
+    }
+    let band = u32(clamp(floor(vi * 10.0), 1.0, 9.0));
     let n = glyph_count(gset);
 
     // Churn: each cell re-rolls its random choices `churn` times per bar, on its own phase.
-    let bars = state.time * state.bpm / 240.0;
-    let cphase = bars * churn + rnd(cell, 0.0, 9.0);
+    // `churn` and `speed` are integrated in bars (i_param), so riding them never jumps.
+    var cphase = i_param(7u) + rnd(cell, 0.0, 9.0);
+    if (delay >= 0.0) { cphase = i_param(7u) + mix(rnd(cell, 0.0, 9.0), delay, map_amt); }
     let epoch = floor(cphase);
     let since_s = fract(cphase) / max(churn * state.bpm / 240.0, 1e-4);   // seconds since the re-roll
     var glint = select(0.0, exp(-since_s * 10.0), churn > 0.0);          // glint after a re-roll
@@ -203,7 +226,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         // a big set shows all its characters and stays as calm as a 9-step ramp.
         // `entropy` spreads the level pick up to ±2.25 levels.
         let spread = (rnd(cell, epoch, 13.0) - 0.5) * entropy * 4.5;
-        let lv = u32(clamp(floor((v - 0.1) / 0.9 * 9.0 + spread), 0.0, 8.0));
+        let lv = u32(clamp(floor((vi - 0.1) / 0.9 * 9.0 + spread), 0.0, 8.0));
         let lo = lv * n / 9u;
         let w = max((lv + 1u) * n / 9u - lo, 1u);
         idx = min(lo + min(u32(rnd(cell, epoch, 14.0) * f32(w)), w - 1u), n - 1u);
@@ -222,7 +245,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         let col = vec2<f32>(cell.x, -7.0);
         let trail_len = max(amount * rows, 1.0);
         let travel = rows + trail_len;
-        let pace = bars * speed * (0.6 + 0.8 * rnd(col, 0.0, 4.0));
+        var pace = i_param(9u) * (0.6 + 0.8 * rnd(col, 0.0, 4.0));
+        if (delay >= 0.0) { pace = pace - delay * map_amt; }    // drops break along the map
         var trail = 0.0;
         var head = 0.0;
         for (var k = 0; k < 2; k++) {
@@ -238,7 +262,9 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     } else if (motion == 2u) {
         // Decode: each cycle every cell scrambles, then settles at its own moment. Every
         // cell turning accent at once is a whole-wall flash: at most 2 cycles a second.
-        let cyc = bars * min(speed, 480.0 / max(state.bpm, 1.0));
+        // (above the cap the integral is scaled down: a fast ride there may jump, the cap holds)
+        var cyc = i_param(9u) * min(1.0, 480.0 / max(state.bpm, 1.0) / max(speed, 1e-4));
+        if (delay >= 0.0) { cyc = cyc - delay * map_amt; }      // cells settle in the map's order
         if (fract(cyc) < amount * rnd(cell, floor(cyc), 7.0)) {
             idx = rnd_glyph(cell, fast, 6.0, n);
             glint = 1.0;
@@ -247,9 +273,10 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         // Type: reading order on, hold (`amount`), then erase in the same order.
         let cols = ceil(res.x / cell_px) + 1.0;
         let n = rows * cols;
-        let ord = ((cell.y - grid_tl.y) * cols + (cell.x - grid_tl.x) + 0.5) / n;
+        var ord = ((cell.y - grid_tl.y) * cols + (cell.x - grid_tl.x) + 0.5) / n;
+        if (delay >= 0.0) { ord = mix(ord, 1.0 - delay, map_amt); }   // the map's brightest first
         let span = 1.0 + 2.0 * amount;
-        let h = fract(bars * speed) * (1.0 + span);
+        let h = fract(i_param(9u)) * (1.0 + span);
         let ahead = h - ord;
         lit = select(0.0, 1.0, ahead > 0.0 && ahead < span);
         glint = max(glint, clamp(1.0 - ahead * n / 3.0, 0.0, 1.0) * lit);   // the cursor
@@ -292,5 +319,6 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let acc = c_param(1u).rgb;
     let base = mix(hue_of(rgb), tint * tint, colorize) * level;
     let colour = mix(base, acc * acc * (0.6 + 0.4 * v), accent * glint);
+    if (map_amt > 0.0) { return vec4<f32>(colour * on, on) * (mask * gain * lift); }
     return vec4<f32>(colour * on, on) * (mask * gain);
 }

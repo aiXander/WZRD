@@ -64,6 +64,23 @@ fn star_layer(r: f32, ang: f32, sectors: f32, t: f32, salt: f32, stretch: f32, p
     return c * bright;
 }
 
+// ── The surface-map trio: f_param 9 map (catalog index), 10 mode, 11 amount ──
+const M_MASK: u32 = 0u;
+const M_REVEAL: u32 = 1u;
+const M_WARP: u32 = 2u;
+const M_DELAY: u32 = 3u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(9u) + 0.5), uv, blur);
+}
+// The field's rise over `e` canvas heights rightward and downward (one-sided, three
+// reads at blur `e`), and the field itself in z.
+fn sm_slope(uv: vec2<f32>, e: f32) -> vec3<f32> {
+    let f0 = sm_field(uv, e);
+    let fx = sm_field(uv + vec2<f32>(e * state.resolution.y / max(state.resolution.x, 1.0), 0.0), e);
+    let fy = sm_field(uv + vec2<f32>(0.0, e), e);
+    return vec3<f32>(fx - f0, fy - f0, f0);
+}
+
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
     let density = f_param(0u);
@@ -75,15 +92,31 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let tint = f_param(6u);
     let audio = f_param(7u);
     let gain = f_param(8u);
+    let sm_mode = u32(f_param(10u) + 0.5);
+    let sm_amt = clamp(f_param(11u), 0.0, 1.0);
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
     let b = region_bbox();
     let centre = region_centroid() + vec2<f32>(ox * (b.z - b.x), oy * (b.w - b.y));
-    let d = (uv - centre) * vec2<f32>(aspect, 1.0);
+    var d = (uv - centre) * vec2<f32>(aspect, 1.0);
+    // ∫ speed dt (descriptor `integrate`): riding `speed` never jumps the flight.
+    var t = (i_param(1u) * 0.35) % 4096.0;
+    // The map: one read (Mask, Reveal, Delay) or three (Warp's slope), none at amount 0.
+    var sm_f = 1.0;
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_WARP) {
+            let sl = sm_slope(uv, 0.03);
+            d -= sl.xy * (0.12 * sm_amt);
+        } else {
+            sm_f = sm_field(uv, select(0.004, 0.02, sm_mode == M_DELAY));
+            if (sm_mode == M_DELAY) {
+                t += sm_f * 0.5 * sm_amt;
+            }
+        }
+    }
     let r = length(d);
     let ang = atan2(d.y, d.x);
     let px = 1.0 / max(state.resolution.y, 1.0);
-    let t = (state.time * speed * 0.35) % 4096.0;
     let salt = floor(region_seed() * 1000.0);
 
     let surge = stretch * (1.0 + 2.5 * state.onset_low * audio);
@@ -93,6 +126,13 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
             + star_layer(r, ang, round(181.0 * n), t * 0.65 + 0.71, salt + 2.0, surge, px, hue, tint);
     col *= 1.0 + 0.6 * state.audio_high * audio;
     col = vec3<f32>(1.0) - exp(-col * 1.4);
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_MASK) {
+            col *= mix(1.0, sm_f, sm_amt);
+        } else if (sm_mode == M_REVEAL) {
+            col *= smoothstep(sm_amt - 0.1, sm_amt, sm_f);
+        }
+    }
     col = max(col, vec3<f32>(0.0)) * mask * gain;
     return vec4<f32>(col, clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0));
 }

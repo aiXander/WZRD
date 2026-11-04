@@ -97,7 +97,7 @@ export function EffectPicker({ current, onPick, kind = 'effects' }: { current: s
               label: displayName(name),
               section: s.name,
               dials: inputs.filter((i) => i.type !== 'image').map((i) => i.name),
-              description: catalog[name]?.description,
+              description: [catalog[name]?.brief, catalog[name]?.description].filter(Boolean).join(' '),
               needsClip: needsClip(name),
             };
           }),
@@ -171,7 +171,7 @@ export function EffectPicker({ current, onPick, kind = 'effects' }: { current: s
     <EffectCard
       key={name}
       name={name}
-      description={catalog[name]?.description}
+      description={hoverText(catalog[name])}
       dials={catalog[name]?.inputs.filter((i) => i.type !== 'image').length ?? 0}
       needsClip={needsClip(name)}
       thumb={thumbs[name]}
@@ -372,6 +372,10 @@ function SectionDrop({ section, groupOrder, children }: { section: Section; grou
     </div>
   );
 }
+
+/** The hover's lead: the one-line brief, then the descriptor's paragraph. */
+const hoverText = (e?: { brief?: string; description?: string }) =>
+  [e?.brief, e?.description].filter(Boolean).join('\n\n') || undefined;
 
 function EffectCard({
   name,

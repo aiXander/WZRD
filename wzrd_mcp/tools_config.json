@@ -23,6 +23,7 @@
   "capture_camera_snapshot": {"enabled": false, "timeout": 30},
   "get_scene_context": {"enabled": true, "timeout": 60},
   "upsert_layer": {"enabled": true, "timeout": 30},
+  "set_params": {"enabled": true, "timeout": 30},
   "remove_layer": {"enabled": true, "timeout": 30},
   "upsert_effect": {"enabled": true, "timeout": 120},
   "set_groups": {"enabled": true, "timeout": 30},
@@ -41,5 +42,6 @@
   "estimate_depth": {"enabled": true, "timeout": 1800},
   "estimate_tilt": {"enabled": true, "timeout": 30},
   "snap_to_light": {"enabled": true, "timeout": 60},
-  "show_info": {"enabled": true, "timeout": 15}
+  "show_info": {"enabled": true, "timeout": 15},
+  "report_feedback": {"enabled": true, "timeout": 15}
 }

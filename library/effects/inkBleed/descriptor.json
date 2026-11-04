@@ -1,6 +1,7 @@
 {
+  "brief": "Light bleeds like ink along the wall's mortar and grain",
   "name": "inkBleed",
-  "description": "Light spreads like ink in wet paper: the clip's bright parts drop ink that bleeds outward along the wall's grain (mortar lines, planks, carvings), pools on pale stone and stops where the wall turns dark. Watercolour, wet ink, spreading stains, light seeping into the stone. Memory effect: Clear wipes the ink.",
+  "description": "Light spreads like ink in wet paper: the clip's bright parts drop ink that bleeds outward along the wall's grain (mortar lines, planks, carvings), pools on pale stone and stops where the wall turns dark. Watercolour, wet ink, spreading stains, light seeping into the stone. Memory effect: Clear wipes the ink. Surface map: mask by a wall map, Wet (ink runs only where the map is white: it wicks along the wall's drawing), Drop (the clip drops ink only on the map's white, which then bleeds out).",
   "audio": "flow (audio.low, range ~[0.3, 1.0])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -11,6 +12,9 @@
     {"name": "stone", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
     {"name": "base", "type": "float", "default": 0.6, "min": 0, "max": 1.5, "step": 0.01},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Wet", "Drop"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
     {"name": "ink", "type": "color", "default": "#ffffff"}
   ]
 }

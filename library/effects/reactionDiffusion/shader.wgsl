@@ -23,6 +23,14 @@
 // steps: each applies a quarter of the frame's decay.
 //
 // `effect`: one tap, read upsampled: B's body in `color`, its edges in `edge` × `rim`.
+//
+// Surface (f_param 7–9, the map trio; `stone` already feeds it on the wall's pale
+// stone, the trio adds the operator's own map on top): Mask / Reveal light the growth
+// by the picked map (in `effect`); Feed lets it grow only on the map's white (lines,
+// regions' insides, pale patches), multiplying `stone`'s feeding; Pattern sets the
+// kind of growth spot by spot: dividing cells on the map's dark, coral in between,
+// labyrinths on its white. Feed and Pattern read the map in `update`: one read a
+// step at half scale, about one full-canvas read a frame.
 
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
@@ -67,8 +75,28 @@ fn feed_kill(pattern: f32) -> vec2<f32> {
     return select(mix(coral, maze, p * 2.0 - 1.0), mix(cells, coral, p * 2.0), p < 0.5);
 }
 
+// ── The surface-map trio: f_param 7 map (catalog index), 8 mode, 9 amount ──
+const M_MASK: u32 = 0u;
+const M_REVEAL: u32 = 1u;
+const M_FEED: u32 = 2u;
+const M_PATTERN: u32 = 3u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(7u) + 0.5), uv, blur);
+}
+
 fn update(uv: vec2<f32>) -> vec4<f32> {
-    let wet = feeds(uv);
+    var wet = feeds(uv);
+    var pattern = f_param(0u);
+    let sm_mode = u32(f_param(8u) + 0.5);
+    let sm_amt = clamp(f_param(9u), 0.0, 1.0);
+    if (sm_amt > 0.0 && (sm_mode == M_FEED || sm_mode == M_PATTERN)) {
+        let f = sm_field(uv, 0.006);
+        if (sm_mode == M_FEED) {
+            wet *= mix(1.0, smoothstep(0.1, 0.6, f), sm_amt);
+        } else {
+            pattern = mix(pattern, f, sm_amt);
+        }
+    }
     if (feedback_age() == 0u) {
         let b = spots(uv, 0.55, 0.0) * step(0.5, wet);
         return vec4<f32>(0.5 * b, b, 0.0, 0.0);
@@ -91,7 +119,7 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
     }
     let a = 1.0 - c.x;
     let b = c.y;
-    var fk = feed_kill(f_param(0u));
+    var fk = feed_kill(pattern);
     // Starving off the stone: less feed, more kill, so B can't hold there.
     fk = vec2<f32>(fk.x * mix(0.6, 1.0, wet), fk.y + 0.03 * (1.0 - wet));
     let h = clamp(state.dt * 60.0 * f_param(1u), 0.0, 1.0);
@@ -113,10 +141,18 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) {
         return vec4<f32>(0.0);
     }
+    // The map (Mask, Reveal): one read, none at amount 0.
+    let sm_mode = u32(f_param(8u) + 0.5);
+    let sm_amt = clamp(f_param(9u), 0.0, 1.0);
+    var sm_k = 1.0;
+    if (sm_amt > 0.0 && sm_mode <= M_REVEAL) {
+        let f = sm_field(uv, 0.003);
+        sm_k = select(smoothstep(sm_amt - 0.1, sm_amt, f), mix(1.0, f, sm_amt), sm_mode == M_MASK);
+    }
     let m = sample_feedback(uv);
     let body = smoothstep(0.12, 0.38, m.y);
     let rim = clamp(m.z * 12.0, 0.0, 1.0) * f_param(5u);
     let col = c_param(0u).rgb * c_param(0u).rgb * body * 0.85 + c_param(1u).rgb * c_param(1u).rgb * rim;
     let a = clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0);
-    return vec4<f32>(col, a) * (mask * f_param(6u));
+    return vec4<f32>(col, a) * (mask * f_param(6u)) * sm_k;
 }

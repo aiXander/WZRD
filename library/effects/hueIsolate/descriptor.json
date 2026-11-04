@@ -1,6 +1,7 @@
 {
+  "brief": "Keeps one hue, greys and darkens the rest (Sin City)",
   "name": "hueIsolate",
-  "description": "Sin City: keeps one hue, greys and darkens the rest. Oklab hue, so the band has even width round the wheel; scroll sweeps it like a coloured spotlight.",
+  "description": "Sin City: keeps one hue, greys and darkens the rest. Oklab hue, so the band has even width round the wheel; scroll sweeps it like a coloured spotlight. Surface map: mask or reveal by the wall, a different surviving hue per region or shape, or a wider band on its features.",
   "audio": "hue (audio.band mid, range ~[0, 1])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -8,7 +9,10 @@
     {"name": "width", "type": "float", "default": 0.12, "min": 0.01, "max": 0.5, "step": 0.005},
     {"name": "rest", "type": "float", "default": 0.2, "min": 0, "max": 1, "step": 0.01},
     {"name": "boost", "type": "float", "default": 0.3, "min": 0, "max": 2, "step": 0.01},
-    {"name": "scroll", "type": "float", "default": 0, "min": -1, "max": 1, "step": 0.01, "unit": "per bar"},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+    {"name": "scroll", "type": "float", "default": 0, "min": -1, "max": 1, "step": 0.01, "unit": "per bar", "integrate": {"clock": "bars", "wrap": 1}},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 6, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Tint", "Width"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

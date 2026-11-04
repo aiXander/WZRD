@@ -33,12 +33,16 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 | `textureflow.md` | the `texture_flow` tool, a TextureFlow arg, the render queue (`tf_queue.py`, `/api/tf/*`), the Modal/local backend switch, swapping the Modal app. |
 | `hosted-models.md` | touching `google_tools.py` / `fal_tools.py` / `pika_tools.py`, swapping a model, re-running a shootout. |
 | `wall-model.md` | subtraction, the projection simulator, the wall physics (`wall_model.wgsl`), or a prediction that disagrees with the real wall. |
-| `effects-library.md` | writing or changing a clip effect or generator: catalog, authoring conventions, the `fx_still` / `fx_video` / `fx_gate` gates. |
+| `effects-library.md` | writing or changing a clip effect or generator: catalog, authoring conventions, looking (`view_media`) vs the numeric `fx_still` / `fx_video` / `fx_gate` gates. |
 | `crowd.md` | touching `crowd/`. |
 | `user_design_spec.md` | a product trade-off: the north star every engine choice answers to. |
 | `resources.md` | adding or looking for an external link (repo, paper, tool). |
 
 **Plans live in `docs/TODO/`**: agreed-but-unbuilt designs, open gates, holds. Before changing a subsystem, grep it for the area you touch; a decision settled in a plan is binding (if a build finding contradicts one, ask Xander). Small leftovers go in `docs/TODO/backlog.md`. Before designing an operator-UI or control feature, check `docs/TODO/vj-tool-feature-survey.md` (what Resolume, TouchDesigner, MadMapper… do) so we borrow instead of reinventing.
+
+**Agent feedback** (agents' bug / unclear / friction / idea reports and the hub's crash entries) collects in `~/WZRD/agent-feedback.md` through the `report_feedback` tool. To triage it, Claude loads the repo skill `agent-feedback`; any other agent reads `.claude/skills/agent-feedback/SKILL.md`.
+
+**Once a day, nudge Xander about it.** At session start, skip this if `~/WZRD/agent-feedback.nagged` already holds today's date. Otherwise, if `~/WZRD/agent-feedback.md` (or a leftover `agent-feedback.triage-*.md`) has `## ` entries, open your first reply with one line (entry count, oldest date, "say *triage the agent feedback*") and write today's date to the `.nagged` file. Never triage unasked.
 
 ## 4. Debugging priors
 

@@ -1,6 +1,7 @@
 {
+  "brief": "God rays: bright parts throw beams through dusty air",
   "name": "rays",
-  "description": "God rays / volumetric light shafts: the clip's bright parts (torches, glowing creatures) throw beams of light through dusty air toward or away from a light point, or along one direction. Drifting motes in the beams; only real light sources cast shafts.",
+  "description": "God rays / volumetric light shafts: the clip's bright parts (torches, glowing creatures) throw beams of light through dusty air toward or away from a light point, or along one direction. Drifting motes in the beams; only real light sources cast shafts. Surface map: mask or reveal by a wall map, Source (the map's white casts shafts of its own: god rays out of the wall's windows and lines).",
   "audio": "amount (audio.onset low, range ~[0.8, 2.5])",
   "inputs": [
     {
@@ -130,7 +131,8 @@
       "default": 0.3,
       "min": -2,
       "max": 2,
-      "step": 0.01
+      "step": 0.01,
+      "integrate": true
     },
     {
       "name": "grain",
@@ -162,6 +164,41 @@
       "default": 1,
       "min": 0,
       "max": 2,
+      "step": 0.01
+    },
+    {
+      "name": "map",
+      "type": "float",
+      "default": 2,
+      "min": 0,
+      "max": 31,
+      "step": 1,
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "name": "map_mode",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Source"
+        ]
+      }
+    },
+    {
+      "name": "map_amount",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
       "step": 0.01
     },
     {

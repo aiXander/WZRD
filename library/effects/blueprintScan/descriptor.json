@@ -1,0 +1,340 @@
+{
+  "brief": "Blueprint panels in thin lines, lit by a sweeping scan front",
+  "audio": "react (kicks send a ring that lights the lines it crosses, high band sparkles random lines; scan_mode Kick launches a whole sweep per kick). Ride gain (audio.band low, range ~[0.7, 1.3]) for more",
+  "description": "Generator: a blueprint of nested rectangles (kd-tree / Mondrian subdivision, one panel per region) in thin crisp lines on black; a scan front sweeps through and lights the outlines in a staggered cascade, hot white leading edge, afterglow behind. Scan diagonal, radial, by depth (near to far), by a wall map, on each kick, or as blinking cells. Blueprint cyan, amber CRT, matrix green. Lines on the wall's real edges glow brighter. Grid, circuit, tech, data centre, scanner, HUD, architecture, panels, sci-fi, cyber.",
+  "inputs": [
+    {
+      "name": "frame",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Region",
+          "Canvas"
+        ],
+        "section": "Structure"
+      }
+    },
+    {
+      "name": "zoom",
+      "type": "float",
+      "default": 1,
+      "min": 0.25,
+      "max": 4,
+      "step": 0.01,
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "name": "levels",
+      "type": "float",
+      "default": 8,
+      "min": 3,
+      "max": 12,
+      "step": 1
+    },
+    {
+      "name": "split_spread",
+      "type": "float",
+      "default": 0.9,
+      "min": 0,
+      "max": 0.95,
+      "step": 0.01
+    },
+    {
+      "name": "variety",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "variant",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 64,
+      "step": 1
+    },
+    {
+      "name": "scroll",
+      "type": "float",
+      "default": 0,
+      "min": -0.5,
+      "max": 0.5,
+      "step": 0.01,
+      "integrate": true,
+      "unit": "tiles/s"
+    },
+    {
+      "name": "line_width",
+      "type": "float",
+      "default": 1.8,
+      "min": 0.3,
+      "max": 5,
+      "step": 0.01,
+      "unit": "px@1080",
+      "ui": {
+        "section": "Look"
+      }
+    },
+    {
+      "name": "hierarchy",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "glow",
+      "type": "float",
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "base",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "scan_mode",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 5,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Diagonal",
+          "Radial",
+          "Depth sweep",
+          "Field sweep",
+          "Kick",
+          "Cell flicker"
+        ],
+        "section": "Scan"
+      }
+    },
+    {
+      "name": "scan_speed",
+      "type": "float",
+      "default": 0.4,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "integrate": true
+    },
+    {
+      "name": "scan_period",
+      "type": "float",
+      "default": 1.6,
+      "min": 1,
+      "max": 6,
+      "step": 0.01,
+      "ui": {
+        "show_when": {
+          "scan_mode": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        }
+      }
+    },
+    {
+      "name": "scan_width",
+      "type": "float",
+      "default": 0.45,
+      "min": 0.05,
+      "max": 1,
+      "step": 0.01,
+      "ui": {
+        "show_when": {
+          "scan_mode": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        }
+      }
+    },
+    {
+      "name": "stagger",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "scan_slope",
+      "type": "float",
+      "default": 0.3,
+      "min": -2,
+      "max": 2,
+      "step": 0.01,
+      "ui": {
+        "show_when": {
+          "scan_mode": [
+            0,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "name": "afterglow",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "front",
+      "type": "float",
+      "default": 0.7,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "flicker_density",
+      "type": "float",
+      "default": 0.2,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "ui": {
+        "show_when": {
+          "scan_mode": [
+            5
+          ]
+        }
+      }
+    },
+    {
+      "name": "palette",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Blueprint cyan",
+          "Amber CRT",
+          "Matrix green",
+          "Custom"
+        ],
+        "section": "Colour"
+      }
+    },
+    {
+      "name": "line_color",
+      "type": "color",
+      "default": "#4a5c8c",
+      "ui": {
+        "show_when": {
+          "palette": [
+            3
+          ]
+        }
+      }
+    },
+    {
+      "name": "scan_color",
+      "type": "color",
+      "default": "#7ad0ff",
+      "ui": {
+        "show_when": {
+          "palette": [
+            3
+          ]
+        }
+      }
+    },
+    {
+      "name": "edge_snap",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "ui": {
+        "section": "Wall"
+      }
+    },
+    {
+      "name": "react",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "name": "gain",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01
+    },
+    {
+      "name": "map",
+      "type": "float",
+      "default": 8,
+      "min": 0,
+      "max": 31,
+      "step": 1,
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "name": "map_mode",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Warp",
+          "Delay"
+        ]
+      }
+    },
+    {
+      "name": "map_amount",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    }
+  ],
+  "name": "blueprintScan"
+}

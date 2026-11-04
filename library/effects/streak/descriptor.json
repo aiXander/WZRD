@@ -1,6 +1,7 @@
 {
+  "brief": "Fake pixel sorting: bright pixels smear into fibres",
   "name": "streak",
-  "description": "Fake pixel-sorting: bright pixels smear along one direction in fibres of random length; the darks drop away. Glitch without the previous frames real sorting or datamosh would need.",
+  "description": "Fake pixel-sorting: bright pixels smear along one direction in fibres of random length; the darks drop away. Glitch without the previous frames real sorting or datamosh would need. Surface: mask or reveal it by a wall map, or set the streak length by the map so it smears only on the wall's pale stone (or its lines).",
   "audio": "length (audio.band low, range ~[40, 200])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -9,6 +10,9 @@
     {"name": "threshold", "type": "float", "default": 0.25, "min": 0, "max": 1, "step": 0.01},
     {"name": "fibre", "type": "float", "default": 0.8, "min": 0, "max": 1, "step": 0.01},
     {"name": "keep", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 5, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Length"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

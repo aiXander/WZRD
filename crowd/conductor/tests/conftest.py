@@ -28,6 +28,21 @@ def _no_real_media_home(tmp_path, monkeypatch):
     monkeypatch.delenv("CROWD_WEB_URL", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_spend(tmp_path, monkeypatch):
+    """No test may spend money: a real `claude` run costs the shared Max window, and its tools reach the real hub's
+    paid generators (Nano Banana, Pika, Kling). A test that forgets its fake gets a `claude` that fails loudly and a
+    hub/engine URL nothing listens on, instead of falling through to the real install (`maker.claude_binary`) and
+    127.0.0.1:8787. The fakes (`fakebin.FakeClaude`, `FakeHub`, `FakeEngine`) set their own values over these."""
+    blocked = tmp_path / "blocked-bin" / "claude"
+    blocked.parent.mkdir(parents=True, exist_ok=True)
+    blocked.write_text("#!/bin/sh\necho 'crowd tests: the real claude is blocked; use fakebin.FakeClaude' >&2\nexit 97\n")
+    blocked.chmod(0o755)
+    monkeypatch.setenv("CROWD_CLAUDE", str(blocked))
+    monkeypatch.setenv("CROWD_HUB_URL", "http://127.0.0.1:9")  # discard port: refused, never the real hub
+    monkeypatch.setenv("CROWD_ENGINE_URL", "ws://127.0.0.1:9")
+
+
 class ManualClock(Clock):
     def __init__(self) -> None:
         self.t = 1000.0

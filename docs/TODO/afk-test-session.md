@@ -77,6 +77,8 @@ point is one sitting.
 | B14 | Crowd CR6 | ≈ 5 min | a dial, fader and mute on one layer inside a playing piece work through the real shell's commands, and survive a webview reload |
 | B15 | Crowd feeds + overlay | ≈ 10 min | a piece swap through a reader holds 60 fps with no flash on the real output window, and the QR stays up and decodes through brightness 0 and KILL |
 | B16 | shader memory Phase 4 | ≈ 12 min | `reactionDiffusion`, `orbiters`, `stoneCells` hold 60 fps under the flash cap; a bake landing and an `effect()` edit's re-bake never blink the output; Clear / TAKE keep or restart their state |
+| B17 | surface-map trio | ≈ 6 min | the map picker's thumbnails load in the real Tauri webview; riding `map_amount` 0→1 on seven layers holds 60 fps on the output window with no flash |
+| B18 | ISF shader ports | ≈ 15 min | the 11 ported effects hold 60 fps on the real output and stay under the flash cap; `noiseResolve`'s kick ring stays partial on real decaying onsets |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -334,6 +336,42 @@ Then in the app with `fey` open, over a raw WS on :9123 (`Rpc` from `scripts/fee
 **Results:** _(filled by the runner)_
 
 **After the run:** record the numbers in effects-library.md's gates section and the effects' rows; a blink on the `stoneCells` edit is an engine bug (§2.4 "Bakes"); delete this block.
+
+### B17 — surface-map trio: the picker in the real shell, a ride on the output
+
+**Owner:** the 2026-11-04 effect sweep ([effects-library.md](../reference/effects-library.md) "Authoring conventions", the trio; [operator-ui.md](../reference/operator-ui.md) "Map picker"). **Duration:** ≈ 6 min.
+
+**Why here:** the picker was seen only in Chrome against a stub server, and the trio's cost was benched windowless (`surface-maps*`: +0.2 ms for five regions at full strength). Not reached: the Tauri asset protocol for the thumbnails, and frame pacing + flash on a real swapchain while the fader moves.
+
+**Preconditions:** `projects/fey`, the app rebuilt on the current tree (`touch wzrd-app/src-tauri/src/lib.rs`), output on (`WZRD_OUTPUT=window`).
+
+**Commands** (repo root, wrapped in `caffeinate -dims`): open `fey` in the app; over a raw WS on :9123 (`Rpc` from `scripts/feed_ws_check.py`) put `neon` (`map_mode` 1) on every region of the design leg with a deck clip, TAKE, screenshot the inspector (the `map` row must show thumbnails), then record the output window at 60 fps for 12 s while sending `param.set {layer, param: "map_amount", value, leg: "live"}` from 0 to 1 in 60 steps over 6 s and back (the knob path: no rebuild).
+
+**Pass criteria:** the inspector screenshot shows map thumbnails (not broken images); `perf` interval p95 ≤ 17.5 ms during the ride; `wzrd.check_frames` flashes/s ≤ 2.5 on the recording. Files into `test_results/afk_b17/`.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a broken thumbnail is the asset scope in `src-tauri` (operator-ui.md "Map picker"); record the numbers in effects-library.md; delete this block.
+
+### B18 — ISF shader ports: fps + flash on the real output
+
+**Owner:** the 11 ISF ports ([effects-library.md](../reference/effects-library.md) "Generators" †, "Patterns", `noiseResolve` under "Trails & memory"). **Duration:** ≈ 15 min.
+
+**Why here:** each was measured windowless only (`render-core --still` cost on `fey`, `fx_video` films with audio pinned). Not reached: frame pacing and flash rate on a real swapchain, and `noiseResolve`'s kick ring under real decaying onsets (pinned onsets made its scramble cover the whole region).
+
+**Preconditions:** `projects/fx-bench` (scratch), a release build of `render-core`, the effects committed or present in `library/effects/`; for the last step the audio server (`cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server`) playing music with a clear kick.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    uv run python scripts/fx_gate.py run --bench projects/fx-bench --out test_results/fx_gate_isf matrixRain jewelVortex solarFlare rippleLattice easedBars hexPipes ledGrid lavaFlow noiseResolve blueprintScan waveLines
+
+Then, with music playing into the audio server: `render-core --scene` on a scratch copy of `fey` with `noiseResolve` on every region (clip `render-core/perf/.media/clip_0.mov`), record the window at 60 fps for 10 s into `test_results/fx_gate_isf/noiseResolve_kick.mp4`.
+
+**Pass criteria:** `test_results/fx_gate_isf/run.json`: live `interval_p95` ≤ 17.5 ms, 0 dropped, flashes/s ≤ 2.5 per effect. `noiseResolve_kick.mp4`: `wzrd.check_frames` flashes/s ≤ 2.5 and the contact sheet shows partial static rings, not whole regions scrambling each beat.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** record the numbers in the effects' rows in effects-library.md; a fail on fps → cut that effect's default cost dials; a whole-region scramble → shorten `noiseResolve`'s ring wake; delete this block and its row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

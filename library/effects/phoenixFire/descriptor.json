@@ -1,6 +1,7 @@
 {
+  "brief": "A wall of fire climbing the region",
   "audio": "audio (flares on the low band; 0 = none)",
-  "description": "Generator: a wall of fire climbing the region, from coals through flames to a white-hot blaze with sparks. Drive energy and warmth with clip.energy to tie it to the clip on another row.",
+  "description": "Generator: a wall of fire climbing the region, from coals through flames to a white-hot blaze with sparks. Drive energy and warmth with clip.energy to tie it to the clip on another row. Surface map: mask or reveal by a wall map, warp (flames bend round the wall's relief), energy (the map sets the blaze: pale stone burns, dark parts smoulder). Fire, flames, blaze, embers, sparks, burning.",
   "inputs": [
     {
       "default": 1,
@@ -24,7 +25,8 @@
       "min": 0,
       "name": "speed",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "integrate": true
     },
     {
       "default": 4,
@@ -65,6 +67,42 @@
       "name": "sparks",
       "step": 0.01,
       "type": "float"
+    },
+    {
+      "name": "map",
+      "type": "float",
+      "default": 5,
+      "min": 0,
+      "max": 31,
+      "step": 1,
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "name": "map_mode",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Warp",
+          "Energy"
+        ]
+      }
+    },
+    {
+      "name": "map_amount",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
     }
   ],
   "name": "phoenixFire"

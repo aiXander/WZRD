@@ -406,6 +406,11 @@ pub struct EffectDef {
     /// The descriptor's one-line blurb, passed through `effect.describe` for
     /// the operator's effect search. The engine itself never reads it.
     pub description: Option<String>,
+    /// The descriptor's one-line `brief` (what it looks like, ≤ ~80 chars): the
+    /// agents' catalog line and the picker's first hover line. Never read by the engine.
+    pub brief: Option<String>,
+    /// The descriptor's `audio` note: which dial to put an `audio.*` driver on.
+    pub audio: Option<String>,
     pub kind: EffectKind,
     pub inputs: Vec<InputSlot>,
     /// Where the effect may emit light — decides whether the compositor
@@ -722,6 +727,10 @@ struct DescriptorFile {
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
+    brief: Option<String>,
+    #[serde(default)]
+    audio: Option<String>,
+    #[serde(default)]
     inputs: Vec<DescriptorInput>,
     /// `"region"` | `"canvas"` — see [`Bounds`]; absent = inferred.
     #[serde(default)]
@@ -1021,6 +1030,8 @@ impl EffectRegistry {
         Ok(EffectDef {
             name: spec.name.clone().unwrap_or_else(|| pipeline_key.clone()),
             description: None,
+            brief: None,
+            audio: None,
             kind: EffectKind::User {
                 pipeline_key,
                 wgsl,
@@ -1061,6 +1072,8 @@ fn describe_def(def: &EffectDef) -> Value {
     serde_json::json!({
         "name": def.name,
         "description": def.description,
+        "brief": def.brief,
+        "audio": def.audio,
         "kind": match def.kind {
             EffectKind::BuiltIn { .. } => "builtin",
             EffectKind::User { .. } => "user",
@@ -1290,14 +1303,15 @@ fn load_user_effect(
         Some(p) => p,
         None => EffectSource::new(text),
     };
-    let (inputs, declared_bounds, description, declared_memory) = if descriptor_path.exists() {
+    let (inputs, declared_bounds, (description, brief, audio), declared_memory) = if descriptor_path.exists() {
         let raw = fs::read_to_string(descriptor_path)
             .with_context(|| format!("reading {}", descriptor_path.display()))?;
         let parsed: DescriptorFile = serde_json::from_str(&raw)
             .with_context(|| format!("parsing {}", descriptor_path.display()))?;
-        (parse_inputs(parsed.inputs)?, parsed.bounds, parsed.description, parsed.memory)
+        let notes = (parsed.description, parsed.brief, parsed.audio);
+        (parse_inputs(parsed.inputs)?, parsed.bounds, notes, parsed.memory)
     } else {
-        (Vec::new(), None, None, None)
+        (Vec::new(), None, (None, None, None), None)
     };
     check_i_params(&wgsl, &inputs).with_context(|| format!("{}", descriptor_path.display()))?;
     let memory = check_memory(&wgsl).with_context(|| format!("{}", shader_path.display()))?;
@@ -1310,6 +1324,8 @@ fn load_user_effect(
     Ok(EffectDef {
         name: name.to_string(),
         description,
+        brief,
+        audio,
         kind: EffectKind::User {
             // Content-derived (§5.6): an edit yields a fresh key, so the
             // old pipeline survives in the cache for the live leg.
@@ -1339,6 +1355,8 @@ fn built_in_defs() -> Vec<EffectDef> {
         EffectDef {
             name: "tint".into(),
             description: None,
+            brief: None,
+            audio: None,
             kind: EffectKind::BuiltIn { effect_id: TINT },
             bounds: Bounds::Region,
             memory: false,
@@ -1350,6 +1368,8 @@ fn built_in_defs() -> Vec<EffectDef> {
         EffectDef {
             name: "hueCycle".into(),
             description: None,
+            brief: None,
+            audio: None,
             kind: EffectKind::BuiltIn { effect_id: HUE_CYCLE },
             bounds: Bounds::Region,
             memory: false,
@@ -1373,6 +1393,8 @@ fn built_in_defs() -> Vec<EffectDef> {
         EffectDef {
             name: "flash".into(),
             description: None,
+            brief: None,
+            audio: None,
             kind: EffectKind::BuiltIn { effect_id: FLASH },
             bounds: Bounds::Region,
             memory: false,
@@ -1399,6 +1421,8 @@ fn built_in_defs() -> Vec<EffectDef> {
         EffectDef {
             name: "wobble".into(),
             description: None,
+            brief: None,
+            audio: None,
             kind: EffectKind::BuiltIn { effect_id: WOBBLE },
             // Reads the mask at a displaced uv: its edge leaves the region.
             bounds: Bounds::Canvas,
@@ -1435,6 +1459,8 @@ fn built_in_defs() -> Vec<EffectDef> {
         EffectDef {
             name: "videoClip".into(),
             description: None,
+            brief: None,
+            audio: None,
             kind: EffectKind::BuiltIn { effect_id: VIDEO_CLIP },
             bounds: Bounds::Region,
             memory: false,
@@ -1487,6 +1513,34 @@ mod tests {
             let meta = decay.unwrap_or_else(|| panic!("{} keeps a memory but has no `decay` dial (K15)", def.name));
             assert_eq!((meta.min, meta.max), (Some(0.0), Some(1.0)), "{}: decay spans 0..1", def.name);
         }
+    }
+
+    /// The surface-map trio (effects-library.md, "Authoring conventions"): every library
+    /// effect lets the operator pick a conditioning map (`map`, the inspector's picker),
+    /// how it acts (`map_mode`) and how much (`map_amount`, 0 = the effect as it was).
+    #[test]
+    fn every_library_effect_has_the_surface_map_trio() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/effects");
+        let registry = EffectRegistry::new(Some(dir));
+        let mut n = 0;
+        for def in registry.user_effects() {
+            let dial = |want: &str| {
+                def.inputs.iter().find_map(|i| match i {
+                    InputSlot::Scalar { name, default, meta } if name == want => Some((*default, meta.clone())),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{} has no `{want}` dial (the surface-map trio)", def.name))
+            };
+            let (_, map) = dial("map");
+            let picks = map.ui.as_ref().and_then(|u| u.get("picks")).and_then(|v| v.as_str());
+            assert_eq!(picks, Some("map"), "{}: `map` needs \"ui\": {{\"picks\": \"map\"}}", def.name);
+            let (_, mode) = dial("map_mode");
+            assert!(mode.ui.as_ref().and_then(|u| u.get("options")).is_some(), "{}: `map_mode` needs ui.options", def.name);
+            let (amount, meta) = dial("map_amount");
+            assert_eq!((amount, meta.min, meta.max), (0.0, Some(0.0), Some(1.0)), "{}: map_amount is 0..1, default 0", def.name);
+            n += 1;
+        }
+        assert!(n >= 50, "only {n} library effects");
     }
 
     /// shader-memory P1: `prepare` makes an effect a baking one (`effect.describe`
@@ -1715,9 +1769,15 @@ mod tests {
             "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(mask); }",
         )
         .unwrap();
-        fs::write(dir.join("glow/descriptor.json"), r#"{"description": "Soft halo", "inputs": []}"#).unwrap();
+        fs::write(
+            dir.join("glow/descriptor.json"),
+            r#"{"description": "Soft halo", "brief": "a halo", "audio": "gain", "inputs": []}"#,
+        )
+        .unwrap();
         let r = EffectRegistry::new(Some(dir.clone()));
         assert_eq!(r.describe(Some("glow")).unwrap()["description"], "Soft halo");
+        assert_eq!(r.describe(Some("glow")).unwrap()["brief"], "a halo");
+        assert_eq!(r.describe(Some("glow")).unwrap()["audio"], "gain");
         let _ = fs::remove_dir_all(&dir);
     }
 

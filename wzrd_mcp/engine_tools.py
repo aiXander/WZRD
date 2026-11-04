@@ -102,6 +102,12 @@ _LAYER_SCHEMA["properties"]["stages"] = {
 _DESCRIPTOR_SCHEMA = {
     "type": "object",
     "properties": {
+        "brief": {"type": "string", "description": "One line, under ~70 characters, saying what it looks like on the "
+                  "wall (\"Underwater caustics: sunlight through moving water\"). Every agent's catalog and the "
+                  "operator's picker show it. Required for a new shader."},
+        "description": {"type": "string", "description": "A paragraph: what it does, what each dial changes, words "
+                        "the operator might search for."},
+        "audio": {"type": "string", "description": "Which dial to put an audio.* driver on, and what it does."},
         "inputs": {
             "type": "array",
             "items": {
@@ -421,6 +427,18 @@ def _render_regions(pack: dict, depth: str, ids: Optional[list[str]]) -> str:
     return "\n".join(lines)
 
 
+def _without_wgsl(layer: dict) -> dict:
+    """The layer with each inline shader body replaced by its line count."""
+    def elide(ref: Any) -> Any:
+        if isinstance(ref, dict) and isinstance(ref.get("wgsl"), str):
+            return {**ref, "wgsl": f"({ref['wgsl'].count(chr(10)) + 1} lines; ids=['{layer.get('id')}'] shows it)"}
+        return ref
+    out = {**layer, "effect": elide(layer.get("effect"))}
+    if layer.get("stages"):
+        out["stages"] = [{**s, "effect": elide(s.get("effect"))} for s in layer["stages"]]
+    return out
+
+
 def _render_layers(
     scene: dict, pack: dict, overrides: dict, depth: str, ids: Optional[list[str]]
 ) -> str:
@@ -433,7 +451,8 @@ def _render_layers(
         if ids and layer.get("id") not in ids:
             continue
         if depth == "full":
-            lines.append(f"  {layer.get('id')}: {json.dumps(layer, indent=2)}")
+            # An inline shader's body is long: only a read aimed at this layer (ids) carries it.
+            lines.append(f"  {layer.get('id')}: {json.dumps(layer if ids else _without_wgsl(layer), indent=2)}")
             continue
         select = layer.get("select") or {}
         sel_desc = ",".join(f"{k}={v}" for k, v in select.items() if k != "pick")
@@ -554,29 +573,175 @@ def _name_clash(name: str, catalog: list[dict], labels: dict[str, str]) -> Optio
     return None
 
 
+# Effect read-outs, three depths of one descriptor (the catalog line, the spec, the spec + WGSL).
+# The catalog is deliberately rich: one orient read should be enough to pick ANY effect and set its
+# dials, so an agent rarely needs a second call. Only the prose and the shader wait for `ids`.
+
+#: Dials every library effect carries the same way (the surface-map picker and its 0..1 amount);
+#: said once in the catalog header instead of on 60 lines. `map_mode` differs per effect, so stays.
+_SHARED_DIALS = ("map", "map_amount")
+
+#: Built-ins have no descriptor on disk.
+_BUILTIN_BRIEFS = {
+    "tint": "A flat colour fill of the target",
+    "hueCycle": "The target cycling through a four-colour palette (drive phase)",
+    "flash": "A colour flash on an envelope (drive with audio.onset), over a base glow",
+    "wobble": "The target's own shape, wobbling past its edges in one colour",
+    "videoClip": "Plays a clip (or still) cut to the target, nothing else",
+}
+
+
+def _map_choices() -> str:
+    """`0 edges_canny|1 …`: what the `map` dial's number picks (the conditioning-map catalog, `wzrd.conditioning`)."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "library", "conditioning_maps.json")
+    try:
+        with open(path) as f:
+            maps = json.load(f)
+        return "|".join(f"{m.get('index', n)} {m.get('id')}" for n, m in enumerate(maps))
+    except (OSError, ValueError, AttributeError):
+        return "an index into the conditioning-map catalog"
+
+
+def _num(v: Any) -> str:
+    return f"{v:.3g}" if isinstance(v, float) else _fmt_param(v)
+
+
+def _brief(e: dict) -> str:
+    """The descriptor's `brief`; else the first sentence of its description (older or agent-made shaders)."""
+    if e.get("brief"):
+        return str(e["brief"])
+    if e.get("name") in _BUILTIN_BRIEFS and e.get("kind") == "builtin":
+        return _BUILTIN_BRIEFS[e["name"]]
+    text = re.sub(r"^(Generator|Effect):\s*", "", str(e.get("description") or "")).strip()
+    first = re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0]
+    return first if len(first) <= 100 else first[:97].rstrip() + "…"
+
+
+def _role(e: dict) -> str:
+    return "generator" if _is_generator(e.get("inputs", [])) else "effect"
+
+
+def _options(i: dict) -> Optional[list]:
+    opts = (i.get("ui") or {}).get("options")
+    return opts if isinstance(opts, list) and opts else None
+
+
+def _dial_compact(i: dict) -> Optional[str]:
+    """`scale 0.3–3 =1`, `mode 0 Rise|1 Hover|2 Swarm =0`, `tint #ffb060`; None for the clip input."""
+    name, kind, default = i.get("name"), i.get("type"), i.get("default")
+    if kind == "image":
+        return None
+    if kind != "float":
+        return f"{name} {_num(default)}" if default is not None else str(name)
+    opts = _options(i)
+    if opts:
+        return f"{name} " + "|".join(f"{n} {o}" for n, o in enumerate(opts)) + f" ={_num(default)}"
+    lo, hi = i.get("min"), i.get("max")
+    rng = f" {_num(float(lo))}–{_num(float(hi))}" if lo is not None and hi is not None else ""
+    return f"{name}{rng} ={_num(default)}"
+
+
+def _effect_sections() -> list[tuple[str, list[str]]]:
+    """The operator's picker groups from `library.json` ((name, effect ids), in their order)."""
+    root = os.environ.get("WZRD_EFFECTS_ROOT") or os.path.expanduser("~/WZRD/effects")
+    try:
+        with open(os.path.join(root, "library.json")) as f:
+            groups = json.load(f).get("groups")
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [(str(g.get("name") or g.get("id")), list(g.get("effects") or []))
+            for g in groups or [] if isinstance(g, dict)]
+
+
 def _render_effect_digest(catalog: list[dict]) -> str:
+    """The whole library, one entry per effect: id + display name, role, brief, then every dial with its
+    range, choices and default, grouped by the operator's picker sections."""
     labels = _effect_labels()
-    lines = [f"effects ({len(catalog)}; id, then the operator's name for it if they gave one):"]
-    for e in sorted(catalog, key=lambda x: x.get("name", "")):
-        inputs = ", ".join(i.get("name", "?") for i in e.get("inputs", []))
-        role = "generator" if _is_generator(e.get("inputs", [])) else "effect"
-        lines.append(f"  {_labelled(e.get('name'), labels)} ({e.get('kind')} {role}): {inputs or 'no inputs'}")
+    by_name = {e.get("name"): e for e in catalog}
+    lines = [
+        f"effect library ({len(catalog)}; id \"operator's name\" (role): brief / dials as name min–max =default, "
+        f"choices as 0 A|1 B). Every library effect also has `map` ({_map_choices()}; the show's surface maps, "
+        "the depth ones only with a depth map) and `map_amount` 0–1 =0 (how much map_mode applies; 0 = off). "
+        "Set only the dials you change; "
+        "scope=['effects'], ids=[…] adds what it's for, its audio dial and every dial's details:"
+    ]
+
+    def entry(e: dict) -> list[str]:
+        dials = [d for i in e.get("inputs", []) if i.get("name") not in _SHARED_DIALS
+                 for d in [_dial_compact(i)] if d]
+        return [f"  {_labelled(e.get('name'), labels)} ({_role(e)}): {_brief(e)}",
+                f"      {', '.join(dials) if dials else 'no dials'}"]
+
+    seen: set = set()
+    for section, names in _effect_sections():
+        present = [by_name[n] for n in names if n in by_name and n not in seen]
+        if not present:
+            continue
+        lines.append(f" [{section}]")
+        for e in present:
+            seen.add(e.get("name"))
+            lines.extend(entry(e))
+    rest = sorted((e for e in catalog if e.get("name") not in seen), key=lambda e: (e.get("kind") == "builtin", e.get("name", "")))
+    if rest:
+        lines.append(" [not in a picker section]" if seen else "")
+        for e in rest:
+            lines.extend(entry(e))
+    return "\n".join(line for line in lines if line)
+
+
+def _render_effect_spec(desc: dict, used_by: Optional[list[str]] = None) -> str:
+    """One effect in full, minus its shader: what it's for, its audio dial, every dial's details."""
+    head = f"effect {_labelled(desc.get('name'), _effect_labels())} ({desc.get('kind')} {_role(desc)}): {_brief(desc)}"
+    if used_by:
+        head += f"  [used by {', '.join(used_by)}]"
+    lines = [head]
+    if desc.get("description"):
+        lines.append(f"  about: {desc['description']}")
+    if desc.get("audio"):
+        lines.append(f"  audio: {desc['audio']}")
+    if desc.get("memory"):
+        lines.append("  memory effect: keeps a picture between frames")
+    for i in desc.get("inputs", []):
+        if i.get("type") == "image":
+            src = "the wall's own photo unless a clip is bound" if i.get("default") else "a clip (or a stage) feeds it"
+            lines.append(f"  {i.get('name')}: image, {src}")
+            continue
+        parts = [f"  {i.get('name')}: {i.get('type')}"]
+        opts = _options(i)
+        if opts:
+            parts.append("choices " + "|".join(f"{n} {o}" for n, o in enumerate(opts)))
+        elif i.get("min") is not None and i.get("max") is not None:
+            parts.append(f"{_num(float(i['min']))}–{_num(float(i['max']))}")
+        parts.append(f"default {_num(i.get('default'))}")
+        if i.get("unit"):
+            parts.append(f"unit {i['unit']}")
+        if i.get("integrate"):
+            parts.append("integrated (ride it freely, the phase never jumps)")
+        ui = i.get("ui") or {}
+        if ui.get("picks") == "map":
+            parts.append(f"picks a surface map: {_map_choices()}")
+        if ui.get("show_when"):
+            parts.append("only matters when " + ", ".join(f"{k} in {v}" for k, v in ui["show_when"].items()))
+        lines.append(" ".join(parts))
     return "\n".join(lines)
 
 
 def _render_effect_full(desc: dict) -> str:
-    lines = [f"effect {_labelled(desc.get('name'), _effect_labels())} ({desc.get('kind')}):"]
-    for i in desc.get("inputs", []):
-        meta = " ".join(
-            f"{k}={i[k]}" for k in ("min", "max", "step", "unit", "widget", "integrate") if i.get(k) is not None
-        )
-        lines.append(
-            f"  {i.get('name')}: {i.get('type')} default={_fmt_param(i.get('default'))} {meta}".rstrip()
-        )
+    text = _render_effect_spec(desc)
     if desc.get("wgsl"):
-        lines.append("  --- shader.wgsl ---")
-        lines.append(desc["wgsl"].rstrip())
-    return "\n".join(lines)
+        text += "\n  --- shader.wgsl ---\n" + desc["wgsl"].rstrip()
+    return text
+
+
+def _effects_in_use(scene: dict) -> dict[str, list[str]]:
+    """Library effect id → the design layers/stages using it (inline shaders are in the layer itself)."""
+    out: dict[str, list[str]] = {}
+    for layer in normalize_scene(scene).get("layers", []):
+        for owner, ref in [(layer.get("id"), layer.get("effect"))] + [
+                (f"{layer.get('id')}/{s.get('id')}", s.get("effect")) for s in layer.get("stages") or []]:
+            if isinstance(ref, str):
+                out.setdefault(ref, []).append(str(owner))
+    return out
 
 
 def _image_block(b64: str):
@@ -730,15 +895,18 @@ async def get_scene_context(
     command — it reflects the human's UI edits the instant they hit the
     engine (reads engine memory, never disk).
 
-    Omit everything for the orient call: a full-breadth digest (every
-    region with its human labels + groups, every layer one-liner with
-    resolved selector targets, effect names, live driver values) plus a
-    status header and recent changes — a few hundred tokens. Then scope
-    further reads to the facets the task touches.
+    Omit everything for the orient call: every region with its labels +
+    groups, every layer as a one-liner with resolved targets, the show's
+    clips, live driver values, the full spec of each effect the design
+    plays now, and the whole effect library (each effect's brief and every
+    dial with range, choices and default, so you can pick and set any of
+    them straight away), plus a status header and recent changes. Later
+    reads: pass since_rev, or scope to the facets the task touches.
 
-    depth="full" REQUIRES an explicit scope (breadth is cheap, depth must be
-    aimed). Use ids to drill down: scope=["effects"], depth="full",
-    ids=["bloom"] returns one descriptor + its WGSL and nothing else.
+    Drill with ids: scope=["effects"], ids=["caustics"] → what it's for,
+    its audio dial and each dial's details (ids also take the operator's
+    names); depth="full" adds the WGSL (needs ids). depth="full" always
+    needs a scope; on layers it is each layer's JSON.
 
     since_rev: elide facet sections with no changes after that rev (use the
     rev a previous call returned). On engine restart or ring wrap you get a
@@ -752,6 +920,11 @@ async def get_scene_context(
         raise ToolError(
             "depth='full' requires an explicit scope — full-everything is too big. "
             "Pick facets, e.g. scope=['effects'], and narrow with ids=[…]."
+        )
+    if depth == "full" and "effects" in scopes and not ids:
+        raise ToolError(
+            "depth='full' on effects returns shader source, so it needs ids=[…] (the whole library's is ~140k tokens). "
+            "Without depth, scope=['effects'], ids=[…] gives the specs without the code."
         )
 
     await _client.ensure_connected()
@@ -805,18 +978,29 @@ async def get_scene_context(
         sections.append(_render_clips(state.get("scene_dir"), depth))
 
     if "effects" in scopes:
-        if depth == "full":
-            names = ids
-            if not names:
-                catalog = (await _client.request("effect.describe", {})).get("effects", [])
-                names = [e["name"] for e in catalog]
-            for n in names:
+        try:
+            in_use = _effects_in_use(json.loads(state.get("json") or "{}"))
+        except ValueError:
+            in_use = {}
+        if ids:
+            # The drill: each named effect's spec (what it's for, audio dial, every dial), + WGSL at depth=full.
+            # An id may be the operator's display name ("Burning flame") as well.
+            by_label = {_name_key(label): fx for fx, label in _effect_labels().items()}
+            for n in ids:
+                n = by_label.get(_name_key(n), n)
                 desc = await _client.request("effect.describe", {"name": n})
-                sections.append(_render_effect_full(desc))
+                sections.append(_render_effect_full(desc) if depth == "full"
+                                else _render_effect_spec(desc, in_use.get(n)))
         else:
+            # The orient read: the specs of what the design plays now (the dials the next ask
+            # most likely turns), then the whole library at catalog depth. The specs ride with
+            # the layers they belong to, so a library-only read (a crowd Maker's) stays library.
             catalog = (await _client.request("effect.describe", {})).get("effects", [])
-            if ids:
-                catalog = [e for e in catalog if e.get("name") in ids]
+            by_name = {e.get("name"): e for e in catalog}
+            used = [by_name[n] for n in in_use if n in by_name] if "layers" in scopes else []
+            if used:
+                sections.append("effects in the design now:\n" + "\n".join(
+                    _render_effect_spec(e, in_use[e["name"]]) for e in used))
             sections.append(_render_effect_digest(catalog))
 
     if "drivers" in scopes:
@@ -916,6 +1100,82 @@ async def upsert_layer(
     return _apply_reply(result, f"layer '{id}' {verb}")
 
 
+async def _dial_names(effect: Any) -> Optional[list[str]]:
+    """The dials an effect declares (inline: from the layer itself); None when it can't be read."""
+    if isinstance(effect, dict):
+        return [i.get("name") for i in effect.get("inputs") or []]
+    if not isinstance(effect, str):
+        return None
+    try:
+        desc = await _client.request("effect.describe", {"name": effect})
+    except ToolError:
+        return None
+    return [i.get("name") for i in desc.get("inputs") or []]
+
+
+@_engine_tool("Set layer dials", idempotent=True)
+async def set_params(
+    layer: str,
+    params: Annotated[dict[str, Any], Field(description=(
+        'Dial → value, as in upsert_layer\'s params: a constant, a driver ({"driver": "clock.bars", "n": 4, '
+        '"shape": "sine", "range": [0.2, 1]}) or a clip. null resets the dial to its default. A stage\'s dial '
+        'is "<stage id>.<dial>".'))],
+) -> list:
+    """Change some dials of ONE design layer and keep everything else (facet: layers):
+    "slower", "warmer", "put the bloom on the kick" without restating the layer.
+    Dial names are checked against the effect's (get_scene_context lists every
+    effect's dials). Same compare-and-swap write and probe verdict as upsert_layer;
+    to change the effect, the target or the stages, use upsert_layer.
+
+    If the operator holds a dial on a mixer knob, the reply says so: their value
+    shows until they let it go."""
+    state = await _client.request("scene.getState", {})
+    try:
+        scene = normalize_scene(json.loads(state["json"]))
+    except (KeyError, ValueError) as exc:
+        raise ToolError(f"scene state unreadable: {exc}")
+    layers = scene.get("layers", [])
+    target = next((lay for lay in layers if lay.get("id") == layer), None)
+    if target is None:
+        raise ToolError(f"no layer with id {layer!r}; layers: {[lay.get('id') for lay in layers]}")
+    if not params:
+        raise ToolError("params is empty: name at least one dial")
+    stages = {s.get("id"): s for s in target.get("stages") or []}
+    touched: list[tuple[str, str]] = []  # (owner id, dial)
+    for key, value in params.items():
+        owner, owner_id, dial = target, layer, key
+        if "." in key:
+            sid, dial = key.split(".", 1)
+            if sid in stages:
+                owner, owner_id = stages[sid], sid
+            elif sid != layer:
+                raise ToolError(f"{key!r}: layer {layer!r} has no stage {sid!r}; its stages: {list(stages) or 'none'}")
+        names = await _dial_names(owner.get("effect"))
+        if names is not None and dial not in names:
+            effect = owner.get("effect") if isinstance(owner.get("effect"), str) else "its inline shader"
+            raise ToolError(f"{key!r}: {effect} has no dial {dial!r}; its dials: {', '.join(n for n in names if n)}. "
+                            "Nothing changed.")
+        bucket = owner.setdefault("params", {})
+        if value is None:
+            bucket.pop(dial, None)
+        else:
+            bucket[dial] = value
+        touched.append((owner_id, dial))
+    result = await _client.request(
+        "scene.load", {"json": json.dumps(scene, indent=2), "base_rev": state.get("rev")}, timeout=15.0)
+    what = ", ".join(f"{k}={'default' if v is None else _fmt_param(v)}" for k, v in params.items())
+    reply = _apply_reply(result, f"layer '{layer}': {what}")
+    try:
+        held = (await _client.request("param.list", {})).get("overrides", {})
+    except ToolError:
+        held = {}
+    pinned = [f"{dial}={_fmt_param(held[o][dial])}" for o, dial in touched if dial in (held.get(o) or {})]
+    if pinned:
+        reply[0] += (f"\nNOTE: the operator holds {', '.join(pinned)} on the mixer; that wins until they "
+                     "release it. Tell them rather than retrying.")
+    return reply
+
+
 @_engine_tool("Remove layer", destructive=True, idempotent=True)
 async def remove_layer(id: str) -> list:
     """Remove one layer from the design scene by id (facet: layers)."""
@@ -972,8 +1232,11 @@ async def upsert_effect(
     -> vec4<f32>` (premultiplied RGBA, additive). Available: `state.*`
     (time/bar phase/audio), `f_param(N)`/`c_param(N)` slots, `sample_mask(uv)`,
     `region_seed()`, `region_index()`, `region_count()`, `region_centroid()`,
-    `region_bbox()`. `descriptor` declares typed inputs:
-    {"inputs": [{"name": "rate", "type": "float", "default": 1.0, "min": 0,
+    `region_bbox()`. `descriptor` declares typed inputs and the words other
+    agents and the operator find it by:
+    {"brief": "Embers drifting up from the bright parts",
+    "description": "…", "audio": "gain (a kick flares the embers)",
+    "inputs": [{"name": "rate", "type": "float", "default": 1.0, "min": 0,
     "max": 8}, {"name": "tint", "type": "color", "default": "#ffffff"}]}.
 
     NOTE: the probe only runs if a design layer uses this effect — add
@@ -997,10 +1260,19 @@ async def upsert_effect(
             raise ToolError(f"'{name}' is taken by {_labelled(clash, labels)}. Pick another id for a new shader, or pass update=True with name='{clash}' to change that one.")
     params: dict[str, Any] = {"name": name, "wgsl": wgsl}
     if descriptor is not None:
+        descriptor = dict(descriptor)
+        if update:  # a new descriptor without the prose keeps the old prose
+            old = next((e for e in catalog if e.get("name") == name), {})
+            for key in ("brief", "description", "audio"):
+                if not descriptor.get(key) and old.get(key):
+                    descriptor[key] = old[key]
         params["descriptor"] = descriptor
     result = await _client.request("effect.upsert", params, timeout=20.0)
     role = "effect" if descriptor is None else "generator" if _is_generator(descriptor.get("inputs", [])) else "effect"
     reply = _apply_reply(result, f"{role} '{name}' upserted")
+    if not (descriptor or {}).get("brief") and not update:
+        reply[0] += ("\nNOTE: no descriptor.brief: the catalog and the operator's picker show nothing for it. "
+                     "Add one line (what it looks like) on your next update=True.")
     if not (await _client.request("effect.describe", {"name": name})).get("memory"):
         return reply
     if (result.get("probe") or {}).get("band") == "red":

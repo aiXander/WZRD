@@ -100,9 +100,13 @@ const AUDIO_WAIT: Duration = Duration::from_secs(2);
 const SHADOW_COMPILE_WAIT: Duration = Duration::from_secs(60);
 /// K11: a memory scene simulates at this fixed step, from 0.
 const SIM_STEP: f64 = 1.0 / 60.0;
-/// …and may use at most this share of the GPU while it does (2 ms per 16.7 ms), so it
-/// can't crowd a projector sharing the GPU. Without timestamp queries: the 60 fps cap.
-const SIM_GPU_SHARE: f32 = 2.0 / 16.7;
+/// …and may use at most this share of the GPU while it does, so a heavy memory effect's
+/// film can't crowd a projector sharing the GPU (films looped back to back beside a paced
+/// `layers-heavy` left its frame-interval p95 unchanged, even unthrottled; 12 % made a 10 s
+/// film take ≈ 15 s, 50 % ≈ 3 s). Without timestamp queries: the 60 fps cap.
+const SIM_GPU_SHARE: f64 = 0.5;
+/// …sleeping in chunks of at least this, not a sliver per frame.
+const SIM_MIN_SLEEP: Duration = Duration::from_millis(8);
 /// `memory_stats` samples this often, simulated.
 const STATS_EVERY_FRAMES: u64 = 30;
 /// Past this much simulated time a still warns: it takes a while, even paced.
@@ -308,7 +312,7 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
 /// each moment (in time order; the stills keep the order they were asked in), the
 /// speed master still holding the clock between steps, so a frame's `dt` is exactly
 /// the step and the settle frames before a snapshot (`dt` 0) run no update. Paced by
-/// the GPU time each frame took ([`SIM_GPU_SHARE`]).
+/// the GPU time the frames took ([`SimPacer`]).
 fn simulate(core: &mut Core, args: &StillArgs, out: &Path, report: &mut Report) -> Result<()> {
     let mut order: Vec<(usize, f64)> = args.at.iter().copied().enumerate().collect();
     order.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -329,15 +333,16 @@ fn simulate(core: &mut Core, args: &StillArgs, out: &Path, report: &mut Report) 
     };
     let mut frames: u64 = 0;
     let mut off_frame = 0u64;
+    let mut pacer = SimPacer::new();
     core.seek_transport(0.0);
-    sim_frame(core)?;
+    pacer.frame(core)?;
     let mut stills: Vec<Option<Still>> = (0..order.len()).map(|_| None).collect();
     for (i, at) in order {
         while (frames as f64) * SIM_STEP < at - 1e-9 {
             frames += 1;
             let t = (frames as f64 * SIM_STEP).min(at);
             core.seek_transport(t);
-            sim_frame(core)?;
+            pacer.frame(core)?;
             if !core.live_plan().is_some_and(|p| p.clips_ready()) {
                 off_frame += 1;
             }
@@ -371,26 +376,46 @@ fn simulate(core: &mut Core, args: &StillArgs, out: &Path, report: &mut Report) 
     Ok(())
 }
 
-/// One simulated frame: no 60 fps cap, but no more than [`SIM_GPU_SHARE`] of the GPU
-/// either (the cap stands in until timestamps read back, and for good without them).
-fn sim_frame(core: &mut Core) -> Result<()> {
-    let started = Instant::now();
-    core.poll_inbound();
-    if core.exit_requested() {
-        bail!("interrupted");
+/// Paces a simulation to [`SIM_GPU_SHARE`] on the running totals: it sleeps only once the
+/// GPU time spent is ahead of the share of the wall time since the start, so a sleep that
+/// oversleeps counts against the budget (600 small sleeps overshot by ≈ 4 ms each), and
+/// the work comes in bursts that keep the GPU clocked up (paced per frame at 12 %, an idle
+/// Apple GPU clocked down and each frame read 2.5× its cost, which grew the sleeps).
+struct SimPacer {
+    started: Instant,
+    gpu_s: f64,
+}
+
+impl SimPacer {
+    fn new() -> Self {
+        Self { started: Instant::now(), gpu_s: 0.0 }
     }
-    match core.perf_mut().gpu_total_latest_ms() {
-        Some(_) => {}
-        None => core.pace_frame(),
-    }
-    core.redraw().map_err(|e| anyhow!("frame: {e:?}"))?;
-    if let Some(gpu_ms) = core.perf_mut().gpu_total_latest_ms() {
-        let wall = Duration::from_secs_f32(gpu_ms / 1000.0 / SIM_GPU_SHARE);
-        if let Some(rest) = wall.checked_sub(started.elapsed()) {
-            std::thread::sleep(rest);
+
+    /// One simulated frame: no 60 fps cap while timestamps read back (the cap stands in
+    /// until they do, and for good without them).
+    fn frame(&mut self, core: &mut Core) -> Result<()> {
+        core.poll_inbound();
+        if core.exit_requested() {
+            bail!("interrupted");
         }
+        let timed = core.perf_mut().gpu_total_latest_ms().is_some();
+        if !timed {
+            core.pace_frame();
+        }
+        core.redraw().map_err(|e| anyhow!("frame: {e:?}"))?;
+        // The latest reading lags a few frames and repeats between readbacks: an estimate
+        // of this frame's cost, which is all the pacing needs.
+        if let Some(gpu_ms) = core.perf_mut().gpu_total_latest_ms() {
+            self.gpu_s += f64::from(gpu_ms) / 1000.0;
+            let due = Duration::from_secs_f64(self.gpu_s / SIM_GPU_SHARE);
+            if let Some(ahead) = due.checked_sub(self.started.elapsed()) {
+                if ahead >= SIM_MIN_SLEEP {
+                    std::thread::sleep(ahead);
+                }
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// The clips at `at` show their frames before the snapshot. The clock doesn't move,

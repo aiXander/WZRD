@@ -1,13 +1,17 @@
 {
+  "brief": "Kaleidoscope of mirrored wedges, twistable into a spiral",
   "name": "kaleido",
-  "description": "Mirrored-wedge kaleidoscope around the clip centre; twist bends it into a spiral.",
+  "description": "Mirrored-wedge kaleidoscope around the clip centre; twist bends it into a spiral. Surface: mask or reveal it by a wall map (lines, pale stone, regions), warp it through the wall's shapes, or delay the spin across contours.",
   "audio": "zoom (audio.band low, range ~[1.0, 1.6]) or twist",
   "inputs": [
-    { "name": "image", "type": "image" },
-    { "name": "segments", "type": "float", "default": 6, "min": 2, "max": 16, "step": 1 },
-    { "name": "spin", "type": "float", "default": 0.125, "min": -1, "max": 1, "step": 0.005, "unit": "turns/bar" },
-    { "name": "zoom", "type": "float", "default": 1.0, "min": 0.25, "max": 4, "step": 0.01 },
-    { "name": "twist", "type": "float", "default": 0.0, "min": -6, "max": 6, "step": 0.05 },
-    { "name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01 }
+    {"name": "image", "type": "image"},
+    {"name": "segments", "type": "float", "default": 6, "min": 2, "max": 16, "step": 1},
+    {"name": "spin", "type": "float", "default": 0.125, "min": -1, "max": 1, "step": 0.005, "unit": "turns/bar", "integrate": {"clock": "bars"}},
+    {"name": "zoom", "type": "float", "default": 1.0, "min": 0.25, "max": 4, "step": 0.01},
+    {"name": "twist", "type": "float", "default": 0.0, "min": -6, "max": 6, "step": 0.05},
+    {"name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 11, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp", "Delay"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

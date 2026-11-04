@@ -1,0 +1,32 @@
+{
+  "brief": "Neon lattice warped by ripples from each region's centre",
+  "audio": "ripple_amount (audio.band low, range ~[0.6, 1.4]); built in via react: a kick launches a ring from the centre, mid spreads the chroma fringe, high shimmers the cells",
+  "description": "Generator: pulsing concentric ripples warp a lattice of thin neon points and lines into rings radiating from each region's centre, with RGB chromatic fringes and a hot core (the 1K demo Creation). Points, lines or both; native RGB, three colours, mono tint or an Oklch spectrum; one or two interfering sources. Surface: relief delays the rings by depth so they travel over the wall's relief; map mask, reveal, warp (the lattice slides along the map's slope) or delay. Ripple, rings, lattice, grid, neon, chromatic, interference, pulse, demoscene, creation.",
+  "inputs": [
+    {"name": "speed", "type": "float", "default": 1, "min": 0, "max": 3, "step": 0.01, "integrate": true, "ui": {"section": "Motion"}},
+    {"name": "ring_freq", "type": "float", "default": 9, "min": 1, "max": 30, "step": 0.1},
+    {"name": "ripple_amount", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "grid_scale", "type": "float", "default": 1, "min": 0.25, "max": 4, "step": 0.01, "ui": {"section": "Look"}},
+    {"name": "line_width", "type": "float", "default": 1, "min": 0.2, "max": 4, "step": 0.01},
+    {"name": "chroma", "type": "float", "default": 1, "min": 0, "max": 4, "step": 0.01},
+    {"name": "shape", "type": "float", "default": 2, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Points", "Lines", "Both"]}},
+    {"name": "color_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Native RGB", "Three colours", "Mono tint", "Oklch spectrum"], "section": "Colour"}},
+    {"name": "hue", "type": "float", "default": 3.6, "min": 0, "max": 6.283, "step": 0.01, "ui": {"show_when": {"color_mode": [2, 3]}}},
+    {"name": "aspect_fix", "type": "float", "default": 1, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Stretched", "Square"], "section": "Frame"}},
+    {"name": "sources", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["One centre", "Twin"]}},
+    {"name": "twin_spread", "type": "float", "default": 0.22, "min": 0, "max": 0.6, "step": 0.01, "ui": {"show_when": {"sources": [1]}}},
+    {"name": "cx", "type": "float", "default": 0, "min": -0.5, "max": 0.5, "step": 0.01},
+    {"name": "cy", "type": "float", "default": 0, "min": -0.5, "max": 0.5, "step": 0.01},
+    {"name": "frame", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Region", "Canvas"]}},
+    {"name": "relief", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Surface hooks"}},
+    {"name": "react", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Audio"}},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01, "ui": {"section": "Output"}},
+    {"name": "map", "type": "float", "default": 0, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp", "Delay"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
+    {"name": "color_1", "type": "color", "default": "#00e5ff", "ui": {"show_when": {"color_mode": [1]}}},
+    {"name": "color_2", "type": "color", "default": "#ff2bd6", "ui": {"show_when": {"color_mode": [1]}}},
+    {"name": "color_3", "type": "color", "default": "#ffb000", "ui": {"show_when": {"color_mode": [1]}}}
+  ],
+  "name": "rippleLattice"
+}

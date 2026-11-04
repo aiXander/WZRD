@@ -1,0 +1,31 @@
+{
+  "brief": "A blazing sun flare",
+  "audio": "gain (audio.band low, range ~[0.7, 1.3]); built in, scaled by react: a low-band kick swells the core and sends a flare ring out along the rays, the high band shimmers the filaments, the low band breathes the corona",
+  "description": "Generator: a blazing sun flare. A white-hot core, a gold corona and slow filamentary rays reaching out and falling to black; modes for a classic sun, a total eclipse (black disc, only the corona ring and streamers) and a sharp starburst. Temperature runs red dwarf, gold sun, white, blue giant; palettes for ice and a magenta nebula. Relief on the wall looks lit by the sun (raking light) and edges glint where rays cross them. Sun, star, solar, corona, eclipse, flare, rays, starburst, light burst.",
+  "inputs": [
+    {"name": "style", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Sun", "Eclipse", "Starburst"], "section": "Look"}},
+    {"name": "core_size", "type": "float", "default": 0.07, "min": 0.01, "max": 0.3, "step": 0.005},
+    {"name": "reach", "type": "float", "default": 0.48, "min": 0.15, "max": 1.2, "step": 0.01},
+    {"name": "ray_density", "type": "float", "default": 16, "min": 2, "max": 30, "step": 0.1},
+    {"name": "ray_length", "type": "float", "default": 0.75, "min": 0, "max": 1, "step": 0.01},
+    {"name": "ray_sharpness", "type": "float", "default": 12, "min": 2, "max": 24, "step": 0.1},
+    {"name": "warp", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
+    {"name": "octaves", "type": "float", "default": 4, "min": 3, "max": 5, "step": 0.01},
+    {"name": "speed", "type": "float", "default": 1, "min": 0, "max": 4, "step": 0.01, "integrate": true, "ui": {"section": "Motion"}},
+    {"name": "palette", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Sun", "Cold", "Magenta nebula", "Custom"], "section": "Colour"}},
+    {"name": "temperature", "type": "float", "default": 0.33, "min": 0, "max": 1, "step": 0.01, "ui": {"show_when": {"palette": [0, 1, 2]}}},
+    {"name": "inner_color", "type": "color", "default": "#ffd27a", "ui": {"show_when": {"palette": [3]}}},
+    {"name": "outer_color", "type": "color", "default": "#e0301e", "ui": {"show_when": {"palette": [3]}}},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "frame", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Region", "Canvas"], "section": "Frame"}},
+    {"name": "cx", "type": "float", "default": 0, "min": -0.5, "max": 0.5, "step": 0.01},
+    {"name": "cy", "type": "float", "default": 0, "min": -0.5, "max": 0.5, "step": 0.01},
+    {"name": "rake", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Wall"}},
+    {"name": "catch", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
+    {"name": "react", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Audio"}},
+    {"name": "map", "type": "float", "default": 0, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp", "Drive"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ],
+  "name": "solarFlare"
+}

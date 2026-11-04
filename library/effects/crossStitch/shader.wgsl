@@ -8,6 +8,11 @@
 // twist of fibres, the top strand (\) laid over the bottom one, with dark gaps
 // at the cell corners where the cloth's holes are. Cells are fixed, so boil
 // only nudges a cell's colour, and a stitch appears or leaves as a whole.
+// Surface (`map`, `map_mode`, `map_amount`): one map read per cell, at its
+// centre, only while the fader is up, so whole stitches answer the wall:
+// Mask dims them, Reveal unpicks the cells on the map's dark parts first,
+// Coverage stitches fuller crosses on the field and fewer off it (black stays
+// unstitched).
 
 // The one place this effect reads its clip. Post-gig chain re-cut: swap
 // `sample_image` for `sample_prev` here and nowhere else.
@@ -90,6 +95,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let blacks = clamp(f_param(7u), 0.0, 0.9);
     let colour = clamp(f_param(8u), 0.0, 1.0);
     let gain = f_param(9u);
+    let map_mode = round(f_param(11u));
+    let amount = clamp(f_param(12u), 0.0, 1.0);
 
     let res = max(state.resolution.xy, vec2<f32>(1.0));
     let p = uv * res / size;
@@ -103,8 +110,20 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
              + tap(cuv + vec2<f32>(r.x, -r.y)).rgb + tap(cuv + vec2<f32>(-r.x, -r.y)).rgb) / 6.0,
              vec3<f32>(0.0));
     let raw = sqrt(max(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0));
-    let tone = clamp((raw - blacks) / max(1.0 - blacks, 1e-3), 0.0, 1.0);
+    var tone = clamp((raw - blacks) / max(1.0 - blacks, 1e-3), 0.0, 1.0);
     if (tone <= 0.0) { return vec4<f32>(0.0); }
+
+    // Surface: one read at the cell's centre while the fader is up.
+    var lift = 1.0;
+    if (amount > 0.0) {
+        let f = conditioning_field(u32(f_param(10u)), cuv, 0.5 * size / res.y);
+        if (map_mode > 1.5) {
+            // as if `coverage` were the field here: the stitch thresholds sit ~0.45 lower per unit
+            tone = clamp(tone + 0.45 * amount * (f - coverage), 1e-4, 1.0);
+        } else {
+            lift = select(mix(1.0, f, amount), smoothstep(amount - 0.1, amount, f), map_mode > 0.5);
+        }
+    }
 
     // how much is stitched: (/) from a low tone, (\) on top from a higher one
     let lo = 0.02 + 0.3 * (1.0 - coverage);
@@ -137,5 +156,9 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let level = 0.25 + 0.75 * tone;
     let lit = mix(1.0, 0.35 + 0.9 * shade, sheen);
     let col = max(hue * level * cov * lit * shadow, vec3<f32>(0.0));
+    if (amount > 0.0) {
+        let cl = col * lift;
+        return vec4<f32>(cl, min(max(cl.r, max(cl.g, cl.b)), 1.0)) * (mask * gain);
+    }
     return vec4<f32>(col, min(max(col.r, max(col.g, col.b)), 1.0)) * (mask * gain);
 }

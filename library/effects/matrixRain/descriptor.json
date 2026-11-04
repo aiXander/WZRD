@@ -1,0 +1,31 @@
+{
+  "brief": "Matrix-style falling digital rain",
+  "audio": "speed (audio.band mid, range ~[0.7, 1.6]: the engine integrates it, so the rain surges without jumping); built in, scaled by react: a low kick sends a ring of fresh glyphs out from the region's centre, high onsets sparkle glyphs, mid lifts the heads",
+  "description": "Generator: Matrix digital rain. Columns of crisp 5×5 glyphs (mirrored katakana, digits, Latin, kanji or binary) rain over black, each trail fading from a bright near-white head with a soft bloom to exactly black; glyphs flicker to new characters. Up to 4 parallax layers, the deeper ones smaller, slower and dimmer. Rains down, up, left or right; green, amber, ice, blood or custom colours. On a show with depth the near surfaces carry the big front rain and the far ones the deep rain; heads flare and scramble where they cross the wall's edges. Kicks send a ring of fresh glyphs out from the region's centre. Surface map: mask, reveal, warp (columns bend round the wall's relief), drive (the rain gathers on the map's feature). Matrix, code, digital rain, glyphs, characters, terminal, hacker, cyber, data, falling text.",
+  "inputs": [
+    {"name": "speed", "type": "float", "default": 1, "min": 0, "max": 3, "step": 0.01, "integrate": true, "ui": {"section": "Motion"}},
+    {"name": "direction", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Down", "Up", "Left", "Right"]}},
+    {"name": "glyph_rate", "type": "float", "default": 1.5, "min": 0, "max": 12, "step": 0.01, "unit": "Hz", "integrate": true},
+    {"name": "cell_size", "type": "float", "default": 0.03, "min": 0.012, "max": 0.1, "step": 0.001, "ui": {"section": "Look", "curve": 2}},
+    {"name": "layers", "type": "float", "default": 3, "min": 1, "max": 4, "step": 1},
+    {"name": "depth_spread", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01},
+    {"name": "trail_length", "type": "float", "default": 12, "min": 2, "max": 40, "step": 0.1, "unit": "cells"},
+    {"name": "length_random", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01},
+    {"name": "gap", "type": "float", "default": 1.2, "min": 0, "max": 5, "step": 0.01},
+    {"name": "density", "type": "float", "default": 0.55, "min": 0, "max": 1, "step": 0.01},
+    {"name": "charset", "type": "float", "default": 4, "min": 0, "max": 4, "step": 1, "ui": {"options": ["Latin", "Kana", "Kanji", "Binary 0-1", "Mix"]}},
+    {"name": "head_glow", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "palette", "type": "float", "default": 0, "min": 0, "max": 4, "step": 1, "ui": {"section": "Colour", "options": ["Classic green", "Amber terminal", "Ice cyan", "Blood", "Custom"]}},
+    {"name": "trail_color", "type": "color", "default": "#3dff6e", "ui": {"show_when": {"palette": [4]}}},
+    {"name": "head_color", "type": "color", "default": "#e8fff0", "ui": {"show_when": {"palette": [4]}}},
+    {"name": "react", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Audio"}},
+    {"name": "frame", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"section": "Surface", "options": ["Region", "Canvas"]}},
+    {"name": "depth_layers", "type": "float", "default": 0.7, "min": 0, "max": 1, "step": 0.01},
+    {"name": "splash", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01},
+    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp", "Drive"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ],
+  "name": "matrixRain"
+}

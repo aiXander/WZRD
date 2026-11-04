@@ -1,6 +1,7 @@
 {
+  "brief": "Oil-paint brush strokes laid along the clip's forms",
   "name": "flowStrokes",
-  "description": "Painted in brush strokes that follow the forms: long dabs of one flat colour laid along the clip's edges and contours, layered like oil paint, with bristle streaks and tapering dry ends. Where the clip is flat they fall back to one angle. boil repaints the canvas a few times a second, like hand-painted animation. Painting, oil, impasto, van Gogh, brush, painterly, strokes.",
+  "description": "Painted in brush strokes that follow the forms: long dabs of one flat colour laid along the clip's edges and contours, layered like oil paint, with bristle streaks and tapering dry ends. Where the clip is flat they fall back to one angle. boil repaints the canvas a few times a second, like hand-painted animation. Painting, oil, impasto, van Gogh, brush, painterly, strokes. Surface map: mask or reveal by a wall map, Follow (strokes run along the map's contours: paint laid along the wall's lines and shapes).",
   "audio": "length (audio.band low, range ~[14, 30])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -12,8 +13,11 @@
     {"name": "bristles", "type": "float", "default": 5, "min": 1, "max": 12, "step": 1},
     {"name": "blacks", "type": "float", "default": 0.06, "min": 0, "max": 0.5, "step": 0.01},
     {"name": "saturation", "type": "float", "default": 1.1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "boil", "type": "float", "default": 0, "min": 0, "max": 12, "step": 1, "unit": "fps"},
+    {"name": "boil", "type": "float", "default": 0, "min": 0, "max": 12, "step": 1, "unit": "fps", "integrate": {"wrap": 65536}},
     {"name": "under", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 3, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Follow", "Reveal"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

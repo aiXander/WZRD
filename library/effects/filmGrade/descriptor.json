@@ -1,6 +1,7 @@
 {
+  "brief": "Film look for flat footage: crushed blacks, split tone, halation",
   "name": "filmGrade",
-  "description": "Film grade for flat, plastic footage: crushed blacks, an S-curve, split-toned shadows and highlights, red halation round the lights, grain that leaves black alone.",
+  "description": "Film grade for flat, plastic footage: crushed blacks, an S-curve, split-toned shadows and highlights, red halation round the lights, grain that leaves black alone. Surface map: mask or reveal by the wall, split tone picked by its materials, or grain on its lines.",
   "audio": "halation (audio.band low, range ~[0.2, 1])",
   "inputs": [
     {"name": "image", "type": "image"},
@@ -12,6 +13,9 @@
     {"name": "grain", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
     {"name": "shadows", "type": "color", "default": "#2f7f96"},
-    {"name": "highlights", "type": "color", "default": "#ffc38a"}
+    {"name": "highlights", "type": "color", "default": "#ffc38a"},
+    {"name": "map", "type": "float", "default": 5, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Tint", "Grain"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
   ]
 }

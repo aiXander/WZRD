@@ -3,6 +3,10 @@
 // reddens it. Put a `clip.energy` driver on both to tie it to the clip on another
 // row, and it smoulders, blazes and dies with that footage.
 // Audio: `audio` flares it on the low band.
+// `speed` is integrated (descriptor `integrate`): riding it never jumps the flames.
+// Surface (f_param 8–10, the map trio): Mask / Reveal light by the picked map; Warp
+// bends the flames round the map's shapes; Energy lets the map set how far along the
+// fire is, spot by spot: a blaze on its white, embers on its dark (pale stone burns).
 
 const LIN_DEEP   = vec3<f32>(0.040, 0.0015, 0.0003);
 const LIN_RED    = vec3<f32>(0.380, 0.0130, 0.0010);
@@ -61,6 +65,23 @@ fn sparks(p: vec2<f32>, t: f32, cols: f32, rate: f32, seed: f32) -> f32 {
     return (1.0 - smoothstep(0.0, 0.07, d)) * twinkle;
 }
 
+// ── The surface-map trio: f_param 8 map (catalog index), 9 mode, 10 amount ──
+const M_MASK: u32 = 0u;
+const M_REVEAL: u32 = 1u;
+const M_WARP: u32 = 2u;
+const M_ENERGY: u32 = 3u;
+fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
+    return conditioning_field(u32(f_param(8u) + 0.5), uv, blur);
+}
+// The field's rise over `e` canvas heights rightward and downward (one-sided, three
+// reads at blur `e`), and the field itself in z.
+fn sm_slope(uv: vec2<f32>, e: f32) -> vec3<f32> {
+    let f0 = sm_field(uv, e);
+    let fx = sm_field(uv + vec2<f32>(e * state.resolution.y / max(state.resolution.x, 1.0), 0.0), e);
+    let fy = sm_field(uv + vec2<f32>(0.0, e), e);
+    return vec3<f32>(fx - f0, fy - f0, f0);
+}
+
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask < 0.002) { return vec4<f32>(0.0); }
     let gain = f_param(0u);
@@ -71,18 +92,35 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let red = f_param(5u);
     let audio = f_param(6u);
     let spark_amt = f_param(7u);
+    let sm_mode = u32(f_param(9u) + 0.5);
+    let sm_amt = clamp(f_param(10u), 0.0, 1.0);
+    // The map: one read (Mask, Reveal, Energy) or three (Warp's slope), none at amount 0.
+    var sm_f = 1.0;
+    var fuv = uv;
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_WARP) {
+            let sl = sm_slope(uv, 0.035);
+            fuv -= sl.xy * vec2<f32>(state.resolution.y / max(state.resolution.x, 1.0), 1.0) * (0.08 * sm_amt);
+        } else {
+            sm_f = sm_field(uv, select(0.004, 0.015, sm_mode == M_ENERGY));
+        }
+    }
 
     var e = energy;
     let alive = smoothstep(0.0, 0.03, e);
     e = clamp(e + alive * audio * (0.18 * state.audio_low + 0.30 * state.onset_low), 0.0, 1.15);
+    if (sm_amt > 0.0 && sm_mode == M_ENERGY) {
+        e = clamp(e * mix(1.0, 0.15 + 1.25 * sm_f, sm_amt), 0.0, 1.15);
+    }
     if (e < 0.003) { return vec4<f32>(0.0); }
 
     let b = region_bbox();
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
     let span = max(b.w - b.y, 0.001);
-    let y = clamp((b.w - uv.y) / span, 0.0, 1.0);      // 0 base, 1 top
-    let x = (uv.x - b.x) * aspect / span;
-    let t = state.time * speed;
+    let y = clamp((b.w - fuv.y) / span, 0.0, 1.0);     // 0 base, 1 top
+    let x = (fuv.x - b.x) * aspect / span;
+    // ∫ speed dt (descriptor `integrate`): riding `speed` never jumps the flames.
+    let t = i_param(2u);
     let seed = region_seed() * 37.0;
 
     // Each column reaches its own height, wandering in time.
@@ -138,6 +176,13 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         rgb += mix(LIN_GOLD, LIN_CREAM, 0.55) * s * spark_on * 1.8;
     }
 
-    let k = mask * gain;
+    var k = mask * gain;
+    if (sm_amt > 0.0) {
+        if (sm_mode == M_MASK) {
+            k *= mix(1.0, sm_f, sm_amt);
+        } else if (sm_mode == M_REVEAL) {
+            k *= smoothstep(sm_amt - 0.1, sm_amt, sm_f);
+        }
+    }
     return vec4<f32>(rgb * k, clamp(max(rgb.r, max(rgb.g, rgb.b)), 0.0, 1.0) * k);
 }

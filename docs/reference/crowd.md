@@ -89,6 +89,7 @@ The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
 - **`loop_seam`:** the Gate refuses a clip whose status is `fail` with a jump of 20/255 or more, because `loop: "bounce"` fixes it for free. Tuned on TextureFlow clips and synthetic restarts; no real video-model clip (Pika or Kling) has been through it.
 - **`wgsl.validate` only parses.** `--still` is what catches a missing return, so the Gate relies on it. `gpu_ms` can be null; gate on `total`.
 - **Region ids are `region_N`; the real names are labels.** A preflight `claude` check is a real run, about $0.25 estimated, so a pass is kept 30 minutes.
+- **Tests can't spend.** An autouse fixture in `tests/conftest.py` (`_no_real_spend`) points `CROWD_CLAUDE` at a binary that exits 97, and the hub and engine URLs at a port nothing listens on. A test that forgets its fake fails instead of falling through to the real `~/.local/bin/claude` and the hub's paid generators.
 - **A paused Dispatcher needs `resume`,** and its alert stays until then.
 - **The Console has no Origin check,** so a web page open in the same browser could POST to `/api/action/*`.
 - **QR images need many pixels per module:** the overlay samples with a linear filter and no mipmaps, and the Live and Design monitors don't show it, only the projector and program view.

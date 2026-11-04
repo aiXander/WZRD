@@ -1,0 +1,19 @@
+{
+  "audio": "kick (each low-band kick lights every line of the wall for a moment; 0 = none)",
+  "description": "Generator: light that crawls along the wall's own grain. Thin streaks travel along mortar courses, carvings, planks and cracks, following the direction the surface's lines run; blank plaster, sky and glass stay dark. Reads the wall itself (surface reads), no clip. Surface map: mask or reveal by a wall map, trace (crawl along the map's lines: outlines, line art, depth contours), delay (a wave of light travels across the map). Grain, lines, mortar, stone, texture, crawl, flow, architecture.",
+  "inputs": [
+    {"name": "scale", "type": "float", "default": 1, "min": 0.3, "max": 3, "step": 0.01},
+    {"name": "speed", "type": "float", "default": 1, "min": 0, "max": 4, "step": 0.01, "unit": "per bar", "integrate": {"clock": "bars"}},
+    {"name": "tail", "type": "float", "default": 0.45, "min": 0.02, "max": 1, "step": 0.01},
+    {"name": "grain", "type": "float", "default": 0.03, "min": 0.003, "max": 0.08, "step": 0.001},
+    {"name": "follow", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
+    {"name": "wall", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01},
+    {"name": "kick", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "tint", "type": "color", "default": "#ffd8a0"},
+    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Trace", "Delay"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ],
+  "name": "grainLight"
+}

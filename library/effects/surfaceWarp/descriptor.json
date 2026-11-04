@@ -1,7 +1,8 @@
 {
+  "brief": "The wall's own photo warped, so the building seems to move",
   "audio": "play = Audio or Hit (band picks low/mid/high), no driver needed. Or play = Manual with a driver on amount.",
   "bounds": "region",
-  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (wave, ripple, liquid, slices, parallax, trip, ...; parallax uses the show's depth map when it has one, else brightness: 'focus' is the depth that stays still, 'near' / 'far' how much nearer / farther things move (0 = still), 'smooth' blurs the depth against moiré) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines. 'Light at rest' 0 lights only what moved.",
+  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (wave, ripple, liquid, slices, parallax, trip, ...; parallax uses the show's depth map when it has one, else brightness: 'focus' is the depth that stays still, 'near' / 'far' how much nearer / farther things move (0 = still), 'smooth' blurs the depth against moir\u00e9) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines. 'Light at rest' 0 lights only what moved. Surface: pick a wall map and Mask the light by it, set the warp's Amount by it (only the lines, pale stone or region centres move), or Delay the motion by it so it travels across contours (depth order, region edges inward).",
   "inputs": [
     {
       "default": "surface",
@@ -396,6 +397,41 @@
       "step": 0.005,
       "type": "float",
       "widget": "hidden"
+    },
+    {
+      "default": 2,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Amount",
+          "Delay"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
     }
   ],
   "name": "surfaceWarp"
