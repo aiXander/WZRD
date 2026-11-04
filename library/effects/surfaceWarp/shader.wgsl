@@ -2,10 +2,13 @@
 // so the wall itself seems to move. Library effect. Audio: `play` does it.
 //
 // The photo binds by itself (`"default": "surface"` in the descriptor: the pack's
-// lit crop, whole canvas, frame for frame with the wall, and its darkened surface
-// for `lit_dark` when the pack has both). An `image` param in the scene overrides it
-// (a clip via an agent); on a clip set `compensate` to 0, it only means something
-// against a photo of the wall.
+// lit crop, whole canvas, frame for frame with the wall). An `image` param in the
+// scene overrides it (a clip via an agent). Everything else it knows about the wall
+// comes from the engine's surface reads, whatever `image` is: the dark photo for
+// `lit_dark` (`surface_dark`), the real wall `compensate` divides by
+// (`surface_lit`), the depth parallax follows (`surface_depth`) and the broad
+// brightness `edges` and the no-depth parallax compare against — one mipped read
+// each instead of a ring of taps.
 //
 // What sells it is `compensate`. A wall lit by a projector shows reflectance ×
 // light, and the lit photo *is* that reflectance (the wall under white light).
@@ -13,15 +16,13 @@
 // multiplied with the moving copy: two walls, one of them refusing to move.
 // Projecting warped ÷ rest cancels the real detail wherever the projector has the
 // headroom, leaving only the moved one: at rest that ratio is a flat flood, and any
-// visible detail comes from the warp alone. That only holds at pixel-perfect
-// registration, so by default (`comp_blur` > 0) the divisor is the wall's broad
-// reflectance, not its fine detail: see `wall_broad`.
+// visible detail comes from the warp alone.
 //
 // `wall_colour` decides what colour that flood is. Dividing per channel also cancels
 // the wall's colour, so the light is white with complementary fringes wherever the
 // photo's colour isn't the wall's. Dividing by brightness alone (the photo's largest
 // channel, so the flood stays in range) cancels the same detail and leaves the light
-// in the wall's own colours, which is what `saturation` and `hue` then act on.
+// in the wall's own colours.
 //
 // One signal (`play`) moves one displacement field (`warp`). The field is in
 // aspect-correct canvas-height units, so `amount` is roughly the peak travel as a
@@ -44,10 +45,20 @@ fn read_base(uv: vec2<f32>, dark: f32) -> vec3<f32> {
     let m = 1.0 - abs(fract(l * 0.5) * 2.0 - 1.0);
     let at = b.xy + m * size;
     let lit = fx_in(at).rgb;
-    if (dark <= 0.0 || !image_alt_bound()) {
+    if (dark <= 0.0 || !surface_dark_bound()) {
         return lit;
     }
-    return mix(lit, sample_image_alt(at).rgb, dark);
+    return mix(lit, surface_dark(at, 0.0), dark);
+}
+
+// The wall itself between lit (0) and dark (1), at feature size `blur` (canvas
+// heights): one mipped read, whatever the layer's `image` is.
+fn wall_at(uv: vec2<f32>, blur: f32, dark: f32) -> vec3<f32> {
+    let lit = surface_lit(uv, blur);
+    if (dark <= 0.0 || !surface_dark_bound()) {
+        return lit;
+    }
+    return mix(lit, surface_dark(uv, blur), dark);
 }
 
 // Cubic B-spline weights for fractional position `v` (GPU Gems 2, ch. 20).
@@ -65,9 +76,10 @@ fn bspline_weights(v: f32) -> vec4<f32> {
 // whole-pixel shifts and soft at half ones, so fine regular texture (roof tiles)
 // turned into slowly sliding bands of sharp and soft: moiré, and `compensate`
 // amplified it by dividing by the sharp photo. The B-spline is equally soft at
-// every shift. Used for every read the light is made of (moved, rest, wall), so the
-// ratio compares like with like (unless `comp_blur` replaces the wall read with
-// `wall_broad`); the edge and depth taps stay bilinear.
+// every shift. Used for the moved and rest reads (they read the bound `image`, a
+// clip when one is bound); the wall `compensate` divides by is the same kernel on
+// the engine's copy (`surface_lit` at a one-pixel blur), so the ratio compares like
+// with like.
 fn read_base_smooth(uv: vec2<f32>, dark: f32) -> vec3<f32> {
     let b = layer.image_box;
     let size = max(b.zw - b.xy, vec2<f32>(1e-6));
@@ -88,29 +100,6 @@ fn read_base_smooth(uv: vec2<f32>, dark: f32) -> vec3<f32> {
     let sx = sw.x / (sw.x + sw.y);
     let sy = sw.z / (sw.z + sw.w);
     return mix(mix(s3, s2, sx), mix(s1, s0, sx), sy);
-}
-
-// The wall's broad reflectance for `compensate` to divide by: the lit crop averaged
-// over a disc of `radius` canvas heights (golden-angle spiral, Gaussian-ish weights).
-// Dividing by the sharp photo put a static negative of every stone, hole and tile
-// into the light under the moving copy: two textures, one refusing to move, that
-// beat into moiré as the warp slides one over the other. On the wall it only
-// cancels at pixel-perfect registration, which a real projector never has. The
-// broad version still evens out dark patches and colour areas (robust to a few
-// pixels of misalignment) and leaves fine detail moving alone. Taps are weighted
-// by the region's mask so sky beside a roofline doesn't brighten a halo along it.
-fn wall_broad(uv: vec2<f32>, aspect: f32, radius: f32) -> vec3<f32> {
-    var sum = vec3<f32>(0.0);
-    var wsum = 0.0;
-    for (var i = 0; i < 24; i++) {
-        let f = (f32(i) + 0.5) / 24.0;
-        let a = f32(i) * 2.3999632;
-        let at = uv + vec2<f32>(cos(a) / aspect, sin(a)) * sqrt(f) * radius;
-        let w = exp(-2.5 * f) * (0.02 + sample_mask(at));
-        sum += read_base(at, 0.0) * w;
-        wsum += w;
-    }
-    return sum / max(wsum, 1e-6);
 }
 
 fn luma(c: vec3<f32>) -> f32 {
@@ -162,19 +151,19 @@ fn pick3(i: i32, a: f32, b: f32, c: f32) -> f32 {
     return c;
 }
 
-fn play_signal(mode: i32, speed: f32, band: i32, decay: f32, seed: f32) -> Play {
+fn play_signal(mode: i32, speed: f32, band: i32, decay: f32) -> Play {
     let bars = state.time * state.bpm / 240.0;
     let level = pick3(band, state.audio_low, state.audio_mid, state.audio_high);
     let onset = pick3(band, state.onset_low, state.onset_mid, state.onset_high);
     var out = Play(0.0, 1.0, 1.0, 0.0, false);
-    let loop_phi = TAU * (bars * speed + seed);
+    let loop_phi = TAU * bars * speed;
     switch mode {
         // Auto: free-running and irregular, the tempo wanders and the depth swells.
         case 0 {
             let t = bars * speed;
-            out.phi = loop_phi + 1.6 * noise1(t * 0.31 + seed * 37.0);
-            out.env = 0.65 + 0.35 * noise1(t * 0.53 + seed * 53.0 + 9.0);
-            out.pose = noise1(t * 1.1 + seed * 71.0 + 23.0);
+            out.phi = loop_phi + 1.6 * noise1(t * 0.31);
+            out.env = 0.65 + 0.35 * noise1(t * 0.53 + 9.0);
+            out.pose = noise1(t * 1.1 + 23.0);
         }
         // Loop: exact and periodic, `speed` cycles per bar.
         case 1 {
@@ -183,7 +172,7 @@ fn play_signal(mode: i32, speed: f32, band: i32, decay: f32, seed: f32) -> Play 
         }
         // Beat: a hit on the musical grid, `speed` hits per bar. Needs no audio.
         case 2 {
-            let p = fract(bars * speed + seed);
+            let p = fract(bars * speed);
             out.env = exp(-p * 5.0 / max(decay, 0.05));
             out.phi = TAU * 1.5 * (1.0 - out.env);
             out.pose = out.env;
@@ -199,7 +188,7 @@ fn play_signal(mode: i32, speed: f32, band: i32, decay: f32, seed: f32) -> Play 
         // Hit: each onset fires it, and it dies away over `decay`. Raising the
         // envelope to 1/decay stretches its time constant, statelessly.
         case 4 {
-            out.env = pow(max(onset, 1e-4), (1.0 + seed * 2.0) / max(decay, 0.05));
+            out.env = pow(max(onset, 1e-4), 1.0 / max(decay, 0.05));
             if (onset <= 0.0) { out.env = 0.0; }
             out.phi = TAU * 1.5 * (1.0 - out.env);
             out.pose = out.env;
@@ -358,90 +347,45 @@ fn depth_response(t: f32, focus: f32, near: f32, far: f32) -> f32 {
     return delta * select(far, near, delta > 0.0) * 2.0;
 }
 
-// The depth map at `uv`, averaged over a ring of `radius` (canvas heights) when that
-// is > 0. MoGe resolves single roof tiles; parallax over that relief shifts each
-// tile on its own and the pattern beats into moiré, so travel wants the shape only.
-fn smooth_depth(uv: vec2<f32>, radius: f32, aspect: f32) -> f32 {
-    var sum = sample_depth(uv);
-    if (radius <= 0.0) {
-        return sum;
-    }
-    for (var i = 0; i < 8; i++) {
-        let a = f32(i) * TAU / 8.0 + 0.39;
-        let r = radius * (0.5 + 0.5 * f32(i & 1));
-        sum += sample_depth(uv + vec2<f32>(cos(a) / aspect, sin(a)) * r);
-    }
-    return sum / 9.0;
-}
-
-// Parallax over the show's depth map (`sample_depth`, show setup's MoGe-3 run): each
+// Parallax over the show's depth map (`surface_depth`, show setup's MoGe-3 run): each
 // point slides along `travel` by `depth_response`. Solved backwards, src = uv −
 // travel · response(src), by a few fixed-point steps, so at an edge between near and
 // far the near side covers the far one instead of the edge stretching. The map's
 // valid surface spans 0.04..1 and no surface (sky) is 0: both rescale to 0..1, so sky
-// is the farthest thing there is.
+// is the farthest thing there is. `radius` (canvas heights) blurs the depth first:
+// MoGe resolves single roof tiles, and parallax over that relief shifts each tile on
+// its own so the pattern beats into moiré; travel wants the shape only.
 fn depth_parallax(uv: vec2<f32>, travel: vec2<f32>, aspect: f32, focus: f32, near: f32, far: f32, radius: f32) -> vec2<f32> {
     var d = vec2<f32>(0.0);
     for (var i = 0; i < 4; i++) {
-        let z = smooth_depth(uv + d / vec2<f32>(aspect, 1.0), radius, aspect);
+        let z = surface_depth(uv + d / vec2<f32>(aspect, 1.0), radius);
         let t = clamp((z - 0.04) / 0.96, 0.0, 1.0);
         d = -travel * depth_response(t, focus, near, far);
     }
     return d;
 }
 
-// Luma with the photo's grain gone. Parallax turns luma into travel, so per-pixel
-// noise would scatter the pixels.
-fn blurred_luma(uv: vec2<f32>, aspect: f32, dark: f32) -> f32 {
-    var sum = 0.0;
-    for (var i = 0; i < 8; i++) {
-        let a = f32(i) * TAU / 8.0;
-        let radius = 0.006 + 0.012 * f32(i & 1);
-        sum += luma(read_base(uv + vec2<f32>(cos(a) / aspect, sin(a)) * radius, dark));
-    }
-    return sum / 8.0;
-}
-
-// `edges`: the photo's outlines, amplified. An unsharp mask on brightness, multiplied
-// in so black stays black and the hue holds, and relative so a dark crack counts as
-// much as a bright one. Nothing extra is read at 0.
-fn amplify_edges(c: vec3<f32>, uv: vec2<f32>, aspect: f32, dark: f32, edges: f32) -> vec3<f32> {
+// `edges`: the wall's outlines, amplified. An unsharp mask on the wall's brightness
+// (sharp over its broad read), multiplied in so black stays black and the hue holds,
+// and relative so a dark crack counts as much as a bright one. Nothing extra is read
+// at 0. On the photo it is the photo's own outlines; on a clip, the wall's.
+fn amplify_edges(c: vec3<f32>, uv: vec2<f32>, dark: f32, edges: f32) -> vec3<f32> {
     if (edges <= 0.0) {
         return c;
     }
-    var sum = 0.0;
-    for (var i = 0; i < 6; i++) {
-        let a = f32(i) * TAU / 6.0;
-        let radius = 0.003 + 0.003 * f32(i & 1);
-        sum += luma(read_base(uv + vec2<f32>(cos(a) / aspect, sin(a)) * radius, dark));
-    }
-    let around = sum / 6.0;
-    let detail = (luma(c) - around) / max(around, 0.03);
+    let here = luma(wall_at(uv, 0.0, dark));
+    let around = luma(wall_at(uv, 0.005, dark));
+    let detail = (here - around) / max(around, 0.03);
     return c * clamp(1.0 + edges * detail, 0.0, 4.0);
 }
 
-// A hue turn that keeps brightness (YIQ, as `hueShift`).
-fn rotate_hue(c: vec3<f32>, a: f32) -> vec3<f32> {
-    let y = dot(c, vec3<f32>(0.299, 0.587, 0.114));
-    let i = dot(c, vec3<f32>(0.596, -0.274, -0.322));
-    let q = dot(c, vec3<f32>(0.211, -0.523, 0.312));
-    let ca = cos(a);
-    let sa = sin(a);
-    let i2 = i * ca - q * sa;
-    let q2 = i * sa + q * ca;
-    return max(vec3<f32>(
-        y + 0.956 * i2 + 0.621 * q2,
-        y - 0.272 * i2 - 0.647 * q2,
-        y - 1.106 * i2 + 1.703 * q2,
-    ), vec3<f32>(0.0));
-}
-
-// The base's edit knobs, on the way out, so they shape what the wall receives.
-fn grade(c: vec3<f32>, contrast: f32, hue: f32, saturation: f32, black: f32, gain: f32) -> vec3<f32> {
-    let shaped = rotate_hue(pow(max(c, vec3<f32>(0.0)), vec3<f32>(contrast)), hue);
-    let coloured = max(mix(vec3<f32>(luma(shaped)), shaped, saturation), vec3<f32>(0.0));
-    let lit = coloured * gain;
-    return max(lit - vec3<f32>(black), vec3<f32>(0.0)) / max(1.0 - black, 0.05);
+// On the way out: `gain` only. `stagger`, `comp_blur`, `hue`, `saturation`,
+// `contrast` and `black` were cut 2026-11-04 (neutral now: no seed, sharp divisor,
+// no colour or tone curve); the descriptor still declares them hidden, last,
+// because the engine refuses a layer whose saved params name an undeclared one.
+// Nothing here reads them.
+fn grade(c: vec3<f32>, gain: f32) -> vec3<f32> {
+    return max(c, vec3<f32>(0.0)) * gain;
 }
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
@@ -452,30 +396,24 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let centre = vec2<f32>(f_param(4u), f_param(5u));
     let together = f_param(6u) > 0.5;
     let pin = f_param(7u);
-    let stagger = f_param(8u);
-    let mode = i32(f_param(9u) + 0.5);
-    let speed = f_param(10u);
-    let band = i32(f_param(11u) + 0.5);
-    let decay = f_param(12u);
-    let wall_colour = f_param(13u);
-    let dark = f_param(14u);
-    let compensate = f_param(15u);
-    let comp_blur = f_param(16u);
-    let rest_light = f_param(17u);
-    let shade = f_param(18u);
-    let edges = f_param(19u);
-    let hue = f_param(20u) / 360.0 * TAU;
-    let saturation = f_param(21u);
-    let contrast = f_param(22u);
-    let black = f_param(23u);
-    let gain = f_param(24u);
-    let focus = f_param(25u);
-    let near = f_param(26u);
-    let far = f_param(27u);
-    let smooth_r = f_param(28u);
+    let mode = i32(f_param(8u) + 0.5);
+    let speed = f_param(9u);
+    let band = i32(f_param(10u) + 0.5);
+    let decay = f_param(11u);
+    let wall_colour = f_param(12u);
+    let dark = f_param(13u);
+    let compensate = f_param(14u);
+    let rest_light = f_param(15u);
+    let shade = f_param(16u);
+    let edges = f_param(17u);
+    let gain = f_param(18u);
+    let focus = f_param(19u);
+    let near = f_param(20u);
+    let far = f_param(21u);
+    let smooth_r = f_param(22u);
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
-    let pl = play_signal(mode, speed, band, decay, region_seed() * stagger);
+    let pl = play_signal(mode, speed, band, decay);
 
     // The frame the warp lives in: the canvas when several regions move as one
     // surface (so the field runs continuously across their borders), else its region.
@@ -492,7 +430,9 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let real_depth = warp == 10 && depth_bound();
     var depth_lum = luma(plain_rest);
     if (warp == 10 && !real_depth) {
-        depth_lum = depth_response(sqrt(blurred_luma(uv, aspect, dark)), focus, near, far);
+        // Brightness with the photo's grain gone stands in for depth: per-pixel noise
+        // turned into travel would scatter the pixels.
+        depth_lum = depth_response(sqrt(luma(wall_at(uv, 0.012, dark))), focus, near, far);
     }
     var raw = field(warp, p, pl, amount, scale, fh, n, depth_lum);
     if (real_depth) {
@@ -514,23 +454,22 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let relief = clamp(1.0 - shade * hold * spread, 0.35, 2.0);
 
     let src = uv + raw * hold / vec2<f32>(aspect, 1.0);
-    let rest = amplify_edges(plain_rest, uv, aspect, dark, edges);
-    var moved = amplify_edges(read_base_smooth(src, dark), src, aspect, dark, edges);
+    let rest = amplify_edges(plain_rest, uv, dark, edges);
+    var moved = amplify_edges(read_base_smooth(src, dark), src, dark, edges);
     // One region's warp never drags in what's outside it (sky behind a wall): those
     // reads stay at rest. Across regions moving as one surface it would cut seams.
     if (!together || region_count() == 1u) {
         moved = mix(rest, moved, sample_mask(src));
     }
 
-    // What the wall is: always the lit crop if there is one, so at `lit_dark` 1 the
-    // wall ends up looking like the dark photo. Never with the edges, or dividing
-    // would cancel them. A floor tied to luma stops a saturated wall blowing up its
-    // weak channels (and a void dividing by nothing). Blurred by `comp_blur` (see
-    // `wall_broad`): only the wall's broad reflectance is divided out.
-    var wall = plain_rest;
-    if (compensate > 0.0 && comp_blur > 0.0) {
-        wall = wall_broad(uv, aspect, comp_blur);
-    } else if (dark > 0.0) {
+    // What the wall is: the real wall's lit crop (the engine's copy, at a one-pixel
+    // B-spline: the moved and rest reads' kernel), so at `lit_dark` 1 the wall ends
+    // up looking like the dark photo, and a clip divides by the wall, not by itself.
+    // Never with the edges, or dividing would cancel them. A floor tied to luma stops
+    // a saturated wall blowing up its weak channels (and a void dividing by nothing).
+    // A pack without a photo has no wall to divide by: the rest read stands in.
+    var wall = surface_lit(uv, 1.0 / state.resolution.y);
+    if (max(max(wall.r, wall.g), wall.b) <= 0.0) {
         wall = read_base_smooth(uv, 0.0);
     }
     let floor_c = vec3<f32>(0.015 + 0.25 * luma(wall));
@@ -538,8 +477,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let divisor = max(mix(wall, brightness, wall_colour), floor_c);
     let flat_rest = rest / divisor;
     let flat_moved = moved / divisor;
-    let light = grade(mix(moved, flat_moved, compensate), contrast, hue, saturation, black, gain) * relief;
-    let idle = grade(mix(rest, flat_rest, compensate), contrast, hue, saturation, black, gain);
+    let light = grade(mix(moved, flat_moved, compensate), gain) * relief;
+    let idle = grade(mix(rest, flat_rest, compensate), gain);
 
     // `rest_light` 0: only what the warp changed gets light (a still wall stays dark).
     // 1: the whole surface stays lit. Either way rolled off, never clipped, hue kept.

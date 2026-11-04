@@ -51,7 +51,7 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (45)
+## Catalog (48)
 
 Every effect ends with a `gain` dial (0–2). "Audio" is the dial to put an
 `audio.*` driver on (with a `range`, render-engine.md §2.1). Defaults look
@@ -75,7 +75,7 @@ right with no audio (`--no-osc`).
 | `vignette` | fade toward the clip box edges | `radius` |
 | `transform` | zoom / rotate / spin / pan, mirror-tiled past the edges | `zoom` |
 
-**Stylize footage** (`glyphs`, `isoLines`, `stainedGlass`, `streak` and `engrave` ship in the
+**Stylize footage** (`glyphs`, `asciiContour`, `isoLines`, `stainedGlass`, `streak` and `engrave` ship in the
 picker's **Main** group, the operator's picks; the rest in a folded group of this name) exists to take information
 out of generated video that has good colour and motion but looks like slop.
 Each row: GPU ms for one full 1080p layer, measured windowless on the M2 (uncapped,
@@ -96,6 +96,7 @@ to a still frame (no motion; `edgeGlow` reads 5.05, `posterize` 0.88).
 | `engrave` | line screen; lines swell and bend with brightness | `warp` | 0.6 | 0.48 |
 | `riso` | warm/cool separations as two grainy misregistered inks | `offset` | 0.4 | 0.50 |
 | `glyphs` | 5×5 type in 9 sets (74-char ASCII, Blocks, Dots, Lines, Binary, katakana Code, Futhark Runes, Digits, Classic) at any size (`size` 1–25 = 7–35 px cells, tapered fader); `equalize`/`entropy` spread the characters used; `shuffle`/`churn`/`jitter`, square or LED `dot`s; `motion` Rain / Decode / Type | `contrast` | 0.8 (before the 2026-11 rework, unmeasured since) | 0.47 |
+| `asciiContour` | footage as an ASCII line drawing: contours of a 3×3-Gaussian-blurred tone (`levels`, `blur` in cells) and bright ridges (`edges`) as `- _ \| / \` that follow them, light areas sprinkled with dots / bits / ░▒▓█ (`fill`, `set`); 5×7 font, 6×9-dot cells | `fill` / `lines` | 1.6 (`--still`, full canvas) | unmeasured |
 | `stainedGlass` | Voronoi panes of one colour, unlit lead | `lead` | 1.6 | 0.38 |
 | `streak` | fake pixel-sort: brights drag along one direction in fibres | `length` | 1.1 / 1.2 | 0.76 |
 
@@ -166,7 +167,13 @@ where `filmGrade` read 2.5 (so about the 1080p numbers above × 2.5).
   lower `levels` (neon), or treat it as hand-made life. `chalk`'s `boil` > 0 re-rolls on purpose.
 - Flash rate (`check_flash`, 30 fps, lit kasbah clip): `fireflies`, `neon`, `aura` 0/s.
 
-**Surface** is one effect, `surfaceWarp`: the wall's own photo warped and projected
+**Surface** holds the effects made of the wall itself. `grainLight` (a generator) sends
+thin streaks along the wall's own grain (`surface_flow`): only on lines (more edge
+than around them), where the grain has a direction and the wall returns light, so
+courses, quoins and carvings carry it and rough plaster, sky and glass stay dark;
+audio dial `kick` (every line for a moment). 1.0–1.5 ms on kasbah / fey (busy machine).
+Judge it on a show (`--show`), never on a clip: without a wall it is black.
+`surfaceWarp`: the wall's own photo warped and projected
 back, so the wall seems to move. It needs no clip (below). Eight warps (Wobble, Wave,
 Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 `play` signal (Auto, Loop, Beat, Audio, Hit, Manual; `band` picks low/mid/high). About
@@ -183,7 +190,14 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
   domain-warped coordinates in three octaves (travel weighted to wavelength), patches
   swelling (a noise gradient), and a rhythmic breath around the centre. The same recipe
   real trip-replication shaders use. Slow `speed` (≈ 0.25/bar) suits it.
-- **Parallax reads the show's depth map** (`sample_depth`, render-engine.md) when the pack
+- **Everything it knows about the wall comes from the surface reads** (render-engine.md
+  §2.4), one mipped read each instead of tap rings (cheaper: 10.9 → 6.9 ms kasbah, 14.4 →
+  11.9 ms fey, all regions, same busy machine): `lit_dark` mixes in `surface_dark`,
+  `compensate` divides by `surface_lit` at a one-pixel blur (the moved/rest reads' kernel,
+  so no static negative of fine detail), `edges` sharpens against the wall's own broad
+  brightness, depth travel blurs `surface_depth` by `smooth`. So with a clip bound,
+  `compensate` divides by the real wall and `edges` adds the wall's outlines, not the clip's.
+- **Parallax reads the show's depth map** (`surface_depth`, render-engine.md) when the pack
   has one, solved backwards (src = uv − travel · near(src), 4 fixed-point steps) so the near
   side of an edge covers the far side instead of smearing. Without one it falls back to
   brightness as depth, which shreds detailed facades (every bright shutter or mullion jumps
@@ -193,25 +207,22 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 - **Every light read goes through a cubic B-spline** (`read_base_smooth`: moved, rest, wall).
   Bilinear is sharp at whole-pixel shifts and soft at half ones, so a sub-pixel shift drifting
   across fine regular texture (roof tiles) slid as bands of sharp and soft: moiré. The rest of
-  the moiré was `compensate` dividing by the pixel-sharp photo: a static negative of every
-  stone and hole sat in the light under the moving copy (two textures, one refusing to move),
-  which the wall only multiplies back out at pixel-perfect registration. Fixed 2026-11-04 by
-  `comp_blur` (default 0.015 canvas heights): the divisor is the wall's broad tone
-  (`wall_broad`, a mask-weighted 24-tap disc), so only fine detail moves. 0 restores the old
-  per-pixel division.
+  the moiré is `compensate` dividing by the pixel-sharp photo: a static negative of every
+  stone and hole sits in the light under the moving copy, which the wall only multiplies back
+  out at pixel-perfect registration. A `comp_blur` dial (divide by a mask-weighted blur of the
+  photo instead) was tried and cut: the operator didn't use it. If the moiré matters on a wall,
+  lower `compensate` before bringing that back.
 - **One effect with a `warp` selector, not a warp filter + a base effect.** Chains
   don't exist yet (roadmap §5.15), and the operator wants everything in one place.
 - **`compensate` is what sells it.** A wall shows reflectance × light, and the lit crop
   *is* that reflectance. The warped photo alone shows the real wall's static detail
   multiplied with the moving copy: two walls, one refusing to move. Warped ÷ rest
   cancels the real detail wherever the projector has headroom, so at rest the light is
-  a flat flood. Since `comp_blur` it cancels the wall's broad tone only, not its
-  fine detail (see the moiré note above).
+  a flat flood (see the moiré note above).
   On a clip set it to 0; the ratio only means something against a photo of the wall.
 - **`wall_colour` keeps the light the wall's colour** (default 1: the operator found the
   neutral flood looked nothing like the wall). Per-channel division also
-  cancels colour, so the flood is white with complementary fringes, and `saturation` and
-  `hue` have nothing to act on. Dividing by the photo's largest channel instead cancels the
+  cancels colour, so the flood is white with complementary fringes. Dividing by the photo's largest channel instead cancels the
   same brightness detail and leaves the wall's colours, without going over range at rest.
   0 is the old neutral flood, and is what the physics says at a calibrated projector.
 - **`lit_dark` blends the two photos, always dividing by the lit one.** So at 1 the wall ends
@@ -220,13 +231,15 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
   render-engine.md §2.4): kasbah's is 22× dimmer in linear light, so a plain blend only faded
   to black. Hidden (`ui.needs`) when the pack has one photo or the scene sets `image`. It
   replaced the inspector's Lit/Dark switch; a show that picked Dark keeps a "back to photo" row.
-- **`tint` is retired but still declared** (`"widget": "hidden"`, the shader ignores it). It
-  multiplied the light by the colour twice, so any pick swamped the wall's colours; `hue` and
-  `saturation` replace it. Silent trap: the engine refuses a param the descriptor doesn't
-  declare, so deleting the input outright turns every show saved with `tint` dark.
+- **Retired dials stay declared, hidden** (`"widget": "hidden"`, the shader ignores them):
+  `tint` (it swamped the wall's colours), and `stagger`, `comp_blur`, `hue`, `saturation`,
+  `contrast`, `black` (cut as unused; the output grade is now `gain` only, no tone curve). The
+  six sit last in the descriptor so live dials keep compact slots. Silent trap: the engine
+  refuses a param the descriptor doesn't declare, so deleting an input outright turns every
+  show saved with it dark (`kasbah_test2` still sets `saturation`/`contrast`/`black`).
 - **`edges` skips the divisor**, or dividing would cancel what it amplified. The ring is
   fixed (2–5 px at 1376×768). The engine has 32 float slots (`MAX_SCALAR_PARAMS`); this
-  effect uses 28.
+  effect uses 29, 6 of them retired.
 - **`light_at_rest` 0 is WZRD's additive idea:** only what the warp changed gets light,
   and a still wall stays dark. Needs ambient light on the wall to read.
 - **A hit is stateless.** Progress is `1 − envelope`, and `pow(onset, 1/decay)` stretches
@@ -238,7 +251,7 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 - Flash rate (`check_flash`, offscreen, 30 fps): 0.5/s at the defaults and at Beat 8/bar,
   dark at rest, big amount, 120 and 140 BPM. The warp moves detail, not large areas of light.
 
-**Generators** (6, own picker group) make their own picture: no clip input, played from a
+**Generators** (7, own picker group) make their own picture: no clip input, played from a
 deck slot (skill `live-engine`, "Generators"). ms: composite GPU of one layer over all four
 kasbah regions (≈ the whole 1376×768 canvas) via `render-core --still`, audio pinned at
 peak, on a machine shared with other agents.
@@ -251,6 +264,7 @@ peak, on a machine shared with other agents.
 | `warpStars` | hyperspace: 3 layers of one-star-per-wedge round each region's centroid (`x`/`y` move it), radius 1/(1 − z), streaks stretch as they near | `audio` (kick stretches streaks) | 0.8 |
 | `edgeRunner` | a line just inside each region's outline + inward glow, comets running round it; `cascade` hands them region to region by `region_index` | `kick` (pulse up both sides from the foot) | 1.3 |
 | `traces` | circuit grid: segmented horizontal/vertical lanes carrying packets with tails, pads flare at live crossings, lanes re-roll slowly | `kick` (ring lights the grid) | 1.8 |
+| `asciiWorld` | monochrome ASCII line-art world per region (after wibandwob.com's *Mutualism*): staggered tiles each type in a thing (bit table, crenellated ghost, triangle / stepped / cup critter, ray-sun with a face, marching dotted oval, ▓▒░ meter on the 3 bands), hold `rebuild` bars, erase; water + a walking critter along the bottom, flyers trailing `~~~~`, twinkling sky; everything moves a cell at a time | `audio` (kick ring of `* .` from the centroid, meter rows, star lift) | 1.5–2.1 |
 | `noisePath` | port of Kamoshika's "3D Noise-Driven Path" (compute.toys/view/3353): a tangled 3D path per region seen by an orbiting camera with shallow depth of field, white-hot in focus, grainy bokeh tubes out of it; a new path draws in from its tip every `cycle` beats, the beat punches zoom + RGB split | `audio` (kick widens the punch) | 7–10 |
 
 - **`edgeRunner` reads the mask, so it's invisible in `fx_still.py`** (its mask is one white
@@ -272,6 +286,13 @@ peak, on a machine shared with other agents.
   that keeps it off the orbiting lens). Dropped from the original: inverting the frame every
   other cycle (a grey flood over the wall). A real fix for the cost is computing the path once
   per frame (a stage writing points into a texture, or an engine-side buffer), not per pixel.
+- **`asciiWorld` / `asciiContour` draw from tables packed by `scripts/ascii_pack.py`** (the 5×7
+  font and the text-drawn sprites, shared by both): edit the drawings there and re-run it; it
+  rewrites the block between the `generated` markers in both shaders. **The tables are
+  module-scope `const` arrays on purpose:** as function-local `var` arrays (the usual fix for
+  indexing by a variable) Metal rebuilt them on every call and the generator cost 27 ms; as
+  `const` it costs 2.3 ms. `asciiContour` misses hairlines (a cell reads 13 points, so a 1 px
+  line drawing mostly falls between them); it wants subjects with body, glows or fills.
 - **The classic Shadertoy water caustic (Dave Hoskins) was rejected for `caustics`.** Its
   `p / sin · 0.005` term only behaves near p ≈ (−250, −250), it tiles every 2π, and thresholding
   it gave shards, never a connected net. The Voronoi net is guaranteed connected.
@@ -355,9 +376,11 @@ Light model, cost table and tested code: skill `shader-craft`
 
 **`scripts/fx_video.py`** is the same renderer over a real clip, frame by frame: a
 source | effect mp4, a 6-frame sheet, a full-size frame, and lit / floor / boil. Use it for
-anything that moves (particles, flicker, boil); stills hide all three. `--depth <png>` binds a
-depth map for `sample_depth` (`fx_still.Renderer.set_depth`); `--feedback` emulation sits in
-binding 8, above the prelude's 7.
+anything that moves (particles, flicker, boil); stills hide all three. `--show projects/<show>`
+(or `--pack`) bakes that show's wall for the surface reads the way the engine does
+(`fx_still.Renderer.set_surface`, a numpy port of `surface.rs::bake_bundle` — keep the two
+in step), `--depth <png>` a depth map alone; without either every surface read is zero.
+`--feedback` emulation sits in binding 8.
 
 **`scripts/fx_still.py`** needs no engine, window or screen, so use it while
 writing an effect: it composes prelude + shader + main and renders one region

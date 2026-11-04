@@ -146,13 +146,64 @@ with `sample_image(uv)`, and displace or sweep light across it.
 
 ## Reading the surface
 
-`sample_depth(uv)` is always bound (check `depth_bound()`). Beyond that, the show's
-`conditioning/` folder holds canvas-sized maps of the wall (edges, line art, region
-colours and outlines, distance to each region's edge, normals, depth contours, a
-surface mask; `show_info` → `maps` has each one's path and a line on what it is).
-Any of them binds like a keyframe: `"image": {"clip": "<map path>", "placement":
-"canvas"}`, or the `image` default `"surface"` for the wall photo itself. A clip
-effect has its `image` taken by the clip, so it can't also read a map this way.
+An effect can read the wall it lights, for about the price of a `sample_image` tap,
+whatever its `image` is (a clip effect too). **Look before you condition:**
+`show_info` → `maps` lists the show's maps with a line each; `view_media` one of them.
+A shader conditioned on a map nobody looked at is a guess.
+
+`blur` is a feature size in canvas heights: 0 = one sharp tap; anything > 0 is a
+smooth B-spline at the nearest octave of that scale (`1.0 / state.resolution.y` =
+smooth at full resolution; sizes snap to octaves, so to sweep a blur on a dial, mix
+two reads). **Read broad with `blur`, never with a ring of taps**: it costs four taps
+whatever the size. A sharp read is about half a `sample_image` tap. Every blurred read
+pays per pixel, every frame, so read each one once and reuse it (`surface_albedo`
+reads `surface_lit` itself).
+
+| Read | Gives |
+|---|---|
+| `surface_lit(uv, blur)` / `surface_dark(uv, blur)` | the wall under the projector's white / at show time, linear; a blurred read never takes in the sky beside a roofline |
+| `surface_albedo(uv, blur)` | where light reads: ~1 lit stone, more on pale stone, ~0 sky, glass, voids, dark slate |
+| `surface_depth(uv, blur)` | 1 nearest … 0 no surface; 0 everywhere without a depth map (`depth_bound()`) |
+| `surface_flow(uv, blur)` | `(dir.xy, coherence, edge)`: the way the wall's lines run; `uv + f.xy * d` moves d canvas heights along them. Sign is arbitrary. Read with a blur (one pixel always has a direction) |
+| `surface_normal(uv, blur)` | x right, **y up**, z to the viewer; (0,0,1) off the surface or without one |
+| `surface_coverage(uv, blur)` | 1 surface, 0 sky and voids; 1 when unknown |
+| `conditioning(MAP_X, uv, blur)` | a map's stored values, 0 when the show lacks it (`conditioning_bound(MAP_X)`) |
+| `region_sdf(uv)` / `region_inset(uv)` | signed distance to this shape's edge in canvas heights (+ inside) / 0 at the edge → 1 deepest. A merged layer's shape is its whole target |
+
+What to use them for:
+
+- **Weight light by `surface_albedo`** so it lands where it reads (`smoothstep(0.1, 0.7, luma(albedo))` as a gate, not a multiply: the wall already multiplies by its albedo).
+- **Follow `surface_flow` instead of scrolling**: streaks, ink and sweeps that run along mortar and carvings instead of across them.
+- **Draw on the wall's own lines** with `MAP_LINEART_XDOG` / `MAP_EDGES_CANNY`, never a Sobel of the photo.
+- **Insets, rims and outlines from `region_sdf`**, not a ring of `sample_mask` taps.
+- **Never bind a map on `image`**: that takes the clip's slot.
+
+Which map for which job (the `textureflow` skill has the same table):
+
+| Map (`MAP_` + id in capitals) | In a shader (`conditioning(MAP_…, uv, blur)`) | For a generator (`"map:<id>"`) |
+|---|---|---|
+| `edges_canny` | light on every visible edge; thin, read at blur 0 | TextureFlow `control_input` (canny) |
+| `edges_direction` | don't: a hue code. Use `surface_flow` | a look at where lines run |
+| `lineart_xdog` | the wall's own drawing: light it on the beat, trace it | `control_input` (line art); a Nano Banana reference |
+| `surface_soft` | sRGB-encoded broad shapes; prefer `surface_lit(uv, blur)` | shape without texture |
+| `surface_mask` | read as `surface_coverage` (1 when absent) | `diffusion_mask` |
+| `surface_reflectance` | how much light each spot returns, smoothed; `surface_albedo` is the live float | placing content where it reads (`image-prompting`) |
+| `surface_pale` | where light reads best, as a picture; `surface_albedo` is the float | `diffusion_mask` for bright content |
+| `regions_color` | one flat colour per region (prefer `region_index()`) | `map_shape_input_to_ip_masks` |
+| `regions_outline` | borders between regions (prefer `region_sdf`) | `control_input` for region-aware lines |
+| `regions_distance` | `sqrt(region_inset)`; prefer `region_inset` / `region_sdf` | a centre-weighted mask |
+| `depth_normals` | read as `surface_normal` | shape-aware lighting reference |
+| `depth_contours` | equal-depth lines: reveals in depth order | `control_input` with relief, no texture |
+
+**Footguns.** Gate "is there a wall here" with `surface_coverage`, never `surface_depth >
+0` (a show without a depth map reads 0 everywhere and the piece goes dark). Calling
+`region_sdf` makes the effect shade the whole canvas (it reads away from the pixel,
+like `sample_mask`); `region_inset` doesn't. If you read `region_sdf` only at the
+pixel's own `uv` and scale by `mask` (an inner rim, an inset), declare `"bounds":
+"region"` in the descriptor: five canvas-bound regions shade the frame five times. Moving along a normal in uv is
+`uv + vec2(n.x, -n.y) * k` (uv.y runs down). The prelude reserves every name above,
+`MAP_*` and the wall model's `wall_*`: an effect defining one fails to compile.
+Recipes: `references/cookbook.md`, "Reading the wall".
 
 ## Staying fast
 
@@ -183,6 +234,7 @@ measured on the M2; ratios matter, and an NVIDIA GPU will differ):
 | Gyroid | 0.7 | | `sin`, `length`, `tanh`, `smoothstep` | 0.2 |
 | One turbulence layer | 0.5 | | `exp`, `sqrt`, `fract` | 0.15 |
 | Voronoi 3×3 / offset 2×2 | 5.5 / 3 | | `f_param` | about 0 |
+| Surface read, sharp / blurred | 0.3 / 1.5 | | `region_sdf` | 0.3 |
 
 So **swap the noise before you drop the look**: six turbulence layers plus 2 noise
 calls gave a liquid warp for a quarter of `silk`'s classic 20-call fbm warp. Count
@@ -191,6 +243,7 @@ noise calls per pixel; micro-tuning `sin` and `pow` buys nothing.
 | Trap | Why | Instead |
 |---|---|---|
 | Multiplied noise | Warps × octaves multiply: a double fbm warp is 5 × 4 = 20 calls | 2 octaves in warp fields, more only on the final read; or turbulence |
+| Lookup tables in a function | A `var a = array(...)` inside a function is rebuilt on every call (Metal): a font + sprite table ran 27 ms | Module-scope `const` tables, indexed by a variable, ran 2.3 ms |
 | Loops on a dial | **The probe tests dials at their `max`**, so `octaves` max 12 is priced at 12 | Honest `max`; fix raymarch steps low and exit early |
 | Shading empty pixels | Irregular regions are mostly empty, and a canvas-bound effect shades the frame per region | `if (mask <= 0.0) { return vec4<f32>(0.0); }` first. On a sparse region a 20-call warp fell from 2.16 ms to 0.31 ms on canvas bounds, and from 0.35 to 0.16 ms with region bounds |
 | Going full-canvas | `sample_mask`, an unused `mask`, or `"bounds": "canvas"` drop the region's box | Scale by `mask`; declare `canvas` only when glow must leave the region |

@@ -540,6 +540,15 @@ impl Feeds {
         }
     }
 
+    /// The surface textures swapped or grew: re-point every piece's bind groups.
+    pub fn surface_landed(&mut self, gpu: &GpuContext) {
+        for feed in self.feeds.values_mut() {
+            for piece in feed.playing.iter_mut().chain(&mut feed.cued) {
+                piece.plan.surface_landed(gpu);
+            }
+        }
+    }
+
     /// Perf GPU-MB inventory: the plans' clips and stills. Targets are counted with
     /// the GPU context, which owns them.
     pub fn gpu_bytes(&self) -> u64 {

@@ -76,6 +76,7 @@ point is one sitting.
 | B13 | DXV clips | ≈ 10 min | a dropped DXV and an mp4 beside its `.mov` play at once; trim, bounce, reverse, free-run, TAKE, Relink and `clip.energy` work on a DXV |
 | B14 | Crowd CR6 | ≈ 5 min | a dial, fader and mute on one layer inside a playing piece work through the real shell's commands, and survive a webview reload |
 | B15 | Crowd feeds + overlay | ≈ 10 min | a piece swap through a reader holds 60 fps with no flash on the real output window, and the QR stays up and decodes through brightness 0 and KILL |
+| B16 | shader-memory Phase 1 surface effects | ≈ 4 min | `grainLight` and the ported `surfaceWarp` hold 60 fps on screen and stay under the flash cap |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -313,6 +314,22 @@ vertically, the fix is in `useFileDrop.ts`.
 **Results:** _(filled by the runner)_
 
 **After the run:** delete this block.
+
+### B16 — shader-memory Phase 1: `grainLight` + ported `surfaceWarp` on screen
+
+**Owner:** [shader-memory.md](shader-memory.md) Phase 1 (S1b), [../reference/effects-library.md](../reference/effects-library.md). **Duration:** ≈ 4 min.
+
+**Preconditions:** `projects/fx-bench` (scratch; its pack must have a lit crop, the surface reads have nothing to show otherwise), release build of `render-core`.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    uv run python scripts/fx_gate.py run --bench projects/fx-bench --out test_results/fx_gate_surface grainLight surfaceWarp
+
+**Pass criteria:** per effect in `test_results/fx_gate_surface/run.json`: live `interval_p95` ≤ 17.5 ms, 0 dropped, flashes/s ≤ 2.5 (`grainLight`'s kick lights every line at once: a fail there means lower its surge). Off-screen: `grainLight` 1.0–1.5 ms, `surfaceWarp` cheaper than before the port, on a busy machine. Since blurred surface reads snap to whole mip levels, also screenshot `grainLight` once: its lines should still sit on the mortar and carvings, not on a coarser blur of them.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** record the outcome in effects-library.md's Surface paragraph, tick the gate line in shader-memory.md's Phase 1, delete this block and its runbook row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "pack": "../../../../test_results/layerpack/pack",
+  "transport": {
+    "bpm": 120
+  },
+  "layers": [
+    {
+      "id": "r_background",
+      "select": {
+        "region": "background"
+      },
+      "effect": "surfaceNoReads",
+      "params": {
+        "gain": 0.4
+      }
+    },
+    {
+      "id": "r_main_facade",
+      "select": {
+        "region": "main_facade"
+      },
+      "effect": "surfaceNoReads",
+      "params": {
+        "gain": 0.4
+      }
+    },
+    {
+      "id": "r_left_tower",
+      "select": {
+        "region": "left_tower"
+      },
+      "effect": "surfaceNoReads",
+      "params": {
+        "gain": 0.4
+      }
+    },
+    {
+      "id": "r_right_wing",
+      "select": {
+        "region": "right_wing"
+      },
+      "effect": "surfaceNoReads",
+      "params": {
+        "gain": 0.4
+      }
+    },
+    {
+      "id": "r_base_wall",
+      "select": {
+        "region": "base_wall"
+      },
+      "effect": "surfaceNoReads",
+      "params": {
+        "gain": 0.4
+      }
+    }
+  ]
+}

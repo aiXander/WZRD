@@ -384,9 +384,12 @@ impl ProbeSession {
         spec: ProbeItemSpec,
         calibration: bool,
     ) -> ProbeItem {
+        // `region_sdf` reads its atlas, as it does once a shape lands.
+        let mut layer_params = spec.layer_params;
+        layer_params.sdf = [0.0, 1.0, 1.0, 0.0];
         let layer_buffer = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&format!("probe layer params [{}]", spec.label)),
-            contents: bytemuck::bytes_of(&spec.layer_params),
+            contents: bytemuck::bytes_of(&layer_params),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let bind_group = crate::gpu::layer_bind_group(
@@ -572,9 +575,12 @@ fn pessimistic_frame_state(frame_idx: u32, w: u32, h: u32) -> FrameStateGpu {
         onset_low: 1.0,
         onset_mid: 1.0,
         onset_high: 1.0,
-        depth_bound: 0.0,
+        // Every surface read takes its tapping branch: all maps, both photos, depth.
+        depth_bound: 1.0,
         _pad1: 0.0,
         resolution: [w as f32, h as f32, 0.0, 0.0],
+        surface_flags: [u32::MAX, 1, 1, 0],
+        wall: [0.18, 2.5, 1.0, 0.0],
     }
 }
 

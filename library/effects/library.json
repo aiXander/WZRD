@@ -3,6 +3,7 @@
     {
       "effects": [
         "glyphs",
+        "asciiContour",
         "isoLines",
         "stainedGlass",
         "streak",
@@ -66,7 +67,8 @@
     },
     {
       "effects": [
-        "surfaceWarp"
+        "surfaceWarp",
+        "grainLight"
       ],
       "id": "surface",
       "name": "Surface"
@@ -77,7 +79,8 @@
         "phoenixFire",
         "caustics",
         "warpStars",
-        "noisePath"
+        "noisePath",
+        "asciiWorld"
       ],
       "id": "generators",
       "name": "Generators"

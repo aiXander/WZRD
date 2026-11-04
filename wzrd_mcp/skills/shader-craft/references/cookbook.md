@@ -330,6 +330,106 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 }
 ```
 
+## Reading the wall
+
+Looks built on the surface reads (skill body, "Reading the surface"). Each uses
+`oklch`, `out` and `aspect_uv` from the helpers. The wall decides where the light goes,
+so judge them on the show's own pack (`render-core --still`, or `scripts/fx_still.py
+--show projects/<show>`), never on a clip.
+
+### edge-lit-inset
+
+A thin rim just inside the shape's edge, a soft glow climbing inward, and a pulse
+running in from the edge on each kick. `region_sdf` makes it shade the whole canvas;
+use `region_inset` alone for a glow that stays inside.
+
+```wgsl
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    let d = region_sdf(uv);                       // canvas heights, + inside
+    let rim = exp(-abs(d - 0.004) * 900.0);       // a line 0.004 inside the edge
+    let glow = (1.0 - region_inset(uv)) * 0.25 * step(0.0, d);
+    let pulse = exp(-abs(d - state.beat_phase * 0.08) * 120.0) * state.onset_low;
+    let i = clamp(rim + glow + pulse, 0.0, 1.0);
+    return out(oklch(0.85, 0.08, 1.2) * i, mask);
+}
+```
+
+### grain-flow
+
+Streaks travelling along the wall's grain, only on its lines (more edge here than
+around), only where it has a direction and returns light. The library's `grainLight`
+is this with dials.
+
+```wgsl
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    let px = 1.0 / state.resolution.y;
+    let flow = surface_flow(uv, 0.03);
+    let fine = surface_flow(uv, 1.5 * px).w;
+    let a = state.resolution.x / state.resolution.y;
+    var dir = flow.xy * vec2<f32>(a, 1.0);
+    if (dot(dir, vec2<f32>(0.38, -0.92)) < 0.0) { dir = -dir; }   // a line field has no sign
+    let p = aspect_uv(uv);
+    let lane = floor(dot(p, vec2<f32>(-dir.y, dir.x)) * 18.0);
+    let h = fract(sin(lane * 12.9898) * 43758.5453);
+    let f = fract((dot(p, dir) - state.time * 0.12 * (0.6 + 0.8 * h)) / (0.05 + 0.1 * h));
+    let streak = exp(-(1.0 - f) / 0.45);
+    let line = smoothstep(0.0, 0.15, fine - surface_flow(uv, 0.01).w);
+    let reads = smoothstep(0.1, 0.7, dot(surface_albedo(uv, 0.004), vec3<f32>(0.2126, 0.7152, 0.0722)));
+    let i = streak * line * smoothstep(0.15, 0.6, flow.z) * reads;
+    return out(oklch(0.85, 0.07, 1.1) * i, mask);
+}
+```
+
+### lineart-beat
+
+The wall's own line drawing, lit on the beat and fading over it, where the wall
+returns light. Dark (not broken) on a show without the map.
+
+```wgsl
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    let line = conditioning(MAP_LINEART_XDOG, uv, 0.0).r;
+    let env = exp(-state.beat_phase * 4.0);
+    let reads = smoothstep(0.1, 0.7, dot(surface_albedo(uv, 0.004), vec3<f32>(0.2126, 0.7152, 0.0722)));
+    let i = line * (0.15 + 0.85 * env) * reads;
+    return out(oklch(0.9, 0.05, 0.9) * i, mask);
+}
+```
+
+### depth-reveal
+
+A front sweeps from the nearest surface to the farthest once a bar, lighting the
+show's equal-depth lines as it passes. Without a depth map it falls back to a plain
+bottom-up sweep (`depth_bound()`).
+
+```wgsl
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    var z = 1.0 - uv.y;
+    if (depth_bound()) { z = surface_depth(uv, 0.004); }
+    let front = 1.0 - state.bar_phase;            // near (1) to far (0)
+    let band = exp(-abs(z - front) * 25.0);
+    var lines = 1.0;
+    if (conditioning_bound(MAP_DEPTH_CONTOURS)) { lines = conditioning(MAP_DEPTH_CONTOURS, uv, 0.0).r; }
+    let i = band * (0.2 + 0.8 * lines) * surface_coverage(uv, 0.0);
+    return out(oklch(0.8, 0.12, 4.2 + z) * i, mask);
+}
+```
+
+### raking-light
+
+A low light orbiting the wall: relief catches it on one side and goes dark on the
+other, as at dusk. Normals are y up.
+
+```wgsl
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    let n = surface_normal(uv, 0.003);
+    let a = state.time * 0.4;
+    let l = normalize(vec3<f32>(cos(a), sin(a), 0.35));
+    let lambert = max(dot(n, l), 0.0);
+    let rake = pow(lambert, 3.0) * smoothstep(0.1, 0.7, dot(surface_albedo(uv, 0.004), vec3<f32>(0.2126, 0.7152, 0.0722)));
+    return out(oklch(0.82, 0.09, 1.0) * rake, mask);
+}
+```
+
 ## A complete effect with dials
 
 The shape to copy: mask early-out, dials read once, per-region desync, a kick that

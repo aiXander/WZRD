@@ -1,0 +1,1 @@
+{"name": "surfaceNoReads", "description": "Bench control for surface-reads: the same arithmetic on constants, no reads.", "inputs": [{"name": "gain", "type": "float", "default": 0.4, "min": 0, "max": 1}]}

@@ -505,21 +505,76 @@ def test_pack():
         "towers group not emitted"
     assert {"id": "tower", "members": ["left_tower", "right_wing"]} in pack["groups"], \
         "a region's tags should come out as a group"
+    # The surface-reads bench fixture: a synthetic depth map in the pack, and its
+    # conditioning maps where render-core/perf/scenes/surface/ scenes look for them.
+    w, h = pack["projector_resolution"]
+    Image.fromarray(_fixture_depth(w, h)).save(os.path.join(pack_dir, "depth.png"))
+    from wzrd import conditioning
+    cond_out = os.path.join("render-core", "perf", "scenes", "surface", conditioning.FOLDER)
+    written = conditioning.refresh(pack_dir, cond_out)
+    assert set(written) == set(conditioning.MAPS), sorted(set(conditioning.MAPS) - set(written))
+    index = json.load(open(os.path.join(cond_out, conditioning.INDEX)))
+    assert index["maps"] == list(written), index
+
+
+def _fixture_depth(w, h):
+    """A synthetic 16-bit depth map (near = bright): a smooth vertical ramp, two
+    rounded bumps, a band of sky (0) along the top. Deterministic, so the bench
+    fixture is the same on every machine."""
+    import numpy as np
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    u, v = x / w, y / h
+    d = 0.25 + 0.55 * v
+    for cx, cy, r, amp in ((0.3, 0.55, 0.12, 0.15), (0.72, 0.7, 0.18, 0.1)):
+        d += amp * np.exp(-((u - cx) ** 2 + (v - cy) ** 2) / (2 * r * r))
+    d[v < 0.08] = 0  # sky
+    return (np.clip(d, 0, 1) * 65535).astype(np.uint16)
 
 
 def test_conditioning():
-    """Every map of a pack, at its canvas; depth maps skipped without a depth map,
-    made with one (a synthetic ramp with a strip of sky)."""
+    """The catalog matches the functions; refresh writes the index; every map of a
+    pack at its canvas; depth maps skipped without a depth map, made with one (a
+    synthetic ramp with a strip of sky)."""
+    import json
     import numpy as np
     from PIL import Image
     from wzrd import conditioning
+
+    # The catalog is the only list: every live id has a function and back, indices 0..n-1.
+    indices = [e["index"] for e in conditioning.CATALOG]
+    assert sorted(indices) == list(range(len(indices))), f"catalog indices not unique + contiguous: {indices}"
+    assert all(set(e) <= {"id", "index", "what", "retired"} for e in conditioning.CATALOG)
+    # Skills `shader-craft` and `textureflow` share one "which map for which job" table:
+    # identical rows, one per live catalog map.
+    def map_rows(skill):
+        from pathlib import Path
+        text = (Path(__file__).parent / "wzrd_mcp" / "skills" / skill / "SKILL.md").read_text()
+        return [ln for ln in text.splitlines() if ln.startswith("| `") and "`" in ln[3:] and ln.split("`")[1] in {e["id"] for e in conditioning.CATALOG}]
+    rows = map_rows("shader-craft")
+    assert rows == map_rows("textureflow"), "the two skills' map tables differ"
+    live = [e["id"] for e in conditioning.CATALOG if not e.get("retired")]
+    assert sorted(r.split("`")[1] for r in rows) == sorted(live), f"map table rows vs catalog: {[r.split('`')[1] for r in rows]} vs {live}"
+    live = [e["id"] for e in sorted(conditioning.CATALOG, key=lambda e: e["index"]) if not e.get("retired")]
+    assert not set(live) - set(conditioning._FUNCTIONS), f"catalog ids without a function: {set(live) - set(conditioning._FUNCTIONS)}"
+    assert not set(conditioning._FUNCTIONS) - set(live), f"functions not in the catalog: {set(conditioning._FUNCTIONS) - set(live)}"
+    assert list(conditioning.MAPS) == live
 
     pack_dir = os.path.join(RESULTS_ROOT, "layerpack", "pack")
     if not os.path.isfile(os.path.join(pack_dir, "pack.json")):
         test_pack()
     size = Image.open(os.path.join(pack_dir, "surface.png")).size
     out = _result_dir("conditioning")
-    written = conditioning.write_maps(pack_dir, out)
+    # refresh writes the index last: exactly the maps written, and the pack it was made from.
+    show = os.path.join(out, "show")
+    refreshed = conditioning.refresh(pack_dir, os.path.join(show, conditioning.FOLDER))
+    index = json.load(open(os.path.join(show, conditioning.FOLDER, conditioning.INDEX)))
+    assert index["maps"] == list(refreshed), (index, list(refreshed))
+    assert all(os.path.isfile(p) for p in refreshed.values())
+    assert os.path.samefile(os.path.join(show, index["pack"]), pack_dir), index["pack"]
+    assert "\\" not in index["pack"]
+    # Without a depth map the pack makes no depth maps (a missing path stands in for
+    # the depth.png the bench fixture puts in the pack).
+    written = conditioning.write_maps(pack_dir, out, depth=os.path.join(out, "no_depth.png"))
     depth_maps = {"surface_mask", "depth_normals", "depth_contours"}
     assert set(written) == set(conditioning.MAPS) - depth_maps, sorted(written)
     for mid, path in written.items():

@@ -201,12 +201,29 @@ touches the file — an agent still can't delete.
 
 **Conditioning maps** (`wzrd/conditioning.py`, `<show>/conditioning/<id>.png`):
 canvas-sized pictures of the wall's shape for agents to hand to generators
-(TextureFlow shape input / masks / `map_shape_input_to_ip_masks`) or bind in
-shaders: edges, line art, a softened lit crop, surface and pale-material masks,
-region colour / outline / edge-distance, depth normals and contours. White = the
-feature. The set is what Xander kept from a visual review of candidates on real
-shows; `conditioning.MAPS` is the catalog (id → one line → function), and
-`show_info` → `maps` lists the ones on disk. No pins: the file name is the name,
+(TextureFlow shape input / masks / `map_shape_input_to_ip_masks`); live effects read
+the same folder through the engine (`conditioning(MAP_<ID>, uv, blur)`,
+render-engine.md §2.4 "Surface reads"): edges, line art, a softened lit crop, surface and pale-material masks,
+region colour / outline / edge-distance, depth normals and contours, and
+`surface_reflectance`. White = the
+feature. `surface_reflectance` (added 2026-11-04) is for *placing* content where
+it reads: how much light each spot returns, smoothed, normalised to the palest
+material, black outside every region and off the depth map's surface. Its photo
+is picked like the wall model's albedo — lit crop, else the show's
+`surface_ambient` asset, else the darkened surface — and from a daylight photo,
+shade and sunlit ground read as material (no shading correction, on purpose).
+`surface_pale` is its brighter part (Otsu, but ≥ 40 % of the palest always
+counts, so a uniform wall isn't split at random). Agents use it via the
+`image-prompting` / `video-prompting` skills: name the placement in the prompt,
+optionally pass the map as a placement-guide reference to `nano_banana`
+(untested on the wall). The set is what Xander kept from a visual review of candidates on real
+shows. **The catalog is one file, `library/conditioning_maps.json`** (`[{id, index,
+what}]`, indices frozen and append-only, a retired map keeps its index): render-core
+`include_str!`s it for its `MAP_*` constants and texture layers, `conditioning.MAPS`
+reads ids + lines from it and keeps only the functions, so a new map is a catalog
+entry + a function (`test.py conditioning` checks both ways, and that skills
+`shader-craft` / `textureflow` share one map table covering it). `show_info` → `maps`
+lists the ones on disk. No pins: the file name is the name,
 and **`map:<id>`** expands exactly like `asset:` (same `expand_args`, so top-level
 and list args only: a path nested in a dict, e.g. `upsert_layer`'s
 `image.clip`, must be the absolute path). The hub remakes the whole set from the
@@ -217,9 +234,11 @@ fails the pack (`conditioning_error` in the reply). The files are deliberately
 not recorded in `library.db`: they are a by-product remade with every pack. A
 map whose input is missing isn't written (no depth → no `surface_mask` /
 `depth_*`; no regions → no `regions_*`; an all-white `surface_mask` is skipped).
-Overlap to settle: `docs/TODO/shader-memory.md` plans engine-baked `normal` /
-`coverage` / `region_sdf` reads; the engine should own per-frame reads, this
-folder the offline reference set.
+**`conditioning/maps.json` is the folder's index** (`{"pack": "<the scene's pack
+path form>", "maps": [ids]}`), written by `conditioning.refresh` last and atomically:
+the engine loads a set only through it and only for the pack it plays, so a hub
+refresh must always end with it (the CLI without `--maps`/`-o` does too, which is
+how an old show folder is fixed by hand).
 
 **Prompt templates** (`prompts.py`, contract P1): `<kind>/<name>.json`
 (`{schema, kind, name, prompt, notes, updated, from}`) in two scopes — WZRD

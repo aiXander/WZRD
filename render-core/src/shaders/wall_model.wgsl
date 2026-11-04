@@ -50,14 +50,20 @@ fn wall_sent(light: vec3<f32>, amount: f32, dials: WallDials) -> vec3<f32> {
     return mix(clipped, pow(signal, vec3<f32>(gamma)), amount);
 }
 
-// How much of the projector's light each channel of this patch returns.
-fn wall_transfer(reflectance: vec3<f32>, amount: f32, wall_luma: f32, dials: WallDials) -> vec3<f32> {
+// The patch's albedo: its reflectance over the wall's luminance, so a typical lit
+// patch is 1, spread by `reflectance_contrast` and capped at `albedo_max`. Effects
+// read it as `surface_albedo` (the effect prelude composes this file in).
+fn wall_albedo(reflectance: vec3<f32>, wall_luma: f32, dials: WallDials) -> vec3<f32> {
     var ratio = reflectance / wall_luma;
     if (dials.levels.z != 1.0) {
         ratio = pow(max(ratio, vec3<f32>(0.0)), vec3<f32>(dials.levels.z));
     }
-    let albedo = clamp(ratio, vec3<f32>(0.0), vec3<f32>(dials.levels.y));
-    return mix(vec3<f32>(1.0), albedo * dials.projector.rgb, amount);
+    return clamp(ratio, vec3<f32>(0.0), vec3<f32>(dials.levels.y));
+}
+
+// How much of the projector's light each channel of this patch returns.
+fn wall_transfer(reflectance: vec3<f32>, amount: f32, wall_luma: f32, dials: WallDials) -> vec3<f32> {
+    return mix(vec3<f32>(1.0), wall_albedo(reflectance, wall_luma, dials) * dials.projector.rgb, amount);
 }
 
 fn wall_seen(sent: vec3<f32>, room_photo: vec3<f32>, reflectance: vec3<f32>, amount: f32, wall_luma: f32, room_gain: f32, dials: WallDials) -> vec3<f32> {

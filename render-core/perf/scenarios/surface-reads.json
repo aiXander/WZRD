@@ -1,0 +1,9 @@
+{
+  "description": "Shader-memory Phase 1: an effect reading the wall eight times per pixel (photos, albedo, depth, grain, line art, normals, region distance) on every region of the fixture pack. Gate: within noise of surface-reads-control (the same arithmetic, no reads).",
+  "scene": "../scenes/surface/surface-reads.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "gate": {
+    "steady": true
+  }
+}

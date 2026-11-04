@@ -188,6 +188,11 @@ fn default_lmh() -> [f32; 3] {
 /// string — for `scene.load`), `{"$file": "file"}` (raw text, e.g. WGSL),
 /// `{"$json": "file"}` (a JSON value, e.g. an `alignment.set` patch),
 /// `{"$path": "file"}` (the file's absolute path, e.g. for `preview.file`).
+///
+/// One method is the bench's own, not an RPC: `bench.touch {"path": "rel"}`
+/// rewrites a file of the staged scene folder in place (same bytes, new mtime), as
+/// the hub does when it remakes `conditioning/maps.json`: the engine's watcher
+/// picks it up exactly as on a show.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 struct Action {
@@ -343,6 +348,16 @@ pub fn run(args: BenchArgs) -> Result<()> {
         }
         while next < schedule.len() && schedule[next].0 <= frame {
             let req = &schedule[next].2;
+            if req.method == "bench.touch" {
+                let rel = req.params.get("path").and_then(Value::as_str).unwrap_or_default();
+                let path = work_dir.join(rel);
+                let bytes = std::fs::read(&path).with_context(|| format!("bench.touch {}", path.display()))?;
+                let tmp = path.with_extension("bench-tmp");
+                std::fs::write(&tmp, bytes)?;
+                std::fs::rename(&tmp, &path)?;
+                next += 1;
+                continue;
+            }
             worker.submit(JsonRpcRequest {
                 jsonrpc: req.jsonrpc.clone(),
                 id: None,
@@ -506,7 +521,28 @@ fn stage_scene(scene: &Path, work_dir: &Path, alignment: Option<PathBuf>) -> Res
         std::fs::copy(&a, work_dir.join("alignment.json"))
             .with_context(|| format!("staging alignment {}", a.display()))?;
     }
+    stage_conditioning(src_dir, work_dir)?;
     Ok(out)
+}
+
+/// The show's conditioning maps travel with its scene, the index's `pack` made
+/// absolute against the original folder (as the scene's own `pack` is).
+fn stage_conditioning(src_dir: &Path, work_dir: &Path) -> Result<()> {
+    let from = src_dir.join(crate::surface::FOLDER);
+    let index = from.join(crate::surface::INDEX_FILE);
+    if !index.is_file() {
+        return Ok(());
+    }
+    let to = work_dir.join(crate::surface::FOLDER);
+    copy_dir(&from, &to)?;
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&index)?)
+        .with_context(|| format!("parsing {}", index.display()))?;
+    if let Some(p) = v.get("pack").and_then(Value::as_str) {
+        let joined = src_dir.join(p);
+        v["pack"] = json!(joined.canonicalize().unwrap_or(joined).to_string_lossy());
+    }
+    std::fs::write(to.join(crate::surface::INDEX_FILE), serde_json::to_string_pretty(&v)?)?;
+    Ok(())
 }
 
 /// The scene's JSON with `pack` and every `image.clip` made absolute

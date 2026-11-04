@@ -19,7 +19,8 @@ in an output, say so and iterate.
 Inputs are usually (1) a photo of the projection surface and (2) optional
 images of a character / key elements, plus a mood or idea. Read the surface
 first: its features, edges, openings, the large calm areas (textures project
-well there), and how much light each material returns (skill `image-prompting`).
+well there), and how much light each material returns (`map:surface_reflectance`;
+skill `image-prompting`).
 Propose 2-3 story directions that use those features as compositional anchors
 and keep the action on the palest materials, and iterate on the narrative.
 

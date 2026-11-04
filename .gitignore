@@ -67,3 +67,6 @@ projects/
 
 # per-machine seeding manifest (~/WZRD/effects may symlink here on a dev machine)
 library/effects/.seeded.json
+
+# The surface-reads bench fixture's conditioning maps (made by `python test.py pack`)
+render-core/perf/scenes/surface/conditioning/

@@ -697,9 +697,13 @@ phase, bpm, audio bands/onsets, resolution), `f_param(N)` / `c_param(N)`
 (32 scalar + 4 colour slots), and `sample_mask(uv)`. `fs_main` multiplies the
 effect's output by `layer.opacity` (the operator layer fader, §2.5) — user
 code never has to honour it. The engine composes
-`shaders/effect_prelude.wgsl + body + shaders/effect_main.wgsl` and
-naga-validates before pipeline creation; a bad save never blanks the
-projector.
+the catalog's `MAP_*` constants + `shaders/effect_prelude.wgsl` +
+`shaders/wall_model.wgsl` + body + `shaders/effect_main.wgsl`
+(`gpu.rs::compose_shader`) and naga-validates before pipeline creation; a bad save
+never blanks the projector. Every name in that prelude is reserved: a body that
+redefines one fails to parse, and the error says so (`prelude_names_are_reserved`).
+Tools that turn a naga line back into the author's line use
+`gpu::prelude_newlines()`, never a count of `effect_prelude.wgsl` alone.
 
 **Silent output traps.** The composite is a linear `Rgba16Float`: a negative
 colour stays there and subtracts from the layers beneath it, and a NaN poisons
@@ -788,26 +792,56 @@ touching it:
   - a removed layer: keeps drawing on a small plan of its own
     (`RetiringLayers`, built from the scene it left, so its drivers and clips
     run untouched) while its output fades out.
-- **`sample_image_alt(uv)` (the pack's second photo):** a layer on a
-  `"default": "surface"` image with no scene `image` param, in a pack with both
-  photos, reads the lit crop through `sample_image` and the darkened surface
-  through this, whole canvas, raised to the lit crop's mean brightness. It borrows
-  the fade's slot (binding 6, `image_from_meta` = bound, level) instead of a new
-  binding, so no other effect pays for it, and `image_alt_bound()` is false during a
-  fade of that layer's image. One texture, shared by both legs: decoded once on the
-  render thread (`GpuContext::load_surface_alt`, keyed by path + mtime).
-- **`sample_depth(uv)` (the surface's depth map):** binding 7 in every layer pass, the
-  pack's `depth.png` (show setup's MoGe-3 run, `wzrd/depth.py`): canvas uv, one linear
-  R16Float channel (8 bits stepped the parallax travel into visible bands), 1 = nearest surface, ≈0.04 = farthest, 0 = no surface (sky, voids),
-  normalised per show. `depth_bound()` reads `FrameState.depth_bound` (the old
-  `_pad0`). **By file presence, not a `pack.json` field:** the depth job can land after
-  the pack is built (`wzrd.pack.attach_depth` copies it in), the manifest is read only
-  at boot, and every plan build calls `GpuContext::load_surface_depth` (path + mtime
-  cache), so the map appears or disappears at the next plan rebuild. Bind groups
-  capture the view, so a plan built before a change keeps the old map until it
-  rebuilds. Pinned by `pack_depth_map_reaches_sample_depth`. **Trap:** effects in the
-  shared library hot-reload into a running app, so a shader calling `sample_depth`
-  fails to parse ("no definition in scope") on an engine built before this; rebuild it.
+- **Surface reads (`surface.rs`; plan [shader-memory.md](../TODO/shader-memory.md) S1–S6):**
+  every layer pass, whatever its `image`, can read the wall. Three textures, once per
+  process, bound in slots 11–13 by the `layer_bind_group` family (so the probe, feeds,
+  `--still` and the bench get them too): **11** the wall bundle (`Rgba16Float` array,
+  canvas size, binomial mips: the lit crop and the dark photo level-matched to it, both
+  linear and stored weighted `(v·w, w)` with `w = 0.02 + 0.98 × region union` so a
+  blurred read is normalized and sky never bleeds into a wall's tone; depth + the lit
+  crop's log-luma structure tensor in doubled-angle form, whose mips *are* the smoothed
+  tensor at every scale); **12** the conditioning maps (`Rgba8Unorm`, one layer per
+  catalog index); **13** region distance (`R16Float`, half canvas, one slice per shape:
+  a region, or a merged layer's / canvas layer's / stage's whole target, seams closed).
+  Accessors and conventions are in the prelude's comments; the authoring guide is skill
+  `shader-craft`, "Reading the surface". A blurred read is a 4-tap B-spline at the
+  **nearest whole mip level**, sized in the texture's own texels, so blur steps by
+  octaves and means the same at any output resolution. A fractional level would make
+  every tap trilinear on a lattice the weights don't fit. A read costs its taps,
+  linearly. Binding 7 (the old depth map) folded into 11; binding 5's sampler has a
+  linear mip filter (the reads pick whole levels anyway); `FrameState` carries the present bits + the wall
+  model's `wall_luma`/`albedo_max`/`reflectance_contrast` (`surface_albedo` = the wall
+  model's own `wall_albedo`, so a `wall_model.json` edit reaches shaders live), and
+  `LayerParams.sdf` the pass's shape slice. Old names stay forever as aliases:
+  `sample_depth` = `surface_depth(uv, 0)`, `sample_image_alt`/`image_alt_bound` =
+  `surface_dark`, now on every layer (the fade-slot borrow is gone).
+  - **Loading.** Decoding and baking are CPU work on worker threads (one downsample
+    serves both mipped textures; a GPU bake pass would cost the wall frames for no
+    gain); a finished job lands **one texture layer per frame** into a fresh texture
+    that swaps in whole, then every plan, retiring plan and feed re-points
+    (`PassPlan::surface_landed`, like an edge fade). The bundle re-checks its inputs
+    (path + mtime of lit, dark, `depth.png`) at every plan build and when the index
+    moves; the conditioning set loads **only through `<show>/conditioning/maps.json`**,
+    written last by the hub (`{pack, maps}`), and only when its `pack` resolves to
+    the pack playing — else every map reads absent with a warning. The watcher
+    (`watch.rs`, `ChangeKind::Surface`) follows that file, so a remade set or a depth
+    map landing mid-show arrives without a plan rebuild. Why not "mtime at the next
+    rebuild": that read half-written sets and another pack's maps. Until a load lands,
+    reads see zeros (photos 0, maps absent, `region_sdf` +1 = deep inside).
+    `GpuContext::surface.async_loads` is off in a bare context (tests building plans
+    by hand load inline) and on in `Core`; `--still` blocks on
+    `Core::finish_surface_loads` so a still shows the wall the scene reads. Pinned by
+    `surface_reads_match_their_sources` (blur beside an edge, albedo = `wall_albedo`,
+    every catalog map at texel centres, region distance, an index naming another pack,
+    a live landing without rebuild), `pack_depth_map_reaches_sample_depth`,
+    `surface_photos_blend_at_matched_brightness` and `frame_state_layout_matches_wgsl`.
+  - **Traps.** The catalog file `library/conditioning_maps.json` is the only list of
+    maps (render-core `include_str!`s it; indices are frozen, append-only): a map added
+    in Python without a catalog entry never reaches a shader. `region_sdf` counts like
+    `sample_mask` in `Bounds::infer` (an outer glow reads away from the pixel);
+    `region_inset` doesn't. A show folder made before the index exists reads every map
+    absent until the hub remakes it (`python -m wzrd.conditioning projects/<show>` by
+    hand). GPU memory ≈ 34 MB bundle + 62 MB maps at 1376×768, per process.
 
   All three share one set of weights, so a clip and a shader clip crossfade
   alike. Modes by persisted index: 0 alpha, 1 add, 2 luma (new ones go at the
@@ -1842,9 +1876,8 @@ anything. Cost: `tick.feeds`, GPU pass `feeds`; a cue's render-thread half lands
 - **Known edges, accepted:** a feed runs on live's clock and a TAKE copies design's clock into
   live, so a bent design clock makes feed clips jump once at that TAKE. Bar quantize never
   fires at speed 0 (as promote). A stuck decoder holds a fade at its gate: the old piece stays
-  up, which is the failure mode wanted. A layer on the pack's `surface` default brings
-  `load_surface_alt`'s photo decode to the render thread at its first cue, if nothing has
-  loaded that photo yet: one hitch per boot.
+  up, which is the failure mode wanted. The dark photo no longer loads per layer
+  (it is part of the surface reads, §2.4, baked off the render thread).
 
 **One layer inside a piece:** `param.set {feed, layer, param, value}` (RPC table, §2.3) and the
 channel's expanded piece. Each `layers` entry is `{id, select, effect, params, inputs, stages}`:

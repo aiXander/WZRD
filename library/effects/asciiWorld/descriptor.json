@@ -1,0 +1,20 @@
+{
+  "name": "asciiWorld",
+  "description": "Generator: a monochrome ASCII line-art world that types itself onto the wall. Thin white characters on black in a fixed text grid: tables of flipping bits, crenellated ghosts, triangle and stepped critters, a ray-sun with a face, dotted ovals, a ▓▒░ level meter, flyers trailing ~~~~, water and a walking critter along the bottom, a starry sky. Each tile is typed in, held for some bars, erased and replaced. Text art, terminal, characters, creatures, doodle, zine, line drawing.",
+  "audio": "audio (a low kick sends a ring of * . from each region's centre, the meter rows follow low/mid/high, highs brighten the stars; 0 = none)",
+  "inputs": [
+    {"name": "size", "type": "float", "default": 1.5, "min": 1, "max": 4, "step": 0.25, "unit": "px/dot"},
+    {"name": "density", "type": "float", "default": 0.75, "min": 0, "max": 1, "step": 0.01},
+    {"name": "block", "type": "float", "default": 1, "min": 0.6, "max": 2.5, "step": 0.01},
+    {"name": "stars", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
+    {"name": "rebuild", "type": "float", "default": 8, "min": 0, "max": 32, "step": 1, "unit": "bars"},
+    {"name": "water", "type": "float", "default": 1, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Off", "On"]}},
+    {"name": "life", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01},
+    {"name": "churn", "type": "float", "default": 2, "min": 0, "max": 8, "step": 0.01, "unit": "/bar"},
+    {"name": "audio", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "accent", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Colour"}},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "ink", "type": "color", "default": "#ffffff"},
+    {"name": "accent_color", "type": "color", "default": "#9fe8ff"}
+  ]
+}

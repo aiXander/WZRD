@@ -1,0 +1,12 @@
+{
+  "description": "Shader-memory Phase 1: the surface maps landing mid-show. surface-reads' scene, with the hub's maps.json rewrite three times in the measured window: each reloads all eleven conditioning maps on a worker and lands them one layer per frame. Gate: no frame over the steady band.",
+  "scene": "../scenes/surface/surface-reads.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "timeline": [
+    { "at_frame": 300, "every_frames": 250, "count": 3, "method": "bench.touch", "params": { "path": "conditioning/maps.json" } }
+  ],
+  "gate": {
+    "steady": true
+  }
+}

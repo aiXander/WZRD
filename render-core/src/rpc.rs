@@ -1629,7 +1629,7 @@ pub fn validate_wgsl(body: &str) -> WgslDiagnostics {
             diagnostics: Vec::new(),
         },
         Err(e) => {
-            let prelude_lines = count_lines(include_str!("shaders/effect_prelude.wgsl"));
+            let prelude_lines = crate::gpu::prelude_newlines();
             // naga ParseError exposes `location(source)` returning a SourceLocation
             // with 1-based line/col and an offset. Older crate versions instead
             // expose .labels(); use whatever is available via Display fallback.
@@ -1671,10 +1671,6 @@ fn parse_error_to_diag(
         end_column: 2,
         message: e.message().to_string(),
     }
-}
-
-fn count_lines(s: &str) -> u32 {
-    s.bytes().filter(|b| *b == b'\n').count() as u32
 }
 
 // ---------- error type ----------

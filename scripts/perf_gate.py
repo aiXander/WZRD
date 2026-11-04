@@ -21,6 +21,7 @@ Which scenarios to add to a quick check, by what you changed:
     feeds, a reader, feed.cue / feed.go feed-cue feed-go feed-fx
     RPC, hot reload, scene rebuilds     edit-churn effect-clicks
     frame pacing, render-rate caps      knob-latency ui-rate
+    surface reads, conditioning maps    surface-reads surface-reads-control surface-bake
 
 Agents share this machine, so the gate coordinates by itself (state in ~/.cache/wzrd-perf/, see perf_lock.py):
 - Every scenario runs under one machine-wide GPU lock; a full gate yields it between scenarios.

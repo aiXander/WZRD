@@ -29,6 +29,12 @@ struct FrameState {
     depth_bound: f32,
     _pad1: f32,
     resolution: vec4<f32>,   // (width, height, _, _)
+    // Surface reads (shader-memory S1/S2): (conditioning maps present, one bit per
+    // catalog index; dark photo bound 0|1; wall bundle loaded 0|1; spare).
+    surface_flags: vec4<u32>,
+    // (wall_luma, albedo_max, reflectance_contrast, spare): `surface_albedo`'s inputs,
+    // the wall model's own numbers (`wall_model.json`), so an edit reaches shaders live.
+    wall: vec4<f32>,
 };
 
 struct LayerParams {
@@ -62,6 +68,9 @@ struct LayerParams {
     // (mix 0..1, mode, image fading 0|1, layer 0 | 1 entering | 2 leaving) —
     // see `_clip_fade` and `_layer_fade`.
     fade: vec4<f32>,
+    // The pass's shape in `sdf_atlas` (S4): (slice, 1 / its deepest inside distance,
+    // landed 0|1, spare). Until it lands `region_sdf` reads deep inside.
+    sdf: vec4<f32>,
 };
 
 @group(0) @binding(0) var mask_atlas: texture_2d_array<f32>;
@@ -74,8 +83,14 @@ struct LayerParams {
 @group(0) @binding(5) var image_sampler: sampler;
 // The clip a clip fade is leaving (a 1×1 transparent texture otherwise).
 @group(0) @binding(6) var image_from_tex: texture_2d<f32>;
-// The pack's depth map (`sample_depth`; a 1×1 transparent texture without one).
-@group(0) @binding(7) var depth_tex: texture_2d<f32>;
+// Binding 7 (the old depth map) folded into 11. 8–10 are reserved for memory,
+// bakes and slots (docs/TODO/shader-memory.md, "Group 0 bindings").
+// The wall bundle: 0 the lit crop, 1 the dark photo, 2 depth + structure tensor.
+@group(0) @binding(11) var surface_tex: texture_2d_array<f32>;
+// The show's conditioning maps, one layer per catalog index (`MAP_*`).
+@group(0) @binding(12) var conditioning_tex: texture_2d_array<f32>;
+// Signed distance to each target shape, half the canvas resolution.
+@group(0) @binding(13) var sdf_atlas: texture_2d_array<f32>;
 
 // Helper accessors so effect code reads `f_param(0u)` instead of unpacking
 // vec4 lanes by hand.
@@ -227,30 +242,192 @@ fn sample_image(uv: vec2<f32>) -> vec4<f32> {
     return _clip_fade(uv);
 }
 
-// An effect whose image defaults to the surface also gets the pack's other photo:
-// `sample_image` reads the lit crop, this the darkened surface, whole canvas, raised
-// to the lit crop's average brightness (`image_from_meta.y`; the raw file is ~20×
-// dimmer, so a blend would only ever fade to black). It shares the slot of a clip
-// fade's outgoing picture, so while the layer's image fades it reads as unbound.
-// Unbound too when the pack has one photo, or the scene sets `image`: check
-// `image_alt_bound()` and use `sample_image` alone then.
-fn image_alt_bound() -> bool {
-    return layer.fade.z < 0.5 && layer.image_from_meta.x > 0.5;
+
+// ── Surface reads (docs/TODO/shader-memory.md S1–S4; contract in
+//    docs/reference/render-engine.md §2.4) ─────────────────────────────────────
+//
+// Every reader takes canvas uv and samples at an explicit LOD, so it is legal in
+// any branch and at any displaced uv. `blur` is a feature size in canvas heights:
+// 0 = one bilinear tap at full resolution; > 0 = a 4-tap cubic B-spline at the mip
+// level nearest that size, so sizes step by octaves (`1.0 / state.resolution.y` =
+// a B-spline at full resolution). To sweep a blur smoothly, mix two reads.
+// The `MAP_*` constants (the conditioning catalog, `library/conditioning_maps.json`)
+// and the wall model (`wall_model.wgsl`: `wall_albedo`, …) are composed in with this
+// file; their names are reserved like every function here.
+
+const _SURFACE_LIT: i32 = 0;
+const _SURFACE_DARK: i32 = 1;
+const _SURFACE_GEO: i32 = 2;
+
+fn _sr_bspline(v: f32) -> vec4<f32> {
+    let n = vec4<f32>(1.0, 2.0, 3.0, 4.0) - v;
+    let s = n * n * n;
+    let x = s.x;
+    let y = s.y - 4.0 * s.x;
+    let z = s.z - 4.0 * s.y + 6.0 * s.x;
+    return vec4<f32>(x, y, z, 6.0 - x - y - z) / 6.0;
 }
 
-fn sample_image_alt(uv: vec2<f32>) -> vec4<f32> {
-    let t = textureSampleLevel(image_from_tex, image_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-    return vec4<f32>(t.rgb * t.a * layer.image_from_meta.y, t.a);
+// One array layer at `blur`: a bilinear tap at 0, else a cubic B-spline through four
+// bilinear taps (the weights trick) on the lattice of the mip the size picks.
+// The size snaps to the nearest whole mip level (blur steps by octaves): a
+// fractional level would make every tap trilinear, twice the fetches, and blend
+// in a level whose lattice the weights weren't computed for.
+fn _sr_read(tex: texture_2d_array<f32>, uv: vec2<f32>, slice: i32, blur: f32) -> vec4<f32> {
+    let p = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    if (blur <= 0.0) {
+        return textureSampleLevel(tex, image_sampler, p, slice, 0.0);
+    }
+    // In the texture's own texels, so a size means the same at any output resolution.
+    let top = f32(textureNumLevels(tex) - 1u);
+    let lod = min(round(max(0.0, log2(blur * f32(textureDimensions(tex, 0).y)))), top);
+    // That level's real size (mips floor odd sizes: 1376 → … 43 → 21).
+    let dims = vec2<f32>(textureDimensions(tex, i32(lod)));
+    let texel = 1.0 / dims;
+    let c = p * dims - 0.5;
+    let f = fract(c);
+    let i = c - f;
+    let wx = _sr_bspline(f.x);
+    let wy = _sr_bspline(f.y);
+    let sw = vec4<f32>(wx.x + wx.y, wx.z + wx.w, wy.x + wy.y, wy.z + wy.w);
+    let o = (i.xxyy + vec4<f32>(-0.5, 1.5, -0.5, 1.5) + vec4<f32>(wx.y, wx.w, wy.y, wy.w) / sw) * texel.xxyy;
+    let s0 = textureSampleLevel(tex, image_sampler, o.xz, slice, lod);
+    let s1 = textureSampleLevel(tex, image_sampler, o.yz, slice, lod);
+    let s2 = textureSampleLevel(tex, image_sampler, o.xw, slice, lod);
+    let s3 = textureSampleLevel(tex, image_sampler, o.yw, slice, lod);
+    let sx = sw.x / (sw.x + sw.y);
+    let sy = sw.z / (sw.z + sw.w);
+    return mix(mix(s3, s2, sx), mix(s1, s0, sx), sy);
 }
 
-// The surface's depth map (the pack's `depth.png`, made by show setup from the
-// locked crop), at canvas uv, bilinear: 1 = the nearest surface, about 0.04 = the
-// farthest, 0 = no surface (sky, voids). Relative, normalised per show. Every layer
-// can read it; a pack without one reads 0 everywhere, so check `depth_bound()`.
+// The photo layers hold (value × w, w), w = the region union's weight, so a blurred
+// read is a normalized blur: sky beside a roofline never bleeds into the wall's tone.
+fn _sr_photo(slice: i32, uv: vec2<f32>, blur: f32) -> vec3<f32> {
+    let t = _sr_read(surface_tex, uv, slice, blur);
+    return t.rgb / max(t.a, 1e-4);
+}
+
 fn depth_bound() -> bool {
     return state.depth_bound > 0.5;
 }
 
+fn surface_dark_bound() -> bool {
+    return state.surface_flags.y != 0u;
+}
+
+fn conditioning_bound(map: u32) -> bool {
+    return map < 32u && ((state.surface_flags.x >> map) & 1u) != 0u;
+}
+
+// The lit crop (the projector's white on the wall), linear light.
+fn surface_lit(uv: vec2<f32>, blur: f32) -> vec3<f32> {
+    return _sr_photo(_SURFACE_LIT, uv, blur);
+}
+
+// The dark photo (the wall at show time), raised to the lit crop's mean brightness;
+// `surface_lit` when the pack has only one photo (`surface_dark_bound()`).
+fn surface_dark(uv: vec2<f32>, blur: f32) -> vec3<f32> {
+    return _sr_photo(_SURFACE_DARK, uv, blur);
+}
+
+// Where light reads: ~1 on a typical lit patch, more on pale stone, ~0 on sky,
+// glass, voids and dark slate. The wall model's own albedo of the lit crop.
+fn surface_albedo(uv: vec2<f32>, blur: f32) -> vec3<f32> {
+    let dials = WallDials(vec4<f32>(1.0), vec4<f32>(0.0, state.wall.y, state.wall.z, 0.0));
+    return wall_albedo(surface_lit(uv, blur), max(state.wall.x, 1e-3), dials);
+}
+
+// The depth map: 1 = the nearest surface, 0 = no surface; 0 everywhere without one
+// (`depth_bound()`). Never gate "is there a wall here" on it: use `surface_coverage`.
+fn surface_depth(uv: vec2<f32>, blur: f32) -> f32 {
+    return _sr_read(surface_tex, uv, _SURFACE_GEO, blur).r;
+}
+
+// The wall's grain from the lit crop's structure tensor: (dir.xy, coherence 0..1,
+// edge strength 0..1). `dir` runs along the grain (mortar lines, planks, carvings),
+// measured in canvas heights: `uv + f.xy * d` moves d canvas heights along it (x is
+// already scaled by height / width). Its sign is arbitrary. Coherence is 0 where no
+// direction wins (blank plaster, noise) and 1 on a clean line; read it with a blur,
+// since one pixel always has a single direction.
+fn surface_flow(uv: vec2<f32>, blur: f32) -> vec4<f32> {
+    let t = _sr_read(surface_tex, uv, _SURFACE_GEO, blur);
+    let m = sqrt(t.y * t.y + t.z * t.z);
+    let coherence = clamp(m / max(t.w, 1e-6), 0.0, 1.0);
+    // No structure at all (no photo, a flat patch): a fixed direction, coherence 0,
+    // never atan2(0, 0), which some GPUs answer with NaN.
+    var along = vec2<f32>(1.0, 0.0);
+    if (m > 1e-9) {
+        let th = 0.5 * atan2(t.z, t.y);
+        along = vec2<f32>(-sin(th), cos(th));
+    }
+    let dir = vec2<f32>(along.x * state.resolution.y / max(state.resolution.x, 1.0), along.y);
+    return vec4<f32>(dir, coherence, 1.0 - exp(-2.0 * sqrt(max(t.w, 0.0))));
+}
+
+// A conditioning map's stored values (white = the feature); 0 when the show lacks
+// it (`conditioning_bound`). `MAP_SURFACE_SOFT` is sRGB-encoded, `MAP_EDGES_DIRECTION`
+// a hue code: for direction use `surface_flow`.
+fn conditioning(map: u32, uv: vec2<f32>, blur: f32) -> vec4<f32> {
+    if (!conditioning_bound(map)) {
+        return vec4<f32>(0.0);
+    }
+    return _sr_read(conditioning_tex, uv, i32(map), blur);
+}
+
+// Surface normals (from the depth map): x right, **y up**, z toward the viewer. uv.y
+// runs down, so moving along a normal is `uv + vec2(n.x, -n.y) * k`. (0, 0, 1) off
+// the surface or without the map.
+fn surface_normal(uv: vec2<f32>, blur: f32) -> vec3<f32> {
+    let t = conditioning(MAP_DEPTH_NORMALS, uv, blur).rgb;
+    let n = t * 2.0 - 1.0;
+    if (max(t.r, max(t.g, t.b)) < 0.02 || dot(n, n) < 1e-4) {
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    return normalize(n);
+}
+
+// 1 on a surface, 0 on sky and voids; 1 everywhere when the show has no
+// surface mask (no depth map, or nothing in frame that isn't wall).
+fn surface_coverage(uv: vec2<f32>, blur: f32) -> f32 {
+    if (!conditioning_bound(MAP_SURFACE_MASK)) {
+        return 1.0;
+    }
+    return _sr_read(conditioning_tex, uv, i32(MAP_SURFACE_MASK), blur).r;
+}
+
+// Signed distance to this pass's shape edge in canvas heights: + inside, − outside.
+// The shape is the region, or the layer's whole target for a merged layer and a
+// stage. Reading it away from the pixel lights outside the shape, so calling it
+// makes the effect full-canvas like `sample_mask` (unless `"bounds": "region"`).
+fn region_sdf(uv: vec2<f32>) -> f32 {
+    if (layer.sdf.z < 0.5) {
+        return 1.0;
+    }
+    let p = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    return textureSampleLevel(sdf_atlas, image_sampler, p, i32(layer.sdf.x), 0.0).r;
+}
+
+// 0 at the shape's edge → 1 at its deepest point, linear (`regions_distance.png`
+// is its square root); 0 outside.
+fn region_inset(uv: vec2<f32>) -> f32 {
+    if (layer.sdf.z < 0.5) {
+        return 1.0;
+    }
+    return clamp(region_sdf(uv) * layer.sdf.y, 0.0, 1.0);
+}
+
+// ── Old names, kept forever ──────────────────────────────────────────────────
+
+// The pack's depth map, bilinear (= `surface_depth(uv, 0.0)`).
 fn sample_depth(uv: vec2<f32>) -> f32 {
-    return textureSampleLevel(depth_tex, image_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;
+    return surface_depth(uv, 0.0);
+}
+
+// The dark photo, premultiplied (= `surface_dark`), on every layer.
+fn image_alt_bound() -> bool {
+    return surface_dark_bound();
+}
+
+fn sample_image_alt(uv: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(surface_dark(uv, 0.0), 1.0);
 }

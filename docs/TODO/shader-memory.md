@@ -1,24 +1,33 @@
 # Shader inputs: surface maps, bakes, memory
 
-> **Status: agreed with Xander (grilled 2026-11-04), not started. Everything below lands for the
-> 7 Nov 2026 chateau gig (`projects/fey`).** Before the first engine change, tag the then-HEAD
-> `gig-fallback-2026-11` and keep a release build of that app on disk, so the gig can fall back to
-> it. Build order: S1 → D1 → M1 (+M1b, M1c) → P1 → M3, with S1b/S1c running as subagent lanes
-> once S1 lands; M2 is deferred. `fey` already has the full set S1 reads (`packs/main/depth.png`,
-> the conditioning folder), so it is the test show beside `kasbah_test2`. Xander asked to build feedback now (pulled forward from the
-> post-gig toolbox, [vj-toolbox.md](vj-toolbox.md) T2b), then to widen the plan so effects can
-> **condition on the surface they light**. Replaces the feedback half of roadmap §5.16
-> ([render-engine-roadmap.md](render-engine-roadmap.md)); §5.16's global `post` chain stays
-> there. Current engine state: [reference/render-engine.md](../reference/render-engine.md) §2.1
-> (stages), §2.2 (pack, mask atlas, edge-fade bake), §2.4 (effect WGSL contract). **Sibling lane,
-> landed uncommitted 2026-11-04:** `wzrd/conditioning.py` writes `<show>/conditioning/<id>.png`
-> (11 maps, catalog `MAPS`, test `python test.py conditioning`), the hub remakes the folder after
-> `build_pack` and after the depth map lands (`tools.py::_refresh_maps`, scene's pack only),
-> `show_info` lists them (`maps`), `map:<id>` resolves like `asset:<name>`, and skill
-> `shader-craft` tells agents to bind a map on `image`. S0 below is the split between it and
-> this plan; S1 consumes its files and owns the small changes it needs there. Wall physics:
+> **Status: agreed with Xander (grilled 2026-11-04, reviewed and amended the same day).
+> Phase 1 (surface reads) landed 2026-11-04 with two gate items open ([Phase 1](#phase-1--surface-reads-s1--s1b-landed));
+> Phases 2–4 not started. Built in four phases, in order** ([Phases](#phases)): each phase lands, passes its own
+> gate and gets its doc pass before the next one starts. Inside a phase, packages run as parallel
+> lanes: **ENG** render-core, **PY** `wzrd/` + `wzrd_mcp/`, **FX** library effects + skills,
+> **APP** wzrd-app. Decision ids (S*, W1, D1, K*, P*) are stable: code comments and other docs cite
+> them.
+>
+> Origin: Xander asked for feedback now (pulled forward from the post-gig toolbox,
+> [vj-toolbox.md](vj-toolbox.md) T2b), then widened the plan so effects **condition on the surface
+> they light**. Replaces the feedback half of roadmap §5.16
+> ([render-engine-roadmap.md](render-engine-roadmap.md)); §5.16's global `post` chain stays there.
+> Current engine: [reference/render-engine.md](../reference/render-engine.md) §2.1 (stages), §2.2
+> (pack, mask atlas, edge-fade bake), §2.4 (effect WGSL contract), §2.10 (perf gate). Wall physics:
 > [reference/wall-model.md](../reference/wall-model.md). Library conventions:
 > [reference/effects-library.md](../reference/effects-library.md).
+>
+> **Built on the conditioning lane (landed):** `wzrd/conditioning.py` writes
+> `<show>/conditioning/<id>.png` (11 maps, dict `MAPS`; `python test.py conditioning`); the hub
+> remakes the folder after `build_pack` and after a depth map lands
+> (`wzrd_mcp/tools.py::_refresh_maps`, the scene's pack only); `show_info` lists them (`maps`);
+> `map:<id>` resolves like `asset:<name>`. S0 is the split between that lane and this plan; S1
+> owns the small changes it needs there.
+>
+> **Test shows:** `fey` (`projects/fey`: depth map + conditioning folder, but no
+> `surface_mask.png`) and `kasbah_test2`. Both live in the gitignored `projects/`, so they are for
+> judging looks (`fx_still.py`, `fx_video.py`); bench scenarios run on the committed fixture
+> Phase 1 adds ("Bench fixture").
 
 ## The model
 
@@ -26,41 +35,46 @@ Today an effect is one pure per-pixel function, `effect(uv, mask)`. What it can 
 wall is thin and uneven: the lit photo only through `sample_image` and only when no clip is bound
 (`"default": "surface"`), the dark photo through a slot borrowed from clip fades
 (`sample_image_alt`, unbound mid-fade), and `sample_depth`. Anything derived from them is
-recomputed every frame although it never changes: `surfaceWarp`'s `wall_broad` is a 24-tap disc
-of the photo per pixel per frame, its depth `smooth` 9 taps × 4 steps, `edgeRunner`'s edge
-distance an 8-tap mask ring. And nothing persists between frames.
+recomputed every frame although it never changes: `surfaceWarp`'s parallax smooths depth with a
+9-tap ring at each of its 4 solver steps (36 taps per pixel), its brightness parallax blurs luma
+with an 8-tap ring, its `edges` runs an unsharp mask from a 6-tap ring at two points. And nothing
+persists between frames.
 
 This plan gives every effect the same four-function shape. Each part is opt-in by being defined,
 each has a fixed cost class, and each is priced by the probe:
 
-| Write | Runs | Read with | For |
-|---|---|---|---|
-| nothing (engine + hub) | once per pack / map change | `surface_*(uv, blur)`, `conditioning(MAP_*, uv, blur)`, `region_sdf(uv)` | the wall itself: photo, albedo, depth, normals, grain, edges, line art |
-| `fn prepare(uv) -> vec4` | once per (shader, box, surface), tiled | `sample_prepared(uv, blur)` | the effect's own heavy analysis of the wall (flow fields, cells on the stones) |
-| `fn tick(i: u32) -> vec4` | 64×/frame | `slot(i)` | small state: wanderers with momentum, envelopes, counters |
-| `fn update(uv) -> vec4` | 1–4×/frame over the layer's box | `sample_feedback(uv)` | a picture kept between frames: trails, echo, ink, growth |
-| `fn effect(uv, mask) -> vec4` | every frame (required) | — | the light on the wall |
+| Write | Runs | Read with | For | Phase |
+|---|---|---|---|---|
+| nothing (engine + hub) | once per pack / map change | `surface_*(uv, blur)`, `conditioning(MAP_*, uv, blur)`, `region_sdf(uv)` | the wall itself: photo, albedo, depth, normals, grain, edges, line art | 1 |
+| `fn prepare(uv) -> vec4` | once per (shader, box, surface), tiled | `sample_prepared(uv, blur)` | the effect's own heavy analysis of the wall (flow fields, cells on the stones) | 4 |
+| `fn tick(i: u32) -> vec4` | 64×/frame | `slot(i)` | small state: wanderers with momentum, envelopes, counters | 4 |
+| `fn update(uv) -> vec4` | 1–4×/frame over the layer's box | `sample_feedback(uv)` | a picture kept between frames: trails, echo, ink, growth | 3 (steps/scale: 4) |
+| `fn effect(uv, mask) -> vec4` | every frame (required) | — | the light on the wall | today |
 
 Order per frame: tick → update(s) → effect. `prepare` and the surface bake sit outside the frame
-loop. Every reader is canvas uv in, explicit LOD (legal in branches and at displaced uvs).
+loop. Every reader takes canvas uv and samples at an explicit LOD (legal in branches and at
+displaced uvs).
 
-| Package | What it adds | Lane | Needs |
-|---|---|---|---|
-| **S1** surface maps | the derived surface bundle, the conditioning folder loaded as textures, `region_sdf` / `region_inset`, accessors; old surface reads become aliases; the catalog file + folder index on the Python side (S2) | ENG | — (the conditioning lane has landed) |
-| **S1b** surface effects | two library effects ported to it, one new surface-conditioned effect; `shader-craft` "Reading the surface" | FX | S1 |
-| **S1c** `wall` dial sweep | every library effect gains a `wall` dial (0 = as today, 1 = light only where the stone returns it) | FX (subagents) | S1 |
-| **D1** integrated dials | a descriptor dial the engine integrates over time (`speed` that never jumps) | ENG | — |
-| **M1** memory core | `fn update` + `sample_feedback`, `state.dt`, the memory verdict | ENG | — |
-| **M1b** memory effects | `lightTrails`, `echo`, `inkBleed` (the last one surface-conditioned) | FX | M1 (+S1 for `inkBleed`) |
-| **M1c** clear button | operator "Clear memory" per layer | APP | M1 |
-| **P1** prepare | `fn prepare` + `sample_prepared`, cached, tiled | ENG | M1's pipeline variant, S1 |
-| **M2** slots | `fn tick`: 64 persistent `vec4` per layer | ENG | **deferred** (no gig look needs it) |
-| **M3** sim steps + scale | the update runs 1–4× per frame at full, ½ or ¼ resolution | ENG | M1 |
-| deferred | compute passes, read-write storage, atomics, agents/particles | — | a piece that needs them |
+## Phases
 
-**Order (agreed):** S1, D1, M1, P1, then M3. S1 and D1 are independent of everything, M1 runs
-alongside them, and P1 and M3 follow M1 independently of each other. S1b and S1c start when S1
-lands. M2 is deferred, with the agent systems below.
+| Phase | Packages | Lanes | Needs | Done when |
+|---|---|---|---|---|
+| **1 — Surface reads** (landed) | **S1** surface maps (engine bundle, conditioning loader, region SDF, accessors, the catalog file + folder index); **S1b** surface effects (`surfaceWarp` port, `grainLight`, skill section) | ENG + PY, then FX | — | [Phase 1](#phase-1--surface-reads-s1--s1b-landed) (two items open) |
+| **2 — Wall gate + integrated dials** | **W1** the `@wall` layer override; **D1** integrated dials (`i_param`) | ENG + APP; ENG + FX | W1: Phase 1. D1: nothing | [Phase 2 gate](#phase-2-gate) |
+| **3 — Memory** | **M1** memory core (`update`, `sample_feedback`, `state.dt`, clear rules, the film verdict); **M1b** `lightTrails`, `echo`, `inkBleed`; **M1c** the Clear memory button | ENG, then FX + APP | Phase 1 (for `inkBleed` only) | [Phase 3 gate](#phase-3-gate) |
+| **4 — Bakes, slots, sim steps** | **P1** `fn prepare`; **M2** slots (`fn tick`); **M3** steps + scale. Each with one first-user effect | ENG, then FX | Phases 1 + 3 | [Phase 4 gate](#phase-4-gate) |
+| deferred | compute passes, read-write storage, atomics, agents/particles | — | a piece that needs them | — |
+
+**Why this order.** Phase 1 is read by everything after it (W1's gate, `inkBleed`,
+`reactionDiffusion`'s feed, every `prepare`), and it makes the one big bind-group change. Phase 2
+is small and operator-facing. Phase 3 does not need Phase 2: if feedback is wanted sooner, swap
+them (`inkBleed` still needs Phase 1). D1 depends on nothing and may ride as a spare lane in any
+phase. Inside Phase 4, P1, M2 and M3 don't depend on each other.
+
+**Every phase's gate also holds the repo perf rule** (CLAUDE.md): for any ENG work, the quick
+check (`uv run scripts/perf_gate.py`) plus the phase's own scenarios, with the table pasted into
+the phase summary; a new GPU pass gets a `perf::GpuPass` and a bench scenario. A FAIL blocks the
+phase; NOISE or exit 3 is not a finding.
 
 ## Ranking (why this shape)
 
@@ -73,7 +87,7 @@ Effort S/M/L in engine scope. "Risk" = chance an effect built on it is heavy.
 | Integrated dial | XS, CPU only | a speed knob ridden live without the picture jumping | none | **D1** |
 | Temporal + spatial memory | S | trails, echo, decay, freeze, ink, advection, tunnels | low: taps per pixel over the box | **M1** |
 | Per-effect bake | S on top of M1 | anything the house maps don't cover (cells on stones, LIC flow, distance to bright windows) | none per frame; one-off cost tiled | **P1** |
-| Slots | S–M | objects with momentum, sequencers, custom envelopes | very low: 64 invocations | **M2, deferred** |
+| Slots | S–M | objects with momentum, sequencers, custom envelopes | very low: 64 invocations | **M2** |
 | Extra steps + reduced resolution | S on top of M1 | reaction-diffusion, cellular automata, growth, erosion | medium, capped (K7) | **M3** |
 | Atomics, compute, storage buffers, particles | M–L | thousands of agents depositing light | high, unbounded by shape | **deferred** |
 
@@ -81,169 +95,177 @@ Three reframings behind this:
 
 - **Surface analysis is a bake, not a shader's job.** The wall doesn't move, so anything derived
   from its photos is computed once and read with one tap. A mip chain makes "at any scale" free:
-  a broad read is one LOD, not a 24-tap disc.
+  a broad read is one LOD, not a ring of taps.
 - **Spatial feedback is not a separate feature.** `sample_feedback(uv)` takes any uv, so
   neighbours, drift or far points are the same call; cost scales with taps and the probe
   measures it.
 - **Persistent state is a tiny texture, not a storage buffer.** A 64×1 `Rgba32Float` ping-pong
   written by a fragment pass: no compute pipeline, no races, no atomics, deterministic.
 
-## Decisions: surface maps (S0–S6)
+## Shared contracts (every phase builds against these)
 
-- **S0 — Two producers, one consumer rule.** The wall's maps come from two places, and each makes
-  what it is good at:
-  - **`wzrd/conditioning.py` (offline, OpenCV, landed)** writes `<show>/conditioning/<id>.png`
-    at the canvas size, white = the feature, black = nothing, remade by the hub after
-    `build_pack` and after `estimate_depth` (for the pack the scene plays). Its first readers are
-    generators (TextureFlow shape input, diffusion masks, the flat-colour regions for
-    `map_shape_input_to_ip_masks`; Nano Banana) and humans. It owns every map that is a
-    *picture*: thresholded, line-traced, quantized or colour-coded, and the normals.
-  - **The engine (this plan)** derives only what a PNG can't carry: float precision (the photos
-    in linear light, the structure tensor, depth), and per-shape data that must follow the mask
-    atlas and the layer's target live (`region_sdf`, which tracks identity edits and merged
-    groups without a hub round trip).
-  - **Shaders read both through accessors and never bind a map on `image`.** Binding a map PNG
-    takes the clip's slot, so a clip effect can't also read the wall; S1 loads the conditioning
-    folder into its own texture. Shaders already binding a map as `image` keep working. **When
-    S1 lands**, skill `shader-craft`'s "Reading the surface" paragraph (today: "binds like a
-    keyframe … a clip effect can't also read a map this way") is replaced by S1b's section, and
-    `wzrd/conditioning.py`'s module docstring drops "any PNG binds as an effect's `image`". The
-    server instructions' `map:<id>` and the `textureflow` paragraph stay: they are the
-    generators' path.
-  Rejected: the engine re-deriving the conditioning maps on the GPU (two definitions of "the
-  edges" that drift, and Canny's hysteresis is awkward in a fragment pass); generators reading
-  engine-derived maps (they want the thresholded pictures, and the hub has the PNGs already).
-- **S1 — One derived bundle, shared by everything.** `surface_tex`: a `texture_2d_array<f32>`,
-  `Rgba16Float`, canvas size, full mip chain, one per loaded pack (both legs play one pack:
-  `Core::pack`), bound in every layer pass. Built by a GPU bake (`shaders/surface_bake.wgsl`) from
-  the pack's lit crop, dark surface and `depth.png`, at pack load and whenever one of them changes
-  (the path + mtime checks of `GpuContext::load_surface_depth` / `load_surface_alt`, with the
-  decode moved off the render thread). It holds: the lit crop (linear); the dark surface,
-  level-matched to the lit crop's mean (`load_surface_alt`'s level); depth; the union of the raw
-  region masks, as the blur weight below; and the lit luma's **structure tensor** in
-  doubled-angle form `(gxx − gyy, 2gxy, gxx + gyy)` on log luma (exposure-invariant). Three
-  layers; channel packing is internal, the accessors (S3) are the contract.
-  **Why doubled-angle:** averaging those three channels *is* the Gaussian-smoothed structure
-  tensor, so the mip chain gives grain orientation at any scale for free, and the opposite
-  gradients either side of a mortar line reinforce instead of cancelling.
-  **The photo layers are stored weighted** (value × w, and w, with w = 0.02 + 0.98 × the region
-  union), so a blurred read is a normalized blur: `mip(v·w) / mip(w)`. That is `surfaceWarp`'s
-  `wall_broad` rule (taps weighted by the mask, floor 0.02) made general: sky beside a roofline
-  never bleeds into the wall's broad tone, and outside every region (a canvas layer) it falls back
-  to a plain blur. One tap still: v·w and w sit in the same texel.
-  **Albedo is not baked; `surface_albedo` computes it** from the lit read with the wall model's
-  own albedo (`wall_model.wgsl`: reflectance ÷ `wall_luma`, `reflectance_contrast`, clamped to
-  `albedo_max`; no projector colour, no `amount`), with `wall_luma` and those two dials in
-  `FrameState`. One definition with the Design room's wall prediction, and a `wall_model.json`
-  edit reaches shaders live with no re-bake.
-- **S2 — The conditioning folder loads as a second texture.** `conditioning_tex`: a
-  `texture_2d_array<f32>`, `Rgba8Unorm` (data, not sRGB), canvas size, mipped with the bundle's
-  downsample. **One layer per catalog map, layer = the map's catalog index, no channel packing**:
-  a grey PNG loads as `(v, v, v, 1)`, so `conditioning()` is one tap with nothing to unpack. An
-  absent map's layer is zero and its bit in `FrameState` is clear.
-  **The catalog is one file, `library/conditioning_maps.json`** (`[{id, index, what}]`, indices
-  frozen and append-only: a new map is a new index, a retired one keeps its index and reads
-  absent). It is the only list: render-core `include_str!`s it and generates the prelude's
-  `MAP_<ID>` constants (`lineart_xdog` → `MAP_LINEART_XDOG`) when it composes the prelude;
-  `wzrd/conditioning.py`'s `MAPS` reads ids and descriptions from it and keeps only the functions,
-  and `test.py conditioning` checks every catalog id has one. No second constant list to keep in
-  step, so no cross-language vector test. The conditioning lane shipped without the file: S1
-  writes it and moves `MAPS` onto it.
-  **The folder carries an index, and the engine loads by it, not by file mtimes.**
-  `conditioning.refresh` writes `conditioning/maps.json` last, atomically:
-  `{"pack": "packs/<name>", "maps": [ids]}`. The engine loads a set only when `pack` is the pack
-  it plays, else reads every map absent and warns. The render-core watcher (`watch.rs`, today the
-  scene's folder only) also watches `<show>/conditioning/` for `maps.json`; a change decodes the
-  set on a worker and lands it like an edge fade (`feather_landed`: plans re-point their bind
-  groups), one texture layer per frame, and re-checks `depth.png` (the hub rewrites the index right
-  after a depth map lands). **Why:** with "mtime at the next plan rebuild" the engine reads
-  whatever the folder holds when some unrelated edit rebuilds the plan: the new pack's maps over
-  the old pack when `build_pack` leaves `scene.json` on its old pack (its `blocked` case), a set
-  half rewritten during the hub's ~1 s refresh, or nothing new at all after a depth map lands
-  mid-show (no rebuild follows it).
-- **S3 — Accessors speak sizes, not LODs.** `blur` is a feature size in canvas heights (0 = full
-  resolution; the same unit as `region_sdf`, `surfaceWarp`'s radii and `conditioning.py`'s
-  scales); the prelude turns it into `log2(blur × height)`. `blur > 0` reads through a 4-tap
-  B-spline on the mip (the bilinear-weights trick `surfaceWarp` already uses), because a bilinear
-  read of a high mip shows blocks; `blur == 0` is one bilinear tap. Mips use a binomial
-  downsample, not a box. All clamp to the canvas. Binding 5's sampler gains linear mip filtering
-  for this (every texture it reads today has one mip, so nothing else changes): no new sampler.
+### Group 0 bindings
 
-  ```wgsl
-  // derived (S1)
-  surface_lit(uv, blur) -> vec3<f32>      // the lit crop, linear light
-  surface_dark(uv, blur) -> vec3<f32>     // the dark photo, level-matched; = surface_lit without one
-  surface_albedo(uv, blur) -> vec3<f32>   // put light where it reads: ~1 lit stone, ~0 sky/glass/voids/dark slate
-  surface_depth(uv, blur) -> f32          // 1 nearest … 0 no surface, as sample_depth; 0 everywhere without a depth map
-  surface_flow(uv, blur) -> vec4<f32>     // (dir.xy along the grain in uv space, coherence 0..1, edge strength)
-  // loaded (S2)
-  conditioning(MAP_LINEART_XDOG, uv, blur) -> vec4<f32>   // the PNG's stored values; 0 when absent
-  surface_normal(uv, blur) -> vec3<f32>   // depth_normals decoded + renormalised; (0,0,1) off the surface or absent
-  surface_coverage(uv, blur) -> f32       // surface_mask: 1 surface, 0 sky/voids; 1 when absent
-  // per shape (S4)
-  region_sdf(uv) -> f32                   // + inside, − outside, canvas heights
-  region_inset(uv) -> f32                 // 0 at the edge → 1 at the deepest point, linear
-  // checks
-  depth_bound() / surface_dark_bound() / conditioning_bound(MAP_…) -> bool
-  ```
+Numbers are fixed now so no phase renumbers another's. A phase adds its bindings to the layer
+layout and binds a 1×1 dummy wherever its part is off; `gpu::layer_bind_group` and its
+stage/canvas siblings stay the only constructors (the probe, `--still` and feeds go through them
+too).
 
-  **Conventions follow the conditioning maps, so what an agent sees on the sheet is what it
-  reads:** normals x right, **y up**, z toward the viewer (trap, said in the accessor's comment:
-  uv.y runs down, so moving along a normal in uv is `uv + vec2(n.x, -n.y) * k`; `surface_flow`'s
-  direction is already in uv space, because its one job is moving uvs); coverage 1 = surface,
-  0 = sky/voids. `region_inset` is linear; `regions_distance.png` is its square root (a display
-  curve), so `sqrt(region_inset(uv))` reproduces the picture. Where an engine read and a map
-  overlap (`region_sdf` vs `regions_distance` / `regions_outline`, `surface_flow` vs
-  `edges_direction`, `surface_lit(uv, blur)` vs `surface_soft`), the engine read wins for shaders
-  (float, signed, per shape) and the PNG stays the generators'; they still load, since one rule
-  for every map is simpler than a list of exceptions. No `regions_coverage` accessor: "on my
-  target" is `region_sdf(uv) > 0`, "on the wall" is `surface_coverage`.
-  **Footguns the skill states once:** gate "is there a wall here" with `surface_coverage` (1 when
-  unknown), never with `surface_depth > 0` (a show without a depth map reads 0 everywhere, so the
-  piece goes dark); `conditioning()` returns stored values (`surface_soft` is sRGB-encoded,
-  `edges_direction` is a hue code: use `surface_flow`); the accessor names and `update` /
-  `prepare` / `tick` are reserved at module scope (no library, show or prototype shader defines
-  one today).
-  Old names stay forever as aliases: `sample_depth(uv)` = `surface_depth(uv, 0)`;
-  `sample_image_alt` / `image_alt_bound()` = `surface_dark` / `surface_dark_bound()` on every
-  layer, which **retires the fade-slot borrow** and its "unbound while the layer's image fades"
-  caveat. `sample_image` with `"default": "surface"` is unchanged.
-- **S4 — Region distance is its own small atlas, one slice per shape.** `sdf_atlas`: `R16Float`,
-  at **half** the canvas resolution (a distance field is smooth, so bilinear rebuilds it to well
-  under a pixel, at 0.5 MB per slice instead of 4 MB for a full-res float channel in the mask
-  atlas, whose format doesn't change). Signed distance of the **raw** mask (the edge fade is the
-  operator's look, not the shape) in canvas heights, plus the shape's deepest inside distance,
-  both via a new `LayerParams.sdf` (slice, 1 / deepest). **A shape is a set of regions:** a region
-  alone for a plain pass; the union of the layer's whole target for a `merge: true` layer's
-  passes and for everything that runs once per layer (`update`, `prepare`, `tick`, stages). Why
-  not one SDF per mask-atlas slice: a merged layer draws each member from its own slice with a
-  shared frame (`compositor.rs::merged_surface`), so a per-slice SDF would draw the seams between
-  members as edges, and a once-per-layer pass would have no shape at all. Computed off the render
-  thread with `feather.rs`'s exact distance transform, at pack load (every region) and when a
-  layer's target names a new set (identity edit, new `pick`), cached by the sorted slice list;
-  until a shape lands it reads deep inside (`region_sdf` = +1, `region_inset` = 1).
-  `Bounds::infer` treats `region_sdf` / `region_inset` like `sample_mask`: reading the shape away
-  from the pixel is how an outer glow lights outside it, so the region scissor would clip it.
-- **S5 — Agents see the maps before using them.** `show_info` → `maps` (landed) lists every
-  conditioning map with its path and a line; `view_media` shows one. The engine-only reads have
-  close pictures already: `surface_flow` ≈ `edges_direction.png` (hue = direction),
-  `region_inset` ≈ `regions_distance.png` squared, `surface_albedo` ≈ the lit photo with the
-  wall's mean brought to 1. To see a read exactly at a given blur, an agent draws it: a three-line
-  effect returning it, judged by the author reply's thumbnail. A shader conditioned on a map
-  nobody looked at is a guess. Rejected: a `render-core --still --surface-maps` sheet cached by
-  pack mtime (a second picture of what the folder already shows, plus a cache to keep fresh).
-- **S6 — New maps go through the catalog.** A model-made map (later MoGe's own normals, which
-  beat depth-derived ones, or a material segmentation) lands as a conditioning PNG with a catalog
-  index (no engine change: the loader is generic and the constant is generated), or, if it needs
-  float precision, as a pack file the S1 bake reads (as `depth.png` is). Engine code changes only
-  for the second kind.
+| Binding | Name | Phase | Format / notes |
+|---|---|---|---|
+| 0–6 | as today (mask atlas, mask sampler, `state`, `layer`, image, image sampler, image-from) | — | binding 5's sampler gains linear mip filtering in Phase 1 (S3). Every texture it reads today has one mip, so nothing else changes; no new sampler |
+| 7 | `depth_tex` | **removed in Phase 1** | folds into 11; `sample_depth` becomes an alias |
+| 8 | `feedback_tex` | 3 | `Rgba16Float`, filterable |
+| 9 | `prepared_tex` | 4 | `Rgba16Float`, mipped |
+| 10 | `slots_tex` | 4 | `Rgba32Float`, unfilterable-float binding, `textureLoad` only |
+| 11 | `surface_tex` | 1 | `texture_2d_array`, `Rgba16Float`, mipped (S1) |
+| 12 | `conditioning_tex` | 1 | `texture_2d_array`, `Rgba8Unorm`, mipped (S2) |
+| 13 | `sdf_atlas` | 1 | `texture_2d_array`, `R16Float`, half canvas (S4) |
 
-Memory, once per process (not per leg or layer), at 1376×768: the bundle ≈ 34 MB (three mipped
-`Rgba16Float` layers), the conditioning maps ≈ 62 MB (eleven mipped `Rgba8Unorm` layers), about
-double each at 1920×1080 (≈ 190 MB together); SDF slices 0.5 MB per shape. Accepted. Packing the
-one-channel maps would save ≈ 30 MB at the price of a channel layout, unpack code and its test.
+At the end: 9 sampled textures and 2 samplers per stage, under `Limits::default()`'s 16 / 16.
+Every format is core (`Rgba16Float`, `R16Float`, `Rgba8Unorm` filterable; `Rgba32Float` rendered
+to and `textureLoad`ed only), so `Features::empty()` holds and the Linux/NVIDIA rule in CLAUDE.md
+is untouched.
 
-## Decisions: memory, bakes, slots (M1, P1, M2, M3)
+### Uniform growth
+
+Keep `layer_params_layout_matches_wgsl` green at every step; Phase 1 adds the same test for
+`FrameState` (it has none today).
+
+| Struct | Field | Phase | Meaning |
+|---|---|---|---|
+| `FrameState` | one `vec4<u32>` | 1 | conditioning present bits (bit = catalog index), dark photo bound, spare |
+| `FrameState` | one `vec4<f32>` | 1 | `wall_luma`, `albedo_max`, `reflectance_contrast`, spare (for `surface_albedo`) |
+| `LayerParams` | `sdf: vec4<f32>` | 1 | (SDF slice, 1 / deepest inside distance, spare, spare) (S4) |
+| `LayerParams` | `wall: f32` | 2 | folded from the `@wall` override as `opacity` is from `@opacity` (W1) |
+| `FrameState` | `dt` | 3 | takes `_pad1` (K8) |
+| `LayerParams` | `layer_box: vec4<f32>` | 3 | the uv rect the layer's memory (and Phase 4's bake) covers: the union of its regions' boxes + 1-texel pad (K4) |
+| `LayerParams` | `memory_meta: vec4<u32>` | 3 | (feedback age, slots age (Phase 4), flags, scale code (Phase 4)) |
+
+`sample_feedback` / `sample_prepared` map canvas uv into `layer_box`; `feedback_texel()` derives
+from `layer_box` and the scale code. Without `layer_box` a box-sized texture can't be read at
+canvas uv: today's `bbox_uv` is the current region's, not the layer's.
+
+### Reserved names
+
+Each phase reserves its names at module scope: a library, show or prototype shader defining one
+fails to load with a message naming it. None collides with any shader in the tree today (checked
+2026-11-04).
+
+- Phase 1: the accessors in S3, `MAP_*`, and the names `wall_model.wgsl` brings into the prelude
+  (`WallDials`, `wall_albedo`, `wall_sent`, `wall_transfer`, `wall_seen`, `wall_shoulder`,
+  `WALL_SHOULDER`).
+- Phase 2: `wall_weight`, `i_param`.
+- Phase 3: `update`, `sample_feedback`, `feedback_age`.
+- Phase 4: `prepare`, `sample_prepared`, `tick`, `slot`, `slots_age`, `load_feedback`,
+  `feedback_texel`.
+
+### Performance safety
+
+| Path | Phase | Runs | Cap | Probe / bench |
+|---|---|---|---|---|
+| Surface bake + map load + SDF | 1 | once per pack / map set / new target shape; decode, bake and distance transforms on a worker like edge fades, landing one texture layer per frame | — | bench `surface-bake` (no GPU pass: the bake is CPU, S1) |
+| `surface_*` / `conditioning` / `region_*` read | 1 | per tap | priced like a `sample_image` tap; `blur > 0` = 4 taps | inside the effect's ms; bench `surface-reads` |
+| `@wall` gate | 2 | per pixel, only when `@wall` > 0 | ~8 taps | bench `surface-reads` |
+| `update` | 3 | `steps` / frame over the box | `steps × scale² ≤ 1` (K7) | GPU pass `memory`; benches `memory-trails`, `memory-canvas` |
+| `prepare` | 4 | once per P3 key, ≤ 2 ms per frame | ≤ 1 s total | `prepare_ms` + tile count; GPU pass `prepare`; bench `prepare-tiles` |
+| `tick` | 4 | 64 invocations / frame | fixed | GPU pass `slots`; bench `slots` |
+| `effect` | — | every frame | the existing bands | as today |
+
+**GPU memory, once per process** (not per leg or layer), at 1376×768: the bundle ≈ 34 MB (three
+mipped `Rgba16Float` layers), the conditioning maps ≈ 62 MB (eleven mipped `Rgba8Unorm` layers),
+about double each at 1920×1080 (≈ 190 MB together); SDF slices 0.5 MB per shape. Accepted.
+Packing the one-channel maps would save ≈ 30 MB at the price of a channel layout, unpack code and
+its test. Memory textures (box-sized `Rgba16Float` × 2 per memory layer per leg; canvas-sized
+≈ 17 MB at 1376×768) are reported in `perf` telemetry, not capped: no realistic show gets near a
+limit on the M2's unified memory.
+
+## Decisions: surface maps (S0–S6) — Phase 1, landed
+
+The contract as built is [render-engine.md](../reference/render-engine.md) §2.4 "Surface
+reads" (bindings, loading, traps, the tests that pin them); the authoring guide is skill
+`shader-craft`, "Reading the surface"; the catalog + folder index are in
+[mcp-server.md](../reference/mcp-server.md)'s conditioning paragraph. Ids kept because
+later phases cite them:
+
+- **S0** two producers: `wzrd/conditioning.py` makes the *pictures* (generators' path,
+  `map:<id>`); the engine derives what a PNG can't carry (float photos, structure tensor,
+  depth, per-shape distance). Shaders never bind a map on `image`.
+- **S1** the wall bundle (binding 11): lit, dark (level-matched), depth + structure
+  tensor; photos stored weighted for a normalized blur; `surface_albedo` = the wall
+  model's `wall_albedo`, live. **Built on CPU workers, not a `surface_bake.wgsl` GPU
+  pass** (so no `surface` GPU pass): a once-per-pack bake costs the wall nothing on a
+  worker, and one downsample serves both mipped textures.
+- **S2** conditioning texture (binding 12), one layer per index of
+  `library/conditioning_maps.json`; loaded only through `conditioning/maps.json` naming
+  the pack that plays; the watcher follows that file.
+- **S3** accessors speak sizes (`blur` in canvas heights; a 4-tap B-spline at the
+  **nearest whole mip level**, so blur steps by octaves; to sweep a blur smoothly, mix
+  two reads); old names are aliases forever. Why whole levels: a fractional level made
+  every tap trilinear and blended in a level the weights weren't computed for. It bought
+  ~11 % on the bench; a blurred read's cost is its four taps, so the real saving for
+  static reads is P1 `prepare`.
+- **S4** region distance (binding 13), half canvas, one slice per shape (a region, or a
+  merged/canvas layer's or stage's whole target, seams closed), raw masks.
+- **S5** agents look at the maps (`show_info` → `maps`, `view_media`) before
+  conditioning on one.
+- **S6** a new map is a catalog entry (+ a function), or a pack file the bundle bake
+  reads if it needs float precision.
+
+## Decisions: wall gate + integrated dials (W1, D1) — Phase 2
+
+- **W1 — The `@wall` layer override.** Agreed with Xander, 2026-11-04 (a per-effect dial that
+  day, amended to a layer override the same day): every layer gains an operator override `@wall`,
+  0..1, default 0. At 0 the layer is exactly as today; at 1 its light lands only where the wall
+  returns it (pale stone yes; sky, glass, voids, dark slate, gravel no). Motivation: a 16:9 canvas
+  over a facade includes sky and ground that canvas-wide generators light for nobody.
+  - **One definition, in the prelude:** `wall_weight(uv) -> f32` = `surface_coverage(uv, b)` ×
+    a smoothstep on `luma(surface_albedo(uv, b))` at a small material-scale blur `b`. It is a soft
+    material gate, not a multiply by albedo: the wall already multiplies the light by albedo
+    physically, and doing it again would print the wall's texture into the light twice.
+    Thresholds and `b` are tuned once on `fey` and `kasbah_test2`, never per effect, and live as
+    prelude constants.
+  - **Applied by the engine, never by shaders:** `fs_main` returns
+    `_layer_fade(effect(uv, mask)) * layer.opacity * g`, where `g` is 1 when `layer.wall == 0`
+    and `mix(1.0, wall_weight(uv), layer.wall)` otherwise. **The branch is required, not
+    style:** it is uniform (one value per draw), so at 0 no taps run and the output is
+    bit-identical for every shader (library, show, prototype, inline and built-in) with no shader
+    edit; a bare `mix` would pay ~8 taps on every pixel of every layer for nothing. A chain
+    applies it once, at the layer's own effect; stages are untouched. `wall_weight` stays callable
+    from a shader that wants the weight inside (to move light onto the stone instead of cutting
+    it).
+  - **Operator side:** `@wall` joins `@opacity` / `@mute` / `@solo` (`compositor.rs`'s
+    `LAYER_*` constants) in the layer mixer and the per-layer overrides in `scene.json`, written
+    through `src/state/actions.ts` like them; `promote` carries it with the layer's tuning. One
+    control per layer, so the future MIDI map (on hold) binds it once.
+  - Rejected: a `wall` dial on every library effect (43 shader + descriptor edits, a judged still
+    each, an on-screen block, every edited shader tied to the new prelude), when the agreed
+    definition is a post-multiply the engine applies itself.
+- **D1 — Integrated dials.** A scalar input may declare `"integrate": true` or
+  `"integrate": { "clock": "seconds" | "bars", "wrap": 1.0 }`. **`f_param(i)` keeps returning
+  the dial's value**; the integral comes through a new accessor **`i_param(i)`** = ∫ value ·
+  d(clock), accumulated in f64 on the CPU per (leg, layer, param), from the final per-frame value
+  (after drivers and modulation). An effect often needs both: `surfaceWarp` reads `speed` live in
+  its Audio and Manual modes and runs its Loop on the phase. `clock` is `seconds` (transport time,
+  speed master applied; the default) or `bars` (transport beats ÷ 4, so a tempo change bends the
+  integral the way it bends `bar_phase`): a shader whose phase is `bars × speed` integrates in
+  bars, one whose phase is `time × speed` in seconds, and the shader never converts after the
+  fact (bpm may have moved meanwhile). `wrap` is the period the shader is periodic in (1 for
+  cycles, 6.2832 for radians); without one the same precision rule as `state.time`. Carried by
+  `Carry::Replace`, copied at TAKE with the clock. `i_param` on a dial without `integrate` is a
+  load error naming the dial. **Offscreen tools** (`--still`, the probe, `--bench`) step frames
+  where they already do and otherwise use the closed form, value × clock(t): a scene file's dials
+  are constant, so both agree.
+  **Accepted consequence:** an integrated phase drifts off the bar grid after a ride (it is
+  ∫ speed, not bars × speed), so a mode that must hit the grid (`surfaceWarp`'s Beat: a hit per
+  bar) stays on the plain product and keeps its jump on a speed change; Loop and Auto modes
+  integrate. This retires skill `shader-craft`'s "Time × anything live jumps" trap for the common
+  case; slots (M2) stay for real state.
+  **Users:** `caustics` (`speed`, phase `time × speed`: seconds) and `surfaceWarp` (`speed` in
+  Loop / Auto: bars). Not `noisePath`: it has no `speed` dial, and its `cycle` divides the beat
+  count, which ∫ value can't express.
+
+## Decisions: memory (K1–K11, K14, K15) — Phase 3
 
 - **K1 — Memory is a picture the effect writes in its own function.** `fn update(uv) -> vec4<f32>`
   besides `effect()`. The engine runs `update` into the memory texture, then `effect()` draws the
@@ -255,285 +277,316 @@ one-channel maps would save ≈ 30 MB at the price of a channel layout, unpack c
   written from `effect()` (MRT): it splits the composite pass for every feedback layer and can't
   run at another resolution or step count (M3).
 - **K2 — One read call, two meanings.** `sample_feedback(uv) -> vec4<f32>`, linear, explicit LOD.
-  Inside `update()` it is **last frame's** memory; inside `effect()` **this frame's**. Outside the
-  memory's box it reads 0.
+  Inside `update()` it is **last frame's** memory; inside `effect()` **this frame's**. Outside
+  `layer_box` it reads 0. Implementation: binding 8 is the ping-pong texture the pass *reads*, so
+  the update pass binds last frame's and renders into the other, and the composite binds the one
+  just written; two cached bind groups per memory layer, swapped each frame.
 - **K3 — Each part is on iff defined.** `update`, `prepare`, `tick` are detected from the parsed
-  module (like `Bounds::infer`) and reported by `effect.describe` as
-  `{"memory", "prepare", "slots", "steps", "scale"}`. Calling a reader without its writer
-  (`sample_feedback` without `update`, …) is a load error with a prescriptive message.
-- **K4 — Memory covers the layer's box, once per layer.** The update runs like a stage
-  (reference §2.1): one pass over the layer's box (`box_scissor`), merged identity, white mask,
-  before the composite. The texture is sized to that box (+ 1-texel pad), so memory cost follows
-  the region. A layer over scattered regions therefore pays for a near-canvas box; per-member
-  boxes (a memory per member) get built only if bench `memory-trails` says so. The mask cuts once, in `effect()`, so dark stays dark. A sim that must stay on the
-  wall reads `surface_coverage` / `surface_albedo` inside `update`; one that must stay on its
-  target reads `region_sdf`, which there measures the layer's whole target (S4).
+  module (naga, as `Bounds::infer`'s `mask_arg_used` does) and reported by `effect.describe` as
+  `{"memory", "prepare", "slots", "steps", "scale"}` (the last four arrive in Phase 4). Calling a
+  reader without its writer (`sample_feedback` without `update`, …) is a load error with a
+  prescriptive message.
+- **K4 — Memory covers the layer's box, written per region pass.** One memory texture per
+  layer, sized to `layer_box`, written before the composite by **one scissored draw per region
+  pass of the layer** (`box_scissor` of that region's box), each with that pass's own
+  `LayerParams`: image placement, identity, `sdf`. So `sample_image`, `region_*` and
+  `sample_mask` inside `update` read exactly what `effect()` reads on the same region. A merged
+  or canvas layer is one draw over its box. The region boxes sum to at most the union box, so a
+  layer over scattered regions pays for its regions, not the gaps between them; where two source
+  boxes overlap the later draw wins (a `source_box` pad, a few texels). White mask, no `mask`
+  argument: the mask cuts once, in `effect()`, so dark stays dark. A sim that must stay on the
+  wall reads `surface_coverage` / `surface_albedo` inside `update`.
+  The update pass needs its own vertex mapping: memory texel → canvas uv inside `layer_box`
+  (the fullscreen `vs_main` maps to the whole canvas).
+  **Trap for authors:** memory is box-bounded. An effect whose light must persist outside its
+  regions' boxes (an outer glow that trails) targets a canvas layer.
+  Rejected: one draw with the merged identity, as a stage runs (reference §2.1): the clip then
+  sits over the union box in `update` but in each region's box in `effect()`, so `lightTrails`
+  would carry light from where no clip is drawn.
 - **K5 — `Rgba16Float`, linear, any meaning.** Memory holds whatever the effect wants (light,
   concentrations, a velocity), never scaled by `mask`. 8-bit rejected: slow decays stall.
   `Rgba32Float` isn't filterable without a feature we may not request; revisit only if M3's
   reaction-diffusion proves unstable in f16 (then nearest-only + manual bilinear).
-- **K6 — Operator dials never reach memory.** Opacity, `@mute`, `_layer_fade`, clip fades and
-  masters apply to the wall output only; fading a layer down and up keeps its trails. The update
-  wrapper sanitizes: NaN/Inf → 0, clamped to ±65 000, so one bad frame can't poison memory.
+- **K6 — Operator dials never reach memory.** Opacity, `@mute`, `@wall`, `_layer_fade`, clip
+  fades and masters apply to the wall output only; fading a layer down and up keeps its trails.
+  The update wrapper sanitizes: NaN/Inf → 0, clamped to ±65 000, so one bad frame can't poison
+  memory.
 - **K7 — Cost caps by construction.** Per update: `steps × scale² ≤ 1` (M3), so a memory update
   never costs more than one full-resolution pass over the box. Slots: 64, fixed. Prepare: tiled
   (P2). Beyond that the probe measures each part (it runs `tick`, `prepare`, `update` too) and
   refuses like any heavy shader.
 - **K8 — `state.dt`** = transport time advanced this frame (speed master applied, 0 when paused),
-  clamped to ≤ 1/15 s so a hitch can't blow up a sim. Takes `FrameState._pad1`. (`FrameState`
-  grows anyway for S1/S2, see Plumbing.) At speed 0 memories freeze (intended). Spatial ops (a 3×3 blur) advance per
-  frame, not per second; the wall runs at 60, so only offscreen tools notice. Document, don't
-  engineer.
+  clamped to ≤ 1/15 s so a hitch can't blow up a sim. Takes `FrameState._pad1`. **At `dt` = 0
+  (speed master 0, paused) the update pass is skipped**, so a frozen memory is frozen: a 3×3
+  diffusion doesn't keep blurring a paused trail. Otherwise spatial ops advance per frame, not
+  per second; the wall runs at 60, so only offscreen tools notice. Document, don't engineer.
 - **K9 — When memory clears (to 0).** Kept: dial changes, clip changes, hot-reload (live coding
-  stays continuous; K6 guards blow-ups), any rebuild leaving the layer's effect + box + canvas
-  unchanged (carried like a stage output through `Carry::Replace`). Cleared: new layer, effect id
-  changes, box or canvas changes, operator Clear (RPC `layer.clearMemory {leg, layer}`).
+  stays continuous; K6 guards blow-ups; an author who wants a restart presses Clear), any rebuild
+  leaving the layer's effect + box + canvas unchanged (carried like a stage output through
+  `Carry::Replace`). Cleared: new layer, effect id changes, box or canvas changes, operator Clear
+  (RPC `layer.clearMemory {leg, layer}`, a new method; there is no `layer.*` namespace yet).
   `feedback_age() -> u32` = updates since the last clear, so an effect can seed itself at 0.
-  Hot-reload keeping memory is deliberate (live coding stays continuous); an author who wants
-  a restart presses Clear.
 - **K10 — Per plan, on demand, like stages.** Each leg holds its own memories, and so does each
   feed (reference §2.11: a feed draws its piece in a `PassPlan` of its own). An update runs only
   if its layer draws (muted, picked out, an undrawn design leg: nothing runs, memory waits). A
-  retiring layer keeps updating while it fades. **TAKE never copies memory (Xander, 2026-11-04):**
-a memory layer that is new on live, or whose effect id changed, starts at 0 and grows on the
-wall; a layer live already plays with the same effect + box keeps its memory through TAKE (K9's
-"kept" rules, so a TAKE of a dial tweak never blanks the trails). The operator previews the
-grow-from-empty on design with Clear (M1c). Slots (M2) follow the same rule. Bakes (P3) and
-integrated dials (D1) do carry across.
+  retiring layer keeps updating while it fades. **TAKE never copies memory (Xander,
+  2026-11-04):** a memory layer that is new on live, or whose effect id changed, starts at 0 and
+  grows on the wall; a layer live already plays with the same effect + box keeps its memory
+  through TAKE (K9's "kept" rules, so a TAKE of a dial tweak never blanks the trails). The
+  operator previews the grow-from-empty on design with Clear (M1c). Slots (M2) follow the same
+  rule. Bakes (P3) and integrated dials (D1) do carry across.
 - **K11 — Offscreen tools simulate up to the time asked.** `render-core --still --at …` on a
   memory scene runs every frame from 0 at a fixed 1/60 s (`still.json` reports `warmup_frames`;
   warns past 60 s simulated). **`--still` is paced by its own GPU time, not by a 60 fps cap:** at
   most ~2 ms of GPU per 16.7 ms of wall clock, measured with the timestamps it already takes, so
-  it still can't crowd a projector (the reason for today's cap, reference §2.12) but a ½-res
-  memory film takes a second or two instead of real time. Without `TIMESTAMP_QUERY` the 60 fps
-  cap stays. Rejected: keeping the cap and cutting K14's film to 3 s (misses the slow white-outs
-  the film exists to catch).
-  The probe warms up a few frames before timing.
-  `scripts/fx_video.py --feedback` moves to the `update` model; `fx_still.py` warms up memory
-  effects.
-- **K12 — Slots (M2): 64 `vec4` per layer, gather-only.** `fn tick(i: u32) -> vec4<f32>`, once
-  per slot per frame, into a 64×1 `Rgba32Float` ping-pong read with `textureLoad` (exact, so
-  counters accumulate without drift). `slot(i)`: inside `tick` last frame's values, elsewhere this
-  frame's. `tick` sees `state.*`, dials, `sample_image`, surface readers; no `uv`, no mask. Clear
-  rules and sanitizer as K6/K9 (`slots_age()`). Per region: index by `region_index()` (≤ 64).
-- **K13 — Steps + scale (M3) are descriptor-declared.** `"memory": { "steps": 1–4, "scale": 1 |
-  0.5 | 0.25 }` (default 1, 1), validated against K7. Steps run back to back, swapping ping-pong;
-  `effect()` reads the result upsampled. Adds `load_feedback(texel: vec2<i32>)` (exact, for
-  automata) and `feedback_texel() -> vec2<f32>` (one memory texel in uv, for neighbour taps at any
-  scale).
+  it still can't crowd a projector (the reason for today's `FRAME_CAP_HZ`, reference §2.12) but a
+  ½-res memory film takes a second or two instead of real time. Without `TIMESTAMP_QUERY` the
+  60 fps cap stays. Rejected: keeping the cap and cutting K14's film to 3 s (misses the slow
+  white-outs the film exists to catch). The probe warms up a few frames before timing.
+  `scripts/fx_video.py --feedback` (today it emulates the old "own previous output" model at
+  binding 8) moves to the `update` model; `fx_still.py` warms up memory effects.
 - **K14 — A memory effect's verdict is a short film, not a frame.** Feedback bugs are invisible
   in one frame: the usual failures are a white-out after 20 s or trails that never show. For an
-  effect with `update`, `upsert_effect` also runs `--still` on the layer's box at ½ resolution for
-  10 s simulated with audio pinned at peak, and replies with frames at 1, 3 and 10 s plus one
-  diagnosis from the memory's per-channel mean/max over time: `steady`, `grows` (mean still rising
-  at 10 s, or max at the clamp), `dies` (all zero by 10 s), `blew up` (sanitizer fired).
-  `still.json` gains `memory_stats` to carry it. Under K11's GPU-time pacing the film adds a
-  second or two to such a reply.
+  effect with `update`, `upsert_effect` (hub side, `wzrd_mcp/engine_tools.py`) also writes a
+  one-layer scene (the first design layer using the effect, with its target and dials, the show's
+  pack) and runs `render-core --still` on the layer's box at ½ resolution for 10 s simulated with
+  audio pinned at peak. The reply carries frames at 1, 3 and 10 s plus one diagnosis from the
+  memory's per-channel mean/max over time: `steady`, `grows` (mean still rising at 10 s, or max at
+  the clamp), `dies` (all zero by 10 s), `blew up` (sanitizer fired). No design layer uses the
+  effect yet → no film, and the reply says so (as the probe thumbnail does today). Not under
+  `perf_lock`: K11's pacing is the guard, and a queue behind a bench would stall an author reply.
+  `still.json` gains `memory_stats` to carry the diagnosis.
 - **K15 — Every memory effect exposes `decay` (library convention, Xander 2026-11-04).** One
   scalar dial with that exact id on every effect with `update`, so the operator always finds
-  "how long the trails last" in the same place (and MIDI maps it once): 0 = memory gone next
-  frame, 1 = never fades, default a medium persistence; the effect maps it to its own per-frame
-  factor with `state.dt` (so it means the same at any frame rate). The engine doesn't enforce it;
-  skill `shader-craft` states it and the library gate checks it.
+  "how long the trails last" in the same place (and a future MIDI map binds it once): 0 = memory
+  gone next frame, 1 = never fades, default a medium persistence; the effect maps it to its own
+  per-frame factor with `state.dt` (so it means the same at any frame rate). The engine doesn't
+  enforce it; skill `shader-craft` states it and the library gate checks it.
+
+## Decisions: bakes, slots, steps (P1–P3, K12, K13) — Phase 4
+
 - **P1 — `fn prepare(uv) -> vec4<f32>` is a pure function of the wall.** It sees the surface
   readers (with `region_sdf` measuring the layer's whole target, S4), the merged region identity
-  and `state.resolution`, and **nothing that changes**: no
-  `state` time/audio, no `f_param` / `c_param`, no `sample_image`, `sample_feedback` or `slot`. A
-  call reaching one is a load error naming it (checked on naga's call graph from `prepare`).
-  Rule for authors: *bake the field, decide in `effect()`*; thresholds, colours and speeds stay
-  live dials. Why so strict: a pure bake is cacheable and shared, and the alternative ships a
-  trap (a dial that does nothing until someone clicks Clear). Rejected: dials read once with a
-  re-bake on change (friendlier to write, but re-bakes on every knob move and hides what's live). Output: `Rgba16Float`, box-sized,
-  mipped, read with `sample_prepared(uv, blur)`.
+  and `state.resolution`, and **nothing that changes**: no `state` time/audio/`dt`, no `f_param` /
+  `c_param` / `i_param`, no `sample_image`, `sample_feedback` or `slot`. A call reaching one is a
+  load error naming it (checked on naga's call graph from `prepare`). Rule for authors: *bake the
+  field, decide in `effect()`*; thresholds, colours and speeds stay live dials. Why so strict: a
+  pure bake is cacheable and shared, and the alternative ships a trap (a dial that does nothing
+  until someone clicks Clear). Rejected: dials read once with a re-bake on change (friendlier to
+  write, but re-bakes on every knob move and hides what's live). Output: `Rgba16Float`, sized to
+  `layer_box`, mipped, read with `sample_prepared(uv, blur)`.
 - **P2 — Bakes never hitch the wall.** One render thread renders both legs, so a 50 ms bake on
   design is a 50 ms stall on the projector. The probe measures `prepare` per tile; the engine
   splits the box into tiles of ≤ 2 ms GPU and runs one tile per frame. A new layer starts drawing
   when its bake completes (then fades in through `_layer_fade`); a re-bake (shader edit, surface
   change) keeps the old result drawing and swaps on completion, so live coding never blinks.
   Over 1 s GPU in total is refused ("a bake this heavy belongs offline").
-- **P3 — One bake per (shader text hash, layer box + target shape, surface version)**, shared by
+- **P3 — One bake per (shader text hash, `layer_box` + target shape, surface version)**, shared by
   both legs and by every layer that matches; the surface version moves with the bundle bake, the
-  conditioning set (S2) and the wall dials (`surface_albedo` reads them live, S1). TAKE never
-  re-bakes.
-- **D1 — Integrated dials.** A scalar input may declare `"integrate": true` or
-  `"integrate": { "wrap": 1.0 }`: the shader's `f_param` then receives ∫ value · dt (transport dt,
-  speed master applied), accumulated in f64 on the CPU per (leg, layer, param), wrapped by `wrap`
-  (the period the shader is periodic in: 1 for cycles, 6.2832 for radians) or, without one, under
-  the same precision rule as `state.time`. Carried by `Carry::Replace`, copied at TAKE with the
-  clock. This retires the "time × a live dial jumps" trap in skill `shader-craft` for the common
-  case (`caustics`, `surfaceWarp` and `noisePath` `speed`); slots stay for real state.
+  conditioning set (S2) and the wall dials (`surface_albedo` reads them live, S1). The cache lives
+  beside the surface bundle, not in a leg. TAKE never re-bakes.
+- **K12 — Slots (M2): 64 `vec4` per layer, gather-only.** `fn tick(i: u32) -> vec4<f32>`, once
+  per slot per frame, into a 64×1 `Rgba32Float` ping-pong read with `textureLoad` (exact, so
+  counters accumulate without drift). `slot(i)`: inside `tick` last frame's values, elsewhere this
+  frame's. `tick` sees `state.*`, dials (`f_param`, `c_param`, `i_param`), `sample_image`,
+  surface readers; no `uv`, no mask. Clear rules and sanitizer as K6/K9 (`slots_age()`). Per
+  region: index by `region_index()` (≤ 64). Runs before the updates.
+- **K13 — Steps + scale (M3) are descriptor-declared.** `"memory": { "steps": 1–4, "scale": 1 |
+  0.5 | 0.25 }` (default 1, 1), validated against K7. Steps run back to back, swapping ping-pong;
+  every region draw of step n finishes before step n + 1 starts. `effect()` reads the result
+  upsampled. Adds `load_feedback(texel: vec2<i32>)` (exact, for automata) and
+  `feedback_texel() -> vec2<f32>` (one memory texel in uv, for neighbour taps at any scale).
 
-## Performance safety, one table
+---
 
-| Path | Runs | Cap | Probe / bench |
-|---|---|---|---|
-| Surface bake + map load + SDF | once per pack / map set / new target shape; decode and distance transforms on a worker like edge fades, landing one texture layer per frame | bench scenario `surface-bake` | GPU pass `surface` |
-| `surface_*` / `conditioning` / `region_*` read | per tap | priced like a `sample_image` tap; `blur > 0` = 4 taps | inside the effect's ms |
-| `prepare` | once per P3 key, ≤ 2 ms per frame | ≤ 1 s total | `prepare_ms` + tile count; pass `prepare` |
-| `tick` | 64 invocations / frame | fixed | pass `slots` |
-| `update` | `steps` / frame over the box | `steps × scale² ≤ 1` | pass `memory` |
-| `effect` | every frame | the existing bands | as today |
+## Phase 1 — Surface reads (S1 + S1b): landed
 
-Memory bytes (box-sized `Rgba16Float` × 2 per memory layer per leg, canvas-sized ≈ 17 MB at
-1376×768) are reported in `perf` telemetry, not capped: no realistic show gets near a limit on
-the M2's unified memory.
+**Open:**
+- [ ] **Restate the reads gate as a per-tap price** (instead of "within noise of
+  control"). Reads cost their taps, linearly. Fixture pack, region-bounded, composite p50:
+  control 0.15 ms, eight sharp reads 0.47, the same with four of them blurred (16 more
+  taps) 1.13. That is ≈ 0.04–0.05 ms per tap per full set of regions, about half a
+  `sample_image` tap, and it matches skill `shader-craft`'s cost table. The earlier
+  2.8 vs 0.6 ms reading was half overdraw: `surfaceReads` calls `region_sdf`, so it was
+  inferred canvas-bound while its control stayed region-bound. Its descriptor now
+  declares `"bounds": "region"`.
+- [ ] **`edit-churn` reads 2–3× baseline** (effect.upsert p95 5.2 vs 2.77 ms, scene.load
+  2.3 vs 0.85; gate PASS, busy GPU). A/B it against a pre-Phase-1 binary on a quiet
+  machine. Suspects: every upsert now parses a bigger prelude (`MAP_*`, wall model,
+  accessors), and every plan build stats the bundle inputs and requests SDF shapes. Fix
+  only if one of them really is the cost.
+- [ ] **On screen:** `grainLight` + the ported `surfaceWarp` at 60 fps under the flash cap.
+  AFK runbook block B16 ([afk-test-session.md](afk-test-session.md)). Since the
+  whole-level blur, `grainLight`'s 1.5 px "fine" flow read lands on a 2 px level: judge
+  its lines there.
+- [ ] **SDF slots are never freed** (`surface.rs`, `sdf_slots`). Every distinct shape an
+  engine ever requested keeps its atlas slice. Past 256, new shapes stay unlanded, and
+  `region_sdf` reads +1 ("deep inside") with only a log warning. At 1376×768 that is
+  ≈ 135 MB at the cap. Revisit when a long session of merge-group or stage edits gets
+  near it. Then evict the shapes no plan, retiring plan or feed holds, and re-pack.
+- [ ] **Linux: the conditioning watch dies with its folder.** `watch.rs` arms
+  `conditioning/` once (`conditioning_watched`). inotify watches an inode, so a deleted
+  and recreated folder drops the watch, and its Create event is ignored. macOS FSEvents
+  is unaffected, and nothing deletes the folder today (`refresh` unlinks single PNGs).
+  Fix it before the Linux UI: re-arm on the folder's Create event and test on Linux.
+- Not bugs, by design: the bundle key ignores the masks, because the engine's mask atlas
+  is fixed at boot and the bundle's weights must match it. A changed pack restarts the
+  engine.
 
-## Plumbing (all packages)
+**Shipped:** engine `render-core/src/surface.rs` (bakes + landing), prelude accessors +
+aliases + `MAP_*` + `wall_albedo` extracted, bindings 11–13 (7 folded), `FrameState` /
+`LayerParams.sdf` + layout tests, `ChangeKind::Surface` in `watch.rs`, `--still` waits for
+the maps; PY catalog file + `maps.json` index (`wzrd/conditioning.py`, `test.py
+conditioning`), the bench fixture (`test.py pack` writes a synthetic depth map + maps into
+`render-core/perf/scenes/surface/conditioning/`), bench scenarios `surface-reads`,
+`surface-reads-control`, `surface-bake` (+ the bench's `bench.touch` action);
+`scripts/fx_still.py` / `fx_video.py` `--show` (a numpy port of the bundle bake); FX
+`surfaceWarp` ported (cheaper on both shows, matches by eye), new generator `grainLight`,
+skill `shader-craft` "Reading the surface" + five cookbook recipes (compile-checked by
+`cookbook_blocks_compile`), one map table shared with skill `textureflow`. Baselines for `surface-reads` (1.37 ms GPU p95), `-control` (0.47) and `surface-bake`
+(1.35) are written. Review fixes: whole-level blur reads
+(S3), a failed bundle bake retries at the next plan build, a pack switch in `request_sdf`
+drops the old pack's in-flight shapes, the watcher holds events inside its 50 ms window
+instead of dropping them (a `maps.json` rewrite right after a scene save was lost),
+`fx_still.py` computes `wall_luma` on the engine's coverage grid. Every show in
+`projects/` now has its `maps.json`.
 
-- Group 0 grows: 8 `feedback_tex`, 9 `prepared_tex`, 10 `slots_tex` (`textureLoad`,
-  unfilterable-float binding), 11 `surface_tex`, 12 `conditioning_tex`, 13 `sdf_atlas`. Binding 7
-  (`depth_tex`) folds into 11; binding 5's sampler gains linear mip filtering (S3), so no new
-  sampler. 9 sampled textures and 2 samplers per stage, under `Limits::default()`'s 16 / 16; every
-  format used is core (`Rgba16Float`, `R16Float`, `Rgba8Unorm` filterable; `Rgba32Float` rendered
-  to and `textureLoad`ed only), so `Features::empty()` holds. Every pass binds 1×1 dummies when a
-  part is off (`gpu::layer_bind_group` and its stage/canvas siblings stay the only constructors).
-- `LayerParams` gains `memory_meta: vec4<u32>` (feedback age, slots age, flags, spare) and `sdf:
-  vec4<f32>` (S4); keep `layer_params_layout_matches_wgsl` green. `FrameState`: `dt` takes
-  `_pad1`, plus one `vec4<u32>` (conditioning present bits, dark bound) and one `vec4<f32>`
-  (`wall_luma`, `albedo_max`, `reflectance_contrast`); it has no layout test today, so add one
-  like `LayerParams`'.
-- `shaders/effect_main.wgsl` gets entry points for `update` (with the K6 sanitizer), `prepare`
-  and `tick`; one pipeline variant each, no blend.
-- Compositor: per (leg, layer) memory and slot pairs, created on first draw, carried by
-  `Carry::Replace` under K9, run with the stages in `encode_stages` (a stage with `update` runs
-  it before its own pass); the prepare cache lives beside the surface bundle (P3), not in a leg.
+Done — see [render-engine.md](../reference/render-engine.md) §2.4 "Surface reads".
 
-## S1 — surface maps (ENG)
+## Phase 2 — Wall gate + integrated dials (W1 + D1)
 
-Engine: derived bundle + bake shader (weighted photo layers, structure tensor), mips, the
-generic conditioning loader keyed by `conditioning/maps.json`, the watcher on that file, the
-off-thread decode + land, accessors + aliases (`surface_albedo` importing `wall_model.wgsl`'s
-albedo), `MAP_*` constants generated from the catalog, the per-shape SDF atlas from the feather
-worker's distance transform, `Bounds::infer` counting `region_sdf`. Python (the conditioning
-lane's code, owned here): `library/conditioning_maps.json`, `MAPS` reading it, `refresh` writing
-`maps.json` last; skill `shader-craft`'s map paragraph and `conditioning.py`'s docstring per S0
-(S1b writes the replacement section).
-Tests: the aliases read what they read today (`sample_depth`, `sample_image_alt` on the kasbah
-pack); mip mean equals the base mean; a blurred `surface_lit` beside a region edge doesn't take
-in the sky beyond it; `surface_albedo` equals `wall_model.wgsl`'s albedo at `amount` 1 for the
-show's dials; `region_sdf` is 0 on the raw mask's edge within one canvas pixel, and a merged
-group's has no zero crossing on the seam between members; `conditioning(MAP_X, uv, 0)` equals
-`<id>.png` at texel centres for every catalog map; every catalog id has a Python function; a
-`maps.json` naming another pack reads every map absent; a `maps.json` rewritten after boot lands
-without a plan rebuild, and so does a `depth.png` that lands with it. Bench `surface-bake` and
-`surface-reads` (eight reads on the seven gig regions). Doc pass: contract into reference §2.4,
-the folder index into `mcp-server.md`'s conditioning paragraph.
+**Goal:** the operator can confine any layer's light to the wall with one fader, and a speed
+knob can be ridden live without the picture jumping.
 
-**Gate:** `surface-reads` within noise of the same effect without reads; `surfaceWarp` ported
-(S1b) measures lower than today's 0.22 / 0.75 ms on one kasbah region.
+### W1 (ENG + APP)
 
-## S1b — surface effects (FX)
+- ENG: `wall_weight` in the prelude, constants tuned on `fey` + `kasbah_test2`; `LayerParams.wall`
+  folded from `@wall`; `fs_main`'s uniform branch (W1); `@wall` accepted wherever `@opacity` is
+  (`param.set`, scene overrides, feeds).
+- APP: `@wall` in the layer mixer beside `@opacity`, through `src/state/actions.ts`; saved with
+  the per-layer overrides; carried by `promote`.
+- `fx_still.py` gains an override flag so stills can be made at `@wall` 1.
 
-- **`surfaceWarp`**: `wall_broad` (24 taps of the photo + 24 of the mask) → `surface_lit(uv,
-  comp_blur)`, not `surface_albedo`: `compensate` divides by the photo itself so that rest ÷
-  divisor is ≈ 1, and albedo is that photo rescaled by `wall_luma` and clamped. S1's weighted blur
-  keeps `wall_broad`'s rule that sky never brightens a halo along a roofline. Depth `smooth` →
-  `surface_depth(uv, blur)`; `lit_dark`'s `sample_image_alt` → `surface_dark`. Judged side by side
-  in `fx_still.py` (the kernel changes from a disc to the mip's B-spline, so not pixel-identical),
-  cheaper. One behaviour change, for the better: with a clip bound and `compensate` > 0 it now
-  divides by the real wall, not by the clip's own blur.
-- **`edgeRunner`** is being removed from the library (with `aurora` and `traces`, uncommitted in
-  the tree on 2026-11-04). If it stays out, the cookbook's edge-lit inset is the `region_sdf`
-  proof; if it comes back, its two mask rings (8 taps + 4 per step) → `region_sdf`.
-- **One new effect** proving the bundle (proposal: **`grainLight`**, light that crawls along the
-  wall's own grain: streaks advected along `surface_flow`, brightest where coherence is high and
-  albedo returns it, so mortar lines, carvings and planks carry it and blank plaster stays dark).
-- `shader-craft`'s **"Reading the surface"** is rewritten (replacing today's bind-a-map-on-
-  `image` paragraph): look at the maps first (`show_info` → `maps`, `view_media`); a map id is
-  `MAP_` + the id in capitals; weight light by `surface_albedo` so it lands where it reads; follow
-  `surface_flow` instead of scrolling; draw on the wall's own lines with
-  `conditioning(MAP_LINEART_XDOG…)` / `MAP_EDGES_CANNY` rather than a Sobel of the photo; read
-  broad with `blur`, never with tap rings; never bind a map on `image`; plus S3's footguns
-  (coverage not depth, y-up normals, raw map values). It shares one "which map for which job"
-  table with the `textureflow` skill's map paragraph, with a column for each consumer, so the two
-  can't disagree. Cookbook: edge-lit inset (`region_sdf`), grain flow, line art lit on the beat,
-  depth-ordered reveal (`MAP_DEPTH_CONTOURS`), normal-lit raking light.
+### D1 (ENG + FX)
 
-## S1c — the `wall` dial on every library effect (FX, subagents)
+- ENG: descriptor `integrate`, the per (leg, layer, param) f64 accumulator, `i_param`, the
+  `clock`, `Carry::Replace` + TAKE copy, the load error, the offscreen closed form (D1).
+- FX: `caustics` `speed` (seconds) and `surfaceWarp` Loop / Auto `speed` (bars) switched to
+  `i_param`; skill `shader-craft`'s "Time × anything live jumps" trap now points at `integrate`.
 
-**Agreed with Xander, 2026-11-04:** every effect in `library/effects/` (clip FX, stylize, house
-looks, generators) gains one scalar dial `wall`, 0..1, default 0: at 0 the effect is exactly as
-today, at 1 its light lands only where the wall returns it (pale stone yes; sky, glass, voids,
-dark slate, gravel no). Motivation: a 16:9 canvas over a facade
-includes sky and ground that canvas-wide generators light for nobody.
-- **One definition, in the prelude:** `wall_weight(uv) -> f32` = `surface_coverage(uv, b)` ×
-  a smoothstep on `luma(surface_albedo(uv, b))` at a small material-scale blur `b`. It is a soft
-  material gate, not a multiply by albedo: the wall already multiplies the light by albedo
-  physically, and doing it again would print the wall's texture into the light twice. The
-  effect's last line becomes `out * mix(1.0, wall_weight(uv), f_param(WALL))`; `mix(1, w, 0)`
-  is exactly 1, so `wall` = 0 is bit-identical. Thresholds and `b` are tuned once on `fey` and
-  `kasbah_test2`, never per effect.
-- **New effects carry it too:** skill `shader-craft` makes `wall` part of the effect template,
-  and the library gate checks it, beside K15's `decay`.
-- **Lanes:** S1 must land first (the dial reads S1's accessors). Two subagents in worktrees split
-  the library by kind and run in parallel with the engine work after S1. Each runs `fx_still.py`
-  at `wall` 0 (must match today's still exactly) and at 1 on both shows (judged side by side).
-  The on-screen `fx_gate.py` runs go into one block in `docs/TODO/afk-test-session.md`. The
-  sweep covers whatever is in `library/effects/` when it runs (other lanes are adding and
-  removing effects). How library edits reach `~/WZRD/effects` follows
-  [effects-library.md](../reference/effects-library.md)'s seeding rules.
-- **Gate:** every library effect has `wall`; `wall` = 0 stills are identical to before; perf
-  within noise in bench `surface-reads`.
+### Phase 2 gate
 
-## M1 — memory core (ENG)
+- `@wall` 0: stills byte-identical to before on every library effect (`fx_still.py`).
+- `@wall` 1 on both shows judged side by side: sky, glass and dark slate drop out, pale stone
+  keeps its light.
+- `surface-reads` with one layer at `@wall` 1 within noise.
+- Riding `speed` 0 → max → 0 over a bar moves the picture smoothly (`check_frames` shows no
+  frame-to-frame jump above the unridden baseline); `f_param` of an integrated dial still reads
+  the dial; a bpm change mid-ride leaves a bars-clock phase continuous.
+- Perf quick check green.
+- **Doc pass:** `@wall` into [operator-ui.md](../reference/operator-ui.md) (mixer) and
+  render-engine.md §2.4 (`fs_main` order); `integrate` / `i_param` into §2.4 and
+  effects-library.md's conventions.
 
-Per K1–K11 + K14: `update` entry + sanitizer, `sample_feedback`, `feedback_age`, the memory
-pair, `layer.clearMemory` (RPC + Tauri command), `state.dt`, `--still` warm-up, probe runs
-update, `effect.describe` flags, the K14 film verdict, GPU pass `memory`.
+## Phase 3 — Memory (M1 + M1b + M1c)
+
+**Goal:** an effect can keep a picture between frames (trails, echo, ink), safely, with a
+verdict an agent can trust and a button the operator can press.
+
+### M1 — memory core (ENG, plus the hub's film)
+
+Per K1–K11 + K14: the `update` entry + its vertex mapping + the K6 sanitizer, `sample_feedback`,
+`feedback_age`, the ping-pong pair per (leg, layer) created on first draw, run with the stages in
+`encode_stages` (a stage with `update` runs it before its own pass), carried by `Carry::Replace`
+under K9; `LayerParams.layer_box` + `memory_meta`; `state.dt` and the paused skip;
+`layer.clearMemory` (RPC + Tauri command); `effect.describe`'s `memory` flag; the probe runs
+`update`; `--still` warm-up + GPU-time pacing + `memory_stats`; GPU pass `memory`; the film
+verdict in `upsert_effect` (hub). `scripts/fx_video.py --feedback` moved to the `update` model.
+
 Tests: memory persists; clears on effect change and on `layer.clearMemory`; survives a dial and a
 clip change; opacity 0 → 1 leaves it intact; a NaN update leaves 0; a muted layer runs no update;
-`sample_feedback` without `update` is a load error; `--still --at 2` equals 120 frames live.
-Bench `memory-trails` (lightTrails on the seven gig regions) and `memory-canvas` (one
-canvas-sized memory, 3×3 update).
+`sample_feedback` without `update` is a load error; `--still --at 2` equals 120 frames live; at
+speed 0 no update runs and the memory is byte-identical a second later; on a two-region layer
+the memory under each region holds that region's own clip placement; a TAKE of a dial change
+keeps live's memory, a TAKE that changes the effect id starts it at 0.
+Benches: `memory-trails` (`lightTrails` on every region of a multi-region fixture, not merged, so
+K4's per-region draws are what it measures) and `memory-canvas` (one canvas-sized memory, 3×3
+update).
 
-**Gate:** `memory-trails` holds 60 fps on the M2 with the `memory` pass ≤ 1 ms median; dark gaps
-between regions measure black (`check_frames` lit fraction unchanged within 0.1 %); headless
-`--still` and the app agree on a frame.
+### M1b — memory effects (FX)
 
-## M1b — memory effects (FX)
-
-Each through the library gates (`fx_video.py --feedback`, then `fx_gate.py` on screen):
-- **`lightTrails`** (temporal + drift): from `library/prototypes/`, rewritten to `update` (trail
-  only) + `effect` (clip × `base` + trail); its `dt` dial → `state.dt`.
+Each through the library gates (`fx_video.py --feedback`, then `fx_gate.py` on screen), each with
+K15's `decay`:
+- **`lightTrails`** (temporal + drift): from `library/prototypes/lightTrails/`, rewritten to
+  `update` (trail only) + `effect` (clip × `base` + trail); its `dt` dial → `state.dt`. Delete the
+  prototype once the library one passes.
 - **`echo`** (spatial at a distance): the zoom/rotate tunnel around the region's centroid,
   decayed, the clip's bright parts written on top.
 - **`inkBleed`** (neighbourhood + surface): light spreads like ink in wet paper, a 3×3 diffusion
   steered along `surface_flow` and stopped where `surface_albedo` drops, so it runs along mortar
   and pools on pale stone. The proof that memory and surface maps compose.
 
-## M1c — clear button (APP)
+### M1c — clear button (APP)
 
 "Clear memory" on a memory layer's row (shown when `effect.describe` says `memory`), through
 `src/state/actions.ts`; targets the room's leg, so it exists in Design (preview how the piece
 grows from empty after TAKE, K10) and in Live (restart it on the wall).
 
-## P1 — prepare (ENG)
+### Phase 3 gate
 
-Per P1–P3: entry point, call-graph purity check, cache keyed by P3, tiling, swap-on-complete,
-`sample_prepared`, probe `prepare_ms`. First user (FX): a `stoneCells` effect whose `prepare`
-snaps Voronoi cells to the wall's edges and whose `effect()` lights them on the beat. Bench
-`prepare-tiles`. **Gate:** a 200 ms bake on design leaves live's p95 unchanged; a shader edit to
-`effect()` never blanks the layer.
+- All M1 tests pass.
+- `memory-trails` holds 60 fps on the M2 with the `memory` pass ≤ 1 ms median.
+- Dark gaps between regions measure black (`check_frames` lit fraction unchanged within 0.1 %).
+- Headless `--still` and the app agree on a frame.
+- An `upsert_effect` of each M1b effect replies with the film and `steady`; a deliberately
+  unstable variant (decay > 1) replies `grows` or `blew up`.
+- The three effects pass the library gates; Clear works in both rooms.
+- Perf quick check green.
+- **Doc pass:** the memory contract (K1–K11) into render-engine.md (§2.4 for WGSL, §2.1 for
+  ordering with stages, §2.12 for `--still`); the film verdict into
+  [mcp-server.md](../reference/mcp-server.md) or the `live-engine` skill; the effects + K15 into
+  effects-library.md; Clear into operator-ui.md. Mark roadmap §5.16's feedback half done.
 
-## D1 — integrated dials (ENG)
+## Phase 4 — Bakes, slots, sim steps (P1 + M2 + M3)
 
-Per D1, plus switching `caustics`' and `noisePath`'s `speed` to it. **Gate:** riding `speed`
-0 → max → 0 over a bar moves the picture smoothly (`check_frames` shows no frame-to-frame jump
-above the unridden baseline).
+**Goal:** the three heavier shapes, each capped by construction and each proven by one effect.
+The three packages are independent; run them as parallel lanes.
 
-## M2 — slots (ENG) — deferred
+### P1 — prepare (ENG, then FX)
 
-**Deferred (Xander, 2026-11-04):** no gig look needs objects with momentum. K12 stays the design;
-revisit with the agent systems below. Per K12: `slot(i)` / `slots_age()`, the `tick` entry, the pair, run before the updates. First user
-(FX): `fireflies` gains slot-driven wanderers with momentum, or a new `orbiters`. Bench `slots`.
-**Gate:** the `tick` pass is under 0.05 ms.
+Per P1–P3: the `prepare` entry, the call-graph purity check, the cache keyed by P3, tiling,
+swap-on-complete, `sample_prepared`, probe `prepare_ms`, GPU pass `prepare`, bench
+`prepare-tiles`. First user (FX): **`stoneCells`**, whose `prepare` snaps Voronoi cells to the
+wall's edges and whose `effect()` lights them on the beat.
+**Checks:** a 200 ms bake on design leaves live's p95 unchanged; a shader edit to `effect()` never
+blanks the layer; a `prepare` calling `f_param` is a load error naming it; a bake over 1 s is
+refused.
 
-## M3 — sim steps + scale (ENG)
+### M2 — slots (ENG, then FX)
 
-Per K13. First user (FX): a `reactionDiffusion` generator (Gray–Scott, seeded at age 0, fed by
-`surface_albedo` so it grows on stone and starves on glass, coloured in `effect()`). Bench
-`memory-steps` (4 steps at ½ scale on a large region). **Gate:** a 4-step full-scale descriptor
-is refused with a message; `memory-steps` within 10 % of `memory-canvas`.
+Per K12: `slot(i)` / `slots_age()`, the `tick` entry, the 64×1 pair, run before the updates,
+`effect.describe`'s `slots`, GPU pass `slots`, bench `slots`. First user (FX): `fireflies` gains
+slot-driven wanderers with momentum, or a new `orbiters`.
+**Checks:** the `tick` pass is under 0.05 ms; counters accumulate exactly over 10 000 frames;
+slots follow K9/K10's clear and TAKE rules.
+
+### M3 — sim steps + scale (ENG, then FX)
+
+Per K13: the descriptor block, K7 validation, steps back to back, reduced-resolution memory,
+`load_feedback`, `feedback_texel`, `memory_meta`'s scale code. First user (FX): a
+**`reactionDiffusion`** generator (Gray–Scott, seeded at age 0, fed by `surface_albedo` so it
+grows on stone and starves on glass, coloured in `effect()`). Bench `memory-steps` (4 steps at ½
+scale on a large region).
+**Checks:** a 4-step full-scale descriptor is refused with a message; `memory-steps` within 10 %
+of `memory-canvas`; `reactionDiffusion`'s film says `steady` (if f16 makes it unstable, K5's
+revisit applies).
+
+### Phase 4 gate
+
+The three packages' checks; their effects through the library gates; perf quick check green.
+**Doc pass:** `prepare`, slots and steps into render-engine.md §2.4; the three effects into
+effects-library.md. Then this plan is fully drained: move it to `docs/finished/` with only the
+deferred note re-homed into [vj-toolbox.md](vj-toolbox.md).
 
 ## Deferred, with the trigger to revisit
 

@@ -77,9 +77,9 @@ pub struct LayerPass {
     pub image: Option<(usize, [f32; 4], ImageEncoding)>,
     /// This pass's part in a clip fade on its layer.
     fade: Option<PassFade>,
-    /// It also reads the pack's other photo (`sample_image_alt`, [`layer_surface_alt`]),
-    /// raised by this level.
-    surface_alt: Option<f32>,
+    /// What `region_sdf` measures for this pass (sorted region slices): its region,
+    /// or the layer's whole target for a merged layer, a canvas layer and a stage.
+    sdf_shape: Vec<u32>,
     /// A chain stage: renders offscreen into this entry of `PassPlan::images`, one
     /// pass over its layer's whole box, never into the composite. These sort first
     /// in `layer_passes`, upstream first.
@@ -314,9 +314,6 @@ pub struct PassPlan {
     /// tick). Promote waits on this so a TAKE never projects a stale or
     /// unbound clip frame.
     clips_ready: bool,
-    /// The pack has a depth map (`depth.png`), bound in every pass's slot 7:
-    /// `depth_bound()` reads this through the FrameState.
-    has_depth: bool,
     /// Per-plan uniform buffer: slot 0 = FrameState, slot `1 + k` = pass
     /// k's LayerParams, each slot `uniform_stride` bytes (the device's
     /// uniform offset alignment). Per plan (§5.6 full-control-switch): the
@@ -506,8 +503,10 @@ impl PassPlan {
         opened: Option<Vec<(usize, Result<ImageSource>)>>,
     ) -> Result<Self> {
         let clock_sec = carry.plan().map_or(0.0, |p| p.clock_sec);
-        // Before any bind group exists: they capture the depth map's view.
-        let has_depth = gpu.load_surface_depth(Some(&pack.pack_dir.join(DEPTH_FILE)));
+        // Before any bind group exists: they capture the surface textures' views.
+        // A changed photo or depth map re-bakes (inline here, on a worker in `Core`).
+        gpu.ensure_surface_bundle(pack);
+        let mut sdf_shapes: Vec<Vec<u32>> = Vec::new();
         let mut passes: Vec<LayerPass> = Vec::new();
         let mut picks: Vec<PickGroup> = Vec::new();
         let mut images: Vec<LayerImage> = Vec::new();
@@ -572,6 +571,9 @@ impl PassPlan {
                 .collect();
 
             let mut slices = resolve_selector(&layer.select, pack)?;
+            let mut target_shape = slices.clone();
+            target_shape.sort_unstable();
+            target_shape.dedup();
             // G4: `merge` on one member is a no-op — it keeps its own frame. A stage
             // is always one surface: it renders once, over the layer's whole box.
             let is_stage = entry.feeds.is_some();
@@ -591,11 +593,6 @@ impl PassPlan {
             // leg, its very stream — see `Carry`).
             let fed_by = stage_input.take().filter(|_| entry.fed);
             let image_param = if fed_by.is_some() { None } else { layer_image(&resolved, pack, &layer.id) };
-            let surface_alt = layer_surface_alt(&resolved, pack).filter(|_| !entry.fed).and_then(|(dark, lit)| {
-                gpu.load_surface_alt(&dark, &lit)
-                    .map_err(|e| warnings.push(format!("layer {:?}: second surface photo not loaded: {e:#}", layer.id)))
-                    .ok()
-            });
             // A feed's target: the `stage:` pattern one level up, shared by every
             // reader on either leg, and always the whole canvas.
             let feed_image = image_param.as_ref().and_then(|p| p.feed.as_ref()).map(|name| {
@@ -787,7 +784,7 @@ impl PassPlan {
                         frame_binding,
                         params_binding,
                         source.as_ref().map(|s| s.view()),
-                        surface_alt.and_then(|_| gpu.surface_alt_view()),
+                        None,
                     )
                 } else {
                     layer_bind_group(
@@ -796,10 +793,14 @@ impl PassPlan {
                         frame_binding,
                         params_binding,
                         source.as_ref().map(|s| s.view()),
-                        surface_alt.and_then(|_| gpu.surface_alt_view()),
+                        None,
                     )
                 };
                 drop(source);
+                let sdf_shape = if is_stage || is_canvas || merged.is_some() { target_shape.clone() } else { vec![slice] };
+                if !sdf_shapes.contains(&sdf_shape) {
+                    sdf_shapes.push(sdf_shape.clone());
+                }
 
                 passes.push(LayerPass {
                     layer_id: layer.id.clone(),
@@ -823,7 +824,7 @@ impl PassPlan {
                     opacity: 1.0,
                     image: pass_image,
                     fade: None,
-                    surface_alt,
+                    sdf_shape,
                     scissor,
                     slot,
                     bind_group,
@@ -845,6 +846,7 @@ impl PassPlan {
         // Build-time upload of every slot's initial contents (one staging
         // buffer); per-frame ticks then rewrite only what draws.
         gpu.queue.write_buffer(&uniforms, 0, &uniform_bytes);
+        gpu.request_region_sdf(pack, sdf_shapes);
         let drawn = vec![false; images.len()];
         let clip_follows = plan_follows(&passes, &images, pack, &mut warnings);
         Ok(Self {
@@ -855,7 +857,6 @@ impl PassPlan {
             warnings,
             clock_sec,
             clips_ready: true,
-            has_depth,
             draws_clips: false,
             uniforms_fresh: false,
             clip_follows,
@@ -887,6 +888,17 @@ impl PassPlan {
         }
     }
 
+    /// The surface textures swapped or grew ([`crate::surface::SurfaceGpu::poll`]):
+    /// re-point every bind group, fading-out layers too.
+    pub fn surface_landed(&mut self, gpu: &GpuContext) {
+        for k in 0..self.layer_passes.len() {
+            self.layer_passes[k].bind_group = self.pass_bind_group(gpu, &self.layer_passes[k]);
+        }
+        for r in &mut self.retiring {
+            r.plan.surface_landed(gpu);
+        }
+    }
+
     /// A pass's bind group as things stand: its image + its fade's outgoing one.
     fn pass_bind_group(&self, gpu: &GpuContext, pass: &LayerPass) -> wgpu::BindGroup {
         let stride = self.uniform_stride;
@@ -905,7 +917,6 @@ impl PassPlan {
             .and_then(|f| self.fades[f.slot].as_ref())
             .and_then(|f| f.outgoing.as_ref())
             .map(LayerImage::source);
-        let alt = pass.surface_alt.and_then(|_| gpu.surface_alt_view());
         if pass.canvas {
             return canvas_bind_group(
                 gpu,
@@ -913,7 +924,7 @@ impl PassPlan {
                 slot_binding(&self.uniforms, 0, stride, std::mem::size_of::<FrameStateGpu>()),
                 slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
                 source.as_ref().map(|s| s.view()),
-                from.as_ref().map(|s| s.view()).or(alt),
+                from.as_ref().map(|s| s.view()),
             );
         }
         layer_bind_group(
@@ -922,7 +933,7 @@ impl PassPlan {
             slot_binding(&self.uniforms, 0, stride, std::mem::size_of::<FrameStateGpu>()),
             slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
             source.as_ref().map(|s| s.view()),
-            from.as_ref().map(|s| s.view()).or(alt),
+            from.as_ref().map(|s| s.view()),
         )
     }
 
@@ -1401,15 +1412,9 @@ impl PassPlan {
             onset_low: ctx.onset(crate::osc::AudioBand::Low, 0.18),
             onset_mid: ctx.onset(crate::osc::AudioBand::Mid, 0.15),
             onset_high: ctx.onset(crate::osc::AudioBand::High, 0.10),
-            depth_bound: if self.has_depth { 1.0 } else { 0.0 },
-            _pad1: 0.0,
-            resolution: [
-                gpu.composite_width as f32,
-                gpu.composite_height as f32,
-                0.0,
-                0.0,
-            ],
-        };
+            ..FrameStateGpu::zeroed(gpu.composite_width, gpu.composite_height)
+        }
+        .with_surface(gpu);
         let stride = self.uniform_stride;
         write_slot(&mut self.uniform_bytes, 0, stride, bytemuck::bytes_of(&frame));
 
@@ -1445,9 +1450,7 @@ impl PassPlan {
                     params = params.with_image(b, enc);
                 }
             }
-            if let Some(level) = pass.surface_alt {
-                params = params.with_surface_alt(level);
-            }
+            params.sdf = gpu.surface.sdf_params(&pass.sdf_shape);
             if let Some(f) = pass.fade {
                 if let Some(fade) = &self.fades[f.slot] {
                     params = if fade.enters {
@@ -2159,21 +2162,6 @@ fn layer_image(resolved: &LayerEffect, pack: &LoadedPack, layer_id: &str) -> Opt
 /// and a plan build is the moment that notices (the manifest is read at boot).
 pub const DEPTH_FILE: &str = "depth.png";
 
-/// The files behind `sample_image_alt`, (dark, lit): a layer showing the lit crop by
-/// default also gets the darkened surface. A scene `image` param, or a pack with one
-/// photo, has none.
-fn layer_surface_alt(resolved: &LayerEffect, pack: &LoadedPack) -> Option<(PathBuf, PathBuf)> {
-    let wants_surface = resolved.def.inputs.iter().any(|i| {
-        matches!(i, crate::effects::InputSlot::Image { default: Some(ImageDefault::Surface), .. })
-    });
-    if resolved.image.is_some() || !wants_surface {
-        return None;
-    }
-    let manifest = &pack.manifest;
-    let file = |rel: &String| std::path::absolute(pack.pack_dir.join(rel)).ok();
-    Some((file(manifest.surface.as_ref()?)?, file(manifest.surface_lit.as_ref()?)?))
-}
-
 /// Make sure the pipeline for this effect is compiled. Returns the cache
 /// key + effect_id the pass should set in its uniform.
 fn ensure_pipeline(gpu: &mut GpuContext, def: &EffectDef) -> Result<(String, u32)> {
@@ -2306,16 +2294,17 @@ pub(crate) mod tests {
         let explicit = r#"{"image":{"clip":"other.png","placement":"canvas","fit":"stretch"}}"#;
         assert_eq!(bound(manifest(r#""surface_lit":"surface_lit.png","#), explicit).0, "other.png");
 
-        // The second photo: only with both in the pack, and only on the default image.
+        // The dark photo (`surface_dark`, `sample_image_alt`): whenever the pack has
+        // both photos, on every layer, whatever its `image` (surface reads S3).
         let mut alt = |manifest_json: String, params: &str| {
             std::fs::write(dir.join("pack.json"), manifest_json).unwrap();
             let pack = LoadedPack::load(&dir).unwrap();
-            let plan = PassPlan::build(&mut gpu, &pack, &scene(params), &registry, &dir, Carry::Fresh).unwrap();
-            plan.layer_passes[0].surface_alt.is_some()
+            PassPlan::build(&mut gpu, &pack, &scene(params), &registry, &dir, Carry::Fresh).unwrap();
+            gpu.surface.flags().bundle.dark
         };
         assert!(alt(manifest(r#""surface_lit":"surface_lit.png","#), "{}"));
         assert!(!alt(manifest(""), "{}"));
-        assert!(!alt(manifest(r#""surface_lit":"surface_lit.png","#), explicit));
+        assert!(alt(manifest(r#""surface_lit":"surface_lit.png","#), explicit));
     }
 
     /// Offscreen device for plan/clip tests; `None` (skip) without an
@@ -2949,7 +2938,7 @@ pub(crate) mod tests {
                 &serde_json::json!({
                     "version": 1, "pack": ".",
                     "layers": [{ "id": "w", "select": { "region": "a" }, "effect": "surfaceWarp", "params": {
-                        "amount": 0.0, "compensate": 0.0, "contrast": 1.0, "gain": 1.0, "lit_dark": lit_dark
+                        "amount": 0.0, "compensate": 0.0, "gain": 1.0, "lit_dark": lit_dark
                     }}]
                 })
                 .to_string(),
@@ -3820,5 +3809,153 @@ pub(crate) mod tests {
     fn pick_choice_degenerate_sets() {
         assert_eq!(pick_choice(fnv1a("x"), 7, 0), 0);
         assert_eq!(pick_choice(fnv1a("x"), 7, 1), 0);
+    }
+
+    /// Surface reads (shader-memory S1–S4) against their sources, on a 64×32 pack
+    /// whose one region `a` is the left half (x < 32): the lit crop is two greys
+    /// on the region and white "sky" beside it; the show folder holds every catalog
+    /// map. One effect, `probe`, returns the read its `which` dial picks.
+    #[test]
+    fn surface_reads_match_their_sources() {
+        let Some(mut gpu) = test_gpu() else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("wzrd-surface-reads-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let fx = dir.join("effects").join("probe");
+        std::fs::create_dir_all(&fx).unwrap();
+        image::GrayImage::from_fn(64, 32, |x, _| image::Luma([if x < 32 { 255 } else { 0 }])).save(dir.join("a.png")).unwrap();
+        // Region: 150 on the left quarter, 220 on the second; sky 255.
+        let tone = |x: u32| if x < 16 { 150u8 } else if x < 32 { 220 } else { 255 };
+        image::RgbaImage::from_fn(64, 32, |x, _| image::Rgba([tone(x), tone(x), tone(x), 255])).save(dir.join("surface_lit.png")).unwrap();
+        std::fs::write(
+            dir.join("pack.json"),
+            r#"{"version":1,"projector_resolution":[64,32],"surface_lit":"surface_lit.png","regions":[{"id":"a","mask":"a.png"}]}"#,
+        )
+        .unwrap();
+        // Every catalog map, each its own pattern, so a wrong layer can't pass.
+        let cond = dir.join(crate::surface::FOLDER);
+        std::fs::create_dir_all(&cond).unwrap();
+        let map_px = |i: u32, x: u32, y: u32| -> [u8; 4] {
+            [((x * 7 + i * 31) % 256) as u8, ((y * 13 + i * 17) % 256) as u8, ((x + y + i * 5) * 3 % 256) as u8, 255]
+        };
+        let ids: Vec<(String, u32)> = crate::surface::catalog().iter().map(|m| (m.id.clone(), m.index)).collect();
+        for (id, i) in &ids {
+            image::RgbaImage::from_fn(64, 32, |x, y| image::Rgba(map_px(*i, x, y))).save(cond.join(format!("{id}.png"))).unwrap();
+        }
+        let write_index = |pack: &str| {
+            let all: Vec<&str> = ids.iter().map(|(id, _)| id.as_str()).collect();
+            std::fs::write(cond.join("maps.json"), serde_json::json!({ "pack": pack, "maps": all }).to_string()).unwrap();
+        };
+        write_index(".");
+        std::fs::write(
+            fx.join("descriptor.json"),
+            r#"{"name":"probe","inputs":[{"name":"which","type":"float","default":0,"min":0,"max":9},{"name":"map","type":"float","default":0,"min":0,"max":31}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            fx.join("shader.wgsl"),
+            "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+                let w = u32(f_param(0u));
+                if (w == 0u) { return vec4<f32>(surface_lit(uv, 6.0 / state.resolution.y), 1.0); }
+                if (w == 1u) { return vec4<f32>(surface_albedo(uv, 0.0), 1.0); }
+                if (w == 2u) { return conditioning(u32(f_param(1u)), uv, 0.0); }
+                if (w == 3u) { let d = region_sdf(uv); return vec4<f32>(max(d, 0.0), max(-d, 0.0), region_inset(uv), 1.0); }
+                return vec4<f32>(f32(conditioning_bound(MAP_EDGES_CANNY)), surface_depth(uv, 0.0), 0.0, 1.0);
+            }\n",
+        )
+        .unwrap();
+        let pack = LoadedPack::load(&dir).unwrap();
+        gpu.ensure_conditioning(&dir, &pack);
+        let registry = EffectRegistry::new(Some(dir.join("effects")));
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = FrameContext { elapsed_sec: 1.0, bpm: 120.0, beat_offset: 0.0, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+        let scene = |which: u32, map: u32| {
+            SceneFile::parse(
+                &serde_json::json!({ "version": 1, "pack": ".", "layers": [{ "id": "p", "select": { "region": "a" },
+                    "effect": "probe", "params": { "which": which, "map": map } }] })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let px = |bytes: &[u8], x: usize, y: usize| -> [f32; 4] {
+            let at = (y * 64 + x) * 8;
+            std::array::from_fn(|c| half::f16::from_bits(u16::from_le_bytes([bytes[at + c * 2], bytes[at + c * 2 + 1]])).to_f32())
+        };
+        let render = |gpu: &mut GpuContext, plan: &mut PassPlan| {
+            plan.tick(gpu, &ctx, &overrides, true);
+            render_composite(gpu, plan)
+        };
+        let mut build = |gpu: &mut GpuContext, which: u32, map: u32| {
+            let mut plan = PassPlan::build(gpu, &pack, &scene(which, map), &registry, &dir, Carry::Fresh).unwrap();
+            assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+            let bytes = render(gpu, &mut plan);
+            (plan, bytes)
+        };
+        let lin = |v: u8| crate::surface::tests::srgb(v);
+
+        // A blurred read beside the region edge keeps the wall's tone: the white sky
+        // beyond x = 32 carries weight 0.02, so it barely leaks in.
+        let (_, b) = build(&mut gpu, 0, 0);
+        let near_edge = px(&b, 29, 16)[0];
+        assert!((near_edge - lin(220)).abs() < 0.04 * lin(220), "blur took in the sky: {near_edge} vs {}", lin(220));
+
+        // `surface_albedo` = the wall model's `wall_albedo` of the lit crop: reflectance
+        // over the wall's luminance under the regions (contrast 1, cap 2.5).
+        let wall_luma = gpu.surface.flags().bundle.wall_luma;
+        assert!((wall_luma - (lin(150) + lin(220)) / 2.0).abs() < 0.03, "wall luma {wall_luma}");
+        let (_, b) = build(&mut gpu, 1, 0);
+        for (x, v) in [(8, 150u8), (24, 220)] {
+            let want = (lin(v) / wall_luma).clamp(0.0, 2.5);
+            assert!((px(&b, x, 16)[0] - want).abs() < 0.01 * want.max(1.0), "albedo at {x}: {:?} vs {want}", px(&b, x, 16));
+        }
+
+        // Every catalog map reads its PNG's stored values at texel centres.
+        for (_, i) in &ids {
+            let (_, b) = build(&mut gpu, 2, *i);
+            for (x, y) in [(3usize, 5usize), (20, 30), (31, 0)] {
+                let got = px(&b, x, y);
+                let want = map_px(*i, x as u32, y as u32);
+                for c in 0..3 {
+                    assert!((got[c] - want[c] as f32 / 255.0).abs() < 1.5 / 255.0, "map {i} at ({x},{y}) ch {c}: {got:?} vs {want:?}");
+                }
+            }
+        }
+
+        // Region distance: + inside, − outside, canvas heights (one px = 1/32).
+        let (_, b) = build(&mut gpu, 3, 0);
+        let inside = px(&b, 10, 16);
+        assert!((inside[0] - 21.5 / 32.0).abs() < 1.5 / 32.0, "sdf inside {inside:?}");
+        assert!(inside[2] > 0.5 && inside[2] <= 1.0, "inset {inside:?}");
+
+        // An index naming another pack: every map reads absent.
+        write_index("../elsewhere");
+        gpu.ensure_conditioning(&dir, &pack);
+        let (_, b) = build(&mut gpu, 4, 0);
+        assert_eq!(px(&b, 8, 16)[0], 0.0, "maps of another pack read absent");
+        assert_eq!(px(&b, 8, 16)[1], 0.0, "no depth map yet");
+
+        // Live landing: the index rewritten (and a depth map arriving with it) after
+        // the plan was built reaches it without a rebuild, through poll + surface_landed.
+        gpu.surface.async_loads = true;
+        let (mut plan, _) = build(&mut gpu, 4, 0);
+        image::ImageBuffer::<image::Luma<u16>, _>::from_pixel(64, 32, image::Luma([32768])).save(dir.join(DEPTH_FILE)).unwrap();
+        write_index(".");
+        gpu.ensure_conditioning(&dir, &pack);
+        gpu.ensure_surface_bundle(&pack);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut rebind = false;
+        while !gpu.surface.settled() && std::time::Instant::now() < deadline {
+            rebind |= gpu.poll_surface();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(gpu.surface.settled() && rebind, "the loads landed");
+        plan.surface_landed(&gpu);
+        let b = render(&mut gpu, &mut plan);
+        assert_eq!(px(&b, 8, 16)[0], 1.0, "maps present again");
+        assert!((px(&b, 8, 16)[1] - 0.5).abs() < 1e-3, "depth landed: {:?}", px(&b, 8, 16));
+        gpu.surface.async_loads = false;
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

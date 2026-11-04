@@ -257,7 +257,7 @@ fn fade_ramp(shape: &[u8], w: usize, h: usize, px: u32, close_seams: bool) -> Ve
 
 /// Euclidean distance from each texel to the nearest `false` one, in texels
 /// (Felzenszwalb & Huttenlocher, linear time); infinite when there is none.
-fn distance_to_false(set: &[bool], w: usize, h: usize) -> Vec<f32> {
+pub(crate) fn distance_to_false(set: &[bool], w: usize, h: usize) -> Vec<f32> {
     let mut sq: Vec<f64> = set.iter().map(|&v| if v { f64::INFINITY } else { 0.0 }).collect();
     let n = w.max(h);
     let (mut line, mut sites, mut bounds, mut out) =

@@ -881,6 +881,11 @@ impl Core {
                 gpu.composite_height,
             ));
         }
+        let mut gpu = gpu;
+        // Surface reads (shader-memory S1–S4): decode + bake on workers from here
+        // on, landing between frames (`poll_surface`).
+        gpu.surface.async_loads = true;
+        gpu.ensure_conditioning(scene_dir(&self.scene_path), &self.pack);
         self.gpu = Some(gpu);
         self.last_final_uniforms = None;
         self.last_preview_uniforms = None;
@@ -2225,6 +2230,44 @@ impl Core {
         }
         if std::mem::take(&mut self.feather_rebake) {
             self.request_feather_bake();
+        }
+    }
+
+    /// Surface work that finished lands one texture layer per frame; when a texture
+    /// swaps or grows, every plan on both legs and every feed re-points (an edge
+    /// fade's path: the surface belongs to neither leg).
+    fn poll_surface(&mut self) {
+        let Some(gpu) = self.gpu.as_mut() else { return };
+        if gpu.poll_surface() {
+            self.surface_landed();
+        }
+    }
+
+    fn surface_landed(&mut self) {
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        let design = self.design.as_mut().and_then(|d| d.plan.as_mut());
+        for plan in self.plan.iter_mut().chain(design) {
+            plan.surface_landed(gpu);
+        }
+        self.feeds.surface_landed(gpu);
+    }
+
+    /// `<show>/conditioning/maps.json` changed: reload the set, and re-check the
+    /// pack's photos + depth map (the hub rewrites the index right after a depth map
+    /// lands). No plan rebuild: the loads land through [`Self::poll_surface`].
+    fn reload_surface(&mut self) {
+        let dir = scene_dir(&self.scene_path).to_path_buf();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.ensure_conditioning(&dir, &self.pack);
+            gpu.ensure_surface_bundle(&self.pack);
+        }
+    }
+
+    /// Block until every surface load has landed (`render-core --still`).
+    pub fn finish_surface_loads(&mut self) {
+        let Some(gpu) = self.gpu.as_mut() else { return };
+        if gpu.finish_surface() {
+            self.surface_landed();
         }
     }
 
@@ -3809,6 +3852,7 @@ impl Core {
             rpc::handle(self, cmd);
         }
         self.poll_feather_bake();
+        self.poll_surface();
         let span = self.perf.lap(Stage::InboundCmds, span);
 
         let changes = self
@@ -3821,6 +3865,7 @@ impl Core {
             match change {
                 ChangeKind::Effects => self.reload_effects(),
                 ChangeKind::Scene => self.reload_scene(),
+                ChangeKind::Surface => self.reload_surface(),
             }
         }
         let span = self.perf.lap(Stage::InboundWatch, span);

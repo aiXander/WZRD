@@ -1,37 +1,40 @@
 """
 Conditioning maps of a show's surface: clean pictures of its shape that agents
-hand to generators (TextureFlow's shape input, Nano Banana references) and read
-in shaders (any PNG binds as an effect's ``image``), so new content follows the
-real wall.
+hand to generators (TextureFlow's shape input, Nano Banana references) and that
+shaders read through ``conditioning(MAP_<ID>, uv, blur)`` (the map's id in
+capitals, e.g. ``MAP_LINEART_XDOG``), so new content follows the real wall.
 
 Made from the pack show setup built: its lit crop (``surface_lit.png``, the
 projector's white on the wall = where light lands), its region masks and, when it
-has one, its depth map. Every map is a PNG at the canvas size, one fixed filename
+has one, its depth map; ``surface_reflectance`` falls back to the show's
+undarkened ``surface_ambient`` photo when the pack has no lit crop. Every map is a PNG at the canvas size, one fixed filename
 per map, in one folder (``<show>/conditioning/``). Convention: **white = the
 feature** (an edge, a region, near), black = nothing, so a map projected as-is
 lights exactly what it names. Cheap on purpose: OpenCV only, about a second for
 the whole set at 1376×768.
 
-    edges_canny        thin edges of every visible shape (ControlNet canny style)
-    edges_direction    edges coloured by the way they run (hue = angle)
-    lineart_xdog       XDoG line drawing, white lines on black
-    surface_soft       the lit crop smoothed and faded: broad shapes, no specks or holes
-    surface_mask       where there is a surface to land on (white) vs sky/voids (black)
-    surface_pale       the pale materials, where projected light reads best (white)
-    regions_color      each region one flat, distinct colour (black = no region)
-    regions_outline    the borders between regions, white on black
-    regions_distance   per region: 0 at its edge, 1 at its deepest inside point
-    depth_normals      surface normals from the depth map (RGB = xyz, OpenGL, up = +G)
-    depth_contours     lines of equal depth, like a topographic map
+**The catalog, ``library/conditioning_maps.json``, is the only list of maps**:
+``[{id, index, what}]``, indices frozen and append-only (a retired map keeps its
+index with ``"retired": true``). This module takes the ids and descriptions from
+it and keeps only the functions (one per id, the function named like the map);
+render-core compiles the same file in, and a map's ``index`` is its layer in the
+engine's conditioning texture. A new map: append an entry, write its function,
+add it to ``_FUNCTIONS``.
+
+``refresh`` writes the folder's index ``maps.json`` last
+(``{"pack": "packs/<name>", "maps": [ids]}``, the pack relative to the show
+folder as in ``scene.json``): the engine loads the folder by it, and only when it
+names the pack the engine plays.
 
 A map whose input the show lacks is not written: no depth map -> no surface_mask
 / depth_*; no regions -> no regions_*; a surface_mask that would be all white (no
-sky or voids in frame) is skipped too, since it says nothing.
+sky or voids in frame) is skipped too, since it says nothing; so are
+surface_reflectance / surface_pale when no region can put light anywhere.
 
 Usage::
 
-    python -m wzrd.conditioning projects/fey            # the show's current pack -> projects/fey/conditioning/
-    python -m wzrd.conditioning projects/fey/packs/main -o out/ --maps edges_canny regions_color
+    python -m wzrd.conditioning projects/fey            # the show's current pack -> projects/fey/conditioning/ (+ maps.json)
+    python -m wzrd.conditioning projects/fey/packs/main -o out/ --maps edges_canny regions_color   # loose PNGs, no index
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from __future__ import annotations
 import argparse
 import colorsys
 import json
+import os
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Union
 
@@ -46,6 +50,7 @@ import cv2
 import numpy as np
 
 from .align_aids import sobel_hsv
+from .utils import srgb_decode, srgb_encode
 
 PathLike = Union[str, Path]
 FOLDER = "conditioning"
@@ -56,19 +61,29 @@ FOLDER = "conditioning"
 # ──────────────────────────────────────────────────────────────────────────────
 
 class Surface:
-    """Everything a map is made from, read once from a pack."""
+    """Everything a map is made from, read once from a pack.
 
-    def __init__(self, pack_dir: PathLike, depth: Optional[PathLike] = None):
+    *ambient* (an undarkened photo of the wall at the canvas) defaults to the
+    show's ``surface_ambient`` asset when the pack sits in a show's ``packs/``."""
+
+    def __init__(self, pack_dir: PathLike, depth: Optional[PathLike] = None,
+                 ambient: Optional[PathLike] = None):
         self.pack_dir = Path(pack_dir)
         self._depth_path = Path(depth) if depth else self.pack_dir / "depth.png"
         manifest = json.loads((self.pack_dir / "pack.json").read_text())
         self.size = tuple(manifest["projector_resolution"])  # (w, h)
         lit = self.pack_dir / manifest.get("surface_lit", "surface_lit.png")
-        if not lit.is_file():
+        #: False when the pack has no lit crop and `lit` is its darkened surface.
+        self.has_lit = lit.is_file()
+        if not self.has_lit:
             lit = self.pack_dir / manifest["surface"]
         self.lit = _read_bgr(lit, self.size)
+        if ambient is None and self.pack_dir.parent.name == "packs":
+            ambient = _show_asset(self.pack_dir.parent.parent, "surface_ambient")
+        self.ambient = _read_bgr(Path(ambient), self.size) if ambient and Path(ambient).is_file() else None
         self.regions = self._masks(manifest)
         self.depth = self._depth()
+        self._reflectance: Optional[np.ndarray] = None
 
     def _masks(self, manifest: dict) -> List[np.ndarray]:
         """Binary region masks (bool), in z order (later paints over earlier)."""
@@ -105,6 +120,28 @@ class Surface:
         if self.depth is None:
             return np.ones((self.size[1], self.size[0]), bool)
         return self.depth > 0.004
+
+    @property
+    def covered(self) -> np.ndarray:
+        """Where a region can put light (all True for a pack without regions),
+        with the hairline seams between touching regions closed, as the engine
+        closes them (masks from separate segments leave 1-2 px unclaimed)."""
+        if not self.regions:
+            return np.ones((self.size[1], self.size[0]), bool)
+        union = np.logical_or.reduce(self.regions).astype(np.uint8)
+        r = max(2, int(_scale(self, 0.004)))
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2)
+        return cv2.morphologyEx(union, cv2.MORPH_CLOSE, k) > 0
+
+    @property
+    def reflectance_from(self) -> str:
+        """Which photo says how much light the wall returns, as the wall model
+        picks it (``wzrd.wall_model``): the lit crop (the projector's white, or a
+        daylight stand-in), else the undarkened ambient photo, else the darkened
+        surface (histogram-processed, so material differences are rough)."""
+        if self.has_lit:
+            return "lit"
+        return "ambient" if self.ambient is not None else "dark"
 
     @property
     def gray(self) -> np.ndarray:
@@ -187,16 +224,22 @@ def lineart_xdog(s: Surface) -> np.ndarray:
     return _u8(_drop_specks(lines, int(_scale(s, 0.03))))
 
 
-def surface_soft(s: Surface) -> np.ndarray:
-    """The lit crop with specks and small holes gone and edges kept: broad shapes,
-    contrast faded toward the middle so nothing is pure white or pure black."""
-    img = cv2.medianBlur(s.lit, 2 * int(_scale(s, 0.005)) + 1)
+def _soften(s: Surface, img: np.ndarray) -> np.ndarray:
+    """A photo (BGR uint8) with specks and small holes gone and edges kept:
+    median, a closing (fills dark specks: joints, cracks), edge-preserving
+    smoothing, a light blur. Behind surface_soft and surface_reflectance."""
+    img = cv2.medianBlur(img, 2 * int(_scale(s, 0.005)) + 1)
     r = int(_scale(s, 0.008))
     img = cv2.morphologyEx(img, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2))
     for _ in range(3):
         img = cv2.bilateralFilter(img, 0, 40, _scale(s, 0.012))
-    img = cv2.GaussianBlur(img, (0, 0), _scale(s, 0.004)).astype(np.float32) / 255.0
-    return _u8(0.12 + 0.76 * img)
+    return cv2.GaussianBlur(img, (0, 0), _scale(s, 0.004))
+
+
+def surface_soft(s: Surface) -> np.ndarray:
+    """The lit crop with specks and small holes gone and edges kept: broad shapes,
+    contrast faded toward the middle so nothing is pure white or pure black."""
+    return _u8(0.12 + 0.76 * (_soften(s, s.lit).astype(np.float32) / 255.0))
 
 
 def _clean_mask(s: Surface, m: np.ndarray) -> np.ndarray:
@@ -217,14 +260,49 @@ def surface_mask(s: Surface) -> Optional[np.ndarray]:
     return None if (m > 0).mean() > 0.99 else m
 
 
-def surface_pale(s: Surface) -> np.ndarray:
-    """The pale materials (white): where projected light reads best. The smoothed
-    lit crop's brighter part (Otsu split over the surface only, so sky never
-    counts when there is a depth map), specks and small holes cleaned."""
-    g = cv2.cvtColor(surface_soft(s), cv2.COLOR_BGR2GRAY)
-    on = s.on_surface
-    t, _ = cv2.threshold(g[on].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    return _clean_mask(s, (g > t) & on)
+def _reflectance(s: Surface) -> np.ndarray:
+    """How much light each spot returns, linear 0..1 (1 = the palest material in
+    frame), 0 where light can't land. Cached on *s*: two maps read it."""
+    if s._reflectance is not None:
+        return s._reflectance
+    photo = {"lit": s.lit, "ambient": s.ambient, "dark": s.lit}[s.reflectance_from]
+    lin = srgb_decode(_soften(s, photo))
+    y = lin[..., 2] * 0.2126 + lin[..., 1] * 0.7152 + lin[..., 0] * 0.0722  # BGR
+    valid = s.on_surface & s.covered
+    m = valid.astype(np.float32)
+    top = float(np.percentile(y[valid], 98)) if valid.any() else 0.0
+    y = np.clip(y / max(top, 1e-6), 0, 1) * cv2.GaussianBlur(m, (0, 0), 1.0)
+    s._reflectance = y
+    return y
+
+
+def surface_reflectance(s: Surface) -> Optional[np.ndarray]:
+    """How much projected light each spot sends back to the audience, smoothed:
+    white = the palest material in frame, grey = dimmer in proportion, black =
+    nothing returns (sky and voids by the depth map, wall outside every region).
+    Luminance of the best photo the show has (``Surface.reflectance_from``),
+    normalised to its brightest 2 %, specks and small holes removed, edges
+    between materials kept. sRGB-encoded, so it looks like projected white
+    would (a value^2.2 is linear). From a daylight photo, cast shadows, sunlit
+    ground and sky reflections on glass read as material. None when no region can light."""
+    y = _reflectance(s)
+    return srgb_encode(y) if y.any() else None
+
+
+def surface_pale(s: Surface) -> Optional[np.ndarray]:
+    """The pale materials (white): where projected light reads best. The brighter
+    part of ``surface_reflectance``: an Otsu split where light can land, but
+    anything returning at least 40 % of the palest material always counts (a
+    near-uniform wall would otherwise be split at random), specks and small holes
+    cleaned."""
+    y = _reflectance(s)
+    valid = y > 0
+    if not valid.any():
+        return None
+    g = srgb_encode(y)
+    t, _ = cv2.threshold(g[valid].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    t = min(t, float(srgb_encode(np.float32(0.4))))
+    return _clean_mask(s, (g > t) & valid)
 
 
 def _palette(n: int) -> List[tuple]:
@@ -316,19 +394,35 @@ def depth_contours(s: Surface, bands: int = 14) -> Optional[np.ndarray]:
     return _u8(_drop_specks(edge, int(_scale(s, 0.02))))
 
 
-#: id -> (what it is, function). Play order = the order written and shown.
+CATALOG_PATH = Path(__file__).resolve().parents[1] / "library" / "conditioning_maps.json"
+INDEX = "maps.json"
+
+#: id -> function. Every live catalog id needs one (``test.py conditioning`` checks both ways).
+_FUNCTIONS = {f.__name__: f for f in (
+    edges_canny, edges_direction, lineart_xdog, surface_soft, surface_mask, surface_pale,
+    regions_color, regions_outline, regions_distance, depth_normals, depth_contours,
+    surface_reflectance,
+)}
+
+
+def _load_catalog() -> List[dict]:
+    try:
+        return json.loads(CATALOG_PATH.read_text())
+    except FileNotFoundError:
+        raise FileNotFoundError(
+            f"the conditioning map catalog is missing: {CATALOG_PATH} (the only list of maps; "
+            "it ships in the repo's library/ folder)") from None
+
+
+#: The catalog as read (retired entries included): ``[{id, index, what[, retired]}]``.
+CATALOG: List[dict] = _load_catalog()
+
+#: id -> (what it is, function), catalog order = the order written and shown;
+#: retired maps and ids without a function are left out.
 MAPS: Dict[str, tuple] = {
-    "edges_canny": ("thin edges of every visible shape", edges_canny),
-    "edges_direction": ("edges coloured by direction (hue = angle)", edges_direction),
-    "lineart_xdog": ("clean XDoG line drawing, white lines on black", lineart_xdog),
-    "surface_soft": ("the lit crop smoothed and faded: broad shapes, no specks or holes", surface_soft),
-    "surface_mask": ("white where there is a surface, black for sky and voids", surface_mask),
-    "surface_pale": ("white on the pale materials, where projected light reads best", surface_pale),
-    "regions_color": ("each region one flat, distinct colour", regions_color),
-    "regions_outline": ("the borders between regions, white on black", regions_outline),
-    "regions_distance": ("per region: 0 at its edge, 1 at its deepest inside point", regions_distance),
-    "depth_normals": ("surface normals from the depth map (RGB = xyz, y up)", depth_normals),
-    "depth_contours": ("lines of equal depth, like a topographic map", depth_contours),
+    e["id"]: (e["what"], _FUNCTIONS[e["id"]])
+    for e in sorted(CATALOG, key=lambda e: e["index"])
+    if not e.get("retired") and e["id"] in _FUNCTIONS
 }
 
 
@@ -378,22 +472,33 @@ def write_maps(pack_dir: PathLike, out_dir: PathLike,
 
 def refresh(pack_dir: PathLike, out_dir: PathLike, depth: Optional[PathLike] = None) -> Dict[str, str]:
     """Remake the whole set from *pack_dir* and delete catalog maps this pack can't
-    make (a map of the previous pack would no longer line up). Other files in
-    *out_dir* are left alone."""
-    written = write_maps(pack_dir, out_dir, depth=depth)
+    make (a map of the previous pack would no longer line up), then write the
+    folder's index ``maps.json`` last (``{"pack", "maps"}``: the pack relative to
+    *out_dir*'s parent, the show folder, posix separators; the ids written, catalog
+    order). Other files in *out_dir* are left alone."""
+    out = Path(out_dir)
+    written = write_maps(pack_dir, out, depth=depth)
     for mid in MAPS:
         if mid not in written:
-            Path(out_dir, f"{mid}.png").unlink(missing_ok=True)
+            Path(out, f"{mid}.png").unlink(missing_ok=True)
+    pack_rel = Path(os.path.relpath(Path(pack_dir).resolve(), out.resolve().parent)).as_posix()
+    tmp = out / f".{INDEX}.tmp"
+    tmp.write_text(json.dumps({"pack": pack_rel, "maps": list(written)}, indent=2) + "\n")
+    tmp.replace(out / INDEX)
     return written
 
 
-def _show_depth(show: Path) -> Optional[str]:
-    """The path pinned as the show's `depth` asset (assets.json), if it exists."""
+def _show_asset(show: Path, name: str) -> Optional[str]:
+    """The path pinned as the show's *name* asset (assets.json), if it exists."""
     try:
-        p = json.loads((show / "assets.json").read_text())["assets"]["depth"]["path"]
+        p = json.loads((show / "assets.json").read_text())["assets"][name]["path"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return p if Path(p).is_file() else None
+
+
+def _show_depth(show: Path) -> Optional[str]:
+    return _show_asset(show, "depth")
 
 
 def _cli() -> None:
@@ -404,12 +509,19 @@ def _cli() -> None:
     ap.add_argument("--depth", help="depth map to use (default: the pack's depth.png, else the show's `depth` asset)")
     a = ap.parse_args()
     pack = resolve_pack(a.source)
-    show = pack.parent.parent if pack.parent.name == "packs" else pack
+    if pack != Path(a.source):  # a show folder: its maps go beside its scene.json
+        show = Path(a.source)
+    else:
+        show = pack.parent.parent if pack.parent.name == "packs" else pack
     out = Path(a.out) if a.out else show / FOLDER
     import time
     t = time.perf_counter()
     depth = a.depth or _show_depth(show)
-    written = write_maps(pack, out, a.maps, depth if not (pack / "depth.png").is_file() else a.depth)
+    depth = depth if not (pack / "depth.png").is_file() else a.depth
+    if a.maps or a.out:  # a subset or a loose folder: PNGs only, no index
+        written = write_maps(pack, out, a.maps, depth)
+    else:  # the show's own folder: the whole set + maps.json, as the hub makes it
+        written = refresh(pack, out, depth)
     print(f"{len(written)} maps in {time.perf_counter() - t:.2f} s -> {out}")
     for mid, p in written.items():
         print(f"  {mid:18s} {p}")

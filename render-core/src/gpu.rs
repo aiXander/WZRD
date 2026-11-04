@@ -97,6 +97,11 @@ pub struct FrameStateGpu {
     // Padding to std140 16-byte alignment ahead of `resolution` (vec4).
     pub _pad1: f32,
     pub resolution: [f32; 4],
+    /// (conditioning maps present: one bit per catalog index, dark photo bound,
+    /// wall bundle loaded, spare) — `conditioning_bound` / `surface_dark_bound`.
+    pub surface_flags: [u32; 4],
+    /// (wall_luma, albedo_max, reflectance_contrast, spare) for `surface_albedo`.
+    pub wall: [f32; 4],
 }
 
 impl FrameStateGpu {
@@ -115,7 +120,19 @@ impl FrameStateGpu {
             depth_bound: 0.0,
             _pad1: 0.0,
             resolution: [width as f32, height as f32, 0.0, 0.0],
+            surface_flags: [0; 4],
+            wall: [0.18, 2.5, 1.0, 0.0],
         }
+    }
+
+    /// The surface reads' fields, from what the GPU context holds now.
+    pub fn with_surface(mut self, gpu: &GpuContext) -> Self {
+        let f = gpu.surface.flags();
+        let dials = gpu.wall_dials();
+        self.depth_bound = if f.bundle.depth { 1.0 } else { 0.0 };
+        self.surface_flags = [f.conditioning_bits, f.bundle.dark as u32, f.bundle.loaded as u32, 0];
+        self.wall = [f.bundle.wall_luma.max(1e-3), dials.levels[1], dials.levels[2], 0.0];
+        self
     }
 }
 
@@ -161,6 +178,9 @@ pub struct LayerParamsGpu {
     /// (mix 0..1, mode, image fading 0|1, layer 0 | 1 entering | 2 leaving) —
     /// see `_clip_fade` / `_layer_fade` in the prelude.
     pub fade: [f32; 4],
+    /// The pass's shape in the SDF atlas: (slice, 1 / deepest, landed, _) —
+    /// `region_sdf` / `region_inset` ([`crate::surface::SurfaceGpu::sdf_params`]).
+    pub sdf: [f32; 4],
 }
 
 /// The (bound, encoding, reciprocals) vector for a bound image.
@@ -208,6 +228,7 @@ impl LayerParamsGpu {
             image_from_box: [0.0, 0.0, 1.0, 1.0],
             image_from_meta: [0.0; 4],
             fade: [0.0; 4],
+            sdf: [0.0; 4],
         }
     }
 
@@ -215,14 +236,6 @@ impl LayerParamsGpu {
     pub fn with_image(mut self, image_box: [f32; 4], encoding: ImageEncoding) -> Self {
         self.image_box = image_box;
         self.image_meta = bound_image_meta(image_box, encoding);
-        self
-    }
-
-    /// This pass reads the pack's other photo through `sample_image_alt`, raised by
-    /// `level`. It uses the fade's slot, so [`Self::with_fade`] takes it over for a
-    /// fade's length.
-    pub fn with_surface_alt(mut self, level: f32) -> Self {
-        self.image_from_meta = [1.0, level, 0.0, 0.0];
         self
     }
 
@@ -447,26 +460,6 @@ impl PreviewExtraUniforms {
         }
         self
     }
-}
-
-/// The opened darkened surface, with what says it's still the file on disk.
-/// The pack's depth map behind `sample_depth` (`depth.png`), decoded to one
-/// linear R16Float channel: a depth is data, never sRGB, and 8 bits step the
-/// parallax travel visibly (moiré on fine texture as the bands slide).
-struct SurfaceDepth {
-    path: std::path::PathBuf,
-    modified: Option<std::time::SystemTime>,
-    #[allow(dead_code)] // keeps the texture alive; the view is what binds
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-}
-
-struct SurfaceAlt {
-    path: std::path::PathBuf,
-    modified: Option<std::time::SystemTime>,
-    source: crate::video::ImageSource,
-    /// What raises it to the lit crop's average brightness.
-    level: f32,
 }
 
 /// The pack's bright crop (`surface_lit`) and the cached dark↔lit mix the
@@ -854,12 +847,9 @@ pub struct GpuContext {
     /// generator paints its whole box and only the layer's last effect is cut to
     /// the region. No shader or uniform pays for this.
     white_mask_view: wgpu::TextureView,
-    /// The darkened surface behind `sample_image_alt`, opened by the first layer
-    /// that wants it and shared by every layer on both legs ([`Self::load_surface_alt`]).
-    surface_alt: Option<SurfaceAlt>,
-    /// The pack's depth map behind `sample_depth`, loaded by every plan build
-    /// ([`Self::load_surface_depth`]) and bound in slot 7 of every layer pass.
-    surface_depth: Option<SurfaceDepth>,
+    /// The surface reads' textures (wall bundle, conditioning maps, region
+    /// distance), bound in slots 11–13 of every layer pass ([`crate::surface`]).
+    pub surface: crate::surface::SurfaceGpu,
     /// What each named feed renders into and its readers sample
     /// ([`Self::feed_target`], `feeds.rs`).
     feed_targets: HashMap<String, Arc<Mutex<crate::video::ImageSource>>>,
@@ -1049,6 +1039,8 @@ impl GpuContext {
 
         let (mask_atlas, mask_atlas_view, mask_sampler) = upload_mask_atlas(&device, &queue, pack);
 
+        // Trilinear since the surface reads (S3): the surface textures are mipped;
+        // every other texture this samples has one mip, so nothing else changes.
         let image_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("image input sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1056,8 +1048,10 @@ impl GpuContext {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let surface = crate::surface::SurfaceGpu::new(&device, pack);
         let dummy_image_view = create_dummy_image(&device, &queue);
         let white_mask_view = create_white_mask(&device, &queue);
 
@@ -1135,8 +1129,7 @@ impl GpuContext {
             image_sampler,
             dummy_image_view,
             white_mask_view,
-            surface_alt: None,
-            surface_depth: None,
+            surface,
             feed_targets: HashMap::new(),
             layer_bind_group_layout,
             layer_pipeline_layout,
@@ -1152,24 +1145,6 @@ impl GpuContext {
         })
     }
 
-    /// Make `dark` the photo behind `sample_image_alt` and return the level that
-    /// matches it to `lit`, decoding only if it isn't held already: plans rebuild on
-    /// every structural edit, and this runs on the render thread.
-    pub fn load_surface_alt(&mut self, dark: &std::path::Path, lit: &std::path::Path) -> Result<f32> {
-        let modified = std::fs::metadata(dark).and_then(|m| m.modified()).ok();
-        if let Some(held) = self.surface_alt.as_ref().filter(|a| a.path == dark && a.modified == modified) {
-            return Ok(held.level);
-        }
-        let source = crate::video::ImageSource::open(self, dark, 0.0, crate::video::ClipWindow::FULL)?;
-        let mean = |path: &std::path::Path| -> Result<f32> {
-            let rgba = image::open(path).with_context(|| format!("opening {}", path.display()))?.into_rgba8();
-            Ok(mean_linear_luma(rgba.as_raw()))
-        };
-        let level = (mean(lit)? / mean(dark)?.max(1e-4)).clamp(0.25, 32.0);
-        self.surface_alt = Some(SurfaceAlt { path: dark.to_path_buf(), modified, source, level });
-        Ok(level)
-    }
-
     /// The feed `name`'s target, created on first reference: a saved scene boots
     /// before anything has cued, and its reader just reads transparent until then.
     /// Canvas-sized for the engine's whole life, so bind groups can hold on to it.
@@ -1182,51 +1157,30 @@ impl GpuContext {
         target
     }
 
-    /// Hold `path` as the depth map behind `sample_depth`, or none when it is
-    /// `None` or missing. Decodes only when the file changed: plans rebuild on every
-    /// structural edit, on the render thread. True when one is held. A bind group
-    /// keeps the view it was built with, so a plan built before a change reads the
-    /// old map until it rebuilds.
-    pub fn load_surface_depth(&mut self, path: Option<&std::path::Path>) -> bool {
-        let Some(path) = path.filter(|p| p.is_file()) else {
-            self.surface_depth = None;
-            return false;
-        };
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        if self.surface_depth.as_ref().is_some_and(|d| d.path == path && d.modified == modified) {
-            return true;
-        }
-        let grey = match image::open(path) {
-            Ok(img) => img.into_luma16(),
-            Err(e) => {
-                log::warn!("depth map {}: {e:#}", path.display());
-                self.surface_depth = None;
-                return false;
-            }
-        };
-        let texture = self.device.create_texture_with_data(
-            &self.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("surface depth"),
-                size: wgpu::Extent3d { width: grey.width(), height: grey.height(), depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R16Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &grey.as_raw().iter().flat_map(|v| unit_f16_bits(f32::from(*v) / 65535.0).to_le_bytes()).collect::<Vec<u8>>(),
-        );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        log::info!("depth map {} ({}×{})", path.display(), grey.width(), grey.height());
-        self.surface_depth = Some(SurfaceDepth { path: path.to_path_buf(), modified, texture, view });
-        true
+    /// Keep the wall bundle in step with the pack's photos + depth map: inline in a
+    /// plain context, on a worker once `Core` turned `surface.async_loads` on.
+    pub fn ensure_surface_bundle(&mut self, pack: &LoadedPack) {
+        self.surface.ensure_bundle(&self.device, &self.queue, pack);
     }
 
-    pub fn surface_alt_view(&self) -> Option<&wgpu::TextureView> {
-        self.surface_alt.as_ref().map(|a| a.source.view())
+    /// Keep the conditioning maps in step with `<show>/conditioning/maps.json`.
+    pub fn ensure_conditioning(&mut self, show_dir: &std::path::Path, pack: &LoadedPack) {
+        self.surface.ensure_conditioning(&self.device, &self.queue, show_dir, pack);
+    }
+
+    /// Region distance for these shapes (sorted region slices).
+    pub fn request_region_sdf(&mut self, pack: &LoadedPack, shapes: impl IntoIterator<Item = Vec<u32>>) {
+        self.surface.request_sdf(&self.device, &self.queue, pack, shapes);
+    }
+
+    /// Between frames: land surface work. True = re-point the plans' bind groups.
+    pub fn poll_surface(&mut self) -> bool {
+        self.surface.poll(&self.device, &self.queue)
+    }
+
+    /// Block until every surface load has landed (offscreen stills).
+    pub fn finish_surface(&mut self) -> bool {
+        self.surface.finish(&self.device, &self.queue)
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -1430,7 +1384,7 @@ impl GpuContext {
             + texture_bytes(&self.photo_texture)
             + texture_bytes(&self.overlay_texture)
             + self.photo_blend.as_ref().map_or(0, |b| texture_bytes(&b.lit) + texture_bytes(&b.target))
-            + self.surface_alt.as_ref().map_or(0, |a| a.source.gpu_bytes())
+            + self.surface.gpu_bytes()
             + self.feed_targets.values().map(|t| t.lock().map_or(0, |t| t.gpu_bytes())).sum::<u64>()
             + match &self.output {
                 Output::Window(_) => swapchain(&self.surface_config),
@@ -2162,13 +2116,36 @@ pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::Bin
                 },
                 count: None,
             },
-            // 7: the pack's depth map (1×1 dummy without one)
+            // 7 (the old depth map) folded into 11; 8–10 are reserved (shader-memory plan).
+            // 11: the wall bundle (surface reads, S1)
             wgpu::BindGroupLayoutEntry {
-                binding: 7,
+                binding: 11,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // 12: the conditioning maps (S2)
+            wgpu::BindGroupLayoutEntry {
+                binding: 12,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // 13: region distance (S4)
+            wgpu::BindGroupLayoutEntry {
+                binding: 13,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
                     multisampled: false,
                 },
                 count: None,
@@ -2263,10 +2240,16 @@ fn bind_group_over(
                 ),
             },
             wgpu::BindGroupEntry {
-                binding: 7,
-                resource: wgpu::BindingResource::TextureView(
-                    gpu.surface_depth.as_ref().map(|d| &d.view).unwrap_or(&gpu.dummy_image_view),
-                ),
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(gpu.surface.bundle_view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: wgpu::BindingResource::TextureView(gpu.surface.conditioning_view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: wgpu::BindingResource::TextureView(gpu.surface.sdf_view()),
             },
         ],
     })
@@ -2292,17 +2275,6 @@ fn create_white_mask(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Textur
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     })
-}
-
-/// `v` in [0, 1] as IEEE half-float bits, rounded to nearest; below the smallest
-/// normal half (6.1e-5) is 0. Enough for a depth map without a `half` dependency.
-fn unit_f16_bits(v: f32) -> u16 {
-    if !(v >= 6.1e-5) {
-        return 0;
-    }
-    let b = v.min(1.0).to_bits() + 0x1000; // round the 13 dropped mantissa bits
-    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
-    ((exp as u32) << 10 | ((b >> 13) & 0x3ff)) as u16
 }
 
 fn create_dummy_image(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
@@ -2499,7 +2471,13 @@ pub(crate) fn build_effect_pipeline(
     // naga pre-validation. Gives a clean error with file:line, without
     // device-level wgpu panic on a malformed module.
     naga::front::wgsl::parse_str(&source).map_err(|e| {
-        anyhow::anyhow!("WGSL parse failure in {label}: {}", e.emit_to_string(&source))
+        let msg = e.emit_to_string(&source);
+        let hint = if msg.contains("redefinition") {
+            "\n(the effect prelude reserves that name: the surface reads, `MAP_*`, the wall model's `wall_*`; rename yours)"
+        } else {
+            ""
+        };
+        anyhow::anyhow!("WGSL parse failure in {label}: {msg}{hint}")
     })?;
 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -2556,9 +2534,30 @@ pub(crate) fn build_effect_pipeline(
     }))
 }
 
+/// The prelude every effect compiles against: the catalog's `MAP_*` constants,
+/// `effect_prelude.wgsl` and the wall model (`surface_albedo` calls `wall_albedo`).
+/// Every name in it is reserved: a shader redefining one fails to compile.
+fn full_prelude() -> &'static str {
+    static PRELUDE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}\n{PRELUDE_WGSL}\n{}",
+            crate::surface::map_constants_wgsl(),
+            crate::wall_model::WALL_MODEL_WGSL
+        )
+    });
+    &PRELUDE
+}
+
+/// Newlines in the prelude: a body line `n` is line `n + this + 1` of the composed
+/// shader (what turns a naga error back into the author's line).
+pub fn prelude_newlines() -> u32 {
+    full_prelude().bytes().filter(|b| *b == b'\n').count() as u32
+}
+
 pub fn compose_shader(effect_body: &str) -> String {
-    let mut s = String::with_capacity(PRELUDE_WGSL.len() + effect_body.len() + MAIN_WGSL.len() + 4);
-    s.push_str(PRELUDE_WGSL);
+    let prelude = full_prelude();
+    let mut s = String::with_capacity(prelude.len() + effect_body.len() + MAIN_WGSL.len() + 4);
+    s.push_str(prelude);
     s.push('\n');
     s.push_str(effect_body);
     s.push('\n');
@@ -2574,21 +2573,10 @@ mod tests {
     /// 16 (u32 header) + 8 (seed + pad) + 8 (centroid vec2) + 16 (bbox vec4)
     /// + 128 (params_f) + 64 (params_c) + 16 (image_box) + 16 (image_meta)
     /// + 32 (image_from_*) + 16 (fade) = 320, and 16-aligned throughout.
-    /// The depth map's half floats: exact at the powers of two, rounded, 0 below range.
-    #[test]
-    fn unit_f16_bits_encodes_depth() {
-        assert_eq!(unit_f16_bits(1.0), 0x3c00);
-        assert_eq!(unit_f16_bits(0.5), 0x3800);
-        assert_eq!(unit_f16_bits(0.25), 0x3400);
-        assert_eq!(unit_f16_bits(0.0), 0);
-        assert_eq!(unit_f16_bits(f32::NAN), 0);
-        assert_eq!(unit_f16_bits(1.0 + 2f32.powi(-12)), 0x3c00, "clamped to 1");
-        assert_eq!(unit_f16_bits(0.5 + 2f32.powi(-11) * 0.6), 0x3801, "rounds to nearest");
-    }
-
     #[test]
     fn layer_params_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 320);
+        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 336);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, sdf), 320);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_from_box), 272);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, fade), 304);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_box), 240);
@@ -2597,6 +2585,22 @@ mod tests {
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, bbox_uv), 32);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_f), 48);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_c), 176);
+    }
+
+    /// `FrameState` in the prelude: ten scalars + depth_bound + pad (48), then
+    /// resolution, surface_flags, wall as vec4s.
+    #[test]
+    fn frame_state_layout_matches_wgsl() {
+        assert_eq!(std::mem::offset_of!(FrameStateGpu, depth_bound), 40);
+        assert_eq!(std::mem::offset_of!(FrameStateGpu, resolution), 48);
+        assert_eq!(std::mem::offset_of!(FrameStateGpu, surface_flags), 64);
+        assert_eq!(std::mem::offset_of!(FrameStateGpu, wall), 80);
+        assert_eq!(std::mem::size_of::<FrameStateGpu>(), 96);
+        let p = PRELUDE_WGSL;
+        let order = ["depth_bound: f32", "_pad1: f32", "resolution: vec4<f32>", "surface_flags: vec4<u32>", "wall: vec4<f32>"];
+        let at: Vec<usize> = order.iter().map(|f| p.find(f).unwrap_or_else(|| panic!("{f} in the prelude"))).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "FrameState field order");
+        assert!(p.find("fade: vec4<f32>").unwrap() < p.find("sdf: vec4<f32>").unwrap());
     }
 
     /// §5.14 — the bake uniform must byte-match `WarpBake` in
@@ -2637,7 +2641,16 @@ mod tests {
                     let r = region_seed() + f32(region_index() + region_count()) + region_centroid().x + region_bbox().x;\n\
                     let l = layer_seed() + f32(layer_index() + layer_count()) + layer_centroid().x + layer_bbox().x;\n\
                     return vec4<f32>(r + l);\n}";
-        for (name, body) in [("builtin", BUILTIN_BODY_WGSL), ("user", user), ("accessors", accessors)] {
+        // Every surface read (shader-memory S3) and its old aliases compose, from a branch.
+        let surface = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n\
+                    if (mask < 0.5) { return vec4<f32>(0.0); }\n\
+                    var c = surface_lit(uv, 0.0) + surface_dark(uv, 0.01) + surface_albedo(uv, 0.02);\n\
+                    c += vec3<f32>(surface_depth(uv, 0.0) + surface_coverage(uv, 0.1) + region_sdf(uv) + region_inset(uv));\n\
+                    c += surface_normal(uv, 0.0) + surface_flow(uv, 0.05).xyz + conditioning(MAP_LINEART_XDOG, uv, 0.0).rgb;\n\
+                    c += vec3<f32>(f32(depth_bound()) + f32(surface_dark_bound()) + f32(conditioning_bound(MAP_EDGES_CANNY)));\n\
+                    c += sample_image_alt(uv).rgb * f32(image_alt_bound()) + vec3<f32>(sample_depth(uv));\n\
+                    return vec4<f32>(c, 1.0);\n}";
+        for (name, body) in [("builtin", BUILTIN_BODY_WGSL), ("user", user), ("accessors", accessors), ("surface", surface)] {
             let composed = compose_shader(body);
             let module = naga::front::wgsl::parse_str(&composed)
                 .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&composed)));
@@ -2647,6 +2660,43 @@ mod tests {
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{name} failed validation: {e:?}"));
+        }
+    }
+
+    /// skill `shader-craft`'s cookbook promises every block compiles on this engine:
+    /// the helpers plus each `fn effect` block, through the real prelude.
+    #[test]
+    fn cookbook_blocks_compile() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../wzrd_mcp/skills/shader-craft/references/cookbook.md");
+        let Ok(md) = std::fs::read_to_string(&path) else { return };
+        let blocks: Vec<&str> = md.split("```wgsl\n").skip(1).map(|b| b.split("```").next().unwrap_or("")).collect();
+        let helpers = blocks.first().copied().unwrap_or("");
+        let mut n = 0;
+        for body in blocks.iter().skip(1).filter(|b| b.contains("fn effect(")) {
+            let composed = compose_shader(&format!("{helpers}\n{body}"));
+            let module = naga::front::wgsl::parse_str(&composed)
+                .unwrap_or_else(|e| panic!("{}\n{body}", e.emit_to_string(&composed)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{e:?}\n{body}"));
+            n += 1;
+        }
+        assert!(n >= 10, "only {n} cookbook effects found");
+    }
+
+    /// The prelude's names are reserved: a shader redefining one fails to parse, and
+    /// the error names it.
+    #[test]
+    fn prelude_names_are_reserved() {
+        for name in ["surface_lit", "region_sdf", "wall_albedo", "MAP_EDGES_CANNY"] {
+            let body = if name.starts_with("MAP_") {
+                format!("const {name}: u32 = 7u;\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(mask); }}")
+            } else {
+                format!("fn {name}(x: f32) -> f32 {{ return x; }}\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(mask); }}")
+            };
+            let composed = compose_shader(&body);
+            let err = naga::front::wgsl::parse_str(&composed).expect_err(name).emit_to_string(&composed);
+            assert!(err.contains("redefinition") && err.contains(name), "{name}: {err}");
         }
     }
 

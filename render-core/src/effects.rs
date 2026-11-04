@@ -382,14 +382,15 @@ impl Bounds {
 
     /// The conservative inference rule for an undeclared user effect:
     /// `Canvas` when the body reads the mask anywhere but through its
-    /// `mask` argument (`sample_mask(…)` / `mask_atlas` — e.g. a
+    /// `mask` argument (`sample_mask(…)` / `mask_atlas` / `region_sdf(…)`, which an
+    /// outer glow reads away from the pixel; not `region_inset`, 0 outside — e.g. a
     /// displaced-edge wobble lights pixels whose own mask is 0), or never
     /// uses the `mask` argument at all (a deliberate full-canvas effect);
     /// `Region` otherwise. A body that fails to parse is `Canvas` (its
     /// compile fails on its own).
     pub fn infer(wgsl: &str) -> Self {
         let code = strip_wgsl_comments(wgsl);
-        if code.contains("sample_mask") || code.contains("mask_atlas") || !mask_arg_used(wgsl) {
+        if code.contains("sample_mask") || code.contains("mask_atlas") || code.contains("region_sdf") || !mask_arg_used(wgsl) {
             Bounds::Canvas
         } else {
             Bounds::Region
@@ -1254,6 +1255,9 @@ mod tests {
             Bounds::Canvas
         );
         assert_eq!(Bounds::infer(&fx("return vec4<f32>(uv, 0.0, 1.0);")), Bounds::Canvas);
+        // Region distance read away from the pixel is an outer glow; the inset is 0 outside.
+        assert_eq!(Bounds::infer(&fx("return vec4<f32>(smoothstep(0.02, 0.0, abs(region_sdf(uv)))) * m;")), Bounds::Canvas);
+        assert_eq!(Bounds::infer(&fx("return vec4<f32>(region_inset(uv)) * m;")), Bounds::Region);
         assert_eq!(Bounds::infer("fn effect("), Bounds::Canvas);
         // Declared wins either way; junk is an error.
         assert_eq!(Bounds::resolve(Some("canvas"), &fx("return vec4<f32>(m);")).unwrap(), Bounds::Canvas);

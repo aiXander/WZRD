@@ -1,7 +1,7 @@
 {
   "audio": "play = Audio or Hit (band picks low/mid/high), no driver needed. Or play = Manual with a driver on amount.",
   "bounds": "region",
-  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (wave, ripple, liquid, slices, parallax, trip, ...; parallax uses the show's depth map when it has one, else brightness: 'focus' is the depth that stays still, 'near' / 'far' how much nearer / farther things move (0 = still), 'smooth' blurs the depth against moiré) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Comp blur' divides out only the wall's broad tone (0 = pixel-sharp, which leaves a static negative of the wall's detail in the light and moiré under the warp). 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines, 'hue' and 'saturation' recolour the light. 'Light at rest' 0 lights only what moved.",
+  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (wave, ripple, liquid, slices, parallax, trip, ...; parallax uses the show's depth map when it has one, else brightness: 'focus' is the depth that stays still, 'near' / 'far' how much nearer / farther things move (0 = still), 'smooth' blurs the depth against moiré) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines. 'Light at rest' 0 lights only what moved.",
   "inputs": [
     {
       "default": "surface",
@@ -136,14 +136,6 @@
       "type": "float"
     },
     {
-      "default": 0,
-      "max": 1,
-      "min": 0,
-      "name": "stagger",
-      "step": 0.01,
-      "type": "float"
-    },
-    {
       "default": 1,
       "max": 5,
       "min": 0,
@@ -250,14 +242,6 @@
       "type": "float"
     },
     {
-      "default": 0,
-      "max": 0.05,
-      "min": 0,
-      "name": "comp_blur",
-      "step": 0.0005,
-      "type": "float"
-    },
-    {
       "default": 1,
       "max": 1,
       "min": 0,
@@ -279,39 +263,6 @@
       "min": 0,
       "name": "edges",
       "step": 0.01,
-      "type": "float"
-    },
-    {
-      "default": 0,
-      "max": 180,
-      "min": -180,
-      "name": "hue",
-      "step": 1,
-      "type": "float",
-      "unit": "deg"
-    },
-    {
-      "default": 1.001175045967102,
-      "max": 2,
-      "min": 0,
-      "name": "saturation",
-      "step": 0.01,
-      "type": "float"
-    },
-    {
-      "default": 1.2000000476837158,
-      "max": 4,
-      "min": 0.25,
-      "name": "contrast",
-      "step": 0.01,
-      "type": "float"
-    },
-    {
-      "default": 0,
-      "max": 0.5,
-      "min": 0,
-      "name": "black",
-      "step": 0.005,
       "type": "float"
     },
     {
@@ -388,6 +339,60 @@
           ]
         }
       }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "stagger",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 0.05,
+      "min": 0,
+      "name": "comp_blur",
+      "step": 0.0005,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 180,
+      "min": -180,
+      "name": "hue",
+      "step": 1,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1.001175045967102,
+      "max": 2,
+      "min": 0,
+      "name": "saturation",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1.2000000476837158,
+      "max": 4,
+      "min": 0.25,
+      "name": "contrast",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 0.5,
+      "min": 0,
+      "name": "black",
+      "step": 0.005,
+      "type": "float",
+      "widget": "hidden"
     }
   ],
   "name": "surfaceWarp"

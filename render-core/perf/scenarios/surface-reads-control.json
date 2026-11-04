@@ -1,0 +1,9 @@
+{
+  "description": "Control for surface-reads: the same scene and arithmetic with every surface read replaced by uv math.",
+  "scene": "../scenes/surface/surface-reads-control.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "gate": {
+    "steady": true
+  }
+}

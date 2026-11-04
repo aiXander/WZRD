@@ -207,6 +207,8 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
     core.set_effect_warm(EffectWarm::Off);
     let (width, height) = core.composite_size();
     core.init_gpu_offscreen(width, height, None)?;
+    // A still shows the wall the scene reads: wait for the surface maps.
+    core.finish_surface_loads();
     core.attach_preview_offscreen(width, height)?;
     core.set_preview_params(PreviewParams { surface: Some(args.surface), ..Default::default() });
     core.set_preview_visible(true);
@@ -330,7 +332,7 @@ fn shader_errors(layer: &str, body: &str) -> Vec<StillError> {
 /// A line of the composed shader as a line of the body. `compose_shader` is prelude,
 /// `\n`, body, `\n`, main; `None` when it falls outside the body.
 fn body_line(composed_line: u32, body: &str) -> Option<u32> {
-    let prelude = include_str!("shaders/effect_prelude.wgsl").bytes().filter(|b| *b == b'\n').count() as u32;
+    let prelude = crate::gpu::prelude_newlines();
     let line = composed_line.checked_sub(prelude + 1).filter(|l| *l >= 1)?;
     (line <= body.lines().count() as u32).then_some(line)
 }

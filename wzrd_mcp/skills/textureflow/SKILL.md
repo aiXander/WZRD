@@ -73,10 +73,24 @@ background subtraction.
 
 **Surface maps.** Show setup leaves canvas-sized pictures of the wall's shape in
 the show's `conditioning/` folder (`show_info` lists them with a line each; pass
-one as `"map:<id>"`). White = the feature. Edge and line-art maps are ready-made
-`control_input`s, `regions_color` is flat colour per region (what
-`map_shape_input_to_ip_masks` wants), the masks fit `diffusion_mask`, and the
-depth maps give shape without texture. Which one suits a piece is your call.
+one as `"map:<id>"`). White = the feature. Which one suits a piece is your call;
+the shader column is how a live effect reads the same map (skill `shader-craft`
+has the same table):
+
+| Map (`MAP_` + id in capitals) | In a shader (`conditioning(MAP_…, uv, blur)`) | For a generator (`"map:<id>"`) |
+|---|---|---|
+| `edges_canny` | light on every visible edge; thin, read at blur 0 | TextureFlow `control_input` (canny) |
+| `edges_direction` | don't: a hue code. Use `surface_flow` | a look at where lines run |
+| `lineart_xdog` | the wall's own drawing: light it on the beat, trace it | `control_input` (line art); a Nano Banana reference |
+| `surface_soft` | sRGB-encoded broad shapes; prefer `surface_lit(uv, blur)` | shape without texture |
+| `surface_mask` | read as `surface_coverage` (1 when absent) | `diffusion_mask` |
+| `surface_reflectance` | how much light each spot returns, smoothed; `surface_albedo` is the live float | placing content where it reads (`image-prompting`) |
+| `surface_pale` | where light reads best, as a picture; `surface_albedo` is the float | `diffusion_mask` for bright content |
+| `regions_color` | one flat colour per region (prefer `region_index()`) | `map_shape_input_to_ip_masks` |
+| `regions_outline` | borders between regions (prefer `region_sdf`) | `control_input` for region-aware lines |
+| `regions_distance` | `sqrt(region_inset)`; prefer `region_inset` / `region_sdf` | a centre-weighted mask |
+| `depth_normals` | read as `surface_normal` | shape-aware lighting reference |
+| `depth_contours` | equal-depth lines: reveals in depth order | `control_input` with relief, no texture |
 
 ## For the live engine
 

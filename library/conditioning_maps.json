@@ -1,0 +1,14 @@
+[
+  {"id": "edges_canny", "index": 0, "what": "thin edges of every visible shape"},
+  {"id": "edges_direction", "index": 1, "what": "edges coloured by direction (hue = angle)"},
+  {"id": "lineart_xdog", "index": 2, "what": "clean XDoG line drawing, white lines on black"},
+  {"id": "surface_soft", "index": 3, "what": "the lit crop smoothed and faded: broad shapes, no specks or holes"},
+  {"id": "surface_mask", "index": 4, "what": "white where there is a surface, black for sky and voids"},
+  {"id": "surface_pale", "index": 5, "what": "white on the pale materials, where projected light reads best"},
+  {"id": "regions_color", "index": 6, "what": "each region one flat, distinct colour"},
+  {"id": "regions_outline", "index": 7, "what": "the borders between regions, white on black"},
+  {"id": "regions_distance", "index": 8, "what": "per region: 0 at its edge, 1 at its deepest inside point"},
+  {"id": "depth_normals", "index": 9, "what": "surface normals from the depth map (RGB = xyz, y up)"},
+  {"id": "depth_contours", "index": 10, "what": "lines of equal depth, like a topographic map"},
+  {"id": "surface_reflectance", "index": 11, "what": "how much projected light each spot sends back, smoothed: white = the palest material, black = none (sky, voids, outside every region)"}
+]

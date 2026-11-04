@@ -18,6 +18,8 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 pub enum ChangeKind {
     Scene,
     Effects,
+    /// `<show>/conditioning/maps.json`: the surface maps (`crate::surface`).
+    Surface,
 }
 
 pub struct SceneWatcher {
@@ -26,7 +28,15 @@ pub struct SceneWatcher {
     rx: Receiver<notify::Result<Event>>,
     scene_target: PathBuf,
     effects_root: Option<PathBuf>,
+    /// `<scene dir>/conditioning/`, watched (non-recursively) once it exists: the
+    /// hub writes `maps.json` there last, after the maps.
+    conditioning_dir: PathBuf,
+    conditioning_watched: bool,
     last_dispatched: Option<Instant>,
+    /// Kinds seen inside the 50 ms window after a dispatch, (scene, effects,
+    /// surface): held for the next poll past it, never dropped (a `maps.json`
+    /// rewrite right after a scene save has no other trigger).
+    held: (bool, bool, bool),
 }
 
 impl SceneWatcher {
@@ -57,20 +67,42 @@ impl SceneWatcher {
             }
         }
 
-        Ok(Self {
+        let conditioning_dir = parent.join(crate::surface::FOLDER);
+        let mut this = Self {
             watcher,
             rx,
             scene_target: scene_path.to_path_buf(),
             effects_root: effects_root.map(Path::to_path_buf),
+            conditioning_dir,
+            conditioning_watched: false,
             last_dispatched: None,
-        })
+            held: (false, false, false),
+        };
+        this.watch_conditioning();
+        Ok(this)
+    }
+
+    /// Start watching the conditioning folder if it exists now. True when it does.
+    fn watch_conditioning(&mut self) -> bool {
+        if !self.conditioning_watched && self.conditioning_dir.is_dir() {
+            match self.watcher.watch(&self.conditioning_dir, RecursiveMode::NonRecursive) {
+                Ok(()) => self.conditioning_watched = true,
+                Err(e) => log::warn!("watching {}: {e}", self.conditioning_dir.display()),
+            }
+        }
+        self.conditioning_watched
+    }
+
+    fn is_index(&self, p: &Path) -> bool {
+        p.file_name().is_some_and(|n| n == crate::surface::INDEX_FILE)
+            && p.parent().is_some_and(|d| path_inside(d, &self.conditioning_dir) && path_inside(&self.conditioning_dir, d))
     }
 
     /// Drain pending events. Returns the set of change kinds detected since
-    /// last call. Empty Vec = no change. Sub-50ms event bursts collapse.
+    /// last call. Empty Vec = no change. Sub-50ms event bursts collapse: what
+    /// arrives inside the window is dispatched on the first poll after it.
     pub fn poll(&mut self) -> Vec<ChangeKind> {
-        let mut hit_scene = false;
-        let mut hit_effects = false;
+        let (mut hit_scene, mut hit_effects, mut hit_surface) = std::mem::take(&mut self.held);
         loop {
             match self.rx.try_recv() {
                 Ok(Ok(event)) => {
@@ -80,6 +112,15 @@ impl SceneWatcher {
                     for p in &event.paths {
                         if path_matches(p, &self.scene_target) {
                             hit_scene = true;
+                        }
+                        if self.is_index(p) {
+                            hit_surface = true;
+                        } else if !self.conditioning_watched
+                            && p.file_name().is_some_and(|n| n == crate::surface::FOLDER)
+                            && self.watch_conditioning()
+                        {
+                            // The folder just appeared: its index may be in it already.
+                            hit_surface = true;
                         }
                         if let Some(root) = &self.effects_root {
                             if path_inside(p, root) {
@@ -93,12 +134,13 @@ impl SceneWatcher {
                 Err(TryRecvError::Disconnected) => break,
             }
         }
-        if !hit_scene && !hit_effects {
+        if !hit_scene && !hit_effects && !hit_surface {
             return Vec::new();
         }
         let now = Instant::now();
         if let Some(prev) = self.last_dispatched {
             if now.duration_since(prev) < Duration::from_millis(50) {
+                self.held = (hit_scene, hit_effects, hit_surface);
                 return Vec::new();
             }
         }
@@ -109,6 +151,9 @@ impl SceneWatcher {
         }
         if hit_effects {
             out.push(ChangeKind::Effects);
+        }
+        if hit_surface {
+            out.push(ChangeKind::Surface);
         }
         out
     }

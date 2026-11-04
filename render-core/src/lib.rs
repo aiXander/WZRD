@@ -38,6 +38,7 @@ pub mod scene;
 pub mod session;
 pub mod simulate;
 pub mod still;
+pub mod surface;
 pub mod telemetry;
 pub mod video;
 pub mod wall_model;

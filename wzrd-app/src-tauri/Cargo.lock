@@ -3714,6 +3714,7 @@ dependencies = [
  "clap",
  "crossbeam-channel",
  "env_logger",
+ "half",
  "image",
  "libc",
  "log",

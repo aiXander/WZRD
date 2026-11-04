@@ -18,12 +18,13 @@ Stills miss what matters most on generated footage: boil, flicker, anything anim
 reads effects from DIR before library/effects (a work-in-progress folder). `--feedback` emulates
 roadmap §5.16: the effect's own previous output, readable as `sample_feedback(uv)` (the engine has no
 such thing yet; prototypes that need it live in library/prototypes/, which the app never loads).
+`--show projects/<show>` (or `--pack <dir>`) gives the surface reads that show's wall, as in fx_still.py;
+`--depth <png>` binds only a depth map.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import struct
 import subprocess
 import sys
 import time as _time
@@ -61,33 +62,15 @@ class VidRenderer(fx_still.Renderer):
         self.tex = None
         if feedback:
             d = self.device
-            vis = wgpu.ShaderStage.FRAGMENT
-            self.bgl = d.create_bind_group_layout(entries=[
-                {"binding": 0, "visibility": vis, "texture": {"sample_type": "float", "view_dimension": "2d-array"}},
-                {"binding": 1, "visibility": vis, "sampler": {"type": "filtering"}},
-                {"binding": 2, "visibility": vis, "buffer": {"type": "uniform"}},
-                {"binding": 3, "visibility": vis, "buffer": {"type": "uniform"}},
-                {"binding": 4, "visibility": vis, "texture": {"sample_type": "float"}},
-                {"binding": 5, "visibility": vis, "sampler": {"type": "filtering"}},
-                {"binding": 6, "visibility": vis, "texture": {"sample_type": "float"}},
-                {"binding": 7, "visibility": vis, "texture": {"sample_type": "float"}},
-                {"binding": 8, "visibility": vis, "texture": {"sample_type": "float"}},
-            ])
+            self.bgl = d.create_bind_group_layout(entries=fx_still.layout_entries() + [
+                {"binding": 8, "visibility": wgpu.ShaderStage.FRAGMENT, "texture": {"sample_type": "float"}}])
             self.fb = [d.create_texture(size=(self.w, self.h, 1), format="rgba16float",
                                         usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC
                                         | wgpu.TextureUsage.TEXTURE_BINDING) for _ in range(2)]
             self.fb_i = 0
 
     def load(self, dirpath: Path):
-        d = self.device
-        src = self.prelude + (FEEDBACK_PRELUDE if self.feedback else "") + (dirpath / "shader.wgsl").read_text() + self.main
-        mod = d.create_shader_module(code=src)
-        self.pipe = d.create_render_pipeline(
-            layout=d.create_pipeline_layout(bind_group_layouts=[self.bgl]),
-            vertex={"module": mod, "entry_point": "vs_main"},
-            fragment={"module": mod, "entry_point": "fs_main", "targets": [{"format": "rgba16float"}]},
-            primitive={"topology": "triangle-list"},
-        )
+        self.pipe = self.make_pipeline((dirpath / "shader.wgsl").read_text(), FEEDBACK_PRELUDE if self.feedback else "")
         self.desc = json.loads((dirpath / "descriptor.json").read_text())
 
     def upload(self, rgba: np.ndarray):
@@ -99,58 +82,14 @@ class VidRenderer(fx_still.Renderer):
         self.device.queue.write_texture({"texture": self.tex}, rgba.tobytes(), {"bytes_per_row": w * 4}, (w, h, 1))
 
     def frame(self, overrides, t, bpm=120.0, audio=(0.0,) * 6):
-        d = self.device
-        floats, colors = [], []
-        for inp in self.desc["inputs"]:
-            val = (overrides or {}).get(inp["name"], inp.get("default"))
-            if inp["type"] == "float":
-                floats.append(float(val))
-            elif inp["type"] == "color":
-                colors.append(fx_still.hex_color(val))
-        assert len(floats) <= 32 and len(colors) <= 4, (len(floats), len(colors))
-        floats += [0.0] * (32 - len(floats))
-        colors += [(0.0, 0.0, 0.0, 1.0)] * (4 - len(colors))
-        iw, ih = self.tex_size
-        s = min(self.w / iw, self.h / ih)
-        bw, bh = iw * s / self.w, ih * s / self.h
-        box = (0.5 - bw / 2, 0.5 - bh / 2, 0.5 + bw / 2, 0.5 + bh / 2)
-        beat = (t * bpm / 60) % 1
-        bar = (t * bpm / 240) % 1
-        d.queue.write_buffer(self.state, 0, struct.pack(
-            "<12f4f", t, bar, beat, bpm, *audio, self.depth_bound, 0.0, self.w, self.h, 0.0, 0.0))
-        d.queue.write_buffer(self.layer, 0, struct.pack(
-            "<4I2f2f4f32f16f4f4f4f4f4f", 0, 0, 0, 1, 0.37, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
-            *floats, *[v for c in colors for v in c], *box,
-            1.0, 0.0, 1.0 / (box[2] - box[0]), 1.0 / (box[3] - box[1]),
-            0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0,
-            0.0, 0.0, 0.0, 0.0))
-        entries = [
-            {"binding": 0, "resource": self.mask.create_view(dimension="2d-array")},
-            {"binding": 1, "resource": self.sampler},
-            {"binding": 2, "resource": {"buffer": self.state}},
-            {"binding": 3, "resource": {"buffer": self.layer}},
-            {"binding": 4, "resource": self.tex.create_view()},
-            {"binding": 5, "resource": self.sampler},
-            {"binding": 6, "resource": self.tex.create_view()},
-            {"binding": 7, "resource": self.depth_tex.create_view()},
-        ]
-        target = self.target
+        self.write_uniforms(self.desc, overrides, t, bpm, audio, *self.tex_size, seed=0.37)
+        entries = self.bind_entries(self.tex)
+        target = None
         if self.feedback:
             prev, target = self.fb[self.fb_i], self.fb[1 - self.fb_i]
             entries.append({"binding": 8, "resource": prev.create_view()})
             self.fb_i = 1 - self.fb_i
-        bg = d.create_bind_group(layout=self.bgl, entries=entries)
-        enc = d.create_command_encoder()
-        rp = enc.begin_render_pass(color_attachments=[{
-            "view": target.create_view(), "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
-        rp.set_pipeline(self.pipe)
-        rp.set_bind_group(0, bg)
-        rp.draw(3)
-        rp.end()
-        d.queue.submit([enc.finish()])
-        data = d.queue.read_texture({"texture": target}, {"bytes_per_row": self.w * 8, "rows_per_image": self.h},
-                                    (self.w, self.h, 1))
-        return np.frombuffer(data, dtype=np.float16).reshape(self.h, self.w, 4).astype(np.float32)
+        return self.draw(self.pipe, entries, target)
 
 
 def read_frames(clip: Path, ss: float, dur: float, fps: float, w=1376, h=768):
@@ -187,7 +126,8 @@ def main():
     ap.add_argument("--out", type=Path, default=REPO / "test_results" / "fx_video")
     ap.add_argument("--nosrc", action="store_true", help="mp4 shows the effect only")
     ap.add_argument("--audio", default="0,0,0,0,0,0")
-    ap.add_argument("--depth", type=Path, help="a depth map for sample_depth (a pack's depth.png)")
+    ap.add_argument("--depth", type=Path, help="only a depth map for sample_depth (a pack's depth.png)")
+    fx_still.add_surface_args(ap)
     a = ap.parse_args()
     ov = {}
     for kv in a.set:
@@ -199,6 +139,7 @@ def main():
     r = VidRenderer(feedback=a.feedback)
     if a.depth:
         r.set_depth(a.depth)
+    r.surface_from_args(a.show, a.pack)
     r.load(find(a.effect, a.root))
     stem = a.effect + (f"_{a.tag}" if a.tag else "")
     W, H = r.w, r.h
@@ -206,7 +147,7 @@ def main():
     enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{ow}x{H}",
                             "-r", str(a.fps), "-i", "-", "-c:v", "h264_videotoolbox", "-b:v", "12M", "-pix_fmt", "yuv420p",
                             str(a.out / f"{stem}.mp4")], stdin=subprocess.PIPE)
-    outs, srcs, lits, ms = [], [], [], []
+    lits, ms = [], []
     picks = set(np.linspace(0, len(frames) - 1, 6).round().astype(int).tolist())
     sheet = []
     prev_e = prev_s = None
