@@ -1,5 +1,6 @@
 """The state table is a contract other lanes rely on; so is the seed gig file."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -97,7 +98,7 @@ def test_the_makers_effort_is_set_in_the_gig_file_and_reaches_claude(tmp_path, m
     monkeypatch.setenv("CROWD_GIGS_DIR", str(tmp_path))
     for name, effort in (("good", "medium"), ("bad", "loud")):
         (tmp_path / name).mkdir()
-        (tmp_path / name / "gig.yaml").write_text(seed.replace("effort: medium", f"effort: {effort}"))
+        (tmp_path / name / "gig.yaml").write_text(re.sub(r"(?m)^  effort: \S+", f"  effort: {effort}", seed))
     assert load_gig("good").agent["effort"] == "medium"
     with pytest.raises(ValueError, match="effort"):
         load_gig("bad")
