@@ -105,3 +105,22 @@ def test_the_makers_effort_is_set_in_the_gig_file_and_reaches_claude(tmp_path, m
     argv = build_argv("claude", "p", Path("m.json"), Path("i.md"), [], "claude-sonnet-5-5", "medium")
     assert argv[argv.index("--effort") + 1] == "medium" and argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
     assert "--effort" not in build_argv("claude", "p", Path("m.json"), Path("i.md"), [], "m"), "unset: the CLI default"
+
+
+def test_render_limits_default_are_set_live_and_reach_the_makers_limits_line(tmp_path, monkeypatch):
+    from crowd_conductor.dispatcher import MakerJob
+    from crowd_conductor.maker import _counts
+    from crowd_conductor.settings import Settings
+
+    seed = (Path(__file__).parents[2] / "gigs/chateau-2026-11/gig.yaml").read_text()
+    monkeypatch.setenv("CROWD_GIGS_DIR", str(tmp_path))
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "gig.yaml").write_text(re.sub(r"(?m)^  renders: .*\n", "", seed))
+    settings = Settings(load_gig("old"), Store(tmp_path / "g.sqlite"))
+    assert settings.current().renders == {"keyframes": 5, "videos": 4, "keyframe_rerolls": 1, "video_rerolls": 0}
+    settings.set("renders.videos", 2)
+    with pytest.raises(ValueError, match="whole number"):
+        settings.set("renders.keyframes", 2.5)
+    line = _counts(settings.current().renders)
+    assert line == "at most 5 keyframes (1 reroll each), at most 2 video renders (no rerolls)"
+    assert MakerJob.__dataclass_fields__["renders"].default_factory()["keyframes"] == 5

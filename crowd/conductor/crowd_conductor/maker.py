@@ -99,6 +99,13 @@ def clean_nickname(name: str | None) -> str:
     return " ".join(re.sub(r"[<>]", "", name or "").split())[:40] or "Someone"
 
 
+def _counts(r: dict) -> str:
+    def rerolls(n: int) -> str:
+        return "no rerolls" if n == 0 else f"{n} reroll{'s' if n > 1 else ''} each"
+    return (f"at most {r['keyframes']} keyframes ({rerolls(r['keyframe_rerolls'])}), "
+            f"at most {r['videos']} video renders ({rerolls(r['video_rerolls'])})")
+
+
 def first_prompt(job: MakerJob, draft_layers: list[str] | None = None) -> str:
     kit = job.surface
     idea = job.idea
@@ -115,7 +122,8 @@ def first_prompt(job: MakerJob, draft_layers: list[str] | None = None) -> str:
         f"PIECE FOLDER (dest= on every render): {job.piece_dir}",
         f"SURFACE: canvas {w}x{h}; dark {kit.dark}; lit {kit.lit or 'none'}; map {kit.map_png}",
         f"AUDIO: {job.audio}",
-        f"LIMITS: renders ${job.piece_usd:g}; {job.max_maker_min:g} min; turn {job.turn_s:g} s (hint range {lo:g}-{hi:g})",
+        f"LIMITS: renders ${job.piece_usd:g}; {_counts(job.renders)}; {job.max_maker_min:g} min; "
+        + f"turn {job.turn_s:g} s (hint range {lo:g}-{hi:g})",
         f"UNAVAILABLE THIS RUN: {unavailable}",
     ]
     if earlier := _earlier_work(job, draft_layers or []):

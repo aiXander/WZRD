@@ -584,7 +584,7 @@ function renderPipeline(s) {
     pic: m.still_urls.slice(-1)[0] || m.inputs[0], noteInHead: true,
     head: `<b>${esc(ideaName(m))}</b>
       <p class="phase-l"><i class="pulse"></i>${esc(m.note || "starting")}<span class="num">${m.running_s == null ? "not running" : clock(m.running_s)} · ${money(m.usd)}${m.attempts ? ` · retry ${m.attempts}` : ""}</span></p>`,
-    acts: `<a class="btn" href="/api/log/${encodeURIComponent(m.id)}" target="_blank" rel="noopener">Open log</a>
+    acts: `<a class="btn" href="/log#${encodeURIComponent(m.id)}" target="_blank" rel="noopener">Open log</a>
       ${btn("Stop", "stop_run", {idea: m.id}, {confirm: "Really stop?"})}${btn("Remove", "remove", {idea: m.id}, {confirm: "Really remove?"})}`}));
   const ready = s.up_next.filter(c => c.id !== onId).map((c, i) => card(c, {
     cls: i === 0 ? "first" : "", pic: c.still_urls.slice(-1)[0] || c.inputs[0],
@@ -641,6 +641,10 @@ function renderMore(s) {
     ${setting("Fade, s", "fade_s", a.fade_s)}
     ${setting("Makers at once", "makers", a.makers, 'step="1"')}
     ${setting("Pieces made ahead", "horizon", a.horizon, 'step="1"')}
+    ${setting("Keyframes per piece, at most", "renders.keyframes", a.renders.keyframes, 'step="1"')}
+    ${setting("Rerolls per keyframe", "renders.keyframe_rerolls", a.renders.keyframe_rerolls, 'step="1"')}
+    ${setting("Video renders per piece, at most", "renders.videos", a.renders.videos, 'step="1"')}
+    ${setting("Rerolls per video", "renders.video_rerolls", a.renders.video_rerolls, 'step="1"')}
     ${setting("Budget per piece, $", "budget.piece_usd", a.budget.piece_usd)}
     ${setting("Budget for the night, $", "budget.gig_usd", a.budget.gig_usd)}`);
 

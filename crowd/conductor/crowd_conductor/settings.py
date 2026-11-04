@@ -20,6 +20,9 @@ _REQUIRED = ("show", "turn_s", "turn_range_s", "fade_s", "qr", "makers", "horizo
              "caps", "tools", "budget", "model")
 OVERRIDES_KEY = "overrides"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # `claude --effort`; leave `effort` out for the CLI's default
+# Per piece, told to the Maker on its LIMITS line (not enforced): distinct keyframes and video renders, and how often
+# each one may be rendered again when it comes out wrong. A gig file without `renders:` gets these.
+DEFAULT_RENDERS = {"keyframes": 5, "videos": 4, "keyframe_rerolls": 1, "video_rerolls": 0}
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,7 @@ class Agent:
     budget: dict
     model: str
     effort: str | None
+    renders: dict
     raw: dict
 
 
@@ -104,6 +108,9 @@ def _coerce(key: str, value: Any, seed: Any) -> Any:
 
 class Settings:
     def __init__(self, gig: Gig, store: Store) -> None:
+        renders = gig.agent.setdefault("renders", {})  # in place: a seed without them gets the defaults, settable live
+        for key, value in DEFAULT_RENDERS.items():
+            renders.setdefault(key, value)
         self.gig = gig
         self.store = store
 
@@ -125,7 +132,7 @@ class Settings:
             horizon=int(merged["horizon"]), max_maker_min=float(merged["max_maker_min"]),
             cue_lead_s=float(merged["cue_lead_s"]), caps=merged["caps"], tools=list(merged["tools"]),
             budget=merged["budget"], model=str(merged["model"]),
-            effort=merged.get("effort"), raw=merged)
+            effort=merged.get("effort"), renders={k: int(v) for k, v in merged["renders"].items()}, raw=merged)
 
     def set(self, key: str, value: Any) -> Any:
         """One override (`set {key, value}`). Dotted keys reach inside: `budget.piece_usd`."""
@@ -140,6 +147,8 @@ class Settings:
             raise ValueError("turn_range_s takes [min, max] with 0 < min <= max")
         if key == "effort" and coerced not in EFFORTS:
             raise ValueError(f"effort takes one of {', '.join(EFFORTS)}")
+        if key.startswith("renders.") and coerced != int(coerced):
+            raise ValueError(f"{key} takes a whole number")
         if key == "turn_s" and coerced <= 0:
             raise ValueError("turn_s must be above 0")
         self.store.set(OVERRIDES_KEY, {**self.overrides(), key: coerced})

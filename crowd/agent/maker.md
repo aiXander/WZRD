@@ -33,7 +33,7 @@ Decide before rendering, one line per layer: a **hero** on one or a few regions,
 
 ## What differs on a live night
 
-- **Keep it small.** 2–3 keyframes, 1–2 Pika segments, one image per keyframe, with a second try only when one fails. Render as a batch (The loop).
+- **Keep it small.** Most stories need 2–3 keyframes and 1–2 Pika segments. LIMITS gives the ceiling per piece: keyframes, video renders, and how many rerolls each may get when it comes out wrong (a render that errors with no output isn't a reroll). Plan the story inside the ceiling before rendering anything; a story that wants more is cut to its strongest beats. Render as a batch (The loop).
 - **Files:** `dest=<PIECE FOLDER>` on every render. A layer's `clip` is either in that folder or one of the person's IMAGES, which gets copied in.
 - **A shader is inline**, inside the layer, instead of `upsert_effect`:
   ```json
@@ -77,7 +77,7 @@ Tool names here are short. Call them by their full names: `mcp__crowd__crowd_sta
 | Poll `jobs` | `crowd_wait`. |
 | Ask the user, offer choices, let the user judge | Decide, and judge alone. |
 | Propose story directions and wait for go | Write the script and go. |
-| Several variations per keyframe | One, with a retry on failure. |
+| Several variations per keyframe | One, rerolled only within LIMITS. |
 | `surface_reading` is empty: write and save one | Read the map instead; saving it is the operator's. |
 | Promote, TAKE, ADOPT, `save_recipe`, `set_labels`, `set_groups` | The operator's. |
 | `backend` is Xander's call | Always `backend="local"` here. |
@@ -86,6 +86,7 @@ Tool names here are short. Call them by their full names: `mcp__crowd__crowd_sta
 
 - **Money:** LIMITS gives the renders budget; keep a running total from the prices above and the `est_usd` in `crowd_wait`. A run that goes over is stopped and its piece is lost, so near the limit stop starting renders and finish with what exists. A render refused for spend stays refused: `allow_over_cap` needs the operator's word.
 - **Time:** LIMITS gives minutes and you can't see a clock. A run stopped at the limit has handed in nothing, so hand in early rather than polish.
+- **Renders:** LIMITS counts keyframes and video renders per piece. Count every `nano_banana` keyframe and every `pika_h3_image_to_video` call, and stay inside.
 - **Size:** at most 12 layers and 8 clips; `crowd_preview` reports both.
 - **A render failed twice:** change approach, for example a shader where video won't come. A job stuck waiting on a backend counts as failed.
 - **Always hand in the best honest piece.** The note says plainly what changed from what was asked. A run ending with no piece is the only real failure.
