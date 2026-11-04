@@ -4,16 +4,18 @@
 // the show has none (else points its scene at the new pack), and opens the show.
 //
 // `edit_regions` fixes what the model got wrong, region by region: merge into
-// another, fill holes, split into pieces, remove. Each edit makes new files, so
-// undo just goes back to the previous result.
+// another, fill holes, split into pieces, remove, and piece by piece on the
+// map (RegionMap.tsx: click a piece to move it, a card's "Add pieces" or
+// "+ New region" to collect several). Each edit makes new files, so undo just
+// goes back to the previous result.
 //
 // A show that already has a pack opens on that pack's regions, ids and labels
 // (`load_pack_regions`), editable like a fresh extract; Extract again starts
 // over and Back to saved returns. What's on screen is kept per show in
-// state/setup.ts, so jumping between steps doesn't lose ids and labels you typed.
+// state/setup.ts and saved with the show, so jumping between steps, closing
+// the app or coming back later doesn't lose edits, ids or labels.
 
 import { useEffect, useRef, useState } from 'react';
-import { mediaUrl } from '../../api/hub';
 import { runTool, type ExtractedRegion, type FillPreview, type FillSettings, type PackRegions, type ProjectInfo, type RegionsEdit, type RegionsResult } from '../../api/project';
 import { openProject } from '../../state/actions';
 import { showName } from '../../state/hub';
@@ -33,9 +35,27 @@ import { Popover } from '../../ui/Popover';
 import { Btn } from '../../ui/primitives';
 import { AssetPicker } from '../../ui/media/AssetPicker';
 import { Field, Img, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, Spinner, StepBody, StepCommit, baseName, tweakKey, useStaleSegmentation } from './common';
+import { RegionMap, type PickTarget } from './RegionMap';
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const FALLBACK = ['#ff4a52', '#3cc8ff', '#3ee08f', '#ffb02e', '#b48cff', '#ff7ad9', '#7af0ff', '#d4ff4a'];
+// A new region's colour: the one of these furthest from every colour in use.
+const NEW_COLORS = [...FALLBACK, '#ff8a3c', '#4a7dff', '#a8ff7a', '#ff4ab4', '#ffe14a', '#4affc8', '#c84aff', '#8cf0a0'];
+function freshColor(used: string[]): string {
+  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const usedRgb = used.filter((c) => /^#[0-9a-f]{6}$/i.test(c)).map(rgb);
+  let best = NEW_COLORS[0];
+  let bestD = -1;
+  for (const c of NEW_COLORS) {
+    const [r, g, b] = rgb(c);
+    const d = Math.min(Infinity, ...usedRgb.map(([r2, g2, b2]) => (r - r2) ** 2 + (g - g2) ** 2 + (b - b2) ** 2));
+    if (d > bestD) {
+      bestD = d;
+      best = c;
+    }
+  }
+  return best;
+}
 // "Largest hole" slider: 0..MAX on a log scale from 0.001 % to 10 % of the canvas; MAX = no limit.
 const HOLE_CAP_MAX = 100;
 const holeCapFraction = (t: number) => (t >= HOLE_CAP_MAX ? null : 1e-5 * 10 ** ((t / HOLE_CAP_MAX) * 4));
@@ -46,6 +66,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
   const [busy, setBusy] = useState<'load' | 'extract' | 'edit' | 'build' | 'open' | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [hover, setHover] = useState<number | null>(null);
+  const [pick, setPick] = useState<PickTarget | null>(null);
   const [armOpen, setArmOpen] = useState(false);
   const [armExtract, setArmExtract] = useState(false);
   const [armBack, setArmBack] = useState(false);
@@ -58,6 +79,10 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
   const capture = info.assets.photo_lit ?? info.assets.photo_ambient;
   const staleMap = useStaleSegmentation(info) && seg === info.assets.segmentation?.path;
   const regions = d.result?.regions ?? [];
+  const colors = regions.map((r, i) => r.color ?? FALLBACK[i % FALLBACK.length]);
+  const newColor = freshColor(colors);
+  // Any new result (an edit, undo, extract) ends a pick: its target may have moved.
+  useEffect(() => setPick(null), [d.result]);
   const inputsKey = tweakKey(d.settings, seg, surface);
   const tweaked = !!d.result && !!d.resultKey && d.resultKey !== inputsKey;
   const origin = d.origin;
@@ -143,11 +168,11 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
   };
 
   /** Runs one edit on the run; `follow` says what the ids and labels become,
-   *  given how many regions it added (a merge or a remove: below zero). */
+   *  given how many regions it added (a merge or a remove: below zero) and the new result. */
   const editRegions = async (
     op: string,
     masks: string[],
-    follow: (added: number) => { ids: string[]; labels: string[] },
+    follow: (added: number, next: RegionsResult) => { ids: string[]; labels: string[] },
     extra: Record<string, unknown> = {}
   ) => {
     if (!d.result) return;
@@ -164,14 +189,16 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
         project,
       });
       if (!r.changed) {
-        useStore.getState().toast(op === 'split' ? 'This region is already one piece' : 'No holes to fill in this region', 'info');
+        useStore
+          .getState()
+          .toast(op === 'split' ? 'This region is already one piece' : op === 'assign' ? 'Those pieces are already there' : 'No holes to fill in this region', 'info');
         return;
       }
       const { changed: _, ...result } = r;
       set({
         result,
         undo: [...d.undo, { result: d.result, ids: d.ids, labels: d.labels }],
-        ...follow(result.regions.length - regions.length),
+        ...follow(result.regions.length - regions.length, result),
         built: null,
       });
       setHover(null);
@@ -203,6 +230,38 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
       };
     });
 
+  // Pieces move into a region, or a new one at the end. Each region keeps its
+  // id and label through the region it was rewritten from (`was`); a new one
+  // gets the next free region_<n>.
+  const assignPieces = (points: [number, number][], target: PickTarget) =>
+    editRegions(
+      'assign',
+      target === 'new' ? [] : [regions[target].region_mask],
+      (_, next) => {
+        const at = new Map(regions.map((r, i) => [r.region_mask, i]));
+        const taken = new Set(d.ids);
+        let n = regions.length;
+        const ids: string[] = [];
+        const labels: string[] = [];
+        for (const r of next.regions) {
+          const i = at.get(r.region_mask) ?? (r.was ? at.get(r.was) : undefined);
+          if (i != null) {
+            ids.push(d.ids[i]);
+            labels.push(d.labels[i]);
+            continue;
+          }
+          let id: string;
+          do id = `region_${++n}`;
+          while (taken.has(id));
+          taken.add(id);
+          ids.push(id);
+          labels.push('');
+        }
+        return { ids, labels };
+      },
+      { points, ...(target === 'new' ? { color: newColor } : {}) }
+    );
+
   const undo = async () => {
     const prev = d.undo[d.undo.length - 1];
     if (!prev) return;
@@ -225,6 +284,26 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
       setBusy(null);
     }
   };
+
+  // ⌘Z = the Undo button. The wizard is a modal, so the app's own ⌘Z
+  // (state/shortcuts.ts, the draft's history) stands down here; text fields
+  // (ids, labels) keep their native undo.
+  const undoKey = useRef<() => void>(() => {});
+  undoKey.current = () => {
+    if (!d.undo.length || busy) return;
+    void undo();
+  };
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      e.preventDefault();
+      undoKey.current();
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
 
   const idProblems = d.ids.map((id, i) =>
     !ID_RE.test(id) ? 'lowercase letters, digits, _ or -' : d.ids.indexOf(id) !== i ? 'already used' : null
@@ -257,10 +336,33 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
         ...(packName ? { pack_name: packName } : {}),
         project,
       });
+      // The scene took the pack: regions/ keeps just what was built (regions/<pack>/),
+      // the other runs and old packs go to the trash. Undo can't reach past a build.
+      let built = d.result;
+      if (!r.note) {
+        try {
+          const { ids: _i, labels: _l, trashed: _t, ...tidied } = await runTool<PackRegions & { trashed: number }>('tidy_setup', {
+            step: 'regions',
+            regions_dir: d.result.regions_dir,
+            ids: d.ids,
+            labels: d.labels,
+            project,
+          });
+          built = tidied;
+        } catch (e) {
+          console.warn('tidy regions', e);
+        }
+      }
       set({
         built: { pack_dir: r.pack_dir, region_count: r.region_count, note: r.note, scene_json: r.scene_json },
         // With a note the scene stayed on its old pack, so that one is still the saved one.
-        ...(r.note ? {} : { origin: { pack: baseName(r.pack_dir), result: d.result, ids: d.ids, labels: d.labels, surface, packName: d.packName } }),
+        ...(r.note
+          ? {}
+          : {
+              result: built,
+              ...(built !== d.result ? { undo: [] } : {}),
+              origin: { pack: baseName(r.pack_dir), result: built, ids: d.ids, labels: d.labels, surface, packName: d.packName },
+            }),
       });
       await refreshProjectInfo(project);
       useStore.getState().toast(`Built a ${r.region_count}-region pack`, 'ok');
@@ -380,12 +482,27 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
               <SectionTitle right={<span className="text-[10px] text-fg3" title={d.result.regions_dir}>{regions.length} regions</span>}>
                 Overview
               </SectionTitle>
-              <Overview surface={surface} regions={d.result} hover={hover} />
+              <RegionMap
+                result={d.result}
+                colors={colors}
+                ids={d.ids}
+                labels={d.labels}
+                surface={surface}
+                lit={info.assets.surface_lit?.exists ? info.assets.surface_lit.path : null}
+                project={project}
+                hoverRegion={hover}
+                onHoverRegion={setHover}
+                pick={pick}
+                newColor={newColor}
+                onPickEnd={() => setPick(null)}
+                onAssign={assignPieces}
+                disabled={!!busy}
+              />
               <SectionTitle
                 right={
                   <>
                     <span className="text-[10px] text-fg3">ids are what scenes and clips target — keep them stable</span>
-                    <Btn size="xs" disabled={!d.undo.length || !!busy} onClick={undo} title="Undo the last merge, fill, split or remove">
+                    <Btn size="xs" disabled={!d.undo.length || !!busy} onClick={undo} title="Undo the last merge, fill, split, remove or moved pieces">
                       ↶ Undo{d.undo.length ? ` (${d.undo.length})` : ''}
                     </Btn>
                   </>
@@ -395,13 +512,14 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
               </SectionTitle>
               <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
                 {regions.map((r, i) => {
-                  const color = r.color ?? FALLBACK[i % FALLBACK.length];
+                  const color = colors[i];
                   return (
                     <div
                       key={r.region_mask}
                       onMouseEnter={() => setHover(i)}
                       onMouseLeave={() => setHover((h) => (h === i ? null : h))}
                       className={'flex flex-col gap-1.5 p-2 rounded-md border bg-panel2/50 ' + (hover === i ? 'border-line2' : 'border-line')}
+                      style={pick === i ? { borderColor: color, boxShadow: `0 0 0 1px ${color}` } : undefined}
                     >
                       <div className="flex gap-2">
                       {/* The region's shape in its colour: colour fill × the (white-on-black) crop mask. */}
@@ -470,10 +588,27 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                         surface={surface}
                         onFill={(settings) => fillHoles(i, settings)}
                         onSplit={() => splitRegion(i)}
+                        picking={pick === i}
+                        onPick={() => setPick((p) => (p === i ? null : i))}
                       />
                     </div>
                   );
                 })}
+                <button
+                  disabled={!!busy}
+                  onClick={() => setPick((p) => (p === 'new' ? null : 'new'))}
+                  title="Make a new region out of pieces you click on the map"
+                  className={
+                    'min-h-[120px] flex flex-col items-center justify-center gap-1.5 rounded-md border border-dashed text-[11px] transition-colors disabled:opacity-50 ' +
+                    (pick === 'new' ? 'text-fg' : 'border-line2 text-fg3 hover:text-fg hover:border-fg3')
+                  }
+                  style={pick === 'new' ? { borderColor: newColor } : undefined}
+                >
+                  <span className="w-6 h-6 rounded-md flex items-center justify-center text-[15px] font-bold text-black" style={{ background: newColor }}>
+                    +
+                  </span>
+                  {pick === 'new' ? 'Click pieces on the map…' : 'New region'}
+                </button>
               </div>
 
               <div className="pt-3 border-t border-line">
@@ -592,6 +727,8 @@ function RegionActions({
   surface,
   onFill,
   onSplit,
+  picking,
+  onPick,
 }: {
   index: number;
   regions: ExtractedRegion[];
@@ -605,13 +742,15 @@ function RegionActions({
   surface: string | null;
   onFill: (settings: FillSettings) => void;
   onSplit: () => void;
+  picking: boolean;
+  onPick: () => void;
 }) {
   const [menu, setMenu] = useState(false);
   const [fillOpen, setFillOpen] = useState(false);
   const anchor = useRef<HTMLSpanElement | null>(null);
   const fillAnchor = useRef<HTMLSpanElement | null>(null);
   return (
-    <div className="flex items-center gap-1">
+    <div className="flex flex-wrap items-center gap-1">
       <span ref={anchor} className="inline-flex">
         <Btn size="xs" disabled={disabled || regions.length < 2} onClick={() => setMenu((m) => !m)} title="Add this region to another one: this card goes, that region grows">
           Merge into ▾
@@ -624,6 +763,9 @@ function RegionActions({
       </span>
       <Btn size="xs" disabled={disabled} onClick={onSplit} title="Make each disconnected piece of this region its own region">
         Split
+      </Btn>
+      <Btn size="xs" active={picking} disabled={disabled} onClick={onPick} title="Click pieces on the map to add them to this region (from any region, or grey ones in none)">
+        {picking ? 'Picking…' : '+ Pieces'}
       </Btn>
       {fillOpen && (
         <FillPopover
@@ -784,86 +926,5 @@ function FillPopover({
         </div>
       </div>
     </Popover>
-  );
-}
-
-/** The surface with every region mask added on top in its colour (the
- *  hovered one brighter). Pure canvas compositing — media URLs are another
- *  origin, so pixels are never read back (a tainted canvas can still draw). */
-function Overview({ surface, regions, hover }: { surface: string | null; regions: RegionsResult; hover: number | null }) {
-  const canvas = useRef<HTMLCanvasElement | null>(null);
-  const [layers, setLayers] = useState<{ base: HTMLImageElement | null; tints: HTMLCanvasElement[]; w: number; h: number } | null>(null);
-
-  useEffect(() => {
-    let dead = false;
-    const load = (p: string) =>
-      new Promise<HTMLImageElement>((res, rej) => {
-        const img = new Image();
-        img.onload = () => res(img);
-        img.onerror = () => rej(new Error(`can't load ${p}`));
-        img.src = mediaUrl(p);
-      });
-    (async () => {
-      try {
-        const masks = await Promise.all(regions.regions.map((r) => load(r.region_mask)));
-        const base = surface ? await load(surface).catch(() => null) : null;
-        const ref = base ?? masks[0];
-        if (!ref) return;
-        const scale = Math.min(1, 1100 / ref.naturalWidth);
-        const w = Math.round(ref.naturalWidth * scale);
-        const h = Math.round(ref.naturalHeight * scale);
-        const tints = masks.map((m, i) => {
-          const c = document.createElement('canvas');
-          c.width = w;
-          c.height = h;
-          const x = c.getContext('2d')!;
-          x.fillStyle = regions.regions[i].color ?? FALLBACK[i % FALLBACK.length];
-          x.fillRect(0, 0, w, h);
-          x.globalCompositeOperation = 'multiply';
-          x.drawImage(m, 0, 0, w, h);
-          return c;
-        });
-        if (!dead) setLayers({ base, tints, w, h });
-      } catch (e) {
-        console.warn('regions overview', e);
-      }
-    })();
-    return () => {
-      dead = true;
-    };
-  }, [regions, surface]);
-
-  useEffect(() => {
-    const c = canvas.current;
-    if (!c || !layers) return;
-    c.width = layers.w;
-    c.height = layers.h;
-    const x = c.getContext('2d')!;
-    x.globalCompositeOperation = 'source-over';
-    x.globalAlpha = 1;
-    x.fillStyle = 'black';
-    x.fillRect(0, 0, layers.w, layers.h);
-    if (layers.base) {
-      // The dark surface is dim by design (max ≈ 0.2): drawn as is.
-      x.globalAlpha = 1;
-      x.drawImage(layers.base, 0, 0, layers.w, layers.h);
-    }
-    x.globalCompositeOperation = 'lighter';
-    layers.tints.forEach((t, i) => {
-      x.globalAlpha = hover == null ? 0.6 : hover === i ? 0.95 : 0.18;
-      x.drawImage(t, 0, 0);
-    });
-  }, [layers, hover]);
-
-  return (
-    // shrink-0: inside the step's flex column the box would otherwise be
-    // squeezed below the canvas's aspect and the image cropped/squashed.
-    <div className="shrink-0 rounded-md border border-line bg-black overflow-hidden flex items-center justify-center">
-      <canvas
-        ref={canvas}
-        className="block max-w-full max-h-[380px]"
-        style={layers ? { aspectRatio: `${layers.w} / ${layers.h}` } : undefined}
-      />
-    </div>
   );
 }

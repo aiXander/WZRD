@@ -14,6 +14,7 @@ import asyncio
 import base64
 import os
 from pathlib import Path
+import shutil
 from shutil import copyfile
 from tempfile import mkdtemp
 from typing import Annotated, Any, Literal, Optional
@@ -300,6 +301,185 @@ async def extract_color_regions(
     return _published_regions(regions, Path(output_dir))
 
 
+# The setup wizard's unfinished work per show (every step's draft: the surface
+# run and its corners, the prompt being edited, region edits, ids, labels), so
+# closing the app never loses it. Paths inside the show are stored relative to
+# it ("@show/<rel>"), so a "Save as" copy points at its own files.
+SETUP_STATE_FILE = ".wzrd/setup.json"
+_SHOW_PREFIX = "@show/"
+
+
+def _setup_paths(value: Any, fn) -> Any:
+    if isinstance(value, dict):
+        return {k: _setup_paths(v, fn) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_setup_paths(v, fn) for v in value]
+    return fn(value) if isinstance(value, str) else value
+
+
+@tool(title="Setup wizard state", tags={"setup"}, project_arg=True, app_only=True)
+async def setup_state(state: Optional[dict] = None, ctx: Optional[Context] = None) -> dict:
+    """The setup wizard's saved state for the show: with `state`, saves it (replacing the last); without, returns it.
+
+    Returns `state` (null when none was saved) and `missing`: the absolute paths
+    in it whose files are gone (trashed, moved), so the app can drop what
+    depended on them.
+
+    Args:
+        state: Any JSON object; absolute paths inside the show are stored relative to it.
+    """
+    import json
+
+    root = project.project_dir()
+    file = root / SETUP_STATE_FILE
+    base = str(root) + os.sep
+    if state is not None:
+        rel = _setup_paths(state, lambda v: _SHOW_PREFIX + v[len(base):] if v.startswith(base) else v)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(rel))
+        tmp.replace(file)
+        return {"saved": str(file)}
+    if not file.exists():
+        return {"state": None, "missing": []}
+    try:
+        stored = json.loads(file.read_text())
+    except ValueError:
+        return {"state": None, "missing": []}
+    missing: list[str] = []
+
+    def expand(v: str) -> str:
+        if v.startswith(_SHOW_PREFIX):
+            v = base + v[len(_SHOW_PREFIX):]
+        if v.startswith(os.sep) and len(v) < 1024 and "\n" not in v and not os.path.exists(v):
+            missing.append(v)
+        return v
+
+    return {"state": _setup_paths(stored, expand), "missing": sorted(set(missing))}
+
+
+def _trash_files(files: list[Path]) -> int:
+    """Soft-delete (30 min trash, restorable) and drop the folders left empty."""
+    files = [f for f in files if f.is_file()]
+    if files:
+        library.delete([str(f) for f in files], siblings=False)
+    for d in sorted({f.parent for f in files}, key=lambda p: len(p.parts), reverse=True):
+        while (d.is_dir() and d.name not in (project.REGIONS, project.PACKS)
+               and all(c.name == ".DS_Store" for c in d.iterdir())):
+            shutil.rmtree(d)
+            d = d.parent
+    return len(files)
+
+
+def _pinned_paths() -> set[Path]:
+    """Files the show uses: its pinned assets and every clip in its decks (the alignment clip sits in surfaces/)."""
+    import json
+
+    from . import assets
+
+    keep = {Path(a["path"]).resolve() for a in assets.list_assets().values() if a.get("exists")}
+    try:
+        decks = json.loads((project.project_dir() / "decks.json").read_text())
+    except (OSError, ValueError):
+        decks = {}
+    keep |= {Path(p).resolve() for p in _strings(decks) if p.startswith(os.sep)}
+    return keep
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return [value] if isinstance(value, str) else []
+
+
+def _unpinned_in(folder: Path, keep: set[Path]) -> list[Path]:
+    """Every file in *folder* (recursively, hidden ones left alone) that isn't kept."""
+    if not folder.is_dir():
+        return []
+    return [f for f in folder.rglob("*")
+            if f.is_file() and not any(p.startswith(".") for p in f.relative_to(folder).parts)
+            and f.resolve() not in keep]
+
+
+@tool(title="Tidy setup step", tags={"setup"}, project_arg=True, app_only=True)
+async def tidy_setup(
+    step: Literal["surface", "segmentation", "regions"],
+    regions_dir: Optional[str] = None,
+    ids: Optional[list[str]] = None,
+    labels: Optional[list[str]] = None,
+    ctx: Optional[Context] = None,
+) -> dict:
+    """After a setup step is locked in, keep only what it locked in: every other trial in its folder goes to the trash (30 min, restorable), so the show's folders hold just the final assets.
+
+    - `surface`: surfaces/ keeps the files pinned as assets (surface_lit, surface, surface_ambient).
+    - `segmentation`: segmentation/ keeps the pinned map.
+    - `regions` (after a build the scene took): the run that was built (`regions_dir`) becomes
+      regions/<pack>/ (its current regions only, renumbered, `id` + `label` in islands.json);
+      every other run, and packs/ the scene no longer uses, go. regions/auto/ keeps the current
+      pack's cut-outs. Returns that run as extract_color_regions does, plus `ids`, `labels`.
+
+    Returns `trashed` (file count) and, for regions, the new run.
+
+    Args:
+        step: The step just locked in.
+        regions_dir: `regions`: the run the pack was built from.
+        ids: `regions`: the region ids, parallel to the run's regions.
+        labels: `regions`: their labels, parallel ("" = none).
+    """
+    import json
+
+    from wzrd.islands import compact_run
+
+    root = project.project_dir()
+    if step in ("surface", "segmentation"):
+        folder = root / (project.SURFACES if step == "surface" else project.SEGMENTATION)
+
+        def run() -> int:
+            keep = _pinned_paths()
+            if not any(p.is_relative_to(folder.resolve()) for p in keep):
+                return 0  # nothing locked in here: keep the trials rather than empty the folder
+            return _trash_files(_unpinned_in(folder, keep))
+
+        return {"trashed": await asyncio.to_thread(run)}
+
+    if not regions_dir:
+        raise ToolError("step='regions' needs regions_dir (the run the pack was built from)")
+    scene = root / "scene.json"
+    pack_rel = json.loads(scene.read_text()).get("pack") if scene.is_file() else None
+    pack_dir = (root / pack_rel).resolve() if pack_rel else None
+    if not pack_dir or not (pack_dir / "pack.json").is_file():
+        raise ToolError("scene.json names no pack: build first")
+    src = Path(regions_dir).expanduser().resolve()
+    regions_root = (root / project.REGIONS).resolve()
+    if not src.is_relative_to(regions_root) or not (src / "islands.json").is_file():
+        raise ToolError(f"{regions_dir} is not a regions run of this show")
+
+    def run() -> dict:
+        dest = regions_root / pack_dir.name
+        tmp = regions_root / f".{pack_dir.name}.tidy"
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        entries = compact_run(src, tmp, ids, labels)
+        auto = regions_root / "auto"
+        stale = [f for f in _unpinned_in(regions_root, _pinned_paths())
+                 if not (f.is_relative_to(auto) and f.name.startswith(f"{pack_dir.name}_"))]
+        packs_root = (root / project.PACKS).resolve()
+        if pack_dir.is_relative_to(packs_root):
+            stale += [f for f in _unpinned_in(packs_root, set()) if not f.resolve().is_relative_to(pack_dir)]
+        trashed = _trash_files(stale)
+        if dest.exists():  # only hidden files can be left in it
+            shutil.rmtree(dest)
+        tmp.rename(dest)
+        return {"trashed": trashed, "entries": entries, "dest": dest}
+
+    out = await asyncio.to_thread(run)
+    entries = out["entries"]
+    return {**_published_regions(entries, out["dest"]), "trashed": out["trashed"],
+            "ids": [e.get("id", "") for e in entries], "labels": [e.get("label", "") for e in entries]}
+
+
 @tool(title="Load saved regions", tags={"regions"}, project_arg=True, app_only=True)
 async def load_pack_regions(segmentation: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
     """The regions of the show's current pack as a new run in regions/, ready for edit_regions and build_pack. The pack itself isn't touched.
@@ -351,6 +531,8 @@ def _published_regions(regions: list[dict], out: Path) -> dict:
             entry["region_crop_mask"] = str(out / r["crop_filename"])
         if "surface_filename" in r:
             entry["region_surface_image"] = str(out / r["surface_filename"])
+        if "was" in r:
+            entry["was"] = str(out / r["was"])
         published.append(entry)
     metadata_file = out / "islands.json"
     return {
@@ -363,25 +545,30 @@ def _published_regions(regions: list[dict], out: Path) -> dict:
 @tool(title="Edit color regions", tags={"regions"}, project_arg=True, app_only=True)
 async def edit_regions(
     regions_dir: str,
-    op: Literal["merge", "fill_holes", "split", "remove", "restore"],
+    op: Literal["merge", "fill_holes", "split", "remove", "restore", "assign"],
     masks: list[str],
     surface_image: Optional[str] = None,
     seal_gap: int = 0,
     max_hole_fraction: Optional[float] = None,
+    points: Optional[list[list[int]]] = None,
+    color: Optional[str] = None,
     ctx: Optional[Context] = None,
 ) -> dict:
     """Fix the regions of one extract_color_regions run by hand. Returns the run's regions, as that tool does, plus `changed`.
 
-    An edited region gets new files with its box and crops redone; old files
-    stay in the run, so `restore` can undo any edit.
+    An edited region gets new files with its box and crops redone, and names
+    the mask it came from in `was`; old files stay in the run, so `restore`
+    can undo any edit.
 
     Args:
         regions_dir: The run's folder (`regions_dir` from extract_color_regions).
-        op: `merge` (masks = target, then the regions it takes in), `fill_holes` (one mask; see seal_gap, max_hole_fraction), `split` (one mask, into its disconnected pieces, biggest first, in its place), `remove` (the masks to drop), `restore` (all the masks of an earlier state, in order).
+        op: `merge` (masks = target, then the regions it takes in), `fill_holes` (one mask; see seal_gap, max_hole_fraction), `split` (one mask, into its disconnected pieces, biggest first, in its place), `remove` (the masks to drop), `restore` (all the masks of an earlier state, in order), `assign` (masks = the target, or none for a new region in `color` at the end: the pieces under `points` move into it; see region_pieces).
         masks: Region mask paths of this run.
         surface_image: The surface to recut the edited regions' surface crops from.
         seal_gap: `fill_holes`: first close cracks up to this many pixels wide, so a hole leaking through one counts.
         max_hole_fraction: `fill_holes`: leave holes bigger than this share of the canvas open.
+        points: `assign`: [x, y] canvas pixels, one inside each piece to move (a piece's `seed`).
+        color: `assign` to a new region: its colour, `#rrggbb`.
     """
     from wzrd.islands import edit_regions as _edit_regions
 
@@ -390,9 +577,37 @@ async def edit_regions(
     if size and surface:
         _check_canvas_image(surface, size, "surface_image")
     regions, changed = await asyncio.to_thread(
-        _edit_regions, regions_dir, op, masks, surface=surface, seal_gap=seal_gap, max_hole_fraction=max_hole_fraction
+        _edit_regions, regions_dir, op, masks, surface=surface, seal_gap=seal_gap, max_hole_fraction=max_hole_fraction,
+        points=[(int(x), int(y)) for x, y in points or []], color=color,
     )
     return {**_published_regions(regions, Path(regions_dir)), "changed": changed}
+
+
+@tool(title="Pieces of color regions", tags={"regions"}, read_only=True, project_arg=True, app_only=True)
+async def region_pieces(regions_dir: str, ctx: Optional[Context] = None) -> dict:
+    """Every piece of a run, for picking by click: each disconnected blob of each region, plus colour on the map no region holds (`region` null). Writes nothing.
+
+    Returns `width`, `height`, `blobs` (`{region: mask path | null, area_fraction, box: [x, y, w, h], seed: [x, y]}`) and `labels`: the canvas as little-endian uint32 (0 = nothing, k = blobs[k - 1]), zlib-deflated, base64.
+
+    Args:
+        regions_dir: The run's folder (`regions_dir` from extract_color_regions).
+    """
+    import zlib
+
+    from wzrd.islands import region_blobs
+
+    labels, blobs = await asyncio.to_thread(region_blobs, regions_dir)
+    out = Path(regions_dir)
+    for b in blobs:
+        if b["region"]:
+            b["region"] = str(out / b["region"])
+    packed = await asyncio.to_thread(lambda: zlib.compress(labels.astype("<u4").tobytes(), 6))
+    return {
+        "width": int(labels.shape[1]),
+        "height": int(labels.shape[0]),
+        "blobs": blobs,
+        "labels": base64.b64encode(packed).decode(),
+    }
 
 
 @tool(title="Preview a hole fill", tags={"regions"}, read_only=True, project_arg=True, app_only=True)

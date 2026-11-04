@@ -47,7 +47,7 @@ export function TopBar() {
     <header className="relative flex items-center gap-2 xl:gap-3 h-12 px-3 bg-panel border-b border-line shrink-0 min-w-0">
       {/* The room's colour, visible from anywhere: cool on the draft, red where
           your hands reach the wall (Live, and Align's warp + test patterns). */}
-      <div className={'absolute inset-x-0 top-0 h-[2px] ' + (route === 'design' ? 'bg-design' : route === 'live' || route === 'align' ? 'bg-live' : 'bg-line2')} />
+      <div className={'absolute inset-x-0 top-0 h-px ' + (route === 'design' ? 'bg-design/40' : route === 'live' || route === 'align' ? 'bg-live/40' : 'bg-line2')} />
       <img src="/wzrd-logo.svg" alt="WZRD" draggable={false} className="block h-5 xl:h-6 w-auto mr-1 shrink-0 select-none" />
       <ProjectMenu />
       <nav className="flex items-center gap-0.5 rounded-lg bg-bg border border-line p-[3px] shrink-0">
@@ -366,9 +366,8 @@ export function HelpOverlay() {
   if (!show) return null;
   const rows: [string, string][] = [
     ['D / L', 'Design room / Live room'],
-    ['T', 'TAKE — fade the wall to the draft (on the bar)'],
-    ['⇧T', 'CUT — instant take'],
-    ['P', 'PULL — copy the wall back into the draft'],
+    ['T', 'TAKE — fade the wall to the draft (on the bar) · Design only: Live plays everything now'],
+    ['P', 'PULL — copy the wall back into the draft · Design only'],
     ['B', 'Blackout / restore'],
     ['F (hold)', 'Flash — full blast while held'],
     ['Z', 'Freeze all motion / thaw'],
@@ -382,6 +381,10 @@ export function HelpOverlay() {
     ['⌘0 ⌘1 ⌘2', 'Studio · Design · Live'],
     ['⌘3 ⌘4', 'Align · Debug (in the ⚙ menu)'],
     ['⌘S', 'Save the draft (bakes dial pins into scene.json)'],
+    ['⇧/⌘-click', 'Deck clips: add to / remove from the selection'],
+    ['⌘A', 'Select every clip in the deck (after a click on the deck)'],
+    ['⌘C ⌘X ⌘V', 'Copy / cut / paste clips (into any deck, after the last clicked one)'],
+    ['⌘⌫', 'Remove the selected clips from the deck (Undo in the toast)'],
   ];
   return (
     <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center animate-in" onClick={() => setShow(false)}>

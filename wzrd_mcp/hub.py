@@ -452,6 +452,68 @@ async def _clips_smooth(request, body):
     return {"clip": str(clip), "action": "running", "job": json.loads(res.content[0].text).get("job")}
 
 
+@api("/api/surface/alignment", ("GET", "POST"))
+async def _surface_alignment(request, body):
+    """GET: the alignment maps the wizard offers (`wzrd.align_aids.catalog`).
+    POST, show setup's "Lock in this crop": start the projector-alignment clip for
+    the locked crop {image, out, maps?}. Replies {clip, job} at once; the deck slot
+    points at `clip` and lights up when the job lands it. Earlier runs'
+    alignment clips beside it go to the trash: ~100 MB each, and only the
+    locked crop's lines up with the wall."""
+    if request.method == "GET":
+        from wzrd.align_aids import catalog
+
+        return {"maps": catalog()}
+    out = str(Path(body["out"]).resolve())
+    stale = [str(p) for p in Path(out).parent.glob("*_alignment.mov") if str(p) != out]
+    if stale:
+        await _thread(library.delete, stale, False)
+    running = [j["job"] for j in jobs.recent(200, "running") if j["tool"] == "alignment_clip" and j["args"].get("out") == out]
+    if running:
+        return {"clip": out, "job": running[0]}
+    t = await mcp.local_provider.get_tool("alignment_clip")
+    token = jobs.current_by.set("app")
+    try:
+        args = {"image": body["image"], "out": out, "wait": False}
+        if body.get("maps"):
+            args["maps"] = list(body["maps"])
+        res = await t.run(args)
+    finally:
+        jobs.current_by.reset(token)
+    return {"clip": out, "job": json.loads(res.content[0].text).get("job")}
+
+
+PREVIEW_KEEP = 12  # crops whose alignment previews stay cached
+
+
+def _alignment_previews(lit: str, dark: Optional[str]) -> dict:
+    """The map previews of a crop, simulated on its wall, cached by the crops'
+    paths + mtimes under the library's `.wzrd/align_previews/` (newest
+    `PREVIEW_KEEP` kept)."""
+    import hashlib
+    import shutil
+
+    from wzrd.align_aids import MAPS, simulate_previews
+
+    files = [Path(p).resolve() for p in (lit, dark) if p]
+    key = hashlib.sha1("|".join(f"{f}:{f.stat().st_mtime_ns}" for f in files).encode()).hexdigest()[:16]
+    home = library.wzrd_dir() / "align_previews"
+    out = home / key
+    paths = {m: out / f"{m}.jpg" for m in MAPS}
+    if not all(p.exists() for p in paths.values()):
+        paths = simulate_previews(files[0], out, files[1] if len(files) > 1 else None)
+        for old in sorted((d for d in home.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime)[:-PREVIEW_KEEP]:
+            shutil.rmtree(old, ignore_errors=True)
+    return {"maps": [{"id": m, "path": str(p)} for m, p in paths.items()]}
+
+
+@api("/api/surface/alignment/previews", ("POST",))
+async def _surface_alignment_previews(request, body):
+    """Show setup's map picker: each alignment map of the crop {lit, dark?} as the
+    wall model predicts it on the facade. A few seconds the first time, cached after."""
+    return await _thread(_alignment_previews, body["lit"], body.get("dark"))
+
+
 @api("/api/jobs/item")
 async def _job(request, body):
     return jobs.get(_q(request, "job") or "")

@@ -70,9 +70,16 @@ def test_subtract():
     assert light[190:230, 20:300].max() == 0, "the untouched wall goes black"
 
     glow_of = lambda arr: arr[80:160, 180:260].astype(float)  # noqa: E731
-    masked = glow_of(subtract_background(render, wall, color_correction=False)[0])
-    additive = glow_of(subtract_background(render, wall, color_correction=False, mode="additive")[0])
+    masked = glow_of(subtract_background(render, wall, color_correction=False, separation=0)[0])
+    additive = glow_of(subtract_background(render, wall, color_correction=False, mode="additive", separation=0)[0])
     assert additive.std() < masked.std() / 2, f"additive sends flat light, not the wall's texture: {additive.std()} vs {masked.std()}"
+
+    # Separation: the glow is lit wall, so it goes out texture-free and held under the subject.
+    sep, _, info = subtract_background(render, wall, color_correction=False, separation=1)
+    assert glow_of(sep).std() < masked.std() / 2, f"cast light carries the wall's texture: {glow_of(sep).std()}"
+    assert sep[80:100, 60:80].mean() > 200, "the subject stays sharp and bright"
+    assert glow_of(sep).mean() < sep[80:100, 60:80].mean() * 0.8, "cast light stays under the subject"
+    assert info["figure_level"] is not None, info
 
 
 def test_wall_model():
@@ -327,6 +334,33 @@ def test_region_edits():
     else:
         raise AssertionError("removing every region should refuse")
 
+    # Pieces: every blob of every region is clickable; assign moves the one under a point.
+    labels, blobs = islands.region_blobs(run)
+    assert labels.shape == (100, 200) and all(b["region"] in start for b in blobs), blobs
+    for b in blobs:
+        x, y = b["seed"]
+        assert blobs[labels[y, x] - 1] is b, "a piece's seed lies inside it"
+    island_seed = next(b["seed"] for b in blobs if b["region"] == start[2])
+    moved, changed = islands.edit_regions(run, "assign", [start[0]], points=[island_seed])
+    assert changed and len(moved) == 2, "the island's region empties into the wall and goes"
+    assert moved[0]["was"] == start[0] and moved[1]["region_mask"] == start[1]
+    grown = cv2.imread(os.path.join(run, moved[0]["region_mask"]), cv2.IMREAD_GRAYSCALE) > 127
+    assert grown[island_seed[1], island_seed[0]] and grown.sum() >= (wall > 0).sum()
+    fresh, changed = islands.edit_regions(run, "assign", [], points=[island_seed], color="#123456")
+    assert changed and len(fresh) == 3 and fresh[2]["color"] == "#123456" and "was" not in fresh[2], "a new region at the end"
+    same, changed = islands.edit_regions(run, "assign", [fresh[2]["region_mask"]], points=[island_seed])
+    assert not changed, "a piece already in the target: nothing to do"
+    # Freed by a remove, the island is colour on the map in no region: still a piece.
+    cv2.imwrite(os.path.join(run, "quantized.webp"), np.dstack([np.maximum(np.maximum(wall, neighbour), island)] * 3))
+    islands.edit_regions(run, "restore", start)
+    islands.edit_regions(run, "remove", [start[2]])
+    _, blobs = islands.region_blobs(run)
+    grey = [b for b in blobs if b["region"] is None]
+    assert len(grey) == 1, grey
+    adopted, changed = islands.edit_regions(run, "assign", [], points=[grey[0]["seed"]], color="#abcdef")
+    assert changed and adopted[-1]["color"] == "#abcdef", "a piece in no region becomes a new one"
+    islands.edit_regions(run, "restore", start)
+
     # A built pack comes back as a run that edits and rebuilds like a fresh one.
     from wzrd.pack import build_pack
 
@@ -349,6 +383,15 @@ def test_region_edits():
     assert back[1]["color"] == f"#{islands.PACK_FALLBACK_COLORS[1]}", "black under a mask falls back to the palette"
     merged_back, changed = islands.edit_regions(back_dir, "merge", [back[0]["region_mask"], back[2]["region_mask"]])
     assert changed and len(merged_back) == 2, "a saved run takes hand edits"
+    # A build's tidy: only the current regions' files, renumbered, ids on them, still editable.
+    compact_dir = os.path.join(out_dir, "compact_run")
+    shutil.rmtree(compact_dir, ignore_errors=True)
+    compact = islands.compact_run(back_dir, compact_dir, ["a", "b"], ["Wall", ""])
+    assert [e["id"] for e in compact] == ["a", "b"] and compact[0]["label"] == "Wall" and "label" not in compact[1]
+    assert len([f for f in os.listdir(compact_dir) if f.startswith("region_mask_")]) == 2, os.listdir(compact_dir)
+    assert "retired" not in json.load(open(os.path.join(compact_dir, "islands.json")))
+    _, changed = islands.edit_regions(compact_dir, "merge", [compact[0]["region_mask"], compact[1]["region_mask"]])
+    assert changed, "a tidied run takes hand edits"
 
     # A rebuilt pack: the show's scene and design draft follow it, unless a
     # layer targets an id it lost (the engine would refuse that scene at boot).
@@ -1659,6 +1702,17 @@ def _show_setup():
             library.set_selection({"project": show})
             r = json.loads((await c.call_tool("show_info", {})).content[0].text)
             assert r["canvas"] and r["assets"]["photo_lit"]["exists"] and r["regions"] == [], r
+            # lock-in tidy: surfaces/ keeps the pinned run (and a deck's clip), the other trial goes to the trash
+            keep = ("surface_lit", "surface", "surface_ambient")
+            for k in keep:
+                assets.pin(k, res[k], name=show)
+            deck_clip = Path(res["surface_lit"]).with_name("deck_clip.mov")
+            deck_clip.write_bytes(b"")
+            (project.project_dir(show) / "decks.json").write_text(json.dumps({"decks": [{"rows": {"_canvas": [{"path": str(deck_clip)}]}}]}))
+            assert (await call("tidy_setup", {"step": "surface"}))["trashed"] == 2  # res2's lit + surface
+            left = sorted(p.name for p in (project.project_dir(show) / "surfaces").iterdir())
+            assert left == sorted([*(Path(res[k]).name for k in keep), deck_clip.name]), left
+            library.trash_flush()
 
     try:
         asyncio.run(run())

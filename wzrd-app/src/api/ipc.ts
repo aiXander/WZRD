@@ -281,6 +281,25 @@ export const transportSet = (opts: { bpm?: number; resync?: boolean; sync?: bool
     sync: opts.sync ?? false,
     leg: opts.leg ?? null,
   });
+/** Where one layer's clip is on a leg (`clip.transport`). Times in clip seconds; `in`/`out` are trim fractions. */
+export type ClipTransportState = {
+  position_s: number;
+  duration_s: number;
+  fps: number;
+  frames: number;
+  rate: number;
+  paused: boolean;
+  in: number;
+  out: number;
+  bounce: boolean;
+};
+/**
+ * Pause / resume / seek one layer's clip on a leg, then read where it is.
+ * Runtime only (the scene keeps no pause); a pause survives edits and TAKE.
+ * `pause` applies before `seek` (clip seconds). No args = just read.
+ */
+export const clipTransport = (layer: string, leg: LegName, opts: { pause?: boolean; seek?: number } = {}) =>
+  invoke<ClipTransportState>('clip_transport', { layer, leg, pause: opts.pause ?? null, seek: opts.seek ?? null });
 /** One leg's knob values + override table (incl. `@opacity`/`@mute`/`@solo`). */
 export const paramList = (leg: LegName) =>
   invoke<{
@@ -371,6 +390,9 @@ export const feedParamSet = (feed: string, layer: string, param: string, value: 
 /** Route or re-route one scalar on the wall (number or driver object), no rebuild. */
 export const liveSetParam = (layer: string, param: string, value: unknown) =>
   invoke<unknown>('live_set_param', { layer, param, value });
+/** The Live room's scene edit, straight onto the wall (no TAKE). Rejects with
+ *  `needs_probe: …` when the scene needs a shader the draft hasn't tested. */
+export const liveLoad = (json: string) => invoke<unknown>('live_load', { json });
 /**
  * §5.4 masters — brightness | speed | saturation | audioListen.
  * §5.6: per-leg; the deck toggle picks which leg your faders drive.

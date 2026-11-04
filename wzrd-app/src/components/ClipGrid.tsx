@@ -5,9 +5,11 @@
 // (+ Unassigned) — whose slots are the active deck's clips, library files
 // referenced in place.
 //
-// A row is a radio group: a target plays at most one clip on DESIGN. Click
+// A row is a radio group: a target plays at most one clip per leg. Click
 // an idle slot = play it there (state/clips.ts::playSlot → sceneCommit);
-// click the playing slot again, or the row's ■ slot, = stop. TAKE as usual.
+// click the playing slot again, or the row's ■ slot, = stop. In Design that is
+// the draft (TAKE sends it); in Live it is the wall, at once — no TAKE there,
+// and no DESIGN marks either.
 // Rows are independent: a group's clip and a member's own clip add up.
 // DESIGN = design-colour ring, LIVE = red top bar. Drag a slot (or an
 // incoming render) onto a row / slot to file it there — a playing slot keeps
@@ -20,6 +22,11 @@
 // The slot shows "converting" until its file lands. Right-click a slot for the
 // clip's own settings (`ClipSettingsPanel.tsx`). A row's ✦ tile adds a generator:
 // a slot running a shader that makes its own picture, played like any clip.
+//
+// Like files in Finder: ⇧/⌘-click toggles a tile in the selection (without
+// playing it), ⌘A selects the deck, ⌘C/⌘X/⌘V copy, cut and paste (into any
+// deck), ⌘⌫ removes; dragging a selected tile moves the whole selection.
+// Rules + keys: state/decks.ts "selection + clipboard".
 //
 // Same tiles and row width in both show rooms, so a clip doesn't move between
 // them. Each room passes `header` for the row labels: Design's are its list of
@@ -34,20 +41,23 @@ import {
   UNASSIGNED,
   activeDeck,
   addGenerator,
+  anchorAt,
   addToDeck,
   createDeck,
   deleteDeck,
   duplicateGenerator,
   importFiles,
+  inGridOrder,
   loadDecks,
   moveDeck,
-  moveSlot,
+  moveSlots,
   relinkMissing,
   removeSlot,
   restoreToDeck,
   renameDeck,
   retryConversion,
   rowFor,
+  selectSlot,
   setActive,
   useDecks,
   useDecksLivePoll,
@@ -56,7 +66,7 @@ import {
 import { showName, useHub, useJobsFeed } from '../state/hub';
 import { getMask, useMaskVersion } from '../state/masks';
 import { displayName, useEffectLibrary, useEffectNames } from '../state/effectLibrary';
-import { groupTarget, hueForIndex, needsClip, prettify, regionName, targetGroup, targetName } from '../state/scene';
+import { CANVAS_TARGET, groupTarget, hueForIndex, needsClip, prettify, regionName, targetGroup, targetName } from '../state/scene';
 import { useStore } from '../state/store';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { useFileDrop, type DropPoint } from '../ui/media/useFileDrop';
@@ -80,7 +90,7 @@ function useSlotDrop(row: string, at?: number) {
     (paths) => {
       if (paths[0].startsWith(EFFECT_DRAG)) onEffect?.(row, paths[0].slice(EFFECT_DRAG.length), at);
       else if (incomingDrag) addToDeck([incomingDrag], row, at);
-      else moveSlot(paths[0], row, at);
+      else moveSlots(paths, row, at);
     },
     (paths) =>
       paths.filter((p) => (p.startsWith(EFFECT_DRAG) ? onEffect != null && row !== UNASSIGNED : !p.startsWith(DECK_DRAG) && !p.startsWith(EFFECT_GROUP_DRAG)))
@@ -132,7 +142,7 @@ function useConversions(): Record<string, Job> {
     const out: Record<string, Job> = {};
     // Newest first: the first job seen for a file is the one that counts.
     for (const j of jobs) {
-      const clip = j.tool === 'make_playable' ? j.args?.out : null;
+      const clip = j.tool === 'make_playable' || j.tool === 'alignment_clip' ? j.args?.out : null;
       if (typeof clip === 'string' && !out[clip]) out[clip] = j;
     }
     return out;
@@ -173,6 +183,7 @@ export function ClipGrid({
 
   const rows: Row[] = useMemo(
     () => [
+      { id: CANVAS_TARGET, label: 'Full frame', hue: null },
       ...(pack?.groups ?? []).map((g) => ({ id: groupTarget(g.id), label: prettify(g.id), hue: null, members: g.members })),
       ...(pack?.regions ?? []).map((r, i) => ({ id: r.id, label: regionName(pack, r.id), hue: hueForIndex(i) })),
       { id: UNASSIGNED, label: 'Unassigned', hue: null },
@@ -187,7 +198,7 @@ export function ClipGrid({
   const inDeck = new Set(Object.values(deck.rows).flatMap((ss) => ss.filter(Boolean).map((s) => s!.path)));
   return (
     <EffectDrop.Provider value={onEffectDrop ?? null}>
-    <div data-deck-grid="" className={'relative flex flex-col min-h-0 h-full' + (fileOverGrid ? ' ring-1 ring-inset ring-deck/50' : '')}>
+    <div data-deck-grid="" className={'relative flex flex-col min-h-0 h-full select-none' + (fileOverGrid ? ' ring-1 ring-inset ring-deck/50' : '')}>
       {fileOffRow && (
         <div className="absolute right-2 bottom-2 z-10 px-2 py-1 rounded-md bg-raised border border-line2 text-[10px] text-fg2 pointer-events-none">
           Drop on a row to aim it. Here, each file goes to the row it was made for, else Unassigned.
@@ -195,7 +206,7 @@ export function ClipGrid({
       )}
       <DeckTabs canDelete={canDeleteDecks} />
       <Incoming inDeck={inDeck} labelWidth={header.width} />
-      <div className="flex-1 min-h-0 overflow-auto">
+      <div data-drag-scroll className="flex-1 min-h-0 overflow-auto">
         {inDeck.size === 0 && (
           <div className="px-3 py-2 text-[11px] text-fg3 leading-snug">
             This deck is empty. Drop video files from Finder onto a row, add renders from Studio (“+ Deck”), drag one in from the incoming strip, or add a shader with a row’s ✦.
@@ -206,7 +217,9 @@ export function ClipGrid({
           if (row.id === UNASSIGNED && !slots.some(Boolean)) return null;
           // Regions list flat under the groups, so no region looks nested in the
           // group above it. Without groups there's nothing to tell apart.
-          const heading = !pack.groups?.length ? null : i === 0 ? 'Groups' : i === pack.groups.length ? 'Regions' : null;
+          // (Row 0 is Full frame, above both.)
+          const k = i - 1;
+          const heading = k < 0 || !pack.groups?.length ? null : k === 0 ? 'Groups' : k === pack.groups.length ? 'Regions' : null;
           return (
             <Fragment key={row.id}>
               {heading && (
@@ -444,7 +457,11 @@ function TargetRow({
   const playable = row.id !== UNASSIGNED;
   const { dropProps, hovering } = useSlotDrop(row.id);
   const fileHere = useDecks((s) => s.fileOver?.row === row.id);
-  const offDeck = [...new Set([...designClips, ...liveClips])].filter((p) => !slots.some((s) => s?.path === p));
+  // Live plays the wall: the draft's clips don't show, and a click toggles the wall's.
+  const wall = useStore((s) => s.route === 'live');
+  const draftShown = wall ? [] : designClips;
+  const mine = wall ? liveClips : designClips;
+  const offDeck = [...new Set([...draftShown, ...liveClips])].filter((p) => !slots.some((s) => s?.path === p));
   return (
     <div
       {...dropProps}
@@ -457,7 +474,7 @@ function TargetRow({
       {header.render(row, slots.filter(Boolean).length)}
       <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto py-0.5">
         {playable && (slots.some(Boolean) || designClips.length > 0 || liveClips.length > 0) ? (
-          <StopSlot target={row.id} playing={designClips.length > 0} liveOnly={designClips.length === 0 && liveClips.length > 0} />
+          <StopSlot target={row.id} wall={wall} playing={mine.length > 0} liveOnly={!wall && designClips.length === 0 && liveClips.length > 0} />
         ) : (
           <div className={'shrink-0  w-[44px]'} />
         )}
@@ -476,7 +493,9 @@ function TargetRow({
               at={i}
               target={playable ? row.id : null}
               missing={missing.has(s.path)}
-              onDesign={designClips.includes(s.path)}
+              wall={wall}
+              playing={mine.includes(s.path)}
+              onDesign={draftShown.includes(s.path)}
               onLive={liveClips.includes(s.path)}
             />
           ) : (
@@ -485,7 +504,7 @@ function TargetRow({
         )}
         <AddGenerator row={row.id} />
         {offDeck.map((path) => (
-          <OffDeckTile key={path} path={path} info={info[path]} target={row.id} onDesign={designClips.includes(path)} onLive={liveClips.includes(path)} />
+          <OffDeckTile key={path} path={path} info={info[path]} target={row.id} wall={wall} playing={mine.includes(path)} onDesign={draftShown.includes(path)} onLive={liveClips.includes(path)} />
         ))}
       </div>
     </div>
@@ -497,6 +516,7 @@ export function TargetGlyph({ row, pack, big }: { row: Row; pack: PackInfo | nul
   useMaskVersion();
   const size = big ? 'w-8 h-[18px]' : 'w-4 h-3';
   if (row.members) return <GroupChip members={row.members} pack={pack} className={size} />;
+  if (row.id === CANVAS_TARGET) return <span className={size + ' shrink-0 rounded-[2px] bg-fg2/70'} />;
   if (row.hue == null) return <span className={size + ' shrink-0 rounded-[2px] border border-dashed border-fg4'} />;
   const mask = getMask(row.id);
   return (
@@ -543,6 +563,8 @@ function EmptySlot({ row, at }: { row: string; at: number }) {
   return (
     <div
       {...dropProps}
+      onClick={() => anchorAt(row, at)}
+      title="⌘V pastes copied clips here"
       data-deck-slot={at}
       className={'shrink-0 rounded-md border border-dashed ' + (hovering || fileHere ? 'border-deck ' : 'border-line ') + 'w-[114px] h-[64px]'}
     />
@@ -558,6 +580,8 @@ function SlotTile({
   at,
   target,
   missing,
+  wall,
+  playing,
   onDesign,
   onLive,
 }: {
@@ -569,12 +593,17 @@ function SlotTile({
   at: number;
   target: string | null;
   missing: boolean;
+  /** The Live room: clicks play on the wall. */
+  wall: boolean;
+  /** Plays on the room's leg: a click stops it. */
+  playing: boolean;
   onDesign: boolean;
   onLive: boolean;
 }) {
   const { dropProps, hovering } = useSlotDrop(row, at);
   const fileHere = useDecks((s) => s.fileOver?.row === row && s.fileOver?.at === at);
   const smoothing = useDecks((s) => s.smoothing[slot.path]);
+  const selected = useDecks((s) => s.selected.includes(slot.path));
   const pack = useStore((s) => s.pack);
   const toast = useStore((s) => s.toast);
   const tile = useRef<HTMLDivElement | null>(null);
@@ -613,10 +642,11 @@ function SlotTile({
     onDesign ? 'Playing on DESIGN — TAKE sends it to the wall' : onLive ? 'On the wall (LIVE)' : null,
     !target
       ? 'drag onto a region or group row to play it'
-      : onDesign
-      ? 'click: stop on DESIGN · drag: move'
-      : `click: play on this ${noun(target)} in DESIGN · drag: move`,
+      : playing
+      ? `click: stop ${wall ? 'on the wall' : 'on DESIGN'} · drag: move`
+      : `click: play on this ${noun(target)} ${wall ? 'on the wall, now' : 'in DESIGN'} · drag: move`,
     generator ? 'right-click: duplicate' : 'right-click: clip settings',
+    '⇧-click: select more · ⌘C/⌘X/⌘V copy, cut, paste · ⌘⌫ remove',
   ]
     .filter(Boolean)
     .join('\n');
@@ -630,16 +660,21 @@ function SlotTile({
       onPointerDown={(e) =>
         startPathDrag(e, () => {
           incomingDrag = null;
-          return { paths: [slot.path], thumb: info?.thumb ?? null };
+          // A selected tile carries the whole selection along.
+          const sel = useDecks.getState().selected;
+          return { paths: sel.length > 1 && sel.includes(slot.path) ? inGridOrder(sel) : [slot.path], thumb: info?.thumb ?? null };
         })
       }
-      onClick={() => {
+      onClick={(e) => {
+        // ⇧/⌘-click only selects: building a selection never changes what plays.
+        if (e.shiftKey || e.metaKey) return selectSlot(slot.path, row, at, true);
+        selectSlot(slot.path, row, at, false);
         if (effectGone) return toast(`${displayName(generator!)} is no longer in the library`, 'warn');
         if (converting) return toast('Still converting', 'info');
         if (failed) return void retryConversion(slot.source!);
         if (missing) return void relinkMissing();
         if (!target) return toast(`Drag this ${generator ? 'generator' : 'clip'} onto a region or group row first`, 'warn');
-        if (onDesign) stopSlot(target, slot.path);
+        if (playing) stopSlot(target, slot.path);
         else playSlot(slot, target);
       }}
       onContextMenu={(e) => {
@@ -648,7 +683,7 @@ function SlotTile({
         else setSettingsOpen(true);
       }}
       title={title}
-      aria-pressed={onDesign}
+      aria-pressed={playing}
       className={
         'group relative shrink-0 rounded-md overflow-hidden border-2 bg-black cursor-pointer ' +
         'w-[114px] h-[64px]' +
@@ -685,6 +720,7 @@ function SlotTile({
           {failed ? '⚠ failed' : 'converting…'}
         </div>
       )}
+      {selected && <span className="absolute inset-0 rounded-[4px] ring-[3px] ring-inset ring-white bg-white/20 pointer-events-none" />}
       {smoothing != null && (
         <span className="absolute bottom-[3px] right-[3px] num text-[8px] font-bold px-1 rounded-sm bg-black/70 text-fg2 animate-pulse">smoothing {smoothing}×</span>
       )}
@@ -706,13 +742,12 @@ function SlotTile({
       <button
         onClick={(e) => {
           e.stopPropagation();
-          removeSlot(slot.path);
-          if (onLive) toast(`${name} is still on the wall: it stays as an OFF DECK tile until the next TAKE. Click that tile to put it back.`, 'info');
+          void removeSlot(slot.path);
         }}
         className="absolute top-0 right-0 w-4 h-4 text-[10px] leading-none bg-black/70 text-fg3 hidden group-hover:block hover:text-bad"
         title={
           (generator ? 'Remove from this deck (the shader stays under Generators; these dials go with the slot)' : 'Remove from this deck (the file stays in the library)') +
-          (onLive ? '\nIt is on the wall (LIVE): it keeps playing there as an OFF DECK tile until the next TAKE' : '')
+          (onLive && !wall ? '\nIt is on the wall (LIVE): it keeps playing there as an OFF DECK tile until the next TAKE' : onLive ? '\nIt keeps playing on the wall as an OFF DECK tile until you stop it' : '')
         }
       >
         ✕
@@ -736,9 +771,26 @@ const noun = (target: string) => (targetGroup(target) != null ? 'group' : 'regio
 
 /** Something this row plays that no tile of this deck shows: its layer moved here
  *  with its clip, the deck tab changed under it, or its slot was removed while it was
- *  live. After the row's slots, so the slot columns hold still. Click stops it on
- *  DESIGN, like its tile would; one only the wall plays goes back on the deck. */
-function OffDeckTile({ path, info, target, onDesign, onLive }: { path: string; info?: SlotInfo; target: string; onDesign: boolean; onLive: boolean }) {
+ *  live. After the row's slots, so the slot columns hold still. Click stops it on the
+ *  room's leg, like its tile would; in Design one only the wall plays goes back on
+ *  the deck. */
+function OffDeckTile({
+  path,
+  info,
+  target,
+  wall,
+  playing,
+  onDesign,
+  onLive,
+}: {
+  path: string;
+  info?: SlotInfo;
+  target: string;
+  wall: boolean;
+  playing: boolean;
+  onDesign: boolean;
+  onLive: boolean;
+}) {
   const design = useStore((s) => s.sceneJson);
   const live = useStore((s) => s.liveSceneJson);
   const generator = useMemo(() => (isGeneratorPath(path) ? generatorEffect(design, path) ?? generatorEffect(live, path) : null), [path, design, live]);
@@ -749,10 +801,12 @@ function OffDeckTile({ path, info, target, onDesign, onLive }: { path: string; i
   return (
     <button
       data-deck-offdeck={path}
-      onClick={() => (onDesign ? stopSlot(target, path) : void restoreToDeck(path, target))}
+      onClick={() => (playing ? stopSlot(target, path) : void restoreToDeck(path, target))}
       title={
         `${name}\nNot in this deck, but this ${noun(target)} plays it` +
-        (onDesign
+        (wall
+          ? ' on the wall — click to stop it'
+          : onDesign
           ? ' on DESIGN — click to stop it (TAKE to stop it on the wall too)'
           : ' on the wall. It disappears at the next TAKE.\nClick to put it back on this deck (the wall is not touched)')
       }
@@ -777,13 +831,15 @@ function OffDeckTile({ path, info, target, onDesign, onLive }: { path: string; i
 }
 
 /** The row's "nothing" choice — the radio group's off position. */
-function StopSlot({ target, playing, liveOnly }: { target: string; playing: boolean; liveOnly: boolean }) {
+function StopSlot({ target, wall, playing, liveOnly }: { target: string; wall: boolean; playing: boolean; liveOnly: boolean }) {
   return (
     <button
       onClick={() => playing && stopSlot(target)}
       aria-pressed={!playing}
       title={
-        playing
+        playing && wall
+          ? `Stop this ${noun(target)}’s clip on the wall`
+          : playing
           ? `Stop this ${noun(target)}’s clip on DESIGN (TAKE to stop it on the wall too)`
           : liveOnly
           ? 'Nothing plays here on DESIGN — the wall still shows a clip until TAKE'

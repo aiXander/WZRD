@@ -236,6 +236,49 @@ pub async fn decks_write(state: State<'_, AppState>, doc: Value, base_mtime_ms: 
         .map_err(|e| e.to_string())?
 }
 
+/// File `slot` first on `row` of deck `deck` (else "Main", else the active
+/// one) in the show at `scene_dir`, which needn't be the open show: show
+/// setup files the projector-alignment clip this way. Slots on that row whose
+/// path ends in `replace_suffix` go (the previous run's clip); the slot itself
+/// is never duplicated.
+pub fn place_in(scene_dir: &Path, deck: Option<&str>, row: &str, slot: &Value, replace_suffix: Option<&str>) -> Result<Value, String> {
+    let path = slot["path"].as_str().ok_or("deck_place: the slot needs a path")?.to_string();
+    for attempt in 0..2 {
+        let read = read_in(scene_dir)?;
+        let mut doc = read["doc"].clone();
+        let base = read["mtime_ms"].as_u64();
+        let active = doc["active"].as_str().unwrap_or_default().to_string();
+        let decks = doc["decks"].as_array_mut().ok_or("decks: `decks` must be an array")?;
+        let i = [deck.unwrap_or("Main"), "Main", active.as_str()]
+            .iter()
+            .find_map(|n| decks.iter().position(|d| d["name"] == *n))
+            .unwrap_or(0);
+        let rows = decks
+            .get_mut(i)
+            .and_then(|d| d["rows"].as_object_mut())
+            .ok_or("decks: no deck to file into")?;
+        let slots = rows.entry(row.to_string()).or_insert_with(|| json!([]));
+        let list = slots.as_array_mut().ok_or("decks: a row must be an array")?;
+        list.retain(|s| {
+            let p = s["path"].as_str().unwrap_or_default();
+            p != path && !replace_suffix.is_some_and(|suf| p.ends_with(suf))
+        });
+        list.insert(0, slot.clone());
+        match write_in(scene_dir, &doc, base) {
+            Err(e) if e == "changed" && attempt == 0 => continue,
+            r => return r,
+        }
+    }
+    Err("changed".into())
+}
+
+#[tauri::command]
+pub async fn deck_place(dir: String, deck: Option<String>, row: String, slot: Value, replace_suffix: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || place_in(Path::new(&dir), deck.as_deref(), &row, &slot, replace_suffix.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// A deck slot for each path (render id + fingerprint) — what the webview
 /// stores when it adds library files to a deck.
 #[tauri::command]
@@ -263,6 +306,13 @@ pub fn devport_dispatch(cmd: &str, a: &Value, state: &AppState) -> Option<Result
     Some(match cmd {
         "decks_read" => read_in(&dir()),
         "decks_write" => write_in(&dir(), &a["doc"], a.get("baseMtimeMs").and_then(Value::as_u64)),
+        "deck_place" => place_in(
+            Path::new(a["dir"].as_str().unwrap_or_default()),
+            a["deck"].as_str(),
+            a["row"].as_str().unwrap_or_default(),
+            &a["slot"],
+            a["replaceSuffix"].as_str(),
+        ),
         "deck_slots" => Ok(Value::Array(
             a["paths"]
                 .as_array()

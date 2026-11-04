@@ -36,6 +36,11 @@
 :root[data-deck='live'] {
   --deck: var(--live);
 }
+/* Show setup touches neither leg: it, and every popover it opens (portalled
+ * to <body>), stays neutral. Set by SetupWizard while it's open. */
+:root[data-neutral] {
+  --deck: 205 211 224;
+}
 
 html,
 body,

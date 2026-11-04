@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { estimateRender, startRender, type Estimate } from '../../api/hub';
-import { fillPrompt, listPrompts, pinAsset, savePrompt, type Prompt, type ProjectInfo } from '../../api/project';
+import { fillPrompt, listPrompts, pinAsset, savePrompt, tidySetup, type Prompt, type ProjectInfo } from '../../api/project';
 import { refreshJobs } from '../../state/hub';
 import { refreshProjectInfo } from '../../state/projectAssets';
 import { nextSetupStep, patchRegions, patchSeg, segDraft, useSetup } from '../../state/setup';
@@ -119,6 +119,8 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
       // Regions extracted from the old map no longer apply.
       patchRegions(project, { segmentation: null, result: null, resultKey: null, built: null, newMap: true });
     }
+    // Only the locked-in map stays in segmentation/: the other results go to the trash.
+    await tidySetup(project, 'segmentation');
     nextSetupStep();
   };
 

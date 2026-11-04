@@ -358,7 +358,7 @@ def _fmt_param(value: Any) -> str:
 
 def _resolve_selector(select: dict, pack: dict) -> list[str]:
     regions = pack.get("regions", [])
-    if select.get("all"):
+    if select.get("all") or select.get("canvas"):  # canvas: the whole frame, so every region and more
         return [r["id"] for r in regions]
     if select.get("region"):
         return [select["region"]] if any(r["id"] == select["region"] for r in regions) else []

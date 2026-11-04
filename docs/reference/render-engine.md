@@ -437,6 +437,8 @@ effect input of type `image` takes an object, never a driver:
   behaves like a clip's end. Measure against the whole clip instead and every
   seam reads as stale, which unbinds the clip and blinks it transparent
   (`a_window_seam_does_not_read_as_stale`). A trim or fit edit keeps the stream.
+  The operator's pause / scrub (`clip.transport`, §3) sits on top: a paused
+  clip's raw playhead is frozen instead of computed from the clock.
   `restart` only sets the offset of a clip that has no predecessor, so a rebuild
   or TAKE never restarts it.
 - **Clip continuity (2026-10-12) — no edit restarts a playing clip.**
@@ -468,6 +470,8 @@ no RNG state — so runs are deterministic and the §2.6 design leg
 picks the same region its promote will. Strictness: `random_each` without
 `rate`, `random_static` with `rate`, and selectors setting more or fewer
 than one of `all`/`id`/`group` are all load errors.
+
+**`canvas` selector (2026-11-03).** `{ "canvas": true }` is the whole frame with no region mask: one pass, unscissored, through the chain stage's 1×1 white mask (`gpu::canvas_bind_group`), identity = the full frame (`compositor::canvas_surface`), `z = i32::MAX`, skipped by feather bakes. It resolves to a stand-in member (slice 0, so pass counts and probes need no special case; none with zero regions) and stands alone: with `all`/`region`/`group`/`pick`/`merge` it's a load error. Its deck row is `_canvas` (`deck_target`), the app's "Full frame" row, for calibration content like the alignment clip. Pinned by `a_canvas_layer_lights_the_whole_frame`.
 
 **`merge` selectors.** `"merge": true` (with `group` or `all`) makes the
 layer one surface, so a shader or clip spans the members instead of
@@ -625,6 +629,7 @@ Rules an edit must keep:
 | `scene.getState {leg?}` | inline | Last-good scene JSON. §5.6: `leg: "design"` (default — reads follow design) \| `"live"`. Reply carries `{epoch, rev}` so read-modify-write callers can CAS, plus `scene_dir` (what clip paths resolve against — the MCP lists `<scene_dir>/generated/*.mov` from it). |
 | `scene.load {json, base_rev?}` | queued | Parse + plan rebuild **on the design leg** (§2.6); new pipelines are probe-gated, so the reply can carry a `probe` report. `base_rev` (§2.7): rejected with "design moved to rev N … re-read and retry" when the design rev moved since the caller's read. On error the previous design plan keeps rendering; live is never touched. A clip that fails to open doesn't fail the load: the reply adds `warnings` (§2.1). Headless single-leg: applies to live as before. |
 | `scene.reload` | queued | Re-read from disk (same design-leg routing). |
+| `live.load {json}` | queued | The Live room's scene edit (a clip click): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink, a changed one fades over the clip-fade master); the wall's tempo is kept. Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every Live edit onto the draft. Two-leg only. No MCP verb. |
 | `live.setParam {layer, param, value}` | queued | The Live room's modulation editor: swap one scalar (a number or driver object) on the live plan in place (`PassPlan::set_scalar`), and in the live scene JSON so `scene.getState` and `pull` see it. No rebuild, so clips and frame time don't notice; the uniform slot is the same whatever drives it. Two-leg only. No MCP verb: the agent never touches live. |
 | `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the §5.4 crossfade-time master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
 | `pull` | queued | §2.6 — hard-copy live's scene back into design. Rejected mid-ramp; cancels a pending promote + any in-flight probe apply. |
@@ -649,6 +654,7 @@ Rules an edit must keep:
 | `param.set {layer, param, value, leg?}` | **inline** | §5.5 override form — pins any *scalar* param on a layer (const or driver output alike) in the target leg's override table; `value: null` clears. Same zero-rebuild property; survives plan rebuilds as long as a scalar param with that name exists (the carry-forward rule). |
 | `param.set {feed, layer, param, value}` | **inline** | §2.11. One layer inside the piece playing on a feed: a scalar (a stage's too, by its id), or `@opacity` / `@mute` on a layer. `value: null` clears. No leg, no sidecar. An unknown feed, layer or dial, or a feed with nothing playing, is an error. |
 | `param.list {leg?}` | inline | `{ sliders, overrides, leg }` — the target leg's knob values + override table (design default). |
+| `clip.transport {layer, leg?, pause?, seek?}` | queued | Pause / resume / seek the clip one layer plays on one leg (`leg` omitted = live), then report `{position_s, duration_s, fps, frames, rate, paused, in, out, bounce}`; no `pause`/`seek` = just read (the panel polls it at ~12 Hz while showing a clip). `pause` applies before `seek` (clip seconds, clamped into the trim). Runtime only, never in scene.json: `LayerImage::paused` freezes the raw playhead, and a rebuild or TAKE carries it with the position; binding another file drops it. A seek sets `LayerImage::seeking`, which keeps the old frame bound until the decoder lands, so a scrub never blinks the clip transparent. Errors when the layer plays no clip there (a still, a feed, missing). |
 | `transport.set {bpm?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
 | `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `crossfade` (engine-wide crossfade-time master in seconds, 0–30) and `clipFade` / `clipFadeMode` (engine-wide clip-fade master, seconds 0–30 / mode index, §2.4) — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
 | `master.list` | inline | Both legs' masters: `{ live: {...}, design: {...} }`. |

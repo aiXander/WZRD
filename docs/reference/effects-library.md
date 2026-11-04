@@ -51,7 +51,7 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (30)
+## Catalog (40)
 
 Every effect ends with a `gain` dial (0–2). "Audio" is the dial to put an
 `audio.*` driver on (with a `range`, render-engine.md §2.1). Defaults look
@@ -135,13 +135,56 @@ Why these, from how NPR and VJ practice treat footage:
   earlier passes; a wide 4-tap gradient stands in for it) and CMY plates (light
   adds, so plates are R/G/B).
 
+**Style lock** (10, own picker group) exists to give every AI clip of a show one house look,
+so Kling/Pika renders stop reading as generic AI gloss. Each takes over the clip's surface
+(marks, palette or material), or gives its light sources a treatment the render lacks.
+ms: composite GPU of one full 1376×768 layer via `render-core --still` on a loaded M2,
+where `filmGrade` read 2.5 (so about the 1080p numbers above × 2.5).
+
+| Effect | What it does | Audio dial | ms |
+|---|---|---|---|
+| `paletteLock` | every pixel snapped to 5 colours + black in Oklab (6 baked palettes + Custom); `hue` 0 = tone ramp, 1 = nearest colour; fixed dither screen between the two nearest | `hue` | 1.0 |
+| `fireflies` | particles born where the clip is bright: Rise (embers cool gold → red as they climb), Hover (blinking fireflies), Swarm; + jittered halo + torch flicker on the cast light | `sparks` | 2.9 |
+| `rays` | god rays: 14 taps march from each pixel, only over-`threshold` light scatters; Direction / Fan from point / Region centre; beams + drifting motes | `amount` | 3.1 |
+| `aura` | stepped, drawn halo round light sources (Steps or Rings), hue walks to `outer`; subject stays crisp | `spread` | 3.5 |
+| `ember` | the clip as smouldering charcoal: blackbody ramp, mid-tones glow only in Voronoi cracks, lumps breathe on their own phase | `heat` | 0.8 |
+| `neon` | 2–4 contour levels of a wide blur as tubes: white core, coloured sheath, floored halo, per-segment hum and local dropouts | `glow` | 3.5 |
+| `chalk` | blackboard chalk: two-blur outlines + up to 3 hatch families on a fixed screen, broken by tooth and dust | `hatch` | 3.1 |
+| `stipple` | one point per jittered cell, size from tone: Dots (pointillism), Stars (constellation), Strokes (dashes along contours) | `size` | 0.8 |
+| `crossStitch` | embroidery: one thread colour per cell, half stitch when dim, full X when bright, optional floss box | `coverage` | 0.7 |
+| `flowStrokes` | impasto brush strokes along the clip's structure, one flat colour each, two offset grids | `length` | 3.0 |
+
+- **Light accents read the clip, they don't track it.** `fireflies` Rise samples the light at
+  each particle's birth point *now*, so the plume follows a moving source with no history; a
+  source that leaves takes its plume with it. Real trails need feedback (below).
+- **Small-tap halos ghost.** 8–15 fixed taps round a bright source show as that many copies of
+  it. `fireflies`, `aura` and `rays` rotate their taps per pixel by a white-noise hash: a fine
+  static grain instead. A structured jitter (IGN) shows as a visible crosshatch on a wall.
+- **Roll highlights off by the brightest channel**, not per channel: a per-channel knee clips
+  red first on orange light and turns shafts yellow-green (`rays`'s `knee`).
+- `neon` and `flowStrokes` amplify boil (1.4–1.6× the source's) on noisy clips; raise `blur` /
+  lower `levels` (neon), or treat it as hand-made life. `chalk`'s `boil` > 0 re-rolls on purpose.
+- Flash rate (`check_flash`, 30 fps, lit kasbah clip): `fireflies`, `neon`, `aura` 0/s.
+
 **Surface** is one effect, `surfaceWarp`: the wall's own photo warped and projected
-back, so the wall seems to move. It needs no clip (below). Twelve warps (Bulge, Zoom,
-Swirl, Wobble, Wave, Ripple, Liquid, Melt, Slices, Blocks, Parallax, Shake) under one
+back, so the wall seems to move. It needs no clip (below). Eight warps (Wobble, Wave,
+Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 `play` signal (Auto, Loop, Beat, Audio, Hit, Manual; `band` picks low/mid/high). About
 1 ms GPU for a full 1080p canvas; `edges` + `lit_dark` up costs about 3.4× that (measured
 0.22 → 0.75 ms on one kasbah region). Audio needs no driver: `play` reads `state.*` itself.
 
+- **Warp numbers are stable.** Bulge (0), Zoom (1), Swirl (2), Melt (7) and Shake (11) were
+  cut 2026-11-04; their slots stay `null` in `ui.options` and the shader plays Liquid for
+  them, so a saved `warp` never changes meaning. A new warp takes the next free number.
+- **Wave is two opposed sines** (golden-ratio wavelengths). One travelling sine made the
+  whole texture read as sliding along `angle` (optical flow: a steady ~0.05 px/frame), though
+  it displaces only across it; two opposed ones cancel the drift (~0.003).
+- **Trip** mimics psychedelic "drifting": curl noise (divergence-free, so nothing pinches) on
+  domain-warped coordinates in three octaves (travel weighted to wavelength), patches
+  swelling (a noise gradient), and a rhythmic breath around the centre. The same recipe
+  real trip-replication shaders use. Slow `speed` (≈ 0.25/bar) suits it.
+- **Parallax has no depth model:** brightness stands in for depth. A real depth map is
+  one per surface photo (static), so it would be computed once at pack build, not live.
 - **One effect with a `warp` selector, not a warp filter + a base effect.** Chains
   don't exist yet (roadmap §5.15), and the operator wants everything in one place.
 - **`compensate` is what sells it.** A wall shows reflectance × light, and the lit crop
@@ -183,7 +226,12 @@ Swirl, Wobble, Wave, Ripple, Liquid, Melt, Slices, Blocks, Parallax, Shake) unde
 
 Not in the library because they need previous frames: Trails, Delay RGB,
 feedback looks, datamosh, slit-scan, temporal denoising. Those wait for feedback +
-`post` (roadmap §5.16, toolbox).
+`post` (roadmap §5.16, toolbox). **`library/prototypes/lightTrails/`** is one written against the planned
+`sample_feedback(uv)` (the app never loads that folder): light over a threshold drifts, cools
+gold → red and breaks into dust over `persist` seconds. `scripts/fx_video.py --feedback` runs it
+offscreen. What it taught the feedback design: the buffer is the layer's whole output, so the
+clip under the trail feeds back too and the lit wall smears with the drift unless only light
+over about half the threshold carries on; and fades need a per-frame `dt`.
 
 ## Authoring conventions (follow them for new effects)
 
@@ -229,7 +277,8 @@ Light model, cost table and tested code: skill `shader-craft`
   (`clips.ts::playSlot`) and the picker shows no "needs a clip". Pinned by
   `surface_default_binds_the_packs_photo`.
 - **A dial's `ui` blob is for the inspector, the engine never reads it:** `options`
-  (names for a mode dial, a dropdown instead of a fader), `section` (a heading above the
+  (names for a mode dial, a dropdown instead of a fader; indexed by value, a `null` entry
+  is a retired choice that keeps its number), `section` (a heading above the
   dial), `show_when` (`{"play": [3, 4]}`: only while that dial has one of those values),
   `needs: "both_photos"` (only when the pack has a lit crop and the scene sets no `image`).
   `curve` (a fader taper: value = min + span · position^curve; 2 is "slightly logarithmic", gives the
@@ -248,6 +297,10 @@ Light model, cost table and tested code: skill `shader-craft`
   20–400 BPM even at the worst dials (max 3.0/s; defaults max 2.5/s).
 
 ## Gates and how to re-run them
+
+**`scripts/fx_video.py`** is the same renderer over a real clip, frame by frame: a
+source | effect mp4, a 6-frame sheet, a full-size frame, and lit / floor / boil. Use it for
+anything that moves (particles, flicker, boil); stills hide all three.
 
 **`scripts/fx_still.py`** needs no engine, window or screen, so use it while
 writing an effect: it composes prelude + shader + main and renders one region

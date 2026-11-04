@@ -35,9 +35,12 @@ export const EFFECT_GROUP_DRAG = 'effect-group:';
 const targets = new Map<string, Target>();
 let seq = 0;
 const THRESHOLD = 5;
-/** A `[data-drag-scroll]` panel scrolls while the cursor is this close to its top or bottom. */
-const SCROLL_EDGE = 28;
-const SCROLL_SPEED = 9;
+/** A `[data-drag-scroll]` panel scrolls while the cursor is this close to its top or bottom,
+ *  faster the closer it gets (up to SCROLL_SPEED px a frame at the edge). Past the edge it keeps
+ *  scrolling at full speed, for up to SCROLL_OVERSHOOT px (a strip above it, the window edge). */
+const SCROLL_EDGE = 40;
+const SCROLL_SPEED = 16;
+const SCROLL_OVERSHOOT = 120;
 
 /** A drop zone for library paths. `accept` filters what it takes (nothing left = no hover, no drop).
  *  `onMove` follows the cursor while it hovers here, for a zone that drops at a position. */
@@ -112,6 +115,8 @@ export function startPathDrag(e: React.PointerEvent, payload: () => Payload) {
   let over: Target | null = null;
   let last: Point = { x: x0, y: y0 };
   let scrollFrame = 0;
+  /** The scroll panel the cursor was last inside: it keeps scrolling while the cursor overshoots its edge. */
+  let scrollPanel: HTMLElement | null = null;
   const hover = (t: Target | null) => {
     if (t === over) return;
     over?.setHover(false);
@@ -129,10 +134,18 @@ export function startPathDrag(e: React.PointerEvent, payload: () => Payload) {
   const autoScroll = () => {
     scrollFrame = 0;
     if (!drag) return;
-    const panel = document.elementFromPoint(last.x, last.y)?.closest<HTMLElement>('[data-drag-scroll]');
-    if (!panel) return;
+    const under = document.elementFromPoint(last.x, last.y)?.closest<HTMLElement>('[data-drag-scroll]');
+    if (under) scrollPanel = under;
+    const panel = scrollPanel;
+    if (!panel?.isConnected) return;
     const box = panel.getBoundingClientRect();
-    const dy = last.y < box.top + SCROLL_EDGE ? -SCROLL_SPEED : last.y > box.bottom - SCROLL_EDGE ? SCROLL_SPEED : 0;
+    if (last.x < box.left || last.x > box.right) return;
+    if (last.y < box.top - SCROLL_OVERSHOOT || last.y > box.bottom + SCROLL_OVERSHOOT) return;
+    // 0 at the inner edge of the zone, 1 at the panel's edge and beyond.
+    const depth = (d: number) => Math.min(1, Math.max(0, (SCROLL_EDGE - d) / SCROLL_EDGE));
+    const up = depth(last.y - box.top);
+    const down = depth(box.bottom - last.y);
+    const dy = Math.round(SCROLL_SPEED * (up > 0 ? -Math.max(0.25, up) : down > 0 ? Math.max(0.25, down) : 0));
     if (!dy) return;
     const before = panel.scrollTop;
     panel.scrollTop += dy;

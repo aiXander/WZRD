@@ -339,6 +339,7 @@ pub fn run() {
             rpc::param_set,
             rpc::param_override,
             rpc::live_set_param,
+            rpc::live_load,
             rpc::master_set,
             rpc::effect_describe,
             rpc::session_save,
@@ -370,6 +371,7 @@ pub fn run() {
             rpc::write_scene_file,
             rpc::read_mask_png,
             rpc::transport_set,
+            rpc::clip_transport,
             rpc::param_list,
             rpc::looks_list,
             rpc::look_read,
@@ -408,6 +410,7 @@ pub fn run() {
             library::library_open,
             decks::decks_read,
             decks::decks_write,
+            decks::deck_place,
             decks::deck_slots,
             decks::library_incoming,
         ])

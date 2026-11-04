@@ -21,6 +21,7 @@ import {
   toggleMute,
   toggleSolo,
 } from './actions';
+import { clearSlotSelection, deckShortcut, trackGridFocus } from './decks';
 import { redo, undo } from './history';
 import { flushScene } from './sceneCommit';
 import { layersInRowOrder, parseScene } from './scene';
@@ -75,6 +76,9 @@ export function useShortcuts() {
           const done = e.shiftKey ? redo() : undo();
           if (!done) st.toast(e.shiftKey ? 'Nothing to redo' : 'Nothing to undo in the draft', 'info', { ms: 1500 });
           else if (st.route === 'live') st.toast('Undo changed the draft (Design), not the wall', 'info', { ms: 2500 });
+        } else if (!typing(e) && (st.route === 'design' || st.route === 'live') && deckShortcut(e)) {
+          // ⌘A/⌘C/⌘X/⌘V/⌘⌫ on deck clips, while the last click was on the deck grid.
+          e.preventDefault();
         }
         return;
       }
@@ -83,6 +87,7 @@ export function useShortcuts() {
         // Help first; otherwise Esc deselects in Design (Live always keeps a
         // layer selected, so there it would just jump).
         if (st.showHelp) st.setShowHelp(false);
+        else if (clearSlotSelection()) return;
         else if (st.route === 'design') clearSelection();
         return;
       }
@@ -118,14 +123,13 @@ export function useShortcuts() {
         case 'l':
         case 'L':
           return st.setRoute('live');
-        // Only where the deck is on screen: never a silent wall change from Debug.
+        // Only where TAKE is on screen: never a silent wall change from Debug, and
+        // Live has none (everything there is on the wall already).
         case 't':
-          return showRoom ? void take() : undefined;
-        case 'T':
-          return showRoom ? void take({ cut: true }) : undefined;
+          return st.route === 'design' ? void take() : undefined;
         case 'p':
         case 'P':
-          return showRoom ? void pullLive() : undefined;
+          return st.route === 'design' ? void pullLive() : undefined;
         case 'b':
         case 'B':
           return toggleBlackout();
@@ -177,7 +181,9 @@ export function useShortcuts() {
     }
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKeyUp);
+    const untrack = trackGridFocus();
     return () => {
+      untrack();
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('keyup', onKeyUp);
     };

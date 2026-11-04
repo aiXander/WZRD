@@ -8,6 +8,7 @@ color-segmented images, where each distinct color represents a separate region.
 import cv2
 import numpy as np
 import json
+import shutil
 from pathlib import Path
 from typing import Union, Optional, List, Dict, Tuple, Literal
 
@@ -710,7 +711,11 @@ def extract_color_regions(
 
 # A crumb under this share of the canvas isn't its own piece on a split.
 SPLIT_MIN_PIECE_FRACTION = 0.001
-RegionEdit = Literal["merge", "fill_holes", "split", "remove", "restore"]
+RegionEdit = Literal["merge", "fill_holes", "split", "remove", "restore", "assign"]
+# Map pixels brighter than this (max channel) are colour, not background.
+UNCLAIMED_MIN_LEVEL = 40
+# Unclaimed slivers thinner than this (px) along region edges aren't pieces.
+UNCLAIMED_OPEN_PX = 5
 
 
 def fill_region_holes(
@@ -778,6 +783,70 @@ def _others_mask(output_dir: Path, current: List[Dict], name: str, shape: Tuple[
         if r["region_mask"] != name:
             others = cv2.bitwise_or(others, _load_mask(output_dir, r["region_mask"]))
     return others
+
+
+def region_blobs(regions_dir: Union[str, Path]) -> Tuple[np.ndarray, List[Dict]]:
+    """Every piece of a run: each disconnected blob of each current region, and
+    each blob of *unclaimed* colour (on the map, in no region: dropped by the
+    extraction's size floor, or freed by a remove). Needs `quantized.webp` for
+    the unclaimed ones; a run made from a saved pack has none.
+
+    Returns (labels, blobs): a uint32 map, 0 = nothing, k = `blobs[k - 1]`;
+    each blob is `{region: mask name | None, area_fraction, box: [x, y, w, h],
+    seed: [x, y]}`, the seed one of its pixels (what `assign` takes).
+    """
+    output_dir = Path(regions_dir)
+    with open(output_dir / "islands.json") as f:
+        current: List[Dict] = json.load(f)["regions"]
+    labels: Optional[np.ndarray] = None
+    blobs: List[Dict] = []
+
+    def add(mask: np.ndarray, region: Optional[str]) -> None:
+        count, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        if count <= 1:
+            return
+        # First pixel of each component, in raster order: its seed.
+        flat = lab.ravel()
+        ids, first = np.unique(flat, return_index=True)
+        offset = len(blobs)
+        on = lab > 0
+        labels[on] = lab[on].astype(np.uint32) + offset
+        for k, idx in zip(ids, first):
+            if k == 0:
+                continue
+            x, y, w, h, area = (int(v) for v in stats[k])
+            blobs.append({
+                "region": region,
+                "area_fraction": round(area / mask.size, 7),
+                "box": [x, y, w, h],
+                "seed": [int(idx % lab.shape[1]), int(idx // lab.shape[1])],
+            })
+
+    for r in current:
+        mask = _load_mask(output_dir, r["region_mask"])
+        if labels is None:
+            labels = np.zeros(mask.shape, np.uint32)
+        # A pixel two masks claim belongs to the first (masks shouldn't overlap).
+        add(np.where(labels == 0, mask, 0).astype(np.uint8), r["region_mask"])
+    if labels is None:
+        raise ValueError(f"no regions in {output_dir}")
+    unclaimed = _unclaimed_mask(output_dir, labels > 0)
+    if unclaimed is not None:
+        add(unclaimed, None)
+    return labels, blobs
+
+
+def _unclaimed_mask(output_dir: Path, claimed: np.ndarray) -> Optional[np.ndarray]:
+    """Colour on the run's quantized map that no region holds, thin edge slivers opened away."""
+    path = output_dir / "quantized.webp"
+    if not path.exists():
+        return None
+    quantized = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if quantized is None or quantized.shape[:2] != claimed.shape:
+        return None
+    free = ((quantized.max(axis=2) > UNCLAIMED_MIN_LEVEL) & ~claimed).astype(np.uint8) * 255
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (UNCLAIMED_OPEN_PX, UNCLAIMED_OPEN_PX))
+    return cv2.morphologyEx(free, cv2.MORPH_OPEN, kernel)
 
 
 # The fill preview: fits the popover twice over (retina), brightens the dim dark surface.
@@ -856,6 +925,8 @@ def edit_regions(
     standardize_output_aspect: bool = True,
     seal_gap: int = 0,
     max_hole_fraction: Optional[float] = None,
+    points: Optional[List[Tuple[int, int]]] = None,
+    color: Optional[str] = None,
 ) -> Tuple[List[Dict], bool]:
     """Change an extracted run's regions by hand; returns (regions, changed).
 
@@ -870,6 +941,11 @@ def edit_regions(
     - ``split``: ``[mask]``: its pieces replace it where it stood, biggest first.
     - ``remove``: ``[mask, ...]``.
     - ``restore``: every mask of an earlier state, in order; no files are written.
+    - ``assign``: ``[target]``, or ``[]`` for a new region in *color* (hex) at the end:
+      the pieces (see `region_blobs`) under *points* ``[(x, y), ...]`` move into it.
+      A region they leave shrinks; one left empty goes.
+
+    A region an edit rewrites names the mask it came from in ``was``.
     """
     output_dir = Path(regions_dir)
     meta_path = output_dir / "islands.json"
@@ -879,6 +955,9 @@ def edit_regions(
     known = {r["region_mask"]: r for r in current + meta.get("retired", [])}
     names = [Path(m).name for m in masks]
     unknown = [n for n in names if n not in known]
+    if op == "assign":
+        return _assign(output_dir, meta, current, known, names, points or [], color, surface,
+                       output_min_size, standardize_output_aspect)
     if unknown or not names:
         raise ValueError(f"not a region of this run: {unknown or 'no masks given'}")
     if op != "restore" and (missing := [n for n in names if n not in {r["region_mask"] for r in current}]):
@@ -895,6 +974,7 @@ def edit_regions(
         nonlocal next_index
         entry = _write_region(mask, next_index, like["color"].lstrip("#"), output_dir, surface_img,
                               output_min_size, standardize_output_aspect)
+        entry["was"] = like["region_mask"]
         next_index += 1
         return entry
 
@@ -936,11 +1016,90 @@ def edit_regions(
             elif r["region_mask"] not in gone:
                 regions.append(r)
 
+    _save_run(meta_path, meta, known, regions, replaced)
+    return regions, True
+
+
+def _save_run(meta_path: Path, meta: Dict, known: Dict[str, Dict], regions: List[Dict], written: List[Dict]) -> None:
+    """islands.json lists *regions*; every other entry it ever had stays under `retired`, for restore."""
     in_use = {r["region_mask"] for r in regions}
     meta["regions"] = regions
-    meta["retired"] = [r for r in {**known, **{r["region_mask"]: r for r in replaced}}.values() if r["region_mask"] not in in_use]
+    meta["retired"] = [r for r in {**known, **{r["region_mask"]: r for r in written}}.values() if r["region_mask"] not in in_use]
     with open(meta_path, "w") as f:
         json.dump(meta, f, indent=2)
+
+
+def _assign(
+    output_dir: Path,
+    meta: Dict,
+    current: List[Dict],
+    known: Dict[str, Dict],
+    names: List[str],
+    points: List[Tuple[int, int]],
+    color: Optional[str],
+    surface: Optional[Union[str, Path]],
+    output_min_size: Optional[int],
+    standardize_output_aspect: bool,
+) -> Tuple[List[Dict], bool]:
+    """`edit_regions` ``assign``: see there."""
+    if len(names) > 1:
+        raise ValueError("assign takes one target region, or none for a new one")
+    target_name = names[0] if names else None
+    if target_name is not None and target_name not in {r["region_mask"] for r in current}:
+        raise ValueError(f"not a current region: {target_name}")
+    if target_name is None and not (color and len(color.lstrip("#")) == 6):
+        raise ValueError("a new region needs a colour (#rrggbb)")
+    if not points:
+        raise ValueError("assign needs at least one point")
+
+    labels, blobs = region_blobs(output_dir)
+    h, w = labels.shape
+    picked = set()
+    for x, y in points:
+        x, y = int(x), int(y)
+        if not (0 <= x < w and 0 <= y < h):
+            raise ValueError(f"point ({x}, {y}) is off the {w}x{h} canvas")
+        k = int(labels[y, x])
+        # A new region takes any piece; an existing one, any not already its own.
+        if k and (target_name is None or blobs[k - 1]["region"] != target_name):
+            picked.add(k)
+    if not picked:
+        return current, False
+
+    moved = np.isin(labels, list(picked))
+    losers = {blobs[k - 1]["region"] for k in picked} - {None}
+    surface_img = None
+    if surface is not None:
+        surface_img = cv2.imread(str(surface), cv2.IMREAD_COLOR)
+        if surface_img is None:
+            raise FileNotFoundError(f"Could not load surface image: {surface}")
+    next_index = 1 + max(int(n.split("_")[2]) for n in known)
+    written: List[Dict] = []
+
+    def write(mask: np.ndarray, hex_color: str, was: Optional[str]) -> Dict:
+        nonlocal next_index
+        entry = _write_region(mask, next_index, hex_color.lstrip("#"), output_dir, surface_img,
+                              output_min_size, standardize_output_aspect)
+        if was:
+            entry["was"] = was
+        next_index += 1
+        written.append(entry)
+        return entry
+
+    regions: List[Dict] = []
+    for r in current:
+        name = r["region_mask"]
+        if name == target_name:
+            regions.append(write(np.where(moved, 255, _load_mask(output_dir, name)).astype(np.uint8), r["color"], name))
+        elif name in losers:
+            rest = np.where(moved, 0, _load_mask(output_dir, name)).astype(np.uint8)
+            if rest.any():
+                regions.append(write(rest, r["color"], name))
+        else:
+            regions.append(r)
+    if target_name is None:
+        regions.append(write(moved.astype(np.uint8) * 255, color, None))
+    _save_run(output_dir / "islands.json", meta, known, regions, written)
     return regions, True
 
 
@@ -960,6 +1119,48 @@ def _color_under(mask: np.ndarray, color_map: Optional[np.ndarray]) -> Optional[
     values, counts = np.unique(bins, return_counts=True)
     b, g, r = px[bins == values[counts.argmax()]].mean(axis=0).astype(int)
     return f"{r:02x}{g:02x}{b:02x}"
+
+
+def compact_run(
+    regions_dir: Union[str, Path],
+    output_dir: Union[str, Path],
+    ids: Optional[List[str]] = None,
+    labels: Optional[List[str]] = None,
+) -> List[Dict]:
+    """Copy a run's *current* regions into a fresh run in *output_dir*: only
+    their files (renumbered 001…, so `edit_regions` keeps working on it), the
+    quantized map, and an `islands.json` with no `retired` history. Each entry
+    gains its region `id` and `label` when given (parallel to the regions).
+    Returns the new entries. *output_dir* must not exist yet."""
+    src, out = Path(regions_dir), Path(output_dir)
+    with open(src / "islands.json") as f:
+        meta = json.load(f)
+    current: List[Dict] = meta["regions"]
+    if ids is not None and len(ids) != len(current):
+        raise ValueError(f"{len(ids)} ids for {len(current)} regions")
+    out.mkdir(parents=True)
+    entries: List[Dict] = []
+    for i, region in enumerate(current, start=1):
+        entry = {k: v for k, v in region.items() if k != "was"}
+        hexc = str(region.get("color") or "#000000").lstrip("#")
+        for key, name in (("region_mask", f"region_mask_{i:03d}_color_{hexc}.webp"),
+                          ("crop_filename", f"region_crop_{i:03d}_color_{hexc}.webp"),
+                          ("surface_filename", f"region_crop_{i:03d}_color_{hexc}_surface.webp")):
+            if region.get(key) and (src / region[key]).is_file():
+                shutil.copyfile(src / region[key], out / name)
+                entry[key] = name
+            else:
+                entry.pop(key, None)
+        if ids is not None:
+            entry["id"] = ids[i - 1]
+        if labels is not None and i - 1 < len(labels) and labels[i - 1]:
+            entry["label"] = labels[i - 1]
+        entries.append(entry)
+    if (src / "quantized.webp").is_file():
+        shutil.copyfile(src / "quantized.webp", out / "quantized.webp")
+    with open(out / "islands.json", "w") as f:
+        json.dump({"source_resolution": meta.get("source_resolution"), "regions": entries}, f, indent=2)
+    return entries
 
 
 def regions_from_pack(

@@ -18,7 +18,7 @@ import { useEffect, useRef, useState } from 'react';
 import { clearSelection, createGroup, deleteGroup, deleteLayer, renameGroup, renameRegion } from '../state/actions';
 import { UNASSIGNED } from '../state/decks';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
-import { layerHow, layerIsDark, layerTitle, prettify, regionName, rowOfLayer, selectorCovers, targetGroup, type Layer } from '../state/scene';
+import { CANVAS_TARGET, layerHow, layerIsDark, layerTitle, prettify, regionName, rowOfLayer, selectorCovers, targetGroup, type Layer } from '../state/scene';
 import { useStore } from '../state/store';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { NamePrompt } from '../ui/media/NamePrompt';
@@ -119,11 +119,16 @@ export function TargetHeader({
     if (selected) self.current?.scrollIntoView({ block: 'nearest' });
   }, [selected]);
 
-  if (row.id === UNASSIGNED) {
+  if (row.id === UNASSIGNED || row.id === CANVAS_TARGET) {
+    const canvas = row.id === CANVAS_TARGET;
     return (
-      <div className="shrink-0 flex items-center gap-1.5 pl-1" style={{ width: TARGET_HEADER_W }}>
+      <div
+        className="shrink-0 flex items-center gap-1.5 pl-1"
+        style={{ width: TARGET_HEADER_W }}
+        title={canvas ? 'The whole frame, ignoring the regions: for calibration like the projector-alignment clip' : undefined}
+      >
         <TargetGlyph row={row} pack={pack} big />
-        <span className="truncate text-[12px] text-fg3">{row.label}</span>
+        <span className={'truncate text-[12px] ' + (canvas ? 'font-medium text-fg' : 'text-fg3')}>{row.label}</span>
       </div>
     );
   }

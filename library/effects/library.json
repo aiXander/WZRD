@@ -49,6 +49,22 @@
       "name": "Stylize footage"
     },
     {
+      "collapsed": false,
+      "effects": [
+        "fireflies",
+        "rays",
+        "aura",
+        "ember",
+        "neon",
+        "chalk",
+        "stipple",
+        "crossStitch",
+        "flowStrokes"
+      ],
+      "id": "style",
+      "name": "Style lock"
+    },
+    {
       "effects": [
         "surfaceWarp"
       ],
@@ -56,6 +72,7 @@
       "name": "Surface"
     },
     {
+      "collapsed": true,
       "effects": [
         "phoenixFire"
       ],

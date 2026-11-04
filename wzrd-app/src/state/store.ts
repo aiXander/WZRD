@@ -109,7 +109,8 @@ export type EffectInput = {
   /** Inspector hints from the descriptor: a named dropdown, a heading above this
    *  dial, or only show it while another dial has one of these values. */
   ui?: {
-    options?: string[];
+    /** Indexed by value; `null` = a retired choice that keeps its number. */
+    options?: (string | null)[];
     section?: string;
     show_when?: Record<string, number[]>;
     needs?: 'both_photos';

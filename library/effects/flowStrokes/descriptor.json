@@ -1,0 +1,19 @@
+{
+  "name": "flowStrokes",
+  "description": "Painted in brush strokes that follow the forms: long dabs of one flat colour laid along the clip's edges and contours, layered like oil paint, with bristle streaks and tapering dry ends. Where the clip is flat they fall back to one angle. boil repaints the canvas a few times a second, like hand-painted animation. Painting, oil, impasto, van Gogh, brush, painterly, strokes.",
+  "audio": "length (audio.band low, range ~[14, 30])",
+  "inputs": [
+    {"name": "image", "type": "image"},
+    {"name": "length", "type": "float", "default": 36, "min": 6, "max": 60, "step": 0.5, "unit": "px"},
+    {"name": "width", "type": "float", "default": 9, "min": 2, "max": 20, "step": 0.1, "unit": "px"},
+    {"name": "scale", "type": "float", "default": 12, "min": 1, "max": 20, "step": 0.1, "unit": "px"},
+    {"name": "follow", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01},
+    {"name": "angle", "type": "float", "default": 0.08, "min": 0, "max": 1, "step": 0.01, "unit": "turns"},
+    {"name": "bristles", "type": "float", "default": 5, "min": 1, "max": 12, "step": 1},
+    {"name": "blacks", "type": "float", "default": 0.06, "min": 0, "max": 0.5, "step": 0.01},
+    {"name": "saturation", "type": "float", "default": 1.1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "boil", "type": "float", "default": 0, "min": 0, "max": 12, "step": 1, "unit": "fps"},
+    {"name": "under", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+  ]
+}

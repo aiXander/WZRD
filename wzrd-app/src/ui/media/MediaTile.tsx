@@ -20,6 +20,7 @@ export const MediaTile = memo(function MediaTile({
   onDelete,
   aspect = '16 / 9',
   fit = 'contain',
+  showName = true,
 }: {
   media: MediaRef;
   selected?: boolean;
@@ -33,6 +34,8 @@ export const MediaTile = memo(function MediaTile({
   onDelete?: () => void;
   aspect?: string;
   fit?: 'cover' | 'contain';
+  /** The name strip under the picture (off when a badge already names it). */
+  showName?: boolean;
 }) {
   const [broken, setBroken] = useState(false);
   const thumb = thumbOf(media);
@@ -106,7 +109,7 @@ export const MediaTile = memo(function MediaTile({
           </div>
         )}
       </div>
-      <div className="px-1.5 py-1 text-[10px] text-fg2 truncate">{name}</div>
+      {showName && <div className="px-1.5 py-1 text-[10px] text-fg2 truncate">{name}</div>}
     </div>
   );
 });

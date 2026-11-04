@@ -1,6 +1,6 @@
 {
   "audio": "contrast (audio.band mid, range ~[1, 2.5])",
-  "description": "ASCII art and living type: a 5\u00d75 character per cell from one of nine sets (74-character ASCII, blocks, dots, edge-following lines, binary, katakana code, runes, digits, the classic 9-symbol ramp), chosen by brightness or at random; equalize and entropy spread the characters used; fixed or jittery, with digital rain, decode-scramble and typewriter motion. Lit in the clip's colour or a tint, changing glyphs glint in an accent colour. Matrix, terminal, text, letters, characters, typography.",
+  "description": "ASCII art and living type: a 5×5 character per cell from one of nine sets (74-character ASCII, blocks, dots, edge-following lines, binary, katakana code, runes, digits, the classic 9-symbol ramp), chosen by brightness or at random; equalize and entropy spread the characters used; fixed or jittery, with digital rain, decode-scramble and typewriter motion. Lit in the clip's colour or a tint, changing glyphs glint in an accent colour. Matrix, terminal, text, letters, characters, typography.",
   "inputs": [
     {
       "name": "image",
@@ -60,7 +60,7 @@
       }
     },
     {
-      "default": 0.04535060975609756,
+      "default": 0.045350611209869385,
       "max": 1,
       "min": 0,
       "name": "entropy",
@@ -79,7 +79,7 @@
       }
     },
     {
-      "default": 0.6,
+      "default": 0.6000000238418579,
       "max": 1,
       "min": 0,
       "name": "edges",
@@ -138,7 +138,7 @@
       }
     },
     {
-      "default": 0.34604928930710277,
+      "default": 0.3460492789745331,
       "max": 4,
       "min": 0.05,
       "name": "speed",
@@ -156,7 +156,7 @@
       "unit": "/bar"
     },
     {
-      "default": 0.18487995426829268,
+      "default": 0.18487995862960815,
       "max": 1,
       "min": 0,
       "name": "amount",
@@ -192,7 +192,7 @@
       "type": "float"
     },
     {
-      "default": 0.025581173780487805,
+      "default": 0.025581173598766327,
       "max": 0.5,
       "min": 0,
       "name": "blacks",
@@ -216,7 +216,7 @@
       "type": "color"
     },
     {
-      "default": 0.5914951727642277,
+      "default": 0.591495156288147,
       "max": 1,
       "min": 0,
       "name": "accent",
@@ -229,7 +229,7 @@
       "type": "color"
     },
     {
-      "default": 0.8247903963414634,
+      "default": 1.004858993902439,
       "max": 2,
       "min": 0,
       "name": "gain",

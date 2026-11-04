@@ -1,0 +1,138 @@
+{
+  "name": "fireflies",
+  "description": "Light sources shed embers, sparks and fireflies: particles born wherever the clip is bright rise as embers (Rise), wander and blink as fireflies (Hover) or both (Swarm), plus a halo round the light and a torch flicker on the light it casts. For glowing creatures, torches, fire, magic.",
+  "audio": "sparks (audio.onset high, range ~[0.5, 2.5]) or flicker (audio.mid, range ~[0.2, 1])",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "name": "mode",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Rise",
+          "Hover",
+          "Swarm"
+        ]
+      }
+    },
+    {
+      "name": "sparks",
+      "type": "float",
+      "default": 2.0,
+      "min": 0,
+      "max": 3,
+      "step": 0.01
+    },
+    {
+      "name": "size",
+      "type": "float",
+      "default": 2.6,
+      "min": 0.5,
+      "max": 6,
+      "step": 0.1,
+      "unit": "px"
+    },
+    {
+      "name": "cell",
+      "type": "float",
+      "default": 14,
+      "min": 8,
+      "max": 80,
+      "step": 1,
+      "unit": "px",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "name": "rise",
+      "type": "float",
+      "default": 55,
+      "min": 0,
+      "max": 300,
+      "step": 1,
+      "unit": "px/s",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "name": "life",
+      "type": "float",
+      "default": 3.0,
+      "min": 0.3,
+      "max": 8,
+      "step": 0.1,
+      "unit": "s"
+    },
+    {
+      "name": "threshold",
+      "type": "float",
+      "default": 0.45,
+      "min": 0,
+      "max": 0.95,
+      "step": 0.01
+    },
+    {
+      "name": "halo",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 3,
+      "step": 0.01
+    },
+    {
+      "name": "radius",
+      "type": "float",
+      "default": 40,
+      "min": 4,
+      "max": 160,
+      "step": 1,
+      "unit": "px",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "name": "flicker",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "base",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 1.5,
+      "step": 0.01
+    },
+    {
+      "name": "gain",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01
+    },
+    {
+      "name": "ember",
+      "type": "color",
+      "default": "#ffb060"
+    },
+    {
+      "name": "firefly",
+      "type": "color",
+      "default": "#d8ff70"
+    }
+  ]
+}

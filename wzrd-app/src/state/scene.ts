@@ -137,12 +137,16 @@ export function layersOnGroup(sceneJson: string, id: string): string[] {
 // the group as one surface, so its selector carries `merge: true`.
 
 const GROUP_PREFIX = 'group:';
+/** The whole frame, no region mask (the engine's `{ canvas: true }`): the deck's
+ *  "Full frame" row, for calibration content like the projector-alignment clip. */
+export const CANVAS_TARGET = '_canvas';
 export const groupTarget = (id: string) => GROUP_PREFIX + id;
 /** The group id of a target, or null for a region. */
 export const targetGroup = (target: string) => (target.startsWith(GROUP_PREFIX) ? target.slice(GROUP_PREFIX.length) : null);
 
 /** The selector a target plays through. */
-export function selectForTarget(target: string): { region: string } | { group: string; merge: true } {
+export function selectForTarget(target: string): { region: string } | { group: string; merge: true } | { canvas: true } {
+  if (target === CANVAS_TARGET) return { canvas: true };
   const group = targetGroup(target);
   return group != null ? { group, merge: true } : { region: target };
 }
@@ -155,6 +159,7 @@ export function needsClip(entry: { inputs: EffectInput[] } | undefined): boolean
 
 /** The target a selector is exactly, or null (a plain group, `all`, …). */
 export function targetOfSelect(select: any): string | null {
+  if (select?.canvas === true) return CANVAS_TARGET;
   if (typeof select?.region === 'string') return select.region;
   return typeof select?.group === 'string' && select.merge === true ? groupTarget(select.group) : null;
 }
@@ -162,16 +167,19 @@ export function targetOfSelect(select: any): string | null {
 /** The deck row a selector sits on, however a group's members light: `each` and
  *  `random` are still that group's row. Null for `all`. */
 export function rowOfSelect(select: any): string | null {
+  if (select?.canvas === true) return CANVAS_TARGET;
   if (typeof select?.region === 'string') return select.region;
   return typeof select?.group === 'string' ? groupTarget(select.group) : null;
 }
 
 export function targetExists(pack: PackInfo | null, target: string): boolean {
+  if (target === CANVAS_TARGET) return !!pack;
   const group = targetGroup(target);
   return group != null ? !!pack?.groups.some((g) => g.id === group) : !!pack?.regions.some((r) => r.id === target);
 }
 
 export function targetName(pack: PackInfo | null, target: string): string {
+  if (target === CANVAS_TARGET) return 'Full frame';
   const group = targetGroup(target);
   return group != null ? prettify(group) : regionName(pack, target);
 }

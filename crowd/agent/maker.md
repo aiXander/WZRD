@@ -22,7 +22,7 @@ Pick from the story, the prompt and the brief's theme. None is the default.
 | The same, confined to one region | A region's own clip | as above | `region-animation`, `image-prompting`, `video-prompting` |
 | Abstract, rhythmic, about the music | Inline shader | $0 | `shader-craft`, `live-engine` |
 | One striking image that breathes rather than acts | A keyframe animated by an inline shader | one keyframe | `image-prompting`, `shader-craft`, `live-engine` |
-| The wall itself bulging or rippling | Library `surfaceWarp` (a pale emboss in a preview; it reads on the wall) | $0 | `live-engine` |
+| The wall itself rippling, flowing or breathing | Library `surfaceWarp` (a pale emboss in a preview; it reads on the wall) | $0 | `live-engine` |
 | Shapes or a logo as control input | TextureFlow | $0 | `textureflow` |
 
 Shaders won't give you a tiger, and video won't follow the music. Forms combine: a hero clip with a listening shader on the regions around it is often the strongest piece. The note to the person says why you chose this.

@@ -16,8 +16,15 @@
 //     write.
 //   - Every commit is recorded for undo (`history.ts`), so a new path that
 //     changes the draft without coming through here isn't undoable.
+//   - **In the Live room a mutation plays on the wall at once** (no TAKE):
+//     the same mutator runs on the live scene (`live.load`, latest wins, one in
+//     flight) and on the draft, so a later TAKE from Design doesn't undo it.
+//     A shader the engine hasn't tested yet is refused on the wall
+//     (`needs_probe`): the draft's probe clears it, then the wall retries.
+//     `commitDraftMutation` is the draft-only form, for edits whose wall half
+//     went another way (`live.setParam`, `transport.set`).
 
-import { sceneLoad, writeSceneFile } from '../api/ipc';
+import { liveLoad, sceneGetState, sceneLoad, writeSceneFile } from '../api/ipc';
 import { parseScene } from './scene';
 import { useStore } from './store';
 
@@ -153,9 +160,9 @@ function dropPendingTimers() {
   persistTimer = null;
 }
 
-/** Parse → clone → mutate → stringify; null when scene.json doesn't parse. */
-function mutatedScene(mutator: (scene: any) => any): string | null {
-  const scene: any = parseScene(useStore.getState().sceneJson);
+/** Parse → clone → mutate → stringify; null when the scene doesn't parse. */
+function mutatedScene(mutator: (scene: any) => any, json = useStore.getState().sceneJson): string | null {
+  const scene: any = parseScene(json);
   if (scene == null) {
     console.warn('scene.json does not parse — mutation skipped');
     return null;
@@ -164,16 +171,98 @@ function mutatedScene(mutator: (scene: any) => any): string | null {
   return JSON.stringify(next, null, 2);
 }
 
+/** The Live room on a two-leg engine: scene edits go to the wall. */
+export function editsTheWall(): boolean {
+  const st = useStore.getState();
+  return st.route === 'live' && !!st.deck?.two_leg;
+}
+
 export function commitSceneMutation(mutator: (scene: any) => any) {
-  const text = mutatedScene(mutator);
-  if (text != null) commitSceneText(text);
+  if (editsTheWall()) return commitToWall(mutator, false);
+  commitDraftMutation(mutator);
 }
 
 /** The same with no debounce: for one discrete click (nothing to collapse),
  *  where the 150 ms would be a visible delay. */
 export function commitSceneMutationNow(mutator: (scene: any) => any) {
+  if (editsTheWall()) return commitToWall(mutator, true);
   const text = mutatedScene(mutator);
   if (text != null) commitSceneNow(text).catch((e) => console.error('scene apply:', e));
+}
+
+/** A draft-only scene edit, whatever the room. */
+export function commitDraftMutation(mutator: (scene: any) => any) {
+  const text = mutatedScene(mutator);
+  if (text != null) commitSceneText(text);
+}
+
+/** Live room: the draft first, then the wall, so a caller reading what its
+ *  mutator returned (the layer it played) gets the wall's answer. */
+function commitToWall(mutator: (scene: any) => any, now: boolean) {
+  const st = useStore.getState();
+  const draft = mutatedScene(mutator);
+  const wall = mutatedScene(mutator, st.liveSceneJson || st.sceneJson);
+  if (draft != null) {
+    if (now) {
+      draftApply = commitSceneNow(draft);
+      draftApply.catch((e) => console.error('scene apply:', e));
+    } else commitSceneText(draft);
+  }
+  if (wall == null) return;
+  st.setLiveSceneJson(wall);
+  wallQueued = wall;
+  if (!wallBusy) void drainWall();
+}
+
+let wallQueued: string | null = null;
+let wallBusy = false;
+/** The newest immediate draft push from the Live room (its probe may be running). */
+let draftApply: Promise<void> | null = null;
+
+/** One `live.load` in flight, the newest edit next: a drag collapses into
+ *  as many rebuilds as the engine can take, never a backlog. */
+async function drainWall() {
+  wallBusy = true;
+  while (wallQueued != null) {
+    const text = wallQueued;
+    wallQueued = null;
+    try {
+      await liveLoad(text);
+    } catch (e) {
+      if (!String(e).includes('needs_probe')) {
+        wallFailed(e);
+        continue;
+      }
+      // The draft carries the same shader: let its probe clear it, then retry.
+      try {
+        await flushDraft();
+        await liveLoad(wallQueued ?? text);
+        wallQueued = null;
+      } catch (e2) {
+        wallFailed(e2);
+      }
+    }
+  }
+  wallBusy = false;
+}
+
+function wallFailed(e: unknown) {
+  const st = useStore.getState();
+  st.toast(`Not on the wall: ${String(e).replace(/^needs_probe: /, '')}`, 'warn');
+  sceneGetState('live')
+    .then((l) => l?.json && useStore.getState().setLiveSceneJson(l.json))
+    .catch((err) => console.warn('live scene', err));
+}
+
+/** Push a debounced draft edit now and wait for the engine (incl. its probe). */
+async function flushDraft() {
+  if (draftApply) await draftApply;
+  if (pushTimer == null || pending == null) return;
+  window.clearTimeout(pushTimer);
+  pushTimer = null;
+  const text = pending;
+  await sceneLoad(text);
+  schedulePersist(text);
 }
 
 /** Push + persist the current design scene now (⌘S). */

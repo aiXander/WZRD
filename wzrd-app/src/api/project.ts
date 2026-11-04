@@ -70,6 +70,17 @@ export const unpinAsset = (project: string, name: string) =>
 export const runTool = <T = Record<string, any>>(tool: string, args: Record<string, unknown>) =>
   hubCall<T>('POST', '/api/tool', { tool, args });
 
+/** After a step's lock-in: its folder keeps only what was locked in, the other
+ *  trials go to the trash (hub tool `tidy_setup`). Never blocks the wizard: a
+ *  failure is logged and the trials just stay. */
+export async function tidySetup(project: string, step: 'surface' | 'segmentation'): Promise<void> {
+  try {
+    await runTool('tidy_setup', { project, step });
+  } catch (e) {
+    console.warn(`tidy ${step}`, e);
+  }
+}
+
 export type RectifyArgs = {
   project: string;
   lit_photo: string;
@@ -130,6 +141,8 @@ export type ExtractedRegion = {
   aspect_ratio?: string;
   color?: string;
   area_fraction?: number;
+  /** After an edit: the mask this region was rewritten from (absent = untouched, or new). */
+  was?: string;
 };
 export type RegionsResult = { regions: ExtractedRegion[]; regions_dir: string; metadata_path: string | null };
 /** `load_pack_regions`: the show's current pack as an editable run. `pack` null = the show has none. */
@@ -138,6 +151,10 @@ export type PackRegions = RegionsResult & { pack: string | null; ids: string[]; 
 export type RegionsEdit = RegionsResult & { changed: boolean };
 /** `preview_fill_holes`: `image` is a data URL cut to the region, additions in white. */
 export type FillPreview = { added_fraction: number; image: string };
+/** `region_pieces`: every clickable piece of a run. `labels` is the canvas as
+ *  base64(zlib(little-endian uint32)), 0 = nothing, k = blobs[k - 1]. */
+export type RegionPiece = { region: string | null; area_fraction: number; box: [number, number, number, number]; seed: [number, number] };
+export type RegionPieces = { width: number; height: number; blobs: RegionPiece[]; labels: string };
 /** Settings of a `fill_holes` edit. */
 export type FillSettings = { seal_gap: number; max_hole_fraction: number | null };
 

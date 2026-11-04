@@ -94,8 +94,14 @@ impl LayerSpec {
 /// instead makes the whole set one surface (see the compositor's
 /// `merged_surface`): one member passes through untouched, and it can't
 /// combine with `pick` or a single `region`.
+///
+/// `canvas: true` is the whole frame with no region mask (the deck's "Full
+/// frame" row: calibration such as the projector-alignment clip). It lights
+/// every pixel, so it stands alone: no `all`/`region`/`group`, `pick` or `merge`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SelectorSpec {
+    #[serde(default)]
+    pub canvas: bool,
     #[serde(default)]
     pub all: Option<bool>,
     #[serde(default, alias = "id")]
@@ -172,6 +178,14 @@ impl SceneFile {
                     bail!("layer {:?}: stage id {:?} is already a layer or stage of this scene", b.id, stage.id);
                 }
             }
+            if b.select.canvas
+                && (b.select.all.is_some() || b.select.region.is_some() || b.select.group.is_some() || b.select.pick.is_some() || b.select.merge)
+            {
+                bail!(
+                    "layer {:?}: `canvas` is the whole frame on its own — remove `all`/`region`/`group`/`pick`/`merge`",
+                    b.id
+                );
+            }
             if b.select.merge && b.select.pick.is_some() {
                 bail!(
                     "layer {:?}: `merge` lights every member as one surface and `pick` \
@@ -244,6 +258,12 @@ impl SceneFile {
 /// every member and toggles which one draws, so a re-pick is a flag flip,
 /// not a plan rebuild.
 pub fn resolve_selector(selector: &SelectorSpec, pack: &LoadedPack) -> Result<Vec<u32>> {
+    // `canvas` is one surface, the whole frame. It resolves to one stand-in
+    // member (slice 0) so it counts as one pass everywhere; the compositor
+    // gives that pass the full frame and a white mask instead of slice 0's.
+    if selector.canvas {
+        return Ok(if pack.region_count > 0 { vec![0] } else { Vec::new() });
+    }
     let mut slices: Vec<u32> = match (&selector.all, &selector.region, &selector.group) {
         (Some(true), None, None) => (0..pack.region_count).collect(),
         (Some(false), None, None) => bail!("selector with `all: false` is meaningless"),
@@ -417,6 +437,8 @@ mod tests {
         for (select, says) in [
             (r#"{ "group": "g", "merge": true, "pick": { "mode": "random_static" } }"#, "pick"),
             (r#"{ "region": "x", "merge": true }"#, "needs `group` or `all`"),
+            (r#"{ "canvas": true, "region": "x" }"#, "whole frame on its own"),
+            (r#"{ "canvas": true, "merge": true }"#, "whole frame on its own"),
         ] {
             let err = SceneFile::parse(&scene_with_select(select)).unwrap_err();
             assert!(err.to_string().contains(says), "{err}");

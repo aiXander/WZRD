@@ -7,8 +7,10 @@
 //     they are the operator's final stage, so they write BOTH legs and a
 //     TAKE never makes them jump (design spec: "masters live only in live").
 //  2. Structure is authored in DESIGN. Effect choice, region targeting,
-//     colours and modulation routing are scene edits; scene edits always land
-//     on the design leg (engine blanket rule) and reach the wall via TAKE.
+//     colours and modulation routing are scene edits: in Design they land on
+//     the draft and reach the wall via TAKE. In LIVE there is no TAKE: a scene
+//     edit (a clip click, a look) plays on the wall at once and lands on the
+//     draft too (`sceneCommit.ts::commitToWall`).
 //  3. Live writes are throttled, not debounced: a drag streams ~40 updates/s
 //     to the engine. (The old 25 ms *debounce* never fired mid-drag — pointer
 //     events arrive every ~16 ms — so faders only "landed" when you paused.)
@@ -42,7 +44,7 @@ import { demandChannel } from '../api/telemetryDemand';
 import { renameDeckRow, retireDeckRow } from './decks';
 import { effectLabel } from './effectLibrary';
 import { newestEntryId, recordPin, recordSceneChange, resetHistory, setPinWriter, undo } from './history';
-import { commitSceneMutation, commitSceneNow, commitSceneText, settleCommits } from './sceneCommit';
+import { commitDraftMutation, commitSceneMutation, commitSceneNow, commitSceneText, editsTheWall, settleCommits } from './sceneCommit';
 import {
   canonical,
   groupTarget,
@@ -197,10 +199,10 @@ export function setQuantize(q: Quantize) {
 }
 
 /** TAKE — crossfade the projector to design over the FADE master. */
-export async function take(opts?: { cut?: boolean; now?: boolean }) {
+export async function take(opts?: { now?: boolean }) {
   const st = useStore.getState();
-  const fadeS = opts?.cut ? 0 : st.masters?.crossfade ?? 0.5;
-  const q: Quantize = opts?.cut || opts?.now ? 'now' : quantize;
+  const fadeS = st.masters?.crossfade ?? 0.5;
+  const q: Quantize = opts?.now ? 'now' : quantize;
   try {
     await clearDesignSolo();
     await promote(Math.round(fadeS * 1000), q);
@@ -493,8 +495,9 @@ export function toggleSolo(layer: string, exclusive = true) {
 
 // ---------- structure (design scene edits) ----------
 
-function mutateLayer(id: string, fn: (b: Layer) => Layer | void) {
-  commitSceneMutation((scene) => {
+/** One layer's scene edit; `draftOnly` when its wall half went another way. */
+function mutateLayer(id: string, fn: (b: Layer) => Layer | void, draftOnly = false) {
+  (draftOnly ? commitDraftMutation : commitSceneMutation)((scene) => {
     const i = (scene.layers ?? []).findIndex((b: Layer) => b.id === id);
     if (i >= 0) {
       scene.layers[i] = fn(scene.layers[i]) ?? scene.layers[i];
@@ -959,9 +962,13 @@ function writeModParam(layer: string, param: string, fn: (prev: any) => any) {
   });
   const draft = findLayerOrStage(parseScene(st.sceneJson), layer);
   if (draft && JSON.stringify(draft.effect) === JSON.stringify(row.effect)) {
-    mutateLayer(layer, (b) => {
-      b.params = { ...(b.params ?? {}), [param]: next };
-    });
+    mutateLayer(
+      layer,
+      (b) => {
+        b.params = { ...(b.params ?? {}), [param]: next };
+      },
+      true
+    );
   }
 }
 
@@ -1093,7 +1100,7 @@ export function setBpm(bpm: number) {
   // scene.json is what a cold boot reads — persist the tempo there too
   // (design leg; live already has it from transport.set).
   throttled('bpm-scene', 600, () => {
-    commitSceneMutation((scene) => {
+    commitDraftMutation((scene) => {
       scene.transport = { ...(scene.transport ?? {}), bpm: b };
       return scene;
     });
@@ -1146,9 +1153,11 @@ function grabDesignFrame(timeoutMs = 700): Promise<string | null> {
   });
 }
 
-/** Cue a look into DESIGN (the preview); `go` also TAKEs it live. */
+/** Cue a look into DESIGN (the preview); `go` also TAKEs it live. In the Live
+ *  room a look always goes (there is no TAKE there to send it). */
 export async function recallLook(name: string, go = false) {
   const st = useStore.getState();
+  go ||= editsTheWall();
   const undo = !go && draftHasEdits() ? draftSnapshot() : null;
   try {
     const text = await lookRead(name);

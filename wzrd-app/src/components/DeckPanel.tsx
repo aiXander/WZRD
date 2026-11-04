@@ -1,12 +1,15 @@
-// The deck — the only crossing between the draft and the wall, in the same place
-// in both show rooms.
+// The deck — the Design room's crossing from the draft to the wall, in the same
+// place in both show rooms.
 //
-//   [ TAKE ] CUT PULL   crossfade the wall to the draft over FADE, on the bar
+//   [ TAKE ] PULL   crossfade the wall to the draft over FADE, on the bar
 //   FADE · BAR/NOW
 //
 // TAKE arms (pulses red) whenever design holds something the crowd hasn't
 // seen yet — the one deliberately loud control (spec: "committing to the
-// crowd should feel like a decision").
+// crowd should feel like a decision"). The Live room has no TAKE (everything
+// there plays on the wall at once) and no PULL: it keeps only FADE + BAR/NOW,
+// which a look recalled there crosses over. No hard CUT anywhere (Xander,
+// 2026-11-03): FADE at the far left is the fastest change.
 
 import { useMemo, useState } from 'react';
 import {
@@ -52,7 +55,7 @@ function TakeButton() {
       data-anchor="take"
       onClick={() => take()}
       disabled={phase === 'ramping'}
-      title={`Crossfade the wall to the draft over ${fmtFade(fade)}${getQuantize() === 'bar' ? ', starting on the next bar' : ''} (T · ⇧T = cut)`}
+      title={`Crossfade the wall to the draft over ${fmtFade(fade)}${getQuantize() === 'bar' ? ', starting on the next bar' : ''} (T)`}
       className={
         // No overflow-hidden here: `.arm-glow`'s pulse lives outside the box.
         'relative flex-1 min-w-0 h-9 whitespace-nowrap rounded-lg border text-[14px] font-bold tracking-[0.18em] transition-colors ' +
@@ -83,6 +86,7 @@ export function DeckPanel() {
   const crossfade = useStore((s) => s.masters?.crossfade ?? 0.5);
   const { phase, twoLeg } = useTakeState();
   const [q, setQ] = useState<Quantize>(getQuantize());
+  const wall = useStore((s) => s.route === 'live');
 
   if (!twoLeg) {
     return <div className="p-3 text-2xs text-fg3">Single-leg engine (no control surface) — TAKE / PULL unavailable.</div>;
@@ -90,17 +94,9 @@ export function DeckPanel() {
 
   return (
     <div className="flex flex-col gap-1.5 p-1.5 h-full justify-center">
+      {!wall && (
       <div className="flex items-stretch gap-1.5">
         <TakeButton />
-        <Btn
-          tone="danger"
-          className="!h-9 !px-2 w-[58px] flex-col !gap-0"
-          onClick={() => take({ cut: true })}
-          disabled={phase === 'ramping'}
-          title="Hard cut to the draft, no fade, no bar wait (⇧T)"
-        >
-          CUT <Kbd>⇧T</Kbd>
-        </Btn>
         <Btn
           className="!h-9 !px-2 w-[58px] flex-col !gap-0"
           onClick={() => pullLive()}
@@ -110,6 +106,7 @@ export function DeckPanel() {
           PULL <Kbd>P</Kbd>
         </Btn>
       </div>
+      )}
       <div className="flex items-center gap-2">
         <Fader
           className="flex-1"
@@ -121,7 +118,7 @@ export function DeckPanel() {
           format={(p) => fmtFade(posToSeconds(p))}
           color="rgb(var(--live))"
           onChange={(p) => setCrossfade(posToSeconds(p))}
-          title="TAKE crossfade time — log scale, CUT at the far left. Double-click: 0.5s"
+          title={(wall ? 'Look crossfade time' : 'TAKE crossfade time') + ' — log scale, instant at the far left. Double-click: 0.5s'}
         />
         <Seg
           value={q}
@@ -130,8 +127,8 @@ export function DeckPanel() {
             setQuantize(v);
           }}
           options={[
-            { id: 'bar', label: 'BAR', title: 'TAKE starts on the next bar line (lands on a downbeat)' },
-            { id: 'now', label: 'NOW', title: 'TAKE starts immediately' },
+            { id: 'bar', label: 'BAR', title: `${wall ? 'A look' : 'TAKE'} starts on the next bar line (lands on a downbeat)` },
+            { id: 'now', label: 'NOW', title: `${wall ? 'A look' : 'TAKE'} starts immediately` },
           ]}
         />
       </div>

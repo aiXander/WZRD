@@ -80,6 +80,8 @@ async def subtract_background(
     gamma: Optional[float] = None,
     ramp: int = 20,
     blur_radius: float = 0.004,
+    separation: float = 0.5,
+    ambient_ratio: float = 0.35,
     codec: str = "libx264",
     crf: int = 23,
     ctx: Optional[Context] = None,
@@ -98,6 +100,8 @@ async def subtract_background(
         gamma: Gamma correction, < 1.0 brightens. Default by mode: mask 0.85, additive 1.
         ramp: Soft transition width above threshold.
         blur_radius: Mask feathering as fraction of image size.
+        separation: 0-1. The figure always goes out sharp; this sets how the light it casts on the wall goes out: 0 = exactly as the render paints it, 1 = diffuse, the wall's own texture divided out, held under the figure. In between blends the two.
+        ambient_ratio: With separation > 0: the cast light's ceiling as a fraction of the figure's own brightness (relative, so a dim figure stays dim). Raise it for a lighting event that should stay bright (a window lighting up).
         codec: Video only: ffmpeg codec (libx264 everywhere; h264_videotoolbox on a Mac is faster).
         crf: Video only: quality, lower is better (0-51).
     """
@@ -111,7 +115,8 @@ async def subtract_background(
         log_progress("subtract_background", f"Subtracting {Path(item).name}...")
         outputs.append(await asyncio.to_thread(
             subtract_media, item, bg, out,
-            mode=mode, threshold=threshold, ramp=ramp, gamma=gamma, blur_radius=blur_radius, codec=codec, crf=crf,
+            mode=mode, threshold=threshold, ramp=ramp, gamma=gamma, blur_radius=blur_radius,
+            separation=separation, ambient_ratio=ambient_ratio, codec=codec, crf=crf,
         ))
     return {"outputs": outputs}
 

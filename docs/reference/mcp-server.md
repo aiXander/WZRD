@@ -133,9 +133,9 @@ batches, learning from scores, naming regions in surface language). So a
 hands-on act the UI already does is not an agent tool (decided with Xander
 2026-10-26; the surface went from 43 to 22 tools).
 
-- **App-only** — `tool(app_only=True)`: `smooth_clip` (the clip panel's Smooth),
+- **App-only** — `tool(app_only=True)`: `smooth_clip` (the clip panel's Smooth), `alignment_clip` (show setup's lock-in),
   `set_project`, `import_photos`,
-  `rectify_surface`, `estimate_tilt`, `snap_to_light`, `extract_color_regions`, `load_pack_regions`, `edit_regions`, `preview_fill_holes`,
+  `rectify_surface`, `estimate_tilt`, `snap_to_light`, `extract_color_regions`, `load_pack_regions`, `edit_regions`, `preview_fill_holes`, `region_pieces`, `setup_state`, `tidy_setup`,
   `build_pack`, the wizard's steps (corners, sliders and region ids are tuned by eye). The
   `app` tag + `mcp.disable(tags={"app"})` hides them from `/mcp` and refuses
   them there; `hub.run_tool` (`/api/tool`) looks them up on
@@ -360,7 +360,15 @@ and locks its canvas for that call only.
   region keeps the pack's `source_box`, or its clips stop fitting (`test.py
   region_edits`). The pack holds no colours, so they're read from the segmentation map.
 - **`edit_regions`** fixes a run by hand (`merge`, `fill_holes`, `split`,
-  `remove`, `restore`). `islands.json` always lists the current regions, because
+  `remove`, `restore`, `assign`). `assign` moves *pieces* (seed points) into a
+  region or a new one; a piece is a connected blob of a region or of
+  *unclaimed* colour (`quantized.webp` minus every region, opened 5 px so the
+  slivers the extraction's own opening left along every edge don't chain into one
+  giant piece; runs from a saved pack have no `quantized.webp`, so no unclaimed
+  pieces). `region_pieces` (app-only) labels them with the same function
+  (`islands.region_blobs`), so the app's ids and the server's agree. A rewritten
+  region names its source mask in `was`, which is how the app carries ids and
+  labels across an edit. `islands.json` always lists the current regions, because
   the build reads each mask's `source_box` from it; replaced entries go to its
   `retired` list and their files stay, so `restore` undoes any edit, and new file
   names mean a webview never shows a cached mask. A fill never takes pixels
@@ -373,6 +381,10 @@ and locks its canvas for that call only.
   minimum hole size isn't offered); `max_hole_fraction` keeps a window's panes open.
   `preview_fill_holes` (app-only) answers with a data URL rather than a file, so
   dragging a dial leaves no files or render records behind.
+- **`tidy_setup`** (app-only) runs after a wizard lock-in so a show's folders hold only the final assets: `surface` / `segmentation` trash every file in that folder not pinned in `assets.json` or used by a `decks.json` slot (a folder with no pin in it is left alone); `regions` (after a build the scene took) copies the built run's current regions into `regions/<pack>/` via `wzrd.islands.compact_run` (renumbered `region_mask_NNN_…` names, because `edit_regions` parses the number) and trashes the other runs, `regions/auto/` cut-outs of other packs, and packs the scene doesn't use. Everything goes through `library.delete`, so it is the 30-minute restorable trash. Pinned by `test.py mcp` (show setup) and `test.py region_edits`.
+- **`setup_state`** (app-only) keeps the setup wizard's drafts in
+  `<project>/.wzrd/setup.json`, paths inside the show stored as `@show/<rel>` so
+  a Save-as copy points at its own files, and reports the paths that are gone.
 - **Groups ride a rebuild, labels don't.** Groups live in the pack's
   `identity.json`, never `pack.json` (a rebuild rewrites that, into a fresh
   timestamped folder). `build_pack` copies the show's current groups into the
@@ -620,6 +632,7 @@ queue on `CLIP_SLOTS` and run niced, since a batch may land during a show. **Smo
 encoder (the default codec; HAP Q stays HAP Q; a clip with alpha is refused), to `<stem>_smooth<N>x.mov`: n × N frames, same duration, same render id, different stem, so a delete never
 takes the original along. Everything is raw RGBA with no colour management on purpose: Core Image darkened tagged
 clips. The last in-betweens lead back to the first frame so a loop stays seamless; a cut holds instead of morphing.
+**Alignment clip** (`alignment_clip`, app-only render job; `/api/surface/alignment`: GET = the map catalogue for the wizard, POST `{image, out, maps?}` = start; `/api/surface/alignment/previews {lit, dark?}` = every map simulated on the wall via `align_aids.simulate_previews` → the wall model, ~1.3 s, cached under the library's `.wzrd/align_previews/<sha1 of the crops' paths + mtimes>/`, newest 12 kept): show setup's "Lock in this crop" turns the lit crop into a loop of the chosen `wzrd/align_aids.py` maps (9 to pick from, default `DEFAULT_MAPS` = edges by direction, all edges on grey, structural lines, colour flatten; each 3 s hold + 1 s fade, played in the catalogue's order), at the crop's own size and 12 fps, encoded straight to DXV at `<surfaces>/<run>_alignment.mov` (the mp4 is scratch). ~11 MB per map at 1376×768 (line maps compress well, photo-like ones less). The endpoint trashes (soft delete) the other `*_alignment.mov` beside it, since only the locked crop lines up. Why these maps: they were picked by simulating 16 candidates through the wall model at 0 / 3 / 6 / 24 px off (the module's docstring has the one-line role of each). The app files the slot (operator-ui.md, Clip decks).
 A cold start waits ~10 s for Apple's model. Elsewhere `available()` is false and the app hides the action. No `.thumb.jpg` is written
 any more — thumbnails live in the library cache. **ffmpeg must be ≥ 9.0 with `hap` + `dxv` encoders:** below 9.0 its decoder
 shears DXV clips whose width isn't a multiple of 16, with no error, and Homebrew's plain `ffmpeg` has no `hap` (so a Mac runs

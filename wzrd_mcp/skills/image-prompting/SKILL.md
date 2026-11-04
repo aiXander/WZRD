@@ -111,6 +111,9 @@ read depth no better and leaked daylight into the result in tests.
 Subtraction's `mode` changes this light: `mask` (default) is brighter and paler
 near the source, with stronger relief; `additive` is dimmer and keeps the light's
 colour, so a torch stays orange. Compare both on the wall when colour matters.
+Either way subtraction sends the cast light partly softened and held under the
+subject (`separation`, 0-1, default 0.5): the pool can't wash the subject out.
+`separation=0` sends it exactly as painted, 1 fully diffuse.
 
 ## Check keyframes
 

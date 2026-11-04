@@ -393,7 +393,7 @@ def darken_image_file(
             aids_output_dir = str(input_path.parent)
             aids_stem = input_path.stem
         analysis = _generate_alignment_aids(
-            surface_rgb, output_dir=aids_output_dir, stem=aids_stem,
+            cv2.cvtColor(surface_rgb, cv2.COLOR_RGB2BGR), output_dir=aids_output_dir, stem=aids_stem,
         )
         alignment_video = analysis.get('video_path')
 

@@ -220,12 +220,25 @@ pub enum Command {
         value: Value,
         reply: Sender<Result<Value, String>>,
     },
+    /// `live.load` — the Live room's scene edit, straight onto the wall (no TAKE).
+    LiveLoad {
+        json: String,
+        reply: Sender<Result<Value, String>>,
+    },
     /// Live tempo / downbeat resync (`transport.set`). `leg: None` = both.
     Transport {
         bpm: Option<f32>,
         resync: bool,
         sync: bool,
         leg: Option<crate::gpu::Leg>,
+        reply: Sender<Result<Value, String>>,
+    },
+    /// `clip.transport` — pause / resume / seek one layer's clip (runtime only).
+    ClipTransport {
+        leg: Option<crate::gpu::Leg>,
+        layer: String,
+        pause: Option<bool>,
+        seek: Option<f64>,
         reply: Sender<Result<Value, String>>,
     },
     /// `feed.cue` — prepare a piece on a feed (`feeds.rs`). The reply waits for its
@@ -266,7 +279,9 @@ impl Command {
             Command::PreviewFile { .. } => "preview.file",
             Command::OverlaySet { .. } => "overlay.set",
             Command::LiveSetParam { .. } => "live.setParam",
+            Command::LiveLoad { .. } => "live.load",
             Command::Transport { .. } => "transport.set",
+            Command::ClipTransport { .. } => "clip.transport",
             Command::FeedCue { .. } => "feed.cue",
             Command::FeedGo { .. } => "feed.go",
             Command::FeedGet { .. } => "feed.get",
@@ -728,6 +743,41 @@ pub fn dispatch(
                 .map_err(RpcError::message)
         }
 
+        // Runtime clip pause / seek: the playheads live on the leg plans.
+        "clip.transport" => {
+            #[derive(Deserialize)]
+            struct Params {
+                layer: String,
+                #[serde(default)]
+                leg: Option<String>,
+                #[serde(default)]
+                pause: Option<bool>,
+                #[serde(default)]
+                seek: Option<f64>,
+            }
+            let p: Params = serde_json::from_value(req.params.clone())
+                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let leg = match p.leg.as_deref() {
+                None | Some("live") => None,
+                Some("design") => Some(crate::gpu::Leg::Design),
+                Some(other) => return Err(RpcError::message(format!("unknown leg {other:?} (\"live\" | \"design\")"))),
+            };
+            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+            cmd_tx
+                .send(EngineCommand::new(Command::ClipTransport {
+                    leg,
+                    layer: p.layer,
+                    pause: p.pause,
+                    seek: p.seek,
+                    reply: reply_tx,
+                }))
+                .map_err(|_| RpcError::message("engine command channel closed"))?;
+            reply_rx
+                .recv()
+                .map_err(|_| RpcError::message("engine reply channel closed"))?
+                .map_err(RpcError::message)
+        }
+
         // Feeds (`feeds.rs`): queued, since both plans and the swap belong to the
         // render thread.
         "feed.cue" | "feed.go" | "feed.get" => {
@@ -773,6 +823,23 @@ pub fn dispatch(
                     value: p.value,
                     reply: reply_tx,
                 }))
+                .map_err(|_| RpcError::message("engine command channel closed"))?;
+            reply_rx
+                .recv()
+                .map_err(|_| RpcError::message("engine reply channel closed"))?
+                .map_err(RpcError::message)
+        }
+
+        "live.load" => {
+            #[derive(Deserialize)]
+            struct Params {
+                json: String,
+            }
+            let p: Params = serde_json::from_value(req.params.clone())
+                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+            cmd_tx
+                .send(EngineCommand::new(Command::LiveLoad { json: p.json, reply: reply_tx }))
                 .map_err(|_| RpcError::message("engine command channel closed"))?;
             reply_rx
                 .recv()
@@ -1442,6 +1509,9 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
         Command::LiveSetParam { layer, param, value, reply } => {
             let _ = reply.send(core.cmd_live_set_param(&layer, &param, value));
         }
+        Command::LiveLoad { json, reply } => {
+            let _ = reply.send(core.cmd_live_load(json));
+        }
         Command::Transport {
             bpm,
             resync,
@@ -1450,6 +1520,9 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
             reply,
         } => {
             let _ = reply.send(core.cmd_transport(bpm, resync, sync, leg));
+        }
+        Command::ClipTransport { leg, layer, pause, seek, reply } => {
+            let _ = reply.send(core.cmd_clip_transport(leg, &layer, pause, seek));
         }
         Command::FeedCue { cue, reply } => core.cmd_feed_cue(cue, reply),
         Command::FeedGo { go, reply } => {

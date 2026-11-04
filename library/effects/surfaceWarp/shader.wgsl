@@ -83,17 +83,10 @@ fn noise3(p: vec3<f32>) -> f32 {
     return mix(z0, z1, u.z) * 2.0 - 1.0;
 }
 
-fn rotate(p: vec2<f32>, a: f32) -> vec2<f32> {
-    let c = cos(a);
-    let s = sin(a);
-    return vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
-}
-
 struct Play {
     phi: f32,   // animation angle; fields use it in whole multiples, so a loop closes
     env: f32,   // 0..1 how much of the warp is on right now
-    pose: f32,  // -1..1 for warps with one shape (bulge, zoom, swirl): which way, how far
-    pump: f32,  // 0..1 the same for warps that only go one way (melt)
+    pose: f32,  // -1..1 which way and how far a one-shot jolt goes (parallax's hit)
     prog: f32,  // 0..1 progress since the last hit
     shot: bool, // this frame is a one-shot: ripple sends one ring out instead of a train
 };
@@ -108,7 +101,7 @@ fn play_signal(mode: i32, speed: f32, band: i32, decay: f32, seed: f32) -> Play 
     let bars = state.time * state.bpm / 240.0;
     let level = pick3(band, state.audio_low, state.audio_mid, state.audio_high);
     let onset = pick3(band, state.onset_low, state.onset_mid, state.onset_high);
-    var out = Play(0.0, 1.0, 1.0, 1.0, 0.0, false);
+    var out = Play(0.0, 1.0, 1.0, 0.0, false);
     let loop_phi = TAU * (bars * speed + seed);
     switch mode {
         // Auto: free-running and irregular, the tempo wanders and the depth swells.
@@ -117,13 +110,11 @@ fn play_signal(mode: i32, speed: f32, band: i32, decay: f32, seed: f32) -> Play 
             out.phi = loop_phi + 1.6 * noise1(t * 0.31 + seed * 37.0);
             out.env = 0.65 + 0.35 * noise1(t * 0.53 + seed * 53.0 + 9.0);
             out.pose = noise1(t * 1.1 + seed * 71.0 + 23.0);
-            out.pump = 0.5 + 0.5 * out.pose;
         }
         // Loop: exact and periodic, `speed` cycles per bar.
         case 1 {
             out.phi = loop_phi;
             out.pose = sin(loop_phi);
-            out.pump = 0.5 + 0.5 * out.pose;
         }
         // Beat: a hit on the musical grid, `speed` hits per bar. Needs no audio.
         case 2 {
@@ -131,7 +122,6 @@ fn play_signal(mode: i32, speed: f32, band: i32, decay: f32, seed: f32) -> Play 
             out.env = exp(-p * 5.0 / max(decay, 0.05));
             out.phi = TAU * 1.5 * (1.0 - out.env);
             out.pose = out.env;
-            out.pump = out.env;
             out.prog = 1.0 - out.env;
             out.shot = true;
         }
@@ -140,7 +130,6 @@ fn play_signal(mode: i32, speed: f32, band: i32, decay: f32, seed: f32) -> Play 
             out.phi = loop_phi;
             out.env = level;
             out.pose = level;
-            out.pump = level;
         }
         // Hit: each onset fires it, and it dies away over `decay`. Raising the
         // envelope to 1/decay stretches its time constant, statelessly.
@@ -149,7 +138,6 @@ fn play_signal(mode: i32, speed: f32, band: i32, decay: f32, seed: f32) -> Play 
             if (onset <= 0.0) { out.env = 0.0; }
             out.phi = TAU * 1.5 * (1.0 - out.env);
             out.pose = out.env;
-            out.pump = out.env;
             out.prog = 1.0 - out.env;
             out.shot = true;
         }
@@ -161,27 +149,77 @@ fn play_signal(mode: i32, speed: f32, band: i32, decay: f32, seed: f32) -> Play 
     return out;
 }
 
+// Liquid: drifting smooth noise. The orbit in noise space closes the loop.
+fn liquid(p: vec2<f32>, pl: Play, amount: f32, scale: f32) -> vec2<f32> {
+    let o = vec2<f32>(cos(pl.phi), sin(pl.phi)) * 0.45;
+    let w = vec3<f32>(p * scale * 2.2 + o, 0.5 * sin(pl.phi));
+    let d = vec2<f32>(noise3(w), noise3(w + vec3<f32>(41.7, 13.3, 7.1)));
+    return d * 1.5 * amount * pl.env;
+}
+
+// One octave of trip's stream function: noise on a circle `c` through noise space,
+// so it comes back to where it started when the loop does.
+fn stream(q: vec2<f32>, c: vec2<f32>, z: f32) -> f32 {
+    return noise3(vec3<f32>(q + c, z));
+}
+
+// The curl of one octave (forward differences, `e` in noise units): flow along the
+// stream function's contours, divergence-free, so it swirls without pinching.
+fn curl(q: vec2<f32>, c: vec2<f32>, z: f32) -> vec2<f32> {
+    let e = 0.04;
+    let s0 = stream(q, c, z);
+    let sx = stream(q + vec2<f32>(e, 0.0), c, z);
+    let sy = stream(q + vec2<f32>(0.0, e), c, z);
+    return vec2<f32>(sy - s0, -(sx - s0)) / e;
+}
+
+// Trip: the whole surface flows and breathes, the way a wall moves on mushrooms or
+// LSD. Four layers, slowest to fastest, all on whole multiples of `phi`:
+// - a slow swell in and out around the centre (the breathing);
+// - patches that each inflate and deflate on their own (gradient of a broad noise);
+// - big lazy eddies (curl noise, so nothing pinches), on coordinates that a broader
+//   noise bends first, which is what makes them organic rather than grid-like;
+// - a fine crawl on top, smaller and faster, the "textures crawling" part.
+// Each octave's travel is weighted to its wavelength, so finer layers stay gentle.
+fn trip(p: vec2<f32>, pl: Play, amount: f32, scale: f32, fh: f32) -> vec2<f32> {
+    let c1 = vec2<f32>(cos(pl.phi), sin(pl.phi));
+    let c2 = vec2<f32>(cos(2.0 * pl.phi + 1.7), sin(2.0 * pl.phi + 1.7));
+    let c3 = vec2<f32>(cos(3.0 * pl.phi + 4.1), sin(3.0 * pl.phi + 4.1));
+    let s = p * scale * 1.6;
+
+    // Domain warp: a broad, slow noise bends the eddies' coordinates.
+    let bend = vec2<f32>(
+        stream(s * 0.55, c1 * 0.3, 3.1),
+        stream(s * 0.55 + vec2<f32>(17.3, 5.9), -c1 * 0.3, 8.7));
+    let q = s + bend * 0.8;
+
+    var d = curl(q, c1 * 0.35, 1.3) * 0.6;
+    d += curl(q * 2.3 + vec2<f32>(9.1, 2.7), c2 * 0.45, 5.2) * (0.6 * 0.4 / 2.3);
+    d += curl(s * 5.1 + vec2<f32>(3.3, 11.9), c3 * 0.55, 7.7) * (0.6 * 0.2 / 5.1);
+
+    // Patches swelling: the gradient (not the curl) of a broad noise pushes out from
+    // its peaks and in toward its troughs, and the peaks drift.
+    let e = 0.04;
+    let b = s * 0.7 + vec2<f32>(23.0, 31.0);
+    let b0 = stream(b, c1 * 0.25, 11.0);
+    let swell = vec2<f32>(stream(b + vec2<f32>(e, 0.0), c1 * 0.25, 11.0) - b0,
+                          stream(b + vec2<f32>(0.0, e), c1 * 0.25, 11.0) - b0) / e;
+    d += swell * 0.25 * sin(pl.phi + 0.8);
+
+    // Breathing: the field of view swells and settles around the centre.
+    d += -p / (fh * 0.5) * 0.2 * sin(pl.phi);
+
+    return d * amount * pl.env;
+}
+
 // Displacement in canvas-height units. `p` is centred on the warp's centre,
 // `fh` the height of its frame (the canvas, or one region), `n` the `angle` direction.
+// Warp numbers are stable: retired ones (0 Bulge, 1 Zoom, 2 Swirl, 7 Melt, 11 Shake)
+// keep their gaps in the descriptor's options, and a show saved with one plays Liquid.
 fn field(warp: i32, p: vec2<f32>, pl: Play, amount: f32, scale: f32, fh: f32, n: vec2<f32>, lum: f32) -> vec2<f32> {
     let side = vec2<f32>(-n.y, n.x);
     let r = length(p);
-    let radius = 0.55 * fh / scale;
-    let q = p / radius;
-    let blob = exp(-dot(q, q));
     switch warp {
-        // Bulge: swells toward you around the centre. Peak of q·e^(-q²) is 0.43.
-        case 0 {
-            return -q * blob * pl.pose * amount * 2.33;
-        }
-        // Zoom: the whole frame scales around the centre.
-        case 1 {
-            return -p / (fh * 0.5) * pl.pose * amount;
-        }
-        // Swirl: twists around the centre, fading outward.
-        case 2 {
-            return rotate(p, pl.pose * amount * 8.0 * blob) - p;
-        }
         // Wobble: jelly, two crossed pairs of sines.
         case 3 {
             let f = TAU * scale;
@@ -189,9 +227,14 @@ fn field(warp: i32, p: vec2<f32>, pl: Play, amount: f32, scale: f32, fh: f32, n:
             let dy = cos(p.x * f * 1.3 - pl.phi + 0.7) + 0.5 * sin(p.x * f * 2.1 + pl.phi * 2.0);
             return vec2<f32>(dx, dy) * 0.67 * amount * pl.env;
         }
-        // Wave: a sine travelling along `angle`, displacing across it.
+        // Wave: two sines rolling along `angle` in opposite directions (the second at
+        // a golden-ratio wavelength, so they never lock into a standing wave),
+        // displacing across it. One travelling sine made the whole surface's texture
+        // read as sliding along `angle`; two opposed ones cancel that drift.
         case 4 {
-            return side * sin(dot(p, n) * TAU * scale * 1.5 - pl.phi) * amount * pl.env;
+            let x = dot(p, n) * TAU * scale * 1.5;
+            let s = sin(x - pl.phi) + 0.618 * sin(x * 1.618 + pl.phi * 2.0 + 1.3);
+            return side * s * 0.62 * amount * pl.env;
         }
         // Ripple: rings from the centre. A hit sends one ring out; otherwise a train.
         case 5 {
@@ -202,20 +245,6 @@ fn field(warp: i32, p: vec2<f32>, pl: Play, amount: f32, scale: f32, fh: f32, n:
                 return u * sin(x * 28.0) * exp(-x * x * 40.0) * amount * 1.2 * pl.env;
             }
             return u * sin(r * TAU * scale * 3.0 - pl.phi) / (1.0 + 2.0 * r) * amount * 0.7 * pl.env;
-        }
-        // Liquid: drifting smooth noise. The orbit in noise space closes the loop.
-        case 6 {
-            let o = vec2<f32>(cos(pl.phi), sin(pl.phi)) * 0.45;
-            let w = vec3<f32>(p * scale * 2.2 + o, 0.5 * sin(pl.phi));
-            let d = vec2<f32>(noise3(w), noise3(w + vec3<f32>(41.7, 13.3, 7.1)));
-            return d * 1.5 * amount * pl.env;
-        }
-        // Melt: columns slide along the drip direction (down at `angle` 0), more at the far end.
-        case 7 {
-            let col = dot(p, n) * scale * 7.0;
-            let h = 0.5 + 0.5 * (noise1(col) * 0.65 + noise1(col * 2.9 + 11.0) * 0.35);
-            let along = clamp(dot(p, side) / fh + 0.5, 0.0, 1.0);
-            return -side * h * h * (0.3 + 0.7 * along) * pl.pump * amount * 4.0;
         }
         // Slices: bands across the surface slide along `angle`, each at its own phase.
         case 8 {
@@ -241,13 +270,12 @@ fn field(warp: i32, p: vec2<f32>, pl: Play, amount: f32, scale: f32, fh: f32, n:
             if (pl.shot) { view = n * pl.pose; }
             return view * depth * amount * 1.5 * pl.env;
         }
-        // Shake: the whole surface rattles rigidly, a small turn included. Periodic
-        // sines rather than noise, so a loop still closes.
+        case 12 {
+            return trip(p, pl, amount, scale, fh);
+        }
+        // Liquid (6), and every retired number.
         default {
-            let x = sin(pl.phi * 3.0) + 0.5 * sin(pl.phi * 7.0 + 1.0);
-            let y = sin(pl.phi * 4.0 + 2.0) + 0.5 * sin(pl.phi * 9.0);
-            let turn = amount * pl.env * sin(pl.phi * 5.0);
-            return vec2<f32>(x, y) * 0.67 * amount * pl.env + rotate(p, turn) - p;
+            return liquid(p, pl, amount, scale);
         }
     }
 }

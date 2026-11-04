@@ -22,6 +22,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
     { layer: a.layer, param: a.param, value: a.value, leg: a.leg, feed: a.feed },
   ],
   live_set_param: (a) => ['live.setParam', { layer: a.layer, param: a.param, value: a.value }],
+  live_load: (a) => ['live.load', { json: a.json }],
   param_list: (a) => ['param.list', { leg: a.leg ?? null }],
   master_set: (a) => ['master.set', { name: a.name, value: a.value, leg: a.leg }],
   effect_describe: (a) => ['effect.describe', { name: a.name ?? null }],
@@ -33,6 +34,10 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   transport_set: (a) => [
     'transport.set',
     { bpm: a.bpm ?? null, resync: !!a.resync, sync: !!a.sync, leg: a.leg ?? null },
+  ],
+  clip_transport: (a) => [
+    'clip.transport',
+    { layer: a.layer, leg: a.leg ?? null, pause: a.pause ?? null, seek: a.seek ?? null },
   ],
   probe_get_thresholds: () => ['probe.getThresholds', {}],
   probe_set_thresholds: (a) => ['probe.setThresholds', { a_ms: a.aMs, b_ms: a.bMs, limit_ms: a.limitMs }],
@@ -108,6 +113,7 @@ const SHELL_COMMANDS = new Set([
   'library_open',
   'decks_read',
   'decks_write',
+  'deck_place',
   'deck_slots',
   'library_incoming',
   'relink_missing',

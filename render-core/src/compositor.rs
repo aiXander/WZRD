@@ -25,7 +25,7 @@ use crate::effects::{
     InlineEffectSpec, MAX_SCALAR_PARAMS,
 };
 use crate::gpu::{
-    layer_bind_group, stage_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
+    canvas_bind_group, layer_bind_group, stage_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
     BUILTIN_PIPELINE_KEY,
 };
 use crate::video::{ClipWindow, ImageSource};
@@ -46,6 +46,9 @@ pub struct LayerPass {
     /// `slice` is resolved from.
     region_slice: u32,
     group: Option<String>,
+    /// A `canvas` layer's pass: the whole frame through the white mask, not its
+    /// stand-in member's slice (feather bakes leave it alone).
+    canvas: bool,
     pub z: i32,
     /// Resolved per-layer params. Re-evaluated each frame because some
     /// may be driver-bound (clock, audio).
@@ -188,11 +191,19 @@ pub struct LayerImage {
     /// This image is the target of the feed so named (`feeds.rs`), not a file:
     /// `path` is `feed:<name>`, the identity a rebuild matches on.
     feed: Option<String>,
+    /// `clip.transport` pause: the raw playhead it froze at. Runtime only
+    /// (never in scene.json); carried across rebuilds and TAKE like the
+    /// position, dropped when the layer binds another file.
+    paused: Option<f64>,
+    /// A `clip.transport` seek is in flight: the frame on screen stays bound
+    /// until the decoder reaches the new playhead, so a scrub never blinks
+    /// the clip transparent.
+    seeking: bool,
 }
 
 impl LayerImage {
     fn raw_playhead(&self, clock_sec: f64) -> f64 {
-        clock_sec * self.rate as f64 + self.offset_sec
+        self.paused.unwrap_or(clock_sec * self.rate as f64 + self.offset_sec)
     }
 
     fn playhead(&self, clock_sec: f64) -> f64 {
@@ -224,6 +235,19 @@ impl LayerImage {
         }
         self.source().gpu_bytes()
     }
+}
+
+/// One layer's clip as `clip.transport` reports it.
+pub struct ClipTransport {
+    /// Where the playhead is in the clip, seconds from its first frame.
+    pub position_sec: f64,
+    pub duration_sec: f64,
+    pub fps: f64,
+    pub frames: u32,
+    pub rate: f32,
+    pub paused: bool,
+    /// The trim (`in`/`out`, fractions) and bounce the clip loops in.
+    pub window: ClipWindow,
 }
 
 /// What a new plan inherits from the one it follows — the clip-continuity
@@ -372,6 +396,9 @@ struct PlanFollow {
 
 /// What a selector is exactly aimed at, as the deck names it.
 fn deck_target(select: &crate::scene::SelectorSpec) -> Option<String> {
+    if select.canvas {
+        return Some(CANVAS_TARGET.to_string());
+    }
     match (&select.region, &select.group) {
         (Some(region), _) => Some(region.clone()),
         (None, Some(group)) if select.merge => Some(format!("group:{group}")),
@@ -547,6 +574,9 @@ impl PassPlan {
             if is_stage {
                 slices.truncate(1);
             }
+            // `canvas`: one surface, the whole frame (its stages render over all of it too).
+            let canvas_surface = layer.select.canvas.then(canvas_surface);
+            let is_canvas = layer.select.canvas && !is_stage;
             let sibling_count = slices.len() as u32;
 
             // C5 — open the layer's image once; every resolved region
@@ -576,6 +606,8 @@ impl PassPlan {
                     current: true,
                     target: None,
                     feed: Some(name.clone()),
+                    paused: None,
+                    seeking: false,
                 });
                 (images.len() - 1, ImagePlace::canvas_stretch(), ImageEncoding::Premultiplied, canvas)
             });
@@ -610,6 +642,10 @@ impl PassPlan {
                             current,
                             target: deck_target(&layer.select),
                             feed: None,
+                            // A pause holds across any rebuild or TAKE (the same
+                            // file on the same layer); `raw_playhead` is its frame.
+                            paused: prev.and_then(|i| i.paused).map(|_| raw_playhead),
+                            seeking: false,
                         });
                         Some((images.len() - 1, param.place, encoding, size))
                     }
@@ -655,6 +691,8 @@ impl PassPlan {
                     current: true,
                     target: None,
                     feed: None,
+                    paused: None,
+                    seeking: false,
                 });
                 images.len() - 1
             });
@@ -691,7 +729,7 @@ impl PassPlan {
             for (region_index, slice) in slices.iter().copied().enumerate() {
                 let z = pack.manifest.regions[slice as usize].z;
                 let geom = pack.geoms[slice as usize];
-                let (identity, region_box) = merged.unwrap_or_else(|| {
+                let (identity, region_box) = canvas_surface.or(merged).unwrap_or_else(|| {
                     let identity = RegionIdentity {
                         region_seed: seed01(&pack.manifest.regions[slice as usize].id),
                         region_index: region_index as u32,
@@ -702,6 +740,7 @@ impl PassPlan {
                     (identity, geom.region_box_uv())
                 });
                 let scissor = match bounds {
+                    _ if is_canvas => None,
                     _ if is_stage => Some(box_scissor(region_box, canvas)),
                     Bounds::Region => Some(region_scissor(
                         geom.support_uv,
@@ -714,8 +753,8 @@ impl PassPlan {
                     (i, image_box(place, region_box, identity.bbox_uv, size, canvas), encoding)
                 });
                 let group = layer.select.group.clone();
-                // A stage's mask is the one-slice white one.
-                let draw_slice = if is_stage { 0 } else { pack.feather.draw_slice(group.as_deref(), slice) };
+                // A stage's mask is the one-slice white one, and so is a canvas layer's.
+                let draw_slice = if is_stage || is_canvas { 0 } else { pack.feather.draw_slice(group.as_deref(), slice) };
                 let mut initial = LayerParamsGpu::build(
                     draw_slice,
                     effect_id,
@@ -736,6 +775,15 @@ impl PassPlan {
                 let params_binding = slot_binding(&uniforms, slot, uniform_stride, std::mem::size_of::<LayerParamsGpu>());
                 let bind_group = if is_stage {
                     stage_bind_group(gpu, &label, frame_binding, params_binding, source.as_ref().map(|s| s.view()))
+                } else if is_canvas {
+                    canvas_bind_group(
+                        gpu,
+                        &label,
+                        frame_binding,
+                        params_binding,
+                        source.as_ref().map(|s| s.view()),
+                        surface_alt.and_then(|_| gpu.surface_alt_view()),
+                    )
                 } else {
                     layer_bind_group(
                         gpu,
@@ -755,7 +803,9 @@ impl PassPlan {
                     slice: draw_slice,
                     region_slice: slice,
                     group,
-                    z: if is_stage { i32::MIN } else { z },
+                    canvas: is_canvas,
+                    // Calibration over everything, so it isn't hidden under a region.
+                    z: if is_stage { i32::MIN } else if is_canvas { i32::MAX } else { z },
                     scalars: resolved.scalars.clone(),
                     scalar_names: scalar_names.clone(),
                     colors: resolved.colors.clone(),
@@ -821,7 +871,7 @@ impl PassPlan {
     pub fn feather_landed(&mut self, gpu: &GpuContext, pack: &LoadedPack, atlas_grew: bool) {
         for k in 0..self.layer_passes.len() {
             let pass = &mut self.layer_passes[k];
-            if pass.stage.is_some() {
+            if pass.stage.is_some() || pass.canvas {
                 continue; // its mask isn't the atlas
             }
             pass.slice = pack.feather.draw_slice(pass.group.as_deref(), pass.region_slice);
@@ -850,6 +900,16 @@ impl PassPlan {
             .and_then(|f| f.outgoing.as_ref())
             .map(LayerImage::source);
         let alt = pass.surface_alt.and_then(|_| gpu.surface_alt_view());
+        if pass.canvas {
+            return canvas_bind_group(
+                gpu,
+                &format!("layer bg [{} canvas]", pass.layer_id),
+                slot_binding(&self.uniforms, 0, stride, std::mem::size_of::<FrameStateGpu>()),
+                slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
+                source.as_ref().map(|s| s.view()),
+                from.as_ref().map(|s| s.view()).or(alt),
+            );
+        }
         layer_bind_group(
             gpu,
             &format!("layer bg [{} slice {}]", pass.layer_id, pass.slice),
@@ -1013,6 +1073,51 @@ impl PassPlan {
         }
     }
 
+    /// `clip.transport`: pause / resume / seek the clip a layer plays, then read
+    /// where it is. Runtime only: the scene keeps no pause. `pause` applies
+    /// before `seek_sec` (clip seconds, clamped into the trim), so one call can
+    /// park the clip on a frame. A seek holds the old frame up until the new one
+    /// decodes. `None` when the layer plays no clip on this plan.
+    pub fn clip_transport(&mut self, layer_id: &str, pause: Option<bool>, seek_sec: Option<f64>) -> Option<ClipTransport> {
+        let clock = self.clock_sec;
+        let mut out = None;
+        for img in self.images.iter_mut().filter(|i| i.layer_id == layer_id && i.feed.is_none()) {
+            let Some((fps, frames, duration)) = img.source().clip_timing() else { continue };
+            match pause {
+                Some(true) if img.paused.is_none() => img.paused = Some(img.raw_playhead(clock)),
+                Some(false) => {
+                    if let Some(raw) = img.paused.take() {
+                        img.offset_sec = raw - clock * img.rate as f64;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(t) = seek_sec.filter(|t| t.is_finite()) {
+                let w = img.window;
+                let (a, b) = (w.start * duration, w.end * duration);
+                // The raw playhead that shows `t`: a full clip passes it through,
+                // a trim counts from its in point (a bounce's forward half).
+                let raw = if w == ClipWindow::FULL { t.clamp(0.0, duration) } else { t.clamp(a, b) - a };
+                match img.paused.as_mut() {
+                    Some(p) => *p = raw,
+                    None => img.offset_sec = raw - clock * img.rate as f64,
+                }
+                img.seeking = true;
+            }
+            let position = img.playhead(clock);
+            out = Some(ClipTransport {
+                position_sec: if duration > 0.0 { position.rem_euclid(duration) } else { 0.0 },
+                duration_sec: duration,
+                fps,
+                frames,
+                rate: img.rate,
+                paused: img.paused.is_some(),
+                window: img.window,
+            });
+        }
+        out
+    }
+
     /// Take over a feed's target from the plan playing there (`feeds.rs`): the
     /// whole of `old` moves into `retiring`, under the overrides it played with, and
     /// this plan's layers enter over `spec`, one pointer swap with no rebuild. `begin_clip_fades` is the same idea
@@ -1027,6 +1132,7 @@ impl PassPlan {
         for img in &mut self.images {
             if img.source().is_clip() {
                 img.offset_sec = -clock_sec * img.rate as f64;
+                img.paused = None;
                 img.step_sec = 0.0;
             }
         }
@@ -1240,10 +1346,13 @@ impl PassPlan {
         let mut ready = true;
         let mut draws_clips = false;
         for (img, &drawn) in self.images.iter_mut().zip(&self.drawn) {
-            img.step_sec = (self.clock_sec - prev_clock) * img.rate as f64;
+            img.step_sec = if img.paused.is_some() { 0.0 } else { (self.clock_sec - prev_clock) * img.rate as f64 };
             let playhead = img.playhead(self.clock_sec);
             let source = img.source.lock().unwrap_or_else(|e| e.into_inner());
-            img.current = source.is_current(playhead, img.step_sec, img.window);
+            let on_playhead = source.is_current(playhead, img.step_sec, img.window);
+            // A seek keeps the old frame up until the decoder lands (no blink).
+            img.current = on_playhead || (img.seeking && source.has_frame());
+            img.seeking &= !on_playhead;
             // A reader counts: the feed renders only when it does, and the feed's
             // decoders need a per-frame playhead just the same.
             draws_clips |= drawn && (source.is_clip() || img.feed.is_some());
@@ -1809,6 +1918,21 @@ pub(crate) fn region_scissor(support_uv: [f32; 4], mask_px: (u32, u32), canvas_p
 /// mask slice, scissor and `z`): the identity every pass reads, and the box a
 /// `placement: "region"` clip lands in. So one shader or clip spans the members
 /// instead of restarting in each.
+/// The deck row a `canvas` layer sits on (the app's `CANVAS_TARGET`).
+const CANVAS_TARGET: &str = "_canvas";
+
+/// A `canvas` layer's one surface: the whole frame, centred, as its own box.
+fn canvas_surface() -> (RegionIdentity, [f32; 4]) {
+    let identity = RegionIdentity {
+        region_seed: seed01(CANVAS_TARGET),
+        region_index: 0,
+        region_count: 1,
+        centroid_uv: [0.5, 0.5],
+        bbox_uv: [0.0, 0.0, 1.0, 1.0],
+    };
+    (identity, [0.0, 0.0, 1.0, 1.0])
+}
+
 fn merged_surface(pack: &LoadedPack, slices: &[u32]) -> (RegionIdentity, [f32; 4]) {
     let mut ids: Vec<&str> = slices
         .iter()
@@ -3503,6 +3627,58 @@ pub(crate) mod tests {
         let (r, g) = (row(&gpu, &mut on_region), row(&gpu, &mut on_group));
         assert_eq!((r(0), r(62)), (full, full), "the raw mask is back");
         assert_eq!((g(0), g(127)), (full, full));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `canvas`: the whole frame, unmasked and unscissored, where a region's
+    /// layer lights only its mask. One region on the left half of the frame.
+    #[test]
+    fn a_canvas_layer_lights_the_whole_frame() {
+        let dir = std::env::temp_dir().join(format!("wzrd-canvas-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        image::GrayImage::from_fn(128, 128, |px, _| image::Luma([if px < 64 { 255 } else { 0 }]))
+            .save(dir.join("l.png"))
+            .unwrap();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 255])).save(dir.join("white.png")).unwrap();
+        std::fs::write(
+            dir.join("pack.json"),
+            serde_json::json!({ "version": 1, "projector_resolution": [128, 128], "regions": [{ "id": "l", "mask": "l.png" }] })
+                .to_string(),
+        )
+        .unwrap();
+        let pack = LoadedPack::load(&dir).unwrap();
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = FrameContext {
+            elapsed_sec: 0.0,
+            bpm: 120.0,
+            beat_offset: 0.0,
+            audio: &audio,
+            sliders: &sliders,
+            audio_listen: 1.0,
+        };
+        let mut lit = |select: serde_json::Value| {
+            let scene = SceneFile::parse(
+                &serde_json::json!({
+                    "version": 1, "pack": "pack",
+                    "layers": [{ "id": "b", "select": select, "effect": "videoClip",
+                        "params": { "image": { "clip": "white.png", "placement": "region", "fit": "fill" } } }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+            plan.tick(&gpu, &ctx, &overrides, true);
+            let bytes = render_composite(&gpu, &mut plan);
+            // Red channel (RGBA16F) at a few points on the middle row.
+            [2usize, 60, 70, 125].map(|x| u16::from_le_bytes([bytes[(64 * 128 + x) * 8], bytes[(64 * 128 + x) * 8 + 1]]) != 0)
+        };
+        assert_eq!(lit(serde_json::json!({ "region": "l" })), [true, true, false, false], "a region lights its mask only");
+        assert_eq!(lit(serde_json::json!({ "canvas": true })), [true, true, true, true], "canvas lights every pixel");
         std::fs::remove_dir_all(&dir).ok();
     }
 

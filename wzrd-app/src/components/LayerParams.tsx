@@ -35,6 +35,7 @@ import { Fader } from '../ui/Fader';
 import { RangeFader } from '../ui/RangeFader';
 import { Popover } from '../ui/Popover';
 import { Seg } from '../ui/primitives';
+import { ClipTransport } from './ClipTransport';
 import { RegionGlyph } from './LayerStack';
 import { ModChip, ModEditor } from './ModEditor';
 
@@ -63,7 +64,8 @@ export function LayerParams() {
           {layerTitle(layer, pack)}
           <span className="ml-1.5 text-[10px] font-normal text-fg3">
             {layerHow(layer) && `${layerHow(layer)} · `}
-            {effectLabel(layer.effect)}
+            {/* A clip with no effect is named by its file: "No effect" says nothing. */}
+            {plainClipName(layer) ?? effectLabel(layer.effect)}
           </span>
         </div>
         {!structural && (
@@ -125,7 +127,12 @@ function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structu
               ) : input.default === 'surface' && !layer.params?.image?.feed ? (
                 <SurfaceBaseRow layer={layer} editable={structural} />
               ) : (
-                <ImageRow value={layer.params?.[input.name]} />
+                <ImageRow
+                  value={layer.params?.[input.name]}
+                  layerId={layer.id}
+                  leg={leg}
+                  named={input.name === 'image' && plainClipName(layer) != null}
+                />
               )
             ) : input.type === 'color' ? (
               <ColorRow layer={layer} input={input} editable={structural} />
@@ -168,24 +175,20 @@ export function dialVisible(
   return input.ui?.needs !== 'both_photos' || (!!pack?.has_surface_lit && !layer.params?.image);
 }
 
-/** Named choices, not a fader. */
+/** Named choices, not a fader. An option's value is its index; a `null` entry is a
+ *  retired choice whose number stays reserved (old shows keep their meaning). */
 export function OptionPicker({ input, value, onChange }: { input: EffectInput; value: number; onChange: (v: number) => void }) {
-  const options = input.ui!.options!;
+  const options = input.ui!.options!.flatMap((label, i) => (label == null ? [] : [{ id: String(i), label }]));
   return (
     <div className="flex items-center gap-2 h-[26px] min-w-0">
       <span className="text-[11px] text-fg2 shrink-0 w-[72px] truncate">{prettify(input.name)}</span>
       {options.length <= 3 ? (
-        <Seg
-          size="xs"
-          value={String(value)}
-          onChange={(v) => onChange(Number(v))}
-          options={options.map((label, i) => ({ id: String(i), label }))}
-        />
+        <Seg size="xs" value={String(value)} onChange={(v) => onChange(Number(v))} options={options} />
       ) : (
         <select value={value} onChange={(e) => onChange(Number(e.target.value))} className="flex-1 min-w-0 h-6 text-[11px]">
-          {options.map((label, i) => (
-            <option key={label} value={i}>
-              {label}
+          {options.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
             </option>
           ))}
         </select>
@@ -234,7 +237,26 @@ function SurfaceBaseRow({ layer, editable }: { layer: Layer; editable: boolean }
 
 /** A clip input (C5): shows what plays; clips are picked in the clip grid. Read-only,
  *  so it can't put a key beside a reader's `feed`, which must stand alone. */
-function ImageRow({ value, source }: { value?: any; source?: string }) {
+/** The clip file of a layer that plays one as-is (`videoClip`), else null. */
+function plainClipName(layer: Layer): string | null {
+  const clip = layer.effect === 'videoClip' ? layer.params?.image?.clip : null;
+  return typeof clip === 'string' && clip ? clip.split('/').pop()! : null;
+}
+
+function ImageRow({
+  value,
+  source,
+  layerId,
+  leg,
+  named,
+}: {
+  value?: any;
+  source?: string;
+  layerId?: string;
+  leg?: LegName;
+  /** The panel header already names the clip. */
+  named?: boolean;
+}) {
   const clip: string | null = value && typeof value === 'object' ? value.clip ?? null : null;
   const reads = source ?? (typeof value?.feed === 'string' ? `Feed ${value.feed}` : null);
   if (reads) {
@@ -248,7 +270,9 @@ function ImageRow({ value, source }: { value?: any; source?: string }) {
       </div>
     );
   }
-  return (
+  const playable = !!clip && !/\.(png|jpe?g)$/i.test(clip) && layerId != null && leg != null;
+  if (playable && named) return <ClipTransport layerId={layerId} leg={leg} clip={clip} />;
+  const row = (
     <div className="flex items-center gap-2 h-8 px-2 rounded-md bg-panel2 border border-line text-[11px]">
       <span className="text-fg3 shrink-0">Clip</span>
       <span className="num truncate flex-1 text-fg" title={clip ?? undefined}>
@@ -256,6 +280,13 @@ function ImageRow({ value, source }: { value?: any; source?: string }) {
       </span>
       {clip && value.placement === 'canvas' && <span className="text-[9px] text-fg4">canvas</span>}
       {clip && value.rate != null && value.rate !== 1 && <span className="num text-[9px] text-fg4">×{value.rate}</span>}
+    </div>
+  );
+  if (!playable) return row;
+  return (
+    <div className="flex flex-col gap-1">
+      {row}
+      <ClipTransport layerId={layerId} leg={leg} clip={clip} />
     </div>
   );
 }

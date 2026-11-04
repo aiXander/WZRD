@@ -11,10 +11,11 @@
 //
 // Clip or generator, callers say the same three things: `playSlot`, `stopSlot`,
 // `refileSlot`. Each is one scene write (so one engine rebuild) made of `playOn`
-// and `stopOn`, the only code that puts a slot on a layer or takes it off. The
-// wall follows at TAKE, always.
+// and `stopOn`, the only code that puts a slot on a layer or takes it off. In
+// Design the wall follows at TAKE; in Live the write goes to the wall at once
+// (and the draft), so "what plays" below means the room's leg.
 
-import { commitSceneMutation } from './sceneCommit';
+import { commitDraftMutation, commitSceneMutation, editsTheWall } from './sceneCommit';
 import { findLayerOrStage, inputsFor, layersAndStages, parseScene, rowOfSelect, selectForTarget, targetGroup, targetOfSelect, uniqueId, type Layer, type Scene, type Stage } from './scene';
 import { useStore } from './store';
 
@@ -102,9 +103,15 @@ export function clipsByTarget(sceneJson: string): Record<string, string[]> {
   return out;
 }
 
-/** Does `target` play `path` on DESIGN (anything at all, without a path)? */
+/** The scene the room's clip clicks act on: the wall in Live, else the draft. */
+function roomSceneJson(): string {
+  const st = useStore.getState();
+  return editsTheWall() ? st.liveSceneJson || st.sceneJson : st.sceneJson;
+}
+
+/** Does `target` play `path` on the room's leg (anything at all, without a path)? */
 function plays(target: string, path?: string): boolean {
-  const played = clipsByTarget(useStore.getState().sceneJson)[target] ?? [];
+  const played = clipsByTarget(roomSceneJson())[target] ?? [];
   return path == null ? played.length > 0 : played.includes(path);
 }
 
@@ -247,9 +254,9 @@ function playGeneratorOn(s: Scene, slot: Playable, effect: string, target: strin
 /** One scene write, through sceneCommit like every other. The layer `edit`
  *  returns becomes the selection (the row playing is the row you're on); with
  *  none, a selection whose layer just went is dropped. */
-function commitEdit(edit: (s: Scene) => string | void) {
+function commitEdit(edit: (s: Scene) => string | void, draftOnly = false) {
   let playing = '';
-  commitSceneMutation((s: Scene) => {
+  (draftOnly ? commitDraftMutation : commitSceneMutation)((s: Scene) => {
     playing = edit(s) ?? '';
     return s;
   });
@@ -258,21 +265,23 @@ function commitEdit(edit: (s: Scene) => string | void) {
     st.setSelectedRegionId(null);
     st.setSelectedGroupId(null);
     st.setSelectedLayerId(playing);
-  } else if (st.selectedLayerId && !parseScene(st.sceneJson)?.layers?.some((b) => b.id === st.selectedLayerId)) {
+  } else if (st.selectedLayerId && !parseScene(roomSceneJson())?.layers?.some((b) => b.id === st.selectedLayerId)) {
     st.setSelectedLayerId(null);
   }
 }
 
 // ---------- what the deck calls ----------
 
-/** Play a slot on `target` on DESIGN. */
+/** Play a slot on `target` on the room's leg. */
 export function playSlot(slot: Playable, target: string) {
   commitEdit((s) => playOn(s, slot, target));
 }
 
-/** Stop `path` on `target` on DESIGN — or whatever it plays, without a path (the row's ■). */
-export function stopSlot(target: string, path?: string) {
-  if (plays(target, path)) commitEdit((s) => stopOn(s, target, path));
+/** Stop `path` on `target` on the room's leg — or whatever it plays, without a path
+ *  (the row's ■). `draftOnly`: never the wall, even in Live (deck housekeeping). */
+export function stopSlot(target: string, path?: string, draftOnly = false) {
+  const onDraft = (clipsByTarget(useStore.getState().sceneJson)[target] ?? []).some((p) => path == null || p === path);
+  if (draftOnly ? onDraft : plays(target, path)) commitEdit((s) => stopOn(s, target, path), draftOnly);
 }
 
 /** A slot was re-filed from row `from` to row `to` (null: a row that can't play).
@@ -288,9 +297,9 @@ export function refileSlot(slot: Playable, from: string, to: string | null) {
   });
 }
 
-/** A clip's settings changed: if it plays on `target` on DESIGN, it follows at
- *  once (through sceneCommit, so a slider drag coalesces). The stream carries
- *  over: position holds, nothing restarts. The wall follows at TAKE. */
+/** A clip's settings changed: if it plays on `target` on the room's leg, it
+ *  follows at once (through sceneCommit, so a slider drag coalesces). The stream
+ *  carries over: position holds, nothing restarts. */
 export function applyClipSettings(clip: string, target: string, settings: ClipSettings) {
   if (!plays(target, clip)) return;
   commitSceneMutation((s: Scene) => {
@@ -307,10 +316,10 @@ export function applyClipSettings(clip: string, target: string, settings: ClipSe
 }
 
 /** A file replaced another in its slot (smoothed, or back to the original): what
- *  plays it on DESIGN follows, keeping its settings. The wall follows at TAKE. */
+ *  plays it on the room's leg follows, keeping its settings. */
 export function swapClipInScene(from: string, to: string) {
   const hit = (b: Layer) => playedBy(b) === from;
-  if (!parseScene(useStore.getState().sceneJson)?.layers?.some(hit)) return;
+  if (!parseScene(roomSceneJson())?.layers?.some(hit)) return;
   commitSceneMutation((s: Scene) => {
     for (const b of s.layers ?? []) {
       if (hit(b)) b.params = { ...b.params, image: { ...b.params!.image, clip: to } };

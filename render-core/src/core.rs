@@ -2497,6 +2497,78 @@ impl Core {
         Ok(serde_json::json!({ "ok": true, "warnings": warnings }))
     }
 
+    /// `live.load {json}` — the Live room's scene edit (a clip click, a stop):
+    /// rebuild the **live** plan from this scene now, no TAKE. Same carry as a
+    /// design edit (clips it keeps don't blink, a changed clip fades over the
+    /// clip-fade master). Never compiles: a shader the cache hasn't cleared is
+    /// refused with `needs_probe`, and the caller puts the same edit through the
+    /// design leg's probe first, then retries. The wall's tempo is kept (the
+    /// caller's copy of the live scene can trail a TAP). No MCP verb: the agent
+    /// never touches live.
+    pub fn cmd_live_load(&mut self, raw: String) -> Result<serde_json::Value, String> {
+        if !self.two_leg {
+            return Err("live.load requires two-deck mode".into());
+        }
+        if matches!(self.promote, PromotePhase::Ramping { .. }) {
+            return Err("a TAKE fade is ramping — wait for it to complete".into());
+        }
+        let scene = SceneFile::parse(&raw).map_err(|e| format!("{e:#}"))?;
+        let new = self.analyze_new_pipelines(&scene).map_err(|e| format!("{e:#}"))?;
+        if !new.is_empty() {
+            let names: Vec<&str> = new.iter().map(|n| n.label.as_str()).collect();
+            return Err(format!("needs_probe: {} hasn't been tested yet", names.join(", ")));
+        }
+        let bpm = self.transport.bpm();
+        let old = std::mem::replace(&mut self.scene, scene);
+        if let Err(e) = self.rebuild_plan() {
+            self.scene = old;
+            self.transport.set_bpm(bpm);
+            return Err(format!("{e:#}"));
+        }
+        self.transport.set_bpm(bpm);
+        self.scene.transport.bpm = bpm;
+        self.live_scene_state.set(raw);
+        Ok(serde_json::json!({ "ok": true, "warnings": self.plan.as_ref().map(|p| p.warnings.clone()).unwrap_or_default() }))
+    }
+
+    /// `clip.transport` — pause / resume / seek one layer's clip on one leg
+    /// (`None` = live; a single-leg run has only live), and report where it is.
+    /// Runtime only, like a pin: never written into the scene.
+    pub fn cmd_clip_transport(
+        &mut self,
+        leg: Option<Leg>,
+        layer: &str,
+        pause: Option<bool>,
+        seek_sec: Option<f64>,
+    ) -> Result<serde_json::Value, String> {
+        let plan = match leg {
+            Some(Leg::Design) => self
+                .design
+                .as_mut()
+                .ok_or("no design leg on a single-leg (headless) run")?
+                .plan
+                .as_mut(),
+            _ => self.plan.as_mut(),
+        }
+        .ok_or("no plan on that leg")?;
+        let t = plan
+            .clip_transport(layer, pause, seek_sec)
+            .ok_or_else(|| format!("layer {layer:?} plays no clip on that leg"))?;
+        let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+        Ok(serde_json::json!({
+            "ok": true,
+            "position_s": r3(t.position_sec),
+            "duration_s": r3(t.duration_sec),
+            "fps": r3(t.fps),
+            "frames": t.frames,
+            "rate": t.rate,
+            "paused": t.paused,
+            "in": t.window.start,
+            "out": t.window.end,
+            "bounce": t.window.bounce,
+        }))
+    }
+
     pub fn cmd_transport(
         &mut self,
         bpm: Option<f32>,

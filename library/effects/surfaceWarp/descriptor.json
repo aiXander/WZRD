@@ -1,7 +1,7 @@
 {
   "audio": "play = Audio or Hit (band picks low/mid/high), no driver needed. Or play = Manual with a driver on amount.",
   "bounds": "region",
-  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (bulge, wave, ripple, melt, slices, ...) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines, 'hue' and 'saturation' recolour the light. 'Light at rest' 0 lights only what moved.",
+  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (wave, ripple, liquid, slices, parallax, trip, ...) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines, 'hue' and 'saturation' recolour the light. 'Light at rest' 0 lights only what moved.",
   "inputs": [
     {
       "default": "surface",
@@ -10,25 +10,26 @@
     },
     {
       "default": 5,
-      "max": 11,
+      "max": 12,
       "min": 0,
       "name": "warp",
       "step": 1,
       "type": "float",
       "ui": {
         "options": [
-          "Bulge",
-          "Zoom",
-          "Swirl",
+          null,
+          null,
+          null,
           "Wobble",
           "Wave",
           "Ripple",
           "Liquid",
-          "Melt",
+          null,
           "Slices",
           "Blocks",
           "Parallax",
-          "Shake"
+          null,
+          "Trip"
         ],
         "section": "Warp"
       }
@@ -51,15 +52,13 @@
       "ui": {
         "show_when": {
           "warp": [
-            0,
-            2,
             3,
             4,
             5,
             6,
-            7,
             8,
-            9
+            9,
+            12
           ]
         }
       }
@@ -75,7 +74,6 @@
         "show_when": {
           "warp": [
             4,
-            7,
             8,
             10
           ]
@@ -93,11 +91,8 @@
       "ui": {
         "show_when": {
           "warp": [
-            0,
-            1,
-            2,
             5,
-            11
+            12
           ]
         }
       }
@@ -112,11 +107,8 @@
       "ui": {
         "show_when": {
           "warp": [
-            0,
-            1,
-            2,
             5,
-            11
+            12
           ]
         }
       }

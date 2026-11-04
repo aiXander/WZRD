@@ -26,6 +26,14 @@ import { SurfaceStep } from './SurfaceStep';
 export function SetupHost() {
   const open = useSetup((s) => s.open);
   const unsaved = useSetup((s) => s.unsavedPrompt);
+  // Neither Design's cyan nor Live's red: setup touches no leg (index.css `data-neutral`).
+  useEffect(() => {
+    if (!open) return;
+    document.documentElement.dataset.neutral = '';
+    return () => {
+      delete document.documentElement.dataset.neutral;
+    };
+  }, [open]);
   return (
     <>
       {open && <SetupWizard />}
@@ -84,6 +92,7 @@ function SetupWizard() {
   const newShow = useSetup((s) => s.newShow);
   const hubState = useHub((s) => s.status?.state);
   const { info, error } = useProjectInfo(project);
+  const restoring = useSetup((s) => (project ? s.restored[project] === 'loading' : false));
   const idx = SETUP_STEPS.findIndex((s) => s.id === step);
   const needsShow = step !== 'show' && (!project || newShow);
   const [commitSlot, setCommitSlot] = useState<HTMLElement | null>(null);
@@ -126,7 +135,8 @@ function SetupWizard() {
       );
     }
     if (step === 'show') return <ShowStep info={newShow ? null : info} />;
-    if (!info) {
+    // The saved drafts first: a step that starts without them would load over them.
+    if (!info || restoring) {
       return (
         <div className="p-6 flex items-center gap-2 text-[12px] text-fg3">
           {error ? <Note tone="bad">{error}</Note> : <><Spinner /> Loading {project}…</>}
@@ -152,8 +162,8 @@ function SetupWizard() {
     <Modal
       title={title}
       onClose={closeSetup}
-      width={1080}
-      height="min(88vh, 860px)"
+      width="min(1720px, 96vw)"
+      height="min(94vh, 1200px)"
       footer={
         <>
           <Btn className="shrink-0" disabled={idx <= 0 || !canMove} onClick={() => setSetupStep(SETUP_STEPS[idx - 1].id)}>

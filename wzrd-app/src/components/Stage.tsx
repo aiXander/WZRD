@@ -83,7 +83,7 @@ export function Stage({
   return (
     <section
       data-anchor="stage"
-      className={'flex flex-col min-h-0 min-w-0 rounded-lg overflow-hidden border-2 ' + (room === 'live' ? 'border-live/80' : 'border-design/60')}
+      className={'flex flex-col min-h-0 min-w-0 rounded-lg overflow-hidden border ' + (room === 'live' ? 'border-live/35' : 'border-design/30')}
     >
       <div className="flex items-center gap-2 h-9 px-2 shrink-0 bg-panel border-b border-line">
         <span

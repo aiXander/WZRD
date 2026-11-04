@@ -77,9 +77,9 @@ EFFECTS = "effects"
 #: agent file things the same way.
 LAYOUT: dict[str, str] = {
     CAPTURES: "raw venue photos — lit (projector white) and ambient (room lit)",
-    SURFACES: "rectify_surface runs: <run>_lit.png, <run>_surface.png, <run>_ambient.png",
-    SEGMENTATION: "colour region maps (segmentation renders)",
-    REGIONS: "region mask runs, one <run>/ per extract_color_regions call",
+    SURFACES: "rectify_surface runs: <run>_lit.png, <run>_surface.png, <run>_ambient.png (once locked in: only the pinned run)",
+    SEGMENTATION: "colour region maps (segmentation renders; once locked in: only the pinned map)",
+    REGIONS: "region mask runs, one <run>/ per extract_color_regions call; after a build only <pack>/: the built regions, ids + labels in its islands.json",
     STYLES: "style images for this show",
     GENERATED: 'generator outputs sent here with dest="project", subtraction stills',
     VIDEO: "processed video (subtraction, reprojection, simulated views)",

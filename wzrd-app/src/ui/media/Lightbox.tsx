@@ -32,6 +32,7 @@ export function Lightbox({
   actions,
   onSpace,
   rowStep,
+  bigName,
 }: {
   items: MediaRef[];
   index: number;
@@ -43,6 +44,8 @@ export function Lightbox({
   onSpace?: () => void;
   /** The items are a grid behind this viewer: ↑ ↓ move this many items (one row). */
   rowStep?: () => number;
+  /** Also show the item's name as a big tag over the picture (a few named views to flip through). */
+  bigName?: boolean;
 }) {
   useModalLock();
   useEscapeLayer(onClose);
@@ -257,6 +260,11 @@ export function Lightbox({
             </div>
           )}
         </div>
+        {bigName && (
+          <span className="absolute top-6 left-6 text-[15px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded-md bg-black/80 text-fg border border-line2 pointer-events-none">
+            {m.name ?? baseName(m.path)}
+          </span>
+        )}
         {items.length > 1 && (
           <>
             <NavBtn side="left" onClick={() => step(-1)} />

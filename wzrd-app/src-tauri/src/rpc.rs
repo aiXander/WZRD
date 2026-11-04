@@ -85,6 +85,27 @@ pub fn transport_set(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// `clip.transport` — pause / resume / seek one layer's clip on a leg, and
+/// read its position. Async: the inspector polls it while a clip layer is open,
+/// and a sync command would park the main thread on the render thread's reply.
+#[tauri::command(async)]
+pub fn clip_transport(
+    state: State<AppState>,
+    layer: String,
+    leg: Option<String>,
+    pause: Option<bool>,
+    seek: Option<f64>,
+) -> Result<Value, String> {
+    state
+        .engine()?
+        .request(
+            "clip.transport",
+            json!({ "layer": layer, "leg": leg, "pause": pause, "seek": seek }),
+            DEFAULT_TIMEOUT,
+        )
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// `param.list` — one leg's knob values + override table (incl. the
 /// reserved `@opacity`/`@mute`/`@solo` layer-mixer entries).
 #[tauri::command]
@@ -161,6 +182,16 @@ pub fn live_set_param(state: State<AppState>, layer: String, param: String, valu
     state
         .engine()?
         .request("live.setParam", json!({ "layer": layer, "param": param, "value": value }), DEFAULT_TIMEOUT)
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// `live.load` — the Live room's scene edit straight onto the wall, no TAKE.
+/// Refused with `needs_probe: …` when it needs a shader the draft hasn't tested.
+#[tauri::command]
+pub fn live_load(state: State<AppState>, json: String) -> Result<Value, String> {
+    state
+        .engine()?
+        .request("live.load", json!({ "json": json }), DEFAULT_TIMEOUT)
         .map_err(|e| format!("{e:#}"))
 }
 

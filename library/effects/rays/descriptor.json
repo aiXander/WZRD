@@ -1,0 +1,173 @@
+{
+  "name": "rays",
+  "description": "God rays / volumetric light shafts: the clip's bright parts (torches, glowing creatures) throw beams of light through dusty air toward or away from a light point, or along one direction. Drifting motes in the beams; only real light sources cast shafts.",
+  "audio": "amount (audio.onset low, range ~[0.8, 2.5])",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "name": "mode",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Direction",
+          "Fan from point",
+          "Region centre"
+        ]
+      }
+    },
+    {
+      "name": "point_x",
+      "type": "float",
+      "default": 0.5,
+      "min": -2,
+      "max": 3,
+      "step": 0.01,
+      "ui": {
+        "show_when": {
+          "mode": [
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "point_y",
+      "type": "float",
+      "default": 2.0,
+      "min": -2,
+      "max": 3,
+      "step": 0.01,
+      "ui": {
+        "show_when": {
+          "mode": [
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "angle",
+      "type": "float",
+      "default": 0.75,
+      "min": 0,
+      "max": 1,
+      "step": 0.005,
+      "unit": "turns",
+      "ui": {
+        "show_when": {
+          "mode": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "name": "length",
+      "type": "float",
+      "default": 0.7,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "threshold",
+      "type": "float",
+      "default": 0.35,
+      "min": 0,
+      "max": 0.95,
+      "step": 0.01
+    },
+    {
+      "name": "falloff",
+      "type": "float",
+      "default": 2,
+      "min": 0.25,
+      "max": 8,
+      "step": 0.05
+    },
+    {
+      "name": "amount",
+      "type": "float",
+      "default": 2,
+      "min": 0,
+      "max": 4,
+      "step": 0.01
+    },
+    {
+      "name": "beams",
+      "type": "float",
+      "default": 0.7,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "beam_count",
+      "type": "float",
+      "default": 24,
+      "min": 1,
+      "max": 80,
+      "step": 1
+    },
+    {
+      "name": "motes",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "drift",
+      "type": "float",
+      "default": 0.3,
+      "min": -2,
+      "max": 2,
+      "step": 0.01
+    },
+    {
+      "name": "grain",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "keep",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "tint_mix",
+      "type": "float",
+      "default": 0.4,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "gain",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01
+    },
+    {
+      "name": "tint",
+      "type": "color",
+      "default": "#ffd9a0"
+    }
+  ]
+}

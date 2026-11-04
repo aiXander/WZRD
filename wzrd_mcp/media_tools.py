@@ -489,6 +489,48 @@ async def smooth_clip(video: str, factor: int = 4, out: Optional[str] = None, ct
             "_provenance": {"variant_of": {str(mov): path}}}
 
 
+def make_alignment_clip(image: str, out: str, maps: Optional[list[str]] = None) -> dict:
+    """The projector-alignment loop for a surface crop (blocking): the chosen
+    `wzrd.align_aids` maps, each held then cross-faded, at the image's own size,
+    as a DXV clip at *out*. The mp4 it encodes first is scratch and is deleted."""
+    import tempfile
+
+    import cv2
+
+    from wzrd import align_aids
+
+    img = cv2.imread(image, cv2.IMREAD_COLOR)
+    if img is None:
+        raise ToolError(f"can't read {image}")
+    maps = list(maps or align_aids.DEFAULT_MAPS)
+    try:
+        frames = align_aids.render_maps(img, maps)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    with tempfile.TemporaryDirectory(prefix="wzrd_align_") as tmp:
+        mp4 = align_aids.write_loop(frames, Path(tmp) / "aid.mp4")
+        result = make_clip(str(mp4), "dxv", out)
+    h, w = img.shape[:2]
+    return {**result, "size": [w, h], "fps": align_aids.FPS, "maps": [m for m in align_aids.MAPS if m in set(maps)]}
+
+
+@tool(title="Alignment clip", tags={"content", "engine"}, idempotent=True, render=True, app_only=True)
+async def alignment_clip(image: str, out: str, maps: Optional[list[str]] = None, ctx: Optional[Context] = None) -> dict:
+    """A looping projector-alignment clip from a surface crop: the chosen alignment maps (wzrd/align_aids.py), each held 3 s then cross-faded, to line the projector up with the wall. DXV, at the image's own size.
+
+    Args:
+        image: The surface crop (the show-setup's lit crop).
+        out: Exact output path (.mov).
+        maps: Which maps, in any order (they play in the catalogue's order). Default: wzrd.align_aids.DEFAULT_MAPS.
+    """
+    path = await resolve_input_async(image, suffix=".png")
+    if job := jobs.current_job.get():
+        jobs.update(job, dest=str(Path(out).parent))
+    jobs.submitted()
+    result = await asyncio.to_thread(make_alignment_clip, path, out, maps)
+    return {"image": path, **result, "_provenance": {"variant_of": {result["clip"]: path}}}
+
+
 @tool(title="Extract frames", tags={"content"}, dest_arg=True)
 async def extract_frames(
     video: str,

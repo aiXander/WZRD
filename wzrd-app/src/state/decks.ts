@@ -6,8 +6,8 @@
 //   shown at a time; switching decks never changes what plays (S19).
 // - Slots reference library files in place by absolute path (+ render id
 //   + fingerprint, which Relink matches on). Nothing is copied.
-// - Click a slot = play it on DESIGN (`clips.ts::playSlot`, through
-//   sceneCommit); T takes it live as always.
+// - Click a slot = play it on the room's leg (`clips.ts::playSlot`, through
+//   sceneCommit): Design = the draft (T takes it live), Live = the wall at once.
 // - A slot that changes row takes what it plays along (`followRefiled`, in
 //   `editDecks`, so no edit can forget it).
 // - Only the app writes it: whole-doc writes with a compare-and-swap on the
@@ -44,7 +44,7 @@ import {
   swapClipInScene,
   type ClipSettings,
 } from './clips';
-import { findLayerOrStage, layersAndStages, parseScene, targetExists } from './scene';
+import { CANVAS_TARGET, findLayerOrStage, groupTarget, layersAndStages, parseScene, targetExists } from './scene';
 import { commitSceneMutation, settleCommits } from './sceneCommit';
 import { useStore } from './store';
 
@@ -80,6 +80,11 @@ type DecksState = {
   fileOver: { row: string | null; at: number | null } | null;
   /** Slot paths with a smoothing job running → its factor. */
   smoothing: Record<string, number>;
+  /** Selected slots of the active deck (paths, in click order): ⇧/⌘-click, ⌘A. */
+  selected: string[];
+  /** Where ⌘V puts a one-row clipboard: the slot after the last clicked tile
+   *  (or the empty slot clicked). */
+  anchor: { row: string; at: number } | null;
 };
 
 export const useDecks = create<DecksState>(() => ({
@@ -91,6 +96,8 @@ export const useDecks = create<DecksState>(() => ({
   indexed: 0,
   fileOver: null,
   smoothing: {},
+  selected: [],
+  anchor: null,
 }));
 
 type ReadReply = { doc: DecksDoc; mtime_ms: number | null; missing: string[] };
@@ -152,7 +159,7 @@ async function editDecks(op: (d: DecksDoc) => DecksDoc | void): Promise<boolean>
 /** The one tie from the deck to the scene: a slot that changed row in the deck
  *  on show carries what it plays to the new row, whichever edit moved it. An
  *  edit that keeps a slot's row (or another deck: switching decks never changes
- *  what plays) has nothing to carry. Taking a slot off the deck is `removeSlot`. */
+ *  what plays) has nothing to carry. Taking a slot off the deck is `removeSlot(s)`. */
 function followRefiled(before: DecksDoc, after: DecksDoc) {
   const was = activeDeck(before);
   const now = was && after.decks.find((d) => d.name === was.name);
@@ -267,10 +274,12 @@ export function duplicateGenerator(path: string) {
 
 // ---------- deck tabs ----------
 
-export const setActive = (name: string) =>
-  editDecks((d) => {
+export const setActive = (name: string) => {
+  useDecks.setState({ selected: [] });
+  return editDecks((d) => {
     d.active = name;
   });
+};
 
 export function createDeck() {
   const doc = useDecks.getState().doc;
@@ -519,6 +528,29 @@ async function fillLanded() {
   }
 }
 
+/**
+ * Show setup's "Lock in this crop": the hub renders the projector-alignment
+ * clip for the crop `image` in the background (`alignment_clip`, a DXV beside
+ * it, at its own size), and its slot goes first on the Full frame row of that
+ * show's "Main" deck right away, showing "converting" until the file lands. The
+ * previous crop's clip leaves the row (the hub trashes its file). `showDir` may
+ * be a show other than the open one. Never throws: a failure is a toast.
+ */
+export async function startAlignmentClip(showDir: string, image: string, maps?: string[]): Promise<void> {
+  const out = image.replace(/(_lit)?\.png$/i, '') + '_alignment.mov';
+  try {
+    if (!hubUp()) await ensureHub();
+    if (!hubUp()) throw new Error('the content hub is not running');
+    const { clip } = await hubCall<{ clip: string; job: string | null }>('POST', '/api/surface/alignment', { image, out, ...(maps ? { maps } : {}) });
+    await call('deck_place', { dir: showDir, row: CANVAS_TARGET, slot: { path: clip, id: null, fp: null }, replaceSuffix: '_alignment.mov' });
+    refreshJobs();
+    if (useStore.getState().project?.dir === showDir) await loadDecks();
+    toast('Alignment clip rendering in the background: it lands on the deck’s Full frame row', 'info');
+  } catch (e) {
+    toast(`Alignment clip not started: ${e}`, 'warn');
+  }
+}
+
 /** A conversion failed: try the slot's source again. */
 export function retryConversion(source: string) {
   return importFiles([source]);
@@ -666,30 +698,217 @@ export async function unsmoothClip(slot: NonNullable<Slot>) {
   if (slot.original) await swapSlots(slot.path, slot.original, null);
 }
 
-/** Drag a slot to another row / position in the same deck. */
-export function moveSlot(path: string, row: string, at?: number) {
+/** Drag slots to another row / position in the same deck: in grid order,
+ *  side by side from `at` (else into the row's first free slots). */
+export function moveSlots(paths: string[], row: string, at?: number) {
+  const order = inGridOrder(paths);
   return editDecks((d) => {
     const deck = activeDeck(d);
-    const slot = deck && takeSlot(deck, path);
-    if (!deck || !slot) return;
+    if (!deck) return;
+    const taken = order.map((p) => takeSlot(deck, p)).filter((s): s is NonNullable<Slot> => s != null);
     trimRows(deck);
-    putSlot(deck.rows, row, slot, at);
+    taken.forEach((slot, k) => putSlot(deck.rows, row, slot, at != null ? at + k : undefined));
   });
 }
 
 /** Off the deck means off DESIGN too: a clip still playing here would have no
- *  tile left to stop it from. The wall follows at TAKE, like any stop. */
+ *  tile left to stop it from. Never the wall, even in Live: tidying a deck mid-set
+ *  must not black out what plays (it stays as an OFF DECK tile to stop from). */
 export function removeSlot(path: string) {
-  const held = activeDeck(useDecks.getState().doc)?.rows ?? {};
-  for (const [row, slots] of Object.entries(held)) {
-    if (slots.some((s) => s?.path === path)) stopSlot(row, path);
+  return removeSlots([path]);
+}
+
+/** Take slots off the active deck (✕, ⌘⌫, ⌘X), with an Undo toast that puts
+ *  them back where they were. Undo restores the deck only: what was playing on
+ *  DESIGN stays stopped (⌘Z brings that back). */
+async function removeSlots(paths: string[], verb = 'Removed') {
+  const st = useStore.getState();
+  const deck = activeDeck(useDecks.getState().doc);
+  if (!deck) return false;
+  const want = new Set(paths);
+  const gone: { row: string; at: number; slot: NonNullable<Slot> }[] = [];
+  for (const [row, slots] of Object.entries(deck.rows)) {
+    slots.forEach((s, at) => s && want.has(s.path) && gone.push({ row, at, slot: structuredClone(s) }));
   }
-  return editDecks((d) => {
-    const deck = activeDeck(d);
-    if (!deck) return;
-    takeSlot(deck, path);
-    trimRows(deck);
+  if (!gone.length) return false;
+  for (const g of gone) stopSlot(g.row, g.slot.path, true);
+  const live = new Set(Object.values(clipsByTarget(st.liveSceneJson)).flat());
+  const onWall = gone.filter((g) => live.has(g.slot.path)).length;
+  const name = deck.name;
+  const ok = await editDecks((d) => {
+    const k = d.decks.find((x) => x.name === name);
+    if (!k) return;
+    for (const g of gone) takeSlot(k, g.slot.path);
+    trimRows(k);
   });
+  useDecks.setState((s) => ({ selected: s.selected.filter((p) => !want.has(p)) }));
+  if (ok) {
+    const what = gone.length === 1 ? (gone[0].slot.generator ? 'generator' : 'clip') : `${gone.length} clips`;
+    const wall = onWall
+      ? ` ${onWall === 1 && gone.length === 1 ? 'It is' : onWall === 1 ? 'One is' : `${onWall} are`} still on the wall: an OFF DECK tile ${st.route === 'live' ? 'to stop it from' : 'until the next TAKE'}.`
+      : '';
+    st.toast(`${verb} ${what} from ${name}.${wall}`, 'info', {
+      action: { label: 'Undo', run: () => void restoreSlots(name, gone) },
+    });
+  }
+  return ok;
+}
+
+/** Undo of `removeSlots`: each slot back in its row and column, unless the
+ *  deck holds it again by now. */
+function restoreSlots(deckName: string, gone: { row: string; at: number; slot: NonNullable<Slot> }[]) {
+  return editDecks((d) => {
+    const deck = d.decks.find((x) => x.name === deckName);
+    if (!deck) return;
+    const held = new Set(Object.values(deck.rows).flatMap((ss) => ss.map((s) => s?.path)));
+    for (const g of [...gone].sort((a, b) => a.at - b.at)) {
+      if (!held.has(g.slot.path)) putSlot(deck.rows, g.row, g.slot, g.at);
+    }
+  });
+}
+
+// ---------- selection + clipboard (⇧/⌘-click, ⌘A, ⌘C/⌘X/⌘V, ⌘⌫) ----------
+//
+// The keys act only while the deck grid has focus: the last press landed in it
+// (`trackGridFocus`). The clipboard is in-app (slots, not files) and outlives a
+// deck switch, so ⌘C in one deck + ⌘V in another copies clips between decks.
+// Paste: a clipboard from one row lands in the anchor's row, side by side after
+// the last clicked tile; one spanning rows keeps each clip on its own row. A
+// file plays from one slot per deck, so a clip the deck already holds is
+// skipped (cut + paste moves it). A copied generator becomes a new slot with
+// the same dials; a cut one keeps its identity.
+
+let gridFocus = false;
+let clipboard: { row: string; slot: NonNullable<Slot>; cut: boolean }[] = [];
+
+/** Follow whether the last press was on the deck grid (useShortcuts). */
+export function trackGridFocus(): () => void {
+  const down = (e: PointerEvent) => {
+    const t = e.target as Element | null;
+    gridFocus = !!t?.closest?.('[data-deck-grid]');
+  };
+  window.addEventListener('pointerdown', down, true);
+  return () => window.removeEventListener('pointerdown', down, true);
+}
+
+/** The grid's row order: Full frame, groups, regions, Unassigned. */
+function rowOrder(): string[] {
+  const pack = useStore.getState().pack;
+  return [CANVAS_TARGET, ...(pack?.groups ?? []).map((g) => groupTarget(g.id)), ...(pack?.regions ?? []).map((r) => r.id), UNASSIGNED];
+}
+
+/** The active deck's slots among `paths` (all when omitted), top row first, left to right. */
+function deckClips(paths?: Iterable<string>): { row: string; at: number; slot: NonNullable<Slot> }[] {
+  const deck = activeDeck(useDecks.getState().doc);
+  if (!deck) return [];
+  const want = paths ? new Set(paths) : null;
+  const order = rowOrder();
+  const rank = (row: string) => (order.indexOf(row) + order.length + 1) % (order.length + 1);
+  return Object.entries(deck.rows)
+    .sort(([a], [b]) => rank(a) - rank(b))
+    .flatMap(([row, ss]) => ss.map((slot, at) => ({ row, at, slot })))
+    .filter((c): c is { row: string; at: number; slot: NonNullable<Slot> } => c.slot != null && (!want || want.has(c.slot.path)));
+}
+
+export const inGridOrder = (paths: string[]) => deckClips(paths).map((c) => c.slot.path);
+
+/** A tile clicked: `add` (⇧/⌘) toggles it in the selection, else it becomes the selection. */
+export function selectSlot(path: string, row: string, at: number, add: boolean) {
+  useDecks.setState((s) => ({
+    selected: !add ? [path] : s.selected.includes(path) ? s.selected.filter((p) => p !== path) : [...s.selected, path],
+    anchor: { row, at: at + 1 },
+  }));
+}
+
+/** An empty slot clicked: nothing selected, ⌘V fills that slot. */
+export const anchorAt = (row: string, at: number) => useDecks.setState({ selected: [], anchor: { row, at } });
+
+/** Esc: true when there was a selection to drop. */
+export function clearSlotSelection(): boolean {
+  if (!useDecks.getState().selected.length) return false;
+  useDecks.setState({ selected: [] });
+  return true;
+}
+
+const clipsWord = (n: number) => (n === 1 ? '1 clip' : `${n} clips`);
+
+function copySelected(cut: boolean) {
+  const clips = deckClips(useDecks.getState().selected);
+  if (!clips.length) return;
+  clipboard = clips.map((c) => ({ row: c.row, slot: structuredClone(c.slot), cut }));
+  if (cut) void removeSlots(clips.map((c) => c.slot.path), 'Cut');
+  else toast(`Copied ${clipsWord(clips.length)} — ⌘V pastes into any deck`, 'info');
+}
+
+/** The clipboard as new slots for the active deck, and how many it holds already. */
+function pastedSlots(rowOf: (row: string) => string) {
+  const held = new Set(deckClips().map((c) => c.slot.path));
+  const fresh: { row: string; slot: NonNullable<Slot> }[] = [];
+  let skipped = 0;
+  for (const c of clipboard) {
+    const slot = structuredClone(c.slot);
+    if (slot.generator != null) {
+      if (!c.cut || held.has(slot.path)) slot.path = generatorPath(crypto.randomUUID().slice(0, 8));
+    } else if (held.has(slot.path)) {
+      skipped++;
+      continue;
+    }
+    held.add(slot.path);
+    fresh.push({ row: rowOf(c.row), slot });
+  }
+  return { fresh, skipped };
+}
+
+async function paste() {
+  if (!clipboard.length) return toast('Nothing copied — select clips and press ⌘C', 'info');
+  const { doc, anchor } = useDecks.getState();
+  const deck = activeDeck(doc);
+  if (!deck) return;
+  const pack = useStore.getState().pack;
+  const valid = (row: string) => row === UNASSIGNED || targetExists(pack, row);
+  const oneRow = new Set(clipboard.map((c) => c.row)).size === 1;
+  const into = oneRow && anchor && valid(anchor.row) ? anchor : null;
+  const { fresh, skipped } = pastedSlots((row) => into?.row ?? (valid(row) ? row : UNASSIGNED));
+  const already = skipped
+    ? ` ${skipped === 1 ? '1 clip is' : `${skipped} clips are`} in this deck already (a file plays from one slot per deck: cut with ⌘X to move it).`
+    : '';
+  if (!fresh.length) return toast(already.trim(), 'info');
+  const ok = await editDecks((d) => {
+    const k = activeDeck(d);
+    if (!k) return;
+    fresh.forEach((f, i) => putSlot(k.rows, f.row, f.slot, into ? into.at + i : undefined));
+  });
+  if (!ok) return;
+  useDecks.setState({
+    selected: fresh.map((f) => f.slot.path),
+    anchor: into ? { row: into.row, at: into.at + fresh.length } : anchor,
+  });
+  toast(`Pasted ${clipsWord(fresh.length)} into ${deck.name}.${already}`, skipped ? 'warn' : 'ok');
+}
+
+/** ⌘-keys on the deck grid; true when it took the key (useShortcuts). */
+export function deckShortcut(e: KeyboardEvent): boolean {
+  if (!gridFocus || !useDecks.getState().doc) return false;
+  const has = useDecks.getState().selected.length > 0;
+  switch (e.key.toLowerCase()) {
+    case 'a':
+      useDecks.setState({ selected: deckClips().map((c) => c.slot.path) });
+      return true;
+    case 'c':
+      if (has) copySelected(false);
+      return has;
+    case 'x':
+      if (has) copySelected(true);
+      return has;
+    case 'v':
+      void paste();
+      return true;
+    case 'backspace':
+    case 'delete':
+      if (has) void removeSlots(useDecks.getState().selected);
+      return has;
+  }
+  return false;
 }
 
 /** An OFF DECK tile the wall still plays, put back on `row`'s deck: a clip as a
