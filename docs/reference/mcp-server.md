@@ -213,10 +213,12 @@ is picked like the wall model's albedo — lit crop, else the show's
 `surface_ambient` asset, else the darkened surface — and from a daylight photo,
 shade and sunlit ground read as material (no shading correction, on purpose).
 `surface_pale` is its brighter part (Otsu, but ≥ 40 % of the palest always
-counts, so a uniform wall isn't split at random). Agents use it via the
-`image-prompting` / `video-prompting` skills: name the placement in the prompt,
-optionally pass the map as a placement-guide reference to `nano_banana`
-(untested on the wall). The set is what Xander kept from a visual review of candidates on real
+counts, so a uniform wall isn't split at random). Agents place content by
+reading `surface_lit` and naming the spot in the prompt (`image-prompting`); the
+map is a fallback for ambiguous materials. Passed to `nano_banana` as a
+placement-guide reference it moved no subject and shifted the background's overall
+brightness, which subtraction kept as light (fey, 2026-11-04), so it is never a
+reference image. The set is what Xander kept from a visual review of candidates on real
 shows. **The catalog is one file, `library/conditioning_maps.json`** (`[{id, index,
 what}]`, indices frozen and append-only, a retired map keeps its index): render-core
 `include_str!`s it for its `MAP_*` constants and texture layers, `conditioning.MAPS`
@@ -451,9 +453,12 @@ released inside uvicorn's graceful shutdown (`__main__.HubServer`):
 uvicorn ≥ 0.29 re-raises the SIGTERM it caught once done, so nothing after
 `run()` (nor `atexit`) runs on a signal. Shutdown also ends open
 `/api/jobs` long-polls at once (`hub.STOPPING`), so a restart takes ~1 s.
-**Trap: a Python edit doesn't reach a running hub, and restarting the app doesn't
-help** — the app re-attaches to the same process, with no error. After changing
-`wzrd_mcp/`, restart it (lamp → "Restart hub"). It exits after
+**Trap: a Python edit doesn't reach a running hub.** Restarting the app restarts
+it only when nothing is using it (`/api/hello`'s `usage`: no running job, no call
+in flight, no open `GET /mcp` stream, no agent call in the last 60 s — the
+app's `hub.rs::in_use`); otherwise the app re-attaches to the old process, with no
+error, and you restart it by hand (lamp → "Restart hub"). A Claude Code session
+survives a hub restart: its next call re-initialises transparently. It exits after
 `--idle-exit` s (default 3600) with no request, no in-flight call and no
 running job; the long-lived `GET /mcp` stream a connected client holds open
 doesn't count (`hub.Activity`). The app spawns it detached

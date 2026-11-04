@@ -51,8 +51,8 @@ user explicitly asks for the absolute best quality.** Both are enabled.
 - **Route the motion over material that returns light.** Two good keyframes can
   still have a path across a dark roof or foliage, where the subject dims or
   drops out on the real surface. A video model takes no guide image beside the
-  keyframes, so route it in words: look at `map:surface_reflectance` (white =
-  returns light, black = nothing) and name the path by real features ("glides
+  keyframes, so route it in words: read the materials from `asset:surface_lit`
+  (glass and voids return nothing) and name the path by real features ("glides
   along the pale stone band under the dormers, never over the dark roof"). Send
   it along the pale material, or make the crossing quick.
 - **Duration** 5 s unless the user asks otherwise; 10 s for slow, long

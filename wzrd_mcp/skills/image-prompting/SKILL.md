@@ -15,8 +15,7 @@ surface*, so every unintended change to the background becomes visible light.
 
 Every brief names real features, so read the wall once per show. `show_info`
 returns `surface_reading`. When it is empty, `view_media` the `surface_lit` and
-`surface` assets and `map:surface_reflectance` (how much light each spot returns)
-and write it, in 1500 characters at most: what the structure is;
+`surface` assets and write it, in 1500 characters at most: what the structure is;
 its materials ranked by how much light they return; its named features, with
 position, what projects, what is recessed and which way faces point; the edges and
 corners where light stops; the best places to stage something. Show it to the
@@ -50,25 +49,26 @@ operator once, then `save_surface_reading`. Use its names in every prompt.
   still carry big, simple shapes, losing fine detail. A coloured material
   returns mostly its own colour: red brick kills cold light. Judge by what lies behind
   the whole silhouette, not where the feet are: a character on a ledge can have
-  its body in front of the dark roof above it. **Look at
-  `map:surface_reflectance` before placing anything**: how much projected light
-  each spot sends back, smoothed: white = the palest material, grey = dimmer in
-  proportion, black = nothing (sky, voids, wall outside every region). Name what
-  you see there by real features in the prompt ("on the pale stone of the central
-  bay, clear of the dark roof"); `asset:surface_lit` says what the materials are.
-  **A keyframe hides this failure:** the model paints the subject
+  its body in front of the dark roof above it. **Read the materials from the
+  photos you already have**: `asset:surface_lit` shows what each material is,
+  `asset:surface` the same wall dark. Name the spot by real features in the prompt
+  ("on the pale stone of the central bay, clear of the dark roof"). The prompt's
+  named placement is what steers the model. Two things a photo hides:
+  - **Glass and water** can look bright in a daylight photo (reflected sky) yet
+    return no projector light. Treat every window pane as a void.
+  - **Coloured material** looks mid-bright, but returns mostly its own colour, so
+    cold light on red brick dies.
+
+  `map:surface_reflectance` is the same lit photo turned into one brightness per
+  spot. Open it only when materials are hard to tell apart in the photo. Never
+  pass it as a reference image: on the fey chateau (2026-11-04) it moved no
+  subject, and it shifted the background's overall brightness, which subtraction
+  keeps as a faint wash of light over the stone.
+  **A keyframe hides a misplacement:** the model paints the subject
   equally bright on any material and background subtraction keeps it that way,
   so a character on a slate roof looks perfect until it is on the wall.
-  `check_keyframes` shows it.
-- **The map can also go in as a placement guide.** Optionally pass
-  `map:surface_reflectance` as the last image and give it one role sentence:
-  "image_N is a placement guide only, never content: its white areas are where
-  the wall reflects light. Put the subject and the main action inside image_N's
-  white areas and keep its black areas empty; never copy image_N's shapes or
-  greys into the picture." It is a loose nudge, not a mask, and untested:
-  compare a few with and without, and drop it for the show if greys or blob
-  shapes leak into the frame (as `asset:surface_lit` leaked daylight as a
-  reference). The prompt's named placement does most of the work either way.
+  `check_keyframes` runs the wall model and shows it. When a subject lands badly,
+  rename the spot in the prompt and regenerate.
 - **Off-canvas = gone.** A character leaving the frame disappears in reality.
 - **Bright, luminous subjects.** Projection is additive light on a dark
   surface: favour glowing, high-luminance subjects; dark subjects emit no light

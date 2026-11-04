@@ -16,6 +16,11 @@
 //! A monitor thread re-checks `hello` every few seconds and emits
 //! `hub:status` on every change; the TopBar lamp renders it. "Restart hub"
 //! SIGTERMs the lock's pid and spawns a fresh one.
+//!
+//! App startup restarts a hub nothing is using (`hello`'s `usage`: no running
+//! job, no in-flight call, no open MCP stream, no agent call in the last
+//! `AGENT_RECENT`), so a `wzrd_mcp/` edit reaches the hub with an app restart.
+//! A busy hub, or one too old to report `usage`, is attached as before.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -32,6 +37,9 @@ const HELLO_TIMEOUT: Duration = Duration::from_millis(800);
 /// How long a fresh spawn may take to answer `hello` (uv sync + imports).
 const SPAWN_WAIT: Duration = Duration::from_secs(45);
 const MONITOR_EVERY: Duration = Duration::from_secs(3);
+/// An agent call this recent means a Claude session is working with the hub:
+/// startup leaves it alone (Claude Code holds no stream open between calls).
+const AGENT_RECENT: Duration = Duration::from_secs(60);
 
 /// The lamp: what the TopBar shows, pushed as `hub:status`.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -200,7 +208,7 @@ fn dechunk(mut data: &[u8]) -> Vec<u8> {
 
 /// What `GET /api/hello` says about port 8787.
 enum Hello {
-    Wzrd { pid: Option<u32>, version: Option<String> },
+    Wzrd { pid: Option<u32>, version: Option<String>, usage: Option<Value> },
     Foreign(String),
     Nothing(String),
 }
@@ -214,6 +222,7 @@ fn hello() -> Hello {
                     Value::String(s) => s.clone(),
                     other => other.to_string(),
                 }),
+                usage: r.body.get("usage").cloned(),
             }
         }
         Ok(r) => Hello::Foreign(format!(
@@ -221,6 +230,28 @@ fn hello() -> Hello {
             r.status
         )),
         Err(e) => Hello::Nothing(e),
+    }
+}
+
+/// Why a running hub counts as in use (`hello`'s `usage`), or `None` when
+/// nothing is using it. A hub that doesn't report `usage` predates it: in use.
+fn in_use(usage: Option<&Value>) -> Option<String> {
+    let Some(u) = usage.filter(|u| u.is_object()) else {
+        return Some("it predates the usage report (restart it once by hand)".into());
+    };
+    let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+    if n("jobs") > 0 {
+        return Some(format!("{} job(s) running", n("jobs")));
+    }
+    if n("inflight") > 0 {
+        return Some(format!("{} call(s) in flight", n("inflight")));
+    }
+    if n("mcp_streams") > 0 {
+        return Some(format!("{} MCP client(s) connected", n("mcp_streams")));
+    }
+    match u.get("mcp_idle_s").and_then(Value::as_f64) {
+        Some(s) if s < AGENT_RECENT.as_secs_f64() => Some(format!("an agent called {s:.0} s ago")),
+        _ => None,
     }
 }
 
@@ -281,7 +312,7 @@ impl Hub {
     fn status_from(&self, h: &Hello) -> HubStatus {
         let media_root = media_root().to_string_lossy().into_owned();
         match h {
-            Hello::Wzrd { pid, version } => HubStatus {
+            Hello::Wzrd { pid, version, .. } => HubStatus {
                 state: "up",
                 pid: *pid,
                 version: version.clone(),
@@ -303,6 +334,26 @@ impl Hub {
                 error: Some(e.clone()),
             },
         }
+    }
+
+    /// App startup: restart a hub nothing is using (it may run stale code),
+    /// else attach or spawn as `ensure` does. Blocking.
+    fn startup(&self, app: &AppHandle) {
+        if let Hello::Wzrd { pid, usage, .. } = hello() {
+            let pid = pid.map_or_else(|| "?".into(), |p| p.to_string());
+            match in_use(usage.as_ref()) {
+                Some(why) => log::info!("hub: attaching to pid {pid}, not restarting — {why}"),
+                None => {
+                    log::info!("hub: pid {pid} is unused — restarting it so it runs current code");
+                    if let Err(e) = self.restart(app) {
+                        log::warn!("hub: startup restart failed: {e}");
+                    } else {
+                        return;
+                    }
+                }
+            }
+        }
+        self.ensure(app);
     }
 
     /// Attach or spawn (L4). Blocking — call off the main thread.
@@ -405,13 +456,14 @@ impl Hub {
         Ok(())
     }
 
-    /// Re-check `hello` every few seconds for the app's life. Never spawns
-    /// by itself — a hub that died (idle exit, crash) shows as down until
-    /// the next `ensure` (Restart hub, or a Studio action that needs it).
+    /// Start-up (`startup`), then re-check `hello` every few seconds for the
+    /// app's life. Never spawns by itself after that — a hub that died (idle
+    /// exit, crash) shows as down until the next `ensure` (Restart hub, or a
+    /// Studio action that needs it).
     pub fn spawn_monitor(self: &Arc<Self>, app: AppHandle) {
         let hub = Arc::clone(self);
         let _ = std::thread::Builder::new().name("hub-monitor".into()).spawn(move || {
-            hub.ensure(&app);
+            hub.startup(&app);
             loop {
                 std::thread::sleep(MONITOR_EVERY);
                 if hub.spawning.try_lock().is_err() {
@@ -569,6 +621,23 @@ mod tests {
         assert_eq!(finder, std::ffi::OsString::from("/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"));
         let terminal = hub_path(Some("/opt/homebrew/bin:/usr/bin".into()));
         assert_eq!(terminal, std::ffi::OsString::from("/opt/homebrew/bin:/usr/bin:/usr/local/bin"));
+    }
+
+    #[test]
+    fn startup_restarts_only_a_hub_nothing_uses() {
+        let idle = json!({"inflight": 0, "jobs": 0, "mcp_streams": 0, "mcp_idle_s": null});
+        assert_eq!(in_use(Some(&idle)), None);
+        let stale_agent = json!({"inflight": 0, "jobs": 0, "mcp_streams": 0, "mcp_idle_s": 3600.0});
+        assert_eq!(in_use(Some(&stale_agent)), None);
+        for busy in [
+            json!({"inflight": 0, "jobs": 1, "mcp_streams": 0, "mcp_idle_s": null}),
+            json!({"inflight": 2, "jobs": 0, "mcp_streams": 0, "mcp_idle_s": null}),
+            json!({"inflight": 0, "jobs": 0, "mcp_streams": 1, "mcp_idle_s": null}),
+            json!({"inflight": 0, "jobs": 0, "mcp_streams": 0, "mcp_idle_s": 30.0}),
+        ] {
+            assert!(in_use(Some(&busy)).is_some(), "{busy}");
+        }
+        assert!(in_use(None).is_some(), "an old hub without `usage` is left alone");
     }
 
     #[test]

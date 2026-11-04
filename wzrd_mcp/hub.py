@@ -50,6 +50,16 @@ def hello() -> dict:
             "schema": library.SCHEMA_VERSION, "started": _started}
 
 
+def usage(own_requests: int = 0) -> dict:
+    """Who is using the hub right now — the app reads it at startup and restarts an
+    unused hub so it runs fresh code. `own_requests`: the caller's own in-flight
+    request(s), not counted. `mcp_idle_s` is None until an agent has called."""
+    return {"inflight": max(0, Activity.inflight - own_requests),
+            "jobs": jobs.running_here(),
+            "mcp_streams": Activity.mcp_streams,
+            "mcp_idle_s": None if Activity.last_mcp is None else round(time.time() - Activity.last_mcp, 1)}
+
+
 # ---------------------------------------------------------------------------
 # Singleton lock
 # ---------------------------------------------------------------------------
@@ -100,6 +110,8 @@ class Activity:
 
     last = time.time()
     inflight = 0
+    mcp_streams = 0  # open `GET /mcp` streams (a client listening for server events)
+    last_mcp: Optional[float] = None  # last agent call on `/mcp` (Claude Code holds no stream)
 
     def __init__(self, app):
         self.app = app
@@ -109,16 +121,25 @@ class Activity:
             await self.app(scope, receive, send)
             return
         # The streaming GET a connected MCP client holds open isn't activity.
-        counted = not (scope.get("method") == "GET" and scope.get("path", "").startswith("/mcp"))
+        is_mcp = scope.get("path", "").startswith("/mcp")
+        counted = not (scope.get("method") == "GET" and is_mcp)
+        if is_mcp:
+            Activity.last_mcp = time.time()
         if counted:
             Activity.last = time.time()
             Activity.inflight += 1
+        else:
+            Activity.mcp_streams += 1
         try:
             await self.app(scope, receive, send)
         finally:
             if counted:
                 Activity.inflight -= 1
                 Activity.last = time.time()
+            else:
+                Activity.mcp_streams -= 1
+            if is_mcp:
+                Activity.last_mcp = time.time()
 
 
 def start_idle_watch(idle_s: float) -> None:
@@ -193,7 +214,8 @@ def _on_show(name: Optional[str]) -> Iterator[None]:
 
 @api("/api/hello")
 async def _hello(request, body):
-    return hello()
+    # This request is itself in flight (`Activity`), hence own_requests=1.
+    return {**hello(), "usage": await _thread(usage, 1)}
 
 
 # -- roots ------------------------------------------------------------------

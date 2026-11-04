@@ -383,7 +383,11 @@ the hub's own side (routes, `library.db` schema, jobs) is
   agents, `/api/*` JSON for the app), a separate process that owns
   `~/WZRD/media/.wzrd/library.db`, jobs, the Studio selection and spend.
   `src-tauri/src/hub.rs`: at startup a monitor thread calls `GET
-  /api/hello` — a WZRD answer = attach, a foreign answer = red lamp "port
+  /api/hello` — a WZRD answer = attach, unless its `usage` says nothing
+  uses it (no running job, no call in flight, no open `GET /mcp` stream, no
+  agent call in the last 60 s; `hub.rs::in_use`): then **restart** it, so
+  an app restart brings `wzrd_mcp/` edits live (a hub too old to report
+  `usage` is attached). A foreign answer = red lamp "port
   taken" (never spawn), nothing + a live `hub.lock` pid = wait, nothing
   else = **spawn detached**: absolute `uv` (`WZRD_UV`, else
   `~/.local/bin/uv`, `/opt/homebrew/bin/uv`…; a Finder launch has no
