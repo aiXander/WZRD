@@ -61,6 +61,12 @@ export function Wall({
   const active = tappable.find((r) => r.id === activeId) ?? null;
 
   function pick(region: Region) {
+    // A second tap on the selected zone clears it.
+    if (region.id === activeId) {
+      setActiveId(null);
+      setCopiedId(null);
+      return;
+    }
     setActiveId(region.id);
     setCopiedId(null);
     // Refused in some in-app browsers: the name still shows, it just doesn't claim to be copied.
