@@ -409,6 +409,9 @@ pub struct EffectDef {
     /// Where the effect may emit light — decides whether the compositor
     /// scissors its passes to the region's mask support (§2.4).
     pub bounds: Bounds,
+    /// shader-memory K3: the body defines `fn update(uv)`, so the layer keeps a
+    /// memory (`sample_feedback`) its update writes before `effect()` draws.
+    pub memory: bool,
 }
 
 /// An effect's spatial reach (§2.4 "output bounds"). The compositor clips a
@@ -920,6 +923,7 @@ impl EffectRegistry {
         let pipeline_key = format!("inline:{}", short_hash(&spec.wgsl));
         let inputs = parse_inputs(spec.inputs.clone())?;
         check_i_params(&spec.wgsl, &inputs)?;
+        let memory = check_memory(&spec.wgsl)?;
         let bounds = Bounds::resolve(spec.bounds.as_deref(), &spec.wgsl)?;
         Ok(EffectDef {
             name: spec.name.clone().unwrap_or_else(|| pipeline_key.clone()),
@@ -931,6 +935,7 @@ impl EffectRegistry {
             },
             inputs,
             bounds,
+            memory,
         })
     }
 }
@@ -962,6 +967,7 @@ fn describe_def(def: &EffectDef) -> Value {
             EffectKind::User { .. } => "user",
         },
         "bounds": def.bounds.as_str(),
+        "memory": def.memory,
         "inputs": def.inputs.iter().map(InputSlot::describe).collect::<Vec<_>>(),
     })
 }
@@ -1011,6 +1017,72 @@ fn check_i_params(wgsl: &str, inputs: &[InputSlot]) -> Result<()> {
     Ok(())
 }
 
+/// shader-memory K3: does the body define the memory's writer, `fn update(uv)`? A
+/// reader without it (`sample_feedback`, `feedback_age`) is a load error, and so is
+/// an `update` of the wrong shape, each with the fix in the message.
+pub(crate) fn check_memory(wgsl: &str) -> Result<bool> {
+    let code = strip_wgsl_comments(wgsl);
+    let Some(signature) = fn_signature(&code, "update") else {
+        for reader in ["sample_feedback", "feedback_age"] {
+            if calls(&code, reader) {
+                bail!(
+                    "{reader}() reads the memory `fn update` writes, and this effect defines no update. \
+                     Add `fn update(uv: vec2<f32>) -> vec4<f32>` (it returns the picture to keep; \
+                     inside it `sample_feedback(uv)` is last frame's), or drop the {reader} call"
+                );
+            }
+        }
+        return Ok(false);
+    };
+    let flat: String = signature.chars().filter(|c| !c.is_whitespace()).collect();
+    let shaped = flat.strip_prefix("update(").and_then(|r| r.split_once(':')).is_some_and(|(arg, rest)| {
+        !arg.is_empty()
+            && matches!(rest, "vec2<f32>)->vec4<f32>" | "vec2f)->vec4f" | "vec2<f32>)->vec4f" | "vec2f)->vec4<f32>")
+    });
+    if !shaped {
+        bail!(
+            "`fn update` is the memory's writer and must be `fn update(uv: vec2<f32>) -> vec4<f32>` \
+             (canvas uv in, the picture to keep out), found `fn {}`",
+            signature.trim()
+        );
+    }
+    Ok(true)
+}
+
+/// `fn <name>( … ) -> …` up to its `{`, when the (comment-free) code defines it.
+fn fn_signature<'a>(code: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = code;
+    while let Some(at) = rest.find("fn") {
+        let before = code[..code.len() - rest.len() + at].chars().next_back();
+        let after = &rest[at + 2..];
+        rest = after;
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') || !after.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let tail = after.trim_start();
+        let Some(r) = tail.strip_prefix(name) else { continue };
+        if !r.trim_start().starts_with('(') {
+            continue;
+        }
+        return Some(&tail[..tail.find('{').unwrap_or(tail.len())]);
+    }
+    None
+}
+
+/// The (comment-free) code calls `name(`.
+fn calls(code: &str, name: &str) -> bool {
+    let mut rest = code;
+    while let Some(at) = rest.find(name) {
+        let before = code[..code.len() - rest.len() + at].chars().next_back();
+        let after = &rest[at + name.len()..];
+        rest = after;
+        if !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && after.trim_start().starts_with('(') {
+            return true;
+        }
+    }
+    false
+}
+
 fn combined_mtime(shader: &Path, descriptor: &Path) -> Option<SystemTime> {
     let m1 = fs::metadata(shader).and_then(|m| m.modified()).ok()?;
     let m2 = fs::metadata(descriptor).and_then(|m| m.modified()).ok();
@@ -1033,6 +1105,7 @@ fn load_user_effect(name: &str, shader_path: &Path, descriptor_path: &Path) -> R
         (Vec::new(), None, None)
     };
     check_i_params(&wgsl, &inputs).with_context(|| format!("{}", descriptor_path.display()))?;
+    let memory = check_memory(&wgsl).with_context(|| format!("{}", shader_path.display()))?;
     let bounds = Bounds::resolve(declared_bounds.as_deref(), &wgsl)
         .with_context(|| format!("{}", descriptor_path.display()))?;
     Ok(EffectDef {
@@ -1047,6 +1120,7 @@ fn load_user_effect(name: &str, shader_path: &Path, descriptor_path: &Path) -> R
         },
         inputs,
         bounds,
+        memory,
     })
 }
 
@@ -1065,6 +1139,7 @@ fn built_in_defs() -> Vec<EffectDef> {
             description: None,
             kind: EffectKind::BuiltIn { effect_id: TINT },
             bounds: Bounds::Region,
+            memory: false,
             inputs: vec![color("color", [1.0, 1.0, 1.0, 1.0])],
         },
         EffectDef {
@@ -1072,6 +1147,7 @@ fn built_in_defs() -> Vec<EffectDef> {
             description: None,
             kind: EffectKind::BuiltIn { effect_id: HUE_CYCLE },
             bounds: Bounds::Region,
+            memory: false,
             // params_f[0] = phase (driver-supplied, typically clock.bars / clock.phase),
             // params_c[0..3] = palette stops (4-stop palette).
             inputs: vec![
@@ -1091,6 +1167,7 @@ fn built_in_defs() -> Vec<EffectDef> {
             description: None,
             kind: EffectKind::BuiltIn { effect_id: FLASH },
             bounds: Bounds::Region,
+            memory: false,
             // params_f[0] = envelope (typically audio.onset),
             // params_f[1] = base intensity (low-level always-on tint),
             // params_c[0] = flash color.
@@ -1114,6 +1191,7 @@ fn built_in_defs() -> Vec<EffectDef> {
             kind: EffectKind::BuiltIn { effect_id: WOBBLE },
             // Reads the mask at a displaced uv: its edge leaves the region.
             bounds: Bounds::Canvas,
+            memory: false,
             // params_f[0] = amplitude (uv displacement, in normalized units),
             // params_f[1] = frequency,
             // params_f[2] = time (driver),
@@ -1145,6 +1223,7 @@ fn built_in_defs() -> Vec<EffectDef> {
             description: None,
             kind: EffectKind::BuiltIn { effect_id: VIDEO_CLIP },
             bounds: Bounds::Region,
+            memory: false,
             // C5 reference clip player: the `image` input (HAP clip or still)
             // cut by the mask, params_f[0] = gain.
             inputs: vec![
@@ -1174,6 +1253,42 @@ fn short_hash(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// shader-memory K15, the library's convention: every shipped effect with memory
+    /// has a `decay` dial from 0 (gone next frame) to 1 (never fades), so the operator
+    /// finds "how long the trails last" in one place.
+    #[test]
+    fn every_library_memory_effect_has_a_decay_dial() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/effects");
+        let registry = EffectRegistry::new(Some(dir));
+        let memory: Vec<&EffectDef> = registry.user_effects().filter(|d| d.memory).collect();
+        assert!(memory.len() >= 3, "lightTrails, echo, inkBleed: {}", memory.len());
+        for def in memory {
+            let decay = def.inputs.iter().find_map(|i| match i {
+                InputSlot::Scalar { name, meta, .. } if name == "decay" => Some(meta),
+                _ => None,
+            });
+            let meta = decay.unwrap_or_else(|| panic!("{} keeps a memory but has no `decay` dial (K15)", def.name));
+            assert_eq!((meta.min, meta.max), (Some(0.0), Some(1.0)), "{}: decay spans 0..1", def.name);
+        }
+    }
+
+    /// shader-memory K3: `update` makes an effect a memory effect; a reader without
+    /// it, or an `update` of the wrong shape, is a load error that says what to write.
+    #[test]
+    fn memory_is_detected_and_readers_need_the_writer() {
+        let effect = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return sample_feedback(uv) * mask; }";
+        assert!(!check_memory("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(mask); }").unwrap());
+        let ok = format!("// fn update(x: f32) in a comment doesn't count\nfn  update ( p : vec2f ) -> vec4<f32> {{ return sample_feedback(p); }}\n{effect}");
+        assert!(check_memory(&ok).unwrap());
+        let err = check_memory(effect).unwrap_err().to_string();
+        assert!(err.contains("sample_feedback") && err.contains("fn update(uv: vec2<f32>) -> vec4<f32>"), "{err}");
+        let err = check_memory("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(f32(feedback_age())); }").unwrap_err();
+        assert!(err.to_string().contains("feedback_age"));
+        let err = check_memory(&format!("fn update(uv: vec2<f32>) -> f32 {{ return 1.0; }}\n{effect}")).unwrap_err();
+        assert!(err.to_string().contains("must be `fn update(uv: vec2<f32>) -> vec4<f32>`"), "{err}");
+        assert!(!check_memory("fn update_rate() -> f32 { return 1.0; }\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(update_rate()); }").unwrap());
+    }
+
     use super::*;
     use serde_json::json;
 

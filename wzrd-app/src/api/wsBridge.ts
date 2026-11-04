@@ -39,6 +39,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
     'clip.transport',
     { layer: a.layer, leg: a.leg ?? null, pause: a.pause ?? null, seek: a.seek ?? null },
   ],
+  layer_clear_memory: (a) => ['layer.clearMemory', { layer: a.layer, leg: a.leg }],
   probe_get_thresholds: () => ['probe.getThresholds', {}],
   probe_set_thresholds: (a) => ['probe.setThresholds', { a_ms: a.aMs, b_ms: a.bMs, limit_ms: a.limitMs }],
   alignment_get: () => ['alignment.get', {}],

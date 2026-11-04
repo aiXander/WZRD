@@ -3,7 +3,9 @@
 > **Status: agreed with Xander (grilled 2026-11-04, reviewed and amended the same day).
 > Phase 1 (surface reads) landed 2026-11-04 with gate items open ([Phase 1](#phase-1--surface-reads-s1--s1b-landed));
 > Phase 2 (`@wall` + integrated dials) landed 2026-11-04, one on-screen item open ([Phase 2](#phase-2--wall-gate--integrated-dials-w1--d1-landed));
-> Phases 3–4 not started. Built in four phases, in order** ([Phases](#phases)): each phase lands, passes its own
+> Phase 3 (memory) landed 2026-11-04, on-screen items open ([Phase 3](#phase-3--memory-m1--m1b--m1c-landed));
+> Phase 4 not started, cleared to start ([Phase 4 → Start conditions](#start-conditions-xander-2026-11-04)).
+> Built in four phases, in order** ([Phases](#phases)): each phase lands, passes its own
 > gate and gets its doc pass before the next one starts. Inside a phase, packages run as parallel
 > lanes: **ENG** render-core, **PY** `wzrd/` + `wzrd_mcp/`, **FX** library effects + skills,
 > **APP** wzrd-app. Decision ids (S*, W1, D1, K*, P*) are stable: code comments and other docs cite
@@ -62,8 +64,8 @@ displaced uvs).
 |---|---|---|---|---|
 | **1 — Surface reads** (landed) | **S1** surface maps (engine bundle, conditioning loader, region SDF, accessors, the catalog file + folder index); **S1b** surface effects (`surfaceWarp` port, `grainLight`, skill section) | ENG + PY, then FX | — | [Phase 1](#phase-1--surface-reads-s1--s1b-landed) (two items open) |
 | **2 — Wall gate + integrated dials** (landed) | **W1** the `@wall` layer override; **D1** integrated dials (`i_param`) | ENG + APP; ENG + FX | W1: Phase 1. D1: nothing | [Phase 2](#phase-2--wall-gate--integrated-dials-w1--d1-landed) (one item open) |
-| **3 — Memory** | **M1** memory core (`update`, `sample_feedback`, `state.dt`, clear rules, the film verdict); **M1b** `lightTrails`, `echo`, `inkBleed`; **M1c** the Clear memory button | ENG, then FX + APP | Phase 1 (for `inkBleed` only) | [Phase 3 gate](#phase-3-gate) |
-| **4 — Bakes, slots, sim steps** | **P1** `fn prepare`; **M2** slots (`fn tick`); **M3** steps + scale. Each with one first-user effect | ENG, then FX | Phases 1 + 3 | [Phase 4 gate](#phase-4-gate) |
+| **3 — Memory** (landed) | **M1** memory core (`update`, `sample_feedback`, `state.dt`, clear rules, the film verdict); **M1b** `lightTrails`, `echo`, `inkBleed`; **M1c** the Clear memory button | ENG, then FX + APP | Phase 1 (for `inkBleed` only) | [Phase 3](#phase-3--memory-m1--m1b--m1c-landed) (on-screen items open) |
+| **4 — Bakes, slots, sim steps** | **P0** parse once (first); **P1** `fn prepare`; **M2** slots (`fn tick`); **M3** steps + scale. Each with one first-user effect | ENG, then FX | Phases 1 + 3 | [Phase 4 gate](#phase-4-gate) |
 | deferred | compute passes, read-write storage, atomics, agents/particles | — | a piece that needs them | — |
 
 **Why this order.** Phase 1 is read by everything after it (W1's gate, `inkBleed`,
@@ -230,103 +232,34 @@ order, `wall_weight`, integrated dials) and §2.5 (the mixer); conventions in
   (`surfaceWarp`'s Beat) keep the plain product. Not `noisePath`: its `cycle` divides the beat
   count, which ∫ value can't express.
 
-## Decisions: memory (K1–K11, K14, K15) — Phase 3
+## Decisions: memory (K1–K11, K14, K15) — Phase 3, landed
 
-- **K1 — Memory is a picture the effect writes in its own function.** `fn update(uv) -> vec4<f32>`
-  besides `effect()`. The engine runs `update` into the memory texture, then `effect()` draws the
-  wall. Memory is separate from the displayed output, which settles the prototype's trap (the clip
-  under a trail fed back and smeared the lit wall): `lightTrails`' update keeps only the trail and
-  its `effect()` draws clip + trail. No `mask` argument: the update sees a white mask (K4), so it
-  would always be 1.
-  Rejected: (a) memory = the layer's own previous output (that trap); (b) a second render target
-  written from `effect()` (MRT): it splits the composite pass for every feedback layer and can't
-  run at another resolution or step count (M3).
-- **K2 — One read call, two meanings.** `sample_feedback(uv) -> vec4<f32>`, linear, explicit LOD.
-  Inside `update()` it is **last frame's** memory; inside `effect()` **this frame's**. Outside
-  `layer_box` it reads 0. Implementation: binding 8 is the ping-pong texture the pass *reads*, so
-  the update pass binds last frame's and renders into the other, and the composite binds the one
-  just written; two cached bind groups per memory layer, swapped each frame.
-- **K3 — Each part is on iff defined.** `update`, `prepare`, `tick` are detected from the parsed
-  module (naga, as `Bounds::infer`'s `mask_arg_used` does) and reported by `effect.describe` as
-  `{"memory", "prepare", "slots", "steps", "scale"}` (the last four arrive in Phase 4). Calling a
-  reader without its writer (`sample_feedback` without `update`, …) is a load error with a
-  prescriptive message.
-- **K4 — Memory covers the layer's box, written per region pass.** One memory texture per
-  layer, sized to `layer_box`, written before the composite by **one scissored draw per region
-  pass of the layer** (`box_scissor` of that region's box), each with that pass's own
-  `LayerParams`: image placement, identity, `sdf`. So `sample_image`, `region_*` and
-  `sample_mask` inside `update` read exactly what `effect()` reads on the same region. A merged
-  or canvas layer is one draw over its box. The region boxes sum to at most the union box, so a
-  layer over scattered regions pays for its regions, not the gaps between them; where two source
-  boxes overlap the later draw wins (a `source_box` pad, a few texels). White mask, no `mask`
-  argument: the mask cuts once, in `effect()`, so dark stays dark. A sim that must stay on the
-  wall reads `surface_coverage` / `surface_albedo` inside `update`.
-  The update pass needs its own vertex mapping: memory texel → canvas uv inside `layer_box`
-  (the fullscreen `vs_main` maps to the whole canvas).
-  **Trap for authors:** memory is box-bounded. An effect whose light must persist outside its
-  regions' boxes (an outer glow that trails) targets a canvas layer.
-  Rejected: one draw with the merged identity, as a stage runs (reference §2.1): the clip then
-  sits over the union box in `update` but in each region's box in `effect()`, so `lightTrails`
-  would carry light from where no clip is drawn.
-- **K5 — `Rgba16Float`, linear, any meaning.** Memory holds whatever the effect wants (light,
-  concentrations, a velocity), never scaled by `mask`. 8-bit rejected: slow decays stall.
-  `Rgba32Float` isn't filterable without a feature we may not request; revisit only if M3's
-  reaction-diffusion proves unstable in f16 (then nearest-only + manual bilinear).
-- **K6 — Operator dials never reach memory.** Opacity, `@mute`, `@wall`, `_layer_fade`, clip
-  fades and masters apply to the wall output only; fading a layer down and up keeps its trails.
-  The update wrapper sanitizes: NaN/Inf → 0, clamped to ±65 000, so one bad frame can't poison
-  memory.
-- **K7 — Cost caps by construction.** Per update: `steps × scale² ≤ 1` (M3), so a memory update
-  never costs more than one full-resolution pass over the box. Slots: 64, fixed. Prepare: tiled
-  (P2). Beyond that the probe measures each part (it runs `tick`, `prepare`, `update` too) and
-  refuses like any heavy shader.
-- **K8 — `state.dt`** = transport time advanced this frame (speed master applied, 0 when paused),
-  clamped to ≤ 1/15 s so a hitch can't blow up a sim. Takes `FrameState._pad1`. **At `dt` = 0
-  (speed master 0, paused) the update pass is skipped**, so a frozen memory is frozen: a 3×3
-  diffusion doesn't keep blurring a paused trail. Otherwise spatial ops advance per frame, not
-  per second; the wall runs at 60, so only offscreen tools notice. Document, don't engineer.
-- **K9 — When memory clears (to 0).** Kept: dial changes, clip changes, hot-reload (live coding
-  stays continuous; K6 guards blow-ups; an author who wants a restart presses Clear), any rebuild
-  leaving the layer's effect + box + canvas unchanged (carried like a stage output through
-  `Carry::Replace`). Cleared: new layer, effect id changes, box or canvas changes, operator Clear
-  (RPC `layer.clearMemory {leg, layer}`, a new method; there is no `layer.*` namespace yet).
-  `feedback_age() -> u32` = updates since the last clear, so an effect can seed itself at 0.
-- **K10 — Per plan, on demand, like stages.** Each leg holds its own memories, and so does each
-  feed (reference §2.11: a feed draws its piece in a `PassPlan` of its own). An update runs only
-  if its layer draws (muted, picked out, an undrawn design leg: nothing runs, memory waits). A
-  retiring layer keeps updating while it fades. **TAKE never copies memory (Xander,
-  2026-11-04):** a memory layer that is new on live, or whose effect id changed, starts at 0 and
-  grows on the wall; a layer live already plays with the same effect + box keeps its memory
-  through TAKE (K9's "kept" rules, so a TAKE of a dial tweak never blanks the trails). The
-  operator previews the grow-from-empty on design with Clear (M1c). Slots (M2) follow the same
-  rule. Bakes (P3) and integrated dials (D1) do carry across.
-- **K11 — Offscreen tools simulate up to the time asked.** `render-core --still --at …` on a
-  memory scene runs every frame from 0 at a fixed 1/60 s (`still.json` reports `warmup_frames`;
-  warns past 60 s simulated). **`--still` is paced by its own GPU time, not by a 60 fps cap:** at
-  most ~2 ms of GPU per 16.7 ms of wall clock, measured with the timestamps it already takes, so
-  it still can't crowd a projector (the reason for today's `FRAME_CAP_HZ`, reference §2.12) but a
-  ½-res memory film takes a second or two instead of real time. Without `TIMESTAMP_QUERY` the
-  60 fps cap stays. Rejected: keeping the cap and cutting K14's film to 3 s (misses the slow
-  white-outs the film exists to catch). The probe warms up a few frames before timing.
-  `scripts/fx_video.py --feedback` (today it emulates the old "own previous output" model at
-  binding 8) moves to the `update` model; `fx_still.py` warms up memory effects.
-- **K14 — A memory effect's verdict is a short film, not a frame.** Feedback bugs are invisible
-  in one frame: the usual failures are a white-out after 20 s or trails that never show. For an
-  effect with `update`, `upsert_effect` (hub side, `wzrd_mcp/engine_tools.py`) also writes a
-  one-layer scene (the first design layer using the effect, with its target and dials, the show's
-  pack) and runs `render-core --still` on the layer's box at ½ resolution for 10 s simulated with
-  audio pinned at peak. The reply carries frames at 1, 3 and 10 s plus one diagnosis from the
-  memory's per-channel mean/max over time: `steady`, `grows` (mean still rising at 10 s, or max at
-  the clamp), `dies` (all zero by 10 s), `blew up` (sanitizer fired). No design layer uses the
-  effect yet → no film, and the reply says so (as the probe thumbnail does today). Not under
-  `perf_lock`: K11's pacing is the guard, and a queue behind a bench would stall an author reply.
-  `still.json` gains `memory_stats` to carry the diagnosis.
-- **K15 — Every memory effect exposes `decay` (library convention, Xander 2026-11-04).** One
-  scalar dial with that exact id on every effect with `update`, so the operator always finds
-  "how long the trails last" in the same place (and a future MIDI map binds it once): 0 = memory
-  gone next frame, 1 = never fades, default a medium persistence; the effect maps it to its own
-  per-frame factor with `state.dt` (so it means the same at any frame rate). The engine doesn't
-  enforce it; skill `shader-craft` states it and the library gate checks it.
+The contract as built is [render-engine.md](../reference/render-engine.md) §2.4 "Memory"
+(and §2.12 for `--still`); the authoring guide is skill `shader-craft`, "Keeping a picture
+between frames"; conventions in [effects-library.md](../reference/effects-library.md). Ids
+kept because Phase 4 cites them:
+
+- **K1** memory is a picture the effect writes in `fn update(uv)`, apart from its output.
+- **K2** `sample_feedback(uv)`: last frame's inside `update`, this frame's inside `effect`.
+- **K3** each part is on iff defined (naga/text detection, `effect.describe` `memory`);
+  a reader without its writer is a load error.
+- **K4** one memory per layer over its box, one scissored update draw per region pass.
+- **K5** `Rgba16Float`. Revisit (nearest + manual bilinear on `Rgba32Float`) only if M3's
+  reaction-diffusion is unstable in f16.
+- **K6** operator dials never reach memory; the update sanitizes (NaN/Inf, ±65 000).
+- **K7** cost caps by construction: `steps × scale² ≤ 1` (M3), slots 64, prepare tiled.
+- **K8** `state.dt` (≤ 1/15); `dt` 0 skips the update.
+- **K9** kept through dials, clips, hot-reload and any rebuild keeping effect + box +
+  canvas; cleared by a new layer, effect id, box or canvas, and Clear.
+- **K10** per plan, on demand; TAKE never shows design's memory on the wall. As built, the
+  seed happens when the ramp **starts** (`seed_memory_from`), not at completion: doing it at
+  completion would show design's memory through the fade, then pop. Slots (M2) follow the
+  same rule; bakes (P3) and integrated dials carry. **Accepted by Xander (2026-11-04)**
+  with its cost: pressing TAKE also resets the design monitor's memory (to live's for a
+  layer the wall plays, to 0 for one new to the wall).
+- **K11** offscreen tools simulate from 0 at 1/60 s, GPU-time paced.
+- **K14** a memory effect's verdict is a 10 s film (hub `upsert_effect`) with a diagnosis.
+- **K15** every memory effect has `decay` 0..1; retention per second = decay⁴.
 
 ## Decisions: bakes, slots, steps (P1–P3, K12, K13) — Phase 4
 
@@ -349,7 +282,10 @@ order, `wall_weight`, integrated dials) and §2.5 (the mixer); conventions in
 - **P3 — One bake per (shader text hash, `layer_box` + target shape, surface version)**, shared by
   both legs and by every layer that matches; the surface version moves with the bundle bake, the
   conditioning set (S2) and the wall dials (`surface_albedo` reads them live, S1). The cache lives
-  beside the surface bundle, not in a leg. TAKE never re-bakes.
+  beside the surface bundle, not in a leg. TAKE never re-bakes. **A bake is dropped once no plan
+  (design, live, a retiring plan or a feed) uses it** (Xander, 2026-11-04): the key carries the
+  shader's text, so live coding makes a new bake per edit (≈ 11 MB canvas-sized), and a cache
+  that only grows is Phase 1's never-freed SDF slots again, reached within ~100 edits.
 - **K12 — Slots (M2): 64 `vec4` per layer, gather-only.** `fn tick(i: u32) -> vec4<f32>`, once
   per slot per frame, into a 64×1 `Rgba32Float` ping-pong read with `textureLoad` (exact, so
   counters accumulate without drift). `slot(i)`: inside `tick` last frame's values, elsewhere this
@@ -375,11 +311,16 @@ order, `wall_weight`, integrated dials) and §2.5 (the mixer); conventions in
   2.8 vs 0.6 ms reading was half overdraw: `surfaceReads` calls `region_sdf`, so it was
   inferred canvas-bound while its control stayed region-bound. Its descriptor now
   declares `"bounds": "region"`.
-- [ ] **`edit-churn` reads 2–3× baseline** (effect.upsert p95 5.2 vs 2.77 ms, scene.load
-  2.3 vs 0.85; gate PASS, busy GPU). A/B it against a pre-Phase-1 binary on a quiet
-  machine. Suspects: every upsert now parses a bigger prelude (`MAP_*`, wall model,
-  accessors), and every plan build stats the bundle inputs and requests SDF shapes. Fix
-  only if one of them really is the cost.
+- [x] **`edit-churn` slowdown: confirmed and diagnosed (2026-11-04), fix is Phase 4 P0.**
+  Quiet-GPU ABBA vs the pre-Phase-1 binary (perf cache `9d9289031c68`): `effect.upsert`
+  p95 3.2–3.6 → 5.4–5.6 ms, `scene.load` 1.2–1.3 → 2.4 ms. `sample` of a 10× longer churn:
+  the time is naga's WGSL front end. The composed source (prelude + body + main) grew
+  ≈ 16 → 30 KB (prelude 11.5 KB before Phase 1 → 24 KB now, plus the wall model), and one
+  upsert parses it ~4×: `rpc::validate_wgsl`, `effects::mask_arg_used` (bounds inference,
+  parse + validate), `gpu::compose_effect_source` (twice for a memory effect), and wgpu's
+  own `create_shader_module`. The bundle stats and SDF requests are noise (< 2 %). Why it
+  matters: in the app the render thread serves RPC, so a 5.5 ms edit eats a third of a
+  frame while an agent live-codes.
 - [ ] **On screen:** `grainLight` + the ported `surfaceWarp` at 60 fps under the flash cap.
   AFK runbook block B16 ([afk-test-session.md](afk-test-session.md)). Since the
   whole-level blur, `grainLight`'s 1.5 px "fine" flow read lands on a 2 px level: judge
@@ -450,69 +391,80 @@ lists `integrate`.
 
 Done — see [render-engine.md](../reference/render-engine.md) §2.4.
 
-## Phase 3 — Memory (M1 + M1b + M1c)
+## Phase 3 — Memory (M1 + M1b + M1c): landed
 
-**Goal:** an effect can keep a picture between frames (trails, echo, ink), safely, with a
-verdict an agent can trust and a button the operator can press.
+**Open:**
+- [ ] **On screen** (AFK runbook block B18, [afk-test-session.md](afk-test-session.md)): the
+  three effects through `fx_gate.py run` (60 fps, flash cap), Clear in both rooms, a TAKE of
+  a dial tweak keeping the trails, headless `--still` against the app's frame. Then delete
+  `library/prototypes/lightTrails/` (superseded by the library one). Judge `inkBleed` on a
+  real wall: on photos its grain-following is subtle.
+- [x] **Re-baselined on a quiet GPU** (2026-11-04): `gpu.memory` 0.60 ms (`memory-trails`),
+  0.44 ms (`memory-canvas`), `gpu.stages` 0.09 ms (`stage-source`). The earlier "busy"
+  refusals were the gate reading its own previous bench (fixed: `perf_gate.py`
+  `settled_pressure`).
+- [ ] **A real `upsert_effect` through the hub** (the film path was tested against a fake
+  render-core and by running `--still` by hand on `fey` / `kasbah_test2`; the app was down).
+- [ ] **The film is slow: 10 s simulated takes ≈ 18 s wall** (5 s takes ≈ 10 s; 2.7 s of
+  either is boot). Measured on `memory-trails`, and ¼ scale is no faster than ½, so it isn't
+  pixel work: `still.rs::sim_frame` sleeps so the film uses ≤ 12 % of the GPU
+  (`SIM_GPU_SHARE`, to spare a projector running beside it), and on Apple silicon a GPU
+  kept that idle clocks down, inflating each frame's measured GPU time, so the sleep grows
+  too (likely; unverified). Xander asked whether 5 s would do. **Not as is:** `diagnose`
+  calls a memory `grows` when its last 2 s beat every earlier 2 s window by 10 %, and at 5 s
+  a slow decay (≳ 0.75, retention decay⁴ per second) is still filling up, so long-trail
+  settings would read `grows`. Options for Xander: (a) keep 10 s, fix the pacing (no throttle
+  when no output is live; or pace by the bench's measured cost, not the down-clocked
+  reading): expected a few seconds total; (b) 5 s with `diagnose` judging against the
+  layer's own `decay` time constant (K15 guarantees the dial). Recommended: (a).
 
-### M1 — memory core (ENG, plus the hub's film)
+**Gate results:** `cargo test --release` green (244 lib + 6 `--still`), `cargo check` in
+`wzrd-app/src-tauri` green; every M1 test in the plan pinned (`compositor.rs` memory tests,
+`effects::memory_is_detected_and_readers_need_the_writer`, `still_cli`'s two memory tests).
+Perf (M2, GPU busy): quick check PASS; `memory-trails` `memory` pass 0.56 ms median, frame
+interval p95 1.9 ms uncapped (60 fps holds); `memory-canvas` 0.43 ms. Dark gaps on
+`kasbah_test2` (4 regions): lit 0.006–0.026 % outside the regions for the three effects vs
+0.013–0.020 % for `videoClip` (JPEG edges). Film verdicts on `fey` (all regions, ½ res,
+10 s): `lightTrails`, `echo`, `inkBleed` steady, a decay-past-1 variant blew up.
+Non-memory effects: all 46 library effects bit-identical to HEAD through `fx_still`.
 
-Per K1–K11 + K14: the `update` entry + its vertex mapping + the K6 sanitizer, `sample_feedback`,
-`feedback_age`, the ping-pong pair per (leg, layer) created on first draw, run with the stages in
-`encode_stages` (a stage with `update` runs it before its own pass), carried by `Carry::Replace`
-under K9; `LayerParams.layer_box` + `memory_meta`; `state.dt` and the paused skip;
-`layer.clearMemory` (RPC + Tauri command); `effect.describe`'s `memory` flag; the probe runs
-`update`; `--still` warm-up + GPU-time pacing + `memory_stats`; GPU pass `memory`; the film
-verdict in `upsert_effect` (hub). `scripts/fx_video.py --feedback` moved to the `update` model.
+**Shipped:** engine `memory.rs`, `fs_update` (`effect_update.wgsl`), binding 8,
+`LayerParams.layer_box` + `memory_meta` (512 bytes, stride unchanged), `FrameState.dt`,
+`EffectPipeline { draw, update }`, `PassPlan` memories (carry, tick, `encode_update`,
+`clear_memory`, `seed_memory_from`), `layer.clearMemory`, probe runs `update`, GPU pass
+`memory`, `--still` simulation + `--scale` + `--no-cost` + `memory_stats`, benches
+`memory-trails` / `memory-canvas`. Found on the way: the GPU timer charged passes in enum
+order, so `stages` (and `memory`) always read 0; it now charges in run order. Hub: the
+film in `upsert_effect` (+ `test.py mcp` coverage), `fx_still.py` warm-up, `fx_video.py`
+on the `update` model. FX: `lightTrails`, `echo`, `inkBleed` (group "Trails & memory"),
+skill `shader-craft` section. APP: the `↺` Clear on `LayerStack` rows.
 
-Tests: memory persists; clears on effect change and on `layer.clearMemory`; survives a dial and a
-clip change; opacity 0 → 1 leaves it intact; a NaN update leaves 0; a muted layer runs no update;
-`sample_feedback` without `update` is a load error; `--still --at 2` equals 120 frames live; at
-speed 0 no update runs and the memory is byte-identical a second later; on a two-region layer
-the memory under each region holds that region's own clip placement; a TAKE of a dial change
-keeps live's memory, a TAKE that changes the effect id starts it at 0.
-Benches: `memory-trails` (`lightTrails` on every region of a multi-region fixture, not merged, so
-K4's per-region draws are what it measures) and `memory-canvas` (one canvas-sized memory, 3×3
-update).
-
-### M1b — memory effects (FX)
-
-Each through the library gates (`fx_video.py --feedback`, then `fx_gate.py` on screen), each with
-K15's `decay`:
-- **`lightTrails`** (temporal + drift): from `library/prototypes/lightTrails/`, rewritten to
-  `update` (trail only) + `effect` (clip × `base` + trail); its `dt` dial → `state.dt`. Delete the
-  prototype once the library one passes.
-- **`echo`** (spatial at a distance): the zoom/rotate tunnel around the region's centroid,
-  decayed, the clip's bright parts written on top.
-- **`inkBleed`** (neighbourhood + surface): light spreads like ink in wet paper, a 3×3 diffusion
-  steered along `surface_flow` and stopped where `surface_albedo` drops, so it runs along mortar
-  and pools on pale stone. The proof that memory and surface maps compose.
-
-### M1c — clear button (APP)
-
-"Clear memory" on a memory layer's row (shown when `effect.describe` says `memory`), through
-`src/state/actions.ts`; targets the room's leg, so it exists in Design (preview how the piece
-grows from empty after TAKE, K10) and in Live (restart it on the wall).
-
-### Phase 3 gate
-
-- All M1 tests pass.
-- `memory-trails` holds 60 fps on the M2 with the `memory` pass ≤ 1 ms median.
-- Dark gaps between regions measure black (`check_frames` lit fraction unchanged within 0.1 %).
-- Headless `--still` and the app agree on a frame.
-- An `upsert_effect` of each M1b effect replies with the film and `steady`; a deliberately
-  unstable variant (decay > 1) replies `grows` or `blew up`.
-- The three effects pass the library gates; Clear works in both rooms.
-- Perf quick check green.
-- **Doc pass:** the memory contract (K1–K11) into render-engine.md (§2.4 for WGSL, §2.1 for
-  ordering with stages, §2.12 for `--still`); the film verdict into
-  [mcp-server.md](../reference/mcp-server.md) or the `live-engine` skill; the effects + K15 into
-  effects-library.md; Clear into operator-ui.md. Mark roadmap §5.16's feedback half done.
+Done — see [render-engine.md](../reference/render-engine.md) §2.4 "Memory".
 
 ## Phase 4 — Bakes, slots, sim steps (P1 + M2 + M3)
 
 **Goal:** the three heavier shapes, each capped by construction and each proven by one effect.
-The three packages are independent; run them as parallel lanes.
+P0 lands first; then P1, M2 and M3 are independent and run as parallel lanes.
+
+### Start conditions (Xander, 2026-11-04)
+
+- Phase 3 committed; memory benches re-baselined (done, see Phase 3).
+- **The on-screen checks (AFK blocks B16–B18) do not gate Phase 4**; they trail it, but run
+  before any memory effect goes on a gig. If B18 finds the TAKE rule (K10) wrong, M2 slots
+  change with it.
+- K10 accepted as built; P3 gains the drop-when-unused rule.
+
+### P0 — parse once (ENG, before P1)
+
+The `edit-churn` regression (Phase 1 open list): one upsert parses the ~30 KB composed
+source ~4×. P1 adds a fifth reader (the purity check on `prepare`'s call graph). Parse once
+per body into one naga `Module` (+ `ModuleInfo`) and hand it to every reader:
+`validate_wgsl`, bounds inference, memory detection (K3), P1's purity check, and wgpu itself
+through `ShaderSource::Naga` (wgpu's `naga-ir` feature; core wgpu, so the Linux rule holds).
+Keep the error path's line mapping (`prelude_newlines`). Don't cache by body hash to win the
+bench: `edit-churn` alternates two bodies, so a cache would hide the real per-edit cost.
+**Check:** `edit-churn` `effect.upsert` p95 at or under the pre-Phase-1 3.2–3.6 ms (ABBA vs
+perf-cache binary `9d9289031c68` while it lasts), then `--update-baseline`.
 
 ### P1 — prepare (ENG, then FX)
 
@@ -522,7 +474,8 @@ swap-on-complete, `sample_prepared`, probe `prepare_ms`, GPU pass `prepare`, ben
 wall's edges and whose `effect()` lights them on the beat.
 **Checks:** a 200 ms bake on design leaves live's p95 unchanged; a shader edit to `effect()` never
 blanks the layer; a `prepare` calling `f_param` is a load error naming it; a bake over 1 s is
-refused.
+refused; 50 edits of a `prepare` effect leave one bake alive (P3's drop rule; `perf`
+telemetry's memory row flat).
 
 ### M2 — slots (ENG, then FX)
 
@@ -539,8 +492,8 @@ Per K13: the descriptor block, K7 validation, steps back to back, reduced-resolu
 **`reactionDiffusion`** generator (Gray–Scott, seeded at age 0, fed by `surface_albedo` so it
 grows on stone and starves on glass, coloured in `effect()`). Bench `memory-steps` (4 steps at ½
 scale on a large region).
-**Checks:** a 4-step full-scale descriptor is refused with a message; `memory-steps` within 10 %
-of `memory-canvas`; `reactionDiffusion`'s film says `steady` (if f16 makes it unstable, K5's
+**Checks:** a 4-step full-scale descriptor is refused with a message; `memory-steps`' `gpu.memory`
+within 10 % of `memory-canvas`' (baselined at 0.44 ms); `reactionDiffusion`'s film says `steady` (if f16 makes it unstable, K5's
 revisit applies).
 
 ### Phase 4 gate

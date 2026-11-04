@@ -269,6 +269,11 @@ struct ProbeItem {
     draws: u32,
     samples: Vec<f32>,
     bind_group: wgpu::BindGroup,
+    /// shader-memory K7: an effect with `update` is priced with it. Its update runs
+    /// over the whole probe canvas (the pessimistic box) into this pair, once per
+    /// draw, before the effect: `(bind group reading the other texture, target)` per
+    /// texture, ping-ponged.
+    memory: Option<ProbeMemory>,
     /// Kept alive for the bind group.
     _layer_buffer: wgpu::Buffer,
     p95_ms: Option<f32>,
@@ -387,10 +392,31 @@ impl ProbeSession {
         // `region_sdf` reads its atlas, as it does once a shape lands.
         let mut layer_params = spec.layer_params;
         layer_params.sdf = [0.0, 1.0, 1.0, 0.0];
+        let has_update = gpu.pipeline_cache.get(&spec.cache_key).is_some_and(|p| p.update.is_some());
+        if has_update {
+            // Past the first update, so an effect that seeds at age 0 is priced running.
+            layer_params = layer_params.with_memory([0.0, 0.0, 1.0, 1.0], PROBE_WARMUP, false);
+        }
         let layer_buffer = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&format!("probe layer params [{}]", spec.label)),
             contents: bytemuck::bytes_of(&layer_params),
             usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let (probe_w, probe_h) = ((gpu.composite_width / 2).max(1), (gpu.composite_height / 2).max(1));
+        let memory = has_update.then(|| {
+            let pair = crate::memory::Memory::new(gpu, (probe_w, probe_h), &spec.label);
+            let read = |k: usize| {
+                crate::gpu::layer_bind_group(
+                    gpu,
+                    &format!("probe bg [{}] memory {k}", spec.label),
+                    frame_buf.as_entire_buffer_binding(),
+                    layer_buffer.as_entire_buffer_binding(),
+                    None,
+                    None,
+                    Some(pair.view(k)),
+                )
+            };
+            ProbeMemory { reads: [read(0), read(1)], pair }
         });
         let bind_group = crate::gpu::layer_bind_group(
             gpu,
@@ -399,6 +425,7 @@ impl ProbeSession {
             layer_buffer.as_entire_buffer_binding(),
             None,
             None,
+            memory.as_ref().map(|m| m.pair.view(0)),
         );
         ProbeItem {
             key: spec.key,
@@ -415,6 +442,7 @@ impl ProbeSession {
             draws: 1,
             samples: Vec::with_capacity(PROBE_FRAMES as usize),
             bind_group,
+            memory,
             _layer_buffer: layer_buffer,
             p95_ms: None,
             thumbnail_b64: None,
@@ -459,7 +487,7 @@ impl ProbeSession {
                     // `draws`× too bright: re-render one draw for the picture.
                     if item.draws > 1 {
                         if let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) {
-                            draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, 1, None);
+                            draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, item.memory.as_ref(), 1, None);
                         }
                     }
                     item.thumbnail_b64 = read_thumbnail(
@@ -500,7 +528,7 @@ impl ProbeSession {
             let writes = timer
                 .as_deref_mut()
                 .and_then(|t| t.writes(crate::perf::GpuPass::Probe));
-            draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, item.draws, writes);
+            draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, item.memory.as_ref(), item.draws, writes);
             let elapsed = t0.elapsed();
             if item.frames_done >= PROBE_WARMUP {
                 item.samples.push(elapsed.as_secs_f32() * 1000.0);
@@ -577,7 +605,7 @@ fn pessimistic_frame_state(frame_idx: u32, w: u32, h: u32) -> FrameStateGpu {
         onset_high: 1.0,
         // Every surface read takes its tapping branch: all maps, both photos, depth.
         depth_bound: 1.0,
-        _pad1: 0.0,
+        dt: 1.0 / 60.0,
         resolution: [w as f32, h as f32, 0.0, 0.0],
         surface_flags: [u32::MAX, 1, 1, 0],
         wall: [0.18, 2.5, 1.0, 0.0],
@@ -624,11 +652,20 @@ fn predict(overhead_ms: f32, measured_ms: f32, draws: u32, ratio: f32) -> f32 {
 }
 
 /// Submit one probe frame of `draws` fullscreen draws (cleared first).
+/// A probe item's memory: the texture pair and, per texture, the bind group that
+/// reads the *other* one (what an update renders through).
+struct ProbeMemory {
+    pair: crate::memory::Memory,
+    reads: [wgpu::BindGroup; 2],
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_frame(
     gpu: &GpuContext,
     target: &wgpu::TextureView,
-    pipeline: &wgpu::RenderPipeline,
+    pipeline: &crate::gpu::EffectPipeline,
     bind_group: &wgpu::BindGroup,
+    memory: Option<&ProbeMemory>,
     draws: u32,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) {
@@ -637,6 +674,29 @@ fn draw_frame(
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("probe frame encoder"),
         });
+    // One full-canvas update per draw, ping-ponging (the effect then reads texture 0,
+    // whichever frame wrote it last: cost, not content, is the point).
+    if let (Some(m), Some(update)) = (memory, pipeline.update.as_ref()) {
+        for d in 0..draws {
+            let k = (d % 2) as usize;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("probe memory update"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: m.pair.view(1 - k),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(update);
+            pass.set_bind_group(0, &m.reads[k], &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("probe pass"),

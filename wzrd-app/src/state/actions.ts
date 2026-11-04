@@ -16,6 +16,7 @@
 //     events arrive every ~16 ms — so faders only "landed" when you paused.)
 
 import {
+  clearMemory,
   feedParamSet,
   identitySet,
   packInfo,
@@ -499,6 +500,12 @@ export function toggleSolo(layer: string, exclusive = true) {
     }
   }
   pin(layer, MIX.solo, on ? 1 : null, leg);
+}
+
+/** Wipe a memory layer's kept picture on the room's leg, so it regrows from empty.
+ *  A runtime act like pausing a clip: no scene edit, no undo, nothing crosses to the other leg. */
+export function clearLayerMemory(layer: string) {
+  clearMemory(layer, controlLeg()).catch((e) => useStore.getState().toast(`Clear memory: ${e}`, 'bad'));
 }
 
 // ---------- structure (design scene edits) ----------

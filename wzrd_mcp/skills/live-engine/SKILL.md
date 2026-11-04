@@ -181,3 +181,12 @@ makes it full-canvas, and slower).
 `upsert_effect` validates first (line-mapped errors, nothing written). The
 probe only runs when a design layer uses the effect, so add one first to
 see a verdict and thumbnail on each iteration.
+
+A memory effect (one that defines `fn update(uv)`) is judged by a short film, not a
+frame: the reply adds frames at 1, 3 and 10 s of that layer's memory and one line
+`memory: …`. **steady** is the goal. **grows** (still brightening at 10 s): decay too
+close to 1, or update adds light faster than it fades. **dies** (all dark by 10 s):
+nothing passes into update, or decay is near 0. **blew up**: the memory hit its clamp (a
+factor above 1 in update) or update made NaN/Inf (division by zero, sqrt/log/pow of a
+negative). Fix and upsert again; the film needs a design layer using the effect, like the
+probe. How to write one: skill `shader-craft`, "Keeping a picture between frames".

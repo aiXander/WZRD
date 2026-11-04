@@ -216,6 +216,41 @@ pixel's own `uv` and scale by `mask` (an inner rim, an inset), declare `"bounds"
 defining one fails to compile.
 Recipes: `references/cookbook.md`, "Reading the wall".
 
+## Keeping a picture between frames
+
+Trails, echoes, ink, growth: define `fn update(uv: vec2<f32>) -> vec4<f32>` beside
+`effect()`. The engine runs it first, into the layer's memory; `sample_feedback(uv)`
+reads that memory (inside `update` last frame's, inside `effect` this frame's; any uv, so
+a neighbour, a drift or a far point is one tap). `effect()` then draws clip + memory.
+
+```wgsl
+fn update(uv: vec2<f32>) -> vec4<f32> {
+    let drift = vec2<f32>(0.0, -30.0) * state.dt / state.resolution.xy;   // 30 px/s up
+    let kept = sample_feedback(uv - drift).rgb * decay_factor(f_param(1u));
+    let c = sample_image(uv);
+    let new_light = c.rgb * smoothstep(0.5, 0.7, dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    return vec4<f32>(max(kept, new_light), 0.0);
+}
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    let shown = max(sample_image(uv).rgb, sample_feedback(uv).rgb);
+    return vec4<f32>(shown, max(shown.r, max(shown.g, shown.b))) * mask;
+}
+```
+
+- **Keep only what persists.** Memory is apart from the output: write the trail, not the
+  clip, or the lit wall smears with every drift.
+- **Add new light with `max`, not `+`.** The memory then stays bounded at any decay and the
+  film says `steady`; `+` grows until the clamp.
+- **`decay` is the convention (every memory effect has one, 0..1):** retention per second =
+  decay⁴: `fn decay_factor(d: f32) -> f32 { return select(pow(clamp(d, 0.0, 1.0), 4.0 * state.dt), 0.0, d <= 0.0); }`.
+  Everything per frame scales by `state.dt` (it is 0 while paused, and then no update runs).
+- `feedback_age()` counts updates since a clear (0 on the first): seed there if needed.
+- No `mask` in `update`: it covers the layer's whole box. Read `surface_coverage` /
+  `surface_albedo` there to keep a simulation on the wall; memory reads 0 past the box, so
+  light that must trail outside its regions needs a canvas layer.
+- Cost is the update's taps over the box, every frame (lightTrails on five regions:
+  ~0.6 ms). A 3×3 neighbourhood is fine; more steps per frame are not available yet.
+
 ## Staying fast
 
 Cost = pixels shaded × work per pixel, summed over every layer. **The probe judges your

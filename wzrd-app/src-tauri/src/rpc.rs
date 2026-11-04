@@ -106,6 +106,17 @@ pub fn clip_transport(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// `layer.clearMemory` — wipe one memory layer's kept picture on a leg so it
+/// regrows from empty (runtime only: no scene write, no rev bump). Errors when
+/// the layer has no memory on that leg. Async, like `clip_transport`.
+#[tauri::command(async)]
+pub fn layer_clear_memory(state: State<AppState>, layer: String, leg: String) -> Result<Value, String> {
+    state
+        .engine()?
+        .request("layer.clearMemory", json!({ "layer": layer, "leg": leg }), DEFAULT_TIMEOUT)
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// `param.list` — one leg's knob values + override table (incl. the
 /// reserved `@opacity`/`@mute`/`@solo` layer-mixer entries).
 #[tauri::command]

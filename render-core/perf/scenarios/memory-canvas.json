@@ -1,0 +1,9 @@
+{
+  "description": "Shader-memory Phase 3: one canvas-sized memory with a 3\u00d73 update (a canvas layer), the heaviest update Phase 3 allows (GPU pass `memory`).",
+  "scene": "../scenes/memory/memory-canvas.scene.json",
+  "warmup_frames": 120,
+  "frames": 900,
+  "gate": {
+    "steady": true
+  }
+}

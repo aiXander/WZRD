@@ -99,7 +99,7 @@ struct Slot {
     state: SlotState,
     map: Arc<AtomicU8>,
     /// Bit per pair written this frame (fixed passes, then probe pairs).
-    written: u16,
+    written: u32,
     probe_timed: u8,
     /// Probe frames run this frame, timed or not.
     probe_total: u16,
@@ -348,16 +348,19 @@ fn sane(begin: u64, end: u64, period_ns: f32) -> bool {
 /// extrapolated from its timed frames, and the per-submit spans summed into
 /// `total`. Clock-free (the tests drive it directly).
 fn collect_frame(
-    written: u16,
+    written: u32,
     probe_timed: u8,
     probe_total: u16,
     pair_ticks: impl Fn(u32) -> Option<(u64, u64)>,
 ) -> GpuFrame {
     let mut f = GpuFrame::default();
     let clamp = |t: u64| t.min(u32::MAX as u64) as u32;
-    // Main-encoder span: first begin → last end over its passes, which run
-    // in `GpuPass` order (warp bake, live, design, final).
-    let mut span: Option<(u64, u64)> = None;
+    // Main-encoder span: first begin → last end over its passes, each charged
+    // from the previous one's end in the order they *ran* (begin stamps), not in
+    // `GpuPass` order: stages and memory updates run before the composite that
+    // reads them but sit after it in the enum.
+    let mut main: Vec<(GpuPass, u64, u64)> = Vec::new();
+    let mut preview: Option<(u64, u64)> = None;
     for pass in GpuPass::ALL {
         if pass == GpuPass::Probe {
             continue;
@@ -369,23 +372,29 @@ fn collect_frame(
         let Some((b, e)) = pair_ticks(pair) else { continue };
         f.ran |= 1 << pass as u8;
         if pass == GpuPass::Preview {
-            // Its own submit, queued right behind the main one (every main
-            // pass precedes it in `ALL`, so `span` is complete here). The
-            // blit samples a composite the main submit draws, so its real
-            // work can't start before the main span ends — but on a TBDR GPU
-            // its begin stamp fires while the main fragments still run
-            // (measured in the app: a ~0.3 ms blit read 8 ms raw). Charged
-            // from the main span's end, like the main passes tile; `total`
-            // gets only the part outside the main span.
-            let from = span.map_or(b, |(_, main_end)| b.max(main_end));
-            let own = clamp(e.saturating_sub(from));
-            f.ticks[pass as usize] = own;
-            f.total = f.total.saturating_add(own);
+            preview = Some((b, e));
         } else {
-            let from = span.map_or(b, |(_, prev_end)| b.max(prev_end));
-            f.ticks[pass as usize] = clamp(e.saturating_sub(from));
-            span = Some(span.map_or((b, e), |(sb, se)| (sb.min(b), se.max(e))));
+            main.push((pass, b, e));
         }
+    }
+    main.sort_by_key(|&(pass, b, _)| (b, pass as u32));
+    let mut span: Option<(u64, u64)> = None;
+    for (pass, b, e) in main {
+        let from = span.map_or(b, |(_, prev_end)| b.max(prev_end));
+        f.ticks[pass as usize] = clamp(e.saturating_sub(from));
+        span = Some(span.map_or((b, e), |(sb, se)| (sb.min(b), se.max(e))));
+    }
+    if let Some((b, e)) = preview {
+        // Its own submit, queued right behind the main one. The blit samples a
+        // composite the main submit draws, so its real work can't start before the
+        // main span ends — but on a TBDR GPU its begin stamp fires while the main
+        // fragments still run (measured in the app: a ~0.3 ms blit read 8 ms raw).
+        // Charged from the main span's end, like the main passes tile; `total`
+        // gets only the part outside the main span.
+        let from = span.map_or(b, |(_, main_end)| b.max(main_end));
+        let own = clamp(e.saturating_sub(from));
+        f.ticks[GpuPass::Preview as usize] = own;
+        f.total = f.total.saturating_add(own);
     }
     if let Some((b, e)) = span {
         f.total = f.total.saturating_add(clamp(e - b));
@@ -580,9 +589,31 @@ mod tests {
         perf::set_enabled(true);
     }
 
+    /// Stages and memory updates run before the composite that reads them but sit
+    /// after it in `GpuPass`: each is charged its own time in the order it ran.
+    #[test]
+    fn passes_are_charged_in_the_order_they_ran() {
+        let ticks = |pair: u32| match pair {
+            p if p == GpuPass::Stages as u32 => Some((100, 150)),
+            p if p == GpuPass::Memory as u32 => Some((150, 230)),
+            p if p == GpuPass::CompositeLive as u32 => Some((230, 400)),
+            p if p == GpuPass::Final as u32 => Some((400, 450)),
+            _ => None,
+        };
+        let written = [GpuPass::Stages, GpuPass::Memory, GpuPass::CompositeLive, GpuPass::Final]
+            .iter()
+            .fold(0u32, |w, p| w | 1 << *p as u32);
+        let f = collect_frame(written, 0, 0, ticks);
+        assert_eq!(f.ticks[GpuPass::Stages as usize], 50);
+        assert_eq!(f.ticks[GpuPass::Memory as usize], 80);
+        assert_eq!(f.ticks[GpuPass::CompositeLive as usize], 170);
+        assert_eq!(f.ticks[GpuPass::Final as usize], 50);
+        assert_eq!(f.total, 350);
+    }
+
     #[test]
     fn query_layout_fits_the_bitmask_and_limits() {
-        assert!(PAIRS <= 16, "written is a u16 bitmask");
+        assert!(PAIRS <= 32, "written is a u32 bitmask");
         assert!(QUERIES_PER_SLOT <= wgpu::QUERY_SET_MAX_QUERIES);
         // The Metal whole-slot resolve lands contiguously in the slot block.
         assert!(QUERIES_PER_SLOT as u64 * wgpu::QUERY_SIZE as u64 <= SLOT_BYTES);
@@ -655,7 +686,7 @@ mod tests {
     fn probe_extrapolates_timed_mean_over_all_probe_frames() {
         let ticks = |pair: u32| (pair >= FIXED_PAIRS).then_some((1, 101)); // 100 each
         let written = ((1u32 << PROBE_PAIRS) - 1) << FIXED_PAIRS;
-        let f = collect_frame(written as u16, PROBE_PAIRS as u8, 20, ticks);
+        let f = collect_frame(written, PROBE_PAIRS as u8, 20, ticks);
         assert_eq!(f.ticks[GpuPass::Probe as usize], 2_000);
         assert_eq!(f.total, 2_000);
     }

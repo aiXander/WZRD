@@ -315,6 +315,10 @@ export type ClipTransportState = {
  */
 export const clipTransport = (layer: string, leg: LegName, opts: { pause?: boolean; seek?: number } = {}) =>
   invoke<ClipTransportState>('clip_transport', { layer, leg, pause: opts.pause ?? null, seek: opts.seek ?? null });
+/** Wipe one memory layer's kept picture on a leg (`layer.clearMemory`): it regrows
+ *  from empty. Runtime only, like a clip pause; errors when the layer has no memory there. */
+export const clearMemory = (layer: string, leg: LegName) =>
+  invoke<{ ok: boolean; layer: string; leg: LegName }>('layer_clear_memory', { layer, leg });
 /** One leg's knob values + override table (incl. `@opacity`/`@mute`/`@solo`/`@wall`). */
 export const paramList = (leg: LegName) =>
   invoke<{

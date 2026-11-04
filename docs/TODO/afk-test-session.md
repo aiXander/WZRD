@@ -78,6 +78,7 @@ point is one sitting.
 | B15 | Crowd feeds + overlay | ≈ 10 min | a piece swap through a reader holds 60 fps with no flash on the real output window, and the QR stays up and decodes through brightness 0 and KILL |
 | B16 | shader-memory Phase 1 surface effects | ≈ 4 min | `grainLight` and the ported `surfaceWarp` hold 60 fps on screen and stay under the flash cap |
 | B17 | shader-memory Phase 2 `@wall` + integrated dials | ≈ 8 min | the `@wall` fader draws in the real shell and cuts sky/slate on the output window; five layers at `@wall` 1 hold 60 fps; a ridden `speed` on `surfaceWarp` moves without a jump at 60 fps |
+| B18 | shader-memory Phase 3 memory effects + Clear | ≈ 12 min | `lightTrails`, `echo`, `inkBleed` hold 60 fps and stay under the flash cap on screen; Clear empties a memory in Design and in Live; a TAKE of a dial tweak keeps the trails on the wall; headless `--still` matches the app's frame |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -349,6 +350,25 @@ Then, with the output window in front: (1) screenshot the output window; over a 
 **Results:** _(filled by the runner)_
 
 **After the run:** tick the on-screen line in shader-memory.md's Phase 2, record anything surprising in render-engine.md §2.4 (`@wall`, integrated dials), delete this block and its runbook row.
+
+### B18 — shader-memory Phase 3: memory effects and Clear, on screen
+
+**Owner:** [shader-memory.md](shader-memory.md) Phase 3 (M1b, M1c), [../reference/effects-library.md](../reference/effects-library.md) ("Trails & memory"), [../reference/operator-ui.md](../reference/operator-ui.md) (Clear). **Duration:** ≈ 12 min.
+
+**Preconditions:** `projects/fx-bench` (or any scratch project with a pack and `generated/*.mov`, as `fx_gate.py --bench` needs), `projects/kasbah_test2`, release `render-core`, `wzrd-app` deps installed, the app rebuilt after Phase 3 (the shell links the engine).
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    uv run python scripts/fx_gate.py run --bench projects/fx-bench lightTrails echo inkBleed
+    cd wzrd-app && WZRD_SCENE=$PWD/../projects/kasbah_test2/scene.json WZRD_OUTPUT=window pnpm tauri dev
+
+In the app (raw WS on :9123 + `POST /cmd/webview_eval` on the debug port): (1) `scene.load` the design scene with one more layer `{"id": "trails", "select": {"all": true}, "effect": "lightTrails", "params": {"image": {"clip": "<any generated .mov>"}}}`; promote with `quantize: "now"`; wait 5 s; screenshot the output window. (2) Design room: webview screenshot of the layer rows (a `↺` on the `trails` row only); click it; screenshot the native preview at once and 3 s later. (3) Live room: the same click; screenshot the output window at once and 3 s later. (4) `param.set {layer: "trails", param: "decay", value: 0.9}` on design, promote with a 2 s fade; screenshot the output window mid-fade and 1 s after. (5) Stop the app; `render-core --still --scene projects/kasbah_test2/scene.json --effects ~/WZRD/effects --at 5 --out /tmp/b18` with that scene saved, and compare to a 5 s output-window screenshot of a fresh boot.
+
+**Pass criteria:** fx_gate: live p95 ≤ 17.5 ms, 0 dropped, flashes/s ≤ 3 for all three. (1) trails visible behind moving light. (2)/(3) right after the click the trails are gone and regrow from the source within 3 s, on that room's leg only. (4) no frame where the trails blank or pop at the fade's end. (5) the still and the screenshot match by eye (same trails, same placement).
+
+**Results:** _(filled by the runner)_
+
+**After the run:** tick the on-screen line in shader-memory.md's Phase 3; if all three pass, delete `library/prototypes/lightTrails/`; record anything surprising in render-engine.md §2.4 "Memory"; delete this block and its runbook row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "pack": "../../../../test_results/layerpack/pack",
+  "transport": {
+    "bpm": 120
+  },
+  "layers": [
+    {
+      "id": "canvas_memory",
+      "select": {
+        "canvas": true
+      },
+      "effect": "memoryCanvas",
+      "params": {}
+    }
+  ]
+}

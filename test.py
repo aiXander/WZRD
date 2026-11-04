@@ -951,6 +951,111 @@ def test_mcp():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     _show_setup()
     _active_show()
+    _memory_film()
+
+
+def _memory_film():
+    """shader-memory K14: upsert_effect on a memory effect renders the first design layer using
+    it through `render-core --still` (a fake binary here, writing the engine's still.json) and
+    replies with the frames cropped to the memory's box + the diagnosis line. No layer, a failing
+    render and a plain effect each get their own reply; the upsert itself never fails."""
+    import asyncio
+    import base64
+    import io
+    import json
+    import sys
+    import tempfile
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from fastmcp import Client
+    from PIL import Image
+    from wzrd_mcp.server import mcp  # first: it registers the engine tools
+    from wzrd_mcp import engine_tools
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_film_test_"))
+    show, fx, log = tmp / "show", tmp / "fx", tmp / "seen.json"
+    (show / "pack").mkdir(parents=True)
+    trails_wgsl = "fn update(uv: vec2<f32>) -> vec4<f32> { return sample_feedback(uv) * 0.9; }\n"
+    (fx / "trails").mkdir(parents=True)
+    (fx / "trails" / "shader.wgsl").write_text(trails_wgsl)  # what the engine wrote
+    fake = tmp / "render-core"
+    fake.write_text(f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+from PIL import Image
+a = sys.argv[1:]
+arg = lambda k: a[a.index(k) + 1]
+out = Path(arg("--out")); out.mkdir(parents=True)
+Path({str(log)!r}).write_text(json.dumps({{"argv": a, "scene": json.loads(Path(arg("--scene")).read_text())}}))
+if os.environ.get("FAKE_FILM") == "fail":
+    (out / "still.json").write_text(json.dumps({{"ok": False, "stills": [], "errors": [{{"message": "update: NaN storm"}}]}}))
+    sys.exit(1)
+stills = []
+for i, t in enumerate(arg("--at").split(",")):
+    Image.new("RGB", (200, 100), (40 * i, 0, 0)).save(out / f"still_{{i:02}}.jpg")
+    stills.append({{"at": float(t), "path": str(out / f"still_{{i:02}}.jpg")}})
+samples = [{{"t": t / 2, "mean": [0.1 * t, 0.0, 0.0, 1.0], "max": [1.0, 0.0, 0.0, 1.0]}} for t in range(1, 21)]
+(out / "still.json").write_text(json.dumps({{"ok": True, "stills": stills, "warnings": [], "errors": [], "warmup_frames": 600,
+    "memory_stats": {{"glow": {{"box": [0.25, 0.5, 0.75, 1.0], "samples": samples, "diagnosis": "grows"}}}}}}))
+""")
+    fake.chmod(0o755)
+    layer = {"id": "glow", "select": {"group": "arches"}, "effect": "trails",
+             "params": {"decay": 0.8, "@mute": True, "image": {"clip": "generated/a.mov", "placement": "region"}}}
+    scene = {"version": 1, "pack": "pack", "transport": {"bpm": 100}, "layers": [layer]}
+
+    async def request(method, params=None, timeout=10.0):
+        if method == "effect.describe":
+            if params and "name" in params:
+                return {"name": params["name"], "memory": params["name"] == "trails"}
+            return {"effects": [{"name": "trails", "kind": "user"}, {"name": "plain", "kind": "user"}]}
+        if method == "effect.upsert":
+            return {"rev": 5, "probe": {"band": "green", "predicted_p95_ms": 1.0}}
+        if method == "scene.getState":
+            assert (params or {}).get("leg") == "design", params
+            return {"json": json.dumps(scene), "scene_dir": str(show), "leg": "design", "rev": 5}
+        raise AssertionError(method)
+
+    async def upsert(c, name, wgsl=trails_wgsl):
+        r = await c.call_tool("upsert_effect", {"name": name, "wgsl": wgsl, "update": True})
+        images = [Image.open(io.BytesIO(base64.b64decode(b.data))) for b in r.content if b.type == "image"]
+        return r.content[0].text, images
+
+    async def run():
+        async with Client(mcp) as c:
+            text, images = await upsert(c, "trails")
+            assert "upserted" in text and "memory: grows" in text and "600 frames" in text, text
+            assert [im.size for im in images] == [(100, 50)] * 3, [im.size for im in images]  # 200×100 → the box
+            seen = json.loads(log.read_text())
+            argv, sent = seen["argv"], seen["scene"]
+            assert argv[argv.index("--at") + 1] == "1,3,10" and argv[argv.index("--scale") + 1] == "0.5", argv
+            assert argv[argv.index("--effects") + 1] == str(fx), argv
+            (one,) = sent["layers"]
+            assert one["id"] == "glow" and one["select"] == {"group": "arches"} and sent["transport"]["bpm"] == 100, sent
+            assert sent["pack"] == str(show / "pack"), sent
+            assert one["params"]["image"]["clip"] == str(show / "generated/a.mov"), one
+            assert "@mute" not in one["params"] and one["params"]["decay"] == 0.8, one  # a muted layer runs no update
+
+            with patch.dict(os.environ, {"FAKE_FILM": "fail"}):
+                text, images = await upsert(c, "trails")
+            assert "upserted" in text and "film: render-core --still failed" in text and "NaN storm" in text, text
+            assert not images, images
+
+            text, _ = await upsert(c, "plain", "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(mask); }")
+            assert "film" not in text, text
+
+            scene["layers"] = []
+            text, images = await upsert(c, "trails")
+            assert "no design layer uses 'trails'" in text and not images, text
+
+    client = engine_tools._client
+    client.request = request
+    try:
+        with patch.dict(os.environ, {"WZRD_RENDER_CORE": str(fake), "WZRD_EFFECTS_ROOT": str(fx)}):
+            asyncio.run(run())
+    finally:
+        del client.request
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_textureflow():

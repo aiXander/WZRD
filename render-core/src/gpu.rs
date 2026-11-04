@@ -36,6 +36,8 @@ pub const COMPOSITE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Flo
 
 const PRELUDE_WGSL: &str = include_str!("shaders/effect_prelude.wgsl");
 const MAIN_WGSL: &str = include_str!("shaders/effect_main.wgsl");
+/// `fs_update`, appended only to an effect that defines `fn update(uv)` (shader-memory K1).
+const UPDATE_WGSL: &str = include_str!("shaders/effect_update.wgsl");
 const BUILTIN_BODY_WGSL: &str = include_str!("shaders/builtin_effects.wgsl");
 /// Shared by the final pass and the warp bake so the two can't drift on the
 /// dest-uv convention (a Y-flip mismatch renders as a mirrored warp).
@@ -94,8 +96,9 @@ pub struct FrameStateGpu {
     /// 1 when the plan's pack has a depth map (`depth_bound()` in the prelude).
     /// Sits where the first of two padding scalars was: the prelude mirrors it.
     pub depth_bound: f32,
-    // Padding to std140 16-byte alignment ahead of `resolution` (vec4).
-    pub _pad1: f32,
+    /// Transport seconds advanced this frame, ≤ 1/15 (shader-memory K8): 0 when
+    /// paused, and then no memory update runs. Sits where the second padding scalar was.
+    pub dt: f32,
     pub resolution: [f32; 4],
     /// (conditioning maps present: one bit per catalog index, dark photo bound,
     /// wall bundle loaded, spare) — `conditioning_bound` / `surface_dark_bound`.
@@ -118,7 +121,7 @@ impl FrameStateGpu {
             onset_mid: 0.0,
             onset_high: 0.0,
             depth_bound: 0.0,
-            _pad1: 0.0,
+            dt: 0.0,
             resolution: [width as f32, height as f32, 0.0, 0.0],
             surface_flags: [0; 4],
             wall: [0.18, 2.5, 1.0, 0.0],
@@ -188,7 +191,18 @@ pub struct LayerParamsGpu {
     pub _pad_wall: [f32; 3],
     /// shader-memory D1: integrated dials, parallel to `params_f` (`i_param`).
     pub params_i: [[f32; 4]; MAX_SCALAR_PARAMS / 4],
+    /// shader-memory K4: the uv rect the layer's memory covers (`sample_feedback`).
+    pub layer_box: [f32; 4],
+    /// (updates since the last clear, slots age (Phase 4), flags (`MEMORY_BOUND`,
+    /// `MEMORY_DIAGNOSE`), scale code (Phase 4)).
+    pub memory_meta: [u32; 4],
 }
+
+/// `memory_meta[2]` bit: the pass has a memory (`sample_feedback` reads it).
+pub const MEMORY_BOUND: u32 = 1;
+/// `memory_meta[2]` bit: an offscreen diagnosis runs (`--still`'s `memory_stats`), so
+/// the update sanitizer marks NaN/Inf as the clamp instead of zeroing them.
+pub const MEMORY_DIAGNOSE: u32 = 2;
 
 /// The (bound, encoding, reciprocals) vector for a bound image.
 fn bound_image_meta(image_box: [f32; 4], encoding: ImageEncoding) -> [f32; 4] {
@@ -239,7 +253,16 @@ impl LayerParamsGpu {
             wall: 0.0,
             _pad_wall: [0.0; 3],
             params_i: [[0.0; 4]; MAX_SCALAR_PARAMS / 4],
+            layer_box: [0.0, 0.0, 1.0, 1.0],
+            memory_meta: [0; 4],
         }
+    }
+
+    /// The layer's memory: its box and how many updates it has had since a clear.
+    pub fn with_memory(mut self, layer_box: [f32; 4], age: u32, diagnose: bool) -> Self {
+        self.layer_box = layer_box;
+        self.memory_meta = [age, 0, MEMORY_BOUND | if diagnose { MEMORY_DIAGNOSE } else { 0 }, 0];
+        self
     }
 
     /// Bind this pass's image: placement rect (uv) + texel encoding.
@@ -869,7 +892,7 @@ pub struct GpuContext {
 
     /// Pipeline cache keyed by `pipeline_key`. Built-ins share
     /// `BUILTIN_PIPELINE_KEY`; user effects each get their own slot.
-    pub pipeline_cache: HashMap<String, wgpu::RenderPipeline>,
+    pub pipeline_cache: HashMap<String, EffectPipeline>,
 
     pub final_bind_group_layout: wgpu::BindGroupLayout,
     pub final_pipeline: wgpu::RenderPipeline,
@@ -2042,7 +2065,7 @@ impl GpuContext {
     /// **Holds wgpu's device-wide Metal lock for the whole compile**: call it
     /// on a shader the background compiler already prepared (`warm.rs`), or
     /// the render thread stalls.
-    pub fn compile_user_pipeline(&self, pipeline_key: &str, wgsl: &str) -> Result<wgpu::RenderPipeline> {
+    pub fn compile_user_pipeline(&self, pipeline_key: &str, wgsl: &str) -> Result<EffectPipeline> {
         let body = wgsl;
         build_effect_pipeline(
             &self.device,
@@ -2126,7 +2149,18 @@ pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::Bin
                 },
                 count: None,
             },
-            // 7 (the old depth map) folded into 11; 8–10 are reserved (shader-memory plan).
+            // 7 (the old depth map) folded into 11; 9–10 are reserved (shader-memory plan).
+            // 8: the layer's memory (shader-memory K2; the 1×1 dummy without one)
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
             // 11: the wall bundle (surface reads, S1)
             wgpu::BindGroupLayoutEntry {
                 binding: 11,
@@ -2176,8 +2210,9 @@ pub fn layer_bind_group(
     layer_params: wgpu::BufferBinding<'_>,
     image: Option<&wgpu::TextureView>,
     image_from: Option<&wgpu::TextureView>,
+    feedback: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
-    bind_group_over(gpu, &gpu.mask_atlas_view, label, frame_state, layer_params, image, image_from)
+    bind_group_over(gpu, &gpu.mask_atlas_view, label, frame_state, layer_params, image, image_from, feedback)
 }
 
 /// [`layer_bind_group`] for a chain stage: its mask is white everywhere, at slice 0.
@@ -2187,8 +2222,9 @@ pub fn stage_bind_group(
     frame_state: wgpu::BufferBinding<'_>,
     layer_params: wgpu::BufferBinding<'_>,
     image: Option<&wgpu::TextureView>,
+    feedback: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
-    bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, None)
+    bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, None, feedback)
 }
 
 /// [`layer_bind_group`] for a `canvas` layer: the stage's white mask (slice 0),
@@ -2200,10 +2236,12 @@ pub fn canvas_bind_group(
     layer_params: wgpu::BufferBinding<'_>,
     image: Option<&wgpu::TextureView>,
     image_from: Option<&wgpu::TextureView>,
+    feedback: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
-    bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, image_from)
+    bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, image_from, feedback)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bind_group_over(
     gpu: &GpuContext,
     mask: &wgpu::TextureView,
@@ -2212,6 +2250,7 @@ fn bind_group_over(
     layer_params: wgpu::BufferBinding<'_>,
     image: Option<&wgpu::TextureView>,
     image_from: Option<&wgpu::TextureView>,
+    feedback: Option<&wgpu::TextureView>,
 ) -> wgpu::BindGroup {
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
@@ -2248,6 +2287,10 @@ fn bind_group_over(
                 resource: wgpu::BindingResource::TextureView(
                     image_from.unwrap_or(&gpu.dummy_image_view),
                 ),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(feedback.unwrap_or(&gpu.dummy_image_view)),
             },
             wgpu::BindGroupEntry {
                 binding: 11,
@@ -2467,23 +2510,58 @@ fn write_mask_slice(gpu: &GpuContext, slice: u32, bytes: &[u8]) {
     );
 }
 
-/// Stitch prelude + effect body + main into one shader source, run it
-/// through `naga` for early validation (gives nicer errors than wgpu's
-/// internal panic path), then create the render pipeline.
+/// An effect's pipelines, from one shader module: `fs_main` into the composite, and
+/// `fs_update` into its memory when the body defines `fn update(uv)` (shader-memory
+/// K1). Derefs to the composite pipeline, so a draw reads like any pipeline.
+pub struct EffectPipeline {
+    pub draw: wgpu::RenderPipeline,
+    pub update: Option<wgpu::RenderPipeline>,
+}
+
+impl std::ops::Deref for EffectPipeline {
+    type Target = wgpu::RenderPipeline;
+    fn deref(&self) -> &wgpu::RenderPipeline {
+        &self.draw
+    }
+}
+
+/// The memory texture format (K5): filterable, linear, any meaning.
+pub const MEMORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// Does a parsed module define `fn update` (the memory's writer)?
+fn defines_update(module: &naga::Module) -> bool {
+    module.functions.iter().any(|(_, f)| f.name.as_deref() == Some("update"))
+}
+
+/// The composed source the device compiles: [`compose_shader`], plus `fs_update`
+/// when the body defines `fn update`. `Err` is naga's parse error, emitted.
+pub fn compose_effect_source(effect_body: &str) -> std::result::Result<(String, bool), String> {
+    let source = compose_shader(effect_body);
+    let module = naga::front::wgsl::parse_str(&source).map_err(|e| e.emit_to_string(&source))?;
+    if !defines_update(&module) {
+        return Ok((source, false));
+    }
+    let source = format!("{source}\n{UPDATE_WGSL}");
+    naga::front::wgsl::parse_str(&source).map_err(|e| e.emit_to_string(&source))?;
+    Ok((source, true))
+}
+
+/// Stitch prelude + effect body + main (+ the update entry) into one shader source,
+/// run it through `naga` for early validation (gives nicer errors than wgpu's
+/// internal panic path), then create the render pipeline(s).
 pub(crate) fn build_effect_pipeline(
     device: &wgpu::Device,
     pipeline_layout: &wgpu::PipelineLayout,
     label: &str,
     effect_body: &str,
-) -> Result<wgpu::RenderPipeline> {
-    let source = compose_shader(effect_body);
-
+) -> Result<EffectPipeline> {
     // naga pre-validation. Gives a clean error with file:line, without
     // device-level wgpu panic on a malformed module.
-    naga::front::wgsl::parse_str(&source).map_err(|e| {
-        let msg = e.emit_to_string(&source);
+    let (source, memory) = compose_effect_source(effect_body).map_err(|msg| {
         let hint = if msg.contains("redefinition") {
-            "\n(the effect prelude reserves that name: the surface reads, `MAP_*`, the wall model's `wall_*`; rename yours)"
+            "\n(the effect prelude reserves that name: the surface reads, `MAP_*`, the wall model's `wall_*`, `sample_feedback`; rename yours)"
+        } else if msg.contains("fs_update") || msg.contains("update(") {
+            "\n(`fn update` is the memory's writer: it must be `fn update(uv: vec2<f32>) -> vec4<f32>`)"
         } else {
             ""
         };
@@ -2495,53 +2573,48 @@ pub(crate) fn build_effect_pipeline(
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
 
-    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(&format!("effect pipeline [{label}]")),
-        layout: Some(pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: COMPOSITE_FORMAT,
-                // Additive blending — the load-bearing decision behind the
-                // whole "scene-aware additive projection-mapping" thesis
-                // (architecture review v1 #1). Effects return premultiplied
-                // RGBA — i.e. `vec4(rgb * a, a)` — and the GPU accumulates
-                // `dst += src` so dark pixels stay dark on the projector and
-                // stacked layers genuinely add light. The Rgba16Float
-                // composite (see `COMPOSITE_FORMAT`) makes overdrive safe;
-                // the final sRGB swapchain write clamps to [0, 1].
-                blend: Some(wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::One,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::One,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                }),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    }))
+    let pipeline = |entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(&format!("effect pipeline [{label}] {entry}")),
+            layout: Some(pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(entry),
+                targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    // Additive blending — the load-bearing decision behind the whole
+    // "scene-aware additive projection-mapping" thesis (architecture review
+    // v1 #1). Effects return premultiplied RGBA — i.e. `vec4(rgb * a, a)` —
+    // and the GPU accumulates `dst += src` so dark pixels stay dark on the
+    // projector and stacked layers genuinely add light. The Rgba16Float
+    // composite (see `COMPOSITE_FORMAT`) makes overdrive safe; the final sRGB
+    // swapchain write clamps to [0, 1].
+    let additive = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    let draw = pipeline("fs_main", COMPOSITE_FORMAT, Some(wgpu::BlendState { color: additive, alpha: additive }));
+    // The memory is replaced, never blended: what `update` returns is the picture.
+    let update = memory.then(|| pipeline("fs_update", MEMORY_FORMAT, None));
+    Ok(EffectPipeline { draw, update })
 }
 
 /// The prelude every effect compiles against: the catalog's `MAP_*` constants,
@@ -2585,7 +2658,9 @@ mod tests {
     /// + 32 (image_from_*) + 16 (fade) = 320, and 16-aligned throughout.
     #[test]
     fn layer_params_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 480);
+        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 512);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, layer_box), 480);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, memory_meta), 496);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_i), 352);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, sdf), 320);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, wall), 336);
@@ -2609,12 +2684,15 @@ mod tests {
         assert_eq!(std::mem::offset_of!(FrameStateGpu, wall), 80);
         assert_eq!(std::mem::size_of::<FrameStateGpu>(), 96);
         let p = PRELUDE_WGSL;
-        let order = ["depth_bound: f32", "_pad1: f32", "resolution: vec4<f32>", "surface_flags: vec4<u32>", "wall: vec4<f32>"];
+        assert_eq!(std::mem::offset_of!(FrameStateGpu, dt), 44);
+        let order = ["depth_bound: f32", "dt: f32", "resolution: vec4<f32>", "surface_flags: vec4<u32>", "wall: vec4<f32>"];
         let at: Vec<usize> = order.iter().map(|f| p.find(f).unwrap_or_else(|| panic!("{f} in the prelude"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "FrameState field order");
         assert!(p.find("fade: vec4<f32>").unwrap() < p.find("sdf: vec4<f32>").unwrap());
         assert!(p.find("sdf: vec4<f32>").unwrap() < p.find("    wall: f32,").unwrap());
         assert!(p.find("    wall: f32,").unwrap() < p.find("params_i: array<vec4<f32>, 8>").unwrap());
+        assert!(p.find("params_i: array<vec4<f32>, 8>").unwrap() < p.find("layer_box: vec4<f32>").unwrap());
+        assert!(p.find("layer_box: vec4<f32>").unwrap() < p.find("memory_meta: vec4<u32>").unwrap());
     }
 
     /// §5.14 — the bake uniform must byte-match `WarpBake` in

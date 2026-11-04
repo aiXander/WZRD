@@ -73,7 +73,7 @@ export async function loadCatalog() {
   try {
     const res: any = await effectDescribe();
     const next: Catalog = {};
-    for (const e of res?.effects ?? []) next[e.name] = { kind: e.kind, description: e.description ?? undefined, inputs: e.inputs ?? [], costBand: e.cost_band, costMs: e.cost_ms };
+    for (const e of res?.effects ?? []) next[e.name] = { kind: e.kind, description: e.description ?? undefined, inputs: e.inputs ?? [], costBand: e.cost_band, costMs: e.cost_ms, memory: e.memory === true };
     useStore.getState().setCatalog(next);
   } catch (e) {
     console.warn('effect.describe', e);

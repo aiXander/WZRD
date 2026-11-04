@@ -20,11 +20,23 @@ show's pack (its scene.json `pack`) into the wall bundle like the engine
 `maps.json` names that pack; `--pack <dir>` picks another pack (no maps without
 `--show`). `region_sdf` reads +1 (deep inside) everywhere: one full-canvas region.
 
+Memory (shader-memory K1, K11): an effect whose body defines `fn update(uv)` gets
+`effect_update.wgsl` appended and a second pipeline (`fs_update` into an `rgba16float`
+memory, no blending). Its memory covers the whole canvas (`layer_box` = (0, 0, 1, 1),
+the one full-canvas region), starts at 0, and is warmed up before every still: the
+engine's frames at a fixed `state.dt` = 1/60 s, each an update into one of two
+ping-pong textures (`sample_feedback` reads last frame's), from `max(0, t − warmup)`
+up to the still's time `t`; then `effect()` reads the memory just written.
+`memory_meta.x` counts updates since the clear (0 on the first). `--warmup` sets the
+seconds (default 2). An effect without `update` renders exactly as before: `state.dt`
+0, no memory bound (binding 8 a 1×1 zero texture).
+
     uv run scripts/fx_still.py sheet gradientMap inkLines --frames a.png b.png --out /tmp/x
     uv run scripts/fx_still.py sheet inkLines --frames a.png --set radius=3 --set mode=1
     uv run scripts/fx_still.py preview gradientMap --frames a.png     # writes its preview.jpg
     uv run scripts/fx_still.py check --pairs a0.png,a1.png b0.png,b1.png     # every effect, numbers only
     uv run scripts/fx_still.py sheet surfaceWarp --frames a.png --show projects/fey   # with the wall's surface reads
+    uv run scripts/fx_still.py sheet lightTrails --frames a.png --warmup 4    # a memory effect, 4 s simulated first
 
 `sheet` writes one image per effect, the source frame first. `check` prints each
 effect's numbers: `lit` (% of pixels giving light), `floor` (brightest output on an
@@ -37,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import struct
 import sys
 import tempfile
@@ -52,7 +65,12 @@ SHADERS = REPO / "render-core" / "src" / "shaders"
 CATALOG = REPO / "library" / "conditioning_maps.json"
 CANVAS = (1376, 768)
 STATE_BYTES = 96   # FrameState
-LAYER_BYTES = 480  # LayerParams
+LAYER_BYTES = 512  # LayerParams
+MEMORY_DT = 1 / 60          # K11: offscreen tools step memory at a fixed 60 fps
+MEMORY_DT_MAX = 1 / 15      # K8: the engine clamps state.dt here
+MEMORY_BOUND = 1            # memory_meta.z bit: sample_feedback reads binding 8
+NO_MEMORY = (0, 0, 0, 0)
+FULL_BOX = (0.0, 0.0, 1.0, 1.0)
 WALL_DEFAULT = (0.18, 2.5, 1.0, 0.0)  # (wall_luma, albedo_max, reflectance_contrast, _): FrameStateGpu::zeroed
 
 
@@ -67,17 +85,48 @@ def catalog() -> list[dict]:
     return json.loads(CATALOG.read_text())
 
 
-def compose_shader(body: str, extra: str = "") -> str:
-    """The engine's composition (`gpu.rs::full_prelude` + `compose_shader`): the catalog's
-    `MAP_*` constants, the prelude, the wall model, then the body and main. `extra` goes
-    between the prelude and the body (fx_video's feedback emulation)."""
+def strip_comments(wgsl: str) -> str:
+    """WGSL without its comments (`//` lines, nested `/* */` blocks)."""
+    out, i, depth, n = [], 0, 0, len(wgsl)
+    while i < n:
+        two = wgsl[i:i + 2]
+        if two == "/*":
+            depth, i = depth + 1, i + 2
+        elif two == "*/" and depth:
+            depth, i = depth - 1, i + 2
+        elif depth:
+            i += 1
+        elif two == "//":
+            j = wgsl.find("\n", i)
+            i = n if j < 0 else j
+        else:
+            out.append(wgsl[i])
+            i += 1
+    return "".join(out)
+
+
+_UPDATE_FN = re.compile(r"\bfn\s+update\s*\(")
+
+
+def defines_update(body: str) -> bool:
+    """Does an effect body define the memory's writer, `fn update(uv)` (K1, K3)?"""
+    return bool(_UPDATE_FN.search(strip_comments(body)))
+
+
+def compose_shader(body: str) -> str:
+    """The engine's composition (`gpu.rs::full_prelude` + `compose_effect_source`): the
+    catalog's `MAP_*` constants, the prelude, the wall model, then the body and main, plus
+    `effect_update.wgsl` (the `fs_update` entry) when the body defines `fn update`."""
     consts = "".join(f"const MAP_{m['id'].upper()}: u32 = {m['index']}u;\n" for m in catalog())
     prelude = f"{consts}\n{(SHADERS / 'effect_prelude.wgsl').read_text()}\n{(SHADERS / 'wall_model.wgsl').read_text()}"
-    return f"{prelude}{extra}\n{body}\n{(SHADERS / 'effect_main.wgsl').read_text()}"
+    src = f"{prelude}\n{body}\n{(SHADERS / 'effect_main.wgsl').read_text()}"
+    if defines_update(body):
+        src = f"{src}\n{(SHADERS / 'effect_update.wgsl').read_text()}"
+    return src
 
 
 def layout_entries() -> list[dict]:
-    """Group 0 as the engine binds it (`create_layer_bind_group_layout`); 7–10 unused."""
+    """Group 0 as the engine binds it (`create_layer_bind_group_layout`); 7, 9, 10 unused."""
     vis = wgpu.ShaderStage.FRAGMENT
     tex = {"sample_type": "float"}
     arr = {"sample_type": "float", "view_dimension": "2d-array"}
@@ -89,6 +138,7 @@ def layout_entries() -> list[dict]:
         {"binding": 4, "visibility": vis, "texture": tex},
         {"binding": 5, "visibility": vis, "sampler": {"type": "filtering"}},
         {"binding": 6, "visibility": vis, "texture": tex},
+        {"binding": 8, "visibility": vis, "texture": tex},   # feedback_tex: the layer's memory
         {"binding": 11, "visibility": vis, "texture": arr},  # surface_tex: the wall bundle
         {"binding": 12, "visibility": vis, "texture": arr},  # conditioning_tex
         {"binding": 13, "visibility": vis, "texture": arr},  # sdf_atlas
@@ -134,31 +184,34 @@ def contain_box(iw: int, ih: int, w: int, h: int, flip: bool = False) -> tuple:
 
 
 def pack_state(t: float, bpm: float, audio: tuple, depth_bound: float, w: int, h: int,
-               flags: tuple = (0, 0, 0, 0), wall: tuple = WALL_DEFAULT) -> bytes:
-    """`FrameState` (96 bytes): time, phases, bpm, audio, depth_bound, resolution,
+               flags: tuple = (0, 0, 0, 0), wall: tuple = WALL_DEFAULT, dt: float = 0.0) -> bytes:
+    """`FrameState` (96 bytes): time, phases, bpm, audio, depth_bound, dt, resolution,
     surface_flags (conditioning bits, dark bound, bundle loaded, 0), wall."""
     beat = (t * bpm / 60) % 1
     bar = (t * bpm / 240) % 1
-    b = struct.pack("<12f4f4I4f", t, bar, beat, bpm, *audio, depth_bound, 0.0, w, h, 0.0, 0.0, *flags, *wall)
+    b = struct.pack("<12f4f4I4f", t, bar, beat, bpm, *audio, depth_bound, dt, w, h, 0.0, 0.0, *flags, *wall)
     assert len(b) == STATE_BYTES
     return b
 
 
 def pack_layer(floats: list, colors: list, box: tuple, seed: float = 0.5, sdf: tuple = (0.0,) * 4,
-               wall: float = 0.0, integ: list | None = None) -> bytes:
-    """`LayerParams` (480 bytes) for one full-canvas region with its image bound and no fades.
+               wall: float = 0.0, integ: list | None = None, memory: tuple = NO_MEMORY) -> bytes:
+    """`LayerParams` (512 bytes) for one full-canvas region with its image bound and no fades.
     `sdf` zeros = no shape landed, so `region_sdf` reads +1 (deep inside). `wall` = the
     layer's `@wall` override (W1: `fs_main` confines the light to `wall_weight`); `integ`
-    the integrated dials (`i_param`, D1: `integrals`)."""
+    the integrated dials (`i_param`, D1: `integrals`). `layer_box` is the whole canvas
+    (the memory covers it, K4); `memory` = `memory_meta` (updates since the clear, 0,
+    flags, 0), zeros when the effect has none."""
     b = struct.pack(
-        "<4I2f2f4f32f16f4f4f4f4f4f4f4f32f", 0, 0, 0, 1, seed, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
+        "<4I2f2f4f32f16f4f4f4f4f4f4f4f32f4f4I", 0, 0, 0, 1, seed, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
         *floats, *[v for c in colors for v in c], *box,
         1.0, 0.0, 1.0 / (box[2] - box[0]), 1.0 / (box[3] - box[1]),  # image_meta
         0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0,  # image_from_box / _meta: unbound
         0.0, 0.0, 0.0, 0.0,  # fade
         *sdf,
         wall, 0.0, 0.0, 0.0,  # wall + pad
-        *(integ or [0.0] * 32))
+        *(integ or [0.0] * 32),
+        *FULL_BOX, *memory)
     assert len(b) == LAYER_BYTES
     return b
 
@@ -271,6 +324,14 @@ def show_pack(show_dir: Path) -> Path:
     return show_dir / json.loads((show_dir / "scene.json").read_text())["pack"]
 
 
+class EffectPipe:
+    """An effect's pipelines from one module: `fs_main` into the canvas, and `fs_update`
+    into its memory when the body defines `fn update` (else `update` is None)."""
+
+    def __init__(self, draw, update=None):
+        self.draw, self.update = draw, update
+
+
 class Renderer:
     def __init__(self, canvas=CANVAS):
         self.w, self.h = canvas
@@ -290,7 +351,13 @@ class Renderer:
         self.state = d.create_buffer(size=STATE_BYTES, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         self.layer = d.create_buffer(size=LAYER_BYTES, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         self.bgl = d.create_bind_group_layout(entries=layout_entries())
-        self.pipelines: dict[str, object] = {}
+        self.pipeline_layout = d.create_pipeline_layout(bind_group_layouts=[self.bgl])
+        self.pipelines: dict[str, EffectPipe] = {}
+        # binding 8 without a memory: 1×1 zero (a new texture reads 0)
+        self.no_memory = d.create_texture(size=(1, 1, 1), format="rgba16float",
+                                          usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+        self.warmup = 2.0  # seconds of memory simulated before a still (`--warmup`)
+        self.memory_clear()
         self.cond_layers = max(m["index"] for m in catalog()) + 1
         self.layer_wall = 0.0  # the `@wall` override (`--wall`)
         self.clear_surface()
@@ -388,8 +455,9 @@ class Renderer:
 
     # ── one pass ─────────────────────────────────────────────────────────────
 
-    def bind_entries(self, image, image_from=None) -> list[dict]:
-        """Group 0's resources, `layout_entries()` order."""
+    def bind_entries(self, image, image_from=None, feedback=None) -> list[dict]:
+        """Group 0's resources, `layout_entries()` order. `feedback`: the memory texture
+        binding 8 reads (default the zero dummy)."""
         return [
             {"binding": 0, "resource": self.mask.create_view(dimension="2d-array")},
             {"binding": 1, "resource": self.mask_sampler},
@@ -398,30 +466,33 @@ class Renderer:
             {"binding": 4, "resource": image.create_view()},
             {"binding": 5, "resource": self.sampler},
             {"binding": 6, "resource": (image_from or image).create_view()},
+            {"binding": 8, "resource": (feedback or self.no_memory).create_view()},
             {"binding": 11, "resource": self.surface_tex.create_view(dimension="2d-array")},
             {"binding": 12, "resource": self.cond_tex.create_view(dimension="2d-array")},
             {"binding": 13, "resource": self.sdf_tex.create_view(dimension="2d-array")},
         ]
 
-    def make_pipeline(self, body: str, extra: str = ""):
+    def make_pipeline(self, body: str) -> EffectPipe:
         d = self.device
-        mod = d.create_shader_module(code=compose_shader(body, extra))
-        return d.create_render_pipeline(
-            layout=d.create_pipeline_layout(bind_group_layouts=[self.bgl]),
-            vertex={"module": mod, "entry_point": "vs_main"},
-            fragment={"module": mod, "entry_point": "fs_main", "targets": [{"format": "rgba16float"}]},
-            primitive={"topology": "triangle-list"},
-        )
+        mod = d.create_shader_module(code=compose_shader(body))
 
-    def pipeline(self, name: str):
+        def entry(fs: str):
+            return d.create_render_pipeline(
+                layout=self.pipeline_layout,
+                vertex={"module": mod, "entry_point": "vs_main"},
+                fragment={"module": mod, "entry_point": fs, "targets": [{"format": "rgba16float"}]},
+                primitive={"topology": "triangle-list"},
+            )
+        return EffectPipe(entry("fs_main"), entry("fs_update") if defines_update(body) else None)
+
+    def pipeline(self, name: str) -> EffectPipe:
         if name not in self.pipelines:
             self.pipelines[name] = self.make_pipeline((LIB / name / "shader.wgsl").read_text())
         return self.pipelines[name]
 
-    def draw(self, pipeline, entries: list[dict], target=None) -> np.ndarray:
-        """One pass into `target` (default the canvas target); its linear float output, h×w×4."""
+    def _pass(self, pipeline, entries: list[dict], target):
+        """Encode and submit one fullscreen pass into `target`, cleared first."""
         d = self.device
-        target = target or self.target
         bg = d.create_bind_group(layout=self.bgl, entries=entries)
         enc = d.create_command_encoder()
         rp = enc.begin_render_pass(color_attachments=[{
@@ -431,17 +502,66 @@ class Renderer:
         rp.draw(3)
         rp.end()
         d.queue.submit([enc.finish()])
+
+    def draw(self, pipe: EffectPipe, entries: list[dict], target=None) -> np.ndarray:
+        """`effect()` into `target` (default the canvas target); its linear float output, h×w×4."""
+        d = self.device
+        target = target or self.target
+        self._pass(pipe.draw, entries, target)
         data = d.queue.read_texture({"texture": target}, {"bytes_per_row": self.w * 8, "rows_per_image": self.h},
                                     (self.w, self.h, 1))
         return np.frombuffer(data, dtype=np.float16).reshape(self.h, self.w, 4).astype(np.float32)
 
     def write_uniforms(self, desc: dict, overrides: dict | None, t: float, bpm: float, audio: tuple,
-                       iw: int, ih: int, flip: bool = False, seed: float = 0.5, name: str = ""):
+                       iw: int, ih: int, flip: bool = False, seed: float = 0.5, name: str = "",
+                       dt: float = 0.0, memory: tuple = NO_MEMORY):
         floats, colors = dial_values(desc, overrides, name)
         q = self.device.queue
-        q.write_buffer(self.state, 0, pack_state(t, bpm, audio, self.depth_bound, self.w, self.h, self.flags, self.wall))
+        q.write_buffer(self.state, 0, pack_state(t, bpm, audio, self.depth_bound, self.w, self.h, self.flags,
+                                                 self.wall, dt))
         q.write_buffer(self.layer, 0, pack_layer(floats, colors, contain_box(iw, ih, self.w, self.h, flip), seed,
-                                                 wall=self.layer_wall, integ=integrals(desc, floats, t, bpm)))
+                                                 wall=self.layer_wall, integ=integrals(desc, floats, t, bpm),
+                                                 memory=memory))
+
+    # ── memory (shader-memory K1, K2, K11) ───────────────────────────────────
+
+    def memory_clear(self):
+        """A fresh ping-pong pair over the whole canvas (`layer_box` = the canvas), all 0."""
+        usage = wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_SRC
+        self.memory = [self.device.create_texture(size=(self.w, self.h, 1), format="rgba16float", usage=usage)
+                       for _ in range(2)]
+        self.memory_cur = 0  # the texture holding the latest memory
+        self.memory_age = 0  # updates since the clear
+
+    def memory_frame(self, pipe: EffectPipe, desc: dict, overrides: dict | None, t: float, bpm: float,
+                     audio: tuple, image, iw: int, ih: int, flip: bool = False, seed: float = 0.5,
+                     name: str = "", dt: float = MEMORY_DT, draw: bool = True) -> np.ndarray | None:
+        """One engine frame of a memory effect: `update` reads last frame's memory and
+        writes the other texture, then (`draw`) `effect()` reads the one just written."""
+        dt = min(dt, MEMORY_DT_MAX)
+        args = (desc, overrides, t, bpm, audio, iw, ih, flip, seed, name, dt)
+        prev, nxt = self.memory[self.memory_cur], self.memory[1 - self.memory_cur]
+        # One LayerParams per pass, as the engine: update and effect read the same age.
+        age = self.memory_age
+        self.write_uniforms(*args, memory=(age, 0, MEMORY_BOUND, 0))
+        self._pass(pipe.update, self.bind_entries(image, feedback=prev), nxt)
+        self.memory_cur, self.memory_age = 1 - self.memory_cur, self.memory_age + 1
+        if not draw:
+            return None
+        self.write_uniforms(*args, memory=(age, 0, MEMORY_BOUND, 0))
+        return self.draw(pipe, self.bind_entries(image, feedback=nxt))
+
+    def render_memory(self, pipe: EffectPipe, desc: dict, overrides: dict | None, t: float, bpm: float,
+                      audio: tuple, image, iw: int, ih: int, flip: bool = False, name: str = "") -> np.ndarray:
+        """K11: clear, simulate `self.warmup` seconds at 1/60 s ending at `t` (from 0 when
+        `t` is shorter), the last frame being the still."""
+        self.memory_clear()
+        n = max(1, round(min(self.warmup, t) / MEMORY_DT))
+        for k in range(n):
+            tk = t - (n - 1 - k) * MEMORY_DT
+            out = self.memory_frame(pipe, desc, overrides, tk, bpm, audio, image, iw, ih, flip,
+                                    name=name, draw=k == n - 1)
+        return out
 
     def image(self, path: Path):
         im = Image.open(path).convert("RGBA")
@@ -457,8 +577,11 @@ class Renderer:
         """Returns the linear float output, h×w×4, unclamped. `audio`: low/mid/high level, then onset."""
         desc = json.loads((LIB / name / "descriptor.json").read_text())
         tex, iw, ih = self.image(frame)
+        pipe = self.pipeline(name)
+        if pipe.update is not None:
+            return self.render_memory(pipe, desc, overrides, time, bpm, audio, tex, iw, ih, flip, name)
         self.write_uniforms(desc, overrides, time, bpm, audio, iw, ih, flip, name=name)
-        return self.draw(self.pipeline(name), self.bind_entries(tex))
+        return self.draw(pipe, self.bind_entries(tex))
 
 
 def encode(lin: np.ndarray) -> np.ndarray:
@@ -548,6 +671,8 @@ def main():
     ap.add_argument("--pairs", nargs="+", default=[], help="a,b consecutive frames, for `check`")
     ap.add_argument("--set", action="append", default=[], metavar="dial=value")
     ap.add_argument("--out", type=Path, default=REPO / "test_results" / "fx_still")
+    ap.add_argument("--warmup", type=float, default=2.0, metavar="SECONDS",
+                    help="memory effects (fn update): seconds simulated at 1/60 s before each still (default 2)")
     add_surface_args(ap)
     a = ap.parse_args()
     names = a.effects or sorted(p.name for p in LIB.iterdir() if (p / "shader.wgsl").exists())
@@ -558,6 +683,7 @@ def main():
     r = Renderer()
     r.surface_from_args(a.show, a.pack)
     r.layer_wall = a.wall
+    r.warmup = a.warmup
     if a.cmd == "sheet":
         sheet(r, names, a.frames, ov, a.out)
     elif a.cmd == "preview":

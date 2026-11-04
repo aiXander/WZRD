@@ -181,13 +181,16 @@ pub enum GpuPass {
     /// Offscreen chain stages: first to last of the first leg that runs any
     /// (`PassPlan::encode_stages`).
     Stages,
+    /// shader-memory: the layers' memory updates (`fn update`), first to last of the
+    /// first leg that runs any. A stage's update counts under `Stages`.
+    Memory,
     /// §5.6 pre-flight probe frames (their own submits) — must stay last:
     /// its query pairs follow the fixed passes.
     Probe,
 }
 
 impl GpuPass {
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = 10;
     pub const ALL: [GpuPass; GpuPass::COUNT] = [
         GpuPass::WarpBake,
         GpuPass::Feeds,
@@ -197,6 +200,7 @@ impl GpuPass {
         GpuPass::Preview,
         GpuPass::PhotoBake,
         GpuPass::Stages,
+        GpuPass::Memory,
         GpuPass::Probe,
     ];
 
@@ -210,6 +214,7 @@ impl GpuPass {
             GpuPass::Preview => "preview",
             GpuPass::PhotoBake => "photo_bake",
             GpuPass::Stages => "stages",
+            GpuPass::Memory => "memory",
             GpuPass::Probe => "probe",
         }
     }
@@ -853,6 +858,14 @@ impl Perf {
                 .map(|f| ticks_us(f.ticks[pass as usize], ns)),
         );
         (!self.scratch.is_empty()).then(|| Pct::of(&mut self.scratch))
+    }
+
+    /// The latest timed frame's GPU time, ms: `--still` paces its memory simulation by
+    /// it (K11). `None` without timestamp queries, or before the first readback.
+    pub fn gpu_total_latest_ms(&self) -> Option<f32> {
+        let g = self.gpu.as_ref()?;
+        let f = g.recent(1).next()?;
+        Some(ticks_us(f.total, g.period_ns as f64) as f32 / 1000.0)
     }
 
     /// The `perf.gpu` object, or `null`.

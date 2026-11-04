@@ -28,6 +28,7 @@ use crate::gpu::{
     canvas_bind_group, layer_bind_group, stage_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
     BUILTIN_PIPELINE_KEY,
 };
+use crate::memory::{self, Memory, SharedMemory};
 use crate::video::{ClipWindow, ImageSource};
 use crate::pack::LoadedPack;
 use crate::scene::{resolve_selector, LayerSpec, EffectRef, PickMode, SceneFile};
@@ -95,6 +96,15 @@ pub struct LayerPass {
     /// or `None` for a full-canvas pass (a [`Bounds::Canvas`] effect). A
     /// zero-area rect (all-zero mask) draws nothing.
     pub scissor: Option<[u32; 4]>,
+    /// shader-memory K4: index into `PassPlan::memories` when the effect defines
+    /// `fn update`, and this pass's draw in it, `[x, y, w, h]` in memory pixels
+    /// (the region's box; the whole memory for a canvas, merged layer or stage).
+    memory: Option<usize>,
+    update_scissor: [u32; 4],
+    /// The bind group reading the memory's *other* texture: the update reads last
+    /// frame's picture through it while rendering into the one `bind_group` reads
+    /// (K2). Swapped with `bind_group` each frame the update runs.
+    memory_read: Option<wgpu::BindGroup>,
 
     /// This pass's `LayerParams` slot in the plan's uniform buffer (slot 0
     /// is the FrameState); its bind group points at that offset.
@@ -340,6 +350,36 @@ impl Integrator {
     }
 }
 
+/// shader-memory K1–K10: one layer's memory in this plan. The textures are made on
+/// the layer's first draw (an undrawn design layer holds none) and handed on by a
+/// [`Carry::Replace`] rebuild that keeps the layer's effect, box and canvas (K9).
+struct LayerMemory {
+    layer_id: String,
+    /// The effect's name: a change of effect starts the memory over (K9).
+    effect: String,
+    /// The memory in canvas pixels `[x0, y0, x1, y1]` ([`memory::memory_rect`]) and
+    /// the canvas it was cut from: either changing starts it over.
+    rect: [u32; 4],
+    canvas: (u32, u32),
+    /// `rect` in uv: `LayerParams.layer_box`.
+    box_uv: [f32; 4],
+    memory: Option<SharedMemory>,
+    /// Which texture the passes' `bind_group`s read; realigned to `Memory::front` in
+    /// `tick` (a plan built while its predecessor kept drawing may lag it).
+    bound_front: usize,
+    /// This frame (last tick): some pass of the layer draws; the update runs (it
+    /// draws, the leg renders and `dt` > 0, K8/K10); `feedback_age()` this frame.
+    drawn: bool,
+    run: bool,
+    age: u32,
+}
+
+impl LayerMemory {
+    fn same_memory(&self, other: &LayerMemory) -> bool {
+        self.layer_id == other.layer_id && self.effect == other.effect && self.rect == other.rect && self.canvas == other.canvas
+    }
+}
+
 /// §5.2 pick state for one layer. All member passes stay in the plan;
 /// a re-pick only flips `active` flags — no plan rebuild, no GPU work.
 /// The choice is `hash(layer_id, cycle) % members`: a pure function of
@@ -362,6 +402,12 @@ pub struct PassPlan {
     pub layer_passes: Vec<LayerPass>,
     /// shader-memory D1: one per (layer, integrated dial), carried by rebuilds and TAKE.
     integrators: Vec<Integrator>,
+    /// shader-memory K1–K10: one per layer (or stage) whose effect defines `update`.
+    memories: Vec<LayerMemory>,
+    /// Transport seconds the last tick advanced, clamped (K8): `state.dt`.
+    dt: f32,
+    /// `--still`'s memory diagnosis is running: the update marks NaN/Inf (K14).
+    pub diagnose_memory: bool,
     pub picks: Vec<PickGroup>,
     pub clear_color: wgpu::Color,
     /// C5 image inputs, one per layer that opened one. Owned by the plan
@@ -457,6 +503,60 @@ struct PlanFollow {
     follow: crate::drivers::ClipFollow,
     source: Option<(usize, Arc<crate::clip_envelope::ClipEnvelope>)>,
 }
+
+/// Pass `k` of `count` in one timed span: the first begins it, the last ends it, the
+/// ones between carry no writes (wgpu refuses writes with neither index set).
+fn span_writes<'a>(
+    writes: Option<&wgpu::RenderPassTimestampWrites<'a>>,
+    k: usize,
+    count: usize,
+) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+    let w = writes?;
+    let begin = w.beginning_of_pass_write_index.filter(|_| k == 0);
+    let end = w.end_of_pass_write_index.filter(|_| k + 1 == count);
+    (begin.is_some() || end.is_some()).then_some(wgpu::RenderPassTimestampWrites {
+        query_set: w.query_set,
+        beginning_of_pass_write_index: begin,
+        end_of_pass_write_index: end,
+    })
+}
+
+/// A memory's front texture, read back (blocking): `(width, height, texels)`.
+fn read_memory(gpu: &GpuContext, mem: &Memory) -> (u32, u32, Vec<[f32; 4]>) {
+    let (w, h) = mem.size();
+    let row = (w as usize * 8).div_ceil(256) * 256;
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("memory readback"),
+        size: (row * h as usize) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("memory readback") });
+    encoder.copy_texture_to_buffer(
+        mem.texture(mem.front).as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: Some(h) },
+        },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    let bytes = slice.get_mapped_range().expect("buffer is mapped").to_vec();
+    buffer.unmap();
+    let mut texels = Vec::with_capacity((w * h) as usize);
+    for y in 0..h as usize {
+        for t in bytes[y * row..y * row + w as usize * 8].chunks_exact(8) {
+            texels.push(std::array::from_fn(|c| half::f16::from_le_bytes([t[2 * c], t[2 * c + 1]]).to_f32()));
+        }
+    }
+    (w, h, texels)
+}
+
+/// K8: the most transport time one frame's memory update may step (a hitch, a seek).
+const MAX_MEMORY_DT: f64 = 1.0 / 15.0;
 
 /// What a selector is exactly aimed at, as the deck names it.
 fn deck_target(select: &crate::scene::SelectorSpec) -> Option<String> {
@@ -574,6 +674,7 @@ impl PassPlan {
         let mut passes: Vec<LayerPass> = Vec::new();
         let mut picks: Vec<PickGroup> = Vec::new();
         let mut integrators: Vec<Integrator> = Vec::new();
+        let mut memories: Vec<LayerMemory> = Vec::new();
         let mut images: Vec<LayerImage> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
 
@@ -809,6 +910,39 @@ impl PassPlan {
                 None => None,
             };
 
+            // K4: the layer's memory covers the union of its regions' boxes (a canvas,
+            // merged layer or stage: its one surface's), a texel wider each way.
+            let surface_box = |slice: u32| canvas_surface.or(merged).map_or_else(|| pack.geoms[slice as usize].region_box_uv(), |(_, b)| b);
+            let memory_index = if resolved.def.memory {
+                let union = slices.iter().map(|&s| surface_box(s)).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, b| {
+                    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+                });
+                memory::memory_rect(union, canvas).map(|rect| {
+                    let mut lm = LayerMemory {
+                        layer_id: layer.id.clone(),
+                        effect: resolved.def.name.clone(),
+                        rect,
+                        canvas,
+                        box_uv: memory::rect_uv(rect, canvas),
+                        memory: None,
+                        bound_front: 0,
+                        drawn: false,
+                        run: false,
+                        age: 0,
+                    };
+                    // Only the same leg's rebuild hands a memory on (K9, K10).
+                    if let Carry::Replace(prev) = carry {
+                        if let Some(old) = prev.memories.iter().find(|m| m.same_memory(&lm)) {
+                            lm.memory = old.memory.clone();
+                        }
+                    }
+                    memories.push(lm);
+                    memories.len() - 1
+                })
+            } else {
+                None
+            };
+
             for (region_index, slice) in slices.iter().copied().enumerate() {
                 let z = pack.manifest.regions[slice as usize].z;
                 let geom = pack.geoms[slice as usize];
@@ -857,7 +991,7 @@ impl PassPlan {
                 let frame_binding = slot_binding(&uniforms, 0, uniform_stride, std::mem::size_of::<FrameStateGpu>());
                 let params_binding = slot_binding(&uniforms, slot, uniform_stride, std::mem::size_of::<LayerParamsGpu>());
                 let bind_group = if is_stage {
-                    stage_bind_group(gpu, &label, frame_binding, params_binding, source.as_ref().map(|s| s.view()))
+                    stage_bind_group(gpu, &label, frame_binding, params_binding, source.as_ref().map(|s| s.view()), None)
                 } else if is_canvas {
                     canvas_bind_group(
                         gpu,
@@ -865,6 +999,7 @@ impl PassPlan {
                         frame_binding,
                         params_binding,
                         source.as_ref().map(|s| s.view()),
+                        None,
                         None,
                     )
                 } else {
@@ -875,10 +1010,15 @@ impl PassPlan {
                         params_binding,
                         source.as_ref().map(|s| s.view()),
                         None,
+                        None,
                     )
                 };
                 drop(source);
                 let sdf_shape = if is_stage || is_canvas || merged.is_some() { target_shape.clone() } else { vec![slice] };
+                let update_scissor = memory_index.map_or([0; 4], |m| {
+                    let draw = if is_canvas { [0, 0, canvas.0, canvas.1] } else { box_scissor(region_box, canvas) };
+                    memory::scissor_in(memories[m].rect, draw)
+                });
                 if !sdf_shapes.contains(&sdf_shape) {
                     sdf_shapes.push(sdf_shape.clone());
                 }
@@ -909,6 +1049,9 @@ impl PassPlan {
                     fade: None,
                     sdf_shape,
                     scissor,
+                    memory: memory_index,
+                    update_scissor,
+                    memory_read: None,
                     slot,
                     bind_group,
                 });
@@ -932,9 +1075,12 @@ impl PassPlan {
         gpu.request_region_sdf(pack, sdf_shapes);
         let drawn = vec![false; images.len()];
         let clip_follows = plan_follows(&passes, &images, pack, &mut warnings);
-        Ok(Self {
+        let mut plan = Self {
             layer_passes: passes,
             integrators,
+            memories,
+            dt: 0.0,
+            diagnose_memory: carry.plan().is_some_and(|p| p.diagnose_memory),
             picks,
             clear_color: wgpu::Color::BLACK,
             images,
@@ -953,7 +1099,15 @@ impl PassPlan {
             uniforms,
             uniform_bytes,
             uniform_stride,
-        })
+        };
+        // A carried memory binds from the start (a new one on its first draw).
+        for m in 0..plan.memories.len() {
+            if let Some(mem) = plan.memories[m].memory.clone() {
+                plan.memories[m].bound_front = memory::lock(&mem).front;
+                plan.rebind_memory(gpu, m);
+            }
+        }
+        Ok(plan)
     }
 
     /// An edge-fade bake landed: draw from its slices, and if the atlas grew
@@ -967,7 +1121,7 @@ impl PassPlan {
             }
             pass.slice = pack.feather.draw_slice(pass.group.as_deref(), pass.region_slice);
             if atlas_grew {
-                self.layer_passes[k].bind_group = self.pass_bind_group(gpu, &self.layer_passes[k]);
+                self.rebind(gpu, k);
             }
         }
     }
@@ -976,15 +1130,55 @@ impl PassPlan {
     /// re-point every bind group, fading-out layers too.
     pub fn surface_landed(&mut self, gpu: &GpuContext) {
         for k in 0..self.layer_passes.len() {
-            self.layer_passes[k].bind_group = self.pass_bind_group(gpu, &self.layer_passes[k]);
+            self.rebind(gpu, k);
         }
         for r in &mut self.retiring {
             r.plan.surface_landed(gpu);
         }
     }
 
-    /// A pass's bind group as things stand: its image + its fade's outgoing one.
+    /// A pass's bind group as things stand: its image + its fade's outgoing one, and
+    /// its memory's front texture (the one `effect()` reads).
     fn pass_bind_group(&self, gpu: &GpuContext, pass: &LayerPass) -> wgpu::BindGroup {
+        let front = pass.memory.map(|m| &self.memories[m]).and_then(|m| m.memory.as_ref().map(|mem| (mem, m.bound_front)));
+        let guard = front.map(|(mem, k)| (memory::lock(mem), k));
+        self.bind_group_reading(gpu, pass, guard.as_ref().map(|(g, k)| g.view(*k)))
+    }
+
+    /// Rebuild both bind groups of a pass with a memory: the front one and the one
+    /// reading the other texture (`memory_read`).
+    fn rebind(&mut self, gpu: &GpuContext, k: usize) {
+        let pass = &self.layer_passes[k];
+        let Some(m) = pass.memory else {
+            self.layer_passes[k].bind_group = self.pass_bind_group(gpu, pass);
+            return;
+        };
+        let (main, read) = match self.memories[m].memory.as_ref() {
+            Some(mem) => {
+                let front = self.memories[m].bound_front;
+                let mem = memory::lock(mem);
+                (
+                    self.bind_group_reading(gpu, pass, Some(mem.view(front))),
+                    Some(self.bind_group_reading(gpu, pass, Some(mem.view(1 - front)))),
+                )
+            }
+            None => (self.bind_group_reading(gpu, pass, None), None),
+        };
+        let pass = &mut self.layer_passes[k];
+        pass.bind_group = main;
+        pass.memory_read = read;
+    }
+
+    /// Every pass of one memory, rebound.
+    fn rebind_memory(&mut self, gpu: &GpuContext, m: usize) {
+        for k in 0..self.layer_passes.len() {
+            if self.layer_passes[k].memory == Some(m) {
+                self.rebind(gpu, k);
+            }
+        }
+    }
+
+    fn bind_group_reading(&self, gpu: &GpuContext, pass: &LayerPass, feedback: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let stride = self.uniform_stride;
         let source = pass.image.map(|(i, ..)| self.images[i].source());
         if pass.stage.is_some() {
@@ -994,6 +1188,7 @@ impl PassPlan {
                 slot_binding(&self.uniforms, 0, stride, std::mem::size_of::<FrameStateGpu>()),
                 slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
                 source.as_ref().map(|s| s.view()),
+                feedback,
             );
         }
         let from = pass
@@ -1009,6 +1204,7 @@ impl PassPlan {
                 slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
                 source.as_ref().map(|s| s.view()),
                 from.as_ref().map(|s| s.view()),
+                feedback,
             );
         }
         layer_bind_group(
@@ -1018,6 +1214,7 @@ impl PassPlan {
             slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
             source.as_ref().map(|s| s.view()),
             from.as_ref().map(|s| s.view()),
+            feedback,
         )
     }
 
@@ -1119,7 +1316,7 @@ impl PassPlan {
                     }
                 });
                 self.layer_passes[k].fade = Some(PassFade { slot, from: from.filter(|_| has_frame) });
-                self.layer_passes[k].bind_group = self.pass_bind_group(gpu, &self.layer_passes[k]);
+                self.rebind(gpu, k);
             }
         }
 
@@ -1343,7 +1540,7 @@ impl PassPlan {
             for k in 0..self.layer_passes.len() {
                 if self.layer_passes[k].fade.is_some_and(|f| f.slot == slot) {
                     self.layer_passes[k].fade = None;
-                    self.layer_passes[k].bind_group = self.pass_bind_group(gpu, &self.layer_passes[k]);
+                    self.rebind(gpu, k);
                 }
             }
         }
@@ -1382,6 +1579,9 @@ impl PassPlan {
     /// first frame it draws again.
     pub fn tick(&mut self, gpu: &GpuContext, ctx: &FrameContext, overrides: &ParamOverrides, upload: bool) {
         let prev_clock = std::mem::replace(&mut self.clock_sec, ctx.elapsed_sec as f64);
+        // K8: what the transport advanced (speed master applied, 0 when paused),
+        // capped so a hitch can't blow up a simulation.
+        self.dt = (self.clock_sec - prev_clock).clamp(0.0, MAX_MEMORY_DT) as f32;
         // §5.2 picks — re-roll when a group's cycle counter changes. The
         // choice is stateless (pure hash of layer id + cycle), so there's
         // no RNG to seed or persist.
@@ -1480,6 +1680,8 @@ impl PassPlan {
             f.follow.set(value);
         }
 
+        self.tick_memories(gpu, upload);
+
         // D1: integrate every tick, whether or not this frame uploads.
         for k in 0..self.integrators.len() {
             let it = &self.integrators[k];
@@ -1512,6 +1714,7 @@ impl PassPlan {
             onset_low: ctx.onset(crate::osc::AudioBand::Low, 0.18),
             onset_mid: ctx.onset(crate::osc::AudioBand::Mid, 0.15),
             onset_high: ctx.onset(crate::osc::AudioBand::High, 0.10),
+            dt: self.dt,
             ..FrameStateGpu::zeroed(gpu.composite_width, gpu.composite_height)
         }
         .with_surface(gpu);
@@ -1555,6 +1758,9 @@ impl PassPlan {
                 }
             }
             params.sdf = gpu.surface.sdf_params(&pass.sdf_shape);
+            if let Some(lm) = pass.memory.map(|m| &self.memories[m]).filter(|m| m.memory.is_some()) {
+                params = params.with_memory(lm.box_uv, lm.age, self.diagnose_memory);
+            }
             if let Some(f) = pass.fade {
                 if let Some(fade) = &self.fades[f.slot] {
                     params = if fade.enters {
@@ -1571,6 +1777,165 @@ impl PassPlan {
         }
         // One staging allocation per leg per rendered frame.
         gpu.queue.write_buffer(&self.uniforms, 0, &self.uniform_bytes);
+    }
+
+    /// shader-memory K8/K10, once per tick after the draw flags: which memories draw
+    /// and update this frame. A memory is made on its layer's first drawn frame; an
+    /// update runs only when the layer draws, the leg renders and `dt` > 0 (a paused
+    /// memory stays exactly as it is). Running flips the front texture, so the passes'
+    /// two bind groups swap: the update reads last frame's, `effect()` this frame's.
+    fn tick_memories(&mut self, gpu: &GpuContext, upload: bool) {
+        for m in 0..self.memories.len() {
+            let stages_only = self.stages_only;
+            let drawn = self.layer_passes.iter().any(|p| {
+                p.memory == Some(m) && p.active && p.opacity > 0.0 && (p.stage.is_some() || !stages_only)
+            });
+            let lm = &mut self.memories[m];
+            lm.drawn = drawn;
+            lm.run = false;
+            if !drawn || !upload {
+                continue;
+            }
+            if lm.memory.is_none() {
+                let size = (lm.rect[2] - lm.rect[0], lm.rect[3] - lm.rect[1]);
+                lm.memory = Some(Arc::new(Mutex::new(Memory::new(gpu, size, &lm.layer_id))));
+                lm.bound_front = 0;
+                self.rebind_memory(gpu, m);
+            }
+            let lm = &mut self.memories[m];
+            let shared = lm.memory.clone().expect("made above");
+            let mut mem = memory::lock(&shared);
+            if mem.pending_clear {
+                mem.age = 0;
+            }
+            if self.dt > 0.0 {
+                mem.front = 1 - mem.front;
+                lm.run = true;
+            }
+            lm.age = mem.age;
+            if lm.run {
+                mem.age = mem.age.saturating_add(1);
+            }
+            let front = mem.front;
+            drop(mem);
+            if lm.bound_front != front {
+                lm.bound_front = front;
+                for pass in self.layer_passes.iter_mut().filter(|p| p.memory == Some(m)) {
+                    if let Some(read) = pass.memory_read.as_mut() {
+                        std::mem::swap(&mut pass.bind_group, read);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `layer.clearMemory` (M1c): the layer's memory, and its stages', go to 0 the
+    /// next frame it draws, and `feedback_age()` reads 0. False when the layer keeps no
+    /// memory on this plan.
+    pub fn clear_memory(&mut self, layer: &str) -> bool {
+        let stages: Vec<&str> = self
+            .scene
+            .layers
+            .iter()
+            .filter(|l| l.id == layer)
+            .flat_map(|l| l.stages.iter().map(|s| s.id.as_str()))
+            .collect();
+        let mut found = false;
+        for lm in self.memories.iter().filter(|m| m.layer_id == layer || stages.contains(&m.layer_id.as_str())) {
+            found = true;
+            if let Some(mem) = &lm.memory {
+                let mut mem = memory::lock(mem);
+                mem.pending_clear = true;
+                mem.age = 0;
+            }
+        }
+        found
+    }
+
+    /// A TAKE starts (shader-memory K10): this design plan is about to become live.
+    /// Each memory starts from what live holds for the same layer, effect and box, and
+    /// from 0 otherwise, so the wall never shows the draft's memory: a TAKE of a dial
+    /// tweak continues the trails on the wall, a new layer grows from empty there.
+    /// Done when the ramp starts rather than when it ends, so the crossfade itself
+    /// already shows it and nothing pops when it completes.
+    pub fn seed_memory_from(&mut self, gpu: &GpuContext, live: &PassPlan) {
+        let mut encoder = None;
+        for m in 0..self.memories.len() {
+            let source = live
+                .memories
+                .iter()
+                .find(|l| l.same_memory(&self.memories[m]))
+                .and_then(|l| l.memory.clone());
+            let Some(source) = source else {
+                if let Some(mem) = &self.memories[m].memory {
+                    let mut mem = memory::lock(mem);
+                    mem.pending_clear = true;
+                    mem.age = 0;
+                }
+                continue;
+            };
+            if self.memories[m].memory.is_none() {
+                let lm = &mut self.memories[m];
+                let size = (lm.rect[2] - lm.rect[0], lm.rect[3] - lm.rect[1]);
+                lm.memory = Some(Arc::new(Mutex::new(Memory::new(gpu, size, &lm.layer_id))));
+                lm.bound_front = 0;
+                self.rebind_memory(gpu, m);
+            }
+            let target = self.memories[m].memory.clone().expect("made above");
+            let (src, mut dst) = (memory::lock(&source), memory::lock(&target));
+            let encoder = encoder.get_or_insert_with(|| {
+                gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("memory seed (TAKE)") })
+            });
+            let (w, h) = dst.size();
+            encoder.copy_texture_to_texture(
+                src.texture(src.front).as_image_copy(),
+                dst.texture(dst.front).as_image_copy(),
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            dst.age = src.age;
+            dst.pending_clear = src.pending_clear;
+        }
+        if let Some(encoder) = encoder {
+            gpu.queue.submit([encoder.finish()]);
+        }
+    }
+
+    /// The layers (and stages) of this plan that keep a memory, in plan order.
+    pub fn memory_layers(&self) -> impl Iterator<Item = &str> {
+        self.memories.iter().map(|m| m.layer_id.as_str())
+    }
+
+    /// Perf-monitor's GPU-MB inventory: this plan's memory textures.
+    pub fn memory_gpu_bytes(&self) -> u64 {
+        let own: u64 = self.memories.iter().filter_map(|m| m.memory.as_ref()).map(|m| memory::lock(m).gpu_bytes()).sum();
+        own + self.retiring.iter().map(|r| r.plan.memory_gpu_bytes()).sum::<u64>()
+    }
+
+    /// Each drawn memory's front picture, read back (blocking: offscreen tools only):
+    /// `(layer id, layer box in uv, per-channel mean, per-channel max of |v|)`.
+    pub fn read_memories(&self, gpu: &GpuContext) -> Vec<(String, [f32; 4], [f32; 4], [f32; 4])> {
+        let mut out = Vec::new();
+        for lm in &self.memories {
+            let texels = lm.memory.as_ref().map(|m| read_memory(gpu, &memory::lock(m)).2).unwrap_or_default();
+            let (mut sum, mut max) = ([0f64; 4], [0f32; 4]);
+            for t in &texels {
+                for c in 0..4 {
+                    sum[c] += t[c] as f64;
+                    max[c] = max[c].max(t[c].abs());
+                }
+            }
+            let n = (texels.len() as f64).max(1.0);
+            let mean = sum.map(|v| (v / n) as f32);
+            out.push((lm.layer_id.clone(), lm.box_uv, mean, max));
+        }
+        out
+    }
+
+    /// One layer's memory texels, row-major in memory pixels (tests).
+    #[cfg(test)]
+    fn memory_texels(&self, gpu: &GpuContext, layer: &str) -> Option<(u32, u32, Vec<[f32; 4]>)> {
+        let lm = self.memories.iter().find(|m| m.layer_id == layer)?;
+        Some(read_memory(gpu, &memory::lock(lm.memory.as_ref()?)))
     }
 
     /// Swap one scalar of a layer in place (`live.setParam`): no rebuild, the
@@ -1722,9 +2087,11 @@ impl PassPlan {
         clips
     }
 
-    /// Render this plan's chain stages, upstream first, into their outputs: after
-    /// [`Self::encode_uploads`] (a stage may play a clip), before the composite that
-    /// reads them. Costs one branch without any.
+    /// Render this plan's chain stages, upstream first, into their outputs, then the
+    /// memory updates: after [`Self::encode_uploads`] (a stage or an update may play
+    /// a clip), before the composite that reads them. A stage with `update` runs it
+    /// just before its own pass (it may read the stage upstream); the layers' updates
+    /// follow every stage (shader-memory K1, K4). Costs two branches without any.
     pub fn encode_stages(
         &self,
         gpu: &GpuContext,
@@ -1734,45 +2101,117 @@ impl PassPlan {
         for r in &self.retiring {
             r.plan.encode_stages(gpu, encoder, &mut None);
         }
-        let running = || self.layer_passes.iter().take_while(|p| p.stage.is_some()).filter(|p| p.active);
-        let count = running().count();
-        if count == 0 {
+        // An operator's Clear or a TAKE's fresh start lands on the frame the layer draws.
+        for lm in self.memories.iter().filter(|m| m.drawn) {
+            if let Some(mem) = &lm.memory {
+                let mut mem = memory::lock(mem);
+                if mem.pending_clear {
+                    mem.encode_clear(encoder);
+                }
+            }
+        }
+        let running: Vec<&LayerPass> = self.layer_passes.iter().take_while(|p| p.stage.is_some()).filter(|p| p.active).collect();
+        if !running.is_empty() {
+            // One timed span over every stage pass (and their updates): begin on the
+            // first render pass, end on the last.
+            let updates = running.iter().filter(|p| p.memory.is_some_and(|m| self.memories[m].run)).count();
+            let count = running.len() + updates;
+            let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Stages));
+            let span = |k: usize| span_writes(writes.as_ref(), k, count);
+            let mut k = 0;
+            for lp in running {
+                if let Some(m) = lp.memory.filter(|&m| self.memories[m].run) {
+                    self.encode_update(gpu, encoder, m, span(k));
+                    k += 1;
+                }
+                let output = self.images[lp.stage.expect("filtered above")].source();
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("chain stage pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: output.view(),
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                    timestamp_writes: span(k),
+                });
+                k += 1;
+                // No pipeline (its effect went): transparent until the next rebuild.
+                let Some(pipeline) = gpu.pipeline_cache.get(&lp.pipeline_key) else { continue };
+                let [x, y, w, h] = lp.scissor.unwrap_or([0, 0, gpu.composite_width, gpu.composite_height]);
+                if w == 0 || h == 0 {
+                    continue;
+                }
+                pass.set_pipeline(pipeline);
+                pass.set_scissor_rect(x, y, w, h);
+                pass.set_bind_group(0, &lp.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        // The layers' own updates: one render pass per memory, one scissored draw
+        // per drawing region (K4). GPU pass `memory`.
+        let layer_updates: Vec<usize> = (0..self.memories.len())
+            .filter(|&m| {
+                self.memories[m].run && self.layer_passes.iter().any(|p| p.memory == Some(m) && p.stage.is_none())
+            })
+            .collect();
+        if layer_updates.is_empty() {
             return;
         }
-        // One timed span over them all: begin on the first pass, end on the last.
-        let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Stages));
-        for (k, lp) in running().enumerate() {
-            let output = self.images[lp.stage.expect("filtered above")].source();
-            let timestamp_writes = writes.as_ref().map(|w| wgpu::RenderPassTimestampWrites {
-                query_set: w.query_set,
-                beginning_of_pass_write_index: w.beginning_of_pass_write_index.filter(|_| k == 0),
-                end_of_pass_write_index: w.end_of_pass_write_index.filter(|_| k + 1 == count),
-            });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("chain stage pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: output.view(),
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-                timestamp_writes,
-            });
-            // No pipeline (its effect went): transparent until the next rebuild.
-            let Some(pipeline) = gpu.pipeline_cache.get(&lp.pipeline_key) else { continue };
-            let [x, y, w, h] = lp.scissor.unwrap_or([0, 0, gpu.composite_width, gpu.composite_height]);
+        let count = layer_updates.len();
+        let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Memory));
+        for (k, m) in layer_updates.into_iter().enumerate() {
+            self.encode_update(gpu, encoder, m, span_writes(writes.as_ref(), k, count));
+        }
+    }
+
+    /// One memory's update (K1, K4): into its front texture (flipped by this frame's
+    /// tick), one draw per drawing pass, each through the bind group that reads the
+    /// other texture (last frame's picture) and scissored to that region's box. The
+    /// texture loads first, so what no region drew this frame keeps its picture.
+    fn encode_update(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        m: usize,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let lm = &self.memories[m];
+        let Some(shared) = &lm.memory else { return };
+        let mem = memory::lock(shared);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("memory update"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: mem.view(mem.front),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+            timestamp_writes,
+        });
+        let stages_only = self.stages_only;
+        for lp in self.layer_passes.iter().filter(|p| {
+            p.memory == Some(m) && p.active && p.opacity > 0.0 && (p.stage.is_some() || !stages_only)
+        }) {
+            // The effect lost its `update` in an edit the registry hasn't caught up with.
+            let Some(update) = gpu.pipeline_cache.get(&lp.pipeline_key).and_then(|p| p.update.as_ref()) else { continue };
+            let Some(read) = lp.memory_read.as_ref() else { continue };
+            let [x, y, w, h] = lp.update_scissor;
             if w == 0 || h == 0 {
                 continue;
             }
-            pass.set_pipeline(pipeline);
+            pass.set_pipeline(update);
             pass.set_scissor_rect(x, y, w, h);
-            pass.set_bind_group(0, &lp.bind_group, &[]);
+            pass.set_bind_group(0, read, &[]);
             pass.draw(0..3, 0..1);
         }
     }
@@ -3963,6 +4402,283 @@ pub(crate) mod tests {
         assert_eq!(layer_wall(&o, "a"), 1.0);
         o.set("a", LAYER_WALL, -1.0);
         assert_eq!(layer_wall(&o, "a"), 0.0);
+    }
+
+
+    // ---------- shader-memory Phase 3 (M1) ----------
+
+    /// An inline memory effect: `update` and `effect` bodies, a stable `name` (K9's
+    /// effect identity) and optionally a dial / an image input.
+    fn memory_fx(name: &str, update: &str, effect: &str, inputs: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "inline": true,
+            "name": name,
+            "wgsl": format!(
+                "fn update(uv: vec2<f32>) -> vec4<f32> {{ {update} }}\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ {effect} }}"
+            ),
+            "inputs": inputs,
+        })
+    }
+
+    /// Adds `dt` to red each update, writes the age it read into green.
+    const ACC_UPDATE: &str = "let m = sample_feedback(uv); return vec4<f32>(m.r + state.dt, f32(feedback_age()), 0.0, 0.0);";
+    const ACC_EFFECT: &str = "return vec4<f32>(sample_feedback(uv).r, 0.0, 0.0, 0.0) * mask;";
+
+    fn memory_scene(layers: serde_json::Value) -> SceneFile {
+        SceneFile::parse(&serde_json::json!({ "version": 1, "pack": "pack", "layers": layers }).to_string()).unwrap()
+    }
+
+    /// Ticks `plan` at transport time `frame / 60` for each frame in `frames`, rendering
+    /// each (stages + updates + composite), as a leg does.
+    fn run_frames(gpu: &GpuContext, plan: &mut PassPlan, overrides: &ParamOverrides, frames: std::ops::Range<u32>) {
+        let (audio, sliders) = (AudioFeatures::new(), SliderBank::new());
+        for k in frames {
+            let ctx = FrameContext { elapsed_sec: k as f32 / 60.0, bpm: 120.0, beat_offset: 0.0, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+            plan.tick(gpu, &ctx, overrides, true);
+            render_composite(gpu, plan);
+        }
+    }
+
+    /// The memory's (min, max) of one channel over the whole texture.
+    fn channel_range(gpu: &GpuContext, plan: &PassPlan, layer: &str, c: usize) -> (f32, f32) {
+        let (_, _, texels) = plan.memory_texels(gpu, layer).expect("a memory");
+        texels.iter().fold((f32::MAX, f32::MIN), |(lo, hi), t| (lo.min(t[c]), hi.max(t[c])))
+    }
+
+    /// K1/K2/K8: an update accumulates frame over frame (reading last frame's memory),
+    /// `effect()` draws this frame's, `feedback_age` counts updates, and at `dt` 0 no
+    /// update runs: the memory is byte-identical a second of frames later.
+    #[test]
+    fn memory_persists_and_holds_still_when_paused() {
+        let (dir, pack) = merge_fixture("memory-persist");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let fx = memory_fx("acc", ACC_UPDATE, ACC_EFFECT, serde_json::json!([]));
+        let scene = memory_scene(serde_json::json!([{ "id": "m", "select": { "region": "br" }, "effect": fx }]));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        assert_eq!(plan.memory_layers().collect::<Vec<_>>(), ["m"]);
+        run_frames(&gpu, &mut plan, &overrides, 0..31); // frame 0: dt 0, then 30 updates
+        let (lo, hi) = channel_range(&gpu, &plan, "m", 0);
+        assert!((lo - 0.5).abs() < 2e-3 && (hi - 0.5).abs() < 2e-3, "30 × 1/60: {lo}..{hi}");
+        assert_eq!(channel_range(&gpu, &plan, "m", 1), (29.0, 29.0), "the last update read age 29");
+        // effect() reads this frame's memory: the composite shows the 30th update.
+        let lit = composite_rgb(&render_composite(&gpu, &plan), 96, 96)[0];
+        assert!((lit - 0.5).abs() < 2e-3, "{lit}");
+
+        let before = plan.memory_texels(&gpu, "m").unwrap().2;
+        for _ in 0..60 {
+            run_frames(&gpu, &mut plan, &overrides, 30..31); // the clock holds: dt 0
+        }
+        assert_eq!(plan.memory_texels(&gpu, "m").unwrap().2, before, "paused memory is frozen");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K9: a rebuild keeping effect + box + canvas keeps the memory (a dial change, a
+    /// clip change); a new effect id starts it at 0; so does the operator's Clear
+    /// (`feedback_age` back to 0). `Carry::Mirror` (the other leg) never shares it.
+    #[test]
+    fn memory_survives_dials_and_clips_and_clears_on_effect_change() {
+        let (dir, pack) = merge_fixture("memory-k9");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255])).save(dir.join("white.png")).unwrap();
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let inputs = serde_json::json!([{ "name": "gain", "type": "float", "default": 1.0 }, { "name": "image", "type": "image" }]);
+        let layer = |name: &str, gain: f32, clip: &str| {
+            memory_scene(serde_json::json!([{
+                "id": "m", "select": { "region": "br" },
+                "effect": memory_fx(name, ACC_UPDATE, ACC_EFFECT, inputs.clone()),
+                "params": { "gain": gain, "image": { "clip": clip } }
+            }]))
+        };
+        let mut plan = PassPlan::build(&mut gpu, &pack, &layer("acc", 1.0, "gradient.png"), &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 0..31);
+        assert!((channel_range(&gpu, &plan, "m", 0).1 - 0.5).abs() < 2e-3);
+
+        for (what, scene) in [("a dial", layer("acc", 0.3, "gradient.png")), ("a clip", layer("acc", 0.3, "white.png"))] {
+            let next = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Replace(&plan)).unwrap();
+            plan = next;
+            assert!((channel_range(&gpu, &plan, "m", 0).1 - 0.5).abs() < 2e-3, "{what} change keeps the memory");
+        }
+        run_frames(&gpu, &mut plan, &overrides, 31..37);
+        assert!((channel_range(&gpu, &plan, "m", 0).1 - 0.6).abs() < 2e-3, "and it carries on: {}", channel_range(&gpu, &plan, "m", 0).1);
+
+        let mirrored = PassPlan::build(&mut gpu, &pack, &layer("acc", 0.3, "white.png"), &registry, &dir, Carry::Mirror(&plan)).unwrap();
+        assert!(mirrored.memory_texels(&gpu, "m").is_none(), "the other leg never shares a memory");
+
+        assert!(plan.clear_memory("m") && !plan.clear_memory("nope"));
+        run_frames(&gpu, &mut plan, &overrides, 37..38);
+        assert!((channel_range(&gpu, &plan, "m", 0).1 - 1.0 / 60.0).abs() < 1e-3, "Clear: regrows from 0, {}", channel_range(&gpu, &plan, "m", 0).1);
+        assert_eq!(channel_range(&gpu, &plan, "m", 1), (0.0, 0.0), "feedback_age restarts");
+
+        let renamed = PassPlan::build(&mut gpu, &pack, &layer("other", 0.3, "white.png"), &registry, &dir, Carry::Replace(&plan)).unwrap();
+        plan = renamed;
+        run_frames(&gpu, &mut plan, &overrides, 38..39);
+        assert!((channel_range(&gpu, &plan, "m", 0).1 - 1.0 / 60.0).abs() < 1e-3, "a new effect id starts at 0: {}", channel_range(&gpu, &plan, "m", 0).1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K6/K10: operator dials never reach memory and a layer that doesn't draw runs no
+    /// update: opacity 0 → 1 and a mute leave the memory where it was.
+    #[test]
+    fn faders_and_mute_leave_memory_waiting() {
+        let (dir, pack) = merge_fixture("memory-fader");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let fx = memory_fx("acc", ACC_UPDATE, ACC_EFFECT, serde_json::json!([]));
+        let scene = memory_scene(serde_json::json!([{ "id": "m", "select": { "region": "br" }, "effect": fx }]));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 0..13);
+        overrides.set("m", LAYER_OPACITY, 0.0);
+        run_frames(&gpu, &mut plan, &overrides, 13..40);
+        overrides.set("m", LAYER_OPACITY, 1.0);
+        overrides.set("m", LAYER_MUTE, 1.0);
+        run_frames(&gpu, &mut plan, &overrides, 40..70);
+        let held = channel_range(&gpu, &plan, "m", 0).1;
+        assert!((held - 0.2).abs() < 2e-3, "12 updates only: {held}");
+        overrides.clear("m", LAYER_MUTE);
+        run_frames(&gpu, &mut plan, &overrides, 70..76);
+        let held = channel_range(&gpu, &plan, "m", 0).1;
+        assert!((held - 0.3).abs() < 2e-3, "resumes where it waited: {held}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K6: an update returning NaN or Inf leaves 0 (and the clamp under `--still`'s
+    /// diagnosis, where it reads as "blew up"); a runaway value stops at ±65 000.
+    #[test]
+    fn a_nan_update_leaves_zero() {
+        let (dir, pack) = merge_fixture("memory-nan");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let bad = "let z = state.dt * 0.0; return vec4<f32>(z / z, 1.0 / z, -1.0 / z, 1.0e30 * (state.dt + 1.0));";
+        let fx = memory_fx("nan", bad, ACC_EFFECT, serde_json::json!([]));
+        let scene = memory_scene(serde_json::json!([{ "id": "m", "select": { "region": "br" }, "effect": fx }]));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 0..3);
+        for (c, want) in [(0, 0.0), (1, 0.0), (2, 0.0), (3, 65000.0)] {
+            let got = channel_range(&gpu, &plan, "m", c);
+            assert!((got.0 - want).abs() <= 32.0 && (got.1 - want).abs() <= 32.0, "channel {c}: {got:?}");
+        }
+        plan.diagnose_memory = true;
+        run_frames(&gpu, &mut plan, &overrides, 3..4);
+        assert!(channel_range(&gpu, &plan, "m", 0).0 > 60000.0, "diagnosing: a NaN marks the clamp");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K4: one scissored update per region, each with its own `LayerParams`, so on a
+    /// two-region layer the memory under each region holds that region's own clip
+    /// placement (the gradient restarts in each box), and `sample_image` reads in
+    /// `update` what `effect()` reads there.
+    #[test]
+    fn each_region_writes_its_own_clip_placement_into_memory() {
+        let (dir, pack) = merge_fixture("memory-regions");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let fx = memory_fx(
+            "copy",
+            "return sample_image(uv);",
+            "return sample_feedback(uv) * mask;",
+            serde_json::json!([{ "name": "image", "type": "image" }]),
+        );
+        let scene = memory_scene(serde_json::json!([{
+            "id": "m", "select": { "group": "whole" }, "effect": fx,
+            "params": { "image": { "clip": "gradient.png", "placement": "region", "fit": "stretch" } }
+        }]));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 0..2);
+        let (w, _, texels) = plan.memory_texels(&gpu, "m").unwrap();
+        assert_eq!(w, 128, "the union of both boxes");
+        let at = |x: usize, y: usize| texels[y * w as usize + x];
+        // Same place in each box, same colour; across one box the gradient moves.
+        for (a, b) in [((8, 32), (72, 96)), ((40, 16), (104, 80))] {
+            let (ta, tb) = (at(a.0, a.1), at(b.0, b.1));
+            assert!((0..3).all(|c| (ta[c] - tb[c]).abs() < 0.02), "{a:?} {ta:?} vs {b:?} {tb:?}");
+        }
+        assert!((at(8, 32)[0] - at(40, 32)[0]).abs() > 0.1, "the gradient runs across tl's box");
+        let composite = render_composite(&gpu, &plan);
+        let (lit, mem) = (composite_rgb(&composite, 104, 80), at(104, 80));
+        assert!((0..3).all(|c| (lit[c] - mem[c]).abs() < 0.01), "effect() drew the memory: {lit:?} {mem:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K10: a TAKE seeds the plan going live from live's memories when its ramp
+    /// starts. A dial tweak keeps live's memory (the trails continue on the wall); a
+    /// changed effect id, or a layer live never had, starts at 0 there.
+    #[test]
+    fn take_keeps_lives_memory_for_the_same_effect_and_starts_new_ones_at_zero() {
+        let (dir, pack) = merge_fixture("memory-take");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, true, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let inputs = serde_json::json!([{ "name": "gain", "type": "float", "default": 1.0 }]);
+        let layers = |name: &str, gain: f32, extra: bool| {
+            let mut l = vec![serde_json::json!({
+                "id": "m", "select": { "region": "br" },
+                "effect": memory_fx(name, ACC_UPDATE, ACC_EFFECT, inputs.clone()), "params": { "gain": gain }
+            })];
+            if extra {
+                l.push(serde_json::json!({ "id": "n", "select": { "region": "tl" }, "effect": memory_fx("acc", ACC_UPDATE, ACC_EFFECT, inputs.clone()) }));
+            }
+            memory_scene(serde_json::Value::Array(l))
+        };
+        let mut live = PassPlan::build(&mut gpu, &pack, &layers("acc", 1.0, false), &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut live, &overrides, 0..31);
+
+        // Design was edited a while ago and grew its own memories.
+        let mut design = PassPlan::build(&mut gpu, &pack, &layers("acc", 0.5, true), &registry, &dir, Carry::Mirror(&live)).unwrap();
+        run_frames(&gpu, &mut design, &overrides, 0..7);
+        design.seed_memory_from(&gpu, &live);
+        assert!((channel_range(&gpu, &design, "m", 0).1 - 0.5).abs() < 2e-3, "a dial tweak keeps live's: {}", channel_range(&gpu, &design, "m", 0).1);
+        run_frames(&gpu, &mut design, &overrides, 7..8);
+        assert!((channel_range(&gpu, &design, "n", 0).1 - 1.0 / 60.0).abs() < 1e-3, "a layer new to live starts at 0: {}", channel_range(&gpu, &design, "n", 0).1);
+        assert!((channel_range(&gpu, &design, "m", 0).1 - (0.5 + 1.0 / 60.0)).abs() < 2e-3);
+
+        let mut other = PassPlan::build(&mut gpu, &pack, &layers("swirl", 1.0, false), &registry, &dir, Carry::Mirror(&live)).unwrap();
+        run_frames(&gpu, &mut other, &overrides, 0..10);
+        other.seed_memory_from(&gpu, &live);
+        run_frames(&gpu, &mut other, &overrides, 10..11);
+        assert!((channel_range(&gpu, &other, "m", 0).1 - 1.0 / 60.0).abs() < 1e-3, "a changed effect id starts at 0: {}", channel_range(&gpu, &other, "m", 0).1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A layer that doesn't keep a memory renders exactly as before: no memory, no
+    /// update pass, the dummy at binding 8 (the byte-identity check of every library
+    /// effect against HEAD is the strong form of this, run with `fx_still`).
+    #[test]
+    fn a_plain_effect_keeps_no_memory() {
+        let (dir, pack) = merge_fixture("memory-none");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let scene = memory_scene(serde_json::json!([{ "id": "p", "select": { "region": "br" }, "effect": inline_fx("return vec4<f32>(mask);", false) }]));
+        let plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        assert_eq!(plan.memory_layers().count(), 0);
+        assert!(gpu.pipeline_cache.values().all(|p| p.update.is_none()));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

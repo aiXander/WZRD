@@ -27,7 +27,10 @@ struct FrameState {
     onset_high: f32,
     // 1 when the pack has a depth map (`depth_bound()`), else 0.
     depth_bound: f32,
-    _pad1: f32,
+    // Transport seconds this frame advanced (speed master applied), clamped to
+    // ≤ 1/15 s; 0 when paused, and then no `update` runs (shader-memory K8). Scale
+    // per-frame rates by it so a memory means the same at any frame rate.
+    dt: f32,
     resolution: vec4<f32>,   // (width, height, _, _)
     // Surface reads (shader-memory S1/S2): (conditioning maps present, one bit per
     // catalog index; dark photo bound 0|1; wall bundle loaded 0|1; spare).
@@ -77,6 +80,12 @@ struct LayerParams {
     // Integrated dials (D1), parallel to `params_f`: ∫ value · d(clock) for a dial
     // whose descriptor declares `integrate`, 0 for any other. Read with `i_param`.
     params_i: array<vec4<f32>, 8>,
+    // The uv rect the layer's memory covers (shader-memory K4): the union of its
+    // regions' boxes + a texel, the whole canvas for a canvas layer.
+    layer_box: vec4<f32>,
+    // (updates since the last clear, slots age (Phase 4), flags: 1 memory bound |
+    // 2 diagnosing (NaN/Inf mark the clamp), scale code (Phase 4)).
+    memory_meta: vec4<u32>,
 };
 
 @group(0) @binding(0) var mask_atlas: texture_2d_array<f32>;
@@ -89,8 +98,11 @@ struct LayerParams {
 @group(0) @binding(5) var image_sampler: sampler;
 // The clip a clip fade is leaving (a 1×1 transparent texture otherwise).
 @group(0) @binding(6) var image_from_tex: texture_2d<f32>;
-// Binding 7 (the old depth map) folded into 11. 8–10 are reserved for memory,
-// bakes and slots (docs/TODO/shader-memory.md, "Group 0 bindings").
+// Binding 7 (the old depth map) folded into 11. 9–10 are reserved for bakes and
+// slots (docs/TODO/shader-memory.md, "Group 0 bindings").
+// The layer's memory (shader-memory K1–K2), sized to `layer.layer_box`: last frame's
+// inside `update()`, this frame's inside `effect()`. A 1×1 zero texture without one.
+@group(0) @binding(8) var feedback_tex: texture_2d<f32>;
 // The wall bundle: 0 the lit crop, 1 the dark photo, 2 depth + structure tensor.
 @group(0) @binding(11) var surface_tex: texture_2d_array<f32>;
 // The show's conditioning maps, one layer per catalog index (`MAP_*`).
@@ -122,6 +134,36 @@ fn i_param(i: u32) -> f32 {
     if (lane == 1u) { return v.y; }
     if (lane == 2u) { return v.z; }
     return v.w;
+}
+
+// The layer's memory at canvas uv (shader-memory K2): what `fn update(uv)` wrote.
+// Inside `update` it is last frame's picture, inside `effect` this frame's. Linear,
+// explicit LOD (legal in branches, at displaced uvs: a neighbour, a drift, a far
+// point are all this one call). 0 outside the layer's box. Calling it in an effect
+// without `fn update(uv: vec2<f32>) -> vec4<f32>` is a load error.
+fn sample_feedback(uv: vec2<f32>) -> vec4<f32> {
+    let b = layer.layer_box;
+    let local = (uv - b.xy) / max(b.zw - b.xy, vec2<f32>(1e-6));
+    if ((layer.memory_meta.z & 1u) == 0u || any(local < vec2<f32>(0.0)) || any(local > vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    return textureSampleLevel(feedback_tex, image_sampler, local, 0.0);
+}
+
+// Updates since the memory was last cleared (a new layer, a changed effect or box,
+// the operator's Clear): 0 on the first, so an effect can seed itself.
+fn feedback_age() -> u32 {
+    return layer.memory_meta.x;
+}
+
+// K6: what an update writes is never NaN/Inf and stays within ±65 000, so one bad
+// frame can't poison the memory. NaN/Inf read as 0, or as the clamp while an
+// offscreen run diagnoses the memory (`--still`'s `memory_stats`: "blew up").
+// Tested on the bits, which a fast-math compiler can't assume away.
+fn _memory_sanitize(v: vec4<f32>) -> vec4<f32> {
+    let bad = (bitcast<vec4<u32>>(v) & vec4<u32>(0x7f800000u)) == vec4<u32>(0x7f800000u);
+    let mark = select(0.0, 65000.0, (layer.memory_meta.z & 2u) != 0u);
+    return select(clamp(v, vec4<f32>(-65000.0), vec4<f32>(65000.0)), vec4<f32>(mark), bad);
 }
 
 fn c_param(i: u32) -> vec4<f32> {

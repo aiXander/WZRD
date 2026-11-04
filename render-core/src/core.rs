@@ -2574,6 +2574,30 @@ impl Core {
         Ok(serde_json::json!({ "ok": true, "warnings": self.plan.as_ref().map(|p| p.warnings.clone()).unwrap_or_default() }))
     }
 
+    /// `layer.clearMemory` (shader-memory M1c) — the layer's memory on one leg (`None`
+    /// = live) goes to 0 the next frame it draws, and regrows. Runtime only: no scene
+    /// write, no rev. An error when the layer keeps no memory there.
+    pub fn cmd_clear_memory(&mut self, leg: Option<Leg>, layer: &str) -> Result<serde_json::Value, String> {
+        let plan = match leg {
+            Some(Leg::Design) => self
+                .design
+                .as_mut()
+                .ok_or("no design leg on a single-leg (headless) run")?
+                .plan
+                .as_mut(),
+            _ => self.plan.as_mut(),
+        }
+        .ok_or("no plan on that leg")?;
+        if !plan.clear_memory(layer) {
+            return Err(format!("layer {layer:?} keeps no memory on that leg (its effect defines no `fn update`)"));
+        }
+        Ok(serde_json::json!({
+            "ok": true,
+            "layer": layer,
+            "leg": match leg { Some(Leg::Design) => "design", _ => "live" },
+        }))
+    }
+
     /// `clip.transport` — pause / resume / seek one layer's clip on one leg
     /// (`None` = live; a single-leg run has only live), and report where it is.
     /// Runtime only, like a pin: never written into the scene.
@@ -2703,6 +2727,13 @@ impl Core {
                             "promote: design clips not caught up after {} ms — taking anyway",
                             PROMOTE_CLIP_GATE.as_millis()
                         );
+                    }
+                    // shader-memory K10: the plan going live starts from live's memories
+                    // (0 for a new layer or effect), now, so the fade already shows them.
+                    if let (Some(gpu), Some(live), Some(design)) =
+                        (self.gpu.as_ref(), self.plan.as_ref(), self.design.as_mut().and_then(|d| d.plan.as_mut()))
+                    {
+                        design.seed_memory_from(gpu, live);
                     }
                     let now = Instant::now();
                     self.promote = PromotePhase::Ramping {
@@ -3988,7 +4019,7 @@ impl Core {
             .iter()
             .chain(self.design.as_ref().and_then(|d| d.plan.as_ref()));
         for plan in plans {
-            total += plan.image_gpu_bytes();
+            total += plan.image_gpu_bytes() + plan.memory_gpu_bytes();
         }
         total += self.feeds.gpu_bytes();
         total += self.preview.gpu_bytes();
@@ -4196,6 +4227,22 @@ impl Core {
 
     pub fn registry(&self) -> &EffectRegistry {
         &self.registry
+    }
+
+    /// `--still`'s memory diagnosis (K14): NaN/Inf in an update mark the clamp.
+    pub fn set_memory_diagnosis(&mut self, on: bool) {
+        if let Some(plan) = self.plan.as_mut() {
+            plan.diagnose_memory = on;
+        }
+    }
+
+    /// `--still`: every memory of the live plan, read back (blocking) as `(layer, box
+    /// uv, per-channel mean, per-channel max |v|)`.
+    pub fn read_memories(&self) -> Vec<(String, [f32; 4], [f32; 4], [f32; 4])> {
+        match (self.gpu.as_ref(), self.plan.as_ref()) {
+            (Some(gpu), Some(plan)) => plan.read_memories(gpu),
+            _ => Vec::new(),
+        }
     }
 
     pub fn audio_state(&self) -> &AudioFeatures {

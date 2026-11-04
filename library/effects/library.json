@@ -34,6 +34,15 @@
       "name": "Clip FX"
     },
     {
+      "effects": [
+        "lightTrails",
+        "echo",
+        "inkBleed"
+      ],
+      "id": "memory",
+      "name": "Trails & memory"
+    },
+    {
       "collapsed": false,
       "effects": [
         "filmGrade",

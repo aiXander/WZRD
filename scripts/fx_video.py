@@ -15,11 +15,19 @@ and prints lit %, floor (brightest output on a black clip: must be 0) and boil (
 against the source's: under 1 calms a flickery clip; includes real motion).
 
 Stills miss what matters most on generated footage: boil, flicker, anything animated. `--root DIR`
-reads effects from DIR before library/effects (a work-in-progress folder). `--feedback` emulates
-roadmap §5.16: the effect's own previous output, readable as `sample_feedback(uv)` (the engine has no
-such thing yet; prototypes that need it live in library/prototypes/, which the app never loads).
+reads effects from DIR before library/effects (a work-in-progress folder).
 `--show projects/<show>` (or `--pack <dir>`) gives the surface reads that show's wall, as in fx_still.py;
 `--depth <png>` binds only a depth map.
+
+Memory (shader-memory K1, K2, K11) is automatic: an effect whose body defines `fn update(uv)` runs
+the engine's order every frame, `update` into a canvas-sized ping-pong memory (reading last frame's
+with `sample_feedback`) at `state.dt` = 1/fps (clamped to 1/15 s, as the engine does), then
+`effect()` reading the memory just written. The memory starts at 0 on the first frame of the clip,
+so the film shows the effect growing from empty, as after a TAKE. `--feedback` is kept for old
+command lines and does nothing (it warns when the effect has no `update`); the old emulation (the
+effect's own previous output at binding 8) is gone. The floor check clears the memory first.
+
+    uv run scripts/fx_video.py lightTrails --clip clip.mp4 --fps 30 --dur 8   # a memory effect
 """
 from __future__ import annotations
 
@@ -39,15 +47,6 @@ import fx_still  # noqa: E402
 import wgpu  # noqa: E402
 
 
-FEEDBACK_PRELUDE = """
-@group(0) @binding(8) var feedback_tex: texture_2d<f32>;
-// The layer's own previous output (premultiplied, linear), canvas uv.
-fn sample_feedback(uv: vec2<f32>) -> vec4<f32> {
-    return textureSampleLevel(feedback_tex, image_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-}
-"""
-
-
 def find(name: str, root: Path | None) -> Path:
     for r in ([root] if root else []) + [fx_still.LIB, REPO / "library" / "prototypes"]:
         if (r / name / "shader.wgsl").exists():
@@ -56,22 +55,19 @@ def find(name: str, root: Path | None) -> Path:
 
 
 class VidRenderer(fx_still.Renderer):
-    def __init__(self, feedback=False, canvas=fx_still.CANVAS):
+    def __init__(self, canvas=fx_still.CANVAS):
         super().__init__(canvas)
-        self.feedback = feedback
         self.tex = None
-        if feedback:
-            d = self.device
-            self.bgl = d.create_bind_group_layout(entries=fx_still.layout_entries() + [
-                {"binding": 8, "visibility": wgpu.ShaderStage.FRAGMENT, "texture": {"sample_type": "float"}}])
-            self.fb = [d.create_texture(size=(self.w, self.h, 1), format="rgba16float",
-                                        usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC
-                                        | wgpu.TextureUsage.TEXTURE_BINDING) for _ in range(2)]
-            self.fb_i = 0
+        self.dt = fx_still.MEMORY_DT  # a memory effect's state.dt: 1 / the film's fps
 
     def load(self, dirpath: Path):
-        self.pipe = self.make_pipeline((dirpath / "shader.wgsl").read_text(), FEEDBACK_PRELUDE if self.feedback else "")
+        self.pipe = self.make_pipeline((dirpath / "shader.wgsl").read_text())
         self.desc = json.loads((dirpath / "descriptor.json").read_text())
+        self.memory_clear()
+
+    @property
+    def has_memory(self) -> bool:
+        return self.pipe.update is not None
 
     def upload(self, rgba: np.ndarray):
         h, w = rgba.shape[:2]
@@ -82,14 +78,12 @@ class VidRenderer(fx_still.Renderer):
         self.device.queue.write_texture({"texture": self.tex}, rgba.tobytes(), {"bytes_per_row": w * 4}, (w, h, 1))
 
     def frame(self, overrides, t, bpm=120.0, audio=(0.0,) * 6):
+        """One engine frame: for a memory effect its update, then the effect."""
+        if self.has_memory:
+            return self.memory_frame(self.pipe, self.desc, overrides, t, bpm, audio, self.tex, *self.tex_size,
+                                     seed=0.37, dt=self.dt)
         self.write_uniforms(self.desc, overrides, t, bpm, audio, *self.tex_size, seed=0.37)
-        entries = self.bind_entries(self.tex)
-        target = None
-        if self.feedback:
-            prev, target = self.fb[self.fb_i], self.fb[1 - self.fb_i]
-            entries.append({"binding": 8, "resource": prev.create_view()})
-            self.fb_i = 1 - self.fb_i
-        return self.draw(self.pipe, entries, target)
+        return self.draw(self.pipe, self.bind_entries(self.tex))
 
 
 def read_frames(clip: Path, ss: float, dur: float, fps: float, w=1376, h=768):
@@ -122,7 +116,8 @@ def main():
     ap.add_argument("--set", action="append", default=[])
     ap.add_argument("--root", type=Path)
     ap.add_argument("--tag", default="")
-    ap.add_argument("--feedback", action="store_true")
+    ap.add_argument("--feedback", action="store_true",
+                    help="no-op, kept for old command lines: an effect with fn update runs its memory anyway")
     ap.add_argument("--out", type=Path, default=REPO / "test_results" / "fx_video")
     ap.add_argument("--nosrc", action="store_true", help="mp4 shows the effect only")
     ap.add_argument("--audio", default="0,0,0,0,0,0")
@@ -136,12 +131,16 @@ def main():
     audio = tuple(float(x) for x in a.audio.split(","))
     a.out.mkdir(parents=True, exist_ok=True)
     frames = read_frames(a.clip, a.ss, a.dur, a.fps)
-    r = VidRenderer(feedback=a.feedback)
+    r = VidRenderer()
+    r.dt = 1.0 / a.fps
     if a.depth:
         r.set_depth(a.depth)
     r.surface_from_args(a.show, a.pack)
     r.layer_wall = a.wall
     r.load(find(a.effect, a.root))
+    if a.feedback and not r.has_memory:
+        print(f"{a.effect}: --feedback does nothing: it defines no fn update(uv), so it has no memory",
+              file=sys.stderr)
     stem = a.effect + (f"_{a.tag}" if a.tag else "")
     W, H = r.w, r.h
     ow = W if a.nosrc else W * 2
@@ -186,9 +185,11 @@ def main():
     sh.save(a.out / f"{stem}_sheet.jpg", quality=87)
     # floor: an all-black frame
     r.upload(np.zeros((64, 64, 4), np.uint8) + np.array([0, 0, 0, 255], np.uint8))
+    r.memory_clear()  # the trail of the film isn't the floor
     floor = float(fx_still.encode(r.frame(ov, 3.0)).max())
     boil = np.mean(boil_e) / max(np.mean(boil_s), 1e-5) if boil_e else 0
-    print(f"{stem}: lit {np.mean(lits):.1f}%  floor {floor:.3f}  boil {boil:.2f}  "
+    mem = f"  memory: {len(frames)} updates at dt {min(r.dt, fx_still.MEMORY_DT_MAX):.4f}" if r.has_memory else ""
+    print(f"{stem}: lit {np.mean(lits):.1f}%  floor {floor:.3f}  boil {boil:.2f}{mem}  "
           f"(harness ms/frame {np.median(ms):.1f})  -> {a.out / (stem + '_sheet.jpg')}")
 
 

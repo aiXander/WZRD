@@ -148,7 +148,11 @@ function patchedTable(table: OverrideTable, layer: string, param: string, value:
   else delete next[layer];
   return next;
 }
-export type Catalog = Record<string, { kind: string; description?: string; inputs: EffectInput[]; costBand?: CostBand; costMs?: number }>;
+/** `memory`: the effect keeps a picture between frames (`fn update`); absent = false (older engines). */
+export type Catalog = Record<
+  string,
+  { kind: string; description?: string; inputs: EffectInput[]; costBand?: CostBand; costMs?: number; memory?: boolean }
+>;
 export type Toast = {
   id: number;
   text: string;

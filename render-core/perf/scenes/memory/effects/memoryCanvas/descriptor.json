@@ -1,0 +1,5 @@
+{
+  "name": "memoryCanvas",
+  "description": "Bench only: a canvas-sized memory with a 3×3 update.",
+  "inputs": [{"name": "decay", "type": "float", "default": 0.8, "min": 0, "max": 1}]
+}

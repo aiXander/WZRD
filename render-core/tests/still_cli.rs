@@ -193,3 +193,74 @@ fn an_old_report_does_not_survive_a_run() {
     let Some((_, report)) = still(&dir, &library_effects(), "0") else { return };
     assert_eq!(report["ok"], json!(false), "{report}");
 }
+
+/// A memory effect as an inline layer on region `region`.
+fn memory_layer(id: &str, region: &str, update: &str) -> Value {
+    json!({"id": id, "select": {"region": region}, "effect": {"inline": true, "name": id, "wgsl": format!(
+        "fn update(uv: vec2<f32>) -> vec4<f32> {{ let m = sample_feedback(uv); {update} }}\n\
+         fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(sample_feedback(uv).rgb, 1.0) * mask; }}\n"
+    )}})
+}
+
+fn still_with(dir: &Path, at: &str, extra: &[&str]) -> Option<Value> {
+    let status = Command::new(env!("CARGO_BIN_EXE_render-core"))
+        .args(["--still", "--at", at])
+        .args(extra)
+        .arg("--scene")
+        .arg(dir.join("scene.json"))
+        .arg("--effects")
+        .arg(library_effects())
+        .arg("--out")
+        .arg(dir.join("out"))
+        .env("RUST_LOG", "error")
+        .status()
+        .unwrap();
+    let report: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("out/still.json")).unwrap()).unwrap();
+    if report["errors"].to_string().contains("no compatible GPU adapter") {
+        eprintln!("no GPU adapter — skipping");
+        return None;
+    }
+    assert_eq!(status.code(), Some(0), "{report}");
+    Some(report)
+}
+
+/// shader-memory K11: a memory scene can't jump to a moment, so `--still` simulates
+/// every frame from 0 at 1/60 s: `--at 2` is the memory 120 live frames leave
+/// (`dt` summed 120 times), whatever order the moments are asked in.
+#[test]
+fn a_memory_scene_simulates_from_zero_to_each_moment() {
+    let dir = piece("memory", json!([memory_layer("acc", "a", "return m + vec4<f32>(state.dt, 0.0, 0.0, 0.0);")]));
+    let Some(report) = still_with(&dir, "2,1", &["--no-cost"]) else { return };
+    assert_eq!(report["warmup_frames"], json!(120), "{report}");
+    assert!(report["gpu_ms"].is_null(), "--no-cost skips the cost window");
+    let at: Vec<f64> = report["stills"].as_array().unwrap().iter().map(|s| s["at"].as_f64().unwrap()).collect();
+    assert_eq!(at, [2.0, 1.0], "stills keep the asked order");
+    let stats = &report["memory_stats"]["acc"];
+    let samples = stats["samples"].as_array().unwrap();
+    let last = samples.last().unwrap();
+    assert_eq!(last["t"], json!(2.0));
+    let red = last["mean"][0].as_f64().unwrap();
+    assert!((red - 2.0).abs() < 0.01, "120 × 1/60: {red}");
+    assert_eq!(stats["box"], json!([0.0, 0.0, 0.515625, 1.0]), "region a's box, a texel wider");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// K14's four verdicts over 10 s at half resolution.
+#[test]
+fn memory_stats_diagnose_steady_grows_dies_and_blew_up() {
+    let dir = piece(
+        "diagnose",
+        json!([
+            memory_layer("steady", "a", "return m * 0.9 + vec4<f32>(0.1);"),
+            memory_layer("grows", "a", "return m + vec4<f32>(state.dt * 0.01);"),
+            memory_layer("dies", "b", "return m * 0.5;"),
+            memory_layer("blew", "b", "return m * 1.5 + vec4<f32>(0.01);"),
+        ]),
+    );
+    let Some(report) = still_with(&dir, "10", &["--no-cost", "--scale", "0.5"]) else { return };
+    assert_eq!(report["warmup_frames"], json!(600));
+    for (layer, want) in [("steady", "steady"), ("grows", "grows"), ("dies", "dies"), ("blew", "blew up")] {
+        assert_eq!(report["memory_stats"][layer]["diagnosis"], json!(want), "{layer}: {}", report["memory_stats"][layer]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

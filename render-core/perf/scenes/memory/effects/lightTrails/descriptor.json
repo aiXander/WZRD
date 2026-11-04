@@ -1,0 +1,17 @@
+{
+  "name": "lightTrails",
+  "description": "Moving light leaves a trail that drifts, cools from gold to red and breaks up into sparks as it fades. Long-exposure light painting, comet tails, torches and glowing creatures leaving a wake. Memory effect: Clear wipes the trails.",
+  "audio": "decay (audio.low, range ~[0.6, 0.9])",
+  "inputs": [
+    {"name": "image", "type": "image"},
+    {"name": "threshold", "type": "float", "default": 0.5, "min": 0, "max": 0.95, "step": 0.01},
+    {"name": "decay", "type": "float", "default": 0.65, "min": 0, "max": 1, "step": 0.01},
+    {"name": "rise", "type": "float", "default": 25, "min": -100, "max": 200, "step": 1, "unit": "px/s"},
+    {"name": "curl", "type": "float", "default": 18, "min": 0, "max": 120, "step": 1, "unit": "px/s"},
+    {"name": "cool", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01},
+    {"name": "dust", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
+    {"name": "base", "type": "float", "default": 1, "min": 0, "max": 1.5, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "trail", "type": "color", "default": "#ffd9a0"}
+  ]
+}

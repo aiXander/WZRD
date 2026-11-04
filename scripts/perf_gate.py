@@ -541,6 +541,20 @@ def store_green(name: str, binary: str, scenario: str, assets: str) -> None:
     (d / f"{name}.json").write_text(json.dumps({"binary": binary, "scenario": scenario, "assets": assets}))
 
 
+def settled_pressure() -> dict:
+    """Machine pressure before a scenario, read once the GPU has settled. ioreg's utilisation trails real work by
+    a second or more, so a reading taken right after this gate's own previous bench sees that bench (it read
+    96 % on an idle M2) and refused every multi-scenario baseline. The GPU lock is held here, so anything still
+    busy after a few seconds is someone else."""
+    p = perf_lock.pressure()
+    for _ in range(8):
+        if p["gpu"] is None or p["gpu"] <= QUIET_GPU:
+            break
+        time.sleep(0.5)
+        p = perf_lock.pressure()
+    return p
+
+
 def machine_noisy(samples: list[dict]) -> bool:
     """A stray bench, or a busy GPU between benches. An idle app counts for nothing: its real use shows in `gpu`."""
     loads = [s["load"] for s in samples]
@@ -827,7 +841,7 @@ def main() -> int:
                 # Someone on this same binary may have measured it while this run waited for the GPU.
                 if try_reuse(name, sc, stored):
                     continue
-                samples.append(perf_lock.pressure())
+                samples.append(settled_pressure())
                 print(f"· {name} ×{runs}", flush=True)
                 tag = f"{stamp}-{name}"
                 try:

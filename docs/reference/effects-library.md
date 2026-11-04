@@ -51,7 +51,7 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (48)
+## Catalog (51)
 
 Every effect ends with a `gain` dial (0–2). "Audio" is the dial to put an
 `audio.*` driver on (with a `range`, render-engine.md §2.1). Defaults look
@@ -157,7 +157,7 @@ where `filmGrade` read 2.5 (so about the 1080p numbers above × 2.5).
 
 - **Light accents read the clip, they don't track it.** `fireflies` Rise samples the light at
   each particle's birth point *now*, so the plume follows a moving source with no history; a
-  source that leaves takes its plume with it. Real trails need feedback (below).
+  source that leaves takes its plume with it. Real trails are `lightTrails` (memory, below).
 - **Small-tap halos ghost.** 8–15 fixed taps round a bright source show as that many copies of
   it. `fireflies`, `aura` and `rays` rotate their taps per pixel by a white-noise hash: a fine
   static grain instead. A structured jitter (IGN) shows as a visible crosshatch on a wall.
@@ -301,14 +301,27 @@ peak, on a machine shared with other agents.
   `caustics`' `speed` is integrated (`i_param`, seconds) so a ride bends the water; the
   wrap still holds because the integral grows like time.
 
-Not in the library because they need previous frames: Trails, Delay RGB,
-feedback looks, datamosh, slit-scan, temporal denoising. Those wait for feedback +
-`post` (plan [shader-memory.md](../TODO/shader-memory.md), roadmap §5.16). **`library/prototypes/lightTrails/`** is one written against the planned
-`sample_feedback(uv)` (the app never loads that folder): light over a threshold drifts, cools
-gold → red and breaks into dust over `persist` seconds. `scripts/fx_video.py --feedback` runs it
-offscreen. What it taught the feedback design: the buffer is the layer's whole output, so the
-clip under the trail feeds back too and the lit wall smears with the drift unless only light
-over about half the threshold carries on; and fades need a per-frame `dt`.
+**Trails & memory** holds the effects that keep a picture between frames (`fn update`,
+render-engine.md §2.4 "Memory"); each row gets the app's Clear button.
+
+| Effect | What it does | Audio dial |
+|---|---|---|
+| `lightTrails` | light over `threshold` leaves a trail that rises and curls, cools gold → ember and breaks into dust | `decay` |
+| `echo` | feedback tunnel: bright parts echo outward (`zoom` > 1) or inward, spiralling (`spin`) and drifting in hue, around each region's centroid | `zoom` |
+| `inkBleed` | bright parts drop ink that bleeds along the wall's grain, pools on pale stone and stops where the wall turns dark; a fixed paper-fibre noise makes the front creep | `flow` |
+
+- **Memory holds only what persists; `effect()` composes clip × `base` with it** (`max`, so the
+  clip's own bright parts aren't counted twice). Feeding the whole output back made the lit
+  wall smear with the drift (the old `library/prototypes/lightTrails/`, superseded).
+- **New light enters the memory by `max`, not `+`:** the memory then stays bounded at any
+  `decay`, and the film verdict reads `steady` (diffusion and drift only average).
+- Judged on `fey` and `kasbah_test2` with a sparse moving-light clip: a full-frame bright clip
+  fills `echo` and `inkBleed` toward white; raise `threshold` for such footage. `inkBleed` only
+  shows the wall's grain with `--show`. GPU: `memory-trails` (lightTrails on 5 regions) 0.56 ms
+  median for the updates.
+
+Still not in the library: Delay RGB, datamosh, slit-scan, temporal denoising (memory makes
+them writable now) and the global `post` chain (roadmap §5.16).
 
 ## Authoring conventions (follow them for new effects)
 
@@ -354,6 +367,10 @@ Light model, cost table and tested code: skill `shader-craft`
   (render-engine.md §2.4). `time × speed` jumps by the change × all elapsed time.
   Keep the plain product only where hits must land on the bar grid (`surfaceWarp`'s
   Beat): an integrated phase drifts off it after a ride.
+- **Every effect with memory has a `decay` dial** (K15), 0..1: 0 = gone next frame, 1 = never
+  fades. Map it the one shared way, retention per second = `decay⁴`
+  (`select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0)`), so the fader means the same in every
+  effect and at any frame rate. Pinned by `every_library_memory_effect_has_a_decay_dial`.
 - **Don't gate light to the wall in an effect.** The operator's `@wall` fader does it
   for every layer after `effect()`; call `wall_weight(uv)` only to move light onto the
   stone.
@@ -390,13 +407,15 @@ anything that moves (particles, flicker, boil); stills hide all three. `--show p
 (or `--pack`) bakes that show's wall for the surface reads the way the engine does
 (`fx_still.Renderer.set_surface`, a numpy port of `surface.rs::bake_bundle` — keep the two
 in step), `--depth <png>` a depth map alone; without either every surface read is zero.
-`--feedback` emulation sits in binding 8.
+An effect with `fn update` runs its memory frame by frame at dt = 1/fps (`--feedback` is a
+no-op kept for old command lines).
 
 **`scripts/fx_still.py`** needs no engine, window or screen, so use it while
 writing an effect: it composes prelude + shader + main and renders one region
 offscreen. `sheet` shows source over result, `preview` writes `preview.jpg`,
 `check` prints lit %, black floor (must be 0), frame-to-frame change and noise
-sensitivity. Its compiler is newer than the engine's; what proves the engine
+sensitivity. A memory effect is warmed up first: the engine's frames at 1/60 s for
+`--warmup` seconds (default 2) before the still. Its compiler is newer than the engine's; what proves the engine
 accepts every shipped effect is `region_scissor_is_bit_identical_for_every_shipped_effect`
 in `compositor.rs`. For GPU cost without a window, a one-layer scenario through
 `render-core --bench` under `scripts/perf_lock.py` reads `perf.gpu.passes`.

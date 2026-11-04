@@ -24,7 +24,7 @@
   "get_scene_context": {"enabled": true, "timeout": 60},
   "upsert_layer": {"enabled": true, "timeout": 30},
   "remove_layer": {"enabled": true, "timeout": 30},
-  "upsert_effect": {"enabled": true, "timeout": 30},
+  "upsert_effect": {"enabled": true, "timeout": 120},
   "set_groups": {"enabled": true, "timeout": 30},
   "set_labels": {"enabled": true, "timeout": 30},
   "get_preview": {"enabled": true, "timeout": 30},

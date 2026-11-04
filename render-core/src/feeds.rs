@@ -555,7 +555,7 @@ impl Feeds {
         self.feeds
             .values()
             .flat_map(|f| f.playing.iter().chain(&f.cued))
-            .map(|p| p.plan.image_gpu_bytes())
+            .map(|p| p.plan.image_gpu_bytes() + p.plan.memory_gpu_bytes())
             .sum()
     }
 

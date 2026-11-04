@@ -17,6 +17,13 @@
 //!    while its clips decode.
 //! 3. **GPU cost.** The clock runs again and the preview blit is off, so the number
 //!    is what the scene costs on a wall.
+//!
+//! A scene with a memory layer (an effect with `fn update`, shader-memory K11) can't
+//! jump to a moment: its picture depends on every frame before. Step 2 then
+//! simulates every frame from 0 at a fixed 1/60 s up to each moment, paced by its own
+//! GPU time rather than the 60 fps cap, and `still.json` carries `warmup_frames` and
+//! `memory_stats` (per-channel mean/max of each memory every 0.5 s, and a diagnosis:
+//! `steady`, `grows`, `dies`, `blew up`; K14).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -63,6 +70,13 @@ pub struct StillArgs {
     /// room's, so a still looks like the operator's monitor.
     #[arg(long, default_value_t = 0.5)]
     pub surface: f32,
+    /// Render the canvas at this fraction of the pack's size (0 < s ≤ 1): a memory
+    /// film at ½ resolution simulates in a second or two.
+    #[arg(long, default_value_t = 1.0)]
+    pub scale: f32,
+    /// Skip the GPU-cost window after the stills (`gpu_ms` reads null).
+    #[arg(long)]
+    pub no_cost: bool,
 }
 
 /// Never faster: this may run beside a projector, and it shares that GPU.
@@ -84,6 +98,17 @@ const COST_FRAMES: usize = 90;
 const AUDIO_ONSET_HZ: f32 = 8.0;
 const AUDIO_WAIT: Duration = Duration::from_secs(2);
 const SHADOW_COMPILE_WAIT: Duration = Duration::from_secs(60);
+/// K11: a memory scene simulates at this fixed step, from 0.
+const SIM_STEP: f64 = 1.0 / 60.0;
+/// …and may use at most this share of the GPU while it does (2 ms per 16.7 ms), so it
+/// can't crowd a projector sharing the GPU. Without timestamp queries: the 60 fps cap.
+const SIM_GPU_SHARE: f32 = 2.0 / 16.7;
+/// `memory_stats` samples this often, simulated.
+const STATS_EVERY_FRAMES: u64 = 30;
+/// Past this much simulated time a still warns: it takes a while, even paced.
+const SIM_WARN_SEC: f64 = 60.0;
+/// `blew up`: the update's sanitizer clamped (or marked a NaN/Inf at) ±65 000.
+const MEMORY_CLAMP: f32 = 65000.0;
 
 /// `still.json`, the contract with whoever gates a scene on it.
 #[derive(Serialize, Default)]
@@ -97,6 +122,26 @@ struct Report {
     gpu_ms: Option<GpuMs>,
     layers: usize,
     clips: usize,
+    /// Frames simulated from 0 to reach the moments (a memory scene); 0 otherwise.
+    warmup_frames: u64,
+    /// Per memory layer (or stage) id; empty without memory.
+    memory_stats: std::collections::BTreeMap<String, MemoryStats>,
+}
+
+#[derive(Serialize)]
+struct MemoryStats {
+    /// The memory's rect, canvas uv: where to crop a still to see it.
+    #[serde(rename = "box")]
+    box_uv: [f32; 4],
+    samples: Vec<MemorySample>,
+    diagnosis: &'static str,
+}
+
+#[derive(Serialize, Clone)]
+struct MemorySample {
+    t: f64,
+    mean: [f32; 4],
+    max: [f32; 4],
 }
 
 #[derive(Serialize)]
@@ -182,6 +227,9 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
     if let Some(bad) = args.at.iter().find(|t| !t.is_finite() || **t < 0.0) {
         bail!("--at takes seconds from 0 up, got {bad}");
     }
+    if !(args.scale > 0.0 && args.scale <= 1.0) {
+        bail!("--scale takes a fraction in (0, 1], got {}", args.scale);
+    }
     let osc_addr = free_udp_port()?;
     let cli = Cli {
         pack: None,
@@ -206,6 +254,8 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
 
     core.set_effect_warm(EffectWarm::Off);
     let (width, height) = core.composite_size();
+    let scaled = |v: u32| ((v as f32 * args.scale).round() as u32).max(1);
+    let (width, height) = (scaled(width), scaled(height));
     core.init_gpu_offscreen(width, height, None)?;
     // A still shows the wall the scene reads: wait for the surface maps.
     core.finish_surface_loads();
@@ -226,18 +276,168 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
     let _osc = spawn_osc_pin(osc_addr, pin, Arc::new(AtomicBool::new(false)))?;
     wait_for_audio(core);
 
-    for (i, &at) in args.at.iter().enumerate() {
-        seek(core, at, report)?;
-        let jpeg = snapshot(core)?;
-        let path = out.join(format!("still_{i:02}.jpg"));
-        std::fs::write(&path, jpeg).with_context(|| format!("writing {}", path.display()))?;
-        report.stills.push(Still { at, path });
+    let memory = !core.read_memories().is_empty();
+    if memory {
+        core.set_memory_diagnosis(true);
+        simulate(core, args, out, report)?;
+    } else {
+        for (i, &at) in args.at.iter().enumerate() {
+            seek(core, at, report)?;
+            let jpeg = snapshot(core)?;
+            let path = out.join(format!("still_{i:02}.jpg"));
+            std::fs::write(&path, jpeg).with_context(|| format!("writing {}", path.display()))?;
+            report.stills.push(Still { at, path });
+        }
     }
 
+    if args.no_cost {
+        return Ok(());
+    }
     ctx.masters.set("speed", 1.0)?;
     core.set_preview_visible(false);
     report.gpu_ms = measure_gpu(core)?;
     Ok(())
+}
+
+/// K11: a memory scene's moments, simulated. Every frame from 0 at [`SIM_STEP`] up to
+/// each moment (in time order; the stills keep the order they were asked in), the
+/// speed master still holding the clock between steps, so a frame's `dt` is exactly
+/// the step and the settle frames before a snapshot (`dt` 0) run no update. Paced by
+/// the GPU time each frame took ([`SIM_GPU_SHARE`]).
+fn simulate(core: &mut Core, args: &StillArgs, out: &Path, report: &mut Report) -> Result<()> {
+    let mut order: Vec<(usize, f64)> = args.at.iter().copied().enumerate().collect();
+    order.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let last = order.last().map_or(0.0, |o| o.1);
+    if last > SIM_WARN_SEC {
+        report.warnings.push(format!(
+            "a memory scene simulates every frame from 0: {last} s is {} frames",
+            (last / SIM_STEP).ceil()
+        ));
+    }
+    let mut samples: std::collections::BTreeMap<String, ([f32; 4], Vec<MemorySample>)> = Default::default();
+    let mut sample = |core: &Core, t: f64| {
+        for (layer, box_uv, mean, max) in core.read_memories() {
+            let entry = samples.entry(layer).or_insert_with(|| (box_uv, Vec::new()));
+            entry.0 = box_uv;
+            entry.1.push(MemorySample { t: (t * 1000.0).round() / 1000.0, mean, max });
+        }
+    };
+    let mut frames: u64 = 0;
+    let mut off_frame = 0u64;
+    core.seek_transport(0.0);
+    sim_frame(core)?;
+    let mut stills: Vec<Option<Still>> = (0..order.len()).map(|_| None).collect();
+    for (i, at) in order {
+        while (frames as f64) * SIM_STEP < at - 1e-9 {
+            frames += 1;
+            let t = (frames as f64 * SIM_STEP).min(at);
+            core.seek_transport(t);
+            sim_frame(core)?;
+            if !core.live_plan().is_some_and(|p| p.clips_ready()) {
+                off_frame += 1;
+            }
+            if frames % STATS_EVERY_FRAMES == 0 {
+                sample(core, t);
+            }
+        }
+        settle(core, at, report)?;
+        let jpeg = snapshot(core)?;
+        let path = out.join(format!("still_{i:02}.jpg"));
+        std::fs::write(&path, jpeg).with_context(|| format!("writing {}", path.display()))?;
+        stills[i] = Some(Still { at, path });
+    }
+    if frames % STATS_EVERY_FRAMES != 0 {
+        sample(core, last);
+    }
+    if off_frame > 0 {
+        report.warnings.push(format!(
+            "{off_frame} of {frames} simulated frames drew a clip a frame or more off its playhead (memory saw it unbound there)"
+        ));
+    }
+    report.stills = stills.into_iter().flatten().collect();
+    report.warmup_frames = frames;
+    report.memory_stats = samples
+        .into_iter()
+        .map(|(layer, (box_uv, samples))| {
+            let diagnosis = diagnose(&samples);
+            (layer, MemoryStats { box_uv, samples, diagnosis })
+        })
+        .collect();
+    Ok(())
+}
+
+/// One simulated frame: no 60 fps cap, but no more than [`SIM_GPU_SHARE`] of the GPU
+/// either (the cap stands in until timestamps read back, and for good without them).
+fn sim_frame(core: &mut Core) -> Result<()> {
+    let started = Instant::now();
+    core.poll_inbound();
+    if core.exit_requested() {
+        bail!("interrupted");
+    }
+    match core.perf_mut().gpu_total_latest_ms() {
+        Some(_) => {}
+        None => core.pace_frame(),
+    }
+    core.redraw().map_err(|e| anyhow!("frame: {e:?}"))?;
+    if let Some(gpu_ms) = core.perf_mut().gpu_total_latest_ms() {
+        let wall = Duration::from_secs_f32(gpu_ms / 1000.0 / SIM_GPU_SHARE);
+        if let Some(rest) = wall.checked_sub(started.elapsed()) {
+            std::thread::sleep(rest);
+        }
+    }
+    Ok(())
+}
+
+/// The clips at `at` show their frames before the snapshot. The clock doesn't move,
+/// so no update runs (dt 0).
+fn settle(core: &mut Core, at: f64, report: &mut Report) -> Result<()> {
+    let started = Instant::now();
+    loop {
+        frame(core)?;
+        let plan = core.live_plan().ok_or_else(|| anyhow!("no plan"))?;
+        if plan.clips_ready() && plan.clip_energy_ready() {
+            break;
+        }
+        if started.elapsed() > CLIP_WAIT {
+            report.warnings.push(format!("at {at} s: a clip hasn't shown its frame after {CLIP_WAIT:?}"));
+            break;
+        }
+    }
+    for _ in 0..SETTLE_FRAMES {
+        frame(core)?;
+    }
+    Ok(())
+}
+
+/// K14's verdict on one memory over the simulated time: `blew up` when the update's
+/// sanitizer fired (a value at the ±65 000 clamp, or a NaN/Inf, which the diagnosis
+/// marks there); `dies` when it is all 0 at the end; `grows` when its mean is still
+/// rising at the end (the last 2 s above every earlier 2 s window by 10 %, on any
+/// channel); else `steady`.
+fn diagnose(samples: &[MemorySample]) -> &'static str {
+    if samples.iter().any(|s| s.max.iter().any(|&v| v >= MEMORY_CLAMP * 0.99)) {
+        return "blew up";
+    }
+    let Some(last) = samples.last() else { return "dies" };
+    if last.max.iter().all(|&v| v < 1e-4) {
+        return "dies";
+    }
+    // Samples are 0.5 s apart: four of them span 2 s. Still rising = the last 2 s
+    // beat every earlier 2 s window (from 1 s in) by 10 %: a clip's brightness
+    // wobbling under a steady memory never does, a runaway always does.
+    if samples.len() >= 8 {
+        let n = samples.len();
+        let mean = |range: &[MemorySample], c: usize| range.iter().map(|s| s.mean[c] as f64).sum::<f64>() / range.len() as f64;
+        let rising = (0..4).any(|c| {
+            let last = mean(&samples[n - 4..], c);
+            let before = (2..=n - 8).map(|k| mean(&samples[k..k + 4], c)).fold(f64::MIN, f64::max);
+            last > before.max(mean(&samples[n - 8..n - 4], c)) * 1.1 + 1e-3
+        });
+        if rising {
+            return "grows";
+        }
+    }
+    "steady"
 }
 
 /// Every layer and stage resolves, and every shader compiles. Collects them all, so

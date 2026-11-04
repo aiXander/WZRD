@@ -372,6 +372,7 @@ pub fn run() {
             rpc::read_mask_png,
             rpc::transport_set,
             rpc::clip_transport,
+            rpc::layer_clear_memory,
             rpc::param_list,
             rpc::looks_list,
             rpc::look_read,

@@ -1,0 +1,10 @@
+{
+  "description": "Shader-memory Phase 3: lightTrails on every region of the fixture pack, not merged \u2014 one memory over the union box, written by one scissored update draw per region (K4), plus a 1080p HAP clip feeding it (GPU pass `memory`). Gate: 60 fps, memory pass \u2264 1 ms median.",
+  "scene": "../scenes/memory/memory-trails.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "gate": {
+    "steady": true,
+    "media": "clips"
+  }
+}

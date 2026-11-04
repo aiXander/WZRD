@@ -1,0 +1,15 @@
+{
+  "name": "echo",
+  "description": "Video feedback tunnel: every frame the picture is copied slightly zoomed and turned around the region's centre, so bright parts of the clip leave echoes that spiral outward (or inward) and fade, shifting hue as they go. Infinite zoom, droste, vortex, recursive trails. Memory effect: Clear wipes the echoes.",
+  "audio": "zoom (audio.low, range ~[1.1, 1.8])",
+  "inputs": [
+    {"name": "image", "type": "image"},
+    {"name": "threshold", "type": "float", "default": 0.35, "min": 0, "max": 0.95, "step": 0.01},
+    {"name": "decay", "type": "float", "default": 0.7, "min": 0, "max": 1, "step": 0.01},
+    {"name": "zoom", "type": "float", "default": 1.35, "min": 0.5, "max": 3, "step": 0.01, "unit": "×/s"},
+    {"name": "spin", "type": "float", "default": 20, "min": -180, "max": 180, "step": 1, "unit": "°/s"},
+    {"name": "hue", "type": "float", "default": 0.15, "min": -1, "max": 1, "step": 0.01, "unit": "turns/s"},
+    {"name": "base", "type": "float", "default": 1, "min": 0, "max": 1.5, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+  ]
+}

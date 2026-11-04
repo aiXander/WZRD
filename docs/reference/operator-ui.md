@@ -707,6 +707,15 @@ warns when a lock-in would ignore tweaks not run yet.
   under the opacity fader in `LayerStack` and `FeedPieces`) confines the
   layer's light to where the wall returns it; 0 clears the pin, so
   `overridesKey` treats it as neutral like `@opacity` 1.
+- **Clear memory (`↺`).** A layer whose effect keeps a memory (`fn update`: trails, echo,
+  ink; the catalog's `memory: true` from `effect.describe`) gets a `↺` on its `LayerStack`
+  row, left of M/S so those stay aligned with other rows. It wipes the layer's memory so
+  the piece regrows from empty, on the room's leg (`controlLeg()`: Live clears the wall,
+  Design the draft), through `actions.ts::clearLayerMemory` → `layer.clearMemory`
+  (render-engine.md §2.3). A runtime act like a clip pause: no scene write, no undo entry.
+  Its Design use: preview how a piece grows from empty, which is what a TAKE shows for a
+  layer the wall doesn't play yet. Inline shaders (not in the catalog) and feed rows
+  (`FeedPieces`) don't get it.
 - **Pins vs scene values.** In Live, dragging a scalar *pins* it on the
   control leg (amber `PINNED`, tick at the scene value, double-click
   releases). In Design the same fader writes scene.json (a pin that came over from the wall shows amber there; moving the dial replaces it).

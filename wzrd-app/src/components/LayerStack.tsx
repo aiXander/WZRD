@@ -17,7 +17,7 @@
 import { useMemo } from 'react';
 import type { PackInfo } from '../api/ipc';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
-import { clearSelection, controlLeg, deleteLayerOnHands, MIX, setOpacity, setWall, toggleMute, toggleSolo } from '../state/actions';
+import { clearLayerMemory, clearSelection, controlLeg, deleteLayerOnHands, MIX, setOpacity, setWall, toggleMute, toggleSolo } from '../state/actions';
 import { getMask, useMaskVersion } from '../state/masks';
 import {
   layerHue,
@@ -186,6 +186,7 @@ export function LayerStack() {
         const clip = layerClipName(b);
         const sel = b.id === selected;
         const modded = Object.values(b.params ?? {}).some(isDriver);
+        const memory = typeof b.effect === 'string' && catalog[b.effect]?.memory === true;
         let tag: string | null = null;
         if (leg === 'design' && live) {
           const l = liveById.get(b.id);
@@ -251,6 +252,19 @@ export function LayerStack() {
               </div>
             </div>
             <div className="flex gap-1" onClick={(e) => e.stopPropagation()}>
+              {/* Left of M/S so those stay in line with the rows that have no memory. */}
+              {memory && (
+                <button
+                  title="Clear memory: the layer regrows from empty"
+                  aria-label={`Clear memory of ${layerTitle(b, pack)}`}
+                  onClick={() => {
+                    if (controlLeg() === leg) clearLayerMemory(b.id);
+                  }}
+                  className="w-6 h-6 rounded text-[12px] leading-none border border-line2 text-fg3 hover:text-fg hover:border-fg4 active:bg-fg4/30"
+                >
+                  ↺
+                </button>
+              )}
               <MuteButton on={mute} title="Mute (M)" onClick={() => toggleMute(b.id)} />
               <button
                 title="Solo (S) — ⇧-click to add to the solo set"

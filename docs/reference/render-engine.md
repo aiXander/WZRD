@@ -266,6 +266,7 @@ not "fix" it to alpha blending.
 | `gpu_timing.rs` | §2.9 PM2 `GpuTimer`: per-slot timestamp query sets, the 4-slot resolve/readback ring (resolve in the *next* frame's main encoder, `map_async`, collect when the callback fired), sampling stride, per-submit span + pass-charging math (`collect_frame`). Its tests include a real-device round trip and the `Rig` the `perf_overhead` measurement drives. |
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |
 | `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames, overhead-calibrated full-res p95 prediction, pessimistic driver values), three-band verdict + JPEG thumbnail. |
+| `memory.rs` | A layer's memory (§2.4 "Memory"): the `Rgba16Float` ping-pong pair, its clear pass, and the rect math (layer box → texture, region box → update scissor). Who owns, carries and clears a memory is `PassPlan`'s. |
 | `compositor.rs` | `PassPlan` — scene → ordered layer passes, a layer's `stages` first (`encode_stages`, §2.1); per-frame `tick(&mut)` (driver eval → uniforms, §5.2 pick re-rolls via `active` flags); `record_and_submit()` (present path), `render_offscreen()` (occluded path), `driver_rows()` (telemetry snapshot). Owns the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
 | `clip_envelope.rs` | `clip.energy`'s per-file brightness + warmth curves: scanned once on a background thread from the frames' BC blocks' endpoint colours (a 600-frame 1080p clip took 0.3 s), cached for the process, read as a table lookup at the source layer's playhead (`PassPlan::tick`, which leaves the value in the driver's cell because playheads are per plan). So it can't drift from the layer it follows, and it keeps moving while that layer is muted. A clip with no curve yet, or nothing on the target, reads 0. Level is normalized to the clip's own 97th-percentile peak. Trap: a full-clip loop's playhead is raw and keeps counting past the clip's end, so anything reading it must wrap. |
 | `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset/feature`, `ui.slider`, `clip.energy`; `SliderBank` (live knob values, written by `param.set`); `Masters` (§5.4 operator globals: brightness/speed/saturation/audioListen, atomics written inline by `master.set`); `Crossfade` (§5.4 engine-wide crossfade-time master — default promote fade in seconds, 0–30 s); `RateGate` (the native preview's rate, §2.5); `ParamOverrides` (§5.5 per-layer scalar override table); `Transport` (BPM clock — integrates `time += dt·speed` per frame so the speed master bends time instead of jumping it); `PickRate` (§5.2 transport-locked pick cadence). |
@@ -511,6 +512,8 @@ runs:
   reader draws, so a muted or picked-out layer costs nothing upstream. Stage passes sort
   first in `layer_passes` (`z = i32::MIN`) and `encode_stages` runs after uploads, before
   the composite; `draw_passes` never admits them. GPU pass `stages`, bench `stage-source`.
+  `encode_stages` also runs the memory updates (§2.4 "Memory"): a stage's just before its
+  own pass, every layer's after the last stage, all before the composite.
 - **Output handed on through `Carry::Replace`** like a clip stream, so a scene edit
   allocates nothing (`stages_run_only_for_a_reader_and_through_a_fade`).
 - **Fades:** a stage has no fade of its own. Its output is an image path
@@ -642,7 +645,7 @@ Rules an edit must keep:
 | `effect.remove {name}` | queued | Deletes `effects/<name>/` (name must be `[A-Za-z0-9_-]`). The registry **keeps the old definition resolvable until restart** (a scene still naming it keeps building, the live leg never goes dark) but drops it from the `effect.describe` catalog (`EffectRegistry::gone`, recomputed on every rescan from the folder names actually listed — not `Path::exists`, which a case-insensitive disk fools). |
 | `effect.rename {from, to}` | queued | Renames the folder (both names `[A-Za-z0-9_-]`; refuses a taken name, built-ins included; a case-only rename is allowed). Same keep-resolvable semantics as remove: the **caller** rewrites the design layers (the webview does it through `sceneCommit`); live is never rewritten — the UI refuses while live plays it. |
 | `effect.thumbnail {layer, width?}` | queued | The effect library's thumbnail: renders that **design** layer's passes alone (current params, last tick's uniforms) into a scratch composite (`PassPlan::render_layer_alone`), crops to the union of its scissors, JPEG (≤ 320 px default) → `effects/<effect>/preview.jpg` (tmp + rename; the watcher's echo is a no-op — mtimes cover only shader + descriptor). Raw light: no surface photo, masters or warp. Errors for an inline effect, a built-in, or a layer drawing nothing (muted / faded / picked out). One blocking readback on the render thread, like the probe thumbnail (`probe::read_jpeg`, shared). |
-| `effect.describe {name?}` | queued | §5.5 — input descriptors (type, default, `min`/`max`/`step`/`unit`/`widget`) + `bounds` (§2.4) + the descriptor's `description` for one effect, or the whole catalog (built-ins included) when `name` is omitted. |
+| `effect.describe {name?}` | queued | §5.5 — input descriptors (type, default, `min`/`max`/`step`/`unit`/`widget`) + `bounds` (§2.4) + `memory` (the effect defines `fn update`, §2.4) + the descriptor's `description` for one effect, or the whole catalog (built-ins included) when `name` is omitted. |
 | `wgsl.validate {source}` | inline | naga diagnostics remapped to user-source lines (drives Monaco squiggles). |
 | `feed.cue {name, id, dir, layers}` | queued | §2.11. Compile new shaders and open clips off-thread, build the plan; `dir` is what relative clip paths resolve against. The reply waits for all that: `{ok, name, id, warnings, ms}`. A clip that won't open is a `warnings` entry; a bad selector, effect or shader is an error and the feed is untouched. A newer cue on the feed answers the older one with an error. |
 | `feed.go {name, id, fade_s?, quantize?}` | queued | §2.11. Swap in the cued piece: `quantize` `"bar"` (default) or `"now"`, `fade_s` defaulting to the clip-fade master. `id: null` clears (KILL: `fade_s: 0, quantize: "now"`); `id` is required, leaving it out is an error, not a clear. `{ok, state: pending\|now\|playing}`, `playing` = that id already plays and isn't cued (a retry). A newer go replaces a waiting one. An id that isn't cued is an error. |
@@ -654,6 +657,7 @@ Rules an edit must keep:
 | `param.set {layer, param, value, leg?}` | **inline** | §5.5 override form — pins any *scalar* param on a layer (const or driver output alike) in the target leg's override table; `value: null` clears. Same zero-rebuild property; survives plan rebuilds as long as a scalar param with that name exists (the carry-forward rule). |
 | `param.set {feed, layer, param, value}` | **inline** | §2.11. One layer inside the piece playing on a feed: a scalar (a stage's too, by its id), or `@opacity` / `@mute` / `@wall` on a layer. `value: null` clears. No leg, no sidecar. An unknown feed, layer or dial, or a feed with nothing playing, is an error. |
 | `param.list {leg?}` | inline | `{ sliders, overrides, leg }` — the target leg's knob values + override table (design default). |
+| `layer.clearMemory {layer, leg?}` | queued | §2.4 "Memory": the layer's memory (and its stages') on one leg (`leg` omitted = live) goes to 0 the next frame it draws, `feedback_age()` restarts. Runtime only: no scene write, no rev. Errors when the layer keeps no memory there. The app's Clear button (operator-ui.md). No MCP verb. |
 | `clip.transport {layer, leg?, pause?, seek?}` | queued | Pause / resume / seek the clip one layer plays on one leg (`leg` omitted = live), then report `{position_s, duration_s, fps, frames, rate, paused, in, out, bounce}`; no `pause`/`seek` = just read (the panel polls it at ~12 Hz while showing a clip). `pause` applies before `seek` (clip seconds, clamped into the trim). Runtime only, never in scene.json: `LayerImage::paused` freezes the raw playhead, and a rebuild or TAKE carries it with the position; binding another file drops it. A seek sets `LayerImage::seeking`, which keeps the old frame bound until the decoder lands, so a scrub never blinks the clip transparent. Errors when the layer plays no clip there (a still, a feed, missing). |
 | `transport.set {bpm?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
 | `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `crossfade` (engine-wide crossfade-time master in seconds, 0–30) and `clipFade` / `clipFadeMode` (engine-wide clip-fade master, seconds 0–30 / mode index, §2.4) — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
@@ -728,6 +732,58 @@ never blanks the projector. Every name in that prelude is reserved: a body that
 redefines one fails to parse, and the error says so (`prelude_names_are_reserved`).
 Tools that turn a naga line back into the author's line use
 `gpu::prelude_newlines()`, never a count of `effect_prelude.wgsl` alone.
+
+**Memory (`fn update`, plan [shader-memory.md](../TODO/shader-memory.md) K1–K15).** An
+effect that also defines `fn update(uv: vec2<f32>) -> vec4<f32>` keeps a picture between
+frames: the engine runs `update` into the layer's memory, then `effect()` draws the wall.
+Both read it with `sample_feedback(uv)`: inside `update` it is last frame's, inside
+`effect` this frame's; 0 outside the layer's box. `feedback_age()` = updates since the last
+clear (0 on the first, to seed). `state.dt` = transport seconds this frame advanced (speed
+master applied, ≤ 1/15). Code: `memory.rs` (the pair), `PassPlan::tick_memories` /
+`encode_stages` / `encode_update`, `shaders/effect_update.wgsl` (`fs_update`, appended only
+to a body defining `update`, so `EffectPipeline` holds `draw` + optional `update`).
+- **Memory is apart from the output, never the layer's own previous frame:** that model fed
+  the clip under a trail back and smeared the lit wall. `effect()` composes clip + memory.
+- **Shape:** one `Rgba16Float` pair per (plan, layer), texel-for-texel with the canvas over
+  the layer's box (union of its regions' boxes + a texel; the canvas for a canvas layer),
+  made on its first drawn frame. Written by **one scissored draw per region pass**, each
+  with that region's `LayerParams`, so `sample_image` / `region_*` in `update` read what
+  `effect()` reads there (`each_region_writes_its_own_clip_placement_into_memory`). The
+  update sees no mask: the mask cuts once, in `effect()`. Memory is box-bounded: light
+  that must trail outside the regions' boxes needs a canvas layer.
+- **Ping-pong:** each memory pass has two bind groups (binding 8 = one texture or the
+  other), swapped in `tick` when the update runs; the update renders into the front
+  texture through the one reading the back. `LoadOp::Load`, so what no region drew keeps
+  its picture.
+- **Runs only when it matters (K8, K10):** the layer draws (muted, faded to 0, picked out,
+  an unrendered leg: nothing runs, memory waits), and `dt` > 0 (paused = frozen, byte for
+  byte: `memory_persists_and_holds_still_when_paused`). Operator dials (opacity, mute,
+  `@wall`, fades, masters) never reach it (`faders_and_mute_leave_memory_waiting`). A
+  retiring layer keeps updating while it fades.
+- **Clears and carries (K9):** a same-leg rebuild (`Carry::Replace`) hands the pair on when
+  layer id + effect **name** + box + canvas match, so dials, clips and hot-reloads keep it;
+  a new effect name or box starts at 0, as does `layer.clearMemory`. `Carry::Mirror` never
+  shares it (`memory_survives_dials_and_clips_and_clears_on_effect_change`).
+- **TAKE (K10) seeds at the ramp's start, not its end:** `Core::update_promote` calls
+  `PassPlan::seed_memory_from(live)` on the design plan when the fade begins: each memory
+  copies live's for the same layer + effect + box, else clears. Promote then hands live that
+  plan as usual. Doing it at completion would show design's own memory through the fade and
+  then pop to live's (or to empty) at the end. Cost: TAKE restarts a draft's memory of a
+  layer new to live, on the design monitor too. Pinned by
+  `take_keeps_lives_memory_for_the_same_effect_and_starts_new_ones_at_zero`.
+- **Sanitizer (K6):** `fs_update` writes `_memory_sanitize(update(uv))`: NaN/Inf → 0 (tested
+  on the bits; Metal's fast math may assume `x != x` false), ±65 000 clamp
+  (`a_nan_update_leaves_zero`). Under `--still`'s diagnosis (`memory_meta` bit 2) NaN/Inf
+  mark the clamp instead, so they read as "blew up".
+- **Load errors (K3, `effects::check_memory`, also in `wgsl.validate` / `effect.upsert`):**
+  `sample_feedback` / `feedback_age` without `update`, or an `update` of another shape.
+  `update`, `sample_feedback`, `feedback_age` are reserved.
+- **Cost:** GPU pass `memory` (the layers' updates; a stage's counts under `stages`),
+  benches `memory-trails` (lightTrails per region, 0.56 ms median on the M2) and
+  `memory-canvas` (a canvas-sized 3×3 update, 0.43 ms). The probe runs `update` once per
+  draw over the whole probe canvas before the effect. Memory bytes count in perf's GPU-MB.
+- Known edge, accepted: a stage both in a fading-out chain and in the new chain updates
+  its shared memory twice a frame for the fade's length.
 
 **Silent output traps.** The composite is a linear `Rgba16Float`: a negative
 colour stays there and subtracts from the layers beneath it, and a NaN poisons
@@ -1566,10 +1622,12 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
 - **GPU passes (PM2, `gpu_timing.rs`).** `perf.gpu = {every, frames,
   skipped, total: {p50,p95,max}, passes: {<pass>: {p50,p95,max,n}}}` — passes
   `warp_bake`, `feeds`, `composite.live`, `composite.design`, `final`, `preview`, `photo_bake`,
-  `stages` (first leg running any), `probe` (`perf::GpuPass`), listed only if they ran in
-  the window (~10 s of samples). **Trap: `stages` reads 0.** `collect_frame` charges each
-  pass from the end of the ones before it in `GpuPass::ALL`, which must be encoding order, and
-  `stages` runs before the legs but sits after them there; its cost shows only in `total`. How it stays zero-impact, and why each choice:
+  `stages`, `memory` (each: first leg running any), `probe` (`perf::GpuPass`), listed only if they ran in
+  the window (~10 s of samples). `collect_frame` charges each main pass from the end of
+  the one that ran before it, **by begin stamp**, not by `GpuPass` order (stages and memory
+  run before the composite but sit after it; enum order charged them 0,
+  `passes_are_charged_in_the_order_they_ran`). The `written` mask is a `u32`: pairs =
+  `GpuPass::COUNT - 1` + 8 probe pairs. How it stays zero-impact, and why each choice:
   - **Sampled, 1 frame in 30 by default** (`--gpu-timing N`, Tauri host
     `WZRD_GPU_TIMING`; `0` = off, `1` = every frame). A timed frame costs the
     render thread at most **~73 µs** (measured when Metal's query reset still
@@ -1794,7 +1852,10 @@ share it; `WZRD_PERF_STATE` moves it), the lock is `scripts/perf_lock.py`.
 - **`--update-baseline` refuses from a busy machine** (a stray bench, median
   load > 8, or GPU > 50 % between benches; `--allow-noisy` only when Xander
   says so), and re-reads the baseline just before writing so a parallel
-  update isn't lost.
+  update isn't lost. The GPU reading waits up to 4 s to settle
+  (`settled_pressure`): ioreg's utilisation trails real work, so a reading taken
+  right after the gate's own previous bench saw that bench (96 % on an idle M2)
+  and refused every multi-scenario baseline.
 - **Trap: a bench started by hand bypasses all of this.** Wrap it in
   `perf_lock.py run -- …`, as `ab.py` does per A/B pair. The footer lists
   renderers it saw outside the lock. `uv run python test.py perf_gate` pins the
@@ -1940,8 +2001,27 @@ channel is on-change. A pin stops the driver, as on a leg.
   "warnings": ["layer \"x\": image ... not loaded"],   // the plan's warnings, + a clip that missed its frame
   "errors": [{ "layer": "dormer_eyes", "line": 12, "col": 4, "message": "..." }],
   "gpu_ms": { "total": 6.2, "passes": { "composite.live": 5.9, "final": 0.3 } },
-  "layers": 3, "clips": 2 }
+  "layers": 3, "clips": 2,
+  "warmup_frames": 600,                                // a memory scene: frames simulated from 0, else 0
+  "memory_stats": { "<layer or stage id>": { "box": [0.1, 0.2, 0.6, 0.9],   // canvas uv: crop a still to it
+      "samples": [{ "t": 0.5, "mean": [r, g, b, a], "max": [r, g, b, a] }],   // every 0.5 s simulated
+      "diagnosis": "steady" } } }                      // | "grows" | "dies" | "blew up"
 ```
+
+**A memory scene simulates (K11).** Its picture depends on every frame before, so for any
+layer with `update` the moments are reached by running every frame from 0 at a fixed 1/60
+s (the transport is seeked per frame, so `dt` is the step whatever the speed master; the
+settle frames before a snapshot don't move it, so they run no update). Paced by its own GPU
+time, at most 2 ms of GPU per 16.7 ms of wall clock (`SIM_GPU_SHARE`, from the timestamps;
+the 60 fps cap until they read back, and for good without `TIMESTAMP_QUERY`): a ½-res 10 s
+film takes a second or two. Warns past 60 s simulated, and when simulated frames drew a
+clip off its playhead. **Diagnosis (K14, the hub's film verdict):** `blew up` = a value at
+the ±65 000 clamp or a NaN/Inf (marked there); `dies` = all 0 at the end; `grows` = the last
+2 s mean beats every earlier 2 s window by 10 % (a clip's wobble under a steady memory
+doesn't, a runaway does); else `steady`. Pinned by
+`memory_stats_diagnose_steady_grows_dies_and_blew_up` and
+`a_memory_scene_simulates_from_zero_to_each_moment` (`--at 2` = 120 updates). `--scale s`
+renders at a fraction of the canvas; `--no-cost` skips the cost window.
 
 - `errors[].layer` is null when no one layer owns it (bad `--effects`, unreadable scene). `line`/`col` are 1-based in the shader's own source (the inline `wgsl`, or the library `shader.wgsl`), null when the error isn't in it: an unknown effect or region, or one in the engine's wrapper (no `fn effect`).
 - **`gpu_ms` is null without `TIMESTAMP_QUERY`**, with no warning: the Gate refuses on any warning, and the adapter isn't the scene's fault. Null means unmeasured, never free: a gate decides what to do with it. Apple Silicon and desktop NVIDIA have it.
@@ -1956,8 +2036,7 @@ channel is on-change. A pin stops the driver, as on a leg.
 **What a still shows:** the preview's own blit at the Design room's default (`surface` 0.5, dark wall), capped at 1024 wide. No warp, no alignment. Audio is pinned through the real OSC path (all bands 1, onsets 8 Hz) for the whole run, so reactive layers show their peak rather than sitting dark, and the cost is the worst case.
 
 **Traps:**
-- Capped at 60 fps on purpose, unlike `--bench`: it may run beside a projector.
-- On Apple Silicon `passes.stages` reads 0 and a stage's cost lands in `composite.live` (Metal merges the passes; the `stage-source` baseline shows it too). `total` does count it, measured with a heavy stage, so gate on `total`.
+- Capped at 60 fps on purpose, unlike `--bench`: it may run beside a projector. A memory simulation is paced by GPU time instead (above), with the same intent.
 - It reads nothing but the scene, pack, clips and effects, and writes only into `--out`. A `session.json` beside the scene has its masters reset, but its per-layer overrides still apply (a piece's folder has none).
 - It exits without engine teardown (`process::exit`), so a stuck decoder can't hold up the report.
 

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "pack": "../../../../test_results/layerpack/pack",
+  "transport": {
+    "bpm": 120
+  },
+  "layers": [
+    {
+      "id": "trails",
+      "select": {
+        "all": true
+      },
+      "effect": "lightTrails",
+      "params": {
+        "image": {
+          "clip": "../../.media/clip_0.mov",
+          "placement": "region"
+        },
+        "threshold": 0.4
+      }
+    }
+  ]
+}

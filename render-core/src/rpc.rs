@@ -241,6 +241,12 @@ pub enum Command {
         seek: Option<f64>,
         reply: Sender<Result<Value, String>>,
     },
+    /// `layer.clearMemory` — wipe one layer's memory on a leg (shader-memory M1c).
+    ClearMemory {
+        leg: Option<crate::gpu::Leg>,
+        layer: String,
+        reply: Sender<Result<Value, String>>,
+    },
     /// `feed.cue` — prepare a piece on a feed (`feeds.rs`). The reply waits for its
     /// shaders to compile off-thread.
     FeedCue {
@@ -282,6 +288,7 @@ impl Command {
             Command::LiveLoad { .. } => "live.load",
             Command::Transport { .. } => "transport.set",
             Command::ClipTransport { .. } => "clip.transport",
+            Command::ClearMemory { .. } => "layer.clearMemory",
             Command::FeedCue { .. } => "feed.cue",
             Command::FeedGo { .. } => "feed.go",
             Command::FeedGet { .. } => "feed.get",
@@ -736,6 +743,31 @@ pub fn dispatch(
                     leg,
                     reply: reply_tx,
                 }))
+                .map_err(|_| RpcError::message("engine command channel closed"))?;
+            reply_rx
+                .recv()
+                .map_err(|_| RpcError::message("engine reply channel closed"))?
+                .map_err(RpcError::message)
+        }
+
+        // shader-memory M1c: the operator's Clear, runtime only (no scene write, no rev).
+        "layer.clearMemory" => {
+            #[derive(Deserialize)]
+            struct Params {
+                layer: String,
+                #[serde(default)]
+                leg: Option<String>,
+            }
+            let p: Params = serde_json::from_value(req.params.clone())
+                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let leg = match p.leg.as_deref() {
+                None | Some("live") => None,
+                Some("design") => Some(crate::gpu::Leg::Design),
+                Some(other) => return Err(RpcError::message(format!("unknown leg {other:?} (\"live\" | \"design\")"))),
+            };
+            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+            cmd_tx
+                .send(EngineCommand::new(Command::ClearMemory { leg, layer: p.layer, reply: reply_tx }))
                 .map_err(|_| RpcError::message("engine command channel closed"))?;
             reply_rx
                 .recv()
@@ -1524,6 +1556,9 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
         Command::ClipTransport { leg, layer, pause, seek, reply } => {
             let _ = reply.send(core.cmd_clip_transport(leg, &layer, pause, seek));
         }
+        Command::ClearMemory { leg, layer, reply } => {
+            let _ = reply.send(core.cmd_clear_memory(leg, &layer));
+        }
         Command::FeedCue { cue, reply } => core.cmd_feed_cue(cue, reply),
         Command::FeedGo { go, reply } => {
             let _ = reply.send(core.cmd_feed_go(go));
@@ -1624,9 +1659,24 @@ pub struct WgslDiagnostics {
 pub fn validate_wgsl(body: &str) -> WgslDiagnostics {
     let composed = crate::gpu::compose_shader(body);
     match naga::front::wgsl::parse_str(&composed) {
-        Ok(_) => WgslDiagnostics {
-            ok: true,
-            diagnostics: Vec::new(),
+        // shader-memory K3: a memory reader without its writer, or an `update` of the
+        // wrong shape, is refused here too, before anything touches disk.
+        Ok(_) => match crate::effects::check_memory(body) {
+            Ok(_) => WgslDiagnostics {
+                ok: true,
+                diagnostics: Vec::new(),
+            },
+            Err(e) => WgslDiagnostics {
+                ok: false,
+                diagnostics: vec![WgslDiagnostic {
+                    severity: "error".into(),
+                    line: 1,
+                    column: 1,
+                    end_line: 1,
+                    end_column: 1,
+                    message: format!("{e:#}"),
+                }],
+            },
         },
         Err(e) => {
             let prelude_lines = crate::gpu::prelude_newlines();

@@ -71,6 +71,7 @@ const QUEUED_METHODS: &[&str] = &[
     "preview.snapshot",
     "preview.file",
     "identity.setGroups",
+    "layer.clearMemory",
 ];
 
 #[derive(Debug, Clone, Serialize)]
