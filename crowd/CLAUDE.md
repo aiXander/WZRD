@@ -30,6 +30,7 @@ Crowd is an **add-on** to WZRD: during a show the audience sends ideas from a ph
 ## Commands
 
 ```bash
+make crowd                               # repo root: the Conductor for the night's gig, URL + token filled in (GIG=<slug> for another)
 cd crowd/conductor
 uv run python -m pytest -q && uv run ruff check
 uv run crowd simulate --fake-maker       # a whole night on fakes, self-checking

@@ -1,0 +1,13 @@
+# Shortcuts for long commands. `make help` lists them.
+
+GIG ?= chateau-2026-11
+CROWD_WEB_URL ?= https://wzrd-crowd.vercel.app
+CROWD_TOKEN = $$(grep '^CROWD_CONDUCTOR_TOKEN=' ../web/.env.local | cut -d= -f2- | tr -d '"')
+
+.PHONY: help crowd
+
+help:
+	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
+
+crowd: ## Crowd Conductor for crowd/gigs/$(GIG)/gig.yaml (make crowd GIG=<slug>); Console at http://127.0.0.1:8790
+	cd crowd/conductor && CROWD_WEB_URL=$(CROWD_WEB_URL) CROWD_CONDUCTOR_TOKEN="$(CROWD_TOKEN)" uv run crowd conduct $(GIG)
