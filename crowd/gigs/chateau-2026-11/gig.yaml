@@ -37,6 +37,6 @@ agent:   # never leaves this machine
     - texture_flow
     - list_recipes
     - jobs
-  budget: { gig_usd: 100, piece_usd: 5 }   # real money only: Pika and Google renders, from the hub's jobs
+  budget: { gig_usd: 50, piece_usd: 5 }   # real money only: Pika and Google renders, from the hub's jobs
   model: claude-sonnet-5-5           # the Makers' Claude model
   effort: high                      # low | medium | high | xhigh | max; leave out for the CLI's default
