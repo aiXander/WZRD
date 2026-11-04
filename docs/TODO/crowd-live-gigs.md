@@ -41,7 +41,7 @@ Fill these from real runs, per form. They decide how much of a night is new piec
 | Form | Time to ready | Render cost | Claude estimate | Max used | Wall-ready unedited? |
 |---|---|---|---|---|---|
 | Shader (1 run: the clock as an amber eye) | 281 s, 22 turns | $0 | $1.36 | `seven_day` 0.2 → 0.2, too coarse to read | Strong in stills; not seen on the wall |
-| Story (keyframes + Kling + subtract + HAP) | | ~$1.25 for a tiger, by list price | | | |
+| Story (keyframe + Pika + subtract + playable; 1 run on Opus 5.5: a face over the doorway, 5 s) | 193 s, 16 turns | ~$0.15 | $0.56 | | Passed the Gate and the preview; not seen on the wall |
 | Keyframe + inline shader | | | | | |
 
 List prices: Nano Banana 1K keyframe ~$0.05 and ~18–30 s; Kling $0.35 per 5 s, $0.70 per 10 s. A `check_claude` preflight costs about $0.25 estimated, so a pass is kept 30 minutes.
@@ -81,7 +81,7 @@ reactivity. **A piece is a scene fragment, not a video.**
 | Between new pieces | Replay earlier pieces. The operator can remove or deprioritize pieces in the replay list and take over at any time. |
 | Show flow | Xander VJs normally with the QR on the wall. Xander starts the first piece by hand from the Console and brings it up at the mixer; turns then advance on their own. In Crowd mode Xander mostly just adjusts effects and masters. |
 | QR | An always-on overlay with a Console checkbox and x, y, size and opacity. |
-| Defaults accepted | Maker model Opus 5.5. No credit on the wall. Uploads deleted after 30 days, no permanent gallery. `*.vercel.app` to start. |
+| Defaults accepted | Maker model Sonnet 5.5 at medium effort (Xander, 2026-11-04; `model` + `effort` in `gig.yaml`). No credit on the wall. Uploads deleted after 30 days, no permanent gallery. `*.vercel.app` to start. |
 | Later, not v1 | Chain mode. Agent rejection. Modulation on one layer's dials inside a piece (dials, fader and mute are built). Copy a piece to the draft. |
 
 ## The add-on rule
@@ -118,7 +118,7 @@ existing perf baselines pass without an update. Feed costs get their own new sce
   first second.
 - **A Finder-launched process has no shell PATH.** `claude`, `uv` and `ffmpeg` need absolute paths. The Conductor defaults to `~/.local/bin/claude` (`CROWD_CLAUDE`).
 - **A running hub keeps old code** until restarted from its lamp.
-- **One Max window for the night.** Two Opus 5.5 Makers at once share the account's 5-hour window with everything else
+- **One Max window for the night.** Two Makers at once share the account's 5-hour window with everything else
   on it. In tuning, read the usage meter before and after each piece to learn how many pieces a window buys; if
   that is fewer than a night needs, set `model` to Sonnet 5.5 for shader and still pieces and keep Opus for stories.
 - **Input files are untrusted.** Validate and re-encode downloaded images with Pillow before a Maker sees them.
