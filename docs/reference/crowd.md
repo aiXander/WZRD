@@ -59,6 +59,7 @@ The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
 - **Arming is human.** Nothing reaches the wall unless the operator TAKEs a scene with a reader and arms the queue, and the first `feed.go` needs **Start**. Light adds up, so the operator pulls their own layers down by hand; no code touches them. If the Conductor dies the engine keeps looping the last piece: holding is the failure mode, never black.
 - **A slow piece never stalls the wall.** Running dry is normal: replays are least-replayed first, deprioritized last, removed never. Makers run only for the next `horizon` turns, so nobody pays for unseen pieces.
 - **Console on localhost, not a hidden URL:** it must keep working when venue internet dies, and budgets stay on the machine.
+- **The Console is one go-live spine, then the ideas, then folded settings.** Before Start, the top is a five-step checklist (Crowd layer in the draft, TAKE in the app, Arm, a piece ready, Start) ticked from `state()`, with only the next step's action lit; once a piece is on the wall that space becomes the wall view (time left, Hold/Skip, next up). Below, four columns follow an idea left to right (waiting, being made, ready, played), each card unfolding for full text, images and its actions. Health and money stay a quiet line in the top bar; only a real problem gets a coloured chip or a red band. Step 1's tick is the page's own memory (an `add_reader` reply, or `wall.reading`), because `state()` doesn't read the design leg: a reloaded page shows it unticked until the reader is live, and pressing it again is harmless (`already`). Operator copy says "Crowd layer"; code and RPC keep "reader".
 - **Sync has no cursor.** An idea with no `idea_state` row is re-sent until acknowledged, so a lost response can't lose one.
 
 ## Contract details beyond the plan
@@ -102,6 +103,6 @@ The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
 | Hub down | Dispatcher waits for `/api/hello`. A running hub keeps old code until restarted from its lamp. |
 | Claude down or Max limit hit | Ideas wait and keep their place; the wall replays. |
 | Hub's daily cap hit | Renders refused mid-show: raise it before a gig (default $20, global). |
-| TAKE of a look with no reader, or a generator or `surfaceWarp` picked on the reader | The feed stops being read and the turn clock waits. Console shows it; "Add reader to draft" puts it back. |
+| TAKE of a look with no reader, or a generator or `surfaceWarp` picked on the reader | The feed stops being read and the turn clock waits. Console shows it; "Add Crowd layer to draft" puts it back. |
 | Operator opens another show | Dispatcher pauses, Console turns red. Feeds resume when the right show returns. |
 | Bad piece | Skip or KILL, one click. |

@@ -6,13 +6,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
 <style>
-/* Facade at night: stone-coloured text on a blue-black sky. Projector amber means "this is the wall". Red means stop or
-   something is wrong, and appears nowhere else. When all is well the page is quiet: only the wall band and KILL are lit. */
+/* Read top to bottom: where the show is and the one thing to do next (the spine), then the ideas flowing left to right
+   (waiting → being made → ready → played), then settings, folded away. Facade at night: stone text on a blue-black sky.
+   Amber means "the wall" or "do this next". Red means stop or broken and appears nowhere else. Green only ticks. */
 :root {
   color-scheme: dark;
-  --sky: #10121c; --slate: #181b29; --raised: #232739; --line: #343950;
-  --stone: #ece6d8; --dim: #aaa69b;
-  --amber: #ffc247; --amber-ink: #241a02;
+  --sky: #0e1019; --slate: #161a27; --raised: #212537; --line: #313650; --hi: #2b3047;
+  --stone: #efe9dc; --dim: #a19d93; --faint: #6e6b66;
+  --amber: #ffc247; --amber-ink: #241a02; --amber-soft: rgba(255,194,71,.12);
   --red: #f2332b; --red-deep: #a81a14;
   --ok: #63c9a4;
   --cond: "DIN Condensed", "Bahnschrift Condensed", "Roboto Condensed", "Arial Narrow", sans-serif;
@@ -21,124 +22,187 @@
 }
 * { box-sizing: border-box; }
 html { background: var(--sky); }
-body { margin: 0; color: var(--stone); font: 15px/1.35 var(--text); background: var(--sky); }
-h2 { margin: 0; font: 26px/1 var(--cond); letter-spacing: .01em; color: var(--stone); }
-h2 small { font: 15px var(--num); color: var(--dim); margin-left: 6px; }
+body { margin: 0; color: var(--stone); font: 15px/1.4 var(--text); background: var(--sky); }
+h1, h2, h3 { margin: 0; font-weight: 400; }
 p { margin: 0; }
 a { color: var(--stone); }
 img { display: block; }
 .dim { color: var(--dim); }
 .num { font-family: var(--num); font-variant-numeric: tabular-nums; }
+.err { color: #ff8a84; font-weight: 600; }
 [hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--stone); outline-offset: 2px; }
 
 /* buttons: big enough to hit in the dark; nothing moves when one is pressed */
 .btn {
   appearance: none; font: 600 14px/1 var(--text); color: var(--stone); background: var(--raised);
-  border: 1px solid var(--line); border-radius: 3px; padding: 0 12px; height: 34px; min-width: 64px; cursor: pointer;
-  white-space: nowrap;
+  border: 1px solid var(--line); border-radius: 4px; padding: 0 14px; height: 36px; min-width: 64px; cursor: pointer;
+  white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
 }
 .btn:hover:not(:disabled) { border-color: var(--stone); }
 .btn:active:not(:disabled) { background: var(--line); }
-.btn:disabled { color: #6f6c66; cursor: default; }
+.btn:disabled { color: var(--faint); cursor: default; }
 .btn.busy { color: var(--amber); }
-.btn.on { background: var(--amber); border-color: var(--amber); color: var(--amber-ink); }
+.btn.on, .btn.go { background: var(--amber); border-color: var(--amber); color: var(--amber-ink); }
+.btn.go:disabled { background: var(--raised); border-color: var(--line); color: var(--faint); }
 .btn.confirm { background: var(--red); border-color: var(--red); color: #fff; }
-:focus-visible { outline: 2px solid var(--stone); outline-offset: 2px; }
+.btn.small { height: 30px; font-size: 13px; padding: 0 10px; min-width: 0; }
+.btn.ghost { background: transparent; }
+.label { font: 600 12px/1 var(--text); letter-spacing: .09em; text-transform: uppercase; color: var(--dim); }
 
-/* the top bar: always on screen, with KILL */
-#top {
-  display: grid; grid-template-columns: 1fr auto; gap: 40px; align-items: stretch;
-  background: var(--sky); padding: 8px 8px 8px 16px;
-}
-#head { position: sticky; top: 0; z-index: 10; }
-#status { display: flex; align-items: center; gap: 8px 26px; min-width: 0; height: 76px; }
-.armstate { display: flex; align-items: center; gap: 10px; }
-.armword { font: 40px/1 var(--cond); padding-top: 5px; color: var(--dim); min-width: 118px; }
-.armed .armword { color: var(--amber); }
-.lamps { display: grid; grid-template-columns: repeat(3, auto); gap: 3px 16px; }
-.lamp { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--dim); }
-.lamp i { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
-.lamp.warn { color: var(--amber); } .lamp.warn i { background: var(--amber); }
-.lamp.bad { color: #fff; font-weight: 700; background: var(--red-deep); padding: 1px 7px; border-radius: 3px; }
-.lamp.bad i { background: #fff; }
-.figure { display: flex; flex-direction: column; gap: 3px; min-width: 104px; }
-.figure b { font: 20px/1 var(--num); font-variant-numeric: tabular-nums; }
-.figure span { font-size: 12px; color: var(--dim); white-space: nowrap; }
-.meter { height: 4px; background: var(--raised); }
-.meter i { display: block; height: 100%; background: var(--dim); }
-.meter i.high { background: var(--amber); }
-.meter i.full { background: var(--red); }
+/* -- the top bar: where the show is, calm health, KILL ----------------------------------------------------------- */
+#head { position: sticky; top: 0; z-index: 10; background: var(--sky); box-shadow: 0 1px 0 var(--line); }
+#top { display: grid; grid-template-columns: minmax(250px, auto) 1fr auto; gap: 28px; align-items: center; padding: 8px 10px 8px 18px; min-height: 68px; }
+.phase { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.phase .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--faint); flex: none; }
+.phase b { font: 34px/1 var(--cond); padding-top: 4px; white-space: nowrap; letter-spacing: .02em; font-weight: 400; }
+.phase span { display: block; color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phase.onair .dot { background: var(--amber); box-shadow: 0 0 14px 3px rgba(255,194,71,.55); }
+.phase.onair b { color: var(--amber); }
+.phase.stopped .dot { background: var(--red); } .phase.stopped b { color: #ff6a62; }
+#status { display: flex; align-items: center; justify-content: flex-end; gap: 10px 26px; flex-wrap: wrap; min-width: 0; font-size: 13px; }
+.health { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.okline { color: var(--dim); display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.okline i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.chip { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 12px; white-space: nowrap; font-weight: 600; }
+.chip.warn { color: var(--amber); background: var(--amber-soft); }
+.chip.bad { color: #fff; background: var(--red-deep); }
+.books { color: var(--dim); white-space: nowrap; line-height: 1.5; text-align: right; }
+.books b { color: var(--stone); font-weight: 600; font-family: var(--num); font-variant-numeric: tabular-nums; }
+.books .hot { color: var(--amber); } .books .full { color: #ff8a84; }
 #kill {
-  appearance: none; width: 170px; min-height: 76px; border: 0; border-radius: 4px; cursor: pointer;
-  background: var(--red); color: #fff; font: 58px/1 var(--cond); padding-top: 8px; letter-spacing: .03em;
+  appearance: none; width: 128px; height: 56px; border-radius: 4px; cursor: pointer; letter-spacing: .04em;
+  font: 40px/1 var(--cond); padding-top: 5px; background: transparent; color: #ff6a62; border: 2px solid var(--red-deep);
 }
-#kill:hover { background: #ff4a41; }
+#kill:hover { border-color: var(--red); color: #fff; background: var(--red-deep); }
+#kill.hot { background: var(--red); border-color: var(--red); color: #fff; }
+#kill.hot:hover { background: #ff4a41; }
 #kill:active { background: var(--red-deep); }
 
-/* One slot under the top bar, always this high, so nothing moves under the hand when it lights up. Red: Makers stopped,
-   or the Conductor gone. More than one problem scrolls inside the slot, worst first. */
-#alarm { height: 64px; overflow-y: auto; background: var(--slate); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.slot { min-height: 64px; padding: 6px 16px; display: flex; gap: 20px; align-items: center; }
-.slot > div { flex: 1; min-width: 0; }
-.slot p { font-size: 14px; }
-.slot.redband { background: var(--red-deep); color: #fff; border-bottom: 1px solid var(--red); }
-.redband strong { font: 28px/1.05 var(--cond); display: block; padding-top: 3px; }
+/* -- things that interrupt: red only when Makers stopped or the Conductor is gone -------------------------------- */
+#alarm { max-height: 38vh; overflow-y: auto; }
+.redband { display: flex; gap: 18px; align-items: center; padding: 10px 18px; background: var(--red-deep); color: #fff; border-top: 1px solid var(--red); }
+.redband strong { font: 26px/1.05 var(--cond); display: block; padding-top: 3px; font-weight: 400; }
+.redband p { font-size: 14px; }
 .redband .btn { background: #fff; color: var(--red-deep); border-color: #fff; }
-.slot.notice { color: var(--amber); font-weight: 600; }
-.slot.quiet { color: var(--dim); }
+.noticeband { padding: 8px 18px; color: var(--amber); font-weight: 600; background: var(--slate); border-top: 1px solid var(--line); }
 
-/* the wall band, the one loud thing: time left is a bar of projector light that shines down on what's playing */
-#wall { position: relative; padding: 24px 16px 14px; background: var(--slate); border-bottom: 1px solid var(--line); height: 276px; overflow: hidden; }
-.beam { position: absolute; left: 0; right: 0; top: 0; height: 9px; background: var(--raised); }
-.beam i { display: block; height: 100%; background: var(--amber); box-shadow: 0 0 44px 10px rgba(255,194,71,.42); transition: width 1s linear; }
+/* -- the spine: before the show a go-live checklist, during it the wall -------------------------------------------- */
+#spine { position: relative; background: var(--slate); border-bottom: 1px solid var(--line); }
+.golive { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr); }
+.steps { padding: 16px 18px 18px; }
+.stepshead { display: flex; align-items: baseline; gap: 14px; margin-bottom: 10px; }
+.stepshead h2 { font: 30px/1 var(--cond); }
+.killednote { color: #ff8a84; font-weight: 600; margin-bottom: 10px; }
+.step { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 10px 14px 10px 10px; border-left: 4px solid transparent; border-radius: 3px; }
+.step + .step { margin-top: 4px; }
+.step .mark { grid-row: 1 / span 2; align-self: start; width: 32px; height: 32px; border-radius: 50%; border: 2px solid var(--line); color: var(--dim);
+  display: flex; align-items: center; justify-content: center; font: 600 15px/1 var(--num); }
+.step h3 { font: 25px/1.05 var(--cond); padding-top: 4px; color: var(--dim); }
+.step .detail { grid-column: 2; color: var(--dim); max-width: 64ch; }
+.step .act { grid-column: 3; grid-row: 1 / span 2; display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+.step.done .mark { background: var(--ok); border-color: var(--ok); color: var(--sky); }
+.step.done h3 { color: var(--stone); }
+.step.done .detail { color: var(--faint); }
+.step.now { background: var(--raised); border-left-color: var(--amber); }
+.step.now .mark { border-color: var(--amber); color: var(--amber); }
+.step.now h3 { color: var(--stone); font-size: 30px; }
+.step.now .detail { color: var(--stone); }
+.step.now .act .btn:not(.ghost):not(:disabled) { background: var(--amber); border-color: var(--amber); color: var(--amber-ink); }
+.inapp { font: 600 12px/1 var(--text); letter-spacing: .08em; text-transform: uppercase; color: var(--amber); border: 1px solid var(--amber); border-radius: 3px; padding: 7px 9px; white-space: nowrap; }
+.step.done .inapp { display: none; }
+.startbtn { height: 64px; min-width: 210px; font: 38px/1 var(--cond); padding-top: 5px; letter-spacing: .03em; }
+.refused { grid-column: 2 / -1; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--red-deep); border-radius: 3px; background: rgba(168,26,20,.16); }
+.refused > p { font-weight: 600; color: #ff8a84; margin-bottom: 6px; }
+.refused .row2 { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.failcheck { display: grid; grid-template-columns: 120px 1fr; gap: 0 10px; padding: 3px 0; }
+.failcheck b { font-weight: 700; }
+.failcheck .fix { grid-column: 2; color: var(--amber); font-weight: 600; }
+
+.firstup { padding: 16px 18px 18px; border-left: 1px solid var(--line); min-width: 0; }
+.firstup .t { font: clamp(36px, 3.4vw, 52px)/1.02 var(--cond); color: var(--amber); margin: 8px 0 4px; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.firstup .t.quiet { color: var(--dim); }
+.who { color: var(--stone); font-size: 16px; }
+.tag { display: inline-block; background: var(--raised); color: var(--amber); padding: 1px 7px; border-radius: 3px; font-size: 12px; font-weight: 700; margin-left: 8px; letter-spacing: .05em; text-transform: uppercase; vertical-align: 2px; }
+.clamp2, .clamp3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.clamp2 { -webkit-line-clamp: 2; } .clamp3 { -webkit-line-clamp: 3; }
+.prompt { margin-top: 8px; max-width: 70ch; }
+.prompt::before { content: "“"; } .prompt::after { content: "”"; }
+.note { margin-top: 6px; color: var(--dim); max-width: 70ch; overflow-wrap: anywhere; }
+.readall { appearance: none; background: none; border: 0; padding: 0; margin-top: 6px; color: var(--amber); font: 600 13px var(--text); cursor: pointer; }
+.readall:hover { text-decoration: underline; }
+.thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.thumbs img { height: 78px; max-width: 150px; object-fit: contain; background: #000; border-radius: 2px; }
+.thumbs .cap { width: 100%; font-size: 12px; color: var(--dim); margin-bottom: -2px; }
+.firstup .thumbs img { height: 118px; max-width: 210px; }
+.live .thumbs img { height: 96px; max-width: 172px; }
+
+/* the live wall: time left is a bar of projector light along the top */
+.beam { position: absolute; left: 0; right: 0; top: 0; height: 8px; background: var(--raised); }
+.beam i { display: block; height: 100%; background: var(--amber); box-shadow: 0 0 40px 9px rgba(255,194,71,.40); transition: width 1s linear; }
 .beam.held i { background: repeating-linear-gradient(90deg, var(--amber) 0 18px, transparent 18px 30px); box-shadow: none; }
 .beam.idle i { background: var(--dim); box-shadow: none; }
-.wallgrid { display: grid; grid-template-columns: minmax(0, 1.25fr) 470px minmax(0, 1fr); gap: 32px; align-items: start; }
-.title { font: clamp(44px, 4.6vw, 70px)/1.02 var(--cond); max-height: 2.04em; margin: 0; overflow-wrap: anywhere; color: var(--amber);
+.live { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(330px, auto) minmax(260px, .9fr); }
+.live > div { padding: 24px 18px 18px; min-width: 0; }
+.live > div + div { border-left: 1px solid var(--line); }
+.live .t { font: clamp(44px, 4.4vw, 68px)/1 var(--cond); color: var(--amber); margin: 8px 0 6px; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.title.quiet { color: var(--stone); }
-.who { font-size: 17px; margin-top: 6px; }
-.tag { display: inline-block; background: var(--raised); color: var(--amber); padding: 0 7px; border-radius: 3px; font-size: 13px; font-weight: 600; margin-left: 6px; }
-.prompt { margin-top: 6px; max-width: 72ch; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.agentnote { margin-top: 4px; color: var(--dim); max-width: 72ch; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.clockcol { display: flex; flex-direction: column; gap: 10px; }
-.timerow { display: grid; grid-template-columns: 170px 1fr; gap: 16px; align-items: center; }
-.time { font: 112px/.86 var(--cond); font-variant-numeric: tabular-nums; padding-top: 8px; }
-.why { color: var(--amber); font-weight: 600; }
-.next { color: var(--dim); overflow-wrap: anywhere; }
+.clockcol { display: flex; flex-direction: column; gap: 12px; }
+.time { font: 104px/.86 var(--cond); font-variant-numeric: tabular-nums; padding-top: 10px; }
+.time small { font: 16px var(--text); color: var(--dim); margin-left: 8px; }
 .bigbtns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.big { height: 88px; font: 40px/1 var(--cond); padding-top: 5px; }
-.start { width: 100%; height: 92px; font: 62px/1 var(--cond); padding-top: 8px; background: var(--amber); color: var(--amber-ink); border-color: var(--amber); }
-.start:disabled { background: var(--raised); border-color: var(--line); color: var(--dim); font-size: 40px; }
-.thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
-.thumbs img { height: 76px; max-width: 170px; object-fit: contain; background: #000; }
-.thumbgroup + .thumbgroup { margin-top: 10px; }
-.thumbgroup > p { font-size: 13px; color: var(--dim); margin-bottom: 3px; }
+.big { height: 64px; font: 34px/1 var(--cond); padding-top: 5px; font-weight: 400; }
+.why { color: var(--amber); font-weight: 600; max-width: 42ch; }
+.why .btn { margin-top: 8px; }
+.armline { color: var(--dim); font-size: 13px; display: flex; align-items: center; gap: 10px; }
+.nextcard .t2 { font: 30px/1.05 var(--cond); margin: 8px 0 4px; overflow-wrap: anywhere; }
+.nextcard .after { margin-top: 10px; color: var(--dim); font-size: 13px; }
 
-/* the queue */
-#queue { display: grid; grid-template-columns: repeat(4, minmax(240px, 1fr)); border-bottom: 1px solid var(--line); }
-#queue > section { padding: 12px 12px 10px; border-left: 1px solid var(--line); min-width: 0; }
-#queue > section:first-child { border-left: 0; }
-.list { margin-top: 8px; max-height: 46vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
-.row { background: var(--slate); padding: 8px; display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; }
-.row .rt { min-width: 0; }
-.row b { font: 22px/1.05 var(--cond); overflow-wrap: anywhere; display: block; padding-top: 2px; }
-.row .small { font-size: 13px; color: var(--dim); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.row .thumbs img { height: 44px; max-width: 78px; }
-.row .thumbs { justify-content: flex-end; max-width: 170px; }
-.row .acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
-.row .meta { display: flex; gap: 12px; font-size: 13px; color: var(--dim); }
-.row.down { opacity: .62; }
-.empty { color: var(--dim); padding: 6px 0; }
+/* -- the pipeline: every idea, left to right in the order it travels ---------------------------------------------- */
+#pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+#pipeline > section { padding: 14px 12px 12px; border-left: 1px solid var(--line); min-width: 0; }
+#pipeline > section:first-child { border-left: 0; }
+.colhead { display: flex; align-items: baseline; gap: 8px; }
+.colhead h2 { font: 26px/1 var(--cond); padding-top: 3px; }
+.colhead .count { font: 600 15px var(--num); color: var(--dim); background: var(--raised); border-radius: 10px; padding: 1px 8px; }
+.colhead .arrow { margin-left: auto; color: var(--faint); font-size: 18px; }
+.colsub { color: var(--dim); font-size: 13px; margin: 3px 0 10px; }
+.list { max-height: 58vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.card { background: var(--slate); border: 1px solid transparent; border-radius: 4px; }
+.card.first { border-color: var(--hi); }
+.card.open { border-color: var(--line); background: var(--raised); }
+.card.down { opacity: .6; }
+.cardhead { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 8px 8px 8px 10px; cursor: pointer; }
+.cardhead b { font: 21px/1.08 var(--cond); font-weight: 400; overflow-wrap: anywhere; display: block; padding-top: 2px; }
+.cardhead b .n { color: var(--dim); margin-right: 6px; }
+.cardhead .sm { font-size: 13px; color: var(--dim); overflow-wrap: anywhere; }
+.cardhead .phase-l { font-size: 13px; color: var(--stone); font-weight: 600; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.cardhead .phase-l .num { color: var(--dim); font-weight: 400; }
+.pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); flex: none; animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+.cardhead .thumb img { width: 64px; height: 48px; object-fit: cover; background: #000; border-radius: 2px; }
+.cardbody { padding: 0 10px 10px; }
+.cardbody .full { overflow-wrap: anywhere; }
+.cardbody .note { font-size: 14px; }
+.cardbody .thumbs img { height: 64px; }
+.acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.empty { color: var(--faint); padding: 6px 0; }
 
-/* before the doors, and the books */
-#setup { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(280px, 1fr) minmax(280px, 1.2fr); border-bottom: 1px solid var(--line); }
-#books { display: grid; grid-template-columns: minmax(380px, 1.6fr) minmax(320px, 1fr); border-bottom: 1px solid var(--line); }
-.panel { padding: 12px; border-left: 1px solid var(--line); min-width: 0; scroll-margin-top: 170px; }
-.panel:first-child { border-left: 0; }
-.panelhead { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+/* -- settings and the books, folded away ---------------------------------------------------------------------------- */
+#more { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; align-items: start; padding-bottom: 80px; }
+#more > details { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); min-width: 0; }
+#more > details:nth-child(3n) { border-right: 0; }
+#more summary { cursor: pointer; padding: 12px 18px; display: flex; align-items: baseline; gap: 12px; list-style: none; }
+#more summary::-webkit-details-marker { display: none; }
+#more summary::before { content: "▸"; color: var(--dim); width: 10px; }
+#more details[open] summary::before { content: "▾"; }
+#more summary h2 { font: 22px/1 var(--cond); padding-top: 3px; white-space: nowrap; }
+#more summary span { color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#more summary span.warnsum { color: var(--amber); font-weight: 600; }
+#more details[open] { background: var(--slate); }
+.panel { padding: 2px 18px 16px; }
 .field { display: grid; grid-template-columns: 1fr 104px; align-items: center; gap: 10px; margin-bottom: 6px; }
-.field label { color: var(--stone); }
 input[type=number] {
   width: 100%; height: 34px; background: var(--raised); color: var(--stone); border: 1px solid var(--line); border-radius: 3px;
   font: 18px var(--num); padding: 0 8px; text-align: right;
@@ -148,15 +212,15 @@ input[type=range] { width: 100%; accent-color: var(--amber); height: 26px; margi
 .slider .num { text-align: right; }
 .bigcheck { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 17px; cursor: pointer; }
 .bigcheck input { width: 24px; height: 24px; accent-color: var(--amber); margin: 0; }
-.qrrow { display: grid; grid-template-columns: 1fr 104px; gap: 12px; align-items: start; }
-.qrrow img { width: 104px; height: 104px; background: #fff; }
+.qrrow { display: grid; grid-template-columns: 1fr 96px; gap: 12px; align-items: start; }
+.qrrow img { width: 96px; height: 96px; background: #fff; }
 .url { font-size: 13px; color: var(--dim); overflow-wrap: anywhere; margin-top: 8px; }
 .seg { display: flex; gap: 6px; margin-bottom: 10px; }
 .seg .btn { flex: 1; }
-.stack { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
-.err { color: #ff8a84; font-weight: 600; }
-.check { display: grid; grid-template-columns: 24px 118px 1fr; gap: 2px 8px; padding: 6px 0; border-top: 1px solid var(--raised); }
-.check .mark { font: 18px/1.2 var(--num); color: var(--ok); }
+.stack { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; margin-top: 14px; }
+.subhead { margin: 14px 0 6px; }
+.check { display: grid; grid-template-columns: 22px 110px 1fr; gap: 2px 8px; padding: 6px 0; border-top: 1px solid var(--raised); }
+.check .mark { font: 17px/1.2 var(--num); color: var(--ok); }
 .check.fail .mark { color: var(--red); }
 .check.fail .name { font-weight: 700; }
 .check .fix { grid-column: 3; color: var(--amber); font-weight: 600; }
@@ -165,41 +229,57 @@ table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nu
 td, th { text-align: left; font-weight: 400; padding: 3px 12px 3px 0; border-top: 1px solid var(--raised); overflow-wrap: anywhere; }
 th { color: var(--dim); font-size: 13px; border-top: 0; }
 td.n, th.n { text-align: right; font-family: var(--num); padding-right: 0; white-space: nowrap; }
-.tall { font: 34px/1 var(--num); font-variant-numeric: tabular-nums; }
+.tall { font: 32px/1 var(--num); font-variant-numeric: tabular-nums; }
 .moneytop { display: flex; flex-wrap: wrap; gap: 14px 34px; margin-bottom: 12px; }
-#events { padding: 12px 16px 80px; }
-#events summary { cursor: pointer; font: 22px var(--cond); }
-#events ol { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; color: var(--dim); column-width: 420px; }
-#events li { break-inside: avoid; overflow-wrap: anywhere; }
+#eventlist { list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--dim); max-height: 50vh; overflow-y: auto; }
+#eventlist li { overflow-wrap: anywhere; padding: 1px 0; }
+#eventlist b { color: var(--stone); font-weight: 600; }
 #say {
   position: fixed; left: 16px; bottom: 16px; z-index: 20; max-width: min(720px, 80vw); padding: 12px 16px; font-size: 17px; font-weight: 600;
-  background: var(--stone); color: var(--sky); border-radius: 3px; box-shadow: 0 2px 18px rgba(0,0,0,.7);
+  background: var(--stone); color: var(--sky); border-radius: 4px; box-shadow: 0 2px 18px rgba(0,0,0,.7);
 }
 #say.bad { background: var(--red); color: #fff; }
-@media (max-width: 1180px) {
-  #queue { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #queue > section:nth-child(3) { border-left: 0; }
-  .wallgrid, #setup, #books { grid-template-columns: minmax(0, 1fr); }
-  #wall { height: auto; }
-  .panel { border-left: 0; border-top: 1px solid var(--line); }
-  #top { gap: 16px; }
-  #status { gap: 8px 14px; }
-  .figure { min-width: 84px; }
-  #kill { width: 120px; font-size: 46px; }
+
+@media (max-width: 1240px) {
+  #top { grid-template-columns: auto 1fr auto; gap: 16px; }
+  .books { display: none; }
+  .live { grid-template-columns: minmax(0, 1fr) minmax(300px, auto); }
+  .live > .nextcard { grid-column: 1 / -1; border-left: 0 !important; border-top: 1px solid var(--line); }
+  #pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #pipeline > section:nth-child(3) { border-left: 0; }
+  #pipeline > section:nth-child(n+3) { border-top: 1px solid var(--line); }
+  #more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #more > details:nth-child(3n) { border-right: 1px solid var(--line); }
+  #more > details:nth-child(2n) { border-right: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .beam i { transition: none; } }
+@media (max-width: 900px) {
+  .golive, .live { grid-template-columns: minmax(0, 1fr); }
+  .firstup, .live > div + div { border-left: 0 !important; border-top: 1px solid var(--line); }
+  #more { grid-template-columns: minmax(0, 1fr); }
+  #more > details { border-right: 0 !important; }
+}
+@media (prefers-reduced-motion: reduce) { .beam i { transition: none; } .pulse { animation: none; } }
 </style>
 </head>
 <body>
 <div id="head">
-  <header id="top"><div id="status"></div><button id="kill" type="button" data-verb="kill" title="The wall goes dark now">KILL</button></header>
+  <header id="top">
+    <div id="phase" class="phase"></div>
+    <div id="status"></div>
+    <button id="kill" type="button" data-verb="kill" title="The wall's feed goes dark now. Start brings the next piece back.">KILL</button>
+  </header>
   <div id="alarm"></div>
 </div>
-<section id="wall"></section>
-<main id="queue"></main>
-<div id="setup"></div>
-<div id="books"></div>
-<details id="events"><summary>What just happened</summary><ol id="eventlist"></ol></details>
+<section id="spine"></section>
+<main id="pipeline"></main>
+<div id="more">
+  <details id="d-qr"><summary><h2>QR code on the wall</h2><span id="sum-qr"></span></summary><div class="panel" id="qr"></div></details>
+  <details id="d-timing"><summary><h2>Timing and Makers</h2><span id="sum-timing"></span></summary><div class="panel" id="timing"></div></details>
+  <details id="d-gig"><summary><h2>Phones and regions</h2><span id="sum-gig"></span></summary><div class="panel" id="gig"></div></details>
+  <details id="preflight"><summary><h2>Preflight checks</h2><span id="sum-preflight"></span></summary><div class="panel" id="checks"></div></details>
+  <details id="d-money"><summary><h2>Money</h2><span id="sum-money"></span></summary><div class="panel" id="money"></div></details>
+  <details id="d-events"><summary><h2>What just happened</h2><span id="sum-events"></span></summary><div class="panel"><ol id="eventlist"></ol></div></details>
+</div>
 <div id="say" hidden role="status"></div>
 
 <script>
@@ -218,7 +298,9 @@ let polled = 0, applied = 0;
 let confirming = null, confirmTimer = null;   // the two-tap button waiting for its second tap
 const pending = new Set();     // actions on their way
 let armRefused = null;         // the checks that stopped the last arm
+let readerAdded = false;       // this page added the reader (or found it there) since the reader was last live
 let sliding = false;
+const opened = new Set();      // cards and texts the operator unfolded, by key
 
 // -- patching ---------------------------------------------------------------------------------------------------------
 const keyOf = n => n.nodeType === 1 ? n.getAttribute("data-key") : null;
@@ -265,6 +347,7 @@ const clock = s => { s = Math.max(0, Math.ceil(s || 0)); return Math.floor(s / 6
 const hhmm = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
 const hhmmss = t => new Date(t * 1000).toLocaleTimeString([], {hour12: false});
 const ordinal = n => n + (["th", "st", "nd", "rd"][(n % 100 >= 11 && n % 100 <= 13) ? 0 : n % 10] || "th");
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 function btn(label, verb, params = {}, o = {}) {
   const key = verb + JSON.stringify(params);
@@ -273,191 +356,253 @@ function btn(label, verb, params = {}, o = {}) {
   const cls = ["btn", o.cls, busy && "busy", isConfirming && "confirm"].filter(Boolean).join(" ");
   const text = busy && o.busy ? o.busy : isConfirming ? o.confirm : label;
   return `<button type="button" class="${cls}" data-verb="${esc(verb)}" data-params="${esc(JSON.stringify(params))}"` +
-    `${o.confirm ? ` data-two-tap="1"` : ""}${busy || o.disabled ? " disabled" : ""}>${esc(text)}</button>`;
+    `${o.confirm ? ` data-two-tap="1"` : ""}${o.title ? ` title="${esc(o.title)}"` : ""}${busy || o.disabled ? " disabled" : ""}>${esc(text)}</button>`;
 }
 function thumbs(urls, cap) {
   if (!urls || !urls.length) return "";
   const imgs = urls.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener" data-key="${esc(u)}"><img src="${esc(u)}" alt="" loading="lazy"></a>`).join("");
-  return cap === undefined ? `<div class="thumbs">${imgs}</div>` : `<div class="thumbgroup"><p>${esc(cap)}</p><div class="thumbs">${imgs}</div></div>`;
+  return `<div class="thumbs">${cap ? `<p class="cap">${esc(cap)}</p>` : ""}${imgs}</div>`;
 }
 function person(c) {
   const nth = c.nth > 1 ? ` (${ordinal(c.nth)} idea)` : "";
   return esc(c.nickname || "Someone") + esc(nth);
 }
 function ideaName(c) { return c.title || c.nickname || c.id; }
+// A prompt and the Maker's note, clamped, with "Read all" that stays open across polls.
+function story(c, key, lines = 2) {
+  const open = opened.has(key);
+  const long = (c.prompt || "").length > 90 * lines || (c.note || "").length > 140;
+  return `<p class="prompt ${open ? "" : "clamp" + lines}">${esc(c.prompt)}</p>
+    ${c.note ? `<p class="note ${open ? "" : "clamp2"}">${esc(c.note)}</p>` : ""}
+    ${long || open ? `<button type="button" class="readall" data-toggle="${esc(key)}">${open ? "Show less" : "Read all"}</button>` : ""}`;
+}
+
+// -- where the show is ------------------------------------------------------------------------------------------------
+// The go-live steps, in order, each done or not from state alone (the draft's reader is what this page saw).
+function steps(s) {
+  const w = s.wall, h = s.health;
+  if (w.reading) readerAdded = true;
+  const engine = h.engine && h.feeds;
+  const making = s.making.length, waiting = s.waiting.length;
+  const engineWhy = !h.engine ? "The engine isn't connected: open the WZRD app." : "This engine has no feeds: run a build of the app with feeds.";
+  return [
+    {key: "draft", title: "Put the Crowd layer in your draft", done: readerAdded,
+     detail: !engine ? engineWhy : readerAdded ? "Your WZRD draft (the Design room) has the Crowd layer, “feed_crowd”."
+       : "Crowd pieces reach the wall through one layer in your WZRD scene, “feed_crowd” (the reader). This button adds it to your draft in the Design room. Nothing changes on the wall yet.",
+     act: readerAdded ? "" : btn("Add Crowd layer", "add_reader", {}, {busy: "Adding", disabled: !engine})},
+    {key: "take", title: "Make it live in the WZRD app", done: w.reading,
+     detail: w.reading ? "The Crowd layer is live on the wall, fader up."
+       : "Do this in the WZRD app: press TAKE so your draft goes to the wall, then in the mixer push the Crowd layer's fader up and pull your own layers down (light adds up). This ticks by itself.",
+     act: `<span class="inapp">In the app</span>`},
+    {key: "arm", title: s.armed ? "Armed" : "Arm", done: s.armed,
+     detail: s.armed ? "The Conductor may change what's on the wall." : "Lets the Conductor change what's on the wall. It runs the preflight checks first.",
+     act: s.armed ? btn("Disarm", "disarm", {}, {cls: "small ghost"}) : btn("Arm", "arm", {}, {busy: "Checking"})},
+    {key: "ready", title: w.next ? "A piece is ready" : "Wait for a piece", done: !!w.next,
+     detail: w.next ? `“${esc(ideaName(w.next))}” is first up.`
+       : making ? `${plural(making, "Maker is", "Makers are")} working, ${waiting} more waiting. The first finished piece lands here.`
+       : waiting ? `${plural(waiting, "idea is", "ideas are")} waiting for a Maker.` : "No ideas yet. Put the QR code on the wall (settings, below) so people can send some.",
+     act: ""},
+    {key: "start", title: "Start", done: s.started,
+     detail: s.started ? "Turns advance by themselves." : "Plays the first piece. After that, turns advance by themselves.",
+     act: s.started ? "" : btn("Start", "start", {}, {cls: "go startbtn", busy: "Starting", disabled: !s.armed || !w.next,
+       title: !s.armed ? "Arm first" : !w.next ? "No piece is ready yet" : "Put the first piece on the wall"})},
+  ];
+}
+function phaseOf(s) {
+  if (!answering) return {cls: "stopped", word: "NO CONDUCTOR", sub: "This page can't reach it"};
+  const w = s.wall;
+  if (w.now) {
+    const sub = {running: `${clock(w.time_left_s)} left on “${ideaName(w.now)}”`, held: "Held: the clock is stopped",
+      no_reader: "Clock waiting: the Crowd layer isn't live", disarmed: "Disarmed: nothing swaps", engine_down: "Engine not connected"}[w.clock] || "";
+    return {cls: "onair", word: "ON THE WALL", sub};
+  }
+  if (w.killed_at) return {cls: "stopped", word: "KILLED", sub: `at ${hhmm(w.killed_at)}: the feed is dark`};
+  const list = steps(s);
+  const i = list.findIndex(st => !st.done);
+  if (i < 0) return {cls: "", word: "STARTED", sub: "Waiting for the engine to show the piece"};
+  return {cls: "", word: "NOT LIVE YET", sub: `Next, step ${i + 1} of ${list.length}: ${list[i].title}`};
+}
 
 // -- top bar ----------------------------------------------------------------------------------------------------------
-function lamp(label, kind) { return `<span class="lamp ${kind}"><i></i>${esc(label)}</span>`; }
 function windowName(w) { return ({five_hour: "5h", seven_day: "7d", seven_day_opus: "7d Opus", seven_day_sonnet: "7d Sonnet"})[w] || w; }
 function percent(u) { return u == null ? null : Math.round(u <= 1 ? u * 100 : u); }
-function meter(pct) {
-  const cls = pct >= 100 ? "full" : pct >= 80 ? "high" : "";
-  return `<div class="meter"><i class="${cls}" style="width:${Math.min(100, pct)}%"></i></div>`;
-}
 function renderStatus(s) {
+  const ph = phaseOf(s);
+  $("phase").className = "phase " + ph.cls;
+  patch($("phase"), `<i class="dot"></i><div><b>${esc(ph.word)}</b><span>${esc(ph.sub)}</span></div>`);
   const h = s.health;
-  const lamps = [
-    h.show_ok === false ? lamp("Wrong show", "bad") : h.show_ok === null ? lamp("Show unknown", "warn") : lamp(s.gig.show, ""),
-    !h.engine ? lamp("Engine down", "bad") : !h.feeds ? lamp("No feeds", "bad") : lamp("Engine", ""),
-    h.hub ? lamp("Hub", "") : lamp("Hub down", "bad"),
-    !h.has_cloud ? lamp("Cloud off", "warn") : h.cloud ? lamp("Cloud", "") : lamp("Cloud down", "bad"),
-    h.audio === "fresh" ? lamp("Audio", "") : lamp("No audio", "warn"),
-  ].join("");
+  const chips = [
+    h.show_ok === false ? ["bad", "Wrong show open"] : h.show_ok === null ? ["warn", "Show unknown"] : null,
+    !h.engine ? ["bad", "Engine down"] : !h.feeds ? ["bad", "Engine has no feeds"] : null,
+    h.hub ? null : ["bad", "Hub down"],
+    !h.has_cloud ? ["warn", "Offline: no phones"] : h.cloud ? null : ["bad", "Phones unreachable"],
+    h.audio === "fresh" ? null : ["warn", "No audio"],
+    s.gig.state !== "open" ? ["warn", `Phones ${s.gig.state}`] : null,
+  ].filter(Boolean);
+  const health = `<div class="health">${chips.map(([k, t]) => `<span class="chip ${k}">${esc(t)}</span>`).join("")}<span class="okline" title="Show ${esc(s.gig.show)}"><i></i>${chips.length ? "Everything else fine" : "All systems fine"}</span></div>`;
   const led = s.ledger;
   const nightPct = led.gig_usd ? led.night_usd / led.gig_usd * 100 : 0;
-  const usage = s.usage.length ? s.usage.map(u => {
+  const usage = s.usage.map(u => {
     const p = percent(u.utilization);
     const limited = u.status && !u.status.startsWith("allowed");
-    return `<div class="figure"><b${limited ? ' class="err"' : ""}>${p == null ? "?" : p + "%"}</b>${p == null ? "" : meter(p)}<span>Max ${esc(windowName(u.window))}${u.resets_at ? ", back " + esc(hhmm(u.resets_at)) : ""}</span></div>`;
-  }).join("") : `<div class="figure"><b class="dim">?</b><span>Max: no reading yet</span></div>`;
-  patch($("status"), `
-    <div class="armstate ${s.armed ? "armed" : ""}">
-      <span class="armword">${s.armed ? "ARMED" : "Disarmed"}</span>
-      ${s.armed ? btn("Disarm", "disarm") : btn("Arm", "arm", {}, {cls: "on", busy: "Checking"})}
-    </div>
-    <div class="lamps">${lamps}</div>
-    ${usage}
-    <div class="figure"><b>${whole(led.night_usd)} of ${whole(led.gig_usd)}</b>${meter(nightPct)}<span>Renders tonight. Claude about ${whole(led.claude_estimate_usd)}</span></div>`);
+    const cls = limited || p >= 100 ? "full" : p >= 80 ? "hot" : "";
+    return `<span class="${cls}">Max ${esc(windowName(u.window))} <b class="${cls}">${p == null ? "?" : p + "%"}</b>${u.resets_at && (cls || p >= 50) ? `, back ${esc(hhmm(u.resets_at))}` : ""}</span>`;
+  }).join(" · ");
+  patch($("status"), `${health}
+    <div class="books"><span class="${nightPct >= 100 ? "full" : nightPct >= 80 ? "hot" : ""}">Renders <b>${whole(led.night_usd)}</b> of ${whole(led.gig_usd)}</span>
+      <br>${usage || "Max usage: no reading yet"}</div>`);
+  $("kill").className = s.wall.now ? "hot" : "";
   const on = s.wall.now;
-  document.title = (s.problems.red.length ? "RED " : "") + (s.armed ? "ARMED " : "") + (on ? clock(s.wall.time_left_s) + " " + ideaName(on) : "Crowd Console");
+  document.title = (s.problems.red.length ? "RED " : "") + (on ? clock(s.wall.time_left_s) + " " + ideaName(on) : ph.word.toLowerCase().replace(/^./, c => c.toUpperCase())) + " · Crowd";
 }
 
 // -- red and other things that interrupt ------------------------------------------------------------------------------
 function renderAlarm(s) {
   const parts = [];
   if (!answering) {
-    parts.push(`<div class="slot redband"><div><strong>The Conductor isn't answering (${Math.round((Date.now() - lastOkAt) / 1000)} s). Buttons won't reach it, KILL included.</strong>
-      <p>The engine keeps looping the last piece. To black out, pull the reader down in the app. Restart: uv run crowd conduct.</p></div></div>`);
+    parts.push(`<div class="redband"><div><strong>The Conductor isn't answering (${Math.round((Date.now() - lastOkAt) / 1000)} s). Buttons won't reach it, KILL included.</strong>
+      <p>The engine keeps looping the last piece. To black out, pull the Crowd layer's fader down in the app. Restart: uv run crowd conduct.</p></div></div>`);
   }
   if (s) {
-    const reds = s.problems.red;
-    for (const [i, r] of reds.entries()) {
-      const count = reds.length > 1 ? `${i + 1} of ${reds.length}, scroll here for the others. ` : "";
-      parts.push(`<div class="slot redband">${r.resume ? btn("Resume Makers", "resume") : ""}<div><strong>${count}${esc(r.why)}</strong><p>${esc(r.fix || "")}${r.until ? " Back about " + esc(hhmm(r.until)) + "." : ""}</p></div></div>`);
+    for (const r of s.problems.red) {
+      parts.push(`<div class="redband">${r.resume ? btn("Resume Makers", "resume") : ""}<div><strong>${esc(r.why)}</strong><p>${esc(r.fix || "")}${r.until ? " Back about " + esc(hhmm(r.until)) + "." : ""}</p></div></div>`);
     }
-    if (armRefused && !s.armed) {
-      const names = armRefused.filter(c => !c.ok).map(c => checkName(c.name)).join(", ");
-      parts.push(`<div class="slot refused"><span class="err">Not armed. Failed: ${esc(names)}.</span>
-        <a href="#preflight">See the fixes</a>
-        ${btn("Arm anyway", "arm", {override: true}, {confirm: "Really arm?"})}
-        ${btn("Dismiss", "_dismiss_arm")}</div>`);
-    }
-    for (const n of s.problems.notices) parts.push(`<div class="slot notice">Makers stopped: ${esc(n)}. The wall plays on.</div>`);
-    if (!parts.length) parts.push(`<div class="slot quiet">All clear. ${s.making.length} being made, ${s.waiting.length} waiting, ${s.up_next.length} ready.</div>`);
+    for (const n of s.problems.notices) parts.push(`<div class="noticeband">Makers stopped: ${esc(n)}. The wall plays on.</div>`);
   }
   patch($("alarm"), parts.join(""));
 }
 
-// -- the wall ---------------------------------------------------------------------------------------------------------
+// -- the spine --------------------------------------------------------------------------------------------------------
+const checkName = n => CHECK_NAMES[n] || n;
+function refusedBlock(s) {
+  if (!armRefused || s.armed) return "";
+  const failed = armRefused.filter(c => !c.ok);
+  return `<div class="refused"><p>Not armed: ${plural(failed.length, "check", "checks")} failed.</p>
+    ${failed.map(c => `<div class="failcheck"><b>${esc(checkName(c.name))}</b><span class="dim">${esc(c.detail)}</span>${c.fix ? `<span class="fix">${esc(c.fix)}</span>` : ""}</div>`).join("")}
+    <div class="row2">${btn("Arm anyway", "arm", {override: true}, {confirm: "Really arm?"})}${btn("Dismiss", "_dismiss_arm", {}, {cls: "ghost"})}</div></div>`;
+}
+function renderGoLive(s) {
+  const w = s.wall;
+  const list = steps(s);
+  const cur = list.findIndex(st => !st.done);
+  const rows = list.map((st, i) => `<div class="step ${st.done ? "done" : i === cur ? "now" : ""}" data-key="step-${st.key}">
+      <span class="mark">${st.done ? "✓" : i + 1}</span><h3>${esc(st.title)}</h3>
+      <div class="act">${st.act}</div>
+      <p class="detail">${st.detail}</p>
+      ${st.key === "arm" ? refusedBlock(s) : ""}</div>`).join("");
+  let first;
+  if (w.next) {
+    const c = w.next;
+    first = `<p class="label">${w.killed_at ? "Plays when you press Start" : "First up"}</p>
+      <h1 class="t">${esc(ideaName(c))}</h1>
+      <p class="who">${person(c)}</p>
+      ${story(c, "first-" + c.id, 3)}
+      ${thumbs(c.still_urls, c.still_urls.length ? "Stills" : "")}${thumbs(c.inputs, "Their images")}`;
+  } else {
+    const m = s.making[0];
+    first = `<p class="label">First up</p><h1 class="t quiet">No piece ready yet</h1>
+      ${m ? `<p class="who">Closest: ${esc(ideaName(m))}, ${esc(m.note || "starting")}</p>${thumbs(m.still_urls.slice(-3))}` : ""}`;
+  }
+  patch($("spine"), `<div class="golive">
+    <div class="steps">
+      <div class="stepshead"><h2>Go live</h2><span class="dim">${cur < 0 ? "All done." : `Do step ${cur + 1} next.`}</span></div>
+      ${w.killed_at ? `<p class="killednote">Killed at ${esc(hhmm(w.killed_at))}: the wall's feed is dark. Start plays the next piece again.</p>` : ""}
+      ${rows}
+    </div>
+    <div class="firstup">${first}</div></div>`);
+}
 const CLOCK_WHY = {
   held: "Held: the clock is stopped until you press Hold again.",
-  no_reader: "The reader isn't showing the feed, so the clock waits: its fader is down, or the live look has none.",
+  no_reader: "The Crowd layer isn't live, so the clock waits: its fader is down, or the live scene has no Crowd layer. Add it to your draft, then TAKE in the app.",
   disarmed: "Disarmed: this piece keeps looping and nothing swaps.",
   engine_down: "The engine isn't connected. If it's still running it holds this piece.",
 };
-function renderWall(s) {
-  const w = s.wall;
-  if (w.now) {
-    const c = w.now;
-    const pct = w.turn_s ? (w.time_left_s / w.turn_s * 100) : 0;
-    const state = w.clock === "running" ? "" : w.clock === "held" ? "held" : "idle";
-    const next = w.next && w.next.id !== c.id ? `Next: ${esc(ideaName(w.next))}` : "Nothing else is ready: this one keeps looping.";
-    patch($("wall"), `
-      <div class="beam ${state}"><i style="width:${pct.toFixed(2)}%"></i></div>
-      <div class="wallgrid">
-        <div>
-          <h1 class="title">${esc(ideaName(c))}</h1>
-          <p class="who">${person(c)}${w.replay ? '<span class="tag">Replay</span>' : ""}</p>
-          <p class="prompt">${esc(c.prompt)}</p>
-          ${c.note ? `<p class="agentnote">${esc(c.note)}</p>` : ""}
-        </div>
-        <div class="clockcol">
-          <div class="timerow">
-            <div class="time">${clock(w.time_left_s)}</div>
-            <div class="bigbtns">
-              ${btn("Hold", "hold", {on: !s.hold}, {cls: "big" + (s.hold ? " on" : "")})}
-              ${btn("Skip", "skip", {}, {cls: "big"})}
-            </div>
-          </div>
-          ${CLOCK_WHY[w.clock] ? `<p class="why">${esc(CLOCK_WHY[w.clock])}</p>` : ""}
-          ${w.clock === "no_reader" ? btn("Add reader to draft", "add_reader") : ""}
-          <p class="next">${next}</p>
-        </div>
-        <div>${thumbs(c.still_urls, "Stills")}${thumbs(c.inputs, "Their images")}</div>
-      </div>`);
-    return;
-  }
-  const beam = `<div class="beam idle"><i style="width:0"></i></div>`;
-  const reader = !s.health.engine ? `<p class="why">The engine isn't connected: start the app.</p>`
-    : w.reading ? "" : `<p class="why">The reader isn't on the wall yet: add it to the draft, then TAKE in the app.</p>${btn("Add reader to draft", "add_reader")}`;
-  if (w.first_piece_ready && w.next) {
-    const c = w.next;
-    patch($("wall"), `${beam}
-      <div class="wallgrid">
-        <div>
-          <p class="who">${w.killed_at ? `Killed at ${esc(hhmm(w.killed_at))}. Ready to play` : "First piece ready"}</p>
-          <h1 class="title">${esc(ideaName(c))}</h1>
-          <p class="who">${person(c)}</p>
-          <p class="prompt">${esc(c.prompt)}</p>
-          ${c.note ? `<p class="agentnote">${esc(c.note)}</p>` : ""}
-        </div>
-        <div class="clockcol">
-          ${btn(s.armed ? "Start" : "Arm first", "start", {}, {cls: "start", disabled: !s.armed})}
-          ${reader}
-          <p class="next">Pull your own layers down and the reader up in the mixer: light adds up.</p>
-        </div>
-        <div>${thumbs(c.still_urls, "Stills")}${thumbs(c.inputs, "Their images")}</div>
-      </div>`);
-    return;
-  }
-  const making = s.making.length, waiting = s.waiting.length;
-  patch($("wall"), `${beam}
-    <div class="wallgrid">
+function renderLive(s) {
+  const w = s.wall, c = w.now;
+  const pct = w.turn_s ? (w.time_left_s / w.turn_s * 100) : 0;
+  const beam = w.clock === "running" ? "" : w.clock === "held" ? "held" : "idle";
+  const fix = w.clock === "no_reader" ? btn("Add Crowd layer to draft", "add_reader", {}, {busy: "Adding"})
+    : w.clock === "disarmed" ? btn("Arm", "arm", {}, {cls: "on", busy: "Checking"}) : "";
+  const nx = w.next && w.next.id !== c.id ? w.next : null;
+  const more = s.up_next.filter(p => p.id !== c.id && (!nx || p.id !== nx.id)).length;
+  patch($("spine"), `<div class="beam ${beam}"><i style="width:${pct.toFixed(2)}%"></i></div>
+    <div class="live">
       <div>
-        <h1 class="title quiet">${w.killed_at ? `Killed at ${esc(hhmm(w.killed_at))}. The feed is dark` : "No piece on the wall"}</h1>
-        <p class="who dim">${making} being made, ${waiting} waiting. Start shows up here when a piece is ready.</p>
+        <p class="label">On the wall${w.replay ? '<span class="tag">Replay</span>' : ""}</p>
+        <h1 class="t">${esc(ideaName(c))}</h1>
+        <p class="who">${person(c)}</p>
+        ${story(c, "now-" + c.id, 2)}
+        ${thumbs(c.still_urls.slice(-4))}
       </div>
-      <div class="clockcol">${reader}</div>
-      <div></div>
+      <div class="clockcol">
+        <div class="time">${clock(w.time_left_s)}<small>left${w.turn_s ? ` of ${clock(w.turn_s)}` : ""}</small></div>
+        <div class="bigbtns">
+          ${btn(s.hold ? "Held" : "Hold", "hold", {on: !s.hold}, {cls: "big" + (s.hold ? " on" : ""), title: s.hold ? "Let the clock run again" : "Stop the clock: this piece stays"})}
+          ${btn("Skip", "skip", {}, {cls: "big", disabled: !nx, title: nx ? "Play the next piece now" : "Nothing else is ready"})}
+        </div>
+        ${CLOCK_WHY[w.clock] ? `<div class="why">${esc(CLOCK_WHY[w.clock])}${fix ? `<div>${fix}</div>` : ""}</div>` : ""}
+        ${s.armed ? `<p class="armline">Armed: turns advance by themselves. ${btn("Disarm", "disarm", {}, {cls: "small ghost"})}</p>` : ""}
+      </div>
+      <div class="nextcard">
+        <p class="label">Next up</p>
+        ${nx ? `<p class="t2">${esc(ideaName(nx))}</p><p class="who">${person(nx)}${nx.state === "played" ? '<span class="tag">Replay</span>' : ""}</p>${thumbs(nx.still_urls.slice(-2))}`
+             : `<p class="t2 dim">Nothing else is ready</p><p class="dim">This one keeps looping until a piece lands.</p>`}
+        <p class="after">${more ? `then ${more} more ready · ` : ""}${s.making.length} being made · ${s.waiting.length} waiting</p>
+      </div>
     </div>`);
+}
+function renderSpine(s) { if (s.wall.now) renderLive(s); else renderGoLive(s); }
+
+// -- the pipeline -----------------------------------------------------------------------------------------------------
+function card(c, o) {
+  const key = "card-" + c.id;
+  const open = opened.has(key);
+  const pic = o.pic ? `<a class="thumb" href="${esc(o.pic)}" target="_blank" rel="noopener"><img src="${esc(o.pic)}" alt="" loading="lazy"></a>` : "";
+  return `<article class="card ${o.cls || ""} ${open ? "open" : ""}" data-key="${esc(c.id)}">
+    <div class="cardhead" data-toggle="${esc(key)}" title="${open ? "Fold" : "Unfold: full text, images, actions"}">
+      <div>${o.head}${open || o.noPrompt ? "" : `<p class="sm clamp2">${esc(c.prompt)}</p>`}</div>${pic}
+    </div>
+    ${open ? `<div class="cardbody">
+      <p class="full">${esc(c.prompt)}</p>
+      ${c.note && !o.noteInHead ? `<p class="note">${esc(c.note)}</p>` : ""}
+      ${thumbs(c.still_urls, c.still_urls.length ? "Stills" : "")}${thumbs(c.inputs, "Their images")}
+      <div class="acts">${o.acts}</div></div>` : ""}
+  </article>`;
+}
+function column(title, sub, rows, empty, last) {
+  return `<div class="colhead"><h2>${esc(title)}</h2><span class="count">${rows.length}</span>${last ? "" : `<span class="arrow">→</span>`}</div>
+    <p class="colsub">${esc(sub)}</p>
+    <div class="list">${rows.length ? rows.join("") : `<p class="empty">${esc(empty)}</p>`}</div>`;
+}
+function renderPipeline(s) {
+  const onId = s.wall.now && s.wall.now.id;
+  const waiting = s.waiting.map((c, i) => card(c, {
+    pic: c.inputs[0],
+    head: `<b>${esc(c.nickname || "Someone")}${c.nth > 1 ? ` <span class="dim">(${ordinal(c.nth)})</span>` : ""}</b>`,
+    acts: `${i ? btn("Make next", "play_next", {idea: c.id}) : ""}${btn("Remove", "remove", {idea: c.id}, {confirm: "Really remove?"})}${btn("Ban this phone", "ban", {device: c.device}, {confirm: "Really ban?"})}`}));
+  const making = s.making.map(m => card(m, {
+    pic: m.still_urls.slice(-1)[0] || m.inputs[0], noteInHead: true,
+    head: `<b>${esc(ideaName(m))}</b>
+      <p class="phase-l"><i class="pulse"></i>${esc(m.note || "starting")}<span class="num">${m.running_s == null ? "not running" : clock(m.running_s)} · ${money(m.usd)}${m.attempts ? ` · retry ${m.attempts}` : ""}</span></p>`,
+    acts: `<a class="btn" href="/api/log/${encodeURIComponent(m.id)}" target="_blank" rel="noopener">Open log</a>
+      ${btn("Stop", "stop_run", {idea: m.id}, {confirm: "Really stop?"})}${btn("Remove", "remove", {idea: m.id}, {confirm: "Really remove?"})}`}));
+  const ready = s.up_next.filter(c => c.id !== onId).map((c, i) => card(c, {
+    cls: i === 0 ? "first" : "", pic: c.still_urls.slice(-1)[0] || c.inputs[0],
+    head: `<b><span class="n">${i + 1}</span>${esc(ideaName(c))}</b><p class="sm">${person(c)}</p>`,
+    acts: `${i ? btn("Play next", "play_next", {idea: c.id}) : ""}${btn("Remove", "remove", {idea: c.id}, {confirm: "Really remove?"})}`}));
+  const played = s.replays.map(c => card(c, {
+    cls: c.deprioritized ? "down" : "", pic: c.still_urls.slice(-1)[0],
+    noPrompt: true, head: `<b>${esc(ideaName(c))}</b><p class="sm">${person(c)} · played ${c.replays + 1}×${c.deprioritized ? " · plays last" : ""}</p>`,
+    acts: `${btn("Play next", "play_next", {idea: c.id})}${btn(c.deprioritized ? "Back in rotation" : "Play last", "deprioritize", {idea: c.id, on: !c.deprioritized})}${btn("Remove", "remove", {idea: c.id}, {confirm: "Really remove?"})}`}));
+  const n = s.settings.makers;
+  patch($("pipeline"), `
+    <section>${column("Waiting", "Fair order: the top one is made next.", waiting, "No ideas waiting.")}</section>
+    <section>${column("Being made", `One Maker per idea, ${n} at once.`, making, "No Maker is running.")}</section>
+    <section>${column("Ready", "Plays in this order.", ready, "No piece is ready.")}</section>
+    <section>${column("Played", "Replays when nothing new is ready.", played, "Pieces land here after their turn.", true)}</section>`);
 }
 
-// -- the queue --------------------------------------------------------------------------------------------------------
-function column(title, count, rows, empty) {
-  return `<h2>${esc(title)}<small>${count}</small></h2><div class="list">${rows.length ? rows.join("") : `<p class="empty">${esc(empty)}</p>`}</div>`;
-}
-function renderQueue(s) {
-  const upNext = s.up_next.map((c, i) => `<div class="row" data-key="${esc(c.id)}">
-      <div class="rt"><b>${i + 1}&ensp;${esc(ideaName(c))}</b><p class="small">${person(c)}</p><p class="small">${esc(c.prompt)}</p></div>
-      ${thumbs(c.still_urls.slice(-2).concat(c.inputs.slice(0, 1)))}
-      <div class="acts">${i ? btn("Play next", "play_next", {idea: c.id}) : ""}${btn("Remove", "remove", {idea: c.id}, {confirm: "Really remove?"})}</div>
-    </div>`);
-  const making = s.making.map(m => `<div class="row" data-key="${esc(m.id)}">
-      <div class="rt"><b>${esc(ideaName(m))}</b><p class="small">${esc(m.note || "starting")}</p>
-        <p class="meta num"><span>${m.running_s == null ? "not running" : clock(m.running_s)}</span><span>${money(m.usd)}</span>${m.attempts ? `<span>retry ${m.attempts}</span>` : ""}</p>
-        <p class="small">${esc(m.prompt)}</p></div>
-      ${thumbs(m.still_urls.slice(-2).concat(m.inputs.slice(0, 1)))}
-      <div class="acts"><a class="btn" style="display:inline-flex;align-items:center;text-decoration:none" href="/api/log/${encodeURIComponent(m.id)}" target="_blank" rel="noopener">Open log</a>
-        ${btn("Stop", "stop_run", {idea: m.id}, {confirm: "Really stop?"})}${btn("Remove", "remove", {idea: m.id}, {confirm: "Really remove?"})}</div>
-    </div>`);
-  const waiting = s.waiting.map((c, i) => `<div class="row" data-key="${esc(c.id)}">
-      <div class="rt"><b>${esc(c.nickname || "Someone")}${c.nth > 1 ? ` (${ordinal(c.nth)})` : ""}</b><p class="small">${esc(c.prompt)}</p></div>
-      ${thumbs(c.inputs.slice(0, 2))}
-      <div class="acts">${i ? btn("Play next", "play_next", {idea: c.id}) : ""}${btn("Remove", "remove", {idea: c.id}, {confirm: "Really remove?"})}${btn("Ban", "ban", {device: c.device}, {confirm: "Really ban?"})}</div>
-    </div>`);
-  const replays = s.replays.map(c => `<div class="row ${c.deprioritized ? "down" : ""}" data-key="${esc(c.id)}">
-      <div class="rt"><b>${esc(ideaName(c))}</b><p class="small">Played ${c.replays + 1}×${c.deprioritized ? ", plays last" : ""}</p></div>
-      ${thumbs(c.still_urls.slice(-1))}
-      <div class="acts">${btn("Play next", "play_next", {idea: c.id})}${btn(c.deprioritized ? "Back in rotation" : "Play last", "deprioritize", {idea: c.id, on: !c.deprioritized})}${btn("Remove", "remove", {idea: c.id}, {confirm: "Really remove?"})}</div>
-    </div>`);
-  patch($("queue"), `
-    <section>${column("Up next", upNext.length, upNext, "No piece is ready.")}</section>
-    <section>${column("Being made", making.length, making, "No Maker is running.")}</section>
-    <section>${column("Waiting, in fair order", waiting.length, waiting, "No ideas waiting.")}</section>
-    <section>${column("Replay list", replays.length, replays, "Pieces land here after their turn.")}</section>`);
-}
-
-// -- setup ------------------------------------------------------------------------------------------------------------
+// -- settings, folded away --------------------------------------------------------------------------------------------
 function slider(label, key, value, min) {
   return `<div class="slider"><label for="q-${key}">${label}</label>
     <input id="q-${key}" type="range" min="${min}" max="1" step="0.005" value="${value}" data-overlay="${key}">
@@ -467,79 +612,78 @@ function setting(label, key, value, extra = "") {
   return `<div class="field"><label for="s-${key}">${label}</label>
     <input id="s-${key}" type="number" min="0" step="any" value="${esc(value)}" data-set="${esc(key)}" ${extra}></div>`;
 }
-function renderSetup(s) {
-  const o = s.overlay, a = s.settings, st = s.gig.state;
-  const toClose = s.waiting.length;
-  patch($("setup"), `
-    <section class="panel">
-      <div class="panelhead"><h2>QR on the wall</h2>${btn("Add reader to draft", "add_reader")}</div>
-      <div class="qrrow"><div>
-        <label class="bigcheck"><input type="checkbox" data-overlay="on" ${o.on ? "checked" : ""} ${s.gig.url ? "" : "disabled"}>Show the QR code</label>
-        <p class="url">${s.gig.url ? esc(s.gig.url) : "No gig URL: start the Conductor with CROWD_WEB_URL set."}</p>
-        ${o.error ? `<p class="err">The engine refused it: ${esc(o.error)}</p>` : ""}
-      </div>${o.image && o.image[0] ? `<img src="${esc(o.image[0])}" alt="QR code for the gig page">` : ""}</div>
-      <div style="margin-top:8px">
-      ${slider("Across", "x", o.x, 0)}${slider("Down", "y", o.y, 0)}${slider("Size", "size", o.size, 0.02)}${slider("Opacity", "opacity", o.opacity, 0)}
-      </div>
-      <p class="url">Below opacity 1 the piece shows through the dark squares, so check it scans from where people stand. The Live and Design monitors don't show it, only the projector.</p>
-    </section>
-    <section class="panel">
-      <div class="panelhead"><h2>Timing and money</h2></div>
-      ${setting("Time per piece, s", "turn_s", a.turn_s)}
-      ${setting("Shortest a piece can ask for, s", "turn_range_0", a.turn_range_s[0])}
-      ${setting("Longest a piece can ask for, s", "turn_range_1", a.turn_range_s[1])}
-      ${setting("Fade, s", "fade_s", a.fade_s)}
-      ${setting("Makers at once", "makers", a.makers, 'step="1"')}
-      ${setting("Pieces made ahead", "horizon", a.horizon, 'step="1"')}
-      ${setting("Budget per piece, $", "budget.piece_usd", a.budget.piece_usd)}
-      ${setting("Budget for the night, $", "budget.gig_usd", a.budget.gig_usd)}
-    </section>
-    <section class="panel" id="gigpanel">
-      <div class="panelhead"><h2>The gig: ${esc(st)}</h2></div>
-      <div class="seg">
-        ${btn("Open", "gig_state", {state: "open"}, {cls: st === "open" ? "on" : ""})}
-        ${btn("Paused", "gig_state", {state: "paused"}, {cls: st === "paused" ? "on" : ""})}
-        ${btn("Closed", "gig_state", {state: "closed"}, {cls: st === "closed" ? "on" : "", confirm: toClose ? `Expire ${toClose}?` : "Really close?"})}
-      </div>
-      <p class="dim">Paused stops new ideas on phones. Closed ends the night: ideas not yet made expire, and phones show the gallery.</p>
-      ${s.surface ? `<div class="stack" style="margin-top:12px">
-        <p>${s.surface.regions.length} regions${s.surface.unlabelled.length ? `, <span class="err">${s.surface.unlabelled.length} without a name</span>` : ""}.</p>
-        ${s.surface.map_url && s.surface.map_url[0] ? `<a href="${esc(s.surface.map_url[0])}" target="_blank" rel="noopener">Open the region map</a>` : ""}
-      </div>` : `<p class="err" style="margin-top:12px">No region map yet: it needs the hub and a pack in the show.</p>`}
-      <div style="margin-top:12px">${btn("Rebuild region names from the pack", "refresh_surface")}</div>
-    </section>`);
+function summary(id, text, warn) {
+  const el = $(id);
+  el.textContent = text;
+  el.className = warn ? "warnsum" : "";
 }
-
-// -- preflight + money ------------------------------------------------------------------------------------------------
-const CHECK_NAMES = {active_show: "Show open", regions: "Regions", reader: "Reader live", hub_cap: "Hub cap", web: "Web", fal_key: "Kling key",
+const CHECK_NAMES = {active_show: "Show open", regions: "Regions", reader: "Crowd layer live", hub_cap: "Hub cap", web: "Web", fal_key: "Kling key",
   gemini_key: "Google key", audio: "Audio", claude: "Claude login", home_gpu: "Home GPU", benches: "Benches"};
-const checkName = n => CHECK_NAMES[n] || n;
-function renderBooks(s) {
+function renderMore(s) {
+  const o = s.overlay, a = s.settings, st = s.gig.state;
+  summary("sum-qr", o.error ? "refused by the engine" : o.on ? "showing on the wall" : "off", !!o.error);
+  patch($("qr"), `
+    <div class="qrrow"><div>
+      <label class="bigcheck"><input type="checkbox" data-overlay="on" ${o.on ? "checked" : ""} ${s.gig.url ? "" : "disabled"}>Show the QR code</label>
+      <p class="url">${s.gig.url ? esc(s.gig.url) : "No gig URL: start the Conductor with CROWD_WEB_URL set."}</p>
+      ${o.error ? `<p class="err">The engine refused it: ${esc(o.error)}</p>` : ""}
+    </div>${o.image && o.image[0] ? `<img src="${esc(o.image[0])}" alt="QR code for the gig page">` : ""}</div>
+    <div style="margin-top:8px">
+    ${slider("Across", "x", o.x, 0)}${slider("Down", "y", o.y, 0)}${slider("Size", "size", o.size, 0.02)}${slider("Opacity", "opacity", o.opacity, 0)}
+    </div>
+    <p class="url">Below opacity 1 the piece shows through the dark squares, so check it scans from where people stand. The Live and Design monitors don't show it, only the projector.</p>`);
+
+  summary("sum-timing", `${a.turn_s} s a piece · ${a.makers} Makers · ${whole(a.budget.piece_usd)} a piece`);
+  patch($("timing"), `
+    ${setting("Time per piece, s", "turn_s", a.turn_s)}
+    ${setting("Shortest a piece can ask for, s", "turn_range_0", a.turn_range_s[0])}
+    ${setting("Longest a piece can ask for, s", "turn_range_1", a.turn_range_s[1])}
+    ${setting("Fade, s", "fade_s", a.fade_s)}
+    ${setting("Makers at once", "makers", a.makers, 'step="1"')}
+    ${setting("Pieces made ahead", "horizon", a.horizon, 'step="1"')}
+    ${setting("Budget per piece, $", "budget.piece_usd", a.budget.piece_usd)}
+    ${setting("Budget for the night, $", "budget.gig_usd", a.budget.gig_usd)}`);
+
+  const toClose = s.waiting.length;
+  const sf = s.surface;
+  summary("sum-gig", `phones ${st}${sf ? ` · ${plural(sf.regions.length, "region", "regions")}${sf.unlabelled.length ? `, ${sf.unlabelled.length} unnamed` : ""}` : " · no region map"}`,
+    st !== "open" || !sf || (sf && sf.unlabelled.length > 0));
+  patch($("gig"), `
+    <div class="seg">
+      ${btn("Open", "gig_state", {state: "open"}, {cls: st === "open" ? "on" : ""})}
+      ${btn("Paused", "gig_state", {state: "paused"}, {cls: st === "paused" ? "on" : ""})}
+      ${btn("Closed", "gig_state", {state: "closed"}, {cls: st === "closed" ? "on" : "", confirm: toClose ? `Expire ${toClose}?` : "Really close?"})}
+    </div>
+    <p class="dim">Paused stops new ideas on phones. Closed ends the night: ideas not yet made expire, and phones show the gallery.</p>
+    ${sf ? `<div class="stack">
+      <p>${plural(sf.regions.length, "region", "regions")}${sf.unlabelled.length ? `, <span class="err">${sf.unlabelled.length} without a name</span>` : ""}.</p>
+      ${sf.map_url && sf.map_url[0] ? `<a href="${esc(sf.map_url[0])}" target="_blank" rel="noopener">Open the region map</a>` : ""}
+    </div>` : `<p class="err" style="margin-top:12px">No region map yet: it needs the hub and a pack in the show.</p>`}
+    <div class="stack">${btn("Rebuild region names from the pack", "refresh_surface")}
+      <p class="dim">After you redo regions or names in WZRD: Makers and phones get the new ones.</p></div>`);
+
   const pf = s.preflight;
+  const failed = pf ? pf.checks.filter(c => !c.ok).length : 0;
+  summary("sum-preflight", pf ? `${failed ? failed + " failed" : "all passed"} at ${hhmm(pf.at)}` : "not run yet", failed > 0);
   const checks = pf ? pf.checks.map(c => `<div class="check ${c.ok ? "" : "fail"}" data-key="${esc(c.name)}">
       <span class="mark">${c.ok ? "✓" : "✕"}</span><span class="name">${esc(checkName(c.name))}</span><span class="detail">${esc(c.detail)}</span>
       ${c.fix ? `<span class="fix">${esc(c.fix)}</span>` : ""}</div>`).join("") : `<p class="empty">Not run yet. Arming runs it too.</p>`;
-  const failed = pf ? pf.checks.filter(c => !c.ok).length : 0;
+  patch($("checks"), `<div style="margin-bottom:8px">${btn("Run preflight", "preflight", {}, {busy: "Checking"})}</div>${checks}`);
+
   const led = s.ledger;
-  const tools = Object.entries(led.per_tool).sort((a, b) => b[1] - a[1]).map(([t, v]) => `<tr data-key="${esc(t)}"><td>${esc(t)}</td><td class="n">${money(v)}</td></tr>`).join("");
-  const pieces = led.pieces.slice().sort((a, b) => b.usd - a.usd).map(p => `<tr data-key="${esc(p.id)}"><td>${esc(p.title || p.nickname || p.id)}</td><td class="n">${money(p.usd)}</td><td class="n dim">${money(p.claude_usd)}</td></tr>`).join("");
-  patch($("books"), `
-    <section class="panel" id="preflight">
-      <div class="panelhead"><h2>Preflight${pf ? `<small>${failed ? failed + " failed" : "all passed"}, ${esc(hhmm(pf.at))}</small>` : ""}</h2>${btn("Run preflight", "preflight", {}, {busy: "Checking"})}</div>
-      ${checks}
-    </section>
-    <section class="panel">
-      <div class="panelhead"><h2>Money</h2></div>
-      <div class="moneytop">
-        <div><div class="tall">${money(led.night_usd)}</div><p class="dim">renders tonight, of ${whole(led.gig_usd)}. Real money, from the hub's jobs.</p></div>
-        <div><div class="tall dim">${money(led.claude_estimate_usd)}</div><p class="dim">Claude usage. An estimate on Max, not a bill.</p></div>
-      </div>
-      ${pieces ? `<table><tr><th>Piece</th><th class="n">Renders</th><th class="n">Claude</th></tr>${pieces}</table>` : `<p class="empty">Nothing spent yet.</p>`}
-      ${tools ? `<table style="margin-top:12px"><tr><th>Tool</th><th class="n">Renders</th></tr>${tools}</table>` : ""}
-    </section>`);
-}
-function renderEvents(s) {
-  patch($("eventlist"), s.events.slice().reverse().map(e => {
+  summary("sum-money", `${money(led.night_usd)} on renders, of ${whole(led.gig_usd)}`, led.gig_usd && led.night_usd >= led.gig_usd * .8);
+  const tools = Object.entries(led.per_tool).sort((x, y) => y[1] - x[1]).map(([t, v]) => `<tr data-key="${esc(t)}"><td>${esc(t)}</td><td class="n">${money(v)}</td></tr>`).join("");
+  const pieces = led.pieces.slice().sort((x, y) => y.usd - x.usd).map(p => `<tr data-key="${esc(p.id)}"><td>${esc(p.title || p.nickname || p.id)}</td><td class="n">${money(p.usd)}</td></tr>`).join("");
+  patch($("money"), `
+    <div class="moneytop">
+      <div><div class="tall">${money(led.night_usd)}</div><p class="dim">renders tonight, of ${whole(led.gig_usd)}. Real money, from the hub's jobs.</p></div>
+    </div>
+    ${pieces ? `<table><tr><th>Piece</th><th class="n">Renders</th></tr>${pieces}</table>` : `<p class="empty">Nothing spent yet.</p>`}
+    ${tools ? `<table style="margin-top:12px"><tr><th>Tool</th><th class="n">Renders</th></tr>${tools}</table>` : ""}`);
+
+  const ev = s.events.slice().reverse();
+  summary("sum-events", ev.length ? `last: ${ev[0].kind} at ${hhmm(ev[0].t)}` : "nothing yet");
+  patch($("eventlist"), ev.map(e => {
     const rest = Object.entries(e).filter(([k, v]) => k !== "t" && k !== "kind" && v != null).map(([k, v]) => `${k} ${typeof v === "object" ? JSON.stringify(v) : v}`).join(", ");
     return `<li>${esc(hhmmss(e.t))} <b>${esc(e.kind)}</b> ${esc(rest)}</li>`;
   }).join(""));
@@ -549,11 +693,9 @@ function render() {
   renderAlarm(last);
   if (!last) return;
   renderStatus(last);
-  renderWall(last);
-  renderQueue(last);
-  renderSetup(last);
-  renderBooks(last);
-  renderEvents(last);
+  renderSpine(last);
+  renderPipeline(last);
+  renderMore(last);
   // A slider's readout follows the hand, not the last poll.
   document.querySelectorAll("input[data-overlay][type=range]").forEach(i => { const v = $(i.id + "-v"); if (v) v.textContent = Number(i.value).toFixed(3); });
 }
@@ -569,7 +711,12 @@ async function poll() {
     const s = await reply.json();
     lastOkAt = Date.now();
     answering = true;
-    if (n >= applied) { applied = n; last = s; }
+    if (n >= applied) {
+      applied = n;
+      // A reader that was live and went away (a TAKE of a look without it) may be gone from the draft too.
+      if (last && last.wall.reading && !s.wall.reading) readerAdded = false;
+      last = s;
+    }
   } catch {
     answering = false;
   } finally {
@@ -583,7 +730,7 @@ async function pollLoop() {
 }
 
 const SAID = {
-  add_reader: r => r.already ? "The draft already has the reader." : "Reader added to the draft. TAKE it in the app.",
+  add_reader: r => r.already ? "Your draft already has the Crowd layer. Now TAKE in the WZRD app." : "Crowd layer added to your draft. Now TAKE in the WZRD app.",
   kill: r => r.engine ? "State cleared, but the engine hasn't heard: " + r.engine : "",
   preflight: r => { const f = r.checks.filter(c => !c.ok).length; return f ? `Preflight: ${f} failed.` : "Preflight: all passed."; },
   refresh_surface: r => `Rebuilt: ${r.regions} regions.`,
@@ -608,6 +755,7 @@ async function act(verb, params = {}) {
     const r = await reply.json();
     if (r.ok) {
       if (verb === "arm") armRefused = null;
+      if (verb === "add_reader") readerAdded = true;
       const msg = SAID[verb] && SAID[verb](r);
       say(msg, verb === "kill" && !!r.engine);
     } else if (verb === "arm" && r.checks) {
@@ -625,7 +773,17 @@ async function act(verb, params = {}) {
 
 document.addEventListener("click", ev => {
   const b = ev.target.closest("[data-verb]");
-  if (!b || b.disabled) return;
+  if (!b) {
+    // Unfold a card or a long text; a click on one of its images opens the image instead.
+    const t = ev.target.closest("[data-toggle]");
+    if (t && !ev.target.closest("a")) {
+      const k = t.dataset.toggle;
+      if (opened.has(k)) opened.delete(k); else opened.add(k);
+      render();
+    }
+    return;
+  }
+  if (b.disabled) return;
   const verb = b.dataset.verb;
   const params = b.dataset.params ? JSON.parse(b.dataset.params) : {};
   if (verb === "_dismiss_arm") { armRefused = null; render(); return; }

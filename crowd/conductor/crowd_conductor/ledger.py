@@ -95,7 +95,8 @@ class Ledger:
             log.warning("couldn't cancel %s: %s", job, exc)
 
     def summary(self) -> dict:
-        """Per piece, per tool, the night, and the Claude estimate (an estimate on a Max login, not a bill)."""
+        """Render money per piece, per tool and for the night: the hub's jobs. Claude runs on a Max login, so its cost
+        isn't money and isn't summed here (each run's own `claude_usd` stays in `runs`)."""
         per_piece: dict[str, float] = {}
         per_tool: dict[str, float] = {}
         for row in self.c.store.spend_rows():
@@ -103,12 +104,9 @@ class Ledger:
             tool = row["tool"] or "?"
             per_tool[tool] = per_tool.get(tool, 0.0) + (row["usd"] or 0.0)
         budget = self.c.settings.current().budget
-        claude = self.c.store.claude_by_idea()
         pieces = []
-        for idea in sorted(per_piece.keys() | claude.keys()):
+        for idea in sorted(per_piece):
             row = self.c.store.idea(idea) or {}
-            pieces.append({"id": idea, "title": row.get("title"), "nickname": row.get("nickname"),
-                           "usd": per_piece.get(idea, 0.0), "claude_usd": claude.get(idea, 0.0)})
+            pieces.append({"id": idea, "title": row.get("title"), "nickname": row.get("nickname"), "usd": per_piece[idea]})
         return {"per_piece": per_piece, "per_tool": per_tool, "pieces": pieces, "night_usd": self.c.store.gig_usd(),
-                "gig_usd": budget["gig_usd"], "piece_usd": budget["piece_usd"],
-                "claude_estimate_usd": self.c.store.claude_usd()}
+                "gig_usd": budget["gig_usd"], "piece_usd": budget["piece_usd"]}

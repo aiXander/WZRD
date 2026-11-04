@@ -455,8 +455,9 @@ async def _check_reader(c: Conductor) -> dict:
         state = await c.engine.call("scene.getState", {"leg": "live"})
     except (EngineDown, EngineError) as exc:
         return _check("reader", False, f"engine: {exc}", "Start the app.")
-    return _check("reader", scene_has_reader(json.loads(state["json"])), "live scene",
-                  "Add reader to draft, then TAKE.")
+    live = scene_has_reader(json.loads(state["json"]))
+    return _check("reader", live, "the live scene has the Crowd layer" if live else "the live scene has no Crowd layer",
+                  "Go live step 1 (Add Crowd layer), then TAKE in the app.")
 
 
 async def _check_hub_cap(c: Conductor) -> dict:

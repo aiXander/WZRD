@@ -1,12 +1,14 @@
 """The real Conductor and Console on fakes, for looking at the page. Nothing is spent or written outside a temp folder.
 
     uv run python scripts/console_dev.py [--port 8791] [--make-s 25] [--engine ws://127.0.0.1:<port> --show-dir <dir>]
+                                         [--page <draft console.html>]
 
 Fake hub, cloud and `FakeMaker`; a fake engine unless `--engine` points at a throwaway real one (never :9123). The
 `/dev/*` routes play the room's and the operator's side:
 
     POST /dev/idea {prompt?, device?, nickname?, image?: bool}    someone sends an idea
-    POST /dev/ready {id?, layers?, title?}                        a finished piece, without a Maker
+    POST /dev/ready {id?, layers?, title?, note?, prompt?}         a finished piece, without a Maker
+    POST /dev/still {idea?}                                       a running Maker's preview still (the first one's)
     POST /dev/take | /dev/no_reader                               TAKE the draft | TAKE a look with no reader (fake engine)
     POST /dev/fader {value}                                       the reader's fader (fake engine)
     POST /dev/hub {down?, show?, cap_usd?, local?}                 stop the hub, open another show, ...
@@ -35,7 +37,7 @@ import tempfile
 from pathlib import Path
 
 import uvicorn
-from PIL import Image
+from PIL import Image, ImageDraw
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -56,6 +58,19 @@ NAMES = ["Violet Moth", "Quiet Otter", "Brass Heron", "Night Lynx", "Salt Fox", 
 PROMPTS = ["a tiger walks along the east tower and stops to look at us", "the clock melts slowly, in time with the kick",
            "every window is a different moon", "<b>forest fire</b> climbing the walls, then rain puts it out",
            "the whole building breathes", "my dog, huge, asleep on the roof"]
+
+
+def still(path: Path, label: str, hue: int) -> None:
+    """A stand-in still that reads as one in a screenshot: a lit shape on black, labelled."""
+    img = Image.new("RGB", (480, 270), (6, 6, 10))
+    draw = ImageDraw.Draw(img)
+    rgb = [(255, 190, 90), (120, 200, 255), (230, 120, 255), (140, 255, 170)][hue % 4]
+    for r in range(90, 0, -6):
+        k = 1 - r / 90
+        draw.ellipse((240 - r, 135 - r, 240 + r, 135 + r), fill=tuple(int(c * (0.15 + 0.85 * k)) for c in rgb))
+    draw.text((12, 246), label, fill=(230, 230, 230))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path)
 
 
 def png(rgb: tuple[int, int, int]) -> bytes:
@@ -105,7 +120,8 @@ async def run(args: argparse.Namespace) -> None:
         b = await body(request)
         n = next(numbers)
         id = b.get("id") or f"piece-{n:03d}"
-        c.store.add_idea(id, b.get("device") or f"d{n}", NAMES[n % len(NAMES)], PROMPTS[n % len(PROMPTS)], [], clock.now())
+        c.store.add_idea(id, b.get("device") or f"d{n}", NAMES[n % len(NAMES)], b.get("prompt") or PROMPTS[n % len(PROMPTS)], [],
+                         clock.now())
         c.store.lock_place(id)
         c.store.transition(id, "making")
         piece = c.paths.piece(id)
@@ -113,11 +129,23 @@ async def run(args: argparse.Namespace) -> None:
         c.store.ensure_piece(id, str(piece))
         for src in b.get("files") or []:
             shutil.copy(src, piece)
-        Image.new("RGB", (160, 90), (200, 80, 60)).save(piece / "still_0.jpg")
+        for k in range(3):
+            still(piece / "stills" / f"still_{k:02d}.jpg", f"{id} still {k + 1}", n + k)
         for layer in b.get("layers") or [{"id": "hero", "select": {"all": True, "merge": True}, "effect": "videoClip",
                                           "params": {"image": {"clip": "clip.mov", "placement": "canvas"}}}]:
             c.store.set_layer(id, layer["id"], layer)
-        c.submit_piece(id, b.get("title") or f"Piece {id}", "A note from the agent about this piece.", b.get("turn_s"))
+        c.submit_piece(id, b.get("title") or f"Piece {id}", b.get("note") or "A note from the agent about this piece.", b.get("turn_s"))
+        return JSONResponse({"ok": True, "id": id})
+
+    async def preview(request: Request) -> JSONResponse:
+        """A running Maker's preview still, as a real one writes them under `stills/` while it works."""
+        b = await body(request)
+        making = [row["id"] for row in c.dispatcher.making()]
+        id = b.get("idea") or (making[0] if making else None)
+        if id is None:
+            return JSONResponse({"ok": False, "error": "no Maker is running"}, status_code=400)
+        k = len(list((c.paths.piece(id) / "stills").glob("*.jpg")))
+        still(c.paths.piece(id) / "stills" / f"at_{k:02d}.jpg", f"{id} preview {k + 1}", k + 1)
         return JSONResponse({"ok": True, "id": id})
 
     async def take(request: Request) -> JSONResponse:
@@ -201,6 +229,7 @@ async def run(args: argparse.Namespace) -> None:
 
     dev = [Route("/dev/promote", promote, methods=["POST"]), Route("/dev/snapshot", snapshot),
            Route("/dev/idea", idea, methods=["POST"]), Route("/dev/ready", ready, methods=["POST"]),
+           Route("/dev/still", preview, methods=["POST"]),
            Route("/dev/take", take, methods=["POST"]), Route("/dev/no_reader", no_reader, methods=["POST"]),
            Route("/dev/fader", fader, methods=["POST"]), Route("/dev/hub", hub_ctl, methods=["POST"]),
            Route("/dev/engine", engine_ctl, methods=["POST"]), Route("/dev/audio", audio, methods=["POST"]),
@@ -226,7 +255,10 @@ def main() -> None:
     ap.add_argument("--make-s", type=float, default=25.0, help="how long a fake Maker takes")
     ap.add_argument("--engine", help="a throwaway engine's ws:// URL instead of the fake one (never :9123)")
     ap.add_argument("--show-dir", help="with --engine: the show folder the fake hub reports")
+    ap.add_argument("--page", type=Path, help="serve this console.html instead of the package's (a draft of the page)")
     args = ap.parse_args()
+    if args.page:
+        console.PAGE = args.page
     if args.engine and args.engine.rstrip("/").endswith(":9123"):
         raise SystemExit("not :9123: that's the running app")
     asyncio.run(run(args))
