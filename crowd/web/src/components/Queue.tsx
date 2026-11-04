@@ -92,8 +92,12 @@ function statusOf(state: string, ticket: Ticket | undefined, mine: boolean, serv
     }
     case "making":
       return { status: mine ? (note ?? "Being made") : "Being made", explain: eta };
-    case "ready":
-      return { status: mine ? (note ?? "Ready") : "Ready", explain: eta };
+    case "ready": {
+      // No ETA until the wall's clock runs: say where it stands instead of nothing.
+      const waitingForWall = ticket?.place === 1 ? "Up next, as soon as the wall starts playing" : ticket?.place
+        ? `${ordinal(ticket.place)} in line for the wall` : "Waiting for its turn on the wall";
+      return { status: mine ? (note ?? "Ready") : "Ready", explain: mine ? (eta ?? waitingForWall) : undefined };
+    }
     default:
       return { status: note };
   }
