@@ -248,11 +248,11 @@ async def test_a_maker_job_carries_the_audio_field(rig):
 
 
 async def test_claude_check_uses_the_makers_signature_and_keeps_only_a_pass(rig, monkeypatch):
-    inspect.signature(maker.check_claude).bind(model="m", hub_url="u")
+    inspect.signature(maker.check_claude).bind(model="m", hub_url="u", effort="medium")
     calls: list[tuple[str, str]] = []
     answers = [{"ok": False, "detail": "no login", "fix": "log in"}, {"ok": True, "detail": "ready"}]
 
-    async def fake(model: str, hub_url: str) -> dict:
+    async def fake(model: str, hub_url: str, effort: str | None = None) -> dict:
         calls.append((model, hub_url))
         return answers[len(calls) - 1]
 

@@ -1,5 +1,7 @@
 """The state table is a contract other lanes rely on; so is the seed gig file."""
 
+from pathlib import Path
+
 import pytest
 
 from crowd_conductor.settings import load_gig
@@ -86,3 +88,19 @@ def test_a_gig_file_missing_a_setting_says_which(tmp_path, monkeypatch):
     (tmp_path / "bad" / "gig.yaml").write_text("agent: { show: x }\n")
     with pytest.raises(ValueError, match="turn_s"):
         load_gig("bad")
+
+
+def test_the_makers_effort_is_set_in_the_gig_file_and_reaches_claude(tmp_path, monkeypatch):
+    from crowd_conductor.maker import build_argv
+
+    seed = (Path(__file__).parents[2] / "gigs/chateau-2026-11/gig.yaml").read_text()
+    monkeypatch.setenv("CROWD_GIGS_DIR", str(tmp_path))
+    for name, effort in (("good", "medium"), ("bad", "loud")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "gig.yaml").write_text(seed.replace("effort: medium", f"effort: {effort}"))
+    assert load_gig("good").agent["effort"] == "medium"
+    with pytest.raises(ValueError, match="effort"):
+        load_gig("bad")
+    argv = build_argv("claude", "p", Path("m.json"), Path("i.md"), [], "claude-sonnet-5-5", "medium")
+    assert argv[argv.index("--effort") + 1] == "medium" and argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
+    assert "--effort" not in build_argv("claude", "p", Path("m.json"), Path("i.md"), [], "m"), "unset: the CLI default"

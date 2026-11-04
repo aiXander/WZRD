@@ -160,7 +160,8 @@ async def check_claude(c: Conductor) -> dict:
         from .maker import check_claude as run
     except ImportError as exc:
         return result("claude", False, f"maker.check_claude isn't there: {exc}", "Build the real Maker.")
-    out = await run(model=c.settings.current().model, hub_url=f"{c.hub.url}/mcp")
+    settings = c.settings.current()
+    out = await run(model=settings.model, hub_url=f"{c.hub.url}/mcp", effort=settings.effort)
     return {"name": "claude", "ok": bool(out["ok"]), "detail": out.get("detail", ""),
             "fix": "" if out["ok"] else out.get("fix", "Run `claude` once in a terminal and log in.")}
 

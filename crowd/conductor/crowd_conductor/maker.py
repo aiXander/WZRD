@@ -73,12 +73,12 @@ def allowed_tools(tools: list[str]) -> list[str]:
 
 
 def build_argv(claude: str, prompt: str, mcp_config: Path, instructions: Path, allowed: list[str],
-               model: str) -> list[str]:
+               model: str, effort: str | None = None) -> list[str]:
     """The production flags (D5). Never through a shell, because `prompt` carries audience text."""
     return [claude, "-p", prompt, "--strict-mcp-config", "--mcp-config", str(mcp_config), "--tools", "",
             "--allowedTools", ",".join(allowed), "--permission-mode", "dontAsk", "--setting-sources", "",
             "--append-system-prompt-file", str(instructions), "--model", model, "--no-session-persistence",
-            "--output-format", "stream-json", "--verbose"]
+            "--output-format", "stream-json", "--verbose", *(["--effort", effort] if effort else [])]
 
 
 def mcp_config(crowd_url: str | None, hub_url: str = HUB_MCP) -> dict:
@@ -330,7 +330,7 @@ class RealMaker:
         piece = c.store.piece(job.idea["id"])
         draft = [str(x.get("id")) for x in piece["draft"]["layers"]] if piece else []
         argv = build_argv(claude_binary(settings.raw), first_prompt(job, draft), config, instructions,
-                          allowed_tools(job.tools), job.model)
+                          allowed_tools(job.tools), job.model, job.effort)
         watch = StreamWatch()
         stream_log, stderr = _open_logs(job)
         try:
@@ -420,7 +420,8 @@ def build_maker(c: Conductor) -> RealMaker:
 
 
 # -- preflight --------------------------------------------------------------------------------------------------------
-async def check_claude(model: str = DEFAULT_MODEL, claude: str | None = None, hub_url: str | None = None) -> dict:
+async def check_claude(model: str = DEFAULT_MODEL, claude: str | None = None, hub_url: str | None = None,
+                       effort: str | None = None) -> dict:
     """One real one-word run with exactly the production flags. It's the only proof the login and the flags still work,
     since `--bare` may become the default for `-p` in a CLI update. Without a Conductor there's no crowd server to
     connect, so only the hub's is checked."""
@@ -434,7 +435,7 @@ async def check_claude(model: str = DEFAULT_MODEL, claude: str | None = None, hu
         instructions = folder / "instructions.md"
         instructions.write_text(instructions_text(None))
         argv = build_argv(binary, "Reply with the single word: ready", config, instructions,
-                          ["mcp__wzrd__show_info"], model)
+                          ["mcp__wzrd__show_info"], model, effort)
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, cwd=folder, env=child_env(), stdin=asyncio.subprocess.DEVNULL,

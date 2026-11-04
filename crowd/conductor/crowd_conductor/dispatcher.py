@@ -61,6 +61,7 @@ class MakerJob:
     turn_s: float
     turn_range_s: tuple[float, float]
     audio: str = "none"  # the first prompt's `AUDIO:` line: live | none
+    effort: str | None = None  # `claude --effort`; None: the CLI's default
 
 
 @dataclass
@@ -175,7 +176,7 @@ class Dispatcher:
             mcp_url=f"{self.c.mcp_base}/{token}", piece_dir=piece_dir, run_dir=run_dir,
             log_path=paths.run_log(idea["id"]), surface=self.c.kit, tools=tools, unavailable=unavailable,
             model=s.model, piece_usd=float(s.budget["piece_usd"]), max_maker_min=s.max_maker_min, turn_s=s.turn_s,
-            turn_range_s=s.turn_range_s, audio=self.c.audio_field())
+            turn_range_s=s.turn_range_s, audio=self.c.audio_field(), effort=s.effort)
         self._runs[idea["id"]] = run_id
         self._tasks[idea["id"]] = asyncio.create_task(self.maker.run(job), name=f"maker-{idea['id']}")
         self.c.events.emit("maker_start", id=idea["id"], run=run_id, attempt=job.attempt,

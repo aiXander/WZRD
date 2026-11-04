@@ -19,6 +19,7 @@ from .store import Store
 _REQUIRED = ("show", "turn_s", "turn_range_s", "fade_s", "qr", "makers", "horizon", "max_maker_min", "cue_lead_s",
              "caps", "tools", "budget", "model")
 OVERRIDES_KEY = "overrides"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # `claude --effort`; leave `effort` out for the CLI's default
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,8 @@ def load_gig(slug: str) -> Gig:
     agent = data.get("agent") or {}
     if missing := [k for k in _REQUIRED if k not in agent]:
         raise ValueError(f"{path}: agent: is missing {', '.join(missing)}")
+    if agent.get("effort") is not None and agent["effort"] not in EFFORTS:
+        raise ValueError(f"{path}: agent.effort must be one of {', '.join(EFFORTS)}")
     qr = agent["qr"]
     if isinstance(qr, dict) and True in qr:  # YAML 1.1 reads a bare `on:` key as the boolean true
         qr["on"] = qr.pop(True)
@@ -61,6 +64,7 @@ class Agent:
     tools: list[str]
     budget: dict
     model: str
+    effort: str | None
     raw: dict
 
 
@@ -120,7 +124,8 @@ class Settings:
             fade_s=float(merged["fade_s"]), qr=merged["qr"], makers=int(merged["makers"]),
             horizon=int(merged["horizon"]), max_maker_min=float(merged["max_maker_min"]),
             cue_lead_s=float(merged["cue_lead_s"]), caps=merged["caps"], tools=list(merged["tools"]),
-            budget=merged["budget"], model=str(merged["model"]), raw=merged)
+            budget=merged["budget"], model=str(merged["model"]),
+            effort=merged.get("effort"), raw=merged)
 
     def set(self, key: str, value: Any) -> Any:
         """One override (`set {key, value}`). Dotted keys reach inside: `budget.piece_usd`."""
@@ -133,6 +138,8 @@ class Settings:
         coerced = _coerce(key, value, holder[last])
         if key == "turn_range_s" and not (len(coerced) == 2 and 0 < coerced[0] <= coerced[1]):
             raise ValueError("turn_range_s takes [min, max] with 0 < min <= max")
+        if key == "effort" and coerced not in EFFORTS:
+            raise ValueError(f"effort takes one of {', '.join(EFFORTS)}")
         if key == "turn_s" and coerced <= 0:
             raise ValueError("turn_s must be above 0")
         self.store.set(OVERRIDES_KEY, {**self.overrides(), key: coerced})
