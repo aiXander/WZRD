@@ -71,13 +71,21 @@ img { display: block; }
 .books b { color: var(--stone); font-weight: 600; font-family: var(--num); font-variant-numeric: tabular-nums; }
 .books .hot { color: var(--amber); } .books .full { color: #ff8a84; }
 #kill {
-  appearance: none; width: 128px; height: 56px; border-radius: 4px; cursor: pointer; letter-spacing: .04em;
-  font: 40px/1 var(--cond); padding-top: 5px; background: transparent; color: #ff6a62; border: 2px solid var(--red-deep);
+  appearance: none; position: relative; height: 36px; padding: 3px 16px 0; border-radius: 4px; cursor: pointer;
+  letter-spacing: .08em; font: 20px/1 var(--cond); background: transparent; color: #d98a85;
+  border: 1px solid rgba(255,106,98,.35);
 }
+#kill.hot { color: #ff6a62; border-color: rgba(255,106,98,.6); }
 #kill:hover { border-color: var(--red); color: #fff; background: var(--red-deep); }
-#kill.hot { background: var(--red); border-color: var(--red); color: #fff; }
-#kill.hot:hover { background: #ff4a41; }
-#kill:active { background: var(--red-deep); }
+#kill:active { background: var(--red); }
+/* Its own tooltip: the browser's `title` takes a second to show and can't be styled. Opens leftward, under the bar. */
+#kill::after {
+  content: attr(data-tip); position: absolute; top: calc(100% + 10px); right: 0; width: 290px; padding: 10px 12px;
+  border-radius: 6px; background: var(--raised); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  color: var(--stone); font: 13px/1.45 var(--text); letter-spacing: 0; text-align: left; white-space: normal;
+  opacity: 0; pointer-events: none; transition: opacity .12s; transition-delay: 0s;
+}
+#kill:hover::after, #kill:focus-visible::after { opacity: 1; transition-delay: .25s; }
 
 /* -- things that interrupt: red only when Makers stopped or the Conductor is gone -------------------------------- */
 #alarm { max-height: 38vh; overflow-y: auto; }
@@ -266,7 +274,7 @@ td.n, th.n { text-align: right; font-family: var(--num); padding-right: 0; white
   <header id="top">
     <div id="phase" class="phase"></div>
     <div id="status"></div>
-    <button id="kill" type="button" data-verb="kill" title="The wall's feed goes dark now. Start brings the next piece back.">KILL</button>
+    <button id="kill" type="button" data-verb="kill" aria-label="Kill: take the Crowd layer dark now" data-tip="Emergency stop. The Crowd layer goes dark at once, with no fade, and the queue disarms. Makers keep working and nothing is lost. To come back: Arm, then Start.">KILL</button>
   </header>
   <div id="alarm"></div>
 </div>
