@@ -1,0 +1,21 @@
+{
+  "description": "Shader-memory Phase 2 (W1): surface-reads with one layer (the main facade, the biggest region) at @wall 1, so fs_main runs wall_weight (two blurred reads, ~8 taps) after its effect. Gate: within noise of surface-reads.",
+  "scene": "../scenes/surface/surface-reads.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "timeline": [
+    {
+      "at_frame": 0,
+      "method": "param.set",
+      "params": {
+        "layer": "r_main_facade",
+        "param": "@wall",
+        "value": 1.0,
+        "leg": "live"
+      }
+    }
+  ],
+  "gate": {
+    "steady": true
+  }
+}

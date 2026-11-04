@@ -298,7 +298,7 @@ export function hydrateOverrides(leg: LegName) {
 }
 
 /** Design holds something the crowd hasn't seen: a different scene, or
- *  different per-leg overrides (mixer `@mute`/`@opacity`/`@solo`, pinned
+ *  different per-leg overrides (mixer `@mute`/`@opacity`/`@wall`/`@solo`, pinned
  *  knobs) — TAKE copies those too, so a design-only mute is a pending
  *  change. Tempo is ignored: TAP moves both legs live, only scene.json's
  *  copy trails on design. (Shared `ui.slider` knob values aren't mirrored
@@ -322,10 +322,10 @@ export function designDiffers(
 }
 
 /** An override table as a comparable string: no-op mixer entries (`@mute` 0,
- *  `@opacity` 1), solo (it never crosses, see `clearDesignSolo`) and empty rows
+ *  `@opacity` 1, `@wall` 0), solo (it never crosses, see `clearDesignSolo`) and empty rows
  *  dropped, keys sorted. */
 function overridesKey(t: OverrideTable): string {
-  const NEUTRAL: Record<string, number> = { '@mute': 0, '@opacity': 1 };
+  const NEUTRAL: Record<string, number> = { '@mute': 0, '@opacity': 1, '@wall': 0 };
   const out: OverrideTable = {};
   for (const [layer, row] of Object.entries(t)) {
     const kept = Object.entries(row).filter(([p, v]) => p !== MIX.solo && NEUTRAL[p] !== v);
@@ -418,7 +418,10 @@ export function toggleFreeze() {
 
 // ---------- layer mixer + knob pins (control leg) ----------
 
-export const MIX = { opacity: '@opacity', mute: '@mute', solo: '@solo' } as const;
+/** The layer mixer's reserved override keys. `@wall` (0..1, 0 = off): light only
+ *  where the wall returns it — no sky, glass or dark slate. Like `@opacity` it
+ *  crosses to the draft and survives a TAKE; only `@solo` stays on its leg. */
+export const MIX = { opacity: '@opacity', mute: '@mute', solo: '@solo', wall: '@wall' } as const;
 
 export function pin(layer: string, param: string, value: number | null, leg = controlLeg()) {
   // Design pins are undoable (history.ts); the wall's aren't — undo never
@@ -469,6 +472,7 @@ export function mixOf(layer: string, leg = controlLeg()) {
   const row = useStore.getState().overrides[leg][layer] ?? {};
   return {
     opacity: row[MIX.opacity] ?? 1,
+    wall: row[MIX.wall] ?? 0,
     mute: (row[MIX.mute] ?? 0) > 0.5,
     solo: (row[MIX.solo] ?? 0) > 0.5,
   };
@@ -476,6 +480,10 @@ export function mixOf(layer: string, leg = controlLeg()) {
 
 export function setOpacity(layer: string, v: number) {
   pin(layer, MIX.opacity, v >= 0.999 ? null : v);
+}
+/** 0 is the neutral value: it clears the pin, so the layer renders as before. */
+export function setWall(layer: string, v: number) {
+  pin(layer, MIX.wall, v <= 0.001 ? null : v);
 }
 export function toggleMute(layer: string) {
   pin(layer, MIX.mute, mixOf(layer).mute ? null : 1);

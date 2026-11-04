@@ -315,7 +315,7 @@ export type ClipTransportState = {
  */
 export const clipTransport = (layer: string, leg: LegName, opts: { pause?: boolean; seek?: number } = {}) =>
   invoke<ClipTransportState>('clip_transport', { layer, leg, pause: opts.pause ?? null, seek: opts.seek ?? null });
-/** One leg's knob values + override table (incl. `@opacity`/`@mute`/`@solo`). */
+/** One leg's knob values + override table (incl. `@opacity`/`@mute`/`@solo`/`@wall`). */
 export const paramList = (leg: LegName) =>
   invoke<{
     sliders: Record<string, number>;

@@ -181,6 +181,13 @@ pub struct LayerParamsGpu {
     /// The pass's shape in the SDF atlas: (slice, 1 / deepest, landed, _) —
     /// `region_sdf` / `region_inset` ([`crate::surface::SurfaceGpu::sdf_params`]).
     pub sdf: [f32; 4],
+    /// The `@wall` override (0..1, shader-memory W1): `fs_main` scales the output by
+    /// `mix(1, wall_weight(uv), wall)`, skipping the taps at 0.
+    pub wall: f32,
+    /// WGSL aligns the next field (an array of vec4) to 16 bytes.
+    pub _pad_wall: [f32; 3],
+    /// shader-memory D1: integrated dials, parallel to `params_f` (`i_param`).
+    pub params_i: [[f32; 4]; MAX_SCALAR_PARAMS / 4],
 }
 
 /// The (bound, encoding, reciprocals) vector for a bound image.
@@ -229,6 +236,9 @@ impl LayerParamsGpu {
             image_from_meta: [0.0; 4],
             fade: [0.0; 4],
             sdf: [0.0; 4],
+            wall: 0.0,
+            _pad_wall: [0.0; 3],
+            params_i: [[0.0; 4]; MAX_SCALAR_PARAMS / 4],
         }
     }
 
@@ -2575,8 +2585,10 @@ mod tests {
     /// + 32 (image_from_*) + 16 (fade) = 320, and 16-aligned throughout.
     #[test]
     fn layer_params_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 336);
+        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 480);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_i), 352);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, sdf), 320);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, wall), 336);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_from_box), 272);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, fade), 304);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_box), 240);
@@ -2601,6 +2613,8 @@ mod tests {
         let at: Vec<usize> = order.iter().map(|f| p.find(f).unwrap_or_else(|| panic!("{f} in the prelude"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "FrameState field order");
         assert!(p.find("fade: vec4<f32>").unwrap() < p.find("sdf: vec4<f32>").unwrap());
+        assert!(p.find("sdf: vec4<f32>").unwrap() < p.find("    wall: f32,").unwrap());
+        assert!(p.find("    wall: f32,").unwrap() < p.find("params_i: array<vec4<f32>, 8>").unwrap());
     }
 
     /// §5.14 — the bake uniform must byte-match `WarpBake` in
@@ -2688,7 +2702,7 @@ mod tests {
     /// the error names it.
     #[test]
     fn prelude_names_are_reserved() {
-        for name in ["surface_lit", "region_sdf", "wall_albedo", "MAP_EDGES_CANNY"] {
+        for name in ["surface_lit", "region_sdf", "wall_albedo", "wall_weight", "i_param", "MAP_EDGES_CANNY"] {
             let body = if name.starts_with("MAP_") {
                 format!("const {name}: u32 = 7u;\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(mask); }}")
             } else {

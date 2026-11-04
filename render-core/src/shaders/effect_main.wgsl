@@ -22,5 +22,12 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let mask = sample_mask(in.uv);
     // Premultiplied + additive, so scaling all four lanes is a true fade.
-    return _layer_fade(effect(in.uv, mask)) * layer.opacity;
+    let c = _layer_fade(effect(in.uv, mask)) * layer.opacity;
+    // The `@wall` override (W1). The branch is uniform (one value per draw) and
+    // required: at 0 no surface tap runs and the output is bit-identical to a layer
+    // without the override; a bare `mix` would pay ~8 taps on every pixel.
+    if (layer.wall <= 0.0) {
+        return c;
+    }
+    return c * mix(1.0, wall_weight(in.uv), layer.wall);
 }

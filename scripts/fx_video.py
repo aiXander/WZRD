@@ -140,6 +140,7 @@ def main():
     if a.depth:
         r.set_depth(a.depth)
     r.surface_from_args(a.show, a.pack)
+    r.layer_wall = a.wall
     r.load(find(a.effect, a.root))
     stem = a.effect + (f"_{a.tag}" if a.tag else "")
     W, H = r.w, r.h

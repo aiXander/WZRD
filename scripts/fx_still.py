@@ -52,7 +52,7 @@ SHADERS = REPO / "render-core" / "src" / "shaders"
 CATALOG = REPO / "library" / "conditioning_maps.json"
 CANVAS = (1376, 768)
 STATE_BYTES = 96   # FrameState
-LAYER_BYTES = 336  # LayerParams
+LAYER_BYTES = 480  # LayerParams
 WALL_DEFAULT = (0.18, 2.5, 1.0, 0.0)  # (wall_luma, albedo_max, reflectance_contrast, _): FrameStateGpu::zeroed
 
 
@@ -109,6 +109,22 @@ def dial_values(desc: dict, overrides: dict | None, name: str = "") -> tuple[lis
     return floats + [0.0] * (32 - len(floats)), colors + [(0.0, 0.0, 0.0, 1.0)] * (4 - len(colors))
 
 
+def integrals(desc: dict, floats: list, t: float, bpm: float) -> list:
+    """`i_param`'s 32 slots (shader-memory D1) by the closed form value × clock: a still's
+    dials are constant, so it is what the engine's integral reaches at time `t`."""
+    out = [0.0] * 32
+    scalars = [i for i in desc["inputs"] if i["type"] == "float"]
+    for k, inp in enumerate(scalars):
+        how = inp.get("integrate")
+        if not how:
+            continue
+        how = how if isinstance(how, dict) else {}
+        clock = t * bpm / 240 if how.get("clock") == "bars" else t
+        v = floats[k] * clock
+        out[k] = v % how["wrap"] if how.get("wrap") else v
+    return out
+
+
 def contain_box(iw: int, ih: int, w: int, h: int, flip: bool = False) -> tuple:
     """Contain-fit, the engine's default placement; a flipped clip's box has its min edge past its max."""
     s = min(w / iw, h / ih)
@@ -128,16 +144,21 @@ def pack_state(t: float, bpm: float, audio: tuple, depth_bound: float, w: int, h
     return b
 
 
-def pack_layer(floats: list, colors: list, box: tuple, seed: float = 0.5, sdf: tuple = (0.0,) * 4) -> bytes:
-    """`LayerParams` (336 bytes) for one full-canvas region with its image bound and no fades.
-    `sdf` zeros = no shape landed, so `region_sdf` reads +1 (deep inside)."""
+def pack_layer(floats: list, colors: list, box: tuple, seed: float = 0.5, sdf: tuple = (0.0,) * 4,
+               wall: float = 0.0, integ: list | None = None) -> bytes:
+    """`LayerParams` (480 bytes) for one full-canvas region with its image bound and no fades.
+    `sdf` zeros = no shape landed, so `region_sdf` reads +1 (deep inside). `wall` = the
+    layer's `@wall` override (W1: `fs_main` confines the light to `wall_weight`); `integ`
+    the integrated dials (`i_param`, D1: `integrals`)."""
     b = struct.pack(
-        "<4I2f2f4f32f16f4f4f4f4f4f4f", 0, 0, 0, 1, seed, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
+        "<4I2f2f4f32f16f4f4f4f4f4f4f4f32f", 0, 0, 0, 1, seed, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
         *floats, *[v for c in colors for v in c], *box,
         1.0, 0.0, 1.0 / (box[2] - box[0]), 1.0 / (box[3] - box[1]),  # image_meta
         0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0,  # image_from_box / _meta: unbound
         0.0, 0.0, 0.0, 0.0,  # fade
-        *sdf)
+        *sdf,
+        wall, 0.0, 0.0, 0.0,  # wall + pad
+        *(integ or [0.0] * 32))
     assert len(b) == LAYER_BYTES
     return b
 
@@ -271,6 +292,7 @@ class Renderer:
         self.bgl = d.create_bind_group_layout(entries=layout_entries())
         self.pipelines: dict[str, object] = {}
         self.cond_layers = max(m["index"] for m in catalog()) + 1
+        self.layer_wall = 0.0  # the `@wall` override (`--wall`)
         self.clear_surface()
 
     # ── surface textures (bindings 11–13) ────────────────────────────────────
@@ -418,7 +440,8 @@ class Renderer:
         floats, colors = dial_values(desc, overrides, name)
         q = self.device.queue
         q.write_buffer(self.state, 0, pack_state(t, bpm, audio, self.depth_bound, self.w, self.h, self.flags, self.wall))
-        q.write_buffer(self.layer, 0, pack_layer(floats, colors, contain_box(iw, ih, self.w, self.h, flip), seed))
+        q.write_buffer(self.layer, 0, pack_layer(floats, colors, contain_box(iw, ih, self.w, self.h, flip), seed,
+                                                 wall=self.layer_wall, integ=integrals(desc, floats, t, bpm)))
 
     def image(self, path: Path):
         im = Image.open(path).convert("RGBA")
@@ -513,6 +536,8 @@ def check(r: Renderer, names, pairs, overrides=None):
 def add_surface_args(ap: argparse.ArgumentParser):
     ap.add_argument("--show", type=Path, help="projects/<show>: bake its pack + conditioning maps for the surface reads")
     ap.add_argument("--pack", type=Path, help="a pack dir to bake instead of the show's (maps need --show)")
+    ap.add_argument("--wall", type=float, default=0.0, metavar="0..1",
+                    help="the layer's @wall override: confine the light to where the wall returns it (needs --show)")
 
 
 def main():
@@ -532,6 +557,7 @@ def main():
         ov[k] = v if v.startswith("#") else float(v)
     r = Renderer()
     r.surface_from_args(a.show, a.pack)
+    r.layer_wall = a.wall
     if a.cmd == "sheet":
         sheet(r, names, a.frames, ov, a.out)
     elif a.cmd == "preview":

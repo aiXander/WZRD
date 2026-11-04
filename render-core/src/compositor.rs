@@ -22,7 +22,7 @@ use crate::drivers::{ClipFadeSpec, FrameContext, ParamOverrides, PickRate, Scala
 use crate::telemetry::DriverRow;
 use crate::effects::{
     Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImageDefault, ImageFit, ImageParam, ImagePlace, ImagePlacement,
-    InlineEffectSpec, MAX_SCALAR_PARAMS,
+    InlineEffectSpec, Integrate, IntegrateClock, MAX_SCALAR_PARAMS,
 };
 use crate::gpu::{
     canvas_bind_group, layer_bind_group, stage_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
@@ -56,6 +56,9 @@ pub struct LayerPass {
     /// Declared names for `scalars`, parallel by index. Used by the
     /// `drivers` telemetry snapshot so the UI can label live values.
     pub scalar_names: Vec<String>,
+    /// shader-memory D1: (scalar index, index into `PassPlan::integrators`) for each
+    /// dial that declares `integrate`; empty for most effects.
+    integrated: Vec<(usize, usize)>,
     pub colors: Vec<[f32; 4]>,
     /// How many mask slices this pass's parent layer resolved to (the
     /// "affects" count surfaced in the driver rack).
@@ -71,6 +74,9 @@ pub struct LayerPass {
     /// Operator layer fader for this frame, folded from the `@opacity` /
     /// `@mute` / `@solo` overrides in [`PassPlan::tick`]. `0` skips the draw.
     pub opacity: f32,
+    /// The `@wall` override (0..1, shader-memory W1), folded in [`PassPlan::tick`];
+    /// always 0 on a stage (a chain gates once, at the layer's own effect).
+    pub wall: f32,
     /// C5 image for this pass — index into `PassPlan::images`, placement
     /// rect (uv) and texel encoding — when its layer opened one; `None` =
     /// `sample_image` is transparent.
@@ -278,6 +284,62 @@ impl<'a> Carry<'a> {
     }
 }
 
+/// shader-memory D1: ∫ value · d(clock) of one integrated dial on one layer, in f64,
+/// from the dial's final per-frame value (drivers, modulation and the operator's pin
+/// included). Integrates every tick, drawn or not, so unmuting a layer finds the
+/// phase where `time × speed` would have put it.
+struct Integrator {
+    layer_id: String,
+    param: String,
+    how: Integrate,
+    acc: f64,
+    /// The clock at the last tick; `None` until the first, which starts `acc` at the
+    /// closed form value × clock (what a scene file's constant dial integrates to,
+    /// and what `time × speed` showed: switching a shader to `i_param` doesn't jump).
+    last: Option<f64>,
+}
+
+impl Integrator {
+    /// Carries the integral of the same layer + dial on the same clock from the plan
+    /// this one follows ([`Carry::Replace`], and [`Carry::Mirror`]: pull and the
+    /// rebuild after TAKE copy it with the transport).
+    fn new(layer_id: &str, param: &str, how: Integrate, prev: Option<&PassPlan>) -> Self {
+        let carried = prev
+            .and_then(|p| p.integrators.iter().find(|i| i.layer_id == layer_id && i.param == param))
+            .filter(|i| i.how.clock == how.clock);
+        Self {
+            layer_id: layer_id.to_string(),
+            param: param.to_string(),
+            how,
+            acc: carried.map_or(0.0, |i| i.acc),
+            last: carried.and_then(|i| i.last),
+        }
+    }
+
+    fn clock(&self, ctx: &FrameContext) -> f64 {
+        match self.how.clock {
+            IntegrateClock::Seconds => ctx.elapsed_sec as f64,
+            IntegrateClock::Bars => ctx.bar_time() as f64,
+        }
+    }
+
+    fn step(&mut self, value: f64, clock: f64) {
+        match self.last {
+            None => self.acc = value * clock,
+            Some(last) => self.acc += value * (clock - last),
+        }
+        self.last = Some(clock);
+    }
+
+    /// What `i_param` reads: modulo `wrap` when the dial declares one.
+    fn shader_value(&self) -> f32 {
+        match self.how.wrap {
+            Some(w) => self.acc.rem_euclid(w) as f32,
+            None => self.acc as f32,
+        }
+    }
+}
+
 /// §5.2 pick state for one layer. All member passes stay in the plan;
 /// a re-pick only flips `active` flags — no plan rebuild, no GPU work.
 /// The choice is `hash(layer_id, cycle) % members`: a pure function of
@@ -298,6 +360,8 @@ pub struct PickGroup {
 /// rebuild inherits its predecessor's clips via [`Carry`].
 pub struct PassPlan {
     pub layer_passes: Vec<LayerPass>,
+    /// shader-memory D1: one per (layer, integrated dial), carried by rebuilds and TAKE.
+    integrators: Vec<Integrator>,
     pub picks: Vec<PickGroup>,
     pub clear_color: wgpu::Color,
     /// C5 image inputs, one per layer that opened one. Owned by the plan
@@ -509,6 +573,7 @@ impl PassPlan {
         let mut sdf_shapes: Vec<Vec<u32>> = Vec::new();
         let mut passes: Vec<LayerPass> = Vec::new();
         let mut picks: Vec<PickGroup> = Vec::new();
+        let mut integrators: Vec<Integrator> = Vec::new();
         let mut images: Vec<LayerImage> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
 
@@ -567,6 +632,22 @@ impl PassPlan {
                 .filter_map(|i| match i {
                     crate::effects::InputSlot::Scalar { name, .. } => Some(name.clone()),
                     _ => None,
+                })
+                .collect();
+            // D1: this layer's integrated dials, one integrator each, shared by its passes.
+            let integrated: Vec<(usize, usize)> = resolved
+                .def
+                .inputs
+                .iter()
+                .filter(|i| matches!(i, crate::effects::InputSlot::Scalar { .. }))
+                .enumerate()
+                .filter_map(|(k, i)| match i {
+                    crate::effects::InputSlot::Scalar { name, meta, .. } => meta.integrate.map(|how| (k, name, how)),
+                    _ => None,
+                })
+                .map(|(k, name, how)| {
+                    integrators.push(Integrator::new(&layer.id, name, how, carry.plan()));
+                    (k, integrators.len() - 1)
                 })
                 .collect();
 
@@ -814,6 +895,7 @@ impl PassPlan {
                     z: if is_stage { i32::MIN } else if is_canvas { i32::MAX } else { z },
                     scalars: resolved.scalars.clone(),
                     scalar_names: scalar_names.clone(),
+                    integrated: integrated.clone(),
                     colors: resolved.colors.clone(),
                     sibling_count,
                     identity,
@@ -822,6 +904,7 @@ impl PassPlan {
                     active: pick_group.is_none(),
                     stage: stage_output,
                     opacity: 1.0,
+                    wall: 0.0,
                     image: pass_image,
                     fade: None,
                     sdf_shape,
@@ -851,6 +934,7 @@ impl PassPlan {
         let clip_follows = plan_follows(&passes, &images, pack, &mut warnings);
         Ok(Self {
             layer_passes: passes,
+            integrators,
             picks,
             clear_color: wgpu::Color::BLACK,
             images,
@@ -1335,6 +1419,7 @@ impl PassPlan {
         for pass in &mut self.layer_passes {
             // A stage feeds its layer, whose own fader is the one the operator has.
             pass.opacity = if pass.stage.is_some() { 1.0 } else { layer_opacity(overrides, &pass.layer_id, any_solo) };
+            pass.wall = if pass.stage.is_some() { 0.0 } else { layer_wall(overrides, &pass.layer_id) };
         }
 
         // Per image: does any drawing pass sample it this frame (once per
@@ -1395,6 +1480,21 @@ impl PassPlan {
             f.follow.set(value);
         }
 
+        // D1: integrate every tick, whether or not this frame uploads.
+        for k in 0..self.integrators.len() {
+            let it = &self.integrators[k];
+            let value = overrides.get(&it.layer_id, &it.param).or_else(|| {
+                self.layer_passes.iter().find(|p| p.layer_id == it.layer_id).and_then(|p| {
+                    let i = p.scalar_names.iter().position(|n| *n == it.param)?;
+                    Some(p.scalars[i].eval(ctx))
+                })
+            });
+            let clock = it.clock(ctx);
+            if let Some(v) = value {
+                self.integrators[k].step(v as f64, clock);
+            }
+        }
+
         if !upload {
             return;
         }
@@ -1443,6 +1543,10 @@ impl PassPlan {
                 &pass.colors,
             );
             params.opacity = pass.opacity;
+            params.wall = pass.wall;
+            for &(i, k) in &pass.integrated {
+                params.params_i[i / 4][i % 4] = self.integrators[k].shader_value();
+            }
             // A clip binds only once its first frame has landed (the zeroed
             // texture would read as a colour cast under HAP Q's YCoCg).
             if let Some((i, b, enc)) = pass.image {
@@ -1879,6 +1983,9 @@ impl PassPlan {
 pub const LAYER_OPACITY: &str = "@opacity";
 pub const LAYER_MUTE: &str = "@mute";
 pub const LAYER_SOLO: &str = "@solo";
+/// Confine the layer's light to where the wall returns it (0..1, default 0;
+/// shader-memory W1). Applied by `fs_main` after `effect()`, like the fader.
+pub const LAYER_WALL: &str = "@wall";
 
 fn layer_flag(overrides: &ParamOverrides, layer: &str, key: &str) -> bool {
     overrides.get(layer, key).is_some_and(|v| v > 0.5)
@@ -1896,6 +2003,11 @@ pub(crate) fn layer_opacity(overrides: &ParamOverrides, layer: &str, any_solo: b
         .get(layer, LAYER_OPACITY)
         .map(|v| v.clamp(0.0, 1.0))
         .unwrap_or(1.0)
+}
+
+/// The `@wall` override for one layer: default 0 (off), clamped 0..1.
+pub(crate) fn layer_wall(overrides: &ParamOverrides, layer: &str) -> f32 {
+    overrides.get(layer, LAYER_WALL).map(|v| v.clamp(0.0, 1.0)).unwrap_or(0.0)
 }
 
 /// Pixel scissor `[x, y, w, h]` on a `canvas_px` composite for a region whose
@@ -3771,6 +3883,86 @@ pub(crate) mod tests {
         assert_eq!(layer_opacity(&o, "a", true), 0.0);
         o.set("a", LAYER_SOLO, 1.0);
         assert_eq!(layer_opacity(&o, "a", true), 1.0);
+    }
+
+    /// D1: an integrated dial starts at the closed form (value × clock), then follows
+    /// ∫ value · d(clock) through a ride, an operator pin and a rebuild, while
+    /// `f_param` keeps reading the dial.
+    #[test]
+    fn integrated_dial_rides_smoothly_and_carries() {
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(64, 32, None, &test_pack(), false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let pack = test_pack();
+        let registry = EffectRegistry::new(None);
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = |t: f32| FrameContext { elapsed_sec: t, bpm: 120.0, beat_offset: 0.0, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+        let scene = SceneFile::parse(
+            &serde_json::json!({
+                "version": 1, "pack": "pack",
+                "layers": [{ "id": "w", "select": { "region": "a" }, "params": { "speed": 2.0 }, "effect": {
+                    "inline": true,
+                    "wgsl": "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(fract(i_param(1u)) * mask); }",
+                    "inputs": [
+                        { "name": "gain", "type": "float", "default": 1.0 },
+                        { "name": "speed", "type": "float", "default": 1.0, "integrate": true }
+                    ] } }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let read = |plan: &PassPlan| -> (f32, f32) {
+            let at = plan.layer_passes[0].slot * plan.uniform_stride;
+            let p: LayerParamsGpu =
+                bytemuck::pod_read_unaligned(&plan.uniform_bytes[at..at + std::mem::size_of::<LayerParamsGpu>()]);
+            (p.params_f[0][1], p.params_i[0][1])
+        };
+        let mut a = PassPlan::build(&mut gpu, &pack, &scene, &registry, Path::new("/"), Carry::Fresh).unwrap();
+        a.tick(&gpu, &ctx(1.0), &overrides, true);
+        assert_eq!(read(&a), (2.0, 2.0), "first tick: the closed form, speed × time");
+        // The operator rides speed to 4: the phase bends, it doesn't jump to 4 × 1.5.
+        overrides.set("w", "speed", 4.0);
+        a.tick(&gpu, &ctx(1.5), &overrides, true);
+        assert_eq!(read(&a), (4.0, 4.0)); // 2 + 4 × 0.5
+        // Integrates on frames that don't upload too.
+        a.tick(&gpu, &ctx(1.75), &overrides, false);
+        // A rebuild (same leg) carries the integral; so does the other leg's mirror.
+        let mut b = PassPlan::build(&mut gpu, &pack, &scene, &registry, Path::new("/"), Carry::Replace(&a)).unwrap();
+        b.tick(&gpu, &ctx(2.0), &overrides, true);
+        assert_eq!(read(&b), (4.0, 6.0)); // 4 + 4 × 0.5
+        let mut c = PassPlan::build(&mut gpu, &pack, &scene, &registry, Path::new("/"), Carry::Mirror(&b)).unwrap();
+        c.tick(&gpu, &ctx(2.0), &overrides, true);
+        assert_eq!(read(&c).1, 6.0);
+    }
+
+    /// D1 bars clock: a tempo change mid-ride leaves the integral continuous (the
+    /// transport holds the beat position), and `wrap` folds it.
+    #[test]
+    fn bars_integral_survives_a_bpm_change() {
+        let (audio, sliders) = (AudioFeatures::new(), SliderBank::new());
+        let bars = Integrate { clock: IntegrateClock::Bars, wrap: Some(1.0) };
+        let mut it = Integrator::new("l", "speed", bars, None);
+        let mut tr = crate::drivers::Transport::new(120.0);
+        tr.seek(2.0); // 1 bar in at 120 bpm
+        it.step(3.0, it.clock(&tr.frame_context(&audio, &sliders, 1.0)));
+        assert!((it.acc - 3.0).abs() < 1e-5);
+        tr.set_bpm(60.0);
+        it.step(3.0, it.clock(&tr.frame_context(&audio, &sliders, 1.0)));
+        assert!((it.acc - 3.0).abs() < 1e-5, "a bpm change alone moves nothing: {}", it.acc);
+        assert!(it.shader_value().abs() < 1e-5, "wrap 1 folds 3 bars to 0");
+    }
+
+    #[test]
+    fn layer_wall_defaults_off_and_clamps() {
+        let o = crate::drivers::ParamOverrides::new();
+        assert_eq!(layer_wall(&o, "a"), 0.0);
+        o.set("a", LAYER_WALL, 0.25);
+        assert!((layer_wall(&o, "a") - 0.25).abs() < 1e-6);
+        o.set("a", LAYER_WALL, 4.0);
+        assert_eq!(layer_wall(&o, "a"), 1.0);
+        o.set("a", LAYER_WALL, -1.0);
+        assert_eq!(layer_wall(&o, "a"), 0.0);
     }
 
     #[test]

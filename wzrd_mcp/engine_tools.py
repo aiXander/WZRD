@@ -114,6 +114,11 @@ _DESCRIPTOR_SCHEMA = {
                     "step": {"type": "number"},
                     "unit": {"type": "string"},
                     "widget": {"type": "string"},
+                    "integrate": {
+                        "description": "float only: the engine also keeps the integral ∫ value · d(clock), read in "
+                        "WGSL as i_param(i), so a phase built on a ridden speed dial never jumps. true (clock "
+                        "seconds) or {\"clock\": \"seconds\" | \"bars\", \"wrap\": period}. Skill shader-craft.",
+                    },
                 },
                 "required": ["name", "type"],
             },
@@ -555,7 +560,7 @@ def _render_effect_full(desc: dict) -> str:
     lines = [f"effect {_labelled(desc.get('name'), _effect_labels())} ({desc.get('kind')}):"]
     for i in desc.get("inputs", []):
         meta = " ".join(
-            f"{k}={i[k]}" for k in ("min", "max", "step", "unit", "widget") if i.get(k) is not None
+            f"{k}={i[k]}" for k in ("min", "max", "step", "unit", "widget", "integrate") if i.get(k) is not None
         )
         lines.append(
             f"  {i.get('name')}: {i.get('type')} default={_fmt_param(i.get('default'))} {meta}".rstrip()

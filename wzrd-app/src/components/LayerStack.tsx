@@ -1,7 +1,7 @@
 // The layer stack — one row per layer, in the Clips tab's row order (light adds
 // up, so the order is only for finding things): where it lights, how, what runs
-// there, and a mixer strip (mute, solo, opacity fader) that moves the leg your
-// hands are on. A group with two layers shows two rows with its name, which is
+// there, and a mixer strip (mute, solo, opacity fader with the slim wall fader
+// under it) that moves the leg your hands are on. A group with two layers shows two rows with its name, which is
 // the honest count. Selecting a row aims the parameter panel at it (spec:
 // "selecting a layer aims everything else").
 //
@@ -17,7 +17,7 @@
 import { useMemo } from 'react';
 import type { PackInfo } from '../api/ipc';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
-import { clearSelection, controlLeg, deleteLayerOnHands, MIX, setOpacity, toggleMute, toggleSolo } from '../state/actions';
+import { clearSelection, controlLeg, deleteLayerOnHands, MIX, setOpacity, setWall, toggleMute, toggleSolo } from '../state/actions';
 import { getMask, useMaskVersion } from '../state/masks';
 import {
   layerHue,
@@ -120,6 +120,30 @@ export function MuteButton({ on, title, onClick }: { on: boolean; title: string;
   );
 }
 
+/** The `@wall` fader: 0 = light everywhere (off), 1 = light only where the wall
+ *  returns it. Stone-coloured, not the layer's hue — it's about the wall, not the
+ *  layer — and dimmed while off so it doesn't compete with opacity. */
+export function WallFader({ value, title, onChange }: { value: number; title: string; onChange: (v: number) => void }) {
+  return (
+    <Fader
+      value={value}
+      min={0}
+      max={1}
+      defaultValue={0}
+      onChange={onChange}
+      label="wall"
+      format={(v) => `${Math.round(v * 100)}%`}
+      color="hsl(36 16% 70%)"
+      size="xs"
+      className={value > 0.001 ? '' : 'opacity-60 hover:opacity-100'}
+      title={title}
+    />
+  );
+}
+
+export const WALL_TITLE =
+  'Wall only — 0: light everywhere, 100: only where the wall returns light (no sky, glass, dark slate). Double-click: off';
+
 function useLegScene() {
   const leg = useControlLeg();
   const design = useStore((s) => s.sceneJson);
@@ -153,6 +177,7 @@ export function LayerStack() {
       {ordered.map((b) => {
         const row = table[b.id] ?? {};
         const opacity = row[MIX.opacity] ?? 1;
+        const wall = row[MIX.wall] ?? 0;
         const mute = (row[MIX.mute] ?? 0) > 0.5;
         const solo = (row[MIX.solo] ?? 0) > 0.5;
         const silenced = mute || (anySolo && !solo);
@@ -238,7 +263,7 @@ export function LayerStack() {
                 S
               </button>
             </div>
-            <div onClick={(e) => e.stopPropagation()}>
+            <div className="flex flex-col gap-0.5" onClick={(e) => e.stopPropagation()}>
               <Fader
                 value={opacity}
                 min={0}
@@ -252,6 +277,14 @@ export function LayerStack() {
                 color={`hsl(${hue} 85% 62%)`}
                 size="sm"
                 title="Layer opacity — double-click: 100%"
+              />
+              <WallFader
+                value={wall}
+                title={WALL_TITLE}
+                onChange={(v) => {
+                  if (controlLeg() !== leg) return;
+                  setWall(b.id, v);
+                }}
               />
             </div>
           </div>

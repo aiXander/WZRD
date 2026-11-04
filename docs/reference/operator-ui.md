@@ -702,7 +702,11 @@ warns when a lock-in would ignore tweaks not run yet.
   they're per leg, zero-rebuild, persisted in `session.json`, copied by
   TAKE/PULL. The store mirrors both legs' override tables
   (`store.overrides`, hydrated from `param.list`, patched optimistically by
-  `actions.pin`). Solo click is exclusive, ⇧-click additive.
+  `actions.pin`). Solo click is exclusive, ⇧-click additive. **`@wall`**
+  (0–1, default 0 = off: `setWall`, the slim stone-grey `WallFader` stacked
+  under the opacity fader in `LayerStack` and `FeedPieces`) confines the
+  layer's light to where the wall returns it; 0 clears the pin, so
+  `overridesKey` treats it as neutral like `@opacity` 1.
 - **Pins vs scene values.** In Live, dragging a scalar *pins* it on the
   control leg (amber `PINNED`, tick at the scene value, double-click
   releases). In Design the same fader writes scene.json (a pin that came over from the wall shows amber there; moving the dial replaces it).

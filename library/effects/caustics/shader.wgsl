@@ -84,7 +84,6 @@ fn lines(e: f32, w: f32) -> f32 {
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
     let scale = f_param(0u);
-    let speed = f_param(1u);
     let depth = f_param(2u);
     let shafts = f_param(3u);
     let hue = f_param(4u);
@@ -94,8 +93,10 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
     let a = vec2<f32>(uv.x * aspect, uv.y);
     // Orbits and turbulence phases all run at whole multiples of t: a 2π·64 wrap never jumps.
-    let t = (state.time * speed * 0.6) % (TAU * 64.0);
-    let t_shaft = (state.time * speed * 0.042) % 4096.0;
+    // ∫ speed dt (descriptor `integrate`): riding `speed` bends the water, never jumps it.
+    let phase = i_param(1u);
+    let t = (phase * 0.6) % (TAU * 64.0);
+    let t_shaft = (phase * 0.042) % 4096.0;
 
     // A kick: a ring leaves the region's centre and refracts the water as it passes.
     let rel = (uv - region_centroid()) * vec2<f32>(aspect, 1.0);

@@ -94,7 +94,7 @@ export type TransportPayload = {
   design: { bpm: number; beats: number };
 };
 /** layer → param → value: a leg's §5.5 override table, incl. the reserved
- *  layer-mixer keys `@opacity` / `@mute` / `@solo`. */
+ *  layer-mixer keys `@opacity` / `@mute` / `@solo` / `@wall`. */
 export type OverrideTable = Record<string, Record<string, number>>;
 /** `effect.describe` input descriptor. */
 export type EffectInput = {

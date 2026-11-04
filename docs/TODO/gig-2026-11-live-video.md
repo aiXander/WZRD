@@ -305,6 +305,20 @@ clips to the engine and gained "A story on one region". `make_playable` got a
 photos, follows the run sheet to a playable project without being told
 tool names (paid calls; run with the venue photos).
 
+### V1 — Pika on the wall — open (before the 7 Nov show)
+
+`pika_h3_image_to_video` (added 2026-11-03) has had one render. Two A/B tests
+are owed, each on the same keyframes + prompts, judged on the wall (or
+`simulate_projection`) and after `subtract_background`: (1) `rewrite=true` vs
+`false` — does Pika's prompt rewriter add camera moves or background drift, or
+does it improve motion? (`false` stays the default until this says otherwise);
+(2) Pika H3 Flex vs `kling_v25_image_to_video` — locked camera, background
+stability, cast light, motion quality, at roughly 1/3 of Kling's price. Paid
+calls. Record the results in
+[hosted-models.md](../reference/hosted-models.md), set the default in the one
+place that picks the video model (the "Video models" section of
+`wzrd_mcp/skills/video-prompting/SKILL.md`), then delete this section.
+
 ### Optional — MIDI controller — ON HOLD
 
 **On hold (Xander, 2026-10-12)** — still to be built, not now. Was: APP,

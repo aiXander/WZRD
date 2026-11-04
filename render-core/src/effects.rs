@@ -54,6 +54,66 @@ pub struct ScalarMeta {
     /// The descriptor's `ui` blob, passed through `effect.describe` untouched
     /// (`section`, `options`, `show_when`; docs/reference/effects-library.md).
     pub ui: Option<Value>,
+    /// shader-memory D1: the engine also keeps ∫ value · d(clock) for this dial,
+    /// read in WGSL as `i_param(i)` (`f_param(i)` still reads the dial).
+    pub integrate: Option<Integrate>,
+}
+
+/// A dial's `"integrate"` (shader-memory D1): the clock the integral runs on and
+/// the period the shader is periodic in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Integrate {
+    pub clock: IntegrateClock,
+    /// The integral is sent modulo this (1 for cycles, 6.2832 for radians);
+    /// `None` = sent as it is, the same precision rule as `state.time`.
+    pub wrap: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntegrateClock {
+    /// Transport seconds, speed master applied: a phase written `time × speed`.
+    Seconds,
+    /// Transport beats ÷ 4: a phase written `bars × speed`. A tempo change bends
+    /// the integral the way it bends `bar_phase`.
+    Bars,
+}
+
+impl Integrate {
+    /// `true` | `false` | `{ "clock": "seconds" | "bars", "wrap": 1.0 }`.
+    fn parse(v: &Value, input: &str) -> Result<Option<Self>> {
+        let seconds = Self { clock: IntegrateClock::Seconds, wrap: None };
+        match v {
+            Value::Null | Value::Bool(false) => Ok(None),
+            Value::Bool(true) => Ok(Some(seconds)),
+            Value::Object(o) => {
+                if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "clock" | "wrap")) {
+                    bail!("input {input:?}: unknown `integrate` key {k:?} (clock, wrap)");
+                }
+                let clock = match o.get("clock").and_then(Value::as_str) {
+                    None if o.get("clock").is_none() => IntegrateClock::Seconds,
+                    Some("seconds") => IntegrateClock::Seconds,
+                    Some("bars") => IntegrateClock::Bars,
+                    _ => bail!("input {input:?}: `integrate.clock` must be \"seconds\" or \"bars\""),
+                };
+                let wrap = match o.get("wrap") {
+                    None | Some(Value::Null) => None,
+                    Some(w) => match w.as_f64() {
+                        Some(w) if w.is_finite() && w > 0.0 => Some(w),
+                        _ => bail!("input {input:?}: `integrate.wrap` must be a number > 0"),
+                    },
+                };
+                Ok(Some(Self { clock, wrap }))
+            }
+            other => bail!("input {input:?}: `integrate` must be true or {{clock, wrap}}, got {other}"),
+        }
+    }
+
+    fn describe(&self) -> Value {
+        serde_json::json!({
+            "clock": match self.clock { IntegrateClock::Seconds => "seconds", IntegrateClock::Bars => "bars" },
+            "wrap": self.wrap,
+        })
+    }
 }
 
 impl ScalarMeta {
@@ -65,6 +125,7 @@ impl ScalarMeta {
             unit: None,
             widget: Some("slider".into()),
             ui: None,
+            integrate: None,
         }
     }
 }
@@ -128,6 +189,7 @@ impl InputSlot {
                 "unit": meta.unit,
                 "widget": meta.widget,
                 "ui": meta.ui,
+                "integrate": meta.integrate.as_ref().map(Integrate::describe),
             }),
             InputSlot::Color {
                 name,
@@ -611,6 +673,9 @@ struct DescriptorInput {
     /// Inspector hints the engine never reads: `section`, `options`, `show_when`.
     #[serde(default)]
     ui: Option<Value>,
+    /// shader-memory D1 (`Integrate::parse`).
+    #[serde(default)]
+    integrate: Option<Value>,
 }
 
 impl DescriptorInput {
@@ -622,6 +687,10 @@ impl DescriptorInput {
                     .as_ref()
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0) as f32;
+                let integrate = match &self.integrate {
+                    Some(v) => Integrate::parse(v, &self.name)?,
+                    None => None,
+                };
                 Ok(InputSlot::Scalar {
                     name: self.name,
                     default,
@@ -632,6 +701,7 @@ impl DescriptorInput {
                         unit: self.unit,
                         widget: self.widget,
                         ui: self.ui,
+                        integrate,
                     },
                 })
             }
@@ -849,6 +919,7 @@ impl EffectRegistry {
     pub fn resolve_inline(&self, spec: &InlineEffectSpec) -> Result<EffectDef> {
         let pipeline_key = format!("inline:{}", short_hash(&spec.wgsl));
         let inputs = parse_inputs(spec.inputs.clone())?;
+        check_i_params(&spec.wgsl, &inputs)?;
         let bounds = Bounds::resolve(spec.bounds.as_deref(), &spec.wgsl)?;
         Ok(EffectDef {
             name: spec.name.clone().unwrap_or_else(|| pipeline_key.clone()),
@@ -912,6 +983,34 @@ fn parse_inputs(inputs: Vec<DescriptorInput>) -> Result<Vec<InputSlot>> {
     Ok(slots)
 }
 
+/// shader-memory D1: every `i_param(<n>u)` must name a scalar input that declares
+/// `integrate` (`f_param`'s numbering: the n-th scalar). A load error names the dial.
+/// Only a literal index is checked; one computed at run time reads 0 on a dial
+/// without `integrate`.
+fn check_i_params(wgsl: &str, inputs: &[InputSlot]) -> Result<()> {
+    let scalars: Vec<&InputSlot> = inputs.iter().filter(|i| matches!(i, InputSlot::Scalar { .. })).collect();
+    let mut rest = wgsl;
+    while let Some(at) = rest.find("i_param(") {
+        let before = rest[..at].chars().next_back();
+        let args = &rest[at + "i_param(".len()..];
+        rest = args;
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let arg: String = args.chars().take_while(|c| *c != ')').filter(|c| !c.is_whitespace()).collect();
+        let Ok(i) = arg.trim_end_matches('u').parse::<usize>() else { continue };
+        match scalars.get(i) {
+            Some(InputSlot::Scalar { meta, .. }) if meta.integrate.is_some() => {}
+            Some(InputSlot::Scalar { name, .. }) => bail!(
+                "i_param({i}u) reads dial {name:?}, which doesn't declare \"integrate\" in its descriptor \
+                 (add \"integrate\": true, or {{\"clock\": \"bars\"}}; or read it with f_param)"
+            ),
+            _ => bail!("i_param({i}u): the effect has only {} scalar inputs", scalars.len()),
+        }
+    }
+    Ok(())
+}
+
 fn combined_mtime(shader: &Path, descriptor: &Path) -> Option<SystemTime> {
     let m1 = fs::metadata(shader).and_then(|m| m.modified()).ok()?;
     let m2 = fs::metadata(descriptor).and_then(|m| m.modified()).ok();
@@ -933,6 +1032,7 @@ fn load_user_effect(name: &str, shader_path: &Path, descriptor_path: &Path) -> R
     } else {
         (Vec::new(), None, None)
     };
+    check_i_params(&wgsl, &inputs).with_context(|| format!("{}", descriptor_path.display()))?;
     let bounds = Bounds::resolve(declared_bounds.as_deref(), &wgsl)
         .with_context(|| format!("{}", descriptor_path.display()))?;
     Ok(EffectDef {
@@ -1076,6 +1176,43 @@ fn short_hash(s: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// D1: `integrate` parses (true, or {clock, wrap}); `i_param` on a dial without
+    /// it is a load error naming the dial.
+    #[test]
+    fn integrate_parses_and_i_param_is_checked() {
+        let spec = |inputs: Value, body: &str| InlineEffectSpec {
+            inline: true,
+            wgsl: format!("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>({body}); }}"),
+            name: None,
+            inputs: serde_json::from_value(inputs).unwrap(),
+            bounds: None,
+        };
+        let r = EffectRegistry::new(None);
+        let inputs = json!([
+            { "name": "gain", "type": "float" },
+            { "name": "speed", "type": "float", "integrate": { "clock": "bars", "wrap": 1.0 } },
+            { "name": "drift", "type": "float", "integrate": true }
+        ]);
+        let def = r.resolve_inline(&spec(inputs.clone(), "i_param(1u) + i_param( 2u ) + f_param(0u)")).unwrap();
+        let metas: Vec<Option<Integrate>> = def.inputs.iter().map(|i| match i {
+            InputSlot::Scalar { meta, .. } => meta.integrate,
+            _ => None,
+        }).collect();
+        assert_eq!(metas[0], None);
+        assert_eq!(metas[1], Some(Integrate { clock: IntegrateClock::Bars, wrap: Some(1.0) }));
+        assert_eq!(metas[2], Some(Integrate { clock: IntegrateClock::Seconds, wrap: None }));
+        assert_eq!(def.inputs[1].describe()["integrate"], json!({ "clock": "bars", "wrap": 1.0 }));
+
+        let err = r.resolve_inline(&spec(inputs.clone(), "i_param(0u)")).unwrap_err().to_string();
+        assert!(err.contains("\"gain\"") && err.contains("integrate"), "{err}");
+        let err = r.resolve_inline(&spec(inputs, "i_param(7u)")).unwrap_err().to_string();
+        assert!(err.contains("only 3 scalar"), "{err}");
+        for bad in [json!({ "clock": "beats" }), json!({ "wrap": 0 }), json!({ "period": 1 }), json!(3)] {
+            let inputs = json!([{ "name": "speed", "type": "float", "integrate": bad }]);
+            assert!(r.resolve_inline(&spec(inputs, "mask")).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn binds_tint_color() {

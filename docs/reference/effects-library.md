@@ -298,7 +298,8 @@ peak, on a machine shared with other agents.
   it gave shards, never a connected net. The Voronoi net is guaranteed connected.
 - **Time wraps at a period every rate divides** (`caustics`: 2π·64 over integer rates), so a
   long set never jumps; noise-driven drift wraps at 4096 s instead (one reshuffle an hour or so).
-  The `speed` dials multiply time, so riding one moves the phase, as in `surfaceWarp`.
+  `caustics`' `speed` is integrated (`i_param`, seconds) so a ride bends the water; the
+  wrap still holds because the integral grows like time.
 
 Not in the library because they need previous frames: Trails, Delay RGB,
 feedback looks, datamosh, slit-scan, temporal denoising. Those wait for feedback +
@@ -347,6 +348,15 @@ Light model, cost table and tested code: skill `shader-craft`
   centre on black (`dots` in `halftone`, `line_at` in `engrave`).
 - **Musical time** is `bars = state.time * state.bpm / 240` (speeds are
   "per bar"); `state.time` follows the leg transport and speed master.
+- **A `speed` dial the operator rides is integrated**, never multiplied into time:
+  descriptor `"integrate": true` (a phase in seconds) or `{"clock": "bars"}` (a phase
+  in bars, `surfaceWarp`), and the shader builds the phase on `i_param(i)`
+  (render-engine.md §2.4). `time × speed` jumps by the change × all elapsed time.
+  Keep the plain product only where hits must land on the bar grid (`surfaceWarp`'s
+  Beat): an integrated phase drifts off it after a ride.
+- **Don't gate light to the wall in an effect.** The operator's `@wall` fader does it
+  for every layer after `effect()`; call `wall_weight(uv)` only to move light onto the
+  stone.
 - **`"default": "surface"` on the `image` input** reads the pack's lit crop (else its
   dark surface) over the whole canvas with nothing in the scene; a scene `image` param
   overrides it. Such an input isn't a clip slot: deck clips get their own layer

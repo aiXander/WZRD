@@ -33,7 +33,7 @@ use crossbeam_channel::Sender;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::compositor::{resolve_effect_def, Carry, PassPlan, LAYER_MUTE, LAYER_OPACITY};
+use crate::compositor::{resolve_effect_def, Carry, PassPlan, LAYER_MUTE, LAYER_OPACITY, LAYER_WALL};
 use crate::drivers::{ClipFadeSpec, FrameContext, ParamOverrides};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot, LayerEffect};
 use crate::gpu::GpuContext;
@@ -652,7 +652,7 @@ fn expand(scene: &SceneFile, raw: &Value, registry: &EffectRegistry) -> Result<(
         for stage in &layer.stages {
             stages.push(entry(&layer.stage_as_layer(stage), &[])?);
         }
-        let mut out = entry(layer, &[LAYER_OPACITY, LAYER_MUTE])?;
+        let mut out = entry(layer, &[LAYER_OPACITY, LAYER_MUTE, LAYER_WALL])?;
         out["select"] = raw[i]["select"].clone();
         out["stages"] = Value::Array(stages);
         layers.push(out);

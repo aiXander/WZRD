@@ -164,6 +164,8 @@ additive RGBA (black = no light). Available: `state.time`, `bar_phase`, `beat_ph
 `bpm`, `resolution`, `audio_low|mid|high`, `onset_low|mid|high` (audio already scaled
 by the operator's audio master),
 `f_param(N)` (32 floats) / `c_param(N)` (4 colors) in descriptor input order,
+`i_param(N)` (∫ dial · dt for a float declaring `"integrate": true`: a phase that
+survives a ridden speed dial; skill `shader-craft`),
 `sample_mask(uv)`, `sample_image(uv)` (the clip of an `image` input, premultiplied, transparent outside its placement box), and per-region identity `region_seed()`, `region_index()`,
 `region_count()`, `region_centroid()`, `region_bbox()` — add `region_seed()` to a
 phase to desync copies across regions. Descriptor:

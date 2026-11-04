@@ -13,7 +13,7 @@ import { isDriver, layerHow, layerHue, layerTitle, prettify } from '../state/sce
 import { useStore, type EffectInput, type FeedLayer, type FeedState } from '../state/store';
 import { Fader } from '../ui/Fader';
 import { dialVisible, OptionPicker, rangeFor, sceneNumber } from './LayerParams';
-import { MuteButton, RegionGlyph } from './LayerStack';
+import { MuteButton, RegionGlyph, WALL_TITLE, WallFader } from './LayerStack';
 
 export function FeedPieces() {
   const feeds = useStore((s) => s.feeds);
@@ -75,6 +75,7 @@ function FeedLayerRow({
   const pack = useStore((s) => s.pack);
   const row = state.overrides[layer.id] ?? {};
   const opacity = row[MIX.opacity] ?? 1;
+  const wall = row[MIX.wall] ?? 0;
   const mute = (row[MIX.mute] ?? 0) > 0.5;
   const how = layerHow(layer);
   const chains = layer.stages.length > 0;
@@ -95,7 +96,7 @@ function FeedLayerRow({
         <div onClick={(e) => e.stopPropagation()}>
           <MuteButton on={mute} title="Mute this layer of the piece" onClick={() => pinFeedLayer(feed, layer.id, MIX.mute, mute ? null : 1)} />
         </div>
-        <div onClick={(e) => e.stopPropagation()}>
+        <div className="flex flex-col gap-0.5" onClick={(e) => e.stopPropagation()}>
           <Fader
             value={opacity}
             min={0}
@@ -107,6 +108,7 @@ function FeedLayerRow({
             size="sm"
             title="This layer's opacity inside the piece — double-click: 100%"
           />
+          <WallFader value={wall} title={WALL_TITLE} onChange={(v) => pinFeedLayer(feed, layer.id, MIX.wall, v <= 0.001 ? null : v)} />
         </div>
       </div>
       {open && (

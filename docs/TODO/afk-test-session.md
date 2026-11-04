@@ -77,6 +77,7 @@ point is one sitting.
 | B14 | Crowd CR6 | ≈ 5 min | a dial, fader and mute on one layer inside a playing piece work through the real shell's commands, and survive a webview reload |
 | B15 | Crowd feeds + overlay | ≈ 10 min | a piece swap through a reader holds 60 fps with no flash on the real output window, and the QR stays up and decodes through brightness 0 and KILL |
 | B16 | shader-memory Phase 1 surface effects | ≈ 4 min | `grainLight` and the ported `surfaceWarp` hold 60 fps on screen and stay under the flash cap |
+| B17 | shader-memory Phase 2 `@wall` + integrated dials | ≈ 8 min | the `@wall` fader draws in the real shell and cuts sky/slate on the output window; five layers at `@wall` 1 hold 60 fps; a ridden `speed` on `surfaceWarp` moves without a jump at 60 fps |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -330,6 +331,24 @@ vertically, the fix is in `useFileDrop.ts`.
 **Results:** _(filled by the runner)_
 
 **After the run:** record the outcome in effects-library.md's Surface paragraph, tick the gate line in shader-memory.md's Phase 1, delete this block and its runbook row.
+
+### B17 — shader-memory Phase 2: `@wall` and a ridden speed, on screen
+
+**Owner:** [shader-memory.md](shader-memory.md) Phase 2 (W1, D1), [../reference/operator-ui.md](../reference/operator-ui.md) (mixer). **Duration:** ≈ 8 min.
+
+**Preconditions:** `projects/kasbah_test2` (its scene has five layers, one of them `gen_4167a260` = `surfaceWarp`; sky over the kasbah fills the top third), release build of `render-core`, `wzrd-app` deps installed.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    cd wzrd-app && WZRD_SCENE=$PWD/../projects/kasbah_test2/scene.json WZRD_OUTPUT=window pnpm tauri dev
+
+Then, with the output window in front: (1) screenshot the output window; over a raw WS on :9123 send `param.set {layer, param: "@wall", value: 1, leg: "live"}` for every layer of the live scene, wait 1 s, screenshot again. (2) `perf` frame-interval p95 over 10 s in that state (`scripts/fx_gate.py`'s helpers). (3) Set `@wall` back to null on every layer. Over 2 s, send `param.set {layer: "gen_4167a260", param: "speed", value}` at 30 Hz, ramping 0 → 2 → 0. Record that at 60 fps (fx_gate's capture) and run `check_frames` on it. (4) Through `POST /cmd/webview_eval` on the debug port, switch to Live (⌘2) and the Layers tab, then take a webview screenshot.
+
+**Pass criteria:** (1) at `@wall` 1 the sky and window voids are dark and the mud wall keeps its light (compare the two screenshots). (2) interval p95 ≤ 17.5 ms, 0 dropped. (3) `check_frames` flash pass; by eye, no frame where the warp snaps to a new pose. (4) each layer row shows a slim `wall` fader under its opacity fader, at the same row height as before.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** tick the on-screen line in shader-memory.md's Phase 2, record anything surprising in render-engine.md §2.4 (`@wall`, integrated dials), delete this block and its runbook row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

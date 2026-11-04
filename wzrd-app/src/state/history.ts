@@ -293,6 +293,7 @@ function pinLabel(pins: Map<string, PinChange>): string {
   const t = title(c.layer);
   if (c.param === '@mute') return c.after != null ? `Muted ${t}` : `Unmuted ${t}`;
   if (c.param === '@opacity') return `${t}: opacity → ${Math.round((c.after ?? 1) * 100)}%`;
+  if (c.param === '@wall') return c.after == null ? `${t}: wall off` : `${t}: wall → ${Math.round(c.after * 100)}%`;
   return `${t}: ${prettify(c.param)} ${c.after == null ? 'released' : `→ ${Number(c.after.toFixed(3))}`}`;
 }
 

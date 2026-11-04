@@ -43,7 +43,8 @@ export type FaderProps = {
   /** CSS colour for the fill (e.g. `rgb(var(--deck))`). */
   color?: string;
   orientation?: 'h' | 'v';
-  size?: 'sm' | 'md' | 'lg';
+  /** `xs` is the slim second bar of a mixer row (the layer stack's wall fader). */
+  size?: 'xs' | 'sm' | 'md' | 'lg';
   step?: number;
   disabled?: boolean;
   /** Draw from 0 instead of `min` when the range straddles zero. */
@@ -247,7 +248,8 @@ export function Fader({
     );
   }
 
-  const h = size === 'sm' ? 'h-[20px]' : size === 'lg' ? 'h-[34px]' : 'h-[26px]';
+  const h = size === 'xs' ? 'h-[14px]' : size === 'sm' ? 'h-[20px]' : size === 'lg' ? 'h-[34px]' : 'h-[26px]';
+  const text = size === 'xs' ? 'text-[9px]' : size === 'sm' ? 'text-[10px]' : 'text-[11px]';
   return (
     <div
       {...common}
@@ -293,8 +295,8 @@ export function Fader({
         />
       )}
       <div className="absolute inset-0 flex items-center justify-between px-2 pointer-events-none gap-2">
-        <span className={'truncate ' + (size === 'sm' ? 'text-[10px]' : 'text-[11px]') + ' text-fg2'}>{label}</span>
-        <span className={'num shrink-0 ' + (size === 'sm' ? 'text-[10px]' : 'text-[11px]') + (active ? ' text-fg' : ' text-fg2')}>
+        <span className={'truncate ' + text + ' text-fg2'}>{label}</span>
+        <span className={'num shrink-0 ' + text + (active ? ' text-fg' : ' text-fg2')}>
           {fmt(shown)}
         </span>
       </div>

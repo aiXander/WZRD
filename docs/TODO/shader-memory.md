@@ -1,8 +1,9 @@
 # Shader inputs: surface maps, bakes, memory
 
 > **Status: agreed with Xander (grilled 2026-11-04, reviewed and amended the same day).
-> Phase 1 (surface reads) landed 2026-11-04 with two gate items open ([Phase 1](#phase-1--surface-reads-s1--s1b-landed));
-> Phases 2–4 not started. Built in four phases, in order** ([Phases](#phases)): each phase lands, passes its own
+> Phase 1 (surface reads) landed 2026-11-04 with gate items open ([Phase 1](#phase-1--surface-reads-s1--s1b-landed));
+> Phase 2 (`@wall` + integrated dials) landed 2026-11-04, one on-screen item open ([Phase 2](#phase-2--wall-gate--integrated-dials-w1--d1-landed));
+> Phases 3–4 not started. Built in four phases, in order** ([Phases](#phases)): each phase lands, passes its own
 > gate and gets its doc pass before the next one starts. Inside a phase, packages run as parallel
 > lanes: **ENG** render-core, **PY** `wzrd/` + `wzrd_mcp/`, **FX** library effects + skills,
 > **APP** wzrd-app. Decision ids (S*, W1, D1, K*, P*) are stable: code comments and other docs cite
@@ -60,7 +61,7 @@ displaced uvs).
 | Phase | Packages | Lanes | Needs | Done when |
 |---|---|---|---|---|
 | **1 — Surface reads** (landed) | **S1** surface maps (engine bundle, conditioning loader, region SDF, accessors, the catalog file + folder index); **S1b** surface effects (`surfaceWarp` port, `grainLight`, skill section) | ENG + PY, then FX | — | [Phase 1](#phase-1--surface-reads-s1--s1b-landed) (two items open) |
-| **2 — Wall gate + integrated dials** | **W1** the `@wall` layer override; **D1** integrated dials (`i_param`) | ENG + APP; ENG + FX | W1: Phase 1. D1: nothing | [Phase 2 gate](#phase-2-gate) |
+| **2 — Wall gate + integrated dials** (landed) | **W1** the `@wall` layer override; **D1** integrated dials (`i_param`) | ENG + APP; ENG + FX | W1: Phase 1. D1: nothing | [Phase 2](#phase-2--wall-gate--integrated-dials-w1--d1-landed) (one item open) |
 | **3 — Memory** | **M1** memory core (`update`, `sample_feedback`, `state.dt`, clear rules, the film verdict); **M1b** `lightTrails`, `echo`, `inkBleed`; **M1c** the Clear memory button | ENG, then FX + APP | Phase 1 (for `inkBleed` only) | [Phase 3 gate](#phase-3-gate) |
 | **4 — Bakes, slots, sim steps** | **P1** `fn prepare`; **M2** slots (`fn tick`); **M3** steps + scale. Each with one first-user effect | ENG, then FX | Phases 1 + 3 | [Phase 4 gate](#phase-4-gate) |
 | deferred | compute passes, read-write storage, atomics, agents/particles | — | a piece that needs them | — |
@@ -137,7 +138,8 @@ Keep `layer_params_layout_matches_wgsl` green at every step; Phase 1 adds the sa
 | `FrameState` | one `vec4<u32>` | 1 | conditioning present bits (bit = catalog index), dark photo bound, spare |
 | `FrameState` | one `vec4<f32>` | 1 | `wall_luma`, `albedo_max`, `reflectance_contrast`, spare (for `surface_albedo`) |
 | `LayerParams` | `sdf: vec4<f32>` | 1 | (SDF slice, 1 / deepest inside distance, spare, spare) (S4) |
-| `LayerParams` | `wall: f32` | 2 | folded from the `@wall` override as `opacity` is from `@opacity` (W1) |
+| `LayerParams` | `wall: f32` (+ 12 bytes pad) | 2 | folded from the `@wall` override as `opacity` is from `@opacity` (W1) |
+| `LayerParams` | `params_i: array<vec4<f32>, 8>` | 2 | `i_param`'s integrals, parallel to `params_f` (D1). LayerParams is now 480 bytes; the uniform stride stays 512, so Phase 3's two vec4s still fit |
 | `FrameState` | `dt` | 3 | takes `_pad1` (K8) |
 | `LayerParams` | `layer_box: vec4<f32>` | 3 | the uv rect the layer's memory (and Phase 4's bake) covers: the union of its regions' boxes + 1-texel pad (K4) |
 | `LayerParams` | `memory_meta: vec4<u32>` | 3 | (feedback age, slots age (Phase 4), flags, scale code (Phase 4)) |
@@ -166,7 +168,7 @@ fails to load with a message naming it. None collides with any shader in the tre
 |---|---|---|---|---|
 | Surface bake + map load + SDF | 1 | once per pack / map set / new target shape; decode, bake and distance transforms on a worker like edge fades, landing one texture layer per frame | — | bench `surface-bake` (no GPU pass: the bake is CPU, S1) |
 | `surface_*` / `conditioning` / `region_*` read | 1 | per tap | priced like a `sample_image` tap; `blur > 0` = 4 taps | inside the effect's ms; bench `surface-reads` |
-| `@wall` gate | 2 | per pixel, only when `@wall` > 0 | ~8 taps | bench `surface-reads` |
+| `@wall` gate | 2 | per pixel, only when `@wall` > 0 | ~8 taps | bench `surface-reads-wall` |
 | `update` | 3 | `steps` / frame over the box | `steps × scale² ≤ 1` (K7) | GPU pass `memory`; benches `memory-trails`, `memory-canvas` |
 | `prepare` | 4 | once per P3 key, ≤ 2 ms per frame | ≤ 1 s total | `prepare_ms` + tile count; GPU pass `prepare`; bench `prepare-tiles` |
 | `tick` | 4 | 64 invocations / frame | fixed | GPU pass `slots`; bench `slots` |
@@ -212,57 +214,20 @@ later phases cite them:
 - **S6** a new map is a catalog entry (+ a function), or a pack file the bundle bake
   reads if it needs float precision.
 
-## Decisions: wall gate + integrated dials (W1, D1) — Phase 2
+## Decisions: wall gate + integrated dials (W1, D1) — Phase 2, landed
 
-- **W1 — The `@wall` layer override.** Agreed with Xander, 2026-11-04 (a per-effect dial that
-  day, amended to a layer override the same day): every layer gains an operator override `@wall`,
-  0..1, default 0. At 0 the layer is exactly as today; at 1 its light lands only where the wall
-  returns it (pale stone yes; sky, glass, voids, dark slate, gravel no). Motivation: a 16:9 canvas
-  over a facade includes sky and ground that canvas-wide generators light for nobody.
-  - **One definition, in the prelude:** `wall_weight(uv) -> f32` = `surface_coverage(uv, b)` ×
-    a smoothstep on `luma(surface_albedo(uv, b))` at a small material-scale blur `b`. It is a soft
-    material gate, not a multiply by albedo: the wall already multiplies the light by albedo
-    physically, and doing it again would print the wall's texture into the light twice.
-    Thresholds and `b` are tuned once on `fey` and `kasbah_test2`, never per effect, and live as
-    prelude constants.
-  - **Applied by the engine, never by shaders:** `fs_main` returns
-    `_layer_fade(effect(uv, mask)) * layer.opacity * g`, where `g` is 1 when `layer.wall == 0`
-    and `mix(1.0, wall_weight(uv), layer.wall)` otherwise. **The branch is required, not
-    style:** it is uniform (one value per draw), so at 0 no taps run and the output is
-    bit-identical for every shader (library, show, prototype, inline and built-in) with no shader
-    edit; a bare `mix` would pay ~8 taps on every pixel of every layer for nothing. A chain
-    applies it once, at the layer's own effect; stages are untouched. `wall_weight` stays callable
-    from a shader that wants the weight inside (to move light onto the stone instead of cutting
-    it).
-  - **Operator side:** `@wall` joins `@opacity` / `@mute` / `@solo` (`compositor.rs`'s
-    `LAYER_*` constants) in the layer mixer and the per-layer overrides in `scene.json`, written
-    through `src/state/actions.ts` like them; `promote` carries it with the layer's tuning. One
-    control per layer, so the future MIDI map (on hold) binds it once.
-  - Rejected: a `wall` dial on every library effect (43 shader + descriptor edits, a judged still
-    each, an on-screen block, every edited shader tied to the new prelude), when the agreed
-    definition is a post-multiply the engine applies itself.
-- **D1 — Integrated dials.** A scalar input may declare `"integrate": true` or
-  `"integrate": { "clock": "seconds" | "bars", "wrap": 1.0 }`. **`f_param(i)` keeps returning
-  the dial's value**; the integral comes through a new accessor **`i_param(i)`** = ∫ value ·
-  d(clock), accumulated in f64 on the CPU per (leg, layer, param), from the final per-frame value
-  (after drivers and modulation). An effect often needs both: `surfaceWarp` reads `speed` live in
-  its Audio and Manual modes and runs its Loop on the phase. `clock` is `seconds` (transport time,
-  speed master applied; the default) or `bars` (transport beats ÷ 4, so a tempo change bends the
-  integral the way it bends `bar_phase`): a shader whose phase is `bars × speed` integrates in
-  bars, one whose phase is `time × speed` in seconds, and the shader never converts after the
-  fact (bpm may have moved meanwhile). `wrap` is the period the shader is periodic in (1 for
-  cycles, 6.2832 for radians); without one the same precision rule as `state.time`. Carried by
-  `Carry::Replace`, copied at TAKE with the clock. `i_param` on a dial without `integrate` is a
-  load error naming the dial. **Offscreen tools** (`--still`, the probe, `--bench`) step frames
-  where they already do and otherwise use the closed form, value × clock(t): a scene file's dials
-  are constant, so both agree.
-  **Accepted consequence:** an integrated phase drifts off the bar grid after a ride (it is
-  ∫ speed, not bars × speed), so a mode that must hit the grid (`surfaceWarp`'s Beat: a hit per
-  bar) stays on the plain product and keeps its jump on a speed change; Loop and Auto modes
-  integrate. This retires skill `shader-craft`'s "Time × anything live jumps" trap for the common
-  case; slots (M2) stay for real state.
-  **Users:** `caustics` (`speed`, phase `time × speed`: seconds) and `surfaceWarp` (`speed` in
-  Loop / Auto: bars). Not `noisePath`: it has no `speed` dial, and its `cycle` divides the beat
+The contract as built is [render-engine.md](../reference/render-engine.md) §2.4 (`fs_main`
+order, `wall_weight`, integrated dials) and §2.5 (the mixer); conventions in
+[effects-library.md](../reference/effects-library.md). Ids kept because later phases cite them:
+
+- **W1** every layer has an operator override `@wall` (0..1, default 0), applied by the engine
+  after `effect()` behind a uniform branch, so 0 costs nothing and is bit-identical for every
+  shader; one soft material gate `wall_weight` in the prelude, tuned once, never per effect.
+  Rejected: a `wall` dial on every library effect.
+- **D1** a float input may declare `integrate` (clock `seconds` | `bars`, optional `wrap`);
+  `i_param(i)` reads ∫ value · d(clock), `f_param(i)` still reads the dial. Accepted
+  consequence: an integrated phase drifts off the bar grid after a ride, so grid-locked modes
+  (`surfaceWarp`'s Beat) keep the plain product. Not `noisePath`: its `cycle` divides the beat
   count, which ∫ value can't express.
 
 ## Decisions: memory (K1–K11, K14, K15) — Phase 3
@@ -453,40 +418,37 @@ instead of dropping them (a `maps.json` rewrite right after a scene save was los
 
 Done — see [render-engine.md](../reference/render-engine.md) §2.4 "Surface reads".
 
-## Phase 2 — Wall gate + integrated dials (W1 + D1)
+## Phase 2 — Wall gate + integrated dials (W1 + D1): landed
 
-**Goal:** the operator can confine any layer's light to the wall with one fader, and a speed
-knob can be ridden live without the picture jumping.
+**Open:**
+- [ ] **On screen:** the `@wall` fader in the real shell, `@wall` 1 on the output window, five
+  layers at `@wall` 1 at 60 fps, a ridden `speed` at 60 fps. AFK runbook block B17
+  ([afk-test-session.md](afk-test-session.md)). Then judge `@wall` on a real wall: the
+  thresholds were tuned on photos.
 
-### W1 (ENG + APP)
+**Gate results:** `@wall` 0 byte-identical to before on all 46 library effects (bare and with
+`fey`'s surface; `fx_still` vs the HEAD shaders). `@wall` 1 judged on `fey` + `kasbah_test2`:
+slate roof, foliage, glass, sky and window voids close; pale stone, brick and mud stay; pale
+gravel stays (it does return light). Perf on a quiet GPU: `surface-reads-wall` 1.54 ms vs
+`surface-reads` 1.49 (GPU p95, baselined), quick check PASS. Ride (`--still`, one bar,
+speed 0 → max → 0): largest frame step 0.98× (`surfaceWarp`) and 0.84× (`caustics`) of the dial
+held at max, against 2.19× / 1.49× for the old `time × speed`; `check_frames` flash pass.
+`f_param` of an integrated dial reads the dial and a bpm change leaves a bars integral
+continuous (unit tests below). `cargo test --release` green.
 
-- ENG: `wall_weight` in the prelude, constants tuned on `fey` + `kasbah_test2`; `LayerParams.wall`
-  folded from `@wall`; `fs_main`'s uniform branch (W1); `@wall` accepted wherever `@opacity` is
-  (`param.set`, scene overrides, feeds).
-- APP: `@wall` in the layer mixer beside `@opacity`, through `src/state/actions.ts`; saved with
-  the per-layer overrides; carried by `promote`.
-- `fx_still.py` gains an override flag so stills can be made at `@wall` 1.
+**Shipped:** prelude `wall_weight` + `_WALL_*` constants, `LayerParams.wall` + `params_i`,
+`fs_main`'s uniform branch (`effect_main.wgsl`); `compositor.rs` `LAYER_WALL` / `layer_wall`
+and `Integrator` (carried by Replace and Mirror); `effects.rs` `Integrate` +
+`check_i_params`; feeds accept `@wall`; tests `layer_wall_defaults_off_and_clamps`,
+`integrated_dial_rides_smoothly_and_carries`, `bars_integral_survives_a_bpm_change`,
+`integrate_parses_and_i_param_is_checked`; bench scenario `surface-reads-wall`. APP:
+`MIX.wall`, `setWall`, `WallFader` in `LayerStack` + `FeedPieces`, undo label.
+`scripts/fx_still.py --wall` (+ `fx_video.py`) and the closed-form `i_param`. FX: `caustics`
+`speed` (seconds) and `surfaceWarp` `speed` (bars; Beat keeps the product) on `i_param`;
+skills `shader-craft` (trap + `wall_weight`) and `live-engine`; the MCP descriptor schema
+lists `integrate`.
 
-### D1 (ENG + FX)
-
-- ENG: descriptor `integrate`, the per (leg, layer, param) f64 accumulator, `i_param`, the
-  `clock`, `Carry::Replace` + TAKE copy, the load error, the offscreen closed form (D1).
-- FX: `caustics` `speed` (seconds) and `surfaceWarp` Loop / Auto `speed` (bars) switched to
-  `i_param`; skill `shader-craft`'s "Time × anything live jumps" trap now points at `integrate`.
-
-### Phase 2 gate
-
-- `@wall` 0: stills byte-identical to before on every library effect (`fx_still.py`).
-- `@wall` 1 on both shows judged side by side: sky, glass and dark slate drop out, pale stone
-  keeps its light.
-- `surface-reads` with one layer at `@wall` 1 within noise.
-- Riding `speed` 0 → max → 0 over a bar moves the picture smoothly (`check_frames` shows no
-  frame-to-frame jump above the unridden baseline); `f_param` of an integrated dial still reads
-  the dial; a bpm change mid-ride leaves a bars-clock phase continuous.
-- Perf quick check green.
-- **Doc pass:** `@wall` into [operator-ui.md](../reference/operator-ui.md) (mixer) and
-  render-engine.md §2.4 (`fs_main` order); `integrate` / `i_param` into §2.4 and
-  effects-library.md's conventions.
+Done — see [render-engine.md](../reference/render-engine.md) §2.4.
 
 ## Phase 3 — Memory (M1 + M1b + M1c)
 

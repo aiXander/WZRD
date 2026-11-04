@@ -71,6 +71,12 @@ struct LayerParams {
     // The pass's shape in `sdf_atlas` (S4): (slice, 1 / its deepest inside distance,
     // landed 0|1, spare). Until it lands `region_sdf` reads deep inside.
     sdf: vec4<f32>,
+    // The `@wall` override (0..1, W1): how far `fs_main` confines the layer's light
+    // to `wall_weight`. 0 on stages and by default.
+    wall: f32,
+    // Integrated dials (D1), parallel to `params_f`: ∫ value · d(clock) for a dial
+    // whose descriptor declares `integrate`, 0 for any other. Read with `i_param`.
+    params_i: array<vec4<f32>, 8>,
 };
 
 @group(0) @binding(0) var mask_atlas: texture_2d_array<f32>;
@@ -96,6 +102,21 @@ struct LayerParams {
 // vec4 lanes by hand.
 fn f_param(i: u32) -> f32 {
     let v = layer.params_f[i >> 2u];
+    let lane = i & 3u;
+    if (lane == 0u) { return v.x; }
+    if (lane == 1u) { return v.y; }
+    if (lane == 2u) { return v.z; }
+    return v.w;
+}
+
+// An integrated dial (descriptor `"integrate"`, shader-memory D1): ∫ value · d(clock),
+// accumulated by the engine from the dial's final per-frame value, so a phase built on
+// it moves smoothly while the dial is ridden (`time × speed` jumps instead). The
+// clock is transport seconds or bars (`"clock"`); with `"wrap"` it arrives modulo
+// that period. `f_param(i)` still reads the dial itself. Calling it on a dial without
+// `integrate` is a load error.
+fn i_param(i: u32) -> f32 {
+    let v = layer.params_i[i >> 2u];
     let lane = i & 3u;
     if (lane == 0u) { return v.x; }
     if (lane == 1u) { return v.y; }
@@ -393,6 +414,27 @@ fn surface_coverage(uv: vec2<f32>, blur: f32) -> f32 {
         return 1.0;
     }
     return _sr_read(conditioning_tex, uv, i32(MAP_SURFACE_MASK), blur).r;
+}
+
+// Where the wall returns light, 0..1: 1 on pale stone and typical lit wall, 0 on sky,
+// voids, glass and dark slate. A soft material gate, not albedo itself: the wall
+// already multiplies the light by its albedo, so multiplying again would print the
+// wall's texture into the light twice. `fs_main` applies it for the `@wall` override
+// (W1); call it to move light onto the stone instead of cutting it. ~8 taps (two
+// blurred reads). 1 everywhere until the wall bundle has loaded.
+// The constants are tuned once on real shows (`fey`, `kasbah_test2`), never per effect.
+// Tuned 2026-11-04: dark slate, foliage, glass and sky close; mud, brick and pale
+// stone stay open (pale gravel too: it does return light).
+const _WALL_BLUR: f32 = 0.01;    // canvas heights (~8 px, one mip level): steps over mortar, tiles, grain
+const _WALL_LO: f32 = 0.34;      // albedo luma at which the gate starts to open
+const _WALL_HI: f32 = 0.66;      // … and is fully open (a typical lit patch is ~1)
+
+fn wall_weight(uv: vec2<f32>) -> f32 {
+    if (state.surface_flags.z == 0u) {
+        return 1.0;
+    }
+    let a = dot(surface_albedo(uv, _WALL_BLUR), vec3<f32>(0.2126, 0.7152, 0.0722));
+    return surface_coverage(uv, _WALL_BLUR) * smoothstep(_WALL_LO, _WALL_HI, a);
 }
 
 // Signed distance to this pass's shape edge in canvas heights: + inside, − outside.

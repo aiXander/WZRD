@@ -151,16 +151,19 @@ fn pick3(i: i32, a: f32, b: f32, c: f32) -> f32 {
     return c;
 }
 
-fn play_signal(mode: i32, speed: f32, band: i32, decay: f32) -> Play {
+// `ride` = ∫ speed d(bars) (descriptor `integrate`, clock bars): the phase every
+// free-running mode is built on, so riding `speed` bends the motion instead of
+// jumping it. Beat stays on `bars × speed` to land its hits on the grid.
+fn play_signal(mode: i32, speed: f32, ride: f32, band: i32, decay: f32) -> Play {
     let bars = state.time * state.bpm / 240.0;
     let level = pick3(band, state.audio_low, state.audio_mid, state.audio_high);
     let onset = pick3(band, state.onset_low, state.onset_mid, state.onset_high);
     var out = Play(0.0, 1.0, 1.0, 0.0, false);
-    let loop_phi = TAU * bars * speed;
+    let loop_phi = TAU * ride;
     switch mode {
         // Auto: free-running and irregular, the tempo wanders and the depth swells.
         case 0 {
-            let t = bars * speed;
+            let t = ride;
             out.phi = loop_phi + 1.6 * noise1(t * 0.31);
             out.env = 0.65 + 0.35 * noise1(t * 0.53 + 9.0);
             out.pose = noise1(t * 1.1 + 23.0);
@@ -413,7 +416,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let smooth_r = f_param(22u);
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
-    let pl = play_signal(mode, speed, band, decay);
+    let pl = play_signal(mode, speed, i_param(9u), band, decay);
 
     // The frame the warp lives in: the canvas when several regions move as one
     // surface (so the field runs continuously across their borders), else its region.

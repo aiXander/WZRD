@@ -652,7 +652,7 @@ Rules an edit must keep:
 | `perf.setTrigger {ms}` | inline | §2.9 — spike-capture threshold in ms of frame interval, (0, 10000]; default 2× budget = 33.3. Runtime-only. Returns `{ok, trigger_ms}`. |
 | `param.set {name, value, leg?}` | **inline** | Writes the target leg's `SliderBank` (§2.6 — `leg` default `"design"`; the UI passes the room's leg); bound `ui.slider` params update next frame. **No rebuild, no disk write — this is the live knob path.** |
 | `param.set {layer, param, value, leg?}` | **inline** | §5.5 override form — pins any *scalar* param on a layer (const or driver output alike) in the target leg's override table; `value: null` clears. Same zero-rebuild property; survives plan rebuilds as long as a scalar param with that name exists (the carry-forward rule). |
-| `param.set {feed, layer, param, value}` | **inline** | §2.11. One layer inside the piece playing on a feed: a scalar (a stage's too, by its id), or `@opacity` / `@mute` on a layer. `value: null` clears. No leg, no sidecar. An unknown feed, layer or dial, or a feed with nothing playing, is an error. |
+| `param.set {feed, layer, param, value}` | **inline** | §2.11. One layer inside the piece playing on a feed: a scalar (a stage's too, by its id), or `@opacity` / `@mute` / `@wall` on a layer. `value: null` clears. No leg, no sidecar. An unknown feed, layer or dial, or a feed with nothing playing, is an error. |
 | `param.list {leg?}` | inline | `{ sliders, overrides, leg }` — the target leg's knob values + override table (design default). |
 | `clip.transport {layer, leg?, pause?, seek?}` | queued | Pause / resume / seek the clip one layer plays on one leg (`leg` omitted = live), then report `{position_s, duration_s, fps, frames, rate, paused, in, out, bounce}`; no `pause`/`seek` = just read (the panel polls it at ~12 Hz while showing a clip). `pause` applies before `seek` (clip seconds, clamped into the trim). Runtime only, never in scene.json: `LayerImage::paused` freezes the raw playhead, and a rebuild or TAKE carries it with the position; binding another file drops it. A seek sets `LayerImage::seeking`, which keeps the old frame bound until the decoder lands, so a scrub never blinks the clip transparent. Errors when the layer plays no clip there (a still, a feed, missing). |
 | `transport.set {bpm?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
@@ -694,9 +694,33 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 User code implements `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>`
 (premultiplied RGBA, additive) with access to `state.*` (time, bar/beat
 phase, bpm, audio bands/onsets, resolution), `f_param(N)` / `c_param(N)`
-(32 scalar + 4 colour slots), and `sample_mask(uv)`. `fs_main` multiplies the
-effect's output by `layer.opacity` (the operator layer fader, §2.5) — user
-code never has to honour it. The engine composes
+(32 scalar + 4 colour slots), and `sample_mask(uv)`. `fs_main` returns
+`_layer_fade(effect(uv, mask)) × layer.opacity`, then, only when `layer.wall` > 0,
+× `mix(1, wall_weight(uv), layer.wall)` (the operator's fader and `@wall`
+override, §2.5): user code never honours either. **The `@wall` branch is uniform
+and load-bearing:** at 0 no surface tap runs and every shader's output is
+bit-identical to a layer without the override; a bare `mix` would add ~8 taps to
+every pixel of every layer. Stages never get it (a chain gates once, at the
+layer's own effect). `wall_weight` is a soft material gate (coverage ×
+smoothstep on the albedo's luma at one mip level), not albedo itself, because the
+wall already multiplies the light by its albedo. Its constants (`_WALL_*` in the
+prelude) were tuned once on two real shows and are never per effect; retune them
+with stills from `scripts/fx_still.py … --show projects/<show> --wall 1`.
+**Integrated dials:** a float input with `"integrate": true` or `{"clock":
+"seconds" | "bars", "wrap": p}` also gets `i_param(N)` = ∫ value · d(clock),
+accumulated in f64 per layer and dial on the CPU (`compositor.rs::Integrator`)
+from the final per-frame value (drivers + pins), every tick whether drawn or not,
+sent modulo `wrap` (`LayerParams.params_i`). The first tick starts it at the
+closed form value × clock, so offscreen paths (`--still`, `--bench`, `fx_still`)
+and a shader switched over from `time × speed` agree; a rebuild
+(`Carry::Replace`) and the other leg (`Carry::Mirror`: pull, the rebuild after
+TAKE) carry it; promote hands live the plan itself. `bars` = transport beats ÷ 4,
+so `set_bpm` keeps it continuous and a downbeat resync moves it like
+`bar_phase`. `i_param(<literal>)` on a dial without `integrate` is a load error
+naming the dial (`effects.rs::check_i_params`). Pinned by
+`integrated_dial_rides_smoothly_and_carries` and
+`bars_integral_survives_a_bpm_change`. The probe leaves integrals at 0: it
+prices cost, which the phase doesn't change. The engine composes
 the catalog's `MAP_*` constants + `shaders/effect_prelude.wgsl` +
 `shaders/wall_model.wgsl` + body + `shaders/effect_main.wgsl`
 (`gpu.rs::compose_shader`) and naga-validates before pipeline creation; a bad save
@@ -982,7 +1006,10 @@ and every scene played from that directory shares the physical setup):
   draw. Riding the override table makes them per leg, zero-rebuild,
   sidecar-persisted and promote/pull-copied with no new RPC. The `@` prefix
   can't collide with a WGSL input name. This is the runtime half of roadmap
-  §5.7 (scene.json has no per-layer mixer block yet).
+  §5.7 (scene.json has no per-layer mixer block yet). **`@wall`** (0–1,
+  default 0, `layer_wall`) rides the same table into `LayerParams.wall` and
+  confines the layer's light to where the wall returns it (§2.4); feeds accept
+  it beside `@opacity` / `@mute`.
 - The eventual "show file" (playlist + scenes + session) composes these;
   don't build the umbrella before the §5.6 auto-pilot playlist exists.
 

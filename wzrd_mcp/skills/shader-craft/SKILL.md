@@ -104,10 +104,15 @@ as contours rather than brightness, or use a band index or orbit value as colour
   Animate a warp phase, a z-slice (`vec3(xy, t)` through a gyroid), or
   counter-rotating layers. The surface itself never moves: no global shake.
 - **Time × anything live jumps.** Phase is `time * rate`, so changing `rate` jumps
-  by its change × all elapsed time: an hour in, +0.01 moves 36 radians. That holds
-  for `time * audio` and for a `speed` dial alike. Use a fixed rate and leave speed
-  to the operator's speed master, which bends `state.time` smoothly; have audio
-  offset a phase instead.
+  by its change × all elapsed time: an hour in, +0.01 moves 36 radians. For a
+  `speed` dial, declare `"integrate": true` on it and build the phase on
+  `i_param(i)` (∫ speed dt, kept by the engine) instead of `state.time * f_param(i)`:
+  a ride then bends the motion. A phase written in bars (`bars * speed`) takes
+  `"integrate": {"clock": "bars"}`; add `"wrap": 1.0` (or 6.2832) when the shader
+  is periodic in that. `f_param(i)` still reads the dial. Keep the plain product
+  only where the motion must land on the bar grid (a hit per bar): an integrated
+  phase drifts off it after a ride. `time * audio` still jumps: have audio offset a
+  phase instead.
 - **Kicks travel.** Rather than flashing the whole region, launch a ring from
   `region_centroid()` with `state.beat_phase` as its radius and `state.onset_low`
   as its strength. It reads as far more musical and keeps the room's flash count down.
@@ -167,12 +172,17 @@ reads `surface_lit` itself).
 | `surface_flow(uv, blur)` | `(dir.xy, coherence, edge)`: the way the wall's lines run; `uv + f.xy * d` moves d canvas heights along them. Sign is arbitrary. Read with a blur (one pixel always has a direction) |
 | `surface_normal(uv, blur)` | x right, **y up**, z to the viewer; (0,0,1) off the surface or without one |
 | `surface_coverage(uv, blur)` | 1 surface, 0 sky and voids; 1 when unknown |
+| `wall_weight(uv)` | 0..1, where the wall returns light: pale stone, brick, mud 1; sky, glass, dark slate, foliage 0. About 8 taps; 1 until the wall bundle loads |
 | `conditioning(MAP_X, uv, blur)` | a map's stored values, 0 when the show lacks it (`conditioning_bound(MAP_X)`) |
 | `region_sdf(uv)` / `region_inset(uv)` | signed distance to this shape's edge in canvas heights (+ inside) / 0 at the edge → 1 deepest. A merged layer's shape is its whole target |
 
 What to use them for:
 
-- **Weight light by `surface_albedo`** so it lands where it reads (`smoothstep(0.1, 0.7, luma(albedo))` as a gate, not a multiply: the wall already multiplies by its albedo).
+- **Don't build your own "only on the wall" gate.** Every layer has the operator's
+  `@wall` fader, which multiplies your output by `wall_weight` after `effect()`; it
+  costs nothing at 0. Call `wall_weight(uv)` yourself only to *move* light onto the
+  stone (pull a glow toward it, start growth there), and never multiply by
+  `surface_albedo`: the wall already does that.
 - **Follow `surface_flow` instead of scrolling**: streaks, ink and sweeps that run along mortar and carvings instead of across them.
 - **Draw on the wall's own lines** with `MAP_LINEART_XDOG` / `MAP_EDGES_CANNY`, never a Sobel of the photo.
 - **Insets, rims and outlines from `region_sdf`**, not a ring of `sample_mask` taps.
@@ -202,7 +212,8 @@ like `sample_mask`); `region_inset` doesn't. If you read `region_sdf` only at th
 pixel's own `uv` and scale by `mask` (an inner rim, an inset), declare `"bounds":
 "region"` in the descriptor: five canvas-bound regions shade the frame five times. Moving along a normal in uv is
 `uv + vec2(n.x, -n.y) * k` (uv.y runs down). The prelude reserves every name above,
-`MAP_*` and the wall model's `wall_*`: an effect defining one fails to compile.
+`MAP_*`, the wall model's `wall_*` (`wall_weight` included) and `i_param`: an effect
+defining one fails to compile.
 Recipes: `references/cookbook.md`, "Reading the wall".
 
 ## Staying fast

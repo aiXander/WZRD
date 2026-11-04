@@ -7,18 +7,18 @@
   "driver": "",
   "git": {
    "dirty": true,
-   "sha": "246297dd2242"
+   "sha": "2f236ce06c8d"
   },
   "os": "macos",
   "profile": "release",
   "hostname": "Xanders-MBP"
  },
- "updated": "2026-11-04T16:11:18",
+ "updated": "2026-11-04T16:31:31",
  "git": {
-  "sha": "246297dd2242",
+  "sha": "2f236ce06c8d",
   "dirty": true
  },
- "reason": "shader-memory Phase 1: surface reads scenarios (reads bench region-bounded like its control; one-mip-level blur read)",
+ "reason": "shader-memory Phase 2 W1: new scenario, surface-reads with one layer at @wall 1 (fs_main's wall_weight gate)",
  "scenarios": {
   "clips-7": {
    "actions.errors": 0,
@@ -771,6 +771,39 @@
    "knob→submit": null,
    "monitor": 0.0,
    "resources.growth": 0,
+   "stale": 0
+  },
+  "surface-reads-wall": {
+   "actions.errors": 0,
+   "composite_hz.design": 0.0,
+   "composite_hz.live": 669.0935,
+   "cpu.acquire": 2.721,
+   "cpu.encode": 0.052,
+   "cpu.host": 0.0,
+   "cpu.inbound.cmds": 0.0,
+   "cpu.inbound.misc": 0.0,
+   "cpu.inbound.probe": 0.0,
+   "cpu.inbound.watch": 0.0,
+   "cpu.pace": 0.0,
+   "cpu.present": 0.0,
+   "cpu.preview.jpeg": 0.0,
+   "cpu.preview.present": 0.0,
+   "cpu.submit": 0.031,
+   "cpu.telemetry": 0.0,
+   "cpu.tick.design": 0.0,
+   "cpu.tick.feeds": 0.0,
+   "cpu.tick.live": 0.036,
+   "cpu.work": 0.107,
+   "decode": null,
+   "fps": 669.1,
+   "frame.max": 0.796,
+   "gpu.composite.live": 1.386,
+   "gpu.final": 0.158,
+   "gpu.total": 1.544,
+   "knob→submit": null,
+   "monitor": 0.0,
+   "resources.growth": 0,
+   "rpc.param.set": 0.015,
    "stale": 0
   }
  }
