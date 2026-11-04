@@ -108,7 +108,7 @@ async def import_photos(
 
 @tool(title="Show info", tags={"project"}, read_only=True, idempotent=True, uses_show=True)
 async def show_info(region: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
-    """The show: its canvas, regions (ids for region=, with the box their clips play in), groups (several regions as one surface: region="group:<id>", with members and box), named assets (pass any as "asset:<name>") and folder map.
+    """The show: its canvas, regions (ids for region=, with the box their clips play in), groups (several regions as one surface: region="group:<id>", with members and box), named assets (pass any as "asset:<name>"), conditioning maps (canvas-sized pictures of the surface's shape: edges, regions, depth…; white = the feature; pass any as "map:<id>") and folder map.
 
     The operator sets a show up in the app (photos, surface, regions, pack);
     this is how you read the result.
@@ -121,6 +121,7 @@ async def show_info(region: Optional[str] = None, ctx: Optional[Context] = None)
     info = await asyncio.to_thread(project.describe)
     out = {**info, "regions": await asyncio.to_thread(provenance.regions),
            "groups": await asyncio.to_thread(provenance.groups), "roles": assets.ROLES,
+           "maps": await asyncio.to_thread(assets.list_maps),
            "surface_reading": await asyncio.to_thread(project.surface_reading)}
     if region:
         out["region_inputs"] = await asyncio.to_thread(provenance.region_inputs, region)

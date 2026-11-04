@@ -10,7 +10,7 @@ public:
   prompt_max: 5000
 
 agent:   # never leaves this machine
-  show: glitch
+  show: fey
   turn_s: 60                      # time per piece; the swap lands on the next bar line; pieces loop until it's up
   turn_range_s: [30, 120]         # clamps a piece's own turn_s hint
   fade_s: 3

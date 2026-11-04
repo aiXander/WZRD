@@ -178,7 +178,8 @@ and GPU total against the budget line, dropped frames and spikes marked —
 TouchDesigner's Perform CHOP → Trail CHOP view), stacked bars (CPU row, GPU row) against
 the budget line, headroom, threads table, clip decoders, telemetry
 bandwidth, alert log, "Profile bindings" button → ranked table. Perform's
-FPS pill takes a headroom tint (green > 40 %, yellow > 15 %, red below).
+FPS pill's headroom tint shipped instead as the TopBar **load meter**
+(render-engine.md §2.9 `perf.load`).
 Emitter + consumer land together (§6 working agreement).
 
 ## 3. Tier C — the perf gate agents run (PM3, done)
@@ -235,7 +236,7 @@ codebases that agents change daily. That part is ours.
 | **PM1** | Done — see [reference/render-engine.md](../reference/render-engine.md) §2.9. Deviations from §2.1–§2.2 that constrain PM2–PM4: a 15th stage `host` (time between Core calls) makes the stages tile the interval; GPU-MB is a descriptor **inventory**, not a create-site counter (leaks show in the wgpu counts); `telemetry_bps` is counted at the WS + webview hops (`{ws, webview}`), not on the bus; spans are `begin/lap/enter/end` tokens (borrowck rules out RAII guards on `&mut Core`). | gate met: headroom 0.93 on smoke; unaccounted ≤ 0.015 ms p95; overhead ~2 µs/frame |
 | **PM2** | Done 2026-10-12 — see reference §2.9. Deviations: uploads untimed (Metal would add blit encoders); sampled 1-in-30 (`--gpu-timing`, `WZRD_GPU_TIMING`); `total` sums per-submit spans; main-submit passes charged from the previous pass's end (TBDR overlap); E2 accessor `Perf::gpu_pass_recent`. | gate met: columns populated on the M2 (smoke `gpu.total` p50 7.7 ms @ 60 Hz); `null` with `--gpu-timing 0` / feature absent (unit tests); on vs off `cpu.work` p95 within noise |
 | **PM3** | Done 2026-10-12 — see reference §2.10 and §3 above for the deviations. | gate met: green on main (two consecutive full runs, ~100 s each); red on a 24-octave `silk` (`gpu.total` p95 2.46 → 8.45 ms, FAIL on budget + regression) |
-| **PM4** | `perf.profile` split-pass mode, Debug-room Perf panel, headroom-tinted pill, change-correlated alerts | slow binding tops the profile table; alert names the rev that introduced it |
+| **PM4** | `perf.profile` split-pass mode, Debug-room Perf panel, change-correlated alerts (the pill shipped: TopBar load meter) | slow binding tops the profile table; alert names the rev that introduced it |
 
 **Interaction with the gig plan** ([gig-2026-11-live-video.md](gig-2026-11-live-video.md)):
 E1's gates ("seven clips at 60 fps p95") become honest with PM1 + `clips-7`.

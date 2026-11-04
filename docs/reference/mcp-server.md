@@ -152,7 +152,8 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   and the disabled `detect_projection_surface` /
   `align_images` / `darken_surface` wrappers.
 - **The agent reads a show with `show_info`**: canvas, regions (id, label,
-  `source_box`), groups (each with its box), named assets, folder map;
+  `source_box`), groups (each with its box), named assets, conditioning
+  maps, folder map;
   `region=` adds that target's render inputs.
 
 ## The project folder and its locked canvas
@@ -168,7 +169,7 @@ folder, one slug segment — e.g. segmentation renders).
 list folders and whoever wrote a file, it shows up in the right place:
 `captures/` raw photos · `surfaces/` rectify runs · `segmentation/` colour
 maps · `regions/<run>/` mask runs · `styles/` · `generated/` · `video/` ·
-`packs/` · `prompts/`. `project.describe(name)` returns it
+`packs/` · `prompts/` · `conditioning/`. `project.describe(name)` returns it
 (abs path + what) with the show's assets; `set_project`, `show_info` and
 `/api/project` all reply with it. `project.set_project` creates every
 folder of the map up front (empty dirs don't count as content for the
@@ -197,6 +198,28 @@ absolute paths, so resolution first tries the same relative path inside
 args are captured, so bodies and render records only ever see real paths;
 an unknown name is a `ToolError` listing the show's assets. Unpinning never
 touches the file — an agent still can't delete.
+
+**Conditioning maps** (`wzrd/conditioning.py`, `<show>/conditioning/<id>.png`):
+canvas-sized pictures of the wall's shape for agents to hand to generators
+(TextureFlow shape input / masks / `map_shape_input_to_ip_masks`) or bind in
+shaders: edges, line art, a softened lit crop, surface and pale-material masks,
+region colour / outline / edge-distance, depth normals and contours. White = the
+feature. The set is what Xander kept from a visual review of candidates on real
+shows; `conditioning.MAPS` is the catalog (id → one line → function), and
+`show_info` → `maps` lists the ones on disk. No pins: the file name is the name,
+and **`map:<id>`** expands exactly like `asset:` (same `expand_args`, so top-level
+and list args only: a path nested in a dict, e.g. `upsert_layer`'s
+`image.clip`, must be the absolute path). The hub remakes the whole set from the
+pack in `build_pack`, and again in `estimate_depth` when the scene plays a pack
+built from that crop (`tools._refresh_maps`); `conditioning.refresh` deletes maps
+the new pack can't make so a stale one never mislines. A failure there never
+fails the pack (`conditioning_error` in the reply). The files are deliberately
+not recorded in `library.db`: they are a by-product remade with every pack. A
+map whose input is missing isn't written (no depth → no `surface_mask` /
+`depth_*`; no regions → no `regions_*`; an all-white `surface_mask` is skipped).
+Overlap to settle: `docs/TODO/shader-memory.md` plans engine-baked `normal` /
+`coverage` / `region_sdf` reads; the engine should own per-frame reads, this
+folder the offline reference set.
 
 **Prompt templates** (`prompts.py`, contract P1): `<kind>/<name>.json`
 (`{schema, kind, name, prompt, notes, updated, from}`) in two scopes — WZRD
@@ -703,7 +726,7 @@ D16: the default is what a Finder-launched app sees). Code:
 | `google_tools.py`, `fal_tools.py` | hosted models — [hosted-models.md](hosted-models.md) |
 | `engine_tools.py` | engine authoring slice — [render-engine.md](render-engine.md) §2.7 |
 | `project.py`, `project_tools.py` | the local project folder (a render-core scene dir), `LAYOUT`, `project.json` + canvas, which project a call uses; tools `set_project`, `import_photos` (app-only), `show_info` (the agent's read of a show: canvas, regions, assets, a region's inputs) |
-| `assets.py`, `prompts.py` | named project assets (`assets.json`, `asset:` expansion, resolution); prompt templates (WZRD + show scope) |
+| `assets.py`, `prompts.py` | named project assets (`assets.json`, `asset:` / `map:` expansion, resolution); prompt templates (WZRD + show scope) |
 | `_text_result.py`, `_log.py`, `_keepalive.py` | result encoding; logging/errors/timing + call scope, injected params, job rows, record hook; 15 s progress pings during remote calls (all paid tools, TextureFlow included) |
 | `hub.py` | the hub: `hub.lock`, idle exit, trash flusher, `/api/*` routes |
 | `library.py` | media root + roots + selection, `library.db` schema/migrations, indexing, labels, move/rename, soft delete + trash, generator output routing (`dest`) |

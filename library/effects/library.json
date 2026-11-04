@@ -76,10 +76,8 @@
       "effects": [
         "phoenixFire",
         "caustics",
-        "aurora",
         "warpStars",
-        "edgeRunner",
-        "traces"
+        "noisePath"
       ],
       "id": "generators",
       "name": "Generators"

@@ -55,6 +55,11 @@ const SPIKE_MIN_GAP: Duration = Duration::from_secs(2);
 /// Command kinds remembered per frame for the spike report.
 const CMDS_PER_FRAME: usize = 4;
 const EMIT_EVERY: Duration = Duration::from_millis(500);
+/// Frames behind `perf.load` (the app's load meter): ~2 s at 60 Hz, so a
+/// layer added or removed shows within a couple of emits, in either
+/// direction. The headroom number's windows (5 s CPU, ~10 s GPU) are for
+/// the gate's honesty, not for watching a change land.
+const LOAD_FRAMES: usize = 120;
 /// Resource counts + GPU-MB inventory + RSS are refreshed at 1 Hz.
 const SLOW_EVERY: Duration = Duration::from_secs(1);
 /// A thread slot not re-sampled for this long reports 0 % (it's parked
@@ -1045,6 +1050,41 @@ impl Perf {
         })
     }
 
+    /// `perf.load` — how much of the frame budget the busier side spends
+    /// *now*: the median over the newest [`LOAD_FRAMES`] frames (`ratio`)
+    /// and a near-worst (`peak`: CPU work p95, the newest GPU samples' max
+    /// — at 1-in-30 that's ~4 of them). `by` names the side that sets it.
+    /// `null` before the first frame.
+    fn load_json(&mut self, budget_ms: f32) -> Value {
+        if self.frames.len() == 0 {
+            return Value::Null;
+        }
+        self.scratch.clear();
+        let cpu_n = LOAD_FRAMES.min(self.frames.len());
+        self.scratch.extend((0..cpu_n).filter_map(|i| self.frames.back(i)).map(FrameRecord::work_us));
+        let cpu = Pct::of(&mut self.scratch);
+        let gpu = self.gpu.as_ref().and_then(|g| {
+            let ns = g.period_ns as f64;
+            let n = (LOAD_FRAMES / g.every.max(1) as usize).max(4);
+            self.scratch.clear();
+            self.scratch.extend(g.recent(n).map(|f| ticks_us(f.total, ns)));
+            (!self.scratch.is_empty()).then(|| Pct::of(&mut self.scratch))
+        });
+        let gpu_peak = gpu.map(|g| g.max);
+        let typical = gpu.map_or(cpu.p50, |g| g.p50.max(cpu.p50));
+        let peak = gpu_peak.map_or(cpu.p95, |g| g.max(cpu.p95));
+        let by = if gpu.is_some_and(|g| g.p50 >= cpu.p50) { "gpu" } else { "cpu" };
+        json!({
+            "ratio": round3(typical / budget_ms),
+            "peak": round3(peak / budget_ms),
+            "by": by,
+            "cpu_ms": round3(cpu.p50),
+            "cpu_peak_ms": round3(cpu.p95),
+            "gpu_ms": gpu.map(|g| round3(g.p50)),
+            "gpu_peak_ms": gpu_peak.map(round3),
+        })
+    }
+
     fn pct_of(&mut self, f: impl Fn(&FrameRecord) -> u32) -> Pct {
         self.scratch.clear();
         self.scratch.extend(self.frames.iter().map(&f));
@@ -1084,6 +1124,7 @@ impl Perf {
         // Whichever side is closer to the budget sets the headroom.
         let busiest = gpu_total.map_or(work.p95, |g| g.p95.max(work.p95));
         let headroom = if n == 0 { None } else { Some(round3(1.0 - busiest / budget_ms)) };
+        let load = self.load_json(budget_ms);
 
         let knob = Self::pct_samples(&mut self.scratch, &self.knob_submit).map(|p| round3(p.p95));
         let queue = Self::pct_samples(&mut self.scratch, &self.rpc_queue).map(|p| round3(p.p95));
@@ -1093,6 +1134,7 @@ impl Perf {
         json!({
             "budget_ms": round3(budget_ms),
             "headroom": headroom,
+            "load": load,
             "presenting": presenting,
             "frames": n,
             "cpu": cpu,
@@ -1809,6 +1851,12 @@ mod tests {
         // GPU 10 ms > CPU work 4 ms → the GPU sets the headroom.
         let headroom = agg["headroom"].as_f64().unwrap() as f32;
         assert!((headroom - (1.0 - 10.0 / budget_ms)).abs() < 1e-3);
+        // The load meter reads the same short window: GPU 10 ms of 16.7.
+        let load = &agg["load"];
+        assert_eq!(load["by"], "gpu");
+        assert_eq!(load["gpu_ms"], 10.0);
+        assert!((load["ratio"].as_f64().unwrap() as f32 - 10.0 / budget_ms).abs() < 1e-3);
+        assert_eq!(load["cpu_ms"], 4.0);
         // E2's per-leg accessor reads the same samples.
         let live = p.gpu_pass_recent(GpuPass::CompositeLive, 10).unwrap();
         assert_eq!(live.p95, 6.0);

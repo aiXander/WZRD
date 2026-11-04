@@ -70,7 +70,7 @@ def test_a_layer_edit_touches_only_that_layer(store):
 
 def test_the_first_shows_gig_file_loads():
     gig = load_gig("chateau-2026-11")
-    assert gig.agent["show"] == "glitch"
+    assert gig.agent["show"], "a gig names the show it plays"
     assert set(gig.public) >= {"title", "starts_at", "ends_at", "cooldown_s", "max_waiting", "max_images", "prompt_max"}
     assert "upsert_layer" not in gig.agent["tools"], "tools a Maker must never have (D5)"
 

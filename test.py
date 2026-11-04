@@ -507,6 +507,38 @@ def test_pack():
         "a region's tags should come out as a group"
 
 
+def test_conditioning():
+    """Every map of a pack, at its canvas; depth maps skipped without a depth map,
+    made with one (a synthetic ramp with a strip of sky)."""
+    import numpy as np
+    from PIL import Image
+    from wzrd import conditioning
+
+    pack_dir = os.path.join(RESULTS_ROOT, "layerpack", "pack")
+    if not os.path.isfile(os.path.join(pack_dir, "pack.json")):
+        test_pack()
+    size = Image.open(os.path.join(pack_dir, "surface.png")).size
+    out = _result_dir("conditioning")
+    written = conditioning.write_maps(pack_dir, out)
+    depth_maps = {"surface_mask", "depth_normals", "depth_contours"}
+    assert set(written) == set(conditioning.MAPS) - depth_maps, sorted(written)
+    for mid, path in written.items():
+        assert Image.open(path).size == size, f"{mid} is not at the canvas size"
+    w, h = size
+    ramp = np.tile(np.linspace(0.2, 1.0, h, dtype=np.float32)[:, None], (1, w))
+    ramp[: h // 8] = 0  # a strip of sky
+    depth = os.path.join(out, "depth_in.png")
+    Image.fromarray((ramp * 65535).astype(np.uint16)).save(depth)
+    with_depth = conditioning.write_maps(pack_dir, out, depth_maps, depth=depth)
+    assert set(with_depth) == depth_maps
+    mask = np.array(Image.open(with_depth["surface_mask"]))
+    assert mask[: h // 10].max() == 0 and mask[h // 2:].min() == 255, "sky strip not masked out"
+    flat = os.path.join(out, "depth_flat.png")
+    Image.fromarray(np.full((h, w), 40000, np.uint16)).save(flat)
+    assert "surface_mask" not in conditioning.write_maps(pack_dir, out, ["surface_mask"], depth=flat), \
+        "an all-white surface_mask (no sky) should be skipped"
+
+
 def test_detect():
     from wzrd import detect
     _require(TEST_NIGHT_IMAGE)
@@ -2087,8 +2119,15 @@ def test_groups():
             found = {g["id"]: set(g["members"]) for g in manifest["groups"]}
             assert found == {"row": {"a", "b"}, "tower": {"a", "b", "c"}}, found
 
+            # The pack build remade the show's conditioning maps; show_info lists them, map: resolves.
+            cond = Path(built["conditioning"])
+            assert (cond / "regions_color.png").is_file() and not (cond / "depth_normals.png").exists(), built
+            from wzrd_mcp import assets
+            assert assets.expand_args({"x": "map:regions_color"})["x"] == str(cond / "regions_color.png")
+
             # A group as render target: union mask + surface black outside it, cut to the padded box.
             r = json.loads((await c.call_tool("show_info", {"region": "group:row"})).content[0].text)
+            assert "regions_outline" in r["maps"], r["maps"]
             assert all("tags" not in region for region in r["regions"]), r["regions"]
             row = next(g for g in r["groups"] if g["id"] == "row")
             assert row["source_box"] == [100, 86, 400, 214] and row["members"] == ["a", "b"], row
@@ -2693,6 +2732,7 @@ TESTS = {    "darken": test_darken,
     "islands": test_islands,
     "region_edits": test_region_edits,
     "pack": test_pack,
+    "conditioning": test_conditioning,
     "concat": test_concat,
     "check_frames": test_check_frames,
     "clips": test_clips,

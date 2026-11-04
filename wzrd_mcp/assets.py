@@ -17,6 +17,10 @@ resolution = the stored path if it is on disk, else the render id's / the
 fingerprint's current file in `library.db`, else not found. A show copied
 with "Save as" keeps the source show's absolute paths; resolution prefers the
 same relative path inside *this* show when it exists.
+
+`map:<id>` is the same idea for the show's conditioning maps
+(`<show>/conditioning/<id>.png`, `wzrd.conditioning`): no pins, the file name
+is the name.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from . import project
 ASSETS_FILE = "assets.json"
 SCHEMA = 1
 PREFIX = "asset:"
+MAP_PREFIX = "map:"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 
 #: Well-known asset names -> what each is for (the wizard pins these).
@@ -150,10 +155,37 @@ def resolve(asset: str, name: Optional[str] = None) -> str:
     return path
 
 
+def list_maps(name: Optional[str] = None) -> dict[str, dict]:
+    """The show's conditioning maps on disk: id -> {path, what} (catalog order)."""
+    from wzrd.conditioning import FOLDER, MAPS
+
+    folder = project.project_dir(name) / FOLDER
+    return {mid: {"path": str(folder / f"{mid}.png"), "what": what}
+            for mid, (what, _) in MAPS.items() if (folder / f"{mid}.png").is_file()}
+
+
+def resolve_map(ref: str, name: Optional[str] = None) -> str:
+    """`map:<id>` -> the absolute path of that conditioning map of the show."""
+    key = ref[len(MAP_PREFIX):]
+    show = name or project.active_project()
+    have = list_maps(show)
+    if key not in have:
+        known = ", ".join(have) or "none yet (show setup makes them when it builds the pack)"
+        raise ValueError(f"show {show!r} has no conditioning map {key!r} (its maps: {known})")
+    return have[key]["path"]
+
+
+def _is_ref(v: Any) -> bool:
+    return isinstance(v, str) and v.startswith((PREFIX, MAP_PREFIX))
+
+
 def expand_args(kwargs: dict[str, Any], name: Optional[str] = None) -> dict[str, Any]:
-    """Swap every `asset:<name>` string — top-level, or inside a list — for its path."""
+    """Swap every `asset:<name>` / `map:<id>` string — top-level, or inside a
+    list — for its path."""
     def one(v: Any) -> Any:
-        return resolve(v, name) if isinstance(v, str) and v.startswith(PREFIX) else v
+        if not _is_ref(v):
+            return v
+        return resolve_map(v, name) if v.startswith(MAP_PREFIX) else resolve(v, name)
 
     out = {}
     for k, v in kwargs.items():
@@ -162,11 +194,8 @@ def expand_args(kwargs: dict[str, Any], name: Optional[str] = None) -> dict[str,
 
 
 def has_refs(kwargs: dict[str, Any]) -> bool:
-    return any(
-        (isinstance(v, str) and v.startswith(PREFIX))
-        or (isinstance(v, list) and any(isinstance(x, str) and x.startswith(PREFIX) for x in v))
-        for v in kwargs.values()
-    )
+    return any(_is_ref(v) or (isinstance(v, list) and any(_is_ref(x) for x in v))
+               for v in kwargs.values())
 
 
 # ---------------------------------------------------------------------------

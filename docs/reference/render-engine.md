@@ -1444,6 +1444,14 @@ budget — the engine doesn't know the projector's refresh; CPU-only when
 `gpu` is null). `fps`/`frame_stats` are untouched
 (§3.2's honesty contract).
 
+**`perf.load`** is the same comparison on a short window, for watching a
+change land (the TopBar load meter): `ratio` = max(CPU work p50 over the
+newest 120 frames, GPU total p50 over the newest 120/`every` samples, ≥ 4)
+÷ budget, `peak` = the same with CPU p95 / GPU max, `by` = the side that
+sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
+`load` moves within a couple of emits both ways. Pinned in
+`gpu_columns_fill_and_headroom_takes_the_busier_side`.
+
 - **Stages** (`perf::Stage`, fixed enum, no strings in the hot path):
   `inbound.cmds`, `inbound.watch`, `inbound.probe`, `inbound.misc`,
   `telemetry`, `acquire` (wait — first in `redraw`, see §4 #9),
@@ -1559,7 +1567,7 @@ budget — the engine doesn't know the projector's refresh; CPU-only when
   - **E2 hook:** `Perf::gpu_pass_recent(GpuPass::CompositeLive |
     CompositeDesign, n)` → p50/p95 over the newest n samples — per-leg GPU
     cost that a TAKE crossfade (both legs rendering) doesn't inflate.
-- **Consumer:** Debug room → "Performance (frame profiler)" panel
+- **Consumers:** TopBar `LoadMeter` (`perf.load`, operator-ui.md); Debug room → "Performance (frame profiler)" panel
   (`routes/Debug.tsx` `PerfPanel` incl. `GpuTable` + a "gpu total" stat;
   types `PerfPayload`/`PerfGpu`/`PerfSpike` in `api/ipc.ts`, store
   `perf`/`perfSpike`, `perf_spike` hydrated from `lastPayload`). The

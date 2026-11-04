@@ -1241,6 +1241,7 @@ async def build_pack(
         surface_lit=lit_path, depth=_crop_depth(lit_path),
     )
     _carry_groups(pack_dir, pack, prior_groups)
+    maps = await asyncio.to_thread(_refresh_maps, pack_dir)
     scene_json, created = _starter_scene(pack_dir)
     blocked = None if created else _repoint_scene(pack_dir, pack)
     result = {
@@ -1251,10 +1252,26 @@ async def build_pack(
         "projector_resolution": pack["projector_resolution"],
         "scene_json": scene_json,
         "scene_json_created": created,
+        **maps,
     }
     if blocked:
         result["note"] = f"scene.json still uses its old pack: its layers target {blocked}, not in this pack. Give those regions the same ids, or change the layers."
     return result
+
+
+def _refresh_maps(pack_dir: Path) -> dict:
+    """The show's conditioning maps (`wzrd.conditioning`) remade from *pack_dir*:
+    `{conditioning: folder}`, or `{conditioning_error}` (never fails the caller;
+    the files go unrecorded on purpose, they are remade with every pack)."""
+    from wzrd import conditioning
+
+    out = project.project_dir() / conditioning.FOLDER
+    try:
+        conditioning.refresh(pack_dir, out)
+    except Exception as exc:  # a side product: the pack/depth it rides on stays good
+        log_progress("conditioning", f"maps not made: {exc}")
+        return {"conditioning_error": str(exc)}
+    return {"conditioning": str(out)}
 
 
 def _crop_depth(lit_path: Optional[str]) -> Optional[str]:
@@ -1301,8 +1318,23 @@ async def estimate_depth(image: str, out: Optional[str] = None, ctx: Optional[Co
     packs = await asyncio.to_thread(packs_from_crop, project.kind_dir(project.PACKS), crop)
     for p in packs:
         await asyncio.to_thread(attach_depth, p, dest)
-    return {**res, "source": source, "show": show, "packs": [str(p) for p in packs],
+    current = await asyncio.to_thread(_scene_pack)
+    plays = current is not None and current.resolve() in {p.resolve() for p in packs}
+    maps = await asyncio.to_thread(_refresh_maps, current) if plays else {}
+    return {**res, **maps, "source": source, "show": show, "packs": [str(p) for p in packs],
             "_provenance": {"parent": {str(dest): source}}}
+
+
+def _scene_pack() -> Optional[Path]:
+    """The pack the show's scene.json plays (its conditioning maps come from it)."""
+    import json
+
+    scene = project.project_dir() / "scene.json"
+    try:
+        pack = json.loads(scene.read_text()).get("pack")
+    except (OSError, ValueError):
+        return None
+    return (project.project_dir() / pack) if pack else None
 
 
 def _carry_groups(pack_dir: Path, pack: dict, prior: list[dict]) -> None:

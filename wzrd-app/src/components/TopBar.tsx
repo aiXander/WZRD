@@ -321,6 +321,59 @@ function Tempo() {
   );
 }
 
+/** How hard the frame works to hold 60 fps: a bar that fills with the share
+ *  of the 16.7 ms budget the busier of GPU / CPU spends (`perf.load`, ~2 s
+ *  window), tick = near-worst frame. The gradient is pinned to the track, so
+ *  the fill's tip turns amber, then red, as the margin goes. */
+function LoadMeter() {
+  useTelemetryDemand('perf');
+  const perf = useStore((s) => s.perf);
+  const load = perf?.load ?? null;
+  if (!perf || !load) return null;
+  const pct = (v: number) => `${Math.min(100, Math.max(0, v * 100)).toFixed(1)}%`;
+  const over = load.ratio >= 1;
+  const word =
+    load.ratio < 0.6 ? 'easy' : load.ratio < 0.85 ? 'working' : over ? 'over budget — frames drop' : 'tight';
+  const ms = (v: number | null | undefined) => (v == null ? '–' : v.toFixed(1));
+  const passes = Object.entries(perf.gpu?.passes ?? {})
+    .filter(([, p]) => p.p50 >= 0.05)
+    .sort((a, b) => b[1].p50 - a[1].p50)
+    .slice(0, 3)
+    .map(([name, p]) => `  ${name}  ${ms(p.p50)} ms`);
+  const title = [
+    `Frame load ${Math.round(load.ratio * 100)}% (${word}) of the ${ms(perf.budget_ms)} ms budget at 60 fps`,
+    `GPU ${ms(load.gpu_ms)} ms (peak ${ms(load.gpu_peak_ms)}) · CPU ${ms(load.cpu_ms)} ms (peak ${ms(load.cpu_peak_ms)})`,
+    ...(passes.length ? ['Heaviest GPU passes (last ~10 s):', ...passes] : []),
+    load.gpu_ms == null ? 'GPU timing off — CPU only.' : 'Apple GPUs clock down when idle, so light scenes read high; watch how it moves.',
+  ].join('\n');
+  return (
+    <span className="flex items-center gap-1.5" title={title}>
+      <span
+        className={
+          'relative w-[40px] h-[6px] rounded-full bg-panel2 overflow-hidden ' + (over ? 'ring-1 ring-bad' : '')
+        }
+      >
+        <span
+          className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-500 ease-out"
+          style={{
+            width: pct(load.ratio),
+            // 40px track: the gradient spans the track, not the fill.
+            backgroundImage: 'linear-gradient(90deg, rgb(var(--ok)) 0, rgb(var(--ok)) 45%, rgb(var(--amber)) 72%, rgb(var(--bad)) 95%)',
+            backgroundSize: '40px 100%',
+          }}
+        />
+        <span
+          className="absolute inset-y-0 w-[2px] -ml-px bg-fg/80 transition-[left] duration-500 ease-out"
+          style={{ left: pct(load.peak) }}
+        />
+      </span>
+      <span className={'hidden xl:inline num w-[26px] text-right text-[10px] ' + (over ? 'text-bad' : 'text-fg3')}>
+        {Math.round(load.ratio * 100)}%
+      </span>
+    </span>
+  );
+}
+
 function Health() {
   const fps = useStore((s) => s.fps);
   const running = useStore((s) => s.engineRunning);
@@ -340,6 +393,7 @@ function Health() {
         <Dot tone={fpsTone} />
         <span className="num w-[18px] text-right">{fps ? Math.round(fps.fps) : '–'}</span>
         <span className="hidden xl:inline text-fg3 text-[10px]">FPS</span>
+        <LoadMeter />
       </div>
       {running ? (
         <div className="flex items-center gap-1.5 px-2 xl:px-2.5 h-full text-[11px] text-fg2" title="Engine running">

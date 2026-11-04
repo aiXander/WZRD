@@ -144,6 +144,16 @@ shows `haze` if it isn't. Declare `{"name": "image", "type": "image"}` (it takes
 `f_param` slot), pass `"image": {"clip": "<keyframe>", "placement": "canvas"}`, read it
 with `sample_image(uv)`, and displace or sweep light across it.
 
+## Reading the surface
+
+`sample_depth(uv)` is always bound (check `depth_bound()`). Beyond that, the show's
+`conditioning/` folder holds canvas-sized maps of the wall (edges, line art, region
+colours and outlines, distance to each region's edge, normals, depth contours, a
+surface mask; `show_info` → `maps` has each one's path and a line on what it is).
+Any of them binds like a keyframe: `"image": {"clip": "<map path>", "placement":
+"canvas"}`, or the `image` default `"surface"` for the wall photo itself. A clip
+effect has its `image` taken by the clip, so it can't also read a map this way.
+
 ## Staying fast
 
 Cost = pixels shaded × work per pixel, summed over every layer. **The probe judges your

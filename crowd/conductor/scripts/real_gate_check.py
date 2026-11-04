@@ -25,6 +25,8 @@ from crowd_conductor.maker_tools import MakerTools
 from crowd_conductor.paths import GigPaths
 from crowd_conductor.settings import load_gig
 
+GIG = "chateau-2026-11"
+
 FFMPEG = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
 GOOD_SHADER = """fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
@@ -67,7 +69,7 @@ def making(c, id: str) -> None:
 
 
 async def run(root: Path, engine_url: str) -> None:
-    gig = load_gig("chateau-2026-11")
+    gig = load_gig(GIG)
     c = Conductor(gig, GigPaths(root / "data"), maker_factory=lambda c: NoMaker(), engine_url=engine_url, hub_url=HUB_URL)
     await c.check_hub()
     check(c.show_ok is True, "hub's active show is the gig's", c.show_dir)
@@ -182,8 +184,9 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="crowd-gate-check-") as tmp:
         root = Path(tmp)
         info = json.load(__import__("urllib.request").request.urlopen("http://127.0.0.1:8787/api/project"))
-        if info["project"] != "glitch":
-            print(f"The app has {info['project']} open, not glitch.")
+        show = load_gig(GIG).agent["show"]
+        if info["project"] != show:
+            print(f"The app has {info['project']} open, not {show}.")
             return 2
         pack = str(Path(info["project_dir"]) / "packs" / "main")
         manifest = json.loads((Path(pack) / "pack.json").read_text())

@@ -192,17 +192,21 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
   foreground bushes), `smooth` averages the depth (9 taps × 4 steps) for travel only.
 - **Every light read goes through a cubic B-spline** (`read_base_smooth`: moved, rest, wall).
   Bilinear is sharp at whole-pixel shifts and soft at half ones, so a sub-pixel shift drifting
-  across fine regular texture (roof tiles) slid as bands of sharp and soft: moiré. On the raw
-  monitor the rest of the roof moiré is `compensate`'s ratio of two shifted gratings, which the
-  real wall multiplies back out (simulate it: light × the lit photo); judge it on the wall.
+  across fine regular texture (roof tiles) slid as bands of sharp and soft: moiré. The rest of
+  the moiré was `compensate` dividing by the pixel-sharp photo: a static negative of every
+  stone and hole sat in the light under the moving copy (two textures, one refusing to move),
+  which the wall only multiplies back out at pixel-perfect registration. Fixed 2026-11-04 by
+  `comp_blur` (default 0.015 canvas heights): the divisor is the wall's broad tone
+  (`wall_broad`, a mask-weighted 24-tap disc), so only fine detail moves. 0 restores the old
+  per-pixel division.
 - **One effect with a `warp` selector, not a warp filter + a base effect.** Chains
   don't exist yet (roadmap §5.15), and the operator wants everything in one place.
 - **`compensate` is what sells it.** A wall shows reflectance × light, and the lit crop
   *is* that reflectance. The warped photo alone shows the real wall's static detail
   multiplied with the moving copy: two walls, one refusing to move. Warped ÷ rest
   cancels the real detail wherever the projector has headroom, so at rest the light is
-  a flat flood. Its raw output looks like a pale emboss: judge it on the wall, or in
-  the Design room with `surface` up, never on the raw monitor or the thumbnail.
+  a flat flood. Since `comp_blur` it cancels the wall's broad tone only, not its
+  fine detail (see the moiré note above).
   On a clip set it to 0; the ratio only means something against a photo of the wall.
 - **`wall_colour` keeps the light the wall's colour** (default 1: the operator found the
   neutral flood looked nothing like the wall). Per-channel division also
@@ -247,6 +251,7 @@ peak, on a machine shared with other agents.
 | `warpStars` | hyperspace: 3 layers of one-star-per-wedge round each region's centroid (`x`/`y` move it), radius 1/(1 − z), streaks stretch as they near | `audio` (kick stretches streaks) | 0.8 |
 | `edgeRunner` | a line just inside each region's outline + inward glow, comets running round it; `cascade` hands them region to region by `region_index` | `kick` (pulse up both sides from the foot) | 1.3 |
 | `traces` | circuit grid: segmented horizontal/vertical lanes carrying packets with tails, pads flare at live crossings, lanes re-roll slowly | `kick` (ring lights the grid) | 1.8 |
+| `noisePath` | port of Kamoshika's "3D Noise-Driven Path" (compute.toys/view/3353): a tangled 3D path per region seen by an orbiting camera with shallow depth of field, white-hot in focus, grainy bokeh tubes out of it; a new path draws in from its tip every `cycle` beats, the beat punches zoom + RGB split | `audio` (kick widens the punch) | 7–10 |
 
 - **`edgeRunner` reads the mask, so it's invisible in `fx_still.py`** (its mask is one white
   texel: no edges). Look at it with `render-core --still` on a real pack. The edge distance is
@@ -255,6 +260,18 @@ peak, on a machine shared with other agents.
   hence three fixed rings turned 15° apart for the glow, behind a 4-tap probe that skips the
   region's interior. It declares `"bounds": "region"` (it calls `sample_mask`). Comet position is
   the angle round the centroid, so on a strongly non-convex region comets jump across folds.
+- **`noisePath` turns a compute scatter into a gather, and that sets its cost.** The original
+  splats ~1 M random points along the path per frame into an atomic buffer; effects here are
+  per pixel and can't scatter. So every pixel rebuilds the whole path (64 points → Catmull-Rom
+  sub-segments) and adds, per sub-segment, its length inside the pixel's bokeh disc
+  (segment ∩ circle) over the disc area: the original's expected hit count, exact and seamless
+  at joints. `grain` rounds that count stochastically to bring back its Monte-Carlo speckle.
+  Per-pixel path work is uniform, so it costs every lit pixel the same: **the original's cyclic
+  noise measured ~18 ms at 32 points (full canvas, M2), mostly the noise itself**, so the path
+  is a hash-driven random walk instead (momentum = `curl`, a pull to the centre, a radius clamp
+  that keeps it off the orbiting lens). Dropped from the original: inverting the frame every
+  other cycle (a grey flood over the wall). A real fix for the cost is computing the path once
+  per frame (a stage writing points into a texture, or an engine-side buffer), not per pixel.
 - **The classic Shadertoy water caustic (Dave Hoskins) was rejected for `caustics`.** Its
   `p / sin · 0.005` term only behaves near p ≈ (−250, −250), it tiles every 2π, and thresholding
   it gave shards, never a connected net. The Voronoi net is guaranteed connected.
@@ -264,7 +281,7 @@ peak, on a machine shared with other agents.
 
 Not in the library because they need previous frames: Trails, Delay RGB,
 feedback looks, datamosh, slit-scan, temporal denoising. Those wait for feedback +
-`post` (roadmap §5.16, toolbox). **`library/prototypes/lightTrails/`** is one written against the planned
+`post` (plan [shader-memory.md](../TODO/shader-memory.md), roadmap §5.16). **`library/prototypes/lightTrails/`** is one written against the planned
 `sample_feedback(uv)` (the app never loads that folder): light over a threshold drifts, cools
 gold → red and breaks into dust over `persist` seconds. `scripts/fx_video.py --feedback` runs it
 offscreen. What it taught the feedback design: the buffer is the layer's whole output, so the

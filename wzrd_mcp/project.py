@@ -71,6 +71,7 @@ SEGMENTATION = "segmentation"
 STYLES = "styles"
 PROMPTS = "prompts"
 EFFECTS = "effects"
+CONDITIONING = "conditioning"  # wzrd.conditioning.FOLDER
 
 #: The fixed folder map (G4): folder -> what goes there. Returned by
 #: `describe()` (set_project, show_info, /api/project) so the UI and an
@@ -85,6 +86,7 @@ LAYOUT: dict[str, str] = {
     VIDEO: "processed video (subtraction, reprojection, simulated views)",
     PACKS: "packs the engine loads (pack.json + masks/)",
     PROMPTS: "this show's prompt templates (<kind>/<name>.json)",
+    CONDITIONING: "conditioning maps of the surface (edges, regions, depth…): <id>.png, pass as \"map:<id>\"; show setup remakes them",
 }
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9._-]+")

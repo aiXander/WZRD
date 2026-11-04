@@ -97,8 +97,9 @@ project in < 1 min, by drag or by the agent.
 
 **T2a (ENG):** what's left of roadmap **§5.15** chains (the engine's `stages`
 landed: pooled textures, model (a)): per-stage `@bypass` and what a clip click
-replaces under a filter stage. **T2b (ENG):** **§5.16** feedback texture + the
-consumed `post` chain clipped to the region union. **T2c (APP):** the layer
+replaces under a filter stage. **T2b (ENG):** feedback, pulled forward on its own plan
+[shader-memory.md](shader-memory.md), + roadmap **§5.16**'s consumed `post` chain clipped to
+the region union. **T2c (APP):** the layer
 inspector's effect cards become a vertical **stack** — add from library,
 drag to reorder, bypass per card, dials per card; a post strip in Perform
 for the global chain. The library grows what these unlock: trails, echo,

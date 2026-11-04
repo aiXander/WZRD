@@ -4,7 +4,7 @@ Tuning happens after the build, through the real pipeline: an ordinary `crowd co
 
 ## Before the first idea
 
-- `glitch` is open in the app, its pack has real labels, the projector is aligned. The hub lamp is on.
+- The gig's show (`agent.show` in its `gig.yaml`) is open in the app, its pack has real labels, the projector is aligned. The hub lamp is on.
 - `FAL_KEY` is in `.env` and the hub restarted since. The hub's daily cap is above the night's budget (`/api/spend`, default $20).
 - Audio server on if you want `AUDIO: live`. No other agents on the Max account, or the usage reading means nothing.
 - 5 ideas written by other people, typed on the phone page by them or pasted exactly as written.

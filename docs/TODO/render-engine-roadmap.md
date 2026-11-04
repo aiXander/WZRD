@@ -343,21 +343,11 @@ same scene.
 
 ### 5.16 Feedback texture + the global `post` chain (added 2026-10-10)
 
-Two primitives most classic VJ effects need. Both build on §5.15's `stages`
-(a stage reads the previous output through `sample_image`).
+Two primitives most classic VJ effects need.
 
-- **Feedback:** a chain may opt in (`"feedback": true` on the binding) to a
-  per-binding, **per-leg** previous-frame texture, read via
-  `sample_feedback(uv)` in any stage. Enables trails, echo, smear, slit-scan.
-  One extra texture per opted-in binding; cleared on plan rebuild of that
-  binding. Trap to settle: on promote, live's feedback continues from its own
-  history (not design's) — note it in reference §2.6 when it lands.
-- **First user: light trails.** `library/prototypes/lightTrails/` is a working effect against
-  `sample_feedback(uv)`, run offscreen by `scripts/fx_video.py --feedback`
-  (effects-library.md has what it found). It needs two things beyond the texture: a per-frame
-  `state.dt` (fades in seconds, not frames), and an answer to the clip feeding back with the trail
-  (the prototype gates on brightness; a pre-`base` buffer or a trail-only layer would be cleaner).
-  Ship it into `library/effects/` when feedback lands.
+- **Feedback: moved to [shader-memory.md](shader-memory.md)** (2026-11-04), which replaces the
+  per-binding previous-frame texture sketched here with an effect-defined `update()` memory,
+  plus slots and sim steps.
 - **`post` chain:** `scene.json`'s `post: []` is parsed but never consumed
   (reference §4 item 6). Consume it as a chain of filters over each leg's
   composite, run before the final pass (live×design mix → masters → warp),

@@ -102,6 +102,10 @@ export type PerfPct = { p50: number; p95: number; max: number };
 export type PerfPayload = {
   budget_ms: number;
   headroom: number | null;
+  /** Share of the frame budget spent *now* (~2 s window) — the TopBar load
+   *  meter. `ratio` = the busier side's median, `peak` = its near-worst;
+   *  1.0 = the whole budget. Null before the first frame. */
+  load: PerfLoad | null;
   presenting: boolean;
   frames: number;
   cpu: Record<string, PerfPct>;
@@ -136,6 +140,17 @@ export type PerfPayload = {
   telemetry_bps: { ws: Record<string, number>; webview: Record<string, number> };
   last_change: { epoch: number; rev: number; actor: string; facet: string } | null;
   spikes: { trigger_ms: number; total: number; suppressed: number };
+};
+
+export type PerfLoad = {
+  ratio: number;
+  peak: number;
+  by: 'gpu' | 'cpu';
+  cpu_ms: number;
+  cpu_peak_ms: number;
+  /** Null without GPU timing (`WZRD_GPU_TIMING=0` / no timestamp queries). */
+  gpu_ms: number | null;
+  gpu_peak_ms: number | null;
 };
 
 /** Perf-monitor PM2 — `perf.gpu`. `total` = Σ per-submit first-begin → last-end

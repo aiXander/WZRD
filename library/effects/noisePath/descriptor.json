@@ -1,0 +1,22 @@
+{
+  "audio": "audio (a low-band kick adds to the beat punch: the lens zooms in and the RGB split widens; 0 = none)",
+  "description": "Generator: a 3D path of tangled light drawn through noise, seen by an orbiting camera with shallow depth of field: thin white-hot strands where in focus, grainy bokeh tubes elsewhere. A new path draws itself in every few beats; each beat punches the lens with an RGB split. Port of Kamoshika's 3D Noise-Driven Path (compute.toys). Threads, wire, scribble, tangle, string, filament, bokeh, particles, chromatic.",
+  "inputs": [
+    {"name": "curl", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Path"}},
+    {"name": "grow", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01},
+    {"name": "cycle", "type": "float", "default": 2, "min": 1, "max": 16, "step": 1, "unit": "beats"},
+    {"name": "blur", "type": "float", "default": 3, "min": 0, "max": 6, "step": 0.01, "ui": {"section": "Lens"}},
+    {"name": "focus", "type": "float", "default": 0, "min": -0.03, "max": 0.03, "step": 0.001},
+    {"name": "width", "type": "float", "default": 1, "min": 0.5, "max": 6, "step": 0.01, "unit": "px"},
+    {"name": "size", "type": "float", "default": 1, "min": 0.3, "max": 2, "step": 0.01},
+    {"name": "pulse", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01, "ui": {"section": "Beat"}},
+    {"name": "split", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "grain", "type": "float", "default": 0.8, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Light"}},
+    {"name": "exposure", "type": "float", "default": 1, "min": 0.1, "max": 4, "step": 0.01},
+    {"name": "hue", "type": "float", "default": 0, "min": 0, "max": 6.283, "step": 0.01},
+    {"name": "tint", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
+    {"name": "audio", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+  ],
+  "name": "noisePath"
+}

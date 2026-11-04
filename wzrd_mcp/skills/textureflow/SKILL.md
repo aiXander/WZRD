@@ -71,6 +71,13 @@ Light landing on non-reflective areas (sky, voids) is invisible anyway, so a
 full-frame TextureFlow render can usually be projected as-is, without
 background subtraction.
 
+**Surface maps.** Show setup leaves canvas-sized pictures of the wall's shape in
+the show's `conditioning/` folder (`show_info` lists them with a line each; pass
+one as `"map:<id>"`). White = the feature. Edge and line-art maps are ready-made
+`control_input`s, `regions_color` is flat colour per region (what
+`map_shape_input_to_ip_masks` wants), the masks fit `diffusion_mask`, and the
+depth maps give shape without texture. Which one suits a piece is your call.
+
 ## For the live engine
 
 - **`region=<region id>`** on every render meant

@@ -1,6 +1,6 @@
 """One real idea through `crowd conduct`'s whole path: real `claude -p`, real hub, real Gate, then the piece played through
 a feed on a windowless engine and judged on rendered pixels. **Spends the shared Max window; ask first.** Shader-only: the
-render tools are off, so no render money. Never touches the app or :9123. Needs `glitch` open in the app.
+render tools are off, so no render money. Never touches the app or :9123. Needs the gig's show (`agent.show` in its `gig.yaml`) open in the app.
 
     uv run python ../../scripts/perf_lock.py run --label "crowd maker" -- uv run python scripts/real_maker_check.py --idea "..." --out <folder>
 """
@@ -27,6 +27,8 @@ from crowd_conductor.conductor import HUB_URL, Conductor
 from crowd_conductor.maker import build_maker
 from crowd_conductor.paths import GigPaths
 from crowd_conductor.settings import load_gig
+
+GIG = "chateau-2026-11"
 
 PAID = {"nano_banana", "kling_v25_image_to_video", "texture_flow"}
 fails: list[str] = []
@@ -103,7 +105,7 @@ async def play(c, idea: str, out: Path) -> None:
 
 
 async def run(args, url: str, out: Path) -> None:
-    gig = load_gig("chateau-2026-11")
+    gig = load_gig(GIG)
     port = free_port()
     clock = Clock()
     events = Events(clock, lambda e: print(f"{time.strftime('%H:%M:%S')} {e['kind']}",
@@ -155,8 +157,9 @@ def main() -> int:
     parser.add_argument("--max-min", type=float, default=15.0)
     args = parser.parse_args()
     info = json.load(urllib.request.urlopen("http://127.0.0.1:8787/api/project"))
-    if info["project"] != "glitch":
-        print(f"The app has {info['project']} open, not glitch. Not switching it.")
+    show = load_gig(GIG).agent["show"]
+    if info["project"] != show:
+        print(f"The app has {info['project']} open, not {show}. Not switching it.")
         return 2
     pack = str(Path(info["project_dir"]) / "packs" / "main")
     manifest = json.loads((Path(pack) / "pack.json").read_text())

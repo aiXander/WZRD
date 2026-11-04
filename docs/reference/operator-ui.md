@@ -89,7 +89,7 @@ TAP, `1` = bar line here), the **jobs pill** (running/queued renders per
 TextureFlow backend + a thin aggregate progress bar · $ today; its popover
 holds the render queue, `JobsPill.tsx`; **Studio only** — since 2026-11-04 nothing about renders in flight shows in Design/Live) and **hub lamp** (`HubLamp.tsx`) — both "Studio + the hub"
 below — health (Audio / FPS / Engine — a restart button while the engine
-is down; the **Audio** cell, `AudioLamp.tsx` + `src-tauri/src/audio.rs`, starts the audio server on click, see below). **Things that come and go** (ADOPT for agent edits, "Error — kept last good" after a failed hot reload, the layout-unlocked chip) sit at the left end of the right-aligned cluster, so they never push the tempo or health around. It clips from its left edge below ~1200 px so ⚙ and `?` never fall off — help
+is down; next to FPS the **load meter** `LoadMeter` — a bar filled with `perf.load.ratio` (share of the 16.7 ms budget the busier of GPU/CPU spends, ~2 s window), a tick at `peak`, the gradient pinned to the track so the tip goes amber → red; tooltip names GPU/CPU ms and the heaviest GPU passes. It holds `perf` demand for good (2 Hz, a few KB); the **Audio** cell, `AudioLamp.tsx` + `src-tauri/src/audio.rs`, starts the audio server on click, see below). **Things that come and go** (ADOPT for agent edits, "Error — kept last good" after a failed hot reload, the layout-unlocked chip) sit at the left end of the right-aligned cluster, so they never push the tempo or health around. It clips from its left edge below ~1200 px so ⚙ and `?` never fall off — help
 overlay (`?`), toasts. While the engine is down a red banner under the bar
 (`EngineDownBanner`) shows the reason and one "Restart engine" button.
 

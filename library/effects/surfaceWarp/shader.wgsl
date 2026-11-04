@@ -13,7 +13,9 @@
 // multiplied with the moving copy: two walls, one of them refusing to move.
 // Projecting warped ÷ rest cancels the real detail wherever the projector has the
 // headroom, leaving only the moved one: at rest that ratio is a flat flood, and any
-// visible detail comes from the warp alone.
+// visible detail comes from the warp alone. That only holds at pixel-perfect
+// registration, so by default (`comp_blur` > 0) the divisor is the wall's broad
+// reflectance, not its fine detail: see `wall_broad`.
 //
 // `wall_colour` decides what colour that flood is. Dividing per channel also cancels
 // the wall's colour, so the light is white with complementary fringes wherever the
@@ -64,7 +66,8 @@ fn bspline_weights(v: f32) -> vec4<f32> {
 // turned into slowly sliding bands of sharp and soft: moiré, and `compensate`
 // amplified it by dividing by the sharp photo. The B-spline is equally soft at
 // every shift. Used for every read the light is made of (moved, rest, wall), so the
-// ratio compares like with like; the edge and depth taps stay bilinear.
+// ratio compares like with like (unless `comp_blur` replaces the wall read with
+// `wall_broad`); the edge and depth taps stay bilinear.
 fn read_base_smooth(uv: vec2<f32>, dark: f32) -> vec3<f32> {
     let b = layer.image_box;
     let size = max(b.zw - b.xy, vec2<f32>(1e-6));
@@ -85,6 +88,29 @@ fn read_base_smooth(uv: vec2<f32>, dark: f32) -> vec3<f32> {
     let sx = sw.x / (sw.x + sw.y);
     let sy = sw.z / (sw.z + sw.w);
     return mix(mix(s3, s2, sx), mix(s1, s0, sx), sy);
+}
+
+// The wall's broad reflectance for `compensate` to divide by: the lit crop averaged
+// over a disc of `radius` canvas heights (golden-angle spiral, Gaussian-ish weights).
+// Dividing by the sharp photo put a static negative of every stone, hole and tile
+// into the light under the moving copy: two textures, one refusing to move, that
+// beat into moiré as the warp slides one over the other. On the wall it only
+// cancels at pixel-perfect registration, which a real projector never has. The
+// broad version still evens out dark patches and colour areas (robust to a few
+// pixels of misalignment) and leaves fine detail moving alone. Taps are weighted
+// by the region's mask so sky beside a roofline doesn't brighten a halo along it.
+fn wall_broad(uv: vec2<f32>, aspect: f32, radius: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    var wsum = 0.0;
+    for (var i = 0; i < 24; i++) {
+        let f = (f32(i) + 0.5) / 24.0;
+        let a = f32(i) * 2.3999632;
+        let at = uv + vec2<f32>(cos(a) / aspect, sin(a)) * sqrt(f) * radius;
+        let w = exp(-2.5 * f) * (0.02 + sample_mask(at));
+        sum += read_base(at, 0.0) * w;
+        wsum += w;
+    }
+    return sum / max(wsum, 1e-6);
 }
 
 fn luma(c: vec3<f32>) -> f32 {
@@ -434,18 +460,19 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let wall_colour = f_param(13u);
     let dark = f_param(14u);
     let compensate = f_param(15u);
-    let rest_light = f_param(16u);
-    let shade = f_param(17u);
-    let edges = f_param(18u);
-    let hue = f_param(19u) / 360.0 * TAU;
-    let saturation = f_param(20u);
-    let contrast = f_param(21u);
-    let black = f_param(22u);
-    let gain = f_param(23u);
-    let focus = f_param(24u);
-    let near = f_param(25u);
-    let far = f_param(26u);
-    let smooth_r = f_param(27u);
+    let comp_blur = f_param(16u);
+    let rest_light = f_param(17u);
+    let shade = f_param(18u);
+    let edges = f_param(19u);
+    let hue = f_param(20u) / 360.0 * TAU;
+    let saturation = f_param(21u);
+    let contrast = f_param(22u);
+    let black = f_param(23u);
+    let gain = f_param(24u);
+    let focus = f_param(25u);
+    let near = f_param(26u);
+    let far = f_param(27u);
+    let smooth_r = f_param(28u);
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
     let pl = play_signal(mode, speed, band, decay, region_seed() * stagger);
@@ -498,9 +525,12 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // What the wall is: always the lit crop if there is one, so at `lit_dark` 1 the
     // wall ends up looking like the dark photo. Never with the edges, or dividing
     // would cancel them. A floor tied to luma stops a saturated wall blowing up its
-    // weak channels (and a void dividing by nothing).
+    // weak channels (and a void dividing by nothing). Blurred by `comp_blur` (see
+    // `wall_broad`): only the wall's broad reflectance is divided out.
     var wall = plain_rest;
-    if (dark > 0.0) {
+    if (compensate > 0.0 && comp_blur > 0.0) {
+        wall = wall_broad(uv, aspect, comp_blur);
+    } else if (dark > 0.0) {
         wall = read_base_smooth(uv, 0.0);
     }
     let floor_c = vec3<f32>(0.015 + 0.25 * luma(wall));

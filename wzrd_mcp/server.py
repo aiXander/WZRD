@@ -193,7 +193,9 @@ and it is won in the keyframes (skill image-prompting, "Cast light").
 How calls work: files are local and every tool returns absolute paths that chain into the next \
 call (inputs also take URLs). A show is a project folder. You work on the show open in the WZRD \
 app: only the operator switches it, and replies name it (show). If the show changes under you, stop \
-and tell the operator. Any media argument takes "asset:<name>" (the show's pinned files, show_info). \
+and tell the operator. Any media argument takes "asset:<name>" (the show's pinned files) or "map:<id>" (its conditioning \
+maps: edges, regions, depth… of the surface, white = the feature, for shape inputs, masks and \
+shaders); show_info lists both. \
 Generators write to the media library ~/WZRD/media unless dest="project" or "project/<folder>", and \
 work with no show open unless they need a region. Look at what you made (view_media) before presenting \
 it and let the user judge; at most 6 generations in parallel.
