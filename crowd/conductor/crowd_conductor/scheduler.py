@@ -20,6 +20,9 @@ from .engine import EngineDown, EngineError
 if TYPE_CHECKING:
     from .conductor import Conductor
 
+# A turn change dips through black: the old piece out over the first half of fade_s, the new one in over the second.
+TURN_FADE = "black"
+
 
 class Scheduler:
     def __init__(self, c: Conductor) -> None:
@@ -93,7 +96,9 @@ class Scheduler:
     def turn_len(self, idea: str | None) -> float:
         s = self.c.settings.current()
         piece = self.c.store.piece(idea) if idea else None
-        return wall.turn_length(piece["turn_s"] if piece else None, s.turn_s, s.turn_range_s)
+        if piece is None:
+            return wall.turn_length(None, s.turn_s, s.turn_range_s)
+        return wall.turn_length(piece["turn_s"], s.turn_s, s.turn_range_s, piece["operator_turn_s"])
 
     def time_left(self) -> float | None:
         on = self.on_wall()
@@ -201,7 +206,7 @@ class Scheduler:
         generation = self._generation
         fade_s = self.c.settings.current().fade_s
         try:
-            await self.c.engine.feed_go(id, fade_s)
+            await self.c.engine.feed_go(id, fade_s, mode=TURN_FADE)
         except EngineDown as exc:
             self.c.events.emit("go_deferred", id=id, why=str(exc))
             return False
@@ -251,7 +256,7 @@ class Scheduler:
         try:
             if started and on and self.playing != on:
                 if await self._cue(on):
-                    await self.c.engine.feed_go(on, self.c.settings.current().fade_s, quantize="now")
+                    await self.c.engine.feed_go(on, self.c.settings.current().fade_s, quantize="now", mode=TURN_FADE)
                     self.playing, self.cued = on, None
                     self.c.events.emit("resent", id=on)
                 elif not self.c.engine.connected:

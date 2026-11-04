@@ -5,6 +5,10 @@
 // the honest count. Selecting a row aims the parameter panel at it (spec:
 // "selecting a layer aims everything else").
 //
+// A layer showing a feed (`image: { feed }`, pictures another program sends) is
+// named by its feed, outlined in the feed colour and pinned to the top: it's the
+// one row an operator hunts for while something else drives the wall.
+//
 // Rows come from the room's leg: in Live you see (and ride) what's on the wall;
 // in Design you see the draft, with NEW / EDITED tags against what's live.
 //
@@ -25,6 +29,7 @@ import {
   hueForIndex,
   isDriver,
   layerClipName,
+  layerFeed,
   layerHow,
   layerIsDark,
   layersInRowOrder,
@@ -154,6 +159,9 @@ function useLegScene() {
   );
 }
 
+/** "crowd" → "Crowd feed". */
+const feedTitle = (feed: string) => `${feed.charAt(0).toUpperCase()}${feed.slice(1)} feed`;
+
 export function LayerStack() {
   useEffectNames();
   const pack = useStore((s) => s.pack);
@@ -163,7 +171,10 @@ export function LayerStack() {
   const table = useStore((s) => s.overrides[leg]);
   const catalog = useStore((s) => s.catalog);
   const layers = scene?.layers ?? [];
-  const ordered = useMemo(() => layersInRowOrder(layers, pack), [layers, pack]);
+  const ordered = useMemo(() => {
+    const rows = layersInRowOrder(layers, pack);
+    return [...rows.filter((b) => layerFeed(b) != null), ...rows.filter((b) => layerFeed(b) == null)];
+  }, [layers, pack]);
 
   const liveById = useMemo(() => new Map((live?.layers ?? []).map((b) => [b.id, canonical(JSON.stringify(b))])), [live]);
   const anySolo = layers.some((b) => (table[b.id]?.[MIX.solo] ?? 0) > 0.5);
@@ -185,6 +196,7 @@ export function LayerStack() {
         const how = layerHow(b);
         const clip = layerClipName(b);
         const sel = b.id === selected;
+        const feed = layerFeed(b);
         const modded = Object.values(b.params ?? {}).some(isDriver);
         const memory = typeof b.effect === 'string' && catalog[b.effect]?.memory === true;
         let tag: string | null = null;
@@ -201,13 +213,27 @@ export function LayerStack() {
             }}
             className={
               'group grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(90px,38%)] items-center gap-2 h-11 pl-1.5 pr-2 rounded-md border transition-colors ' +
-              (sel ? 'bg-raised border-deck/60' : 'bg-panel2/60 border-transparent hover:bg-panel2 hover:border-line')
+              (feed != null
+                ? 'border-2 border-feed shadow-[0_0_14px_-4px_rgb(var(--feed)/0.8)] ' + (sel ? 'bg-feed/15' : 'bg-feed/5 hover:bg-feed/10')
+                : sel
+                  ? 'bg-raised border-deck/60'
+                  : 'bg-panel2/60 border-transparent hover:bg-panel2 hover:border-line')
             }
           >
             <RegionGlyph layer={b} pack={pack} dim={silenced} />
             <div className={'min-w-0 ' + (silenced ? 'opacity-40' : '')}>
               <div className="flex items-center gap-1.5">
-                <span className="text-[12px] font-medium text-fg truncate">{layerTitle(b, pack)}</span>
+                {feed != null && (
+                  <span
+                    className="text-[8px] font-bold tracking-wider px-1 rounded-sm bg-feed text-black"
+                    title="This layer shows a feed: pictures another program sends, changing on their own"
+                  >
+                    FEED
+                  </span>
+                )}
+                <span className={'text-[12px] font-medium truncate ' + (feed != null ? 'text-feed' : 'text-fg')}>
+                  {feed != null ? feedTitle(feed) : layerTitle(b, pack)}
+                </span>
                 {modded && <span className="text-[9px] font-semibold text-mod" title="audio / clock modulated">∿</span>}
                 {tag && (
                   <span
@@ -242,8 +268,17 @@ export function LayerStack() {
               </div>
               <div className="text-[10px] text-fg3 truncate">
                 {how && `${how} · `}
-                {effectLabel(b.effect)}
-                {clip && ` · ${clip}`}
+                {feed != null ? (
+                  <>
+                    on {layerTitle(b, pack)}
+                    {b.effect !== 'videoClip' && ` · ${effectLabel(b.effect)}`}
+                  </>
+                ) : (
+                  <>
+                    {effectLabel(b.effect)}
+                    {clip && ` · ${clip}`}
+                  </>
+                )}
                 {layerIsDark(b, catalog) && (
                   <span className="text-amber" title="This effect changes a clip and has none, so it shows nothing. Click a clip on its row in the Clips tab.">
                     {' '}· no clip, dark

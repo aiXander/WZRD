@@ -341,13 +341,17 @@ fn _clip_luma(c: vec4<f32>) -> f32 {
 //   1 add: both at full light through the middle, a bloom instead of a dip.
 //   2 luma: the new picture's highlights burn in first, the old one's shadows
 //     go first.
+//   3 black: a dip through black, the old picture out over the first 40%,
+//     black for the middle 20%, the new one in over the last 40%.
 const _LUMA_SOFT = 0.25;
+const _DIP_EDGE = 0.4;
 
 fn _fade_in_weight(c: vec4<f32>) -> f32 {
     let m = layer.fade.x;
     let mode = u32(layer.fade.y);
     if (mode == 1u) { return min(m * 2.0, 1.0); }
     if (mode == 2u) { return clamp((m * (1.0 + _LUMA_SOFT) - (1.0 - _clip_luma(c))) / _LUMA_SOFT, 0.0, 1.0); }
+    if (mode == 3u) { return clamp((m - (1.0 - _DIP_EDGE)) / _DIP_EDGE, 0.0, 1.0); }
     return m;
 }
 
@@ -356,6 +360,7 @@ fn _fade_out_weight(c: vec4<f32>) -> f32 {
     let mode = u32(layer.fade.y);
     if (mode == 1u) { return min((1.0 - m) * 2.0, 1.0); }
     if (mode == 2u) { return 1.0 - clamp((m * (1.0 + _LUMA_SOFT) - _clip_luma(c)) / _LUMA_SOFT, 0.0, 1.0); }
+    if (mode == 3u) { return clamp(1.0 - m / _DIP_EDGE, 0.0, 1.0); }
     return 1.0 - m;
 }
 

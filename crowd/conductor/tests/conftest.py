@@ -115,6 +115,14 @@ class Rig:
         self._engine_task = asyncio.create_task(self.c.engine.run())
         await until(lambda: self.c.engine.connected)
 
+    async def restart(self) -> None:
+        """The Conductor stops as a crash would and a new one boots on the same gig folder."""
+        if self._engine_task:
+            self._engine_task.cancel()
+            await asyncio.gather(self._engine_task, return_exceptions=True)
+        await self.c.stop()
+        await self.boot()
+
     async def shutdown(self) -> None:
         if self._engine_task:
             self._engine_task.cancel()

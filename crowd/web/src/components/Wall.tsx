@@ -36,7 +36,6 @@ export function Wall({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const photo = useRef<HTMLImageElement>(null);
-  const chips = useRef<HTMLUListElement>(null);
   const clip = useId();
 
   // The server-rendered photo can finish before hydration, when its onLoad has no listener yet.
@@ -44,17 +43,6 @@ export function Wall({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reads the DOM, which only exists after hydration
     if (photo.current?.complete) setLoaded(true);
   }, []);
-
-  // A tap on the photo brings its chip into view, sideways only (never scrolls the page).
-  useEffect(() => {
-    const row = chips.current;
-    const chip = activeId ? row?.querySelector<HTMLElement>(`[data-chip="${CSS.escape(activeId)}"]`) : null;
-    if (!row || !chip) return;
-    const start = chip.offsetLeft - 16;
-    const end = chip.offsetLeft + chip.offsetWidth + 48 - row.clientWidth;
-    if (start < row.scrollLeft) row.scrollTo({ left: start, behavior: "smooth" });
-    else if (end > row.scrollLeft) row.scrollTo({ left: end, behavior: "smooth" });
-  }, [activeId]);
 
   if (!url) return null;
   const tappable = regions.filter((r): r is Region & { shape: string } => Boolean(r.shape));
@@ -194,7 +182,7 @@ export function Wall({
 
       {tappable.length > 0 && (
         <div className="border-edge border-b">
-          <div aria-live="polite" className="flex min-h-12 items-center justify-between gap-3 px-4 pt-2">
+          <div aria-live="polite" className="flex min-h-12 items-center justify-between gap-3 px-4 py-2">
             {active ? (
               <>
                 <p className="hud text-ink flex min-w-0 items-center gap-1.5">
@@ -219,27 +207,6 @@ export function Wall({
               <p className="hud text-dim">Tap a zone to copy its name</p>
             )}
           </div>
-          <ul ref={chips} className="chip-row relative flex gap-2 overflow-x-auto px-4 pt-1 pb-3">
-            {tappable.map((r, i) => {
-              const on = r.id === activeId;
-              return (
-                <li key={r.id} data-chip={r.id} className="shrink-0">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-hidden
-                    onClick={() => pick(r)}
-                    className={`hud flex min-h-10 items-center gap-2 border px-3 text-[0.75rem] tracking-[0.06em] normal-case ${
-                      on ? "border-ink bg-ink text-void" : "border-edge text-ink bg-panel/80"
-                    }`}
-                  >
-                    <span aria-hidden className="h-2 w-2" style={{ background: TINTS[i % TINTS.length] }} />
-                    {r.label}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
         </div>
       )}
     </section>

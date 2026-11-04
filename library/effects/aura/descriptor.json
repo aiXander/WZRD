@@ -163,7 +163,10 @@
     {
       "name": "outer",
       "type": "color",
-      "default": "#5a3cff"
+      "default": "#5a3cff",
+      "ui": {
+        "section": "Colour"
+      }
     }
   ]
 }

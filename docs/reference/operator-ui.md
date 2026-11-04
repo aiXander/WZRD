@@ -105,7 +105,7 @@ The dot is the engine's OSC freshness, not the server's process state: a running
 
 ## Feeds in the app: a reader and the piece behind it
 
-A reader (`image: { feed }`, [render-engine.md](render-engine.md) §2.11) is an ordinary layer: its row reads "feed crowd", its panel "Reads ✦ Feed crowd", and its fader, mute, solo, effect and dials work as on any layer. **`image.feed` must stand alone,** any other key is a load error, so nothing may spread into it: `ImageRow` is read-only, an effect switch carries the object whole, and `clips.ts` replaces `image` rather than merging.
+A reader (`image: { feed }`, [render-engine.md](render-engine.md) §2.11) is an ordinary layer: its Layers-tab row is named by the feed ("Crowd feed", a FEED tag, "on <target>" under it), outlined in `--feed` (lime) and pinned to the top of the stack (`LayerStack.tsx`, so an operator finds it at a glance), its panel reads "Reads ✦ Feed crowd", and its fader, mute, solo, effect and dials work as on any layer. **`image.feed` must stand alone,** any other key is a load error, so nothing may spread into it: `ImageRow` is read-only, an effect switch carries the object whole, and `clips.ts` replaces `image` rather than merging.
 
 - **A reader on `all` has no deck row,** so a deck click can't touch it, and the Console adds it that way. Aimed at a region or group by hand, it is that row's clipless clip layer, and a deck click there turns it into a clip layer.
 - **A generator or `surfaceWarp` card drops its `image`** as on any layer, and TAKE then takes the feed off the wall. Accepted: picking one is a visible act and `reading` goes false.

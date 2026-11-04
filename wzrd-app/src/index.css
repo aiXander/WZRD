@@ -24,6 +24,8 @@
   --live: 255 59 71;
   --amber: 255 176 46;
   --mod: 232 107 255;
+  /* A layer showing a feed (pictures another program sends): its own colour, so it's found at a glance. */
+  --feed: 196 255 64;
   --ok: 62 224 143;
   --bad: 255 74 82;
   --low: 255 122 69;

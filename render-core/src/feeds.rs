@@ -34,7 +34,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::compositor::{resolve_effect_def, Carry, PassPlan, LAYER_MUTE, LAYER_OPACITY, LAYER_WALL};
-use crate::drivers::{ClipFadeSpec, FrameContext, ParamOverrides};
+use crate::drivers::{ClipFade, ClipFadeSpec, FrameContext, ParamOverrides};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot, LayerEffect};
 use crate::gpu::GpuContext;
 use crate::gpu_timing::GpuTimer;
@@ -65,8 +65,9 @@ pub struct Cue {
     pub layers: Value,
 }
 
-/// `feed.go { name, id, fade_s?, quantize? }`. `id` has to be there: left out by
-/// mistake, an `Option` would read as null and clear the wall.
+/// `feed.go { name, id, fade_s?, mode?, quantize? }`. `id` has to be there: left out by
+/// mistake, an `Option` would read as null and clear the wall. `mode` names a clip-fade
+/// mode ([`ClipFade::MODE_NAMES`]), defaulting to the master's.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Go {
@@ -74,6 +75,8 @@ pub struct Go {
     pub id: Value,
     #[serde(default)]
     pub fade_s: Option<f32>,
+    #[serde(default)]
+    pub mode: Option<String>,
     #[serde(default)]
     pub quantize: Option<String>,
 }
@@ -209,6 +212,8 @@ struct PendingGo {
     /// `None` clears.
     id: Option<String>,
     fade_s: f32,
+    /// The fade's mode; `None` is the clip-fade master's when it lands.
+    mode: Option<u32>,
     /// Lands when the bar index leaves this one (promote's check). `None`: next tick.
     armed_bar: Option<u64>,
     /// A clear with a fade: the empty plan the old piece retires on. Built here,
@@ -381,6 +386,13 @@ impl Feeds {
         if !fade_s.is_finite() || fade_s < 0.0 {
             return Err("feed.go: fade_s must be finite and >= 0".to_string());
         }
+        let mode = match go.mode.as_deref() {
+            None => None,
+            Some(name) => match ClipFade::MODE_NAMES.iter().position(|m| *m == name) {
+                Some(i) => Some(i as u32),
+                None => return Err(format!("feed.go: unknown mode {name:?} ({:?})", ClipFade::MODE_NAMES)),
+            },
+        };
         let armed_bar = match go.quantize.as_deref() {
             None | Some("bar") => Some(bar),
             Some("now") => None,
@@ -407,7 +419,7 @@ impl Feeds {
         };
         let state = if armed_bar.is_some() { "pending" } else { "now" };
         let feed = self.feeds.entry(go.name).or_default();
-        feed.going = Some(PendingGo { id, fade_s, armed_bar, empty });
+        feed.going = Some(PendingGo { id, fade_s, mode, armed_bar, empty });
         Ok(json!({ "ok": true, "state": state }))
     }
 
@@ -603,7 +615,7 @@ impl Feed {
     /// one would come back on screen when the reader does.
     fn land(&mut self, name: &str, go: PendingGo, clock: f64, mode: u32) {
         let seconds = if self.demanded { go.fade_s } else { 0.0 };
-        let spec = ClipFadeSpec { seconds, mode };
+        let spec = ClipFadeSpec { seconds, mode: go.mode.unwrap_or(mode) };
         match go.id {
             Some(id) => {
                 let cued = self.cued.take_if(|c| c.id.as_deref() == Some(id.as_str()));
@@ -859,7 +871,7 @@ mod tests {
         }
 
         fn go(&mut self, id: Value, fade_s: f32, quantize: &str) -> Result<Value, String> {
-            let go = Go { name: "crowd".into(), id, fade_s: Some(fade_s), quantize: Some(quantize.into()) };
+            let go = Go { name: "crowd".into(), id, fade_s: Some(fade_s), mode: None, quantize: Some(quantize.into()) };
             self.call(|reply| Command::FeedGo { go, reply })
         }
 
@@ -1264,6 +1276,38 @@ mod tests {
         rig.frames(2);
         assert_eq!(rig.core.feed_parts().0.gpu_bytes(), 0);
         assert!(dark(&rig.wall()));
+    }
+
+    /// `mode: "black"` dips through black: early on the old piece dims and the new
+    /// one hasn't started. An unknown mode is refused.
+    #[test]
+    fn a_go_in_black_mode_dips_through_black() {
+        let Some(mut rig) = Rig::new("dip", json!([reader()])) else { return };
+        rig.frames(2);
+        rig.cue("a", json!([still("x", "left", "red.png")])).unwrap();
+        rig.go(json!("a"), 0.0, "now").unwrap();
+        rig.frames(2);
+        rig.cue("b", json!([still("x", "right", "blue.png")])).unwrap();
+        let go = |mode: &str| Go {
+            name: "crowd".into(), id: json!("b"), fade_s: Some(1.0), mode: Some(mode.into()), quantize: Some("now".into()),
+        };
+        let refused = rig.call(|reply| Command::FeedGo { go: go("wipe"), reply });
+        assert!(refused.is_err_and(|e| e.contains("unknown mode")));
+        rig.call(|reply| Command::FeedGo { go: go("black"), reply }).unwrap();
+        let t0 = Instant::now();
+        rig.frames(2);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        rig.frames(2);
+        if t0.elapsed().as_secs_f32() < 0.4 {
+            let wall = rig.wall();
+            let old = at(&wall, 10, 10)[0];
+            assert!(old > 0.05 && old < 0.95, "the old piece dims first: {old}");
+            assert!(!lit(at(&wall, 50, 10)), "the new one waits for black: {:?}", at(&wall, 50, 10));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        rig.frames(2);
+        let wall = rig.wall();
+        assert!(!lit(at(&wall, 10, 10)) && at(&wall, 50, 10)[2] > 0.9);
     }
 
     /// A second go during a piece's fade-in: it leaves from the level it reached, not

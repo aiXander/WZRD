@@ -4330,10 +4330,18 @@ pub(crate) mod tests {
                 1 => ([1.0, 0.0, 1.0], [1.0, 0.0, 1.0]), // add: both at full light
                 // Luma: red (luma .46) is partly gone, darker blue (.27) not in yet.
                 2 => ([0.34, 0.0, 0.0], [0.34, 0.0, 0.0]),
+                3 => ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]), // black: the dip's floor
                 _ => unreachable!(),
             };
             assert_rgb(left, want_left, &what);
             assert_rgb(right, want_right, &what);
+            if mode == 3 {
+                // Out over the first 40%, black through the middle 20%, in over the last 40%.
+                assert_rgb(bench.at_mix(&mut b, 0.2).0, [0.5, 0.0, 0.0], &what);
+                assert_rgb(bench.at_mix(&mut b, 0.42).0, [0.0, 0.0, 0.0], &what);
+                assert_rgb(bench.at_mix(&mut b, 0.58).0, [0.0, 0.0, 0.0], &what);
+                assert_rgb(bench.at_mix(&mut b, 0.8).0, [0.0, 0.0, 0.5], &what);
+            }
 
             let (left, right) = bench.at_mix(&mut b, 0.9999);
             assert_rgb(left, BLUE, &what);
@@ -4445,6 +4453,7 @@ pub(crate) mod tests {
             let want_mid = match mode {
                 0 => [0.5, 0.0, 0.5],
                 1 => [1.0, 0.0, 1.0],
+                3 => [0.0, 0.0, 0.0],
                 _ => [0.34, 0.0, 0.0], // luma, as in the clip-to-clip test
             };
             // Clip on a plain layer → shader clip: the clip's layer goes.

@@ -1,6 +1,7 @@
 """The state table is a contract other lanes rely on; so is the seed gig file."""
 
 import re
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -69,6 +70,22 @@ def test_a_layer_edit_touches_only_that_layer(store):
     store.set_layer("a", "one", {"effect": "wobble"})
     assert [(ly["id"], ly["effect"]) for ly in store.piece("a")["draft"]["layers"]] == [("one", "wobble"), ("two", "flash")]
     assert [ly["id"] for ly in store.set_layer("a", "one", None)] == ["two"]
+
+
+def test_a_gig_file_from_before_the_piece_library_opens_and_takes_a_set_time(tmp_path):
+    old = sqlite3.connect(tmp_path / "gig.sqlite")
+    old.execute("CREATE TABLE pieces(idea TEXT PRIMARY KEY, dir TEXT NOT NULL, draft TEXT NOT NULL DEFAULT "
+                "'{\"layers\": []}', submitted_at REAL, turn_s REAL, stills TEXT NOT NULL DEFAULT '[]', "
+                "replays INTEGER NOT NULL DEFAULT 0, last_played_at REAL, deprioritized INTEGER NOT NULL DEFAULT 0, "
+                "removed INTEGER NOT NULL DEFAULT 0)")
+    old.execute("INSERT INTO pieces(idea, dir) VALUES ('a', '/x')")
+    old.commit()
+    old.close()
+    store = Store(tmp_path / "gig.sqlite")
+    assert store.piece("a")["operator_turn_s"] is None
+    store.set_operator_turn("a", 75.0)
+    assert store.piece("a")["operator_turn_s"] == 75.0
+    store.close()
 
 
 def test_the_first_shows_gig_file_loads():

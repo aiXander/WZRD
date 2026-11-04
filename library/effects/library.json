@@ -95,8 +95,6 @@
         "warpStars",
         "noisePath",
         "asciiWorld",
-        "orbiters",
-        "solarFlare",
         "jewelVortex",
         "lavaFlow"
       ],
@@ -108,6 +106,7 @@
       "effects": [
         "matrixRain",
         "ledGrid",
+        "solarFlare",
         "hexPipes",
         "blueprintScan",
         "easedBars",

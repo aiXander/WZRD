@@ -127,6 +127,14 @@ function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structu
   const mapIdle =
     !!amount && !isDriver(layer.params?.map_amount) && (pins?.map_amount ?? sceneNumber(layer, amount)) <= 0;
   const idle = (i: EffectInput) => mapIdle && (i.ui?.picks === 'map' || i.name === 'map_mode');
+  // `ui.blend`: a colour mixed in by another dial does nothing while that dial sits at `off`.
+  const inert = (i: EffectInput): string | undefined => {
+    const b = i.ui?.blend;
+    const dial = b && all.find((d) => d.name === b.dial);
+    if (!b || !dial || isDriver(layer.params?.[b.dial])) return undefined;
+    const v = pins?.[b.dial] ?? sceneNumber(layer, dial);
+    return Math.abs(v - b.off) < 1e-3 ? `Does nothing while ${prettify(b.dial)} is ${b.off}` : undefined;
+  };
   return (
     <>
       {all.length === 0 && <div className="text-[11px] text-fg3 p-1">This effect has no controls.</div>}
@@ -150,7 +158,7 @@ function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structu
                 />
               )
             ) : input.type === 'color' ? (
-              <ColorRow layer={layer} input={input} editable={structural} />
+              <ColorRow layer={layer} input={input} editable={structural} inert={inert(input)} />
             ) : input.ui?.picks === 'map' || input.ui?.options ? (
               <div
                 className={idle(input) ? 'opacity-50 hover:opacity-80 transition-opacity' : undefined}
@@ -606,18 +614,23 @@ function ScalarRow({
   );
 }
 
-function ColorRow({ layer, input, editable }: { layer: Layer; input: EffectInput; editable: boolean }) {
+function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: EffectInput; editable: boolean; inert?: string }) {
   const raw = layer.params?.[input.name] ?? input.default ?? '#ffffff';
   const hex = toHex(raw);
   const dark = hex.toLowerCase() === '#000000';
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_66px] gap-1.5 items-center">
+    <div
+      className={
+        'grid grid-cols-[minmax(0,1fr)_66px] gap-1.5 items-center' +
+        (inert ? ' opacity-50 hover:opacity-80 transition-opacity' : '')
+      }
+    >
       <label
         className={
           'relative flex items-center gap-2 h-[26px] rounded-[5px] border border-line bg-panel2 px-2 ' +
           (editable ? 'hover:border-line2 cursor-pointer' : 'opacity-70')
         }
-        title={editable ? 'Pick a colour' : 'Colours are edited in the Design room'}
+        title={inert ?? (editable ? 'Pick a colour' : 'Colours are edited in the Design room')}
       >
         <span className="text-[11px] text-fg2 flex-1 truncate">{prettify(input.name)}</span>
         {dark && <span className="text-[9px] text-amber" title="Black adds no light on an additive surface">no light</span>}

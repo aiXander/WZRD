@@ -5,7 +5,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "reac
 import { ulid } from "ulid";
 import type { CrowdState, Region } from "@/lib/contract";
 import { resizeForUpload } from "@/lib/image";
-import { localLastSent, saveLocalLastSent } from "@/lib/local-store";
+import { localDraft, localLastSent, saveLocalDraft, saveLocalLastSent } from "@/lib/local-store";
 
 function hintFrom(regions: Region[]): string {
   if (regions.length >= 2) {
@@ -26,6 +26,7 @@ export function Composer({
   name,
   serverNow,
   onSent,
+  onNameTaken,
   handleRef,
 }: {
   slug: string;
@@ -34,9 +35,11 @@ export function Composer({
   name: string;
   serverNow: () => number;
   onSent: (id: string, preview: string) => void;
+  /** Another phone sent under this name first: back to the name screen, the text kept. */
+  onNameTaken: (message: string) => void;
   handleRef?: Ref<ComposerHandle>;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => (typeof window === "undefined" ? "" : localDraft(slug)));
   const [files, setFiles] = useState<{ file: File; url: string }[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
@@ -123,12 +126,18 @@ export function Composer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: text, images, nickname: name }),
       });
-      const body = (await res.json()) as { id?: string; error?: string; retry_after_s?: number };
+      const body = (await res.json()) as { id?: string; error?: string; code?: string; retry_after_s?: number };
+      if (body.code === "name_taken") {
+        saveLocalDraft(slug, text);
+        onNameTaken(body.error ?? "Someone here already goes by that name. Pick another one.");
+        return;
+      }
       if (!res.ok || !body.id) throw new Error(body.error ?? "The idea didn't go through. Send it again.");
 
       const now = serverNow();
       saveLocalLastSent(slug, now);
       setLastSent(now);
+      saveLocalDraft(slug, "");
       onSent(body.id, text.slice(0, 140));
       setSentCount((n) => n + 1);
       files.forEach((f) => URL.revokeObjectURL(f.url));

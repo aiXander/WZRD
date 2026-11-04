@@ -49,10 +49,12 @@ def test_replay_list_order_for_the_console():
 
 
 @pytest.mark.parametrize(
-    ("hint", "expected"), [(None, 60.0), (45.0, 45.0), (10.0, 30.0), (500.0, 120.0)],
+    ("hint", "operator", "expected"),
+    [(None, None, 60.0), (45.0, None, 45.0), (10.0, None, 30.0), (500.0, None, 120.0),
+     (45.0, 200.0, 200.0), (None, 8.0, 8.0)],
 )
-def test_turn_length_clamps_a_pieces_hint_to_the_range(hint, expected):
-    assert turn_length(hint, 60.0, (30.0, 120.0)) == expected
+def test_turn_length_the_operators_time_then_the_pieces_hint_clamped_to_the_range(hint, operator, expected):
+    assert turn_length(hint, 60.0, (30.0, 120.0), operator) == expected
 
 
 @pytest.mark.parametrize(

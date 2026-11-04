@@ -132,7 +132,13 @@
     {
       "name": "ink",
       "type": "color",
-      "default": "#ffffff"
+      "default": "#ffffff",
+      "ui": {
+        "blend": {
+          "dial": "colorize",
+          "off": 1
+        }
+      }
     },
     {
       "name": "map",

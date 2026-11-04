@@ -1,23 +1,50 @@
 "use client";
 
 import { useState } from "react";
-
-const NAME_MAX = 40; // The ideas route keeps this many.
+import { NICKNAME_MAX as NAME_MAX } from "@/lib/names-shared";
 
 /** The way in. Until the browser's memory can be read (`ready`), it's the same page without the form, so nobody who's already in sees a form flash by. */
 export function NameGate({
+  slug,
   title,
   photo,
   ready,
+  notice,
   onEnter,
 }: {
+  slug: string;
   title: string;
   photo: string | null;
   ready: boolean;
+  /** Why the phone is back here (its name turned out to be taken). */
+  notice?: string | null;
   onEnter: (name: string) => void;
 }) {
   const [name, setName] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string | null>(notice ?? null);
   const trimmed = name.trim();
+
+  // Names are one per phone per gig: ask the server before letting this one in.
+  async function enter() {
+    if (!trimmed || checking) return;
+    setChecking(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/g/${slug}/name`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmed }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; name?: string; error?: string };
+      if (res.ok && body.ok) onEnter(body.name ?? trimmed);
+      else setError(body.error ?? "That didn't go through. Try again.");
+    } catch {
+      setError("No connection. Try again.");
+    } finally {
+      setChecking(false);
+    }
+  }
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-xl flex-col">
@@ -50,7 +77,7 @@ export function NameGate({
             className="mt-auto flex flex-col gap-3 pt-8"
             onSubmit={(e) => {
               e.preventDefault();
-              if (trimmed) onEnter(trimmed);
+              void enter();
             }}
           >
             <label htmlFor="crowd-name" className="hud text-cyan">
@@ -63,15 +90,25 @@ export function NameGate({
               autoComplete="given-name"
               autoCapitalize="words"
               enterKeyHint="go"
-              onChange={(e) => setName(e.target.value)}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? "crowd-name-error" : undefined}
+              onChange={(e) => {
+                setName(e.target.value);
+                setError(null);
+              }}
               className="bg-panel border-edge focus:border-cyan text-ink min-h-14 border px-4 text-xl focus:outline-none"
             />
+            {error && (
+              <p id="crowd-name-error" role="alert" className="text-alert text-base leading-snug">
+                {error}
+              </p>
+            )}
             <button
               type="submit"
-              disabled={!trimmed}
+              disabled={!trimmed || checking}
               className="send-button hud min-h-14 text-[0.9375rem] font-bold tracking-[0.16em]"
             >
-              Tune in
+              {checking ? "Tuning in" : "Tune in"}
             </button>
           </form>
         )}

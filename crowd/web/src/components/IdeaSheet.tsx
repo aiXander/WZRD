@@ -93,8 +93,9 @@ export function IdeaSheet({
 
         {detail && (
           <>
-            {detail.prompt && <p className="mt-4 text-lg leading-relaxed whitespace-pre-wrap">{detail.prompt}</p>}
-            {!detail.prompt && <p className="text-dim mt-4">Photos, no words.</p>}
+            <h3 className="hud text-dim mt-5">{mine ? "Your incantation" : "The incantation"}</h3>
+            {detail.prompt && <p className="mt-2 text-lg leading-relaxed whitespace-pre-wrap">{detail.prompt}</p>}
+            {!detail.prompt && <p className="text-dim mt-2">Photos, no words.</p>}
             {detail.images.length > 0 && (
               <ul className="mt-4 grid grid-cols-2 gap-2">
                 {detail.images.map((src) => (
@@ -108,10 +109,18 @@ export function IdeaSheet({
           </>
         )}
 
+        {/* The seam between the person's input above and the agent's output below. */}
+        {(stills.length > 0 || note) && (
+          <div role="separator" className="mt-8 flex items-center gap-3">
+            <span className="bg-cyan/50 h-px flex-1" />
+            <span className="hud text-cyan">The conjuring</span>
+            <span className="bg-cyan/50 h-px flex-1" />
+          </div>
+        )}
+
         {stills.length > 0 && (
           <>
-            <h3 className="hud text-cyan mt-7">What WZRD made</h3>
-            <ul className="mt-2 grid gap-2">
+            <ul className="mt-4 grid gap-2">
               {stills.map((src) => (
                 <li key={src}>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -124,7 +133,7 @@ export function IdeaSheet({
 
         {note && (
           <>
-            <h3 className="hud text-cyan mt-7">WZRD&apos;s note</h3>
+            <h3 className="hud text-cyan mt-5">WZRD&apos;s note</h3>
             <p className="mt-1 text-lg leading-relaxed">{note}</p>
           </>
         )}

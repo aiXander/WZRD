@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CrowdState } from "@/lib/contract";
 import { longCountdown } from "@/lib/format";
 import { useCrowdState, useTick, useWakeLock } from "@/lib/hooks";
-import { localIdeas, localName, saveLocalIdeas, saveLocalLastSent, saveLocalName } from "@/lib/local-store";
+import { forgetLocalName, localIdeas, localName, saveLocalIdeas, saveLocalLastSent, saveLocalName } from "@/lib/local-store";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Gallery } from "./Gallery";
 import { IdeaSheet } from "./IdeaSheet";
@@ -27,6 +27,7 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [name, setName] = useState<string | null>(null);
+  const [nameNotice, setNameNotice] = useState<string | null>(null);
   const composer = useRef<ComposerHandle>(null);
 
   useEffect(() => {
@@ -62,6 +63,13 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
   function saveName(next: string) {
     saveLocalName(slug, next);
     setName(next);
+    setNameNotice(null);
+  }
+
+  function nameTaken(message: string) {
+    forgetLocalName(slug);
+    setName(null);
+    setNameNotice(message);
   }
 
   function onSent(id: string, preview: string) {
@@ -86,7 +94,16 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
 
   // After the night there's nothing left to send, so the gallery needs no name.
   if (!name && gig.state !== "closed") {
-    return <NameGate title={gig.title} photo={state.map_url} ready={hydrated} onEnter={saveName} />;
+    return (
+      <NameGate
+        slug={slug}
+        title={gig.title}
+        photo={state.map_url}
+        ready={hydrated}
+        notice={nameNotice}
+        onEnter={saveName}
+      />
+    );
   }
 
   const onAir = gig.state === "open" || gig.state === "paused";
@@ -177,6 +194,7 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
               name={name}
               serverNow={serverNow}
               onSent={onSent}
+              onNameTaken={nameTaken}
               handleRef={composer}
             />
           )}

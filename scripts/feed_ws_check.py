@@ -166,6 +166,22 @@ async def run(url: str, root: Path) -> None:
         await rpc.until("the next piece arrives", blue_on(RIGHT))
         await rpc.until("the old one has faded out", lambda img: is_dark(img, LEFT))
 
+        print("Go through black (mode black)", flush=True)
+        await rpc.call("feed.cue", name="crowd", id="red", dir=str(root), layers=[still("left", "red.png")])
+        try:
+            await rpc.call("feed.go", name="crowd", id="red", fade_s=1.0, mode="wipe", quantize="now")
+            check(False, "an unknown mode is refused")
+        except Exception as exc:
+            check("unknown mode" in str(exc), "an unknown mode is refused", exc)
+        await rpc.call("feed.go", name="crowd", id="red", fade_s=2.0, mode="black", quantize="now")
+        await rpc.until("the old piece dims first", lambda img: 30 < mean(img, RIGHT)[2] < 200 and is_dark(img, LEFT))
+        await rpc.until("the wall goes black between the pieces", is_black)
+        await rpc.until("the next one fades in", lambda img: 30 < mean(img, LEFT)[0] < 200 and is_dark(img, RIGHT))
+        await rpc.until("then it's up", red_on(LEFT))
+        await rpc.call("feed.cue", name="crowd", id="blue", dir=str(root), layers=[still("right", "blue.png")])
+        await rpc.call("feed.go", name="crowd", id="blue", fade_s=0, quantize="now")
+        await rpc.until("back to blue for what follows", lambda img: blue_on(RIGHT)(img) and is_dark(img, LEFT))
+
         print("The reader is the whole piece's fader", flush=True)
         await rpc.call("param.set", layer="feed_crowd", param="@opacity", value=0.0, leg="live")
         await rpc.until("fader down: dark", is_black)

@@ -65,7 +65,7 @@ Tool names here are short. Call them by their full names: `mcp__crowd__crowd_sta
 4. **Set** one layer at a time: `crowd_layer(id, layer)`, or `layer: null` to remove one. An error means nothing changed: read it (region, file, or shader line), fix, resend.
 5. **Look:** `crowd_preview(at=[1, 4, 8])` shows your light at those seconds on the half-lit wall, with audio pinned at its peak, so reactive layers show their loudest. One call renders every moment you ask for and each call is slow, so ask for several at once, not one per call. It also reports shader errors and `gpu_ms`.
 6. Fix what's wrong and look again, three rounds at most.
-7. **Hand in:** `crowd_submit(title, note, turn_s)`. `title` is short, for the queue. `note` is one line to the person, in the brief's voice: what you made and why this form. `turn_s` is optional, inside the range given. A refusal lists what to fix, and you resubmit. When it says you're done, stop.
+7. **Title it, then hand in:** `crowd_submit(title, note, turn_s)`. Choose the title last, from what your final `crowd_preview` shows, not from the idea's words. Name it as an artist names a work in a gallery: a few words, evocative, with a point of view, never a caption of the content ("The Lantern Keeper's Night Off", not "Dragon flying past the windows"). The queue shows it to the whole room. `note` is one line to the person, in the brief's voice: what you made and why this form. `turn_s` is optional, inside the range given. A refusal lists what to fix, and you resubmit. When it says you're done, stop.
 
 ## Where a skill says something else
 

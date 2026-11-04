@@ -146,6 +146,8 @@ pub enum InputSlot {
         default: [f32; 4],
         /// Widget hint ("palette" | "color"). Advisory only.
         widget: Option<String>,
+        /// Inspector hints (`section`, `show_when`, `blend`), passed through like a scalar's.
+        ui: Option<Value>,
     },
     /// Gig plan C5 — a texture input (HAP clip or still) read in WGSL via
     /// `sample_image(uv)`. Takes no uniform slot; at most one per effect.
@@ -197,11 +199,13 @@ impl InputSlot {
                 name,
                 default,
                 widget,
+                ui,
             } => serde_json::json!({
                 "name": name,
                 "type": "color",
                 "default": default,
                 "widget": widget,
+                "ui": ui,
             }),
             InputSlot::Image { name, default } => serde_json::json!({
                 "name": name,
@@ -804,6 +808,7 @@ impl DescriptorInput {
                     name: self.name,
                     default,
                     widget: self.widget,
+                    ui: self.ui,
                 })
             }
             "image" => {
@@ -1350,6 +1355,7 @@ fn built_in_defs() -> Vec<EffectDef> {
         name: name.into(),
         default,
         widget: None,
+        ui: None,
     };
     vec![
         EffectDef {
@@ -1778,6 +1784,31 @@ mod tests {
         assert_eq!(r.describe(Some("glow")).unwrap()["description"], "Soft halo");
         assert_eq!(r.describe(Some("glow")).unwrap()["brief"], "a halo");
         assert_eq!(r.describe(Some("glow")).unwrap()["audio"], "gain");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A colour's `ui` reaches the inspector like a float's: without it `show_when`
+    /// never hid a palette-mode colour and the picker sat there doing nothing.
+    #[test]
+    fn describe_carries_a_colours_ui_hints() {
+        let dir = std::env::temp_dir().join(format!("wzrd_fx_colour_ui_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("dye")).unwrap();
+        fs::write(
+            dir.join("dye/shader.wgsl"),
+            "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(c_param(0u).rgb * f_param(0u), mask); }",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("dye/descriptor.json"),
+            r##"{"inputs": [{"name": "palette", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1},
+                {"name": "color", "type": "color", "default": "#ff0000", "ui": {"show_when": {"palette": [1]}}}]}"##,
+        )
+        .unwrap();
+        let r = EffectRegistry::new(Some(dir.clone()));
+        let v = r.describe(Some("dye")).unwrap();
+        let colour = v["inputs"].as_array().unwrap().iter().find(|i| i["name"] == "color").unwrap().clone();
+        assert_eq!(colour["ui"], json!({"show_when": {"palette": [1]}}));
         let _ = fs::remove_dir_all(&dir);
     }
 

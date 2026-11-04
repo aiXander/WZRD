@@ -204,7 +204,14 @@
     {
       "name": "tint",
       "type": "color",
-      "default": "#ffd9a0"
+      "default": "#ffd9a0",
+      "ui": {
+        "blend": {
+          "dial": "tint_mix",
+          "off": 0
+        },
+        "section": "Colour"
+      }
     }
   ]
 }

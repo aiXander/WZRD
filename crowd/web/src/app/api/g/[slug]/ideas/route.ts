@@ -3,8 +3,7 @@ import { db, ideas } from "@/db";
 import { isOurBlobUrl } from "@/lib/blob-store";
 import { readOrCreateDevice } from "@/lib/device";
 import { assertCanSend, GuardError, guardResponse } from "@/lib/guards";
-
-const NICKNAME_MAX = 40;
+import { assertNameFree, cleanNickname } from "@/lib/names";
 
 export async function POST(req: Request, ctx: RouteContext<"/api/g/[slug]/ideas">) {
   const { slug } = await ctx.params;
@@ -33,8 +32,8 @@ export async function POST(req: Request, ctx: RouteContext<"/api/g/[slug]/ideas"
     if (!images.every((url) => isOurBlobUrl(url, slug))) {
       throw new GuardError(400, "bad_image", "One of those photos didn't come from this page.");
     }
-    const nickname =
-      (typeof body.nickname === "string" ? body.nickname.trim().slice(0, NICKNAME_MAX) : "") || "Someone";
+    const nickname = cleanNickname(body.nickname);
+    await assertNameFree(slug, device, nickname);
 
     const id = ulid();
     await db.insert(ideas).values({ id, gig: slug, device, nickname, prompt, images: images as string[] });

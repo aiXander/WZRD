@@ -66,6 +66,7 @@ const CLIP_FADE_MODES = [
   { value: 0, label: 'Alpha', title: 'Alpha: a plain dissolve from the old clip to the new.' },
   { value: 1, label: 'Add', title: 'Add: both clips at full light through the middle, a bloom instead of a dip.' },
   { value: 2, label: 'Luma', title: "Luma: the new clip's highlights burn in first, the old clip's shadows go first." },
+  { value: 3, label: 'Black', title: 'Black: a dip through black, the old clip out over the first half, the new one in over the second.' },
 ];
 
 export function MastersPanel() {

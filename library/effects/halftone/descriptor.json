@@ -6,11 +6,11 @@
   "inputs": [
     {"name": "image", "type": "image"},
     {"name": "size", "type": "float", "default": 9, "min": 3, "max": 40, "step": 0.5, "unit": "px"},
-    {"name": "mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1},
+    {"name": "mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["RGB plates", "Clip hue", "One tint"]}},
     {"name": "angle", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.005, "unit": "turns"},
     {"name": "curve", "type": "float", "default": 0.95, "min": 0.4, "max": 2.5, "step": 0.01},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "tint", "type": "color", "default": "#fff1d6"},
+    {"name": "tint", "type": "color", "default": "#fff1d6", "ui": {"show_when": {"mode": [2]}}},
     {"name": "map", "type": "float", "default": 3, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
     {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Size", "Relief"]}},
     {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}

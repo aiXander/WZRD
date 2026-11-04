@@ -225,7 +225,7 @@ export function layerIsDark(layer: Layer, catalog: Record<string, { inputs: Effe
 }
 
 /** The feed a layer shows: its own `image`, or the one its chain starts from. */
-function layerFeed(layer: Layer): string | null {
+export function layerFeed(layer: Layer): string | null {
   const feed = [layer, ...(layer.stages ?? [])].map((b) => b.params?.image?.feed).find((f) => typeof f === 'string');
   return feed ?? null;
 }

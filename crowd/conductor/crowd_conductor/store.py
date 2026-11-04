@@ -6,6 +6,11 @@ transaction on the asyncio thread.
 Beyond the spec's schema: `ideas.inbox` (re-encoded image paths; NULL until they're downloaded, so the
 Dispatcher can't start an idea whose images aren't there yet) and `ideas.rev` / `synced_rev` (what still has to
 go to the cloud: a change made while a sync is in flight stays unsent, a lost response resends).
+
+The Console's piece library writes two things per piece: `pieces.removed` (the operator's active/disabled switch, the
+same flag Remove sets, so a disabled piece is out of every queue and replay) and `pieces.operator_turn_s` (the
+operator's turn length for that piece, which beats the Maker's own `turn_s` hint). A file from before
+`operator_turn_s` gets the column on open.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ CREATE TABLE IF NOT EXISTS ideas(
 CREATE TABLE IF NOT EXISTS pieces(
   idea TEXT PRIMARY KEY, dir TEXT NOT NULL, draft TEXT NOT NULL DEFAULT '{"layers": []}', submitted_at REAL,
   turn_s REAL, stills TEXT NOT NULL DEFAULT '[]', replays INTEGER NOT NULL DEFAULT 0, last_played_at REAL,
-  deprioritized INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0);
+  deprioritized INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, operator_turn_s REAL);
 CREATE TABLE IF NOT EXISTS runs(
   id INTEGER PRIMARY KEY, idea TEXT NOT NULL, attempt INTEGER NOT NULL, token TEXT NOT NULL UNIQUE, pid INTEGER,
   started REAL NOT NULL, ended REAL, outcome TEXT, claude_usd REAL, turns INTEGER, init_ok INTEGER);
@@ -74,6 +79,9 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        columns = {r["name"] for r in self.db.execute("PRAGMA table_info(pieces)")}
+        if "operator_turn_s" not in columns:  # a gig.sqlite from before the Console's piece library
+            self.db.execute("ALTER TABLE pieces ADD COLUMN operator_turn_s REAL")
 
     def close(self) -> None:
         self.db.close()
@@ -208,6 +216,10 @@ class Store:
             self.db.execute("UPDATE pieces SET deprioritized=? WHERE idea=?", (int(deprioritized), idea))
         if removed is not None:
             self.db.execute("UPDATE pieces SET removed=? WHERE idea=?", (int(removed), idea))
+
+    def set_operator_turn(self, idea: str, seconds: float | None) -> None:
+        """The operator's turn length for one piece; None goes back to the normal rule."""
+        self.db.execute("UPDATE pieces SET operator_turn_s=? WHERE idea=?", (seconds, idea))
 
     def wall_pieces(self) -> list[dict]:
         """Every submitted piece with the idea fields the wall logic needs."""

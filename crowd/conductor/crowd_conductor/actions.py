@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 GIG_STATES = ("before", "open", "paused", "closed")
 READER_ID = "feed_crowd"
 _BEFORE_WALL = ("waiting", "making", "ready")
+_MADE = ("ready", "on_wall", "played")  # what the Console's piece library lists
+TURN_LIMITS_S = (5.0, 3600.0)  # an operator's turn length for one piece
 
 
 def reader_layer() -> dict:
@@ -47,7 +49,7 @@ class Actions:
             "kill": self.kill, "play_next": self.play_next, "remove": self.remove, "deprioritize": self.deprioritize,
             "ban": self.ban, "stop_run": self.stop_run, "add_reader": self.add_reader, "set": self.set,
             "overlay": self.overlay, "gig_state": self.gig_state, "preflight": self.preflight, "resume": self.resume,
-            "refresh_surface": self.refresh_surface,
+            "refresh_surface": self.refresh_surface, "set_active": self.set_active, "set_turn": self.set_turn,
         }
 
     async def dispatch(self, verb: str, params: dict | None = None) -> dict:
@@ -106,6 +108,9 @@ class Actions:
         row = self._idea(idea)
         if row["state"] not in ("waiting", "ready", "played"):
             raise Refused(f"{idea} is {row['state']}")
+        piece = self.c.store.piece(idea)
+        if piece and piece["removed"]:
+            raise Refused(f"{idea} is disabled")
         picks = [i for i in self.c.store.get("play_next", []) if i != idea]
         self.c.store.set("play_next", [idea, *picks])
         return {"ok": True}
@@ -132,6 +137,37 @@ class Actions:
             raise Refused("the replay list only holds pieces already shown")
         self.c.store.flag_piece(idea, deprioritized=bool(on))
         return {"ok": True}
+
+    # -- the piece library ------------------------------------------------------------------------------------------
+    def _made(self, idea: str) -> dict:
+        row = self._idea(idea)
+        piece = self.c.store.piece(idea)
+        if row["state"] not in _MADE or not piece or piece["submitted_at"] is None:
+            raise Refused(f"{idea} isn't a finished piece")
+        return piece
+
+    async def set_active(self, idea: str, on: bool) -> dict:
+        """The library's switch. Off: never picked for a turn or a replay, with the idea's state and the person's phone
+        untouched, so it can come back. Off on the wall: the piece plays out its turn (or Skip), then never again."""
+        self._made(idea)
+        store = self.c.store
+        store.flag_piece(idea, removed=not on)
+        if not on:
+            store.set("play_next", [i for i in store.get("play_next", []) if i != idea])
+        self.c.events.emit("active", id=idea, on=bool(on))
+        return {"ok": True, "active": bool(on)}
+
+    async def set_turn(self, idea: str, seconds: float | str | None = None) -> dict:
+        """The library's per-piece time on the wall, beating the piece's own hint. Empty or None: the normal rule.
+        Applies to the turn on the wall at once."""
+        self._made(idea)
+        value = None if seconds is None or (isinstance(seconds, str) and not seconds.strip()) else float(seconds)
+        lo, hi = TURN_LIMITS_S
+        if value is not None and not lo <= value <= hi:
+            raise Refused(f"a piece's time must be {lo:g} to {hi:g} s")
+        self.c.store.set_operator_turn(idea, value)
+        self.c.events.emit("turn_set", id=idea, seconds=value)
+        return {"ok": True, "seconds": value}
 
     async def ban(self, device: str) -> dict:
         """Pushed to the cloud on the next sync; that device's waiting ideas are removed."""

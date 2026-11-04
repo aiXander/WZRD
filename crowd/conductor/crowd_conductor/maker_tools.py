@@ -247,7 +247,8 @@ def crowd_server(tools: MakerTools) -> FastMCP:
     @mcp.tool
     async def crowd_submit(title: str, note: str, turn_s: float | None = None) -> dict:
         """Hand in the draft. The Gate checks it: a refusal says what to fix, and you resubmit. On a pass the piece
-        joins the wall's queue and you stop. `note` goes to the person; `turn_s` is an optional length hint."""
+        joins the wall's queue and you stop. `title` is the work's name, chosen after the last preview: evocative, not
+        a description of the content. `note` goes to the person; `turn_s` is an optional length hint."""
         return await tools.submit(_idea(), title, note, turn_s)
 
     @mcp.tool

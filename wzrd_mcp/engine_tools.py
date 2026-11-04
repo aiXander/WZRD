@@ -722,6 +722,8 @@ def _render_effect_spec(desc: dict, used_by: Optional[list[str]] = None) -> str:
             parts.append(f"picks a surface map: {_map_choices()}")
         if ui.get("show_when"):
             parts.append("only matters when " + ", ".join(f"{k} in {v}" for k, v in ui["show_when"].items()))
+        if ui.get("blend"):
+            parts.append(f"only matters while {ui['blend']['dial']} ≠ {_num(ui['blend']['off'])}")
         lines.append(" ".join(parts))
     return "\n".join(lines)
 

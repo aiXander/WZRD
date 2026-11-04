@@ -58,8 +58,12 @@ def next_piece(pieces: Sequence[Piece], on_wall: str | None = None, play_next: S
     return on_wall if on_wall in live else None
 
 
-def turn_length(piece_hint: float | None, turn_s: float, turn_range_s: Sequence[float]) -> float:
-    """A piece's own `turn_s` hint clamped to the Console's range, else the Console's time per piece."""
+def turn_length(piece_hint: float | None, turn_s: float, turn_range_s: Sequence[float],
+                operator_s: float | None = None) -> float:
+    """The operator's time for this piece, as set; else the piece's own `turn_s` hint clamped to the Console's range;
+    else the Console's time per piece."""
+    if operator_s is not None:
+        return float(operator_s)
     if piece_hint is None:
         return float(turn_s)
     return float(max(turn_range_s[0], min(turn_range_s[1], piece_hint)))

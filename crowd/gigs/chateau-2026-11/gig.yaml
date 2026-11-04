@@ -15,8 +15,8 @@ agent:   # never leaves this machine
   turn_range_s: [30, 120]         # clamps a piece's own turn_s hint
   fade_s: 3
   qr: { on: false, x: 0.85, y: 0.8, size: 0.15, opacity: 1.0 }   # placeholder position; set on the wall
-  makers: 2                       # Makers running at once
-  horizon: 4                      # pieces ready or being made ahead of the wall
+  makers: 5                       # Makers running at once
+  horizon: 6                      # pieces ready or being made ahead of the wall (also caps Makers)
   max_maker_min: 15
   cue_lead_s: 15                  # cue the next piece this long before its turn
   caps: { layers: 12, clips: 8, gpu_ms: 8 }   # the Gate's limits; starting values, tune on the wall

@@ -131,6 +131,56 @@ async def test_play_next_moves_a_ready_piece_and_a_waiting_idea(rig):
     assert not (await act(rig, "play_next", idea="nope"))["ok"]
 
 
+async def test_a_disabled_piece_finishes_its_turn_then_never_plays_until_switched_back_on(rig):
+    await rig.started_with("a", "b", "c")
+    assert (await act(rig, "set_active", idea="a", on=False))["ok"], "the one on the wall"
+    assert (await act(rig, "set_active", idea="c", on=False))["ok"], "a ready one"
+    assert not (await act(rig, "play_next", idea="c"))["ok"]
+    await rig.turn(30)
+    assert rig.gos() == ["a"], "it plays out its turn"
+    for _ in range(4):
+        await rig.turn(60)
+        await rig.turn(1)
+    assert rig.gos() == ["a", "b"], "b keeps looping: no replay of a, c held back"
+    assert rig.c.store.idea("c")["state"] == "ready"
+    assert (await act(rig, "set_active", idea="c", on=True))["ok"]
+    await rig.turn(60)
+    await rig.turn(1)
+    assert rig.gos() == ["a", "b", "c"]
+
+
+async def test_a_pieces_set_time_beats_its_hint_and_moves_the_turn_on_the_wall(rig):
+    rig.ready_piece("a", turn_s=30)
+    rig.ready_piece("b")
+    await rig.reader_on_wall()
+    await act(rig, "start")
+    assert (await act(rig, "set_turn", idea="a", seconds=100))["ok"]
+    await rig.turn(99)
+    assert rig.gos() == ["a"]
+    await rig.turn(1.1)
+    assert rig.gos() == ["a", "b"]
+    assert (await act(rig, "set_turn", idea="a", seconds=""))["ok"]
+    assert rig.c.scheduler.turn_len("a") == 30, "cleared: back to the piece's own hint"
+    for bad in (2, 99999, "fast"):
+        assert not (await act(rig, "set_turn", idea="b", seconds=bad))["ok"], bad
+    rig.add_idea("waiting")
+    assert not (await act(rig, "set_turn", idea="waiting", seconds=40))["ok"], "not a finished piece"
+    assert not (await act(rig, "set_active", idea="waiting", on=False))["ok"]
+
+
+async def test_the_library_lists_every_made_piece_and_keeps_its_switch_and_time_over_a_restart(rig):
+    await rig.started_with("a", "b")
+    await act(rig, "set_active", idea="b", on=False)
+    await act(rig, "set_turn", idea="a", seconds=90)
+    await rig.restart()
+    library = {p["id"]: p for p in rig.c.state()["library"]}
+    assert set(library) == {"a", "b"}
+    assert (library["a"]["active"], library["a"]["turn_set_s"], library["a"]["turn_len_s"]) == (True, 90, 90)
+    assert (library["b"]["active"], library["b"]["turn_set_s"], library["b"]["turn_len_s"]) == (False, None, 60)
+    assert (library["a"]["plays"], library["b"]["plays"]) == (1, 0)
+    assert rig.c.scheduler.next_id() == "a", "b stays held back"
+
+
 async def test_ban_removes_waiting_ideas_only_and_blocks_later_arrivals(rig):
     rig.agent["makers"] = 1
     rig.add_idea("going", "pest", created_at=1.0)

@@ -476,6 +476,11 @@ Light model, cost table and tested code: skill `shader-craft`
   `curve` (a fader taper: value = min + span · position^curve; 2 is "slightly logarithmic", gives the
   low end twice the travel; drags, ⇧-fine, nudges and mod ranges all follow it, `ui/Fader.tsx::taper`).
   Use `show_when` once an effect has more dials than one mode uses.
+  Colour inputs carry the same `ui` (`section`, `show_when`; the engine dropped it before
+  2026-11-04, so a palette-mode colour showed in every mode), plus `blend`
+  (`{"dial": "colorize", "off": 0}`: the dial that mixes the colour in; the picker dims
+  with a "does nothing while…" tooltip at `off`). Every colour must change the picture
+  in the modes it shows in: gate it with `show_when` or `blend`.
 - **Every dial declares `min`/`max`/`default` (+ `step`, `unit`)** — the
   UI's knobs and the MOD ranges read them through `effect.describe`.
   Mode/toggle dials are floats with `step: 1`.

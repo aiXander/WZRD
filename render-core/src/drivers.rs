@@ -175,7 +175,8 @@ impl Masters {
 /// [`Crossfade`], and like it not scene content: the same click fades the same
 /// way whichever look is up.
 ///
-/// `mode` indexes the weights in `effect_prelude.wgsl`: 0 alpha, 1 add, 2 luma.
+/// `mode` indexes the weights in `effect_prelude.wgsl`: 0 alpha, 1 add, 2 luma,
+/// 3 black (a dip through black, with a held black middle).
 /// Persisted in `session.json`, so new modes go at the end.
 pub struct ClipFade {
     seconds: AtomicU32,
@@ -192,7 +193,9 @@ pub struct ClipFadeSpec {
 impl ClipFade {
     pub const DEFAULT_SECONDS: f32 = 0.5;
     pub const MAX_SECONDS: f32 = 30.0;
-    pub const MODES: u32 = 3;
+    pub const MODES: u32 = 4;
+    /// The names `feed.go`'s `mode` takes, in index order.
+    pub const MODE_NAMES: [&'static str; 4] = ["alpha", "add", "luma", "black"];
 
     pub fn new() -> Arc<Self> {
         Arc::new(Self {

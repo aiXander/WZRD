@@ -220,7 +220,13 @@
     {
       "default": "#000000",
       "name": "tint",
-      "type": "color"
+      "type": "color",
+      "ui": {
+        "blend": {
+          "dial": "colorize",
+          "off": 0
+        }
+      }
     },
     {
       "default": 0.591495156288147,
@@ -233,7 +239,13 @@
     {
       "default": "#ffffff",
       "name": "accent_color",
-      "type": "color"
+      "type": "color",
+      "ui": {
+        "blend": {
+          "dial": "accent",
+          "off": 0
+        }
+      }
     },
     {
       "default": 1.004858993902439,

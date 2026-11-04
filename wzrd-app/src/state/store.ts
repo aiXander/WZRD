@@ -120,6 +120,8 @@ export type EffectInput = {
      *  the inspector shows a picker of the open show's maps with thumbnails, not a fader
      *  (LayerParams.tsx::MapRow, data from state/conditioningMaps.ts). */
     picks?: 'map';
+    /** On a colour: the dial that mixes it in; the picker dims while that dial sits at `off`. */
+    blend?: { dial: string; off: number };
   } | null;
 };
 /** A layer of a piece playing on a feed, as the engine expands it: its effect's inputs

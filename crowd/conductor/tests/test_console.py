@@ -63,6 +63,49 @@ async def test_log_only_for_a_known_idea(rig):
         assert (await http.get("/api/log/nobody")).status_code == 404
 
 
+async def test_log_body_shows_calls_and_images_and_escapes_the_stream(rig):
+    rig.add_idea("a")
+    events = [
+        {"type": "crowd_run", "run": 1, "attempt": 1},
+        {"type": "assistant", "timestamp": "2026-11-04T21:49:08Z", "message": {"content": [
+            {"type": "text", "text": "Making <script>alert(1)</script>"},
+            {"type": "tool_use", "id": "t1", "name": "mcp__wzrd__view_media", "input": {"paths": ["x.png"]}}]}},
+        {"type": "user", "timestamp": "2026-11-04T21:49:20Z", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": [
+                {"type": "text", "text": "x.png"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "QUJD"}},
+                {"type": "image", "source": {"type": "base64", "media_type": "text/html", "data": "QUJD"}}]}]}},
+        {"type": "tool_progress", "tool_use_id": "t1"},
+    ]
+    rig.c.paths.run_log("a").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+    async with client(rig) as http:
+        body = await http.get("/log/a")
+        assert (await http.get("/log/nobody")).status_code == 404
+    assert body.status_code == 200 and "default-src 'none'" in body.headers["content-security-policy"]
+    html = body.text
+    assert "<b>view_media</b>" in html and "12s" in html
+    assert html.count('src="data:image/jpeg;base64,QUJD"') == 1  # the non-image media type is not inlined
+    assert "&lt;script&gt;alert(1)" in html and "<script>alert" not in html
+    assert "tool_progress" not in html
+
+
+async def test_log_page_lists_jobs_newest_start_first_folded(rig):
+    store = rig.c.store
+    for id, started in (("old", 100.0), ("new", 200.0)):
+        rig.add_idea(id, device=f"dev-{id}")
+        store.start_run(id, 1, f"tok-{id}", started)
+    rig.add_idea("never")  # no Maker yet: not a job
+    async with client(rig) as http:
+        page = await http.get("/log")
+        listed = await http.get("/log?part=list")
+    assert page.status_code == 200 and "default-src 'none'" in page.headers["content-security-policy"]
+    assert page.text.index('id="job-new"') < page.text.index('id="job-old"')
+    assert 'id="job-never"' not in page.text
+    assert "<details" in page.text and "<details open" not in page.text  # folded until clicked
+    assert "prompt new" in page.text and "Nick dev-new" in page.text
+    assert listed.text.startswith("<details") and float(listed.headers["X-Now"]) == rig.clock.now()
+
+
 async def test_state_lists_a_pieces_files_as_media_urls(rig):
     rig.add_idea("a")
     inbox = rig.c.paths.inbox("a")

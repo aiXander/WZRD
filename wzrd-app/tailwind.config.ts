@@ -24,6 +24,7 @@ export default {
         deck: v('deck'),
         amber: v('amber'),
         mod: v('mod'),
+        feed: v('feed'),
         ok: v('ok'),
         bad: v('bad'),
         low: v('low'),

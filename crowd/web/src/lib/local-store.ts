@@ -28,6 +28,11 @@ export function localName(slug: string): string | null {
 }
 export const saveLocalName = (slug: string, name: string) =>
   write(`crowd:${slug}:name`, { name, until: Date.now() + NAME_KEPT_MS });
+export const forgetLocalName = (slug: string) => write(`crowd:${slug}:name`, null);
+
+// An idea's text kept across a trip back to the name screen (its name turned out to be taken).
+export const localDraft = (slug: string) => read<string>(`crowd:${slug}:draft`, "");
+export const saveLocalDraft = (slug: string, text: string) => write(`crowd:${slug}:draft`, text);
 
 export const localLastSent = (slug: string) => read<number>(`crowd:${slug}:last_sent`, 0);
 export const saveLocalLastSent = (slug: string, at: number) => write(`crowd:${slug}:last_sent`, at);

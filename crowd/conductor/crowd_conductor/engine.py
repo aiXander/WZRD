@@ -138,8 +138,11 @@ class EngineClient:
         return await self.call("feed.cue", {"name": FEED, "id": id, "dir": dir, "layers": layers},
                                timeout=CUE_TIMEOUT_S)
 
-    async def feed_go(self, id: str | None, fade_s: float, quantize: str | None = None) -> dict:
+    async def feed_go(self, id: str | None, fade_s: float, quantize: str | None = None,
+                      mode: str | None = None) -> dict:
         params: dict[str, Any] = {"name": FEED, "id": id, "fade_s": fade_s}
+        if mode:
+            params["mode"] = mode
         if quantize:
             params["quantize"] = quantize
         return await self.call("feed.go", params)

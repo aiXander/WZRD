@@ -313,7 +313,16 @@ class Conductor:
                     "nth": nth[id], "seq": idea["started_seq"], "inputs": self._media_urls(idea["inbox"] or []),
                     "stills": piece.get("stills", []), "still_urls": self._still_urls(id),
                     "replays": piece.get("replays", 0), "deprioritized": piece.get("deprioritized", False),
+                    "active": not piece.get("removed", False), "turn_set_s": piece.get("operator_turn_s"),
                     "usd": store.idea_usd(id)}
+
+        def shelf(piece: dict) -> dict:
+            """One piece in the library: its card, how often it played, and its turn length set and unset."""
+            id = piece["idea"]
+            return {**card(id), "plays": piece["replays"] + (piece["state"] != "ready"),
+                    "turn_auto_s": wall.turn_length(piece["turn_s"], settings.turn_s, settings.turn_range_s),
+                    "turn_len_s": sched.turn_len(id), "submitted_at": piece["submitted_at"],
+                    "last_played_at": piece["last_played_at"]}
 
         next_id = sched.next_id()
         return {
@@ -336,7 +345,8 @@ class Conductor:
             "up_next": [card(i) for i in wall.unplayed_order(views, sched.play_next())],
             "making": [{**row, **{k: v for k, v in card(row["id"]).items() if k not in row}} for row in disp.making()],
             "waiting": [card(i) for i in disp.fair_order()],
-            "replays": [card(i) for i in wall.replay_order(views, on)],
+            "library": [shelf(p) for p in sorted(store.wall_pieces(), key=lambda p: -p["submitted_at"])
+                        if p["state"] in wall.PLAYABLE],
             "settings": {**settings.raw, "overrides": self.settings.overrides()},
             "overlay": {**self.overlay_settings(), "error": sched.overlay_error,
                         "image": self._media_urls([self.paths.surface / "qr.png"]) if self.qr_url() else []},
