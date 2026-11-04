@@ -1,6 +1,6 @@
 //! Surface reads: what an effect can know about the wall it lights
-//! (docs/TODO/shader-memory.md Phase 1, decisions S1–S4; the WGSL contract is in
-//! `shaders/effect_prelude.wgsl` and docs/reference/render-engine.md §2.4).
+//! (shader-memory decisions S1–S4; the WGSL contract is in
+//! `shaders/effect_prelude.wgsl` and docs/reference/render-engine.md §2.4 "Surface reads").
 //!
 //! Three textures, once per process (both legs, every feed and the probe bind the
 //! same ones through `gpu::layer_bind_group` and its siblings):
@@ -649,6 +649,10 @@ pub struct SurfaceGpu {
     sdf_pack: PathBuf,
     canvas: (u32, u32),
     landing: VecDeque<Landing>,
+    /// Bundles and conditioning sets landed so far: the surface half of a bake's key
+    /// (shader-memory P3, `GpuContext::bake_surface_version`). Region distance isn't in
+    /// it: a new shape changes no other shape's slice.
+    version: u64,
 }
 
 /// Slices the SDF atlas may grow to (`Limits::default().max_texture_array_layers`).
@@ -674,7 +678,13 @@ impl SurfaceGpu {
             sdf_pack: pack.pack_dir.clone(),
             canvas: (pack.atlas_width, pack.atlas_height),
             landing: VecDeque::new(),
+            version: 0,
         }
+    }
+
+    /// Moves each time a bundle or a conditioning set lands.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     pub fn bundle_view(&self) -> &wgpu::TextureView {
@@ -917,6 +927,7 @@ impl SurfaceGpu {
                 let Some(Landing::Bundle { tex, baked, .. }) = self.landing.pop_front() else { unreachable!() };
                 self.bundle = tex;
                 self.flags.bundle = baked.flags;
+                self.version += 1;
                 log::info!(
                     "surface bundle landed ({}×{}, dark photo {}, depth {})",
                     baked.layers.width,
@@ -941,6 +952,7 @@ impl SurfaceGpu {
                     Tex::dummy(device, "conditioning maps (none)", CONDITIONING_FORMAT, catalog_layers())
                 });
                 self.flags.conditioning_bits = baked.bits;
+                self.version += 1;
                 true
             }
             Landing::Sdf(_) => {

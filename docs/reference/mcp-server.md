@@ -125,6 +125,26 @@ register when `websockets` is installed (`.[engine]` extra), so a cloud image
 never carries them. The parked Modal image mounts `tools_config.json` and
 `skills/` explicitly — `add_local_python_source` ships `.py` files only.
 
+## Looking: one tool
+
+An agent decides only *what* to look at, never *which* look tool to use. `view_media` takes files,
+URLs, `asset:` / `map:` refs, and the shader refs `layer:<id>`, `effect:<id>` (a generator on
+its own; a clip effect is refused because it needs a clip) and `design`. It returns one contact
+sheet per moving item at the moments in `at`; uneven spacing is the point, e.g. close moments
+for flicker and far ones for a memory that builds. With `on_wall` the same frames go on the show's
+wall. The other tools each produce something different: `check_*` give verdicts with numbers,
+and `simulate_projection` writes the wall file and saves calibration.
+
+- **Shaders render as the projector signal** (`--still --surface 0`, ½ res, `--no-cost`), and the
+  wall view goes through `WallModel` (`--simulate`, via `wall_model.simulate_frames`), the same
+  path a file takes. So shaders and files get one wall report (efficiency, ΔE, per-region
+  transfer). This is equivalent to `--still --surface 1`: `test.py wall_model` fails if the two diverge.
+- **Shader refs read the design scene over the engine WS** (`scene.getState`), so they need the
+  app or a headless engine. File refs don't. A `layer:` ref drops the operator's faders and crops
+  to its target's padded box. `design` keeps the scene as it is, post chain included.
+- **One engine render at a time per call** (a lock in `view_media`): the renders share the GPU with the wall.
+- Pinned by `test.py mcp` (`_view_media` on a fake binary; `_active_show` runs `on_wall` on the real one).
+
 ## Agent surface vs the app: app-only tools
 
 The app is the operator's hands (show setup, browsing, scoring, curating
@@ -144,7 +164,8 @@ hands-on act the UI already does is not an agent tool (decided with Xander
 - **Removed outright** (the app does it through its own `/api` route):
   `pin_asset`, `list_prompts`/`save_prompt`, `move_render`/`rename_render`,
   `add_to_deck`, `cancel_job`, `remove_effect`, `set_scene` (escape hatch),
-  `validate_wgsl` (`upsert_effect` validates first anyway). Not needed now:
+  `validate_wgsl` (`upsert_effect` validates first anyway), `get_preview`
+  (one live frame: `view_media(["design"])` renders the moments asked for). Not needed now:
   `find_renders` (score-aware search of past renders), `label_render`
   (agent tags), `textureflow_warm` (a cold start is ~1 min). Removed as
   obsolete, with their `wzrd/` modules: `prepare_surface` (→
@@ -746,9 +767,10 @@ D16: the default is what a Finder-launched app sees). Code:
 | `skill_catalog.py` / `skill_tools.py` | skills scan + index / `load_skill`, resources provider, prompts |
 | `light_tools.py` | `check_keyframes` (one call: subtraction, misalignment and the wall view, with a `do` line per keyframe), `subtract_background`, `simulate_projection` (runs `render-core --simulate`, so it needs a built engine, not the app), `<show>/wall_model.json` — [wall-model.md](wall-model.md) |
 | `tools.py` | wzrd wrappers: the app-only setup steps (`rectify_surface`, `extract_color_regions`, `build_pack`), `texture_flow` |
-| `media_tools.py` | `view_media` (downscaled images; one contact sheet per video), `concat_videos` (→ `wzrd/concat.py`), `make_playable` / `extract_frames` + the C3 clip helpers (→ `wzrd/clips.py`), `check_frames` (→ `wzrd/check_frames.py`: numeric clip QC — flash rate, loop seam, haze, lit share, still-vs-surface shift; thresholds and their reasons in the module docstring) |
+| `media_tools.py` | `view_media` (the one look tool, below), `concat_videos` (→ `wzrd/concat.py`), `make_playable` / `extract_frames` + the C3 clip helpers (→ `wzrd/clips.py`), `check_frames` (→ `wzrd/check_frames.py`: numeric clip QC — flash rate, loop seam, haze, lit share, still-vs-surface shift; thresholds and their reasons in the module docstring) |
 | `google_tools.py`, `fal_tools.py` | hosted models — [hosted-models.md](hosted-models.md) |
 | `engine_tools.py` | engine authoring slice — [render-engine.md](render-engine.md) §2.7 |
+| `stills.py` | a piece of the design scene (a layer, a generator alone, the whole scene) rendered offscreen by `render-core --still` from a temp folder with the show's maps + calibration; used by `view_media` and `upsert_effect`'s memory film |
 | `project.py`, `project_tools.py` | the local project folder (a render-core scene dir), `LAYOUT`, `project.json` + canvas, which project a call uses; tools `set_project`, `import_photos` (app-only), `show_info` (the agent's read of a show: canvas, regions, assets, a region's inputs) |
 | `assets.py`, `prompts.py` | named project assets (`assets.json`, `asset:` / `map:` expansion, resolution); prompt templates (WZRD + show scope) |
 | `_text_result.py`, `_log.py`, `_keepalive.py` | result encoding; logging/errors/timing + call scope, injected params, job rows, record hook; 15 s progress pings during remote calls (all paid tools, TextureFlow included) |

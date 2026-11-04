@@ -103,7 +103,7 @@ existing perf baselines pass without an update. Feed costs get their own new sce
 ## Traps already known
 
 - **`FAL_KEY` isn't in this machine's `.env`**, so Kling would fail; the gig uses Pika instead.
-- **Skills name tools a Maker doesn't have.** `shader-craft` and `projection-story` send it to `upsert_effect` and `get_preview`.
+- **Skills name tools a Maker doesn't have.** `shader-craft` and `projection-story` send it to `upsert_effect` and `view_media(["layer:<id>"])`.
   `maker.md` says what replaces them; a Maker that burns turns on denied calls means that wording needs sharpening.
 - **Accepted, no guard:** `allow_over_cap` is a render tool arg a Maker could set. The key limits are the hard stop and the
   Conductor stops a run at `piece_usd`, so a hub change isn't worth it for a trusted room. Revisit before an open public gig.

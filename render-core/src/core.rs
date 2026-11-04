@@ -40,7 +40,7 @@ use crate::gpu::{
 use crate::osc::{try_spawn, AudioFeatures, OscListener};
 use crate::pack::LoadedPack;
 use crate::probe::{
-    self, Band, ProbeItemSpec, ProbeSession, ProbeThresholds, PROBE_NULL_KEY, PROBE_NULL_WGSL,
+    self, Band, ProbeItemSpec, ProbeSession, ProbeThresholds, PROBE_NULL_KEY,
 };
 use crate::rpc::{
     self, parking_lot_lite::SwapValue, Actor, EngineCommand, PackInfo, PackInfoCell, RpcContext,
@@ -204,9 +204,11 @@ struct PendingDesignApply {
 /// A pipeline the design leg doesn't have yet (see `analyze_new_pipelines`).
 struct NewPipeline {
     key: String,
-    wgsl: String,
+    wgsl: std::sync::Arc<crate::gpu::EffectSource>,
     label: String,
     params: LayerParamsGpu,
+    /// shader-memory K13: what the probe runs per draw.
+    memory: crate::effects::MemoryShape,
 }
 
 /// Where a design apply with new pipelines stands. Neither stage blocks the
@@ -246,8 +248,9 @@ pub enum EffectWarm {
 struct WarmItem {
     key: String,
     label: String,
-    wgsl: String,
+    wgsl: std::sync::Arc<crate::gpu::EffectSource>,
     params: LayerParamsGpu,
+    memory: crate::effects::MemoryShape,
 }
 
 /// Background warm-up state (`Core::step_warm`), one effect at a time.
@@ -1310,7 +1313,7 @@ impl Core {
     fn precompiler(&mut self) -> &Precompiler {
         self.precompiler.get_or_insert_with(|| {
             let p = Precompiler::spawn();
-            p.submit(PROBE_NULL_KEY, PROBE_NULL_WGSL);
+            p.submit(PROBE_NULL_KEY, &probe::probe_null_source());
             p
         })
     }
@@ -1350,6 +1353,9 @@ impl Core {
                     predicted_p95_ms: predicted,
                     band: self.probe_thresholds.band(predicted).as_str().to_string(),
                     thumbnail_b64: None,
+                    prepare_ms: None,
+                    prepare_tiles: None,
+                    prepare_ns_per_px: None,
                 });
             }
         }
@@ -1367,7 +1373,7 @@ impl Core {
 
     /// Compile on the real device a shader the shadow device has prepared.
     /// Stored under `cache_key`.
-    fn compile_prepared(&mut self, cache_key: &str, key: &str, wgsl: &str) -> Result<()> {
+    fn compile_prepared(&mut self, cache_key: &str, key: &str, wgsl: &crate::gpu::EffectSource) -> Result<()> {
         let gpu = self.gpu.as_mut().context("no GPU")?;
         let t0 = Instant::now();
         let pipeline = gpu.compile_user_pipeline(key, wgsl)?;
@@ -1418,6 +1424,7 @@ impl Core {
                 wgsl: wgsl.clone(),
                 label: def.name.clone(),
                 params,
+                memory: def.memory_shape,
             });
         }
         Ok(out)
@@ -1493,7 +1500,7 @@ impl Core {
         for compiled in done {
             self.feeds.shader_compiled(&compiled.key, compiled.error.as_deref());
             if compiled.key == PROBE_NULL_KEY {
-                if let Err(e) = self.compile_prepared(PROBE_NULL_KEY, PROBE_NULL_KEY, PROBE_NULL_WGSL) {
+                if let Err(e) = self.compile_prepared(PROBE_NULL_KEY, PROBE_NULL_KEY, &probe::probe_null_source()) {
                     log::warn!("probe calibration shader failed to compile: {e:#}");
                 }
             }
@@ -1537,6 +1544,7 @@ impl Core {
                     label: n.label,
                     layer_params: n.params,
                     thumbnail: true,
+                    memory: n.memory,
                 });
             }
         }
@@ -1638,6 +1646,35 @@ impl Core {
             verdicts: result.verdicts.clone(),
         };
 
+        self.note_prepare_costs(&result);
+        // shader-memory P2: a bake over 1 s of GPU is refused like a red effect.
+        let heavy_bake = result
+            .verdicts
+            .iter()
+            .find(|v| v.prepare_ms.is_some_and(|ms| ms as f64 > crate::prepare::REFUSE_MS));
+        if let Some(v) = heavy_bake {
+            let msg = format!(
+                "too heavy to load: {}'s `fn prepare` would take ≈ {:.0} ms of GPU over the canvas, past the {:.0} ms \
+                 limit: a bake this heavy belongs offline (bake it into a conditioning map, or make prepare cheaper)",
+                v.label,
+                v.prepare_ms.unwrap_or(0.0),
+                crate::prepare::REFUSE_MS
+            );
+            log::error!("{msg}");
+            self.emit_hot(
+                &pending.target_label,
+                false,
+                pending.started.elapsed().as_secs_f32() * 1000.0,
+                Some(msg.clone()),
+                Some(report),
+                pending.actor,
+            );
+            if let Some(r) = pending.reply {
+                let _ = r.send(Err(msg));
+            }
+            self.gc_pipelines();
+            return;
+        }
         if result.worst_band == Band::Red {
             let msg = format!(
                 "too heavy to load: predicted {:.1} ms per frame alone, over the {:.1} ms limit",
@@ -1708,6 +1745,7 @@ impl Core {
                     label: def.name.clone(),
                     wgsl: wgsl.clone(),
                     params,
+                    memory: def.memory_shape,
                 }),
                 Err(e) => log::warn!("not preparing effect {:?}: {e:#}", def.name),
             }
@@ -1749,6 +1787,7 @@ impl Core {
                 label: item.label,
                 layer_params: item.params,
                 thumbnail: false,
+                memory: item.memory,
             };
             self.warm.session = Some(ProbeSession::new(
                 gpu,
@@ -1775,6 +1814,7 @@ impl Core {
             let quietest = self.probe_overhead_ms.map_or(overhead, |o| o.min(overhead));
             self.probe_overhead_ms = Some(quietest);
         }
+        self.note_prepare_costs(&result);
         if result.worst_band == Band::Red {
             // Stays uncleared: a click re-measures and refuses with the reason.
             log::warn!("effect prepared but too heavy ({:.1} ms predicted)", result.worst_predicted_ms);
@@ -1785,6 +1825,17 @@ impl Core {
             self.clear_pipeline(hold, key);
         }
         self.record_verdicts(&result);
+    }
+
+    /// shader-memory P2: what the probe measured of each `fn prepare` sizes that
+    /// shader's bake tiles (and refuses a too-heavy bake before its first tile).
+    fn note_prepare_costs(&self, result: &probe::SessionResult) {
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        for v in &result.verdicts {
+            if let Some(ns) = v.prepare_ns_per_px {
+                gpu.bakes.note_cost(&v.key, ns);
+            }
+        }
     }
 
     /// Save a passed session's results, each shader's cost apart from the
@@ -1957,6 +2008,11 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// shader-memory P0: an upserted body's parse, for the rescan that loads it.
+    pub fn prime_effect_source(&mut self, wgsl: std::sync::Arc<crate::gpu::EffectSource>) {
+        self.registry.prime(wgsl);
     }
 
     /// §5.10 — re-apply the design scene after an `effect.upsert` so the new
@@ -2271,6 +2327,27 @@ impl Core {
         }
     }
 
+    /// Block until every bake the plans hold has landed (`render-core --still`, after
+    /// [`Self::finish_surface_loads`]): the plans re-key on the surface that just
+    /// landed, the bakes run to the end, and the plans take them. Returns the refused
+    /// ones (P2), for a warning.
+    pub fn finish_bakes(&mut self) -> Vec<String> {
+        let Some(gpu) = self.gpu.as_ref() else { return Vec::new() };
+        let design = self.design.as_mut().and_then(|d| d.plan.as_mut());
+        let plans: Vec<&mut PassPlan> = self.plan.iter_mut().chain(design).collect();
+        for plan in plans {
+            plan.refresh_bakes(gpu);
+        }
+        self.feeds.refresh_bakes(gpu);
+        let refused = gpu.bakes.finish(gpu);
+        let design = self.design.as_mut().and_then(|d| d.plan.as_mut());
+        for plan in self.plan.iter_mut().chain(design) {
+            plan.refresh_bakes(gpu);
+        }
+        self.feeds.refresh_bakes(gpu);
+        refused
+    }
+
     /// §5.6 cross-leg pipeline GC: retain only pipelines referenced by
     /// *either* leg (plus built-ins, the calibration shader, and anything an
     /// in-flight probe is testing). Replaces the old evict-by-key — which,
@@ -2575,7 +2652,7 @@ impl Core {
     }
 
     /// `layer.clearMemory` (shader-memory M1c) — the layer's memory on one leg (`None`
-    /// = live) goes to 0 the next frame it draws, and regrows. Runtime only: no scene
+    /// = live) goes to 0 the next frame it draws, and regrows; its slots too (K12). Runtime only: no scene
     /// write, no rev. An error when the layer keeps no memory there.
     pub fn cmd_clear_memory(&mut self, leg: Option<Leg>, layer: &str) -> Result<serde_json::Value, String> {
         let plan = match leg {
@@ -2589,7 +2666,7 @@ impl Core {
         }
         .ok_or("no plan on that leg")?;
         if !plan.clear_memory(layer) {
-            return Err(format!("layer {layer:?} keeps no memory on that leg (its effect defines no `fn update`)"));
+            return Err(format!("layer {layer:?} keeps no memory on that leg (its effect defines neither `fn update` nor `fn tick`)"));
         }
         Ok(serde_json::json!({
             "ok": true,
@@ -3560,6 +3637,8 @@ impl Core {
             gpu.write_warp_uniforms(&self.alignment.bake_uniforms());
             gpu.encode_warp_bake(&mut encoder, timer_writes(&mut self.gpu_timer, GpuPass::WarpBake));
         }
+        // shader-memory P2: one bake tile for the whole engine (≤ 2 ms of GPU).
+        gpu.bakes.encode_step(gpu, &mut encoder, &mut self.gpu_timer);
         // Feeds first: both legs' readers sample what this draws.
         self.feeds.encode(gpu, &mut encoder, &mut self.gpu_timer);
         // 1) Live leg → live composite (clip uploads first, same encoder).
@@ -3614,6 +3693,7 @@ impl Core {
             span
         };
         let submitted = gpu.queue.submit(std::iter::once(commands));
+        gpu.bakes.after_submit();
         let span = self.perf.lap(Stage::Submit, span);
         gpu.present(frame, submitted);
         let span = self.perf.lap(Stage::Present, span);
@@ -3696,6 +3776,8 @@ impl Core {
                 gpu.write_warp_uniforms(&self.alignment.bake_uniforms());
                 gpu.encode_warp_bake(&mut encoder, timer_writes(&mut self.gpu_timer, GpuPass::WarpBake));
             }
+            // Bakes move on whatever the output does: a buried projector still has a wall.
+            gpu.bakes.encode_step(gpu, &mut encoder, &mut self.gpu_timer);
             self.feeds.encode(gpu, &mut encoder, &mut self.gpu_timer);
             // Nothing presents the live composite while buried: it renders
             // only for a preview / JPEG consumer (`live_demand_occluded`).
@@ -3735,6 +3817,7 @@ impl Core {
                 span
             };
             gpu.queue.submit(std::iter::once(commands));
+            gpu.bakes.after_submit();
             self.perf.end(Stage::Submit, span);
         }
         let span = self.perf.begin();
@@ -4243,6 +4326,11 @@ impl Core {
             (Some(gpu), Some(plan)) => plan.read_memories(gpu),
             _ => Vec::new(),
         }
+    }
+
+    /// `--still`: the live plan keeps slots (K12), so its moments are simulated from 0.
+    pub fn keeps_slots(&self) -> bool {
+        self.plan.as_ref().is_some_and(|p| p.slot_layers().next().is_some())
     }
 
     pub fn audio_state(&self) -> &AudioFeatures {

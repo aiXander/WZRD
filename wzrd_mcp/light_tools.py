@@ -14,7 +14,7 @@ import json
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal, NamedTuple, Optional, Union
 
 import numpy as np
 from fastmcp import Context
@@ -209,6 +209,32 @@ def _build_model(surfaces: dict[str, str], calibration: dict, target: Optional[l
                      regions=regions, labels=labels, calibration=calibration, size=size, target=target)
 
 
+class Wall(NamedTuple):
+    model: Any                 # wzrd.wall_model.WallModel: close() it
+    box: Optional[list[int]]   # a region clip's placement box, else None
+    surfaces: dict[str, str]
+    saved: dict                # the show's saved dials
+    calibration: dict          # what this wall runs: saved + the call's
+
+
+async def show_wall(region: Optional[str] = None, lit: Optional[str] = None, dark: Optional[str] = None,
+                    ambient: Optional[str] = None, calibration: Optional[dict] = None) -> Wall:
+    """The show's wall (its surface photos, regions and saved dials, any of them
+    overridden by the call), gated to `region`'s light when given. ToolError when
+    there is nothing to build it from."""
+    surfaces = _show_surfaces(lit, dark, ambient)
+    if not surfaces:
+        raise ToolError("no surface photos: the show has no surface_lit or surface asset, and none was passed (lit=, dark=, ambient=)")
+    saved = await asyncio.to_thread(_saved_calibration)
+    merged = {**saved, **(calibration or {})}
+    box, target = await asyncio.to_thread(_target, region) if region else (None, None)
+    try:
+        model = await asyncio.to_thread(_build_model, surfaces, merged, target)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    return Wall(model, box, surfaces, saved, merged)
+
+
 # ---------------------------------------------------------------------------
 # Keyframes: every check in one call
 # ---------------------------------------------------------------------------
@@ -319,6 +345,8 @@ async def simulate_projection(
     than the unlit wall there), plus `warnings`. Without measurements the numbers are
     estimates: compare options against each other (`calibrated` says if any were saved).
     Runs the engine's own wall model as a separate windowless process: no app needed.
+    To only look at media on the wall, view_media(on_wall=True) does it in one call
+    without writing a file; use this for the simulated file, `compare` and calibrating.
 
     Args:
         media: Projector light (black where nothing is sent), or a render with `subtracted=false`. A still, a video, or a list of them.
@@ -339,16 +367,8 @@ async def simulate_projection(
     from wzrd.utils import is_video
     from wzrd.wall_model import simulate
 
-    surfaces = _show_surfaces(lit, dark, ambient)
-    if not surfaces:
-        raise ToolError("no surface photos: the show has no surface_lit or surface asset, and none was passed (lit=, dark=, ambient=)")
-    saved = await asyncio.to_thread(_saved_calibration)
-    merged = {**saved, **(calibration or {})}
-    box, target = await asyncio.to_thread(_target, region) if region else (None, None)
-    try:
-        model = await asyncio.to_thread(_build_model, surfaces, merged, target)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+    wall = await show_wall(region, lit, dark, ambient, calibration)
+    model, box, surfaces, saved, merged = wall
 
     try:
         items = await _local(_media_list(media))

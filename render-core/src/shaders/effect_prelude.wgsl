@@ -83,8 +83,10 @@ struct LayerParams {
     // The uv rect the layer's memory covers (shader-memory K4): the union of its
     // regions' boxes + a texel, the whole canvas for a canvas layer.
     layer_box: vec4<f32>,
-    // (updates since the last clear, slots age (Phase 4), flags: 1 memory bound |
-    // 2 diagnosing (NaN/Inf mark the clamp), scale code (Phase 4)).
+    // (the age this frame's last update sees, the age this frame's tick sees (K12,
+    // `slots_age`), flags: 1 memory bound | 2 diagnosing (NaN/Inf mark the clamp) |
+    // 4 bake bound (P1), scale code: the memory is the box at 1 / 2^code of the canvas
+    // resolution (K13)).
     memory_meta: vec4<u32>,
 };
 
@@ -98,11 +100,16 @@ struct LayerParams {
 @group(0) @binding(5) var image_sampler: sampler;
 // The clip a clip fade is leaving (a 1×1 transparent texture otherwise).
 @group(0) @binding(6) var image_from_tex: texture_2d<f32>;
-// Binding 7 (the old depth map) folded into 11. 9–10 are reserved for bakes and
-// slots (docs/TODO/shader-memory.md, "Group 0 bindings").
+// Binding 7 (the old depth map) folded into 11.
 // The layer's memory (shader-memory K1–K2), sized to `layer.layer_box`: last frame's
 // inside `update()`, this frame's inside `effect()`. A 1×1 zero texture without one.
 @group(0) @binding(8) var feedback_tex: texture_2d<f32>;
+// The layer's bake (shader-memory P1, `fn prepare`), sized to `layer.layer_box`, mipped:
+// read it with `sample_prepared`. A 1×1 transparent texture without one.
+@group(0) @binding(9) var prepared_tex: texture_2d<f32>;
+// The layer's 64 slots (K12, `fn tick`), 64×1 `Rgba32Float`, read with `textureLoad`
+// only. A 1×1 zero texture without them.
+@group(0) @binding(10) var slots_tex: texture_2d<f32>;
 // The wall bundle: 0 the lit crop, 1 the dark photo, 2 depth + structure tensor.
 @group(0) @binding(11) var surface_tex: texture_2d_array<f32>;
 // The show's conditioning maps, one layer per catalog index (`MAP_*`).
@@ -150,10 +157,62 @@ fn sample_feedback(uv: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(feedback_tex, image_sampler, local, 0.0);
 }
 
-// Updates since the memory was last cleared (a new layer, a changed effect or box,
-// the operator's Clear): 0 on the first, so an effect can seed itself.
+// One memory texel exactly (`textureLoad`, no filtering), for automata: `texel` in
+// memory texels from the box's top-left corner. 0 outside the memory or without one.
+// Your own texel inside `update`:
+//   `vec2<i32>(floor((uv - layer.layer_box.xy) / feedback_texel()))`.
+fn load_feedback(texel: vec2<i32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(feedback_tex));
+    if ((layer.memory_meta.z & 1u) == 0u || any(texel < vec2<i32>(0)) || any(texel >= size)) {
+        return vec4<f32>(0.0);
+    }
+    return textureLoad(feedback_tex, texel, 0);
+}
+
+// One memory texel's size in canvas uv (K13): a canvas pixel at full scale, 2 or 4
+// at ½ or ¼ (`"memory": {"scale"}`). Step neighbour taps by it so a 3×3 stencil
+// means the same at any scale. The memory box is a whole number of texels.
+fn feedback_texel() -> vec2<f32> {
+    return f32(1u << min(layer.memory_meta.w, 2u)) / max(state.resolution.xy, vec2<f32>(1.0));
+}
+
+// Which update of the frame is running, counted back from its last (K13): set by
+// `fs_update` from the draw's instance, 0 everywhere else (so in `effect()`).
+var<private> _memory_back: u32;
+
+// The layer's bake (shader-memory P1) at canvas uv: what `fn prepare(uv)` returned
+// there, computed once per (shader, box, surface) off the frame loop and shared by both
+// legs. `blur` is a feature size in canvas heights like the surface readers' (0 = one
+// bilinear tap; > 0 = a 4-tap B-spline at the nearest whole mip level). 0 outside the
+// layer's box; a layer whose first bake is still running doesn't draw at all. Explicit
+// LOD (legal in branches, at displaced uvs). Calling it in an effect without
+// `fn prepare(uv: vec2<f32>) -> vec4<f32>` is a load error.
+fn sample_prepared(uv: vec2<f32>, blur: f32) -> vec4<f32> {
+    let b = layer.layer_box;
+    let size = max(b.zw - b.xy, vec2<f32>(1e-6));
+    let local = (uv - b.xy) / size;
+    if ((layer.memory_meta.z & 4u) == 0u || any(local < vec2<f32>(0.0)) || any(local > vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    if (blur <= 0.0) {
+        return textureSampleLevel(prepared_tex, image_sampler, local, 0.0);
+    }
+    // Level 0 is one texel per canvas pixel over the box.
+    let lod = _sr_level(blur, f32(textureDimensions(prepared_tex, 0).y) / size.y, textureNumLevels(prepared_tex));
+    let t = _sr_taps(local, vec2<f32>(textureDimensions(prepared_tex, i32(lod))));
+    let s0 = textureSampleLevel(prepared_tex, image_sampler, t.o.xz, lod);
+    let s1 = textureSampleLevel(prepared_tex, image_sampler, t.o.yz, lod);
+    let s2 = textureSampleLevel(prepared_tex, image_sampler, t.o.xw, lod);
+    let s3 = textureSampleLevel(prepared_tex, image_sampler, t.o.yw, lod);
+    return mix(mix(s3, s2, t.s.x), mix(s1, s0, t.s.x), t.s.y);
+}
+
+// Updates since the memory was last cleared (a new layer, a changed effect, box or
+// memory shape, the operator's Clear): 0 on the first, so an effect can seed itself.
+// Counts steps: with `"steps": 4` the first frame's updates read 0, 1, 2, 3, and
+// `effect()` reads its frame's last update's age.
 fn feedback_age() -> u32 {
-    return layer.memory_meta.x;
+    return layer.memory_meta.x - min(_memory_back, layer.memory_meta.x);
 }
 
 // K6: what an update writes is never NaN/Inf and stays within ±65 000, so one bad
@@ -164,6 +223,34 @@ fn _memory_sanitize(v: vec4<f32>) -> vec4<f32> {
     let bad = (bitcast<vec4<u32>>(v) & vec4<u32>(0x7f800000u)) == vec4<u32>(0x7f800000u);
     let mark = select(0.0, 65000.0, (layer.memory_meta.z & 2u) != 0u);
     return select(clamp(v, vec4<f32>(-65000.0), vec4<f32>(65000.0)), vec4<f32>(mark), bad);
+}
+
+// One of the layer's 64 slots (shader-memory K12): what `fn tick(i)` returned for slot
+// `i`. Inside `tick` last frame's value, everywhere else (update, effect) this frame's.
+// Exact (`textureLoad` on `Rgba32Float`): a counter adding 1 a frame stays a whole
+// number up to 2^24. 0 past slot 63. Calling it in an effect without
+// `fn tick(i: u32) -> vec4<f32>` is a load error.
+fn slot(i: u32) -> vec4<f32> {
+    if (i >= textureDimensions(slots_tex).x) {
+        return vec4<f32>(0.0);
+    }
+    return textureLoad(slots_tex, vec2<i32>(i32(i), 0), 0);
+}
+
+// Ticks since the slots were last cleared (a new layer, a changed effect, the
+// operator's Clear): 0 on the first, so `tick` can seed itself. `effect()` reads the
+// age its frame's tick saw.
+fn slots_age() -> u32 {
+    return layer.memory_meta.y;
+}
+
+// K12's sanitizer (K6's rule for f32): what a tick writes is never NaN/Inf, and stays
+// within ±1e30, so one bad frame can't poison the slots and a later multiply has
+// headroom before it overflows. Not ±65 000: a counter or a position in pixels must
+// pass that.
+fn _slots_sanitize(v: vec4<f32>) -> vec4<f32> {
+    let bad = (bitcast<vec4<u32>>(v) & vec4<u32>(0x7f800000u)) == vec4<u32>(0x7f800000u);
+    return select(clamp(v, vec4<f32>(-1.0e30), vec4<f32>(1.0e30)), vec4<f32>(0.0), bad);
 }
 
 fn c_param(i: u32) -> vec4<f32> {
@@ -306,8 +393,8 @@ fn sample_image(uv: vec2<f32>) -> vec4<f32> {
 }
 
 
-// ── Surface reads (docs/TODO/shader-memory.md S1–S4; contract in
-//    docs/reference/render-engine.md §2.4) ─────────────────────────────────────
+// ── Surface reads (shader-memory S1–S4; contract in
+//    docs/reference/render-engine.md §2.4) ───────────────────────────────────────
 //
 // Every reader takes canvas uv and samples at an explicit LOD, so it is legal in
 // any branch and at any displaced uv. `blur` is a feature size in canvas heights:
@@ -331,21 +418,25 @@ fn _sr_bspline(v: f32) -> vec4<f32> {
     return vec4<f32>(x, y, z, 6.0 - x - y - z) / 6.0;
 }
 
-// One array layer at `blur`: a bilinear tap at 0, else a cubic B-spline through four
-// bilinear taps (the weights trick) on the lattice of the mip the size picks.
-// The size snaps to the nearest whole mip level (blur steps by octaves): a
-// fractional level would make every tap trilinear, twice the fetches, and blend
-// in a level whose lattice the weights weren't computed for.
-fn _sr_read(tex: texture_2d_array<f32>, uv: vec2<f32>, slice: i32, blur: f32) -> vec4<f32> {
-    let p = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
-    if (blur <= 0.0) {
-        return textureSampleLevel(tex, image_sampler, p, slice, 0.0);
-    }
-    // In the texture's own texels, so a size means the same at any output resolution.
-    let top = f32(textureNumLevels(tex) - 1u);
-    let lod = min(round(max(0.0, log2(blur * f32(textureDimensions(tex, 0).y)))), top);
-    // That level's real size (mips floor odd sizes: 1376 → … 43 → 21).
-    let dims = vec2<f32>(textureDimensions(tex, i32(lod)));
+// The mip level a blur reads: the nearest whole level for `blur` canvas heights on a
+// texture with `texels` level-0 texels per canvas height (in its own texels, so a size
+// means the same at any output resolution). The size snaps to a whole level (blur
+// steps by octaves): a fractional level would make every tap trilinear, twice the
+// fetches, and blend in a level whose lattice the weights weren't computed for.
+fn _sr_level(blur: f32, texels: f32, levels: u32) -> f32 {
+    let top = f32(levels - 1u);
+    return min(round(max(0.0, log2(blur * texels))), top);
+}
+
+// A cubic B-spline as four bilinear taps (the weights trick) on a level of size `dims`
+// (its real size: mips floor odd sizes, 1376 → … 43 → 21): the taps sit at `o.xz`,
+// `o.yz`, `o.xw`, `o.yw`, mixed `mix(mix(s3, s2, s.x), mix(s1, s0, s.x), s.y)`.
+struct _SrTaps {
+    o: vec4<f32>,
+    s: vec2<f32>,
+};
+
+fn _sr_taps(p: vec2<f32>, dims: vec2<f32>) -> _SrTaps {
     let texel = 1.0 / dims;
     let c = p * dims - 0.5;
     let f = fract(c);
@@ -354,13 +445,23 @@ fn _sr_read(tex: texture_2d_array<f32>, uv: vec2<f32>, slice: i32, blur: f32) ->
     let wy = _sr_bspline(f.y);
     let sw = vec4<f32>(wx.x + wx.y, wx.z + wx.w, wy.x + wy.y, wy.z + wy.w);
     let o = (i.xxyy + vec4<f32>(-0.5, 1.5, -0.5, 1.5) + vec4<f32>(wx.y, wx.w, wy.y, wy.w) / sw) * texel.xxyy;
-    let s0 = textureSampleLevel(tex, image_sampler, o.xz, slice, lod);
-    let s1 = textureSampleLevel(tex, image_sampler, o.yz, slice, lod);
-    let s2 = textureSampleLevel(tex, image_sampler, o.xw, slice, lod);
-    let s3 = textureSampleLevel(tex, image_sampler, o.yw, slice, lod);
-    let sx = sw.x / (sw.x + sw.y);
-    let sy = sw.z / (sw.z + sw.w);
-    return mix(mix(s3, s2, sx), mix(s1, s0, sx), sy);
+    return _SrTaps(o, vec2<f32>(sw.x / (sw.x + sw.y), sw.z / (sw.z + sw.w)));
+}
+
+// One array layer at `blur`: a bilinear tap at 0, else the B-spline above on the mip
+// the size picks.
+fn _sr_read(tex: texture_2d_array<f32>, uv: vec2<f32>, slice: i32, blur: f32) -> vec4<f32> {
+    let p = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    if (blur <= 0.0) {
+        return textureSampleLevel(tex, image_sampler, p, slice, 0.0);
+    }
+    let lod = _sr_level(blur, f32(textureDimensions(tex, 0).y), textureNumLevels(tex));
+    let t = _sr_taps(p, vec2<f32>(textureDimensions(tex, i32(lod))));
+    let s0 = textureSampleLevel(tex, image_sampler, t.o.xz, slice, lod);
+    let s1 = textureSampleLevel(tex, image_sampler, t.o.yz, slice, lod);
+    let s2 = textureSampleLevel(tex, image_sampler, t.o.xw, slice, lod);
+    let s3 = textureSampleLevel(tex, image_sampler, t.o.yw, slice, lod);
+    return mix(mix(s3, s2, t.s.x), mix(s1, s0, t.s.x), t.s.y);
 }
 
 // The photo layers hold (value × w, w), w = the region union's weight, so a blurred

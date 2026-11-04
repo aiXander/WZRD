@@ -51,7 +51,7 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (51)
+## Catalog (54)
 
 Every effect ends with a `gain` dial (0–2). "Audio" is the dial to put an
 `audio.*` driver on (with a `range`, render-engine.md §2.1). Defaults look
@@ -173,6 +173,14 @@ than around them), where the grain has a direction and the wall returns light, s
 courses, quoins and carvings carry it and rough plaster, sky and glass stay dark;
 audio dial `kick` (every line for a moment). 1.0–1.5 ms on kasbah / fey (busy machine).
 Judge it on a show (`--show`), never on a clip: without a wall it is black.
+`stoneCells` (a generator) cuts the wall into cells along its own mortar, joints and
+carvings and lights a share of them on each beat (audio dial `kick`). It is the bake
+reference (`fn prepare`, render-engine.md §2.4 "Bakes"): `prepare` grows Voronoi cells
+along the wall's lines (outline + Canny maps, else `surface_flow`) and cuts them by colour
+patch (`regions_color`), so they break along cornices and courses; `effect()` only decides
+which cells light. Its cell size is fixed by the bake (a dial in `prepare` is refused by
+design). Same rule as `grainLight`: judge it on a show, and in `fx_still` pair `--show`
+with that show's own photo, or the cuts follow a wall the frame doesn't show.
 `surfaceWarp`: the wall's own photo warped and projected
 back, so the wall seems to move. It needs no clip (below). Eight warps (Wobble, Wave,
 Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
@@ -251,7 +259,7 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 - Flash rate (`check_flash`, offscreen, 30 fps): 0.5/s at the defaults and at Beat 8/bar,
   dark at rest, big amount, 120 and 140 BPM. The warp moves detail, not large areas of light.
 
-**Generators** (7, own picker group) make their own picture: no clip input, played from a
+**Generators** (9, own picker group) make their own picture: no clip input, played from a
 deck slot (skill `live-engine`, "Generators"). ms: composite GPU of one layer over all four
 kasbah regions (≈ the whole 1376×768 canvas) via `render-core --still`, audio pinned at
 peak, on a machine shared with other agents.
@@ -265,6 +273,7 @@ peak, on a machine shared with other agents.
 | `edgeRunner` | a line just inside each region's outline + inward glow, comets running round it; `cascade` hands them region to region by `region_index` | `kick` (pulse up both sides from the foot) | 1.3 |
 | `traces` | circuit grid: segmented horizontal/vertical lanes carrying packets with tails, pads flare at live crossings, lanes re-roll slowly | `kick` (ring lights the grid) | 1.8 |
 | `asciiWorld` | monochrome ASCII line-art world per region (after wibandwob.com's *Mutualism*): staggered tiles each type in a thing (bit table, crenellated ghost, triangle / stepped / cup critter, ray-sun with a face, marching dotted oval, ▓▒░ meter on the 3 bands), hold `rebuild` bars, erase; water + a walking critter along the bottom, flyers trailing `~~~~`, twinkling sky; everything moves a cell at a time | `audio` (kick ring of `* .` from the centroid, meter rows, star lift) | 1.5–2.1 |
+| `orbiters` | comets with momentum orbit each region's centre, overshoot and fall back with tapered tails; state lives in slots (`fn tick`, render-engine.md §2.4 "Slots"): slot `i` belongs to region `i % region_count`, physics in the region's own 0..1 box. Clear reseeds them | `kick` (flings the swarm outward, gravity pulls it home) | — |
 | `noisePath` | port of Kamoshika's "3D Noise-Driven Path" (compute.toys/view/3353): a tangled 3D path per region seen by an orbiting camera with shallow depth of field, white-hot in focus, grainy bokeh tubes out of it; a new path draws in from its tip every `cycle` beats, the beat punches zoom + RGB split | `audio` (kick widens the punch) | 7–10 |
 
 - **`edgeRunner` reads the mask, so it's invisible in `fx_still.py`** (its mask is one white
@@ -308,6 +317,7 @@ render-engine.md §2.4 "Memory"); each row gets the app's Clear button.
 |---|---|---|
 | `lightTrails` | light over `threshold` leaves a trail that rises and curls, cools gold → ember and breaks into dust | `decay` |
 | `echo` | feedback tunnel: bright parts echo outward (`zoom` > 1) or inward, spiralling (`spin`) and drifting in hue, around each region's centroid | `zoom` |
+| `reactionDiffusion` | generator: Gray–Scott coral / cells / labyrinth (`pattern`) that feeds on pale stone and starves on slate, glass and sky (`surface_albedo`, `stone`); kicks drop seeds | `kick` |
 | `inkBleed` | bright parts drop ink that bleeds along the wall's grain, pools on pale stone and stops where the wall turns dark; a fixed paper-fibre noise makes the front creep | `flow` |
 
 - **Memory holds only what persists; `effect()` composes clip × `base` with it** (`max`, so the
@@ -319,6 +329,13 @@ render-engine.md §2.4 "Memory"); each row gets the app's Clear button.
   fills `echo` and `inkBleed` toward white; raise `threshold` for such footage. `inkBleed` only
   shows the wall's grain with `--show`. GPU: `memory-trails` (lightTrails on 5 regions) 0.56 ms
   median for the updates.
+
+- **`reactionDiffusion` is the steps + scale reference** (`"memory": {"steps": 4, "scale": 0.5}`,
+  `load_feedback` on the exact grid, reflecting edges: without them a stripe grew along the
+  box and canvas edges). It stores (1 − A, B, |∇B|) because f16 is precise near 0, not near 1.
+  Its step is capped at one unit per update for stability, so below 60 fps it grows slower
+  (half speed at 30); its `decay` (K15) is split across the descriptor's 4 steps. ≈ 0.57 ms
+  for all 7 regions of `fey`.
 
 Still not in the library: Delay RGB, datamosh, slit-scan, temporal denoising (memory makes
 them writable now) and the global `post` chain (roadmap §5.16).

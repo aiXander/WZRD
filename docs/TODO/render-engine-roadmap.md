@@ -345,9 +345,9 @@ same scene.
 
 Two primitives most classic VJ effects need.
 
-- **Feedback: done** as an effect-defined `update()` memory (reference
-  [render-engine.md](../reference/render-engine.md) §2.4 "Memory"; slots and sim steps are
-  [shader-memory.md](shader-memory.md) Phase 4). Only the `post` chain below remains.
+- **Feedback: done** as an effect-defined `update()` memory, with sim steps, slots and
+  per-effect bakes (reference [render-engine.md](../reference/render-engine.md) §2.4
+  "Memory", "Slots", "Bakes"). Only the `post` chain below remains.
 - **`post` chain:** `scene.json`'s `post: []` is parsed but never consumed
   (reference §4 item 6). Consume it as a chain of filters over each leg's
   composite, run before the final pass (live×design mix → masters → warp),

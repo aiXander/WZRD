@@ -29,6 +29,7 @@ pub mod feeds;
 pub mod gpu;
 pub mod gpu_timing;
 pub mod memory;
+pub mod prepare;
 pub mod osc;
 pub mod overlay;
 pub mod pack;

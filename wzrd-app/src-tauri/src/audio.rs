@@ -1,10 +1,10 @@
-//! The audio feature server (`Realtime_PyAudio_FFT`, a separate repo): the
-//! TopBar Audio lamp's click, and `WZRD_AUDIO=1` / `--audio` at boot.
+//! The audio feature server (`Realtime_PyAudio_FFT`, a separate repo): started
+//! at every app boot (`WZRD_AUDIO=0` opts out) without its page, and by the
+//! TopBar Audio lamp's click, which also opens the page.
 //!
-//! `ensure`: find the checkout → already answering? just open its page →
-//! otherwise build + run the Rust binary (`make start-rust`, minus its
-//! `--open`), turn its FFT off, open its page in the default browser (a new
-//! tab). The server sends OSC to the engine's :9000 by itself, so nothing else connects
+//! `ensure`: find the checkout → already answering? attach → otherwise build +
+//! run the Rust binary (`make start-rust`, minus its `--open`) and turn its
+//! FFT off → on a click, open its page in the default browser (a new tab). The server sends OSC to the engine's :9000 by itself, so nothing else connects
 //! them: the lamp goes green when packets arrive.
 //!
 //! The checkout: `WZRD_AUDIO_DIR` → `audio_server_dir` in the per-machine
@@ -44,7 +44,8 @@ pub struct AudioServerStatus {
 
 pub struct AudioServer {
     status: Mutex<AudioServerStatus>,
-    /// Serialises starts: a second click while one runs is a no-op.
+    /// Serialises starts: a click during the boot start waits for it, then
+    /// attaches (one spawn, one page).
     starting: Mutex<()>,
 }
 
@@ -74,10 +75,9 @@ impl AudioServer {
     }
 
     /// Blocking (a first build takes minutes) — call off the main thread.
-    pub fn ensure(&self, app: &AppHandle) -> AudioServerStatus {
-        let Ok(_guard) = self.starting.try_lock() else {
-            return self.status();
-        };
+    /// `open_page`: the lamp's click; the boot start runs without it.
+    pub fn ensure(&self, app: &AppHandle, open_page: bool) -> AudioServerStatus {
+        let _guard = self.starting.lock().unwrap_or_else(|e| e.into_inner());
         self.set("starting", None);
         let Some(dir) = find_checkout(app) else {
             self.set("missing", None);
@@ -91,7 +91,9 @@ impl AudioServer {
             }
             cfg.turn_fft_off();
         }
-        open_in_browser(&cfg.url());
+        if open_page {
+            open_in_browser(&cfg.url());
+        }
         self.set("running", None);
         self.status()
     }
@@ -388,7 +390,7 @@ pub async fn audio_server_start(
     audio: State<'_, Arc<AudioServer>>,
 ) -> Result<AudioServerStatus, String> {
     let audio = Arc::clone(&audio);
-    tauri::async_runtime::spawn_blocking(move || audio.ensure(&app))
+    tauri::async_runtime::spawn_blocking(move || audio.ensure(&app, true))
         .await
         .map_err(|e| e.to_string())
 }

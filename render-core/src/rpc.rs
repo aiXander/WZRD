@@ -1445,7 +1445,7 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
             // §5.10 verdict-in-reply: naga-validate before anything touches
             // disk — a broken shader comes back as prescriptive diagnostics
             // in this reply, never as a watcher-side log line.
-            let diags = validate_wgsl(&wgsl);
+            let (diags, parsed) = validate_and_parse(&wgsl);
             if !diags.ok {
                 let lines: Vec<String> = diags
                     .diagnostics
@@ -1458,8 +1458,22 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
                 )));
                 return;
             }
+            // shader-memory K13: a bad `"memory"` block (over K7's budget, on an effect
+            // without `update`) is refused here too: on disk it would only log.
+            if let Some(desc) = descriptor.as_ref() {
+                let has_update = crate::effects::check_memory(&wgsl).unwrap_or(false);
+                if let Err(e) = crate::effects::MemoryShape::parse(desc.get("memory"), has_update) {
+                    let _ = reply.send(Err(format!("descriptor rejected for effect {name:?} — {e:#}")));
+                    return;
+                }
+            }
             match write_effect(core, &name, &wgsl, descriptor.as_ref()) {
                 Ok(()) => {
+                    // shader-memory P0: the rescan below loads this body with the
+                    // parse just made, so the edit is parsed once.
+                    if let Some(parsed) = parsed {
+                        core.prime_effect_source(parsed);
+                    }
                     // Registry rescan here records the new mtimes, so the
                     // watcher's echo of our own write rescans to an empty
                     // change set (§3.5-style self-write dedupe). The design
@@ -1657,50 +1671,58 @@ pub struct WgslDiagnostics {
 /// line/column space (offset back by the prelude length) so Monaco markers
 /// point at the right line in the user's editor.
 pub fn validate_wgsl(body: &str) -> WgslDiagnostics {
-    let composed = crate::gpu::compose_shader(body);
-    match naga::front::wgsl::parse_str(&composed) {
+    validate_and_parse(body).0
+}
+
+/// [`validate_wgsl`], keeping the parse when it passes (shader-memory P0): the
+/// upsert hands it to the registry, so the loader and both compiles share it.
+pub fn validate_and_parse(body: &str) -> (WgslDiagnostics, Option<std::sync::Arc<crate::gpu::EffectSource>>) {
+    match crate::gpu::parse_effect(body) {
         // shader-memory K3: a memory reader without its writer, or an `update` of the
-        // wrong shape, is refused here too, before anything touches disk.
-        Ok(_) => match crate::effects::check_memory(body) {
-            Ok(_) => WgslDiagnostics {
-                ok: true,
-                diagnostics: Vec::new(),
-            },
-            Err(e) => WgslDiagnostics {
-                ok: false,
-                diagnostics: vec![WgslDiagnostic {
-                    severity: "error".into(),
-                    line: 1,
-                    column: 1,
-                    end_line: 1,
-                    end_column: 1,
-                    message: format!("{e:#}"),
-                }],
-            },
-        },
-        Err(e) => {
-            let prelude_lines = crate::gpu::prelude_newlines();
-            // naga ParseError exposes `location(source)` returning a SourceLocation
-            // with 1-based line/col and an offset. Older crate versions instead
-            // expose .labels(); use whatever is available via Display fallback.
-            let diag = parse_error_to_diag(&e, body, prelude_lines);
-            WgslDiagnostics {
-                ok: false,
-                diagnostics: vec![diag],
+        // wrong shape, is refused here too, before anything touches disk (and K12's
+        // slots: `slot` / `slots_age` without `tick`, a misshapen `tick`); so is a
+        // `prepare` that isn't a pure function of the wall (P1, on this one parse).
+        Ok(parsed) => {
+            let source = crate::gpu::EffectSource::with_parse(body, parsed);
+            let checked = crate::effects::check_memory(body)
+                .and_then(|_| crate::effects::check_slots(body))
+                .and_then(|_| crate::effects::check_prepare(&source));
+            match checked {
+                Ok(_) => (
+                    WgslDiagnostics { ok: true, diagnostics: Vec::new() },
+                    Some(source),
+                ),
+                Err(e) => (
+                    WgslDiagnostics {
+                        ok: false,
+                        diagnostics: vec![WgslDiagnostic {
+                            severity: "error".into(),
+                            line: 1,
+                            column: 1,
+                            end_line: 1,
+                            end_column: 1,
+                            message: format!("{e:#}"),
+                        }],
+                    },
+                    None,
+                ),
             }
+        }
+        Err((e, composed)) => {
+            let diag = parse_error_to_diag(&e, &composed, crate::gpu::prelude_newlines());
+            (WgslDiagnostics { ok: false, diagnostics: vec![diag] }, None)
         }
     }
 }
 
 fn parse_error_to_diag(
     e: &naga::front::wgsl::ParseError,
-    user_body: &str,
+    composed: &str,
     prelude_lines: u32,
 ) -> WgslDiagnostic {
     let labels: Vec<_> = e.labels().collect();
     if let Some((span, _msg)) = labels.first() {
-        let composed = crate::gpu::compose_shader(user_body);
-        let loc = span.location(&composed);
+        let loc = span.location(composed);
         // The +1 accounts for the '\n' we add between prelude and body.
         let line_in_user = loc.line_number.saturating_sub(prelude_lines + 1);
         let col = loc.line_position;

@@ -97,8 +97,9 @@ project in < 1 min, by drag or by the agent.
 
 **T2a (ENG):** what's left of roadmap **§5.15** chains (the engine's `stages`
 landed: pooled textures, model (a)): per-stage `@bypass` and what a clip click
-replaces under a filter stage. **T2b (ENG):** feedback, pulled forward on its own plan
-[shader-memory.md](shader-memory.md), + roadmap **§5.16**'s consumed `post` chain clipped to
+replaces under a filter stage. **T2b (ENG):** feedback is done (pulled forward:
+[render-engine.md](../reference/render-engine.md) §2.4 "Memory" / "Slots" / "Bakes"); left is
+roadmap **§5.16**'s consumed `post` chain clipped to
 the region union. **T2c (APP):** the layer
 inspector's effect cards become a vertical **stack** — add from library,
 drag to reorder, bypass per card, dials per card; a post strip in Perform
@@ -107,6 +108,14 @@ smear, glow, blur, slit-scan.
 
 **Gate:** the roadmap gates for §5.15/§5.16, plus building "clip → kaleido →
 trails" on a region entirely from the UI.
+
+**Deferred from the shader-memory work (trigger to revisit):** compute passes, read-write
+storage buffers, atomics, agent / particle systems (e.g. the compute.toys Physarum: 50 000
+agents scattering into an atomic trail buffer). Revisit when a piece needs more than the 64
+independently moving things slots give (render-engine.md §2.4 "Slots") that deposit light.
+Then design it as its own effect kind with a fixed agent budget, one simulation dispatch +
+one deposit, and the probe's cost gate. All core WebGPU, so portability doesn't block it;
+only cost discipline does.
 
 ## Phase 3 — TAKE transitions
 

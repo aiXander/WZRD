@@ -73,7 +73,7 @@ Tool names here are short. Call them by their full names: `mcp__crowd__crowd_sta
 |---|---|
 | `upsert_layer`, `remove_layer` | `crowd_layer`. |
 | `upsert_effect` | An inline effect in `crowd_layer`. `upsert_effect` writes into the library every show shares. |
-| `get_preview` | `crowd_preview`. |
+| `view_media` on `layer:`, `effect:` or `design` | `crowd_preview`. |
 | Poll `jobs` | `crowd_wait`. |
 | Ask the user, offer choices, let the user judge | Decide, and judge alone. |
 | Propose story directions and wait for go | Write the script and go. |

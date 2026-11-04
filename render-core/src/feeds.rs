@@ -194,7 +194,7 @@ struct PendingCue {
     /// the build would compile them again on the render thread.
     keys: Vec<String>,
     /// The ones the cache didn't hold, as (key, wgsl).
-    new: Vec<(String, String)>,
+    new: Vec<(String, std::sync::Arc<crate::gpu::EffectSource>)>,
     layers: Vec<Value>,
     dials: Dials,
     waiting: HashSet<String>,
@@ -549,6 +549,16 @@ impl Feeds {
         }
     }
 
+    /// shader-memory P2: the pieces' plans re-key and take landed bakes now
+    /// (`Core::finish_bakes`; in a show they do it at their tick).
+    pub fn refresh_bakes(&mut self, gpu: &GpuContext) {
+        for feed in self.feeds.values_mut() {
+            for piece in feed.playing.iter_mut().chain(&mut feed.cued) {
+                piece.plan.refresh_bakes(gpu);
+            }
+        }
+    }
+
     /// Perf GPU-MB inventory: the plans' clips and stills. Targets are counted with
     /// the GPU context, which owns them.
     pub fn gpu_bytes(&self) -> u64 {
@@ -669,7 +679,7 @@ fn prepare(
     gpu: &GpuContext,
     pack: &LoadedPack,
     registry: &EffectRegistry,
-) -> Result<(SceneFile, Vec<String>, Vec<(String, String)>)> {
+) -> Result<(SceneFile, Vec<String>, Vec<(String, std::sync::Arc<crate::gpu::EffectSource>)>)> {
     let raw = json!({ "version": crate::scene::SCENE_VERSION, "pack": ".", "layers": cue.layers });
     let scene = SceneFile::parse(&raw.to_string())?;
     let (mut keys, mut new) = (Vec::new(), Vec::new());

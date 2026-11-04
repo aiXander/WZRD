@@ -1,7 +1,8 @@
 // The Audio cell of the TopBar's health strip. The dot is the engine's view of
-// the OSC feed. A click starts the audio feature server if it isn't running
-// and opens its page in a new tab of the default browser (src-tauri/src/audio.rs); when
-// its checkout can't be found or it fails to start, a popover says what to do.
+// the OSC feed. The shell starts the audio feature server at boot, without its
+// page (src-tauri/src/audio.rs); a click starts it if it isn't running and opens
+// its page in a new tab of the default browser. When its checkout can't be
+// found or it fails to start, a click's popover says what to do.
 
 import { useEffect, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
@@ -37,8 +38,10 @@ function Link({ href, children }: { href: string; children: React.ReactNode }) {
   );
 }
 
-function face(status: Status | null, busy: boolean, fresh: string | undefined, known: boolean) {
-  const phase = busy && (status?.state === 'building' || status?.state === 'starting') ? status.state : null;
+const isStarting = (s: Status | null) => s?.state === 'building' || s?.state === 'starting';
+
+function face(status: Status | null, fresh: string | undefined, known: boolean) {
+  const phase = isStarting(status) ? status!.state : null;
   if (phase) {
     return { tone: 'warn', word: phase === 'building' ? 'Building…' : 'Starting…', showWord: true, title: 'Starting the audio server…' } as const;
   }
@@ -113,14 +116,19 @@ export function AudioLamp() {
   const [open, setOpen] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
 
-  // A start can take minutes (first build): show its phase while it runs.
+  // A start can take minutes (first build): show its phase while it runs,
+  // the boot start's included.
   useEffect(() => {
-    if (!busy) return;
+    call<Status>('audio_server_status').then(setStatus).catch(() => {});
+  }, []);
+  const polling = busy || isStarting(status);
+  useEffect(() => {
+    if (!polling) return;
     const timer = setInterval(() => {
       call<Status>('audio_server_status').then(setStatus).catch(() => {});
     }, 500);
     return () => clearInterval(timer);
-  }, [busy]);
+  }, [polling]);
 
   const start = async () => {
     setBusy(true);
@@ -148,7 +156,7 @@ export function AudioLamp() {
     }
   };
 
-  const look = face(status, busy, fresh?.state, !!fresh);
+  const look = face(status, fresh?.state, !!fresh);
   const help = open && (status?.state === 'missing' || status?.state === 'failed') ? status : null;
 
   return (

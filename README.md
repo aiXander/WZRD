@@ -49,7 +49,7 @@ cd render-core && cargo run -- --scene examples/phase3_smoke.scene.json --window
 - `--pack path/to/pack/` — override the scene's `pack` field (otherwise resolved relative to the scene file).
 - `--effects dir/`, `--osc-addr`, `--ws-addr`, `--frame-cap-hz`.
 
-**Shell env vars** (it configures the engine itself, not via those flags): `WZRD_SCENE` (or `--scene`), `WZRD_DISPLAY=<idx>` for borderless-fullscreen on that monitor, `WZRD_AUDIO=1` to auto-start the audio server. The shell always runs the engine **with** OSC enabled. Routes switch with `⌘1` Prepare / `⌘2` Align / `⌘3` Perform / `⌘4` Debug.
+**Shell env vars** (it configures the engine itself, not via those flags): `WZRD_SCENE` (or `--scene`), `WZRD_DISPLAY=<idx>` for borderless-fullscreen on that monitor, `WZRD_AUDIO=0` to skip auto-starting the audio server. The shell always runs the engine **with** OSC enabled. Routes switch with `⌘1` Prepare / `⌘2` Align / `⌘3` Perform / `⌘4` Debug.
 
 Either way, WGSL under `<scene_dir>/effects/<name>/` and inline WGSL in the scene hot-reload the instant you save.
 
@@ -63,7 +63,7 @@ The engine does **not** capture audio. `audio.band` / `audio.onset` arrive over 
 cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server --open
 ```
 
-Start it any time — it auto-connects mid-flight — and drop `--no-osc`. The shell can spawn it for you with `WZRD_AUDIO=1` (killed on shell close; override its location with `WZRD_AUDIO_DIR`).
+Start it any time — it auto-connects mid-flight — and drop `--no-osc`. The shell spawns it at every boot (`WZRD_AUDIO=0` opts out; killed on shell close; override its location with `WZRD_AUDIO_DIR`).
 
 ## 3. AI scene authoring (Claude Desktop or Claude Code + running engine)
 
@@ -102,7 +102,7 @@ Restart the engine as often as you like in either case — the tools re-dial on 
 | "what's on the surface right now?" | `get_scene_context` | digest: regions with labels/groups, layers with resolved targets, effects, live driver values, status header + recent changes |
 | "call the big center region 'trunk'" | `set_labels` / `set_groups` | writes the `identity.json` sidecar — "the trunk" resolves from then on |
 | "make the trunk pulse purple on the bass" | `upsert_layer` / `upsert_effect` | naga diagnostics or a probe verdict (green/yellow/red) **plus a thumbnail of the design composite**, so the agent self-corrects without you refereeing |
-| "show me what it looks like" | `get_preview` | one design-leg JPEG |
+| "show me what it looks like" | `view_media` | a contact sheet of a layer (`layer:<id>`), a generator or the whole design (`design`) at the moments asked for, optionally on the real wall |
 
 **Your seat (the Tauri UI):**
 
@@ -236,7 +236,7 @@ it gets pointed at a self-owned bucket.
 
 - **Per-tool toggles** live in `wzrd_mcp/tools_config.json` (enabled flag + timeout).
 - **Skills (progressive disclosure):** the server's always-on instructions stay short; workflows (venue run sheet, projection story, region animation, live engine) and prompt craft (Nano Banana, image→video, TextureFlow) load on demand — the agent calls `load_skill`, Claude Code also lists them as `skill://` resources and `/mcp__wzrd__<workflow>` prompts. Source: `wzrd_mcp/skills/`; design: `docs/reference/mcp-server.md`.
-- **Engine tools** (`get_scene_context`, `upsert_layer`, `upsert_effect`, `set_groups`/`set_labels`, `get_preview`, …) need the `engine` extra → `websockets`. They only register when `websockets` is installed (toggles in `tools_config.json`), so the Modal image structurally can't carry them. Usage: [§3 above](#3-ai-scene-authoring-claude-desktop-or-claude-code--running-engine).
+- **Engine tools** (`get_scene_context`, `upsert_layer`, `upsert_effect`, `set_groups`/`set_labels`, …) need the `engine` extra → `websockets`. They only register when `websockets` is installed (toggles in `tools_config.json`), so the Modal image structurally can't carry them. Usage: [§3 above](#3-ai-scene-authoring-claude-desktop-or-claude-code--running-engine).
 - **Claude Code:** the repo's `.mcp.json` registers it — sessions started here connect when the hub is up (start `wzrd` first, else `/mcp` → reconnect).
 - **Register in Claude Desktop:** stdio, no running server needed — [see below](#connecting-claude-desktop).
 - **Browse/test tools interactively:** `npx @modelcontextprotocol/inspector` → open http://localhost:5173, transport **Streamable HTTP**, URL `http://localhost:8787/mcp`, Connect.

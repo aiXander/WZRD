@@ -435,6 +435,22 @@ def simulate(
 _SURFACE_WARNING = "this media still shows the wall's own picture, so the whole building lights up: subtract it first"
 
 
+def simulate_frames(frames: List[np.ndarray], model: WallModel, box: Optional[List[int]] = None) -> Tuple[List[np.ndarray], dict]:
+    """A few frames of projector light (RGB uint8) → what the audience sees, each in the
+    model's frame, plus one report over all of them: a sheet's worth, no file."""
+    report, views, warned = _Report(model), [], False
+    for raw in frames:
+        light = model.place(raw, box)
+        frame = model.render(light)
+        report.add(frame)
+        views.append(frame.view)
+        warned = warned or still_has_surface(light, model)
+    result = report.result()
+    if warned:
+        result.setdefault("warnings", []).append(_SURFACE_WARNING)
+    return views, result
+
+
 def _image_args(path: PathLike) -> dict:
     return {"quality": 92} if str(path).lower().endswith((".jpg", ".jpeg", ".webp")) else {}
 

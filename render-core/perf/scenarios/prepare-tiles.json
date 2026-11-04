@@ -1,0 +1,56 @@
+{
+  "description": "Shader-memory P2: a deliberately heavy `fn prepare` (a canvas layer the probe prices at ~200 ms over 1376x768 on the M2; 3-5x that at an idle 60 Hz clock) upserted and loaded onto design every 25 s (an idle-clock bake of this size takes ~20 s of one-tile frames to land), a new bake each time (two bodies alternating), while live plays the smoke scene at 60 Hz. The bake runs one tile per frame (GPU pass `prepare`, sized to ~1.25 ms by the last tile's measured time; a span of a row when a row alone is heavier). Each load is also probed, which sets cpu.work's p95 with or without a bake (inbound.probe, ~6 ms on the base binary), so cpu.work is not budgeted here: the bake's own cost is the `prepare` pass and live's frame interval (bench report), regression-checked per pass.",
+  "scene": "../../examples/phase3_smoke.scene.json",
+  "warmup_frames": 120,
+  "frames": 3000,
+  "timeline": [
+    {
+      "at_frame": 0,
+      "every_frames": 1,
+      "count": 2,
+      "method": "effect.upsert",
+      "params": {
+        "name": {
+          "$alt": [
+            "heavyBakeA",
+            "heavyBakeB"
+          ]
+        },
+        "wgsl": {
+          "$alt": [
+            {
+              "$file": "../scenes/prepare/heavy_bake_a.wgsl"
+            },
+            {
+              "$file": "../scenes/prepare/heavy_bake_b.wgsl"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at_frame": 150,
+      "every_frames": 1500,
+      "count": 2,
+      "method": "scene.load",
+      "params": {
+        "json": {
+          "$alt": [
+            {
+              "$scene": "../scenes/prepare/prepare-heavy-a.scene.json"
+            },
+            {
+              "$scene": "../scenes/prepare/prepare-heavy-b.scene.json"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "gate": {
+    "steady": true,
+    "gpu": false,
+    "cpu": false
+  },
+  "paced": true
+}

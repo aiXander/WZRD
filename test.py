@@ -952,6 +952,7 @@ def test_mcp():
     _show_setup()
     _active_show()
     _memory_film()
+    _view_media()
 
 
 def _memory_film():
@@ -1047,6 +1048,123 @@ samples = [{{"t": t / 2, "mean": [0.1 * t, 0.0, 0.0, 1.0], "max": [1.0, 0.0, 0.0
             scene["layers"] = []
             text, images = await upsert(c, "trails")
             assert "no design layer uses 'trails'" in text and not images, text
+
+    client = engine_tools._client
+    client.request = request
+    try:
+        with patch.dict(os.environ, {"WZRD_RENDER_CORE": str(fake), "WZRD_EFFECTS_ROOT": str(fx)}):
+            asyncio.run(run())
+    finally:
+        del client.request
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _view_media():
+    """view_media is the one way to look: a video at the moments asked for (uneven, sorted, one sheet),
+    a still as itself, and a shader ref rendered by `render-core --still` (a fake binary here) as the
+    projector signal, a layer cropped to its target's box, with `lit` per moment and a memory's diagnosis.
+    A clip effect alone and an unknown layer are refused with the way out."""
+    import asyncio
+    import base64
+    import io
+    import json
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    import re
+    from unittest.mock import patch
+
+    import cv2
+    import numpy as np
+    from fastmcp import Client
+    from PIL import Image
+    from wzrd_mcp.server import mcp
+    from wzrd_mcp import engine_tools
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_view_test_"))
+    show, fx, log = tmp / "show", tmp / "fx", tmp / "seen.json"
+    (show / "pack").mkdir(parents=True)
+    (show / "pack" / "pack.json").write_text(json.dumps({
+        "projector_resolution": [400, 200],
+        "regions": [{"id": "r1", "mask": "masks/r1.png", "bbox": [200, 100, 300, 200]}]}))
+    (fx / "glow").mkdir(parents=True)
+    (fx / "glow" / "shader.wgsl").write_text("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(mask); }\n")
+    fake = tmp / "render-core"
+    fake.write_text(f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+from PIL import Image
+a = sys.argv[1:]
+arg = lambda k: a[a.index(k) + 1]
+out = Path(arg("--out")); out.mkdir(parents=True)
+Path({str(log)!r}).write_text(json.dumps({{"argv": a, "scene": json.loads(Path(arg("--scene")).read_text())}}))
+stills = []
+for i, t in enumerate(arg("--at").split(",")):
+    im = Image.new("RGB", (200, 100))
+    im.paste((255, 200, 100), (100, 50, 100 + 10 * (i + 1), 100))  # light grows inside r1's box
+    im.save(out / f"still_{{i:02}}.jpg")
+    stills.append({{"at": float(t), "path": str(out / f"still_{{i:02}}.jpg")}})
+(out / "still.json").write_text(json.dumps({{"ok": True, "stills": stills, "warnings": [], "errors": [],
+    "memory_stats": {{"fx": {{"box": [0, 0, 1, 1], "samples": [], "diagnosis": "steady"}}}}}}))
+""")
+    fake.chmod(0o755)
+    layer = {"id": "fx", "select": {"region": "r1"}, "effect": "glow", "params": {"@opacity": 0.3}}
+    scene = {"version": 1, "pack": "pack", "transport": {"bpm": 90}, "layers": [layer]}
+
+    async def request(method, params=None, timeout=10.0):
+        if method == "scene.getState":
+            return {"json": json.dumps(scene), "scene_dir": str(show), "leg": "design", "rev": 1}
+        if method == "effect.describe":
+            image = params["name"] == "grade"
+            return {"name": params["name"], "inputs": [{"name": "image", "type": "image"}] if image else []}
+        raise AssertionError(method)
+
+    clip = tmp / "clip.mp4"
+    writer = cv2.VideoWriter(str(clip), cv2.VideoWriter_fourcc(*"mp4v"), 10, (64, 32))
+    for i in range(30):
+        writer.write(np.full((32, 64, 3), i * 8, np.uint8))
+    writer.release()
+    still = tmp / "still.png"
+    Image.new("RGB", (300, 150), (9, 9, 9)).save(still)
+
+    def images(reply):
+        return [Image.open(io.BytesIO(base64.b64decode(b.data))) for b in reply if b.type == "image"]
+
+    async def run():
+        async with Client(mcp) as c:
+            r = (await c.call_tool("view_media", {"paths": [str(clip), str(still)], "at": [2.5, 0.1, 0.3]})).content
+            assert [b.type for b in r] == ["text", "image", "text", "image"], r
+            assert "sheet of 3 frames" in r[0].text and "image 300x150" in r[2].text, r[0].text
+            assert images(r)[1].size == (300, 150), images(r)[1].size
+
+            r = (await c.call_tool("view_media", {"paths": ["layer:fx"], "at": [3, 0.5, 1]})).content
+            seen = json.loads(log.read_text())
+            argv, sent = seen["argv"], seen["scene"]
+            assert argv[argv.index("--at") + 1] == "0.5,1,3" and argv[argv.index("--surface") + 1] == "0", argv
+            assert argv[argv.index("--effects") + 1] == str(fx) and "--no-cost" in argv, argv
+            (one,) = sent["layers"]
+            assert one["id"] == "fx" and "@opacity" not in one["params"] and sent["pack"] == str(show / "pack"), sent
+            text = r[0].text
+            assert "cropped to its box" in text and "sheet of 3 frames" in text and "memory 'fx': steady" in text, text
+            lit = [int(v) for v in re.findall(r"(\d+)%", text.split("lit")[1])]
+            assert len(lit) == 3 and lit[0] < lit[1] < lit[2], text  # the light grows across the moments
+
+            r = (await c.call_tool("view_media", {"paths": ["design"]})).content
+            sent = json.loads(log.read_text())
+            moments = sent["argv"][sent["argv"].index("--at") + 1].split(",")
+            assert len(moments) == 6 and float(moments[-1]) == 10, moments  # default: 6 over 10 s
+            assert sent["scene"]["layers"][0]["params"] == {"@opacity": 0.3}, sent  # the design as it is
+
+            r = (await c.call_tool("view_media", {"paths": ["effect:aurora"], "at": [1]})).content
+            (one,) = json.loads(log.read_text())["scene"]["layers"]
+            assert one["select"] == {"all": True} and one["effect"] == "aurora", one
+
+            for ref, why in (("effect:grade", "clip effect"), ("layer:nope", "no design layer")):
+                r = await c.call_tool("view_media", {"paths": [ref]}, raise_on_error=False)
+                assert r.is_error and why in r.content[0].text, r.content[0].text
+            r = await c.call_tool("view_media", {"paths": ["layer:fx"], "at": [90]}, raise_on_error=False)
+            assert r.is_error and "60 s" in r.content[0].text, r.content[0].text
 
     client = engine_tools._client
     client.request = request
@@ -2075,6 +2193,13 @@ def _active_show():
         await refused(c, "simulate_projection", {"media": str(photo)}, "no surface photos")
         assets.pin("surface_lit", str(photo), by="app", name="a")
         assets.pin("surface", str(photo), by="app", name="a")
+        # Looking at light on the wall: the light sheet, then the wall sheet with its numbers; no files.
+        before = sorted(project.project_dir("a").rglob("*"))
+        looked = (await c.call_tool("view_media", {"paths": [str(video)], "at": [0, 0.2], "on_wall": "both"})).content
+        assert [b.type for b in looked] == ["text", "image", "text", "image"], looked
+        assert "sheet of 2 frames" in looked[0].text and "on the wall (uncalibrated" in looked[2].text, looked[2].text
+        assert "efficiency" in looked[2].text, looked[2].text
+        assert sorted(project.project_dir("a").rglob("*")) == before, "a look leaves no files"
         args = {"media": str(photo), "subtracted": False}
         first = await tool(c, "simulate_projection", args)
         made = first["outputs"][0]

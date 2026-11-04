@@ -57,13 +57,6 @@ adds a Studio **preview monitor** slot that plays one HAP file outside any
 scene. It's additive on the slot id, like the stretch above. Keep that in
 mind when deleting the fallback.
 
-### Open questions
-
-1. **Should MCP `get_preview` grow a size parameter** (e.g. 768 px) now that
-   the readback is cheap? It still returns the 320-px thumbnail; agents that
-   need detail can use `preview.snapshot {width}` over WS (no MCP wrapper
-   yet — add one if agents keep reaching for it).
-
 ---
 
 ## Shipped (2026-10-12)

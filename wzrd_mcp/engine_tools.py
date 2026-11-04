@@ -2,7 +2,8 @@
 
 Exposes ONLY the authoring facets of the realtime engine to a local Claude
 Code session: scoped reads (`get_scene_context`), facet-bound write verbs
-(layers / effects / regions), and a design-preview frame. Live operator controls
+(layers / effects / regions). Looking at the result is `view_media`'s
+(`layer:` / `effect:` / `design` refs, rendered offscreen by `stills.py`). Live operator controls
 (masters, promote/pull, preview source, probe thresholds) are deliberately
 NOT tools — they are the human's UI knobs, and the human's `promote` is the
 gate to the projector. Every write lands on the **design** leg (the engine's
@@ -34,7 +35,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.utilities.types import Image
 from pydantic import Field
 
-from . import project
+from . import project, stills
 from .compat import normalize_scene
 from .server import tool
 
@@ -122,6 +123,13 @@ _DESCRIPTOR_SCHEMA = {
                 },
                 "required": ["name", "type"],
             },
+        },
+        "memory": {
+            "type": "object",
+            "description": "memory effects only (the shader defines fn update): {\"steps\": 1–4, \"scale\": 1 | 0.5 "
+            "| 0.25} — updates per frame, back to back, on a grid at that fraction of the canvas resolution; "
+            "steps × scale² ≤ 1 (default 1 step at scale 1). Skill shader-craft.",
+            "properties": {"steps": {"type": "integer"}, "scale": {"type": "number"}},
         },
     },
 }
@@ -613,11 +621,6 @@ def _apply_reply(result: dict, what: str) -> list:
 
 _FILM_AT = (1, 3, 10)        # seconds simulated; the frames the reply carries
 _FILM_SCALE = 0.5
-_FILM_TIMEOUT = 75.0         # inside upsert_effect's tools_config timeout
-# Operator faders the film ignores: a muted layer runs no update (K10), and the film
-# is about what the effect does, not where the operator left the fader.
-_FILM_DROP = ("@mute", "@solo", "@opacity")
-
 _MEMORY_GLOSS = {
     "steady": "the memory levels off by 10 s: trails hold without filling the wall",
     "grows": "the memory's mean is still rising at 10 s: decay too close to 1, or update adds light (+) "
@@ -634,88 +637,6 @@ def _layer_uses(layer: dict, name: str) -> bool:
     def is_it(ref: Any) -> bool:
         return ref == name or (isinstance(ref, dict) and ref.get("name") == name)
     return is_it(layer.get("effect")) or any(is_it(s.get("effect")) for s in layer.get("stages") or [])
-
-
-def _absolute_clips(params: Any, scene_dir: str) -> Any:
-    """A layer's params with every `{"clip": …}` path made absolute against the show."""
-    if not isinstance(params, dict):
-        return params
-    out = {}
-    for key, value in params.items():
-        if isinstance(value, dict) and isinstance(value.get("clip"), str) and not os.path.isabs(value["clip"]):
-            value = {**value, "clip": os.path.join(scene_dir, value["clip"])}
-        out[key] = value
-    return out
-
-
-def _film_scene(scene: dict, layer: dict, scene_dir: str) -> dict:
-    """The one-layer scene `--still` renders from a temp dir: the layer (target, dials,
-    stages), the show's pack made absolute, the transport bpm."""
-    params = {k: v for k, v in _absolute_clips(layer.get("params") or {}, scene_dir).items() if k not in _FILM_DROP}
-    one = {**layer, "params": params}
-    if layer.get("stages"):
-        one["stages"] = [{**s, "params": _absolute_clips(s.get("params") or {}, scene_dir)} for s in layer["stages"]]
-    pack = scene.get("pack", "")
-    return {"version": scene.get("version", 1), "pack": os.path.join(scene_dir, pack),
-            "transport": {"bpm": (scene.get("transport") or {}).get("bpm", 120)}, "post": [], "layers": [one]}
-
-
-def _stage_show_files(scene_dir: str, work: str) -> None:
-    """The show's conditioning maps (their index's pack made absolute, as bench.rs does)
-    and its wall calibration, so the film's surface reads match the show's."""
-    cond = os.path.join(scene_dir, "conditioning")
-    index = os.path.join(cond, "maps.json")
-    if os.path.isfile(index):
-        os.makedirs(os.path.join(work, "conditioning"))
-        for entry in os.listdir(cond):
-            if entry != "maps.json":
-                os.symlink(os.path.join(cond, entry), os.path.join(work, "conditioning", entry))
-        with open(index) as f:
-            idx = json.load(f)
-        if isinstance(idx.get("pack"), str):
-            idx["pack"] = os.path.realpath(os.path.join(scene_dir, idx["pack"]))
-        with open(os.path.join(work, "conditioning", "maps.json"), "w") as f:
-            json.dump(idx, f)
-    cal = os.path.join(scene_dir, "wall_model.json")
-    if os.path.isfile(cal):
-        os.symlink(cal, os.path.join(work, "wall_model.json"))
-
-
-def _effects_dir(scene_dir: str, name: str, wgsl: str) -> str:
-    """The folder the engine just wrote the shader into: the app's library, or a
-    headless engine's `<scene_dir>/effects`."""
-    library = os.environ.get("WZRD_EFFECTS_ROOT") or os.path.expanduser("~/WZRD/effects")
-    found = []
-    for root in (library, os.path.join(scene_dir, "effects")):
-        try:
-            with open(os.path.join(root, name, "shader.wgsl")) as f:
-                if f.read() == wgsl:
-                    return root
-            found.append(root)
-        except OSError:
-            pass
-    return found[0] if found else library
-
-
-def _crop_jpeg(path: str, box: Optional[list]) -> Optional[bytes]:
-    """A still cropped to the memory's uv box, re-encoded."""
-    from io import BytesIO
-
-    from PIL import Image as PILImage
-
-    try:
-        im = PILImage.open(path).convert("RGB")
-    except OSError:
-        return None
-    if box and len(box) == 4:
-        w, h = im.size
-        x0, x1 = sorted((min(max(box[0], 0.0), 1.0) * w, min(max(box[2], 0.0), 1.0) * w))
-        y0, y1 = sorted((min(max(box[1], 0.0), 1.0) * h, min(max(box[3], 0.0), 1.0) * h))
-        x0, y0 = int(x0), int(y0)
-        im = im.crop((x0, y0, max(int(round(x1)), x0 + 1), max(int(round(y1)), y0 + 1)))
-    buf = BytesIO()
-    im.save(buf, format="JPEG", quality=85)
-    return buf.getvalue()
 
 
 def _memory_line(stats: dict) -> str:
@@ -737,34 +658,32 @@ def _memory_line(stats: dict) -> str:
 def _film_reply(report: dict, layer: dict) -> list:
     """The film's line + frames from `still.json`: the memory's stats for the layer (or
     the stage holding the memory), each still cropped to the memory's box."""
+    from io import BytesIO
+
     stats_all = report.get("memory_stats") or {}
     keys = [layer.get("id")] + [s.get("id") for s in layer.get("stages") or []]
     stats = next((stats_all[k] for k in keys if k in stats_all), None)
     if stats is None and len(stats_all) == 1:
         stats = next(iter(stats_all.values()))
     stats = stats or {}
-    frames = [s for s in report.get("stills") or [] if s.get("path")]
-    moments = ", ".join("%g s" % s.get("at", 0) for s in frames)
+    moments = ", ".join("%g s" % s.get("at", 0) for s in report.get("stills") or [])
     text = (f"film: layer '{layer.get('id')}' simulated {_FILM_AT[-1]} s offscreen "
             f"({report.get('warmup_frames', 0)} frames, ½ res, audio at peak); frames at {moments}, "
             f"cropped to its memory box.\n{_memory_line(stats)}")
     for w in report.get("warnings") or []:
         text += f"\nfilm warning: {w}"
     out: list = [text]
-    for s in frames:
-        data = _crop_jpeg(s["path"], stats.get("box"))
-        if data:
-            out.append(Image(data=data, format="jpeg"))
+    for im in report.get("images") or []:
+        buf = BytesIO()
+        stills.crop(im, stats.get("box")).save(buf, format="JPEG", quality=85)
+        out.append(Image(data=buf.getvalue(), format="jpeg"))
     return out
 
 
-async def _memory_film(name: str, wgsl: str) -> list:
+async def _memory_film(name: str) -> list:
     """K14: render the first design layer using a memory effect for 10 s with
     `render-core --still`, and return the reply's film line + frames. Never raises: the
     shader is written whatever the film does."""
-    import shutil
-    import tempfile
-
     state = await _client.request("scene.getState", {"leg": "design"})
     scene = normalize_scene(json.loads(state["json"]))
     scene_dir = state.get("scene_dir") or ""
@@ -772,44 +691,13 @@ async def _memory_film(name: str, wgsl: str) -> list:
     if layer is None:
         return [f"film: not run — no design layer uses '{name}' yet. Add one (upsert_layer) to get the "
                 "memory's film and diagnosis on the next upsert."]
-    from wzrd.wall_model import engine_binary
-
-    binary = engine_binary()
-    if not binary.is_file():
-        return [f"film: not run — no engine binary at {binary} (cargo build --release in render-core/, "
-                "or set WZRD_RENDER_CORE)."]
-    work = tempfile.mkdtemp(prefix="wzrd_film_")
     try:
-        _stage_show_files(scene_dir, work)
-        scene_path = os.path.join(work, "scene.json")
-        with open(scene_path, "w") as f:
-            json.dump(_film_scene(scene, layer, scene_dir), f)
-        out_dir = os.path.join(work, "out")
-        command = [str(binary), "--still", "--scene", scene_path, "--effects", _effects_dir(scene_dir, name, wgsl),
-                   "--at", ",".join(map(str, _FILM_AT)), "--out", out_dir, "--scale", str(_FILM_SCALE)]
-        if shutil.which("nice"):  # it may run beside a projector; K11's pacing guards the GPU
-            command = ["nice", "-n", "10", *command]
-        proc = await asyncio.create_subprocess_exec(
-            *command, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
-            env={**os.environ, "RUST_LOG": "error"})
-        try:
-            _, err = await asyncio.wait_for(proc.communicate(), _FILM_TIMEOUT)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            return [f"film: render-core --still timed out after {_FILM_TIMEOUT:.0f} s; no diagnosis."]
-        try:
-            with open(os.path.join(out_dir, "still.json")) as f:
-                report = json.load(f)
-        except (OSError, ValueError):
-            report = {}
-        if proc.returncode != 0 or not report.get("ok", False):
-            errors = report.get("errors") or []
-            why = "; ".join(e.get("message", "") for e in errors[:2]) or err.decode(errors="replace").strip()[-400:]
-            return [f"film: render-core --still failed (exit {proc.returncode}): {why or 'no message'}"]
-        return _film_reply(report, layer)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+        report = await stills.render(
+            stills.piece(scene, [layer], scene_dir, drop=stills.FADERS), scene_dir, _FILM_AT,
+            effects=stills.effects_root(scene_dir, stills.effect_names([layer])), scale=_FILM_SCALE)
+    except stills.StillFailed as exc:
+        return [f"film: {exc}; no diagnosis."]
+    return _film_reply(report, layer)
 
 
 # ---------------------------------------------------------------------------
@@ -1090,6 +978,8 @@ async def upsert_effect(
 
     NOTE: the probe only runs if a design layer uses this effect — add
     one first (upsert_layer) to get a verdict + thumbnail on iteration.
+    The thumbnail is one frame (black for a clip effect): to watch it move,
+    view_media(["layer:<id>"], at=[…]), on_wall to see it on the surface.
 
     A shader that defines `fn update(uv)` (memory) also gets a film: the first design
     layer using it is simulated 10 s offscreen, and the reply adds frames at 1, 3 and
@@ -1117,7 +1007,7 @@ async def upsert_effect(
         film = ["film: not run (the probe refused the shader)."]
     else:
         try:
-            film = await _memory_film(name, wgsl)
+            film = await _memory_film(name)
         except Exception as exc:  # the shader is written: a film failure is a line in the reply, not an error
             film = [f"film: failed before rendering: {exc}"]
     reply[0] += "\n" + film[0]
@@ -1156,33 +1046,3 @@ async def set_labels(labels: dict[str, Optional[str]]) -> str:
         f"{r['id']}={r['label']!r}" for r in pack.get("regions", []) if r.get("label")
     ) or "(none)"
     return f"r{result.get('rev')}: labels updated. Labelled regions: {ldesc}"
-
-
-# ---------------------------------------------------------------------------
-# Utilities
-# ---------------------------------------------------------------------------
-@_engine_tool("Design preview frame", read_only=True)
-async def get_preview() -> list:
-    """One JPEG frame of the DESIGN composite — what your current design leg
-    looks like right now. Use after edits that reuse cached shaders (no
-    probe ran, so no thumbnail came back). Strictly one-shot: subscribes,
-    takes one frame, unsubscribes (a standing subscription would keep the
-    design leg rendering all session)."""
-    await _client.ensure_connected()
-    await _client.request(
-        "telemetry.subscribe", {"channels": _STANDING_CHANNELS + ["preview"]}
-    )
-    try:
-        frame = await _client.wait_frame("preview", timeout=6.0)
-        # The subscription itself wakes the demand-gated design leg, so the
-        # first frame can predate its clips' first decoded frame (black
-        # where a clip will be). The next one (~66 ms later) has them.
-        frame = await _client.wait_frame("preview", timeout=6.0)
-    finally:
-        await _client.request("telemetry.subscribe", {"channels": _STANDING_CHANNELS})
-    img = _image_block(frame.get("data_b64", ""))
-    caption = (
-        f"design composite {frame.get('width')}x{frame.get('height')} "
-        f"({_client.status_header()})"
-    )
-    return [caption, img] if img is not None else [caption + " — image block unavailable"]

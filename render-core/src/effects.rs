@@ -16,12 +16,14 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::gpu::EffectSource;
 use crate::video::ClipWindow;
 use crate::drivers::{parse_color_value, ScalarValue};
 
@@ -412,6 +414,98 @@ pub struct EffectDef {
     /// shader-memory K3: the body defines `fn update(uv)`, so the layer keeps a
     /// memory (`sample_feedback`) its update writes before `effect()` draws.
     pub memory: bool,
+    /// shader-memory K13: the memory's steps per frame and resolution, from the
+    /// descriptor's `"memory"` block ([`MemoryShape::ONE`] without one).
+    pub memory_shape: MemoryShape,
+    /// shader-memory K12 (M2): the body defines `fn tick(i: u32)`, so the layer keeps
+    /// 64 slots (`slot(i)`) its tick writes once a frame, before the updates.
+    pub slots: bool,
+    /// shader-memory P1: the body defines `fn prepare(uv)`, a pure function of the
+    /// wall baked once per (shader, box, surface) and read with `sample_prepared`.
+    pub prepare: bool,
+}
+
+/// shader-memory K13 (M3): how a memory runs, declared in the descriptor (or inline
+/// spec) as `"memory": { "steps": 1–4, "scale": 1 | 0.5 | 0.25 }`. `steps` updates
+/// run back to back each frame; the memory is the layer's box at `scale` of the
+/// canvas resolution, read upsampled by `effect()`. Capped by K7: `steps × scale² ≤ 1`,
+/// so it never costs more pixel work than one full-scale update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryShape {
+    pub steps: u32,
+    /// `memory_meta.w`: 0 = full, 1 = ½, 2 = ¼ of the canvas resolution.
+    pub scale_code: u32,
+}
+
+impl Default for MemoryShape {
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
+impl MemoryShape {
+    /// No `"memory"` block: one update a frame at canvas resolution.
+    pub const ONE: Self = Self { steps: 1, scale_code: 0 };
+    pub const MAX_STEPS: u32 = 4;
+
+    /// Canvas pixels per memory texel along each axis (1, 2 or 4).
+    pub fn divisor(self) -> u32 {
+        1 << self.scale_code
+    }
+
+    pub fn scale(self) -> f32 {
+        1.0 / self.divisor() as f32
+    }
+
+    /// The descriptor's `"memory"` block for a body that does (`has_update`) or
+    /// doesn't define `fn update`. Absent = [`Self::ONE`]; a block on an effect
+    /// without `update`, an unknown key, a value out of range or a shape over K7's
+    /// budget is a load error saying what fits.
+    pub fn parse(v: Option<&Value>, has_update: bool) -> Result<Self> {
+        let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(Self::ONE) };
+        if !has_update {
+            bail!(
+                "\"memory\" sets the steps and scale of the picture `fn update` keeps, and this shader \
+                 defines no `fn update(uv: vec2<f32>) -> vec4<f32>`: add one or drop the block"
+            );
+        }
+        let Some(obj) = v.as_object() else {
+            bail!("\"memory\" must be an object {{\"steps\": 1–4, \"scale\": 1 | 0.5 | 0.25}}, got {v}");
+        };
+        if let Some(k) = obj.keys().find(|k| !matches!(k.as_str(), "steps" | "scale")) {
+            bail!("\"memory\": unknown key {k:?} (it takes \"steps\" and \"scale\")");
+        }
+        let steps = match obj.get("steps") {
+            None => 1,
+            Some(s) => match s.as_u64() {
+                Some(n @ 1..=4) => n as u32,
+                _ => bail!("\"memory\": \"steps\" must be a whole number 1–4, got {s}"),
+            },
+        };
+        let scale_code = match obj.get("scale").map(|s| (s, s.as_f64())) {
+            None => 0,
+            Some((_, Some(x))) if x == 1.0 => 0,
+            Some((_, Some(x))) if x == 0.5 => 1,
+            Some((_, Some(x))) if x == 0.25 => 2,
+            Some((s, _)) => bail!("\"memory\": \"scale\" must be 1, 0.5 or 0.25, got {s}"),
+        };
+        let shape = Self { steps, scale_code };
+        let cost = steps as f32 * shape.scale() * shape.scale();
+        if cost > 1.0 {
+            bail!(
+                "\"memory\": {steps} steps at scale {} cost {cost}× a full-scale update a frame; the budget \
+                 (shader-memory K7) is steps × scale² ≤ 1. At scale 1 only 1 step fits; at 0.5 or 0.25 up to 4 \
+                 (e.g. {{\"steps\": 4, \"scale\": 0.5}})",
+                shape.scale()
+            );
+        }
+        Ok(shape)
+    }
+
+    /// `effect.describe`'s `memory_shape`.
+    pub fn describe(self) -> Value {
+        serde_json::json!({ "steps": self.steps, "scale": self.scale() })
+    }
 }
 
 /// An effect's spatial reach (§2.4 "output bounds"). The compositor clips a
@@ -436,9 +530,9 @@ impl Bounds {
 
     /// Descriptor / inline `"bounds"` override, else inferred from the
     /// source by [`Bounds::infer`].
-    fn resolve(declared: Option<&str>, wgsl: &str) -> Result<Self> {
+    fn resolve(declared: Option<&str>, wgsl: &EffectSource) -> Result<Self> {
         match declared {
-            None => Ok(Self::infer(wgsl)),
+            None => Ok(Self::infer_parsed(wgsl)),
             Some("region") => Ok(Bounds::Region),
             Some("canvas") => Ok(Bounds::Canvas),
             Some(other) => bail!("\"bounds\" must be \"region\" or \"canvas\", got {other:?}"),
@@ -453,43 +547,22 @@ impl Bounds {
     /// uses the `mask` argument at all (a deliberate full-canvas effect);
     /// `Region` otherwise. A body that fails to parse is `Canvas` (its
     /// compile fails on its own).
+    #[cfg(test)]
     pub fn infer(wgsl: &str) -> Self {
+        Self::infer_parsed(&EffectSource::new(wgsl))
+    }
+
+    /// [`Self::infer`] on a body's one parse (shader-memory P0): the mask argument's
+    /// use comes from naga's ref counts in [`crate::gpu::ParsedEffect`].
+    fn infer_parsed(wgsl: &EffectSource) -> Self {
         let code = strip_wgsl_comments(wgsl);
-        if code.contains("sample_mask") || code.contains("mask_atlas") || code.contains("region_sdf") || !mask_arg_used(wgsl) {
+        let mask_used = wgsl.parsed().is_ok_and(|p| p.mask_used);
+        if code.contains("sample_mask") || code.contains("mask_atlas") || code.contains("region_sdf") || !mask_used {
             Bounds::Canvas
         } else {
             Bounds::Region
         }
     }
-}
-
-/// Does `fn effect`'s second argument feed anything? naga's analyzer
-/// counts every expression/statement use of the argument expression.
-fn mask_arg_used(body: &str) -> bool {
-    let composed = crate::gpu::compose_shader(body);
-    let Ok(module) = naga::front::wgsl::parse_str(&composed) else {
-        return false;
-    };
-    let Ok(info) = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module) else {
-        return false;
-    };
-    let Some((handle, func)) = module
-        .functions
-        .iter()
-        .find(|(_, f)| f.name.as_deref() == Some("effect"))
-    else {
-        return false;
-    };
-    let fi = &info[handle];
-    let used = func
-        .expressions
-        .iter()
-        .any(|(h, e)| matches!(e, naga::Expression::FunctionArgument(1)) && fi[h].ref_count > 0);
-    used
 }
 
 /// `//` and `/* */` comments blanked, so a comment that merely mentions
@@ -527,9 +600,10 @@ pub enum EffectKind {
     /// referenced key).
     User {
         pipeline_key: String,
-        /// WGSL source as it was last successfully loaded. Used at pipeline
-        /// rebuild time; not re-read on every frame.
-        wgsl: String,
+        /// WGSL source as it was last successfully loaded, with its one parse
+        /// (shader-memory P0), shared by every clone of this def and by the
+        /// compiles. Derefs to the body text.
+        wgsl: Arc<EffectSource>,
         /// Original file path, when applicable. Kept for diagnostics / future
         /// per-file watcher targeting; the registry already handles reloads.
         #[allow(dead_code)]
@@ -652,6 +726,9 @@ struct DescriptorFile {
     /// `"region"` | `"canvas"` — see [`Bounds`]; absent = inferred.
     #[serde(default)]
     bounds: Option<String>,
+    /// shader-memory K13: `{"steps", "scale"}` ([`MemoryShape::parse`]).
+    #[serde(default)]
+    memory: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -752,6 +829,9 @@ pub struct EffectRegistry {
     /// resolvable until restart so a scene still referencing one keeps
     /// building, but the catalog no longer lists them.
     gone: HashSet<String>,
+    /// A body `effect.upsert` just validated (its one parse, shader-memory P0),
+    /// taken by the next load of a file with exactly that text.
+    primed: Option<Arc<EffectSource>>,
 }
 
 impl EffectRegistry {
@@ -761,6 +841,7 @@ impl EffectRegistry {
             effects_dir,
             file_mtimes: HashMap::new(),
             gone: HashSet::new(),
+            primed: None,
         };
         for d in built_in_defs() {
             r.effects.insert(d.name.clone(), d);
@@ -825,7 +906,7 @@ impl EffectRegistry {
                 .map(|s| s.to_string());
             let Some(name) = name else { continue };
 
-            match load_user_effect(&name, &shader_path, &descriptor_path) {
+            match load_user_effect(&name, &shader_path, &descriptor_path, &mut self.primed) {
                 Ok(def) => {
                     log::info!(
                         "(re)loaded effect {:?} from {}",
@@ -850,7 +931,15 @@ impl EffectRegistry {
             }
         }
         self.mark_gone(&seen);
+        self.primed = None;
         changed
+    }
+
+    /// Hand the next rescan a body already parsed (`effect.upsert` validated it
+    /// before writing it), so the edit is parsed once. Unused unless the file
+    /// then holds exactly that text; dropped at the end of the next rescan.
+    pub fn prime(&mut self, wgsl: Arc<EffectSource>) {
+        self.primed = Some(wgsl);
     }
 
     /// Recompute [`Self::gone`]: user effects whose folder is no longer on
@@ -898,7 +987,7 @@ impl EffectRegistry {
             Some(n) => self.resolve_named(n).map(|d| {
                 let mut v = describe_def(&d);
                 if let EffectKind::User { wgsl, .. } = &d.kind {
-                    v["wgsl"] = serde_json::json!(wgsl);
+                    v["wgsl"] = serde_json::json!(wgsl.body());
                 }
                 v
             }),
@@ -924,18 +1013,25 @@ impl EffectRegistry {
         let inputs = parse_inputs(spec.inputs.clone())?;
         check_i_params(&spec.wgsl, &inputs)?;
         let memory = check_memory(&spec.wgsl)?;
-        let bounds = Bounds::resolve(spec.bounds.as_deref(), &spec.wgsl)?;
+        let memory_shape = MemoryShape::parse(spec.memory.as_ref(), memory)?;
+        let slots = check_slots(&spec.wgsl)?;
+        let wgsl = EffectSource::new(spec.wgsl.clone());
+        let prepare = check_prepare(&wgsl)?;
+        let bounds = Bounds::resolve(spec.bounds.as_deref(), &wgsl)?;
         Ok(EffectDef {
             name: spec.name.clone().unwrap_or_else(|| pipeline_key.clone()),
             description: None,
             kind: EffectKind::User {
                 pipeline_key,
-                wgsl: spec.wgsl.clone(),
+                wgsl,
                 source_path: None,
             },
             inputs,
             bounds,
             memory,
+            memory_shape,
+            slots,
+            prepare,
         })
     }
 }
@@ -956,6 +1052,9 @@ pub struct InlineEffectSpec {
     /// `"region"` | `"canvas"` — see [`Bounds`]; absent = inferred.
     #[serde(default)]
     pub bounds: Option<String>,
+    /// shader-memory K13: `{"steps", "scale"}`, as in a descriptor.
+    #[serde(default)]
+    pub memory: Option<Value>,
 }
 
 fn describe_def(def: &EffectDef) -> Value {
@@ -968,6 +1067,9 @@ fn describe_def(def: &EffectDef) -> Value {
         },
         "bounds": def.bounds.as_str(),
         "memory": def.memory,
+        "memory_shape": def.memory.then(|| def.memory_shape.describe()),
+        "slots": def.slots,
+        "prepare": def.prepare,
         "inputs": def.inputs.iter().map(InputSlot::describe).collect::<Vec<_>>(),
     })
 }
@@ -1018,12 +1120,13 @@ fn check_i_params(wgsl: &str, inputs: &[InputSlot]) -> Result<()> {
 }
 
 /// shader-memory K3: does the body define the memory's writer, `fn update(uv)`? A
-/// reader without it (`sample_feedback`, `feedback_age`) is a load error, and so is
+/// reader without it (`sample_feedback`, `feedback_age`, K13's `load_feedback`,
+/// `feedback_texel`) is a load error, and so is
 /// an `update` of the wrong shape, each with the fix in the message.
 pub(crate) fn check_memory(wgsl: &str) -> Result<bool> {
     let code = strip_wgsl_comments(wgsl);
     let Some(signature) = fn_signature(&code, "update") else {
-        for reader in ["sample_feedback", "feedback_age"] {
+        for reader in ["sample_feedback", "feedback_age", "load_feedback", "feedback_texel"] {
             if calls(&code, reader) {
                 bail!(
                     "{reader}() reads the memory `fn update` writes, and this effect defines no update. \
@@ -1045,6 +1148,89 @@ pub(crate) fn check_memory(wgsl: &str) -> Result<bool> {
              (canvas uv in, the picture to keep out), found `fn {}`",
             signature.trim()
         );
+    }
+    Ok(true)
+}
+
+/// shader-memory K12 (M2): does the body define the slots' writer, `fn tick(i: u32)`?
+/// A reader without it (`slot`, `slots_age`) is a load error, and so is a `tick` of
+/// the wrong shape, each with the fix in the message (like [`check_memory`]).
+pub(crate) fn check_slots(wgsl: &str) -> Result<bool> {
+    let code = strip_wgsl_comments(wgsl);
+    let Some(signature) = fn_signature(&code, "tick") else {
+        for reader in ["slot", "slots_age"] {
+            if calls(&code, reader) {
+                bail!(
+                    "{reader}() reads the slots `fn tick` writes, and this effect defines no tick. \
+                     Add `fn tick(i: u32) -> vec4<f32>` (it runs once per slot, i = 0..63, each frame and \
+                     returns that slot's new value; inside it `slot(i)` is last frame's), or drop the {reader} call"
+                );
+            }
+        }
+        return Ok(false);
+    };
+    let flat: String = signature.chars().filter(|c| !c.is_whitespace()).collect();
+    let shaped = flat
+        .strip_prefix("tick(")
+        .and_then(|r| r.split_once(':'))
+        .is_some_and(|(arg, rest)| !arg.is_empty() && matches!(rest, "u32)->vec4<f32>" | "u32)->vec4f"));
+    if !shaped {
+        bail!(
+            "`fn tick` is the slots' writer and must be `fn tick(i: u32) -> vec4<f32>` \
+             (the slot index in, its new value out), found `fn {}`",
+            signature.trim()
+        );
+    }
+    Ok(true)
+}
+
+/// shader-memory P1, text only: does the body define the bake's writer, `fn prepare`?
+/// (`gpu::parse_effect` appends `fs_prepare` on this, before its one parse.)
+pub(crate) fn defines_prepare(wgsl: &str) -> bool {
+    fn_signature(&strip_wgsl_comments(wgsl), "prepare").is_some()
+}
+
+/// shader-memory P1: does the body define `fn prepare(uv)`? A reader without it
+/// (`sample_prepared`) is a load error, so is a `prepare` of the wrong shape, and so is
+/// one that isn't a pure function of the wall: naga's call graph from `prepare` (on
+/// the body's one parse) may not reach a dial, a clip, the memory, the slots, the
+/// clock or the audio. Each message names what it reached and the fix.
+pub(crate) fn check_prepare(wgsl: &EffectSource) -> Result<bool> {
+    let code = strip_wgsl_comments(wgsl);
+    let Some(signature) = fn_signature(&code, "prepare") else {
+        if calls(&code, "sample_prepared") {
+            bail!(
+                "sample_prepared() reads the bake `fn prepare` writes, and this effect defines no prepare. \
+                 Add `fn prepare(uv: vec2<f32>) -> vec4<f32>` (a pure function of the wall: the surface \
+                 readers, region_sdf, the region identity; baked once and shared), or drop the call"
+            );
+        }
+        return Ok(false);
+    };
+    let flat: String = signature.chars().filter(|c| !c.is_whitespace()).collect();
+    let shaped = flat.strip_prefix("prepare(").and_then(|r| r.split_once(':')).is_some_and(|(arg, rest)| {
+        !arg.is_empty()
+            && matches!(rest, "vec2<f32>)->vec4<f32>" | "vec2f)->vec4f" | "vec2<f32>)->vec4f" | "vec2f)->vec4<f32>")
+    });
+    if !shaped {
+        bail!(
+            "`fn prepare` is the bake's writer and must be `fn prepare(uv: vec2<f32>) -> vec4<f32>` \
+             (canvas uv in, the value to bake out), found `fn {}`",
+            signature.trim()
+        );
+    }
+    // A body that doesn't parse fails on its own, with a line.
+    if let Ok(parsed) = wgsl.parsed() {
+        let reached = crate::prepare::impurities(&parsed.module);
+        if !reached.is_empty() {
+            bail!(
+                "`fn prepare` must be a pure function of the wall, and it reaches {}. A bake runs once \
+                 per (shader, box, surface) and is shared by every layer and both legs, so it can't see \
+                 dials, clips, memory, slots, time or audio: bake the field, decide in effect() \
+                 (read the bake there with sample_prepared and apply the dial or the beat to it)",
+                reached.iter().map(|r| format!("`{r}`")).collect::<Vec<_>>().join(", ")
+            );
+        }
     }
     Ok(true)
 }
@@ -1092,20 +1278,33 @@ fn combined_mtime(shader: &Path, descriptor: &Path) -> Option<SystemTime> {
     })
 }
 
-fn load_user_effect(name: &str, shader_path: &Path, descriptor_path: &Path) -> Result<EffectDef> {
-    let wgsl = fs::read_to_string(shader_path)
+fn load_user_effect(
+    name: &str,
+    shader_path: &Path,
+    descriptor_path: &Path,
+    primed: &mut Option<Arc<EffectSource>>,
+) -> Result<EffectDef> {
+    let text = fs::read_to_string(shader_path)
         .with_context(|| format!("reading {}", shader_path.display()))?;
-    let (inputs, declared_bounds, description) = if descriptor_path.exists() {
+    let wgsl = match primed.take_if(|p| p.body() == text) {
+        Some(p) => p,
+        None => EffectSource::new(text),
+    };
+    let (inputs, declared_bounds, description, declared_memory) = if descriptor_path.exists() {
         let raw = fs::read_to_string(descriptor_path)
             .with_context(|| format!("reading {}", descriptor_path.display()))?;
         let parsed: DescriptorFile = serde_json::from_str(&raw)
             .with_context(|| format!("parsing {}", descriptor_path.display()))?;
-        (parse_inputs(parsed.inputs)?, parsed.bounds, parsed.description)
+        (parse_inputs(parsed.inputs)?, parsed.bounds, parsed.description, parsed.memory)
     } else {
-        (Vec::new(), None, None)
+        (Vec::new(), None, None, None)
     };
     check_i_params(&wgsl, &inputs).with_context(|| format!("{}", descriptor_path.display()))?;
     let memory = check_memory(&wgsl).with_context(|| format!("{}", shader_path.display()))?;
+    let memory_shape = MemoryShape::parse(declared_memory.as_ref(), memory)
+        .with_context(|| format!("{}", descriptor_path.display()))?;
+    let slots = check_slots(&wgsl).with_context(|| format!("{}", shader_path.display()))?;
+    let prepare = check_prepare(&wgsl).with_context(|| format!("{}", shader_path.display()))?;
     let bounds = Bounds::resolve(declared_bounds.as_deref(), &wgsl)
         .with_context(|| format!("{}", descriptor_path.display()))?;
     Ok(EffectDef {
@@ -1114,13 +1313,16 @@ fn load_user_effect(name: &str, shader_path: &Path, descriptor_path: &Path) -> R
         kind: EffectKind::User {
             // Content-derived (§5.6): an edit yields a fresh key, so the
             // old pipeline survives in the cache for the live leg.
-            pipeline_key: format!("file:{}#{}", shader_path.display(), short_hash(&wgsl)),
+            pipeline_key: format!("file:{}#{}", shader_path.display(), short_hash(wgsl.body())),
             wgsl,
             source_path: Some(shader_path.to_path_buf()),
         },
         inputs,
         bounds,
         memory,
+        memory_shape,
+        slots,
+        prepare,
     })
 }
 
@@ -1140,6 +1342,9 @@ fn built_in_defs() -> Vec<EffectDef> {
             kind: EffectKind::BuiltIn { effect_id: TINT },
             bounds: Bounds::Region,
             memory: false,
+            memory_shape: MemoryShape::ONE,
+            slots: false,
+            prepare: false,
             inputs: vec![color("color", [1.0, 1.0, 1.0, 1.0])],
         },
         EffectDef {
@@ -1148,6 +1353,9 @@ fn built_in_defs() -> Vec<EffectDef> {
             kind: EffectKind::BuiltIn { effect_id: HUE_CYCLE },
             bounds: Bounds::Region,
             memory: false,
+            memory_shape: MemoryShape::ONE,
+            slots: false,
+            prepare: false,
             // params_f[0] = phase (driver-supplied, typically clock.bars / clock.phase),
             // params_c[0..3] = palette stops (4-stop palette).
             inputs: vec![
@@ -1168,6 +1376,9 @@ fn built_in_defs() -> Vec<EffectDef> {
             kind: EffectKind::BuiltIn { effect_id: FLASH },
             bounds: Bounds::Region,
             memory: false,
+            memory_shape: MemoryShape::ONE,
+            slots: false,
+            prepare: false,
             // params_f[0] = envelope (typically audio.onset),
             // params_f[1] = base intensity (low-level always-on tint),
             // params_c[0] = flash color.
@@ -1192,6 +1403,9 @@ fn built_in_defs() -> Vec<EffectDef> {
             // Reads the mask at a displaced uv: its edge leaves the region.
             bounds: Bounds::Canvas,
             memory: false,
+            memory_shape: MemoryShape::ONE,
+            slots: false,
+            prepare: false,
             // params_f[0] = amplitude (uv displacement, in normalized units),
             // params_f[1] = frequency,
             // params_f[2] = time (driver),
@@ -1224,6 +1438,9 @@ fn built_in_defs() -> Vec<EffectDef> {
             kind: EffectKind::BuiltIn { effect_id: VIDEO_CLIP },
             bounds: Bounds::Region,
             memory: false,
+            memory_shape: MemoryShape::ONE,
+            slots: false,
+            prepare: false,
             // C5 reference clip player: the `image` input (HAP clip or still)
             // cut by the mask, params_f[0] = gain.
             inputs: vec![
@@ -1272,6 +1489,43 @@ mod tests {
         }
     }
 
+    /// shader-memory P1: `prepare` makes an effect a baking one (`effect.describe`
+    /// reports it); a `prepare` reaching a dial is a load error naming the dial, on
+    /// every load path (`wgsl.validate` / `effect.upsert` before disk, inline, the
+    /// library); so are a reader without its writer and a `prepare` of the wrong shape.
+    #[test]
+    fn a_prepare_must_be_a_pure_function_of_the_wall() {
+        let effect = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return sample_prepared(uv, 0.0) * mask; }";
+        let body = |prepare: &str| format!("fn prepare(uv: vec2<f32>) -> vec4<f32> {{ {prepare} }}\n{effect}");
+        let spec = |wgsl: String| InlineEffectSpec {
+            inline: true,
+            wgsl,
+            name: Some("cells".into()),
+            inputs: vec![serde_json::from_value(serde_json::json!({ "name": "size", "type": "float", "default": 1.0 })).unwrap()],
+            bounds: None,
+            memory: None,
+        };
+        let registry = EffectRegistry::new(None);
+        let ok = registry.resolve_inline(&spec(body("return vec4<f32>(surface_albedo(uv, 0.01), region_sdf(uv));"))).unwrap();
+        assert!(ok.prepare && !ok.memory);
+        assert_eq!(describe_def(&ok)["prepare"], serde_json::json!(true));
+
+        let dial = body("return vec4<f32>(f_param(0u) * surface_lit(uv, 0.0), 1.0);");
+        let err = format!("{:#}", registry.resolve_inline(&spec(dial.clone())).unwrap_err());
+        assert!(err.contains("`f_param`") && err.contains("bake the field, decide in effect()"), "{err}");
+        let diags = crate::rpc::validate_wgsl(&dial);
+        assert!(!diags.ok && diags.diagnostics[0].message.contains("`f_param`"), "refused before disk");
+        let time = body("return vec4<f32>(sin(state.time));");
+        assert!(format!("{:#}", registry.resolve_inline(&spec(time)).unwrap_err()).contains("`state.time`"));
+
+        let err = check_prepare(&EffectSource::new(effect)).unwrap_err().to_string();
+        assert!(err.contains("defines no prepare"), "{err}");
+        let err = check_prepare(&EffectSource::new(format!("fn prepare(uv: vec2<f32>) -> f32 {{ return 1.0; }}\n{effect}"))).unwrap_err();
+        assert!(err.to_string().contains("must be `fn prepare(uv: vec2<f32>) -> vec4<f32>`"), "{err}");
+        // A name that merely starts with it isn't the writer.
+        assert!(!check_prepare(&EffectSource::new("fn prepare_rate() -> f32 { return 1.0; }\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(prepare_rate()); }")).unwrap());
+    }
+
     /// shader-memory K3: `update` makes an effect a memory effect; a reader without
     /// it, or an `update` of the wrong shape, is a load error that says what to write.
     #[test]
@@ -1282,11 +1536,44 @@ mod tests {
         assert!(check_memory(&ok).unwrap());
         let err = check_memory(effect).unwrap_err().to_string();
         assert!(err.contains("sample_feedback") && err.contains("fn update(uv: vec2<f32>) -> vec4<f32>"), "{err}");
+        let err2 = check_memory("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return load_feedback(vec2<i32>(0)); }").unwrap_err();
+        assert!(err2.to_string().contains("load_feedback() reads the memory"), "{err2}");
         let err = check_memory("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(f32(feedback_age())); }").unwrap_err();
         assert!(err.to_string().contains("feedback_age"));
         let err = check_memory(&format!("fn update(uv: vec2<f32>) -> f32 {{ return 1.0; }}\n{effect}")).unwrap_err();
         assert!(err.to_string().contains("must be `fn update(uv: vec2<f32>) -> vec4<f32>`"), "{err}");
         assert!(!check_memory("fn update_rate() -> f32 { return 1.0; }\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(update_rate()); }").unwrap());
+    }
+
+    /// shader-memory K12: `tick` gives an effect slots; a reader without it, or a
+    /// `tick` of the wrong shape, is a load error that says what to write.
+    #[test]
+    fn slots_are_detected_and_readers_need_the_writer() {
+        let effect = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return slot(0u) * mask; }";
+        assert!(!check_slots("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(mask); }").unwrap());
+        let ok = format!("// fn tick(x: f32) in a comment doesn't count\nfn  tick ( i : u32 ) -> vec4f {{ return slot(i) + 1.0; }}\n{effect}");
+        assert!(check_slots(&ok).unwrap());
+        let err = check_slots(effect).unwrap_err().to_string();
+        assert!(err.contains("slot()") && err.contains("fn tick(i: u32) -> vec4<f32>"), "{err}");
+        let err = check_slots("fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(f32(slots_age())); }").unwrap_err();
+        assert!(err.to_string().contains("slots_age() reads the slots"), "{err}");
+        let err = check_slots(&format!("fn tick(i: f32) -> vec4<f32> {{ return vec4<f32>(i); }}\n{effect}")).unwrap_err();
+        assert!(err.to_string().contains("must be `fn tick(i: u32) -> vec4<f32>`"), "{err}");
+        // Names that merely start with the reserved ones are not readers or writers.
+        assert!(!check_slots("fn ticker() -> f32 { return 1.0; }\nfn slot_width() -> f32 { return ticker(); }\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(slot_width()); }").unwrap());
+
+        // From disk: `effect.describe` reports `slots`; a reader without `tick` is refused at load.
+        let dir = std::env::temp_dir().join(format!("wzrd_fx_slots_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (name, body) in [("ticks", ok.as_str()), ("reads", effect)] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+            fs::write(dir.join(name).join("shader.wgsl"), body).unwrap();
+        }
+        let r = EffectRegistry::new(Some(dir.clone()));
+        assert!(r.resolve_named("ticks").unwrap().slots);
+        assert_eq!(r.describe(Some("ticks")).unwrap()["slots"], json!(true));
+        assert!(r.resolve_named("reads").is_err(), "refused at load");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     use super::*;
@@ -1302,6 +1589,7 @@ mod tests {
             name: None,
             inputs: serde_json::from_value(inputs).unwrap(),
             bounds: None,
+            memory: None,
         };
         let r = EffectRegistry::new(None);
         let inputs = json!([
@@ -1372,6 +1660,50 @@ mod tests {
         assert!(r.describe(Some("nope")).is_err());
     }
 
+    /// shader-memory K13: the descriptor's `"memory"` block. Absent = 1 step at full
+    /// scale; K7 (`steps × scale² ≤ 1`) refuses a 4-step full-scale memory with a
+    /// message saying what fits; a block without `fn update` is a load error; a bad
+    /// file keeps the effect out of the catalog; `effect.describe` reports the shape.
+    #[test]
+    fn memory_block_parses_and_k7_caps_it() {
+        assert_eq!(MemoryShape::parse(None, true).unwrap(), MemoryShape::ONE);
+        assert_eq!(MemoryShape::parse(Some(&json!({ "steps": 4, "scale": 0.5 })), true).unwrap(), MemoryShape { steps: 4, scale_code: 1 });
+        assert_eq!(MemoryShape::parse(Some(&json!({ "scale": 0.25 })), true).unwrap(), MemoryShape { steps: 1, scale_code: 2 });
+        let err = MemoryShape::parse(Some(&json!({ "steps": 4 })), true).unwrap_err().to_string();
+        assert!(err.contains("K7") && err.contains("steps × scale² ≤ 1") && err.contains("At scale 1 only 1 step fits"), "{err}");
+        for (bad, says) in [
+            (json!({ "steps": 5, "scale": 0.25 }), "1–4"),
+            (json!({ "steps": 0 }), "1–4"),
+            (json!({ "scale": 0.3 }), "1, 0.5 or 0.25"),
+            (json!({ "rate": 2 }), "unknown key"),
+            (json!(2), "must be an object"),
+        ] {
+            let err = MemoryShape::parse(Some(&bad), true).unwrap_err().to_string();
+            assert!(err.contains(says), "{bad}: {err}");
+        }
+        let err = MemoryShape::parse(Some(&json!({ "steps": 2, "scale": 0.5 })), false).unwrap_err().to_string();
+        assert!(err.contains("defines no `fn update"), "{err}");
+
+        let dir = std::env::temp_dir().join(format!("wzrd_fx_shape_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let update = "fn update(uv: vec2<f32>) -> vec4<f32> { return sample_feedback(uv); }\n";
+        let effect = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(mask); }";
+        for (name, body, memory) in [
+            ("sim", format!("{update}{effect}"), json!({ "steps": 4, "scale": 0.5 })),
+            ("heavy", format!("{update}{effect}"), json!({ "steps": 4, "scale": 1 })),
+            ("plain", effect.to_string(), json!({ "steps": 2, "scale": 0.5 })),
+        ] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+            fs::write(dir.join(name).join("shader.wgsl"), body).unwrap();
+            fs::write(dir.join(name).join("descriptor.json"), json!({ "inputs": [], "memory": memory }).to_string()).unwrap();
+        }
+        let r = EffectRegistry::new(Some(dir.clone()));
+        assert_eq!(r.resolve_named("sim").unwrap().memory_shape, MemoryShape { steps: 4, scale_code: 1 });
+        assert_eq!(r.describe(Some("sim")).unwrap()["memory_shape"], json!({ "steps": 4, "scale": 0.5 }));
+        assert!(r.resolve_named("heavy").is_err() && r.resolve_named("plain").is_err(), "refused at load");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// The operator's effect search reads this; nothing errors if it goes missing.
     #[test]
     fn describe_carries_the_descriptor_description() {
@@ -1386,6 +1718,36 @@ mod tests {
         fs::write(dir.join("glow/descriptor.json"), r#"{"description": "Soft halo", "inputs": []}"#).unwrap();
         let r = EffectRegistry::new(Some(dir.clone()));
         assert_eq!(r.describe(Some("glow")).unwrap()["description"], "Soft halo");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// shader-memory P0: an upsert's validation parse is the one the loader keeps (and
+    /// the compiles share), so an edit parses its ~30 KB composed source once.
+    #[test]
+    fn an_upserted_body_is_parsed_once() {
+        let dir = std::env::temp_dir().join(format!("wzrd_fx_primed_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("glow")).unwrap();
+        let body = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(mask); }";
+        let mut r = EffectRegistry::new(Some(dir.clone()));
+        let (diags, parsed) = crate::rpc::validate_and_parse(body);
+        assert!(diags.ok);
+        let parsed = parsed.expect("a passing body keeps its parse");
+        r.prime(parsed.clone());
+        fs::write(dir.join("glow/shader.wgsl"), body).unwrap();
+        r.rescan_disk();
+        let EffectKind::User { wgsl, .. } = r.resolve_named("glow").unwrap().kind else { panic!("user effect") };
+        assert!(Arc::ptr_eq(&wgsl, &parsed), "the loader took the validated parse");
+        assert_eq!(r.resolve_named("glow").unwrap().bounds, Bounds::Region, "bounds read the shared parse");
+        // A file that differs from the primed text parses on its own.
+        r.prime(parsed.clone());
+        fs::write(dir.join("glow/shader.wgsl"), format!("{body}\n")).unwrap();
+        let _ = fs::remove_file(dir.join("glow/descriptor.json"));
+        r.file_mtimes.clear();
+        r.rescan_disk();
+        let EffectKind::User { wgsl, .. } = r.resolve_named("glow").unwrap().kind else { panic!("user effect") };
+        assert!(!Arc::ptr_eq(&wgsl, &parsed));
+        assert!(r.primed.is_none(), "a rescan drops an unused prime");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1512,9 +1874,9 @@ mod tests {
         assert_eq!(Bounds::infer(&fx("return vec4<f32>(region_inset(uv)) * m;")), Bounds::Region);
         assert_eq!(Bounds::infer("fn effect("), Bounds::Canvas);
         // Declared wins either way; junk is an error.
-        assert_eq!(Bounds::resolve(Some("canvas"), &fx("return vec4<f32>(m);")).unwrap(), Bounds::Canvas);
-        assert_eq!(Bounds::resolve(Some("region"), &fx("return vec4<f32>(1.0);")).unwrap(), Bounds::Region);
-        assert!(Bounds::resolve(Some("bbox"), "").is_err());
+        assert_eq!(Bounds::resolve(Some("canvas"), &EffectSource::new(fx("return vec4<f32>(m);"))).unwrap(), Bounds::Canvas);
+        assert_eq!(Bounds::resolve(Some("region"), &EffectSource::new(fx("return vec4<f32>(1.0);"))).unwrap(), Bounds::Region);
+        assert!(Bounds::resolve(Some("bbox"), &EffectSource::new("")).is_err());
         // Built-ins: only wobble (displaced mask) shades the canvas.
         let r = EffectRegistry::new(None);
         for (name, b) in [("tint", Bounds::Region), ("videoClip", Bounds::Region), ("wobble", Bounds::Canvas)] {

@@ -76,6 +76,7 @@ point is one sitting.
 | B13 | DXV clips | ≈ 10 min | a dropped DXV and an mp4 beside its `.mov` play at once; trim, bounce, reverse, free-run, TAKE, Relink and `clip.energy` work on a DXV |
 | B14 | Crowd CR6 | ≈ 5 min | a dial, fader and mute on one layer inside a playing piece work through the real shell's commands, and survive a webview reload |
 | B15 | Crowd feeds + overlay | ≈ 10 min | a piece swap through a reader holds 60 fps with no flash on the real output window, and the QR stays up and decodes through brightness 0 and KILL |
+| B16 | shader memory Phase 4 | ≈ 12 min | `reactionDiffusion`, `orbiters`, `stoneCells` hold 60 fps under the flash cap; a bake landing and an `effect()` edit's re-bake never blink the output; Clear / TAKE keep or restart their state |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -313,6 +314,26 @@ vertically, the fix is in `useFileDrop.ts`.
 **Results:** _(filled by the runner)_
 
 **After the run:** delete this block.
+
+### B16 — shader memory Phase 4: sim steps, slots, bakes on the real output
+
+**Owner:** shader-memory Phase 4 ([render-engine.md](../reference/render-engine.md) §2.4 "Memory" steps + scale, "Slots", "Bakes"; effects in [effects-library.md](../reference/effects-library.md)). **Duration:** ≈ 12 min.
+
+**Why here:** all three were proven windowless (unit tests, `--still` films, the bench). What that can't reach: frame pacing on a real swapchain, flash on the recorded window, and the operator's Clear / TAKE on a real layer.
+
+**Preconditions:** `projects/fx-bench` (scratch), `projects/fey`, a release build of `render-core`; the app rebuilt on the current tree (`touch wzrd-app/src-tauri/src/lib.rs`), output on (`WZRD_OUTPUT=window`).
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    uv run python scripts/fx_gate.py run --bench projects/fx-bench --out test_results/fx_gate_phase4 reactionDiffusion orbiters stoneCells
+
+Then in the app with `fey` open, over a raw WS on :9123 (`Rpc` from `scripts/feed_ws_check.py`): put `stoneCells` on every region of the design leg (`scene.load`), wait for its bake (`effect.describe` + 20 s), TAKE (`promote`), and record the output window at 60 fps for 20 s while sending one `effect.upsert` of `stoneCells` whose only change is a constant in `effect()` (e.g. its `gain` multiplier ×1.01) and TAKE again. Then the same layer with `reactionDiffusion`: wait 10 s, `layer.clearMemory`, wait 5 s, TAKE after a dial tweak. Then `orbiters`: same as `reactionDiffusion`.
+
+**Pass criteria:** `test_results/fx_gate_phase4/run.json`: live `interval_p95` ≤ 17.5 ms, 0 dropped, flashes/s ≤ 2.5 per effect. The `stoneCells` recording: `wzrd.check_frames` finds no black or empty frame across the edit and both TAKEs (the old bake draws until the new one lands). `reactionDiffusion`: growth restarts from seeds after Clear and is still there after the TAKE. `orbiters`: comets re-seed after Clear and keep moving through the TAKE. Screenshots of each into `test_results/fx_gate_phase4/`.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** record the numbers in effects-library.md's gates section and the effects' rows; a blink on the `stoneCells` edit is an engine bug (§2.4 "Bakes"); delete this block.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

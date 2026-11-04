@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "pack": "../../../../test_results/layerpack/pack",
+  "transport": {
+    "bpm": 120
+  },
+  "layers": [
+    {
+      "id": "steps_memory",
+      "select": {
+        "canvas": true
+      },
+      "effect": "memorySteps",
+      "params": {}
+    }
+  ]
+}

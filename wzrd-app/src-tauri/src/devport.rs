@@ -140,7 +140,7 @@ fn off_main(app: &AppHandle, cmd: &str, a: &Value) -> Option<Result<Value, Strin
     let audio_state = || app.state::<std::sync::Arc<crate::audio::AudioServer>>().inner().clone();
     Some(match cmd {
         "audio_server_status" => ok(Ok(audio_state().status())),
-        "audio_server_start" => ok(Ok(audio_state().ensure(app))),
+        "audio_server_start" => ok(Ok(audio_state().ensure(app, true))),
         "audio_server_link" => crate::audio::link(app, &s("path").unwrap_or_default()).map(|()| Value::Null),
         "hub_status" => ok(Ok(hub_state().status())),
         // Async (builds webview windows) — block this connection thread on it.

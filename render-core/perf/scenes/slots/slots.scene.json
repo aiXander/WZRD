@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "pack": "../../../../test_results/layerpack/pack",
+  "transport": {
+    "bpm": 120
+  },
+  "layers": [
+    {
+      "id": "orbiters",
+      "select": {
+        "all": true
+      },
+      "effect": "orbiters",
+      "params": {
+        "count": 64
+      }
+    }
+  ]
+}

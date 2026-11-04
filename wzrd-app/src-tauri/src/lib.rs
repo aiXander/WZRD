@@ -216,16 +216,12 @@ fn resolve_scene_path() -> Result<Option<PathBuf>, String> {
     ))
 }
 
-/// True when the shell should auto-start the audio feature server:
-/// `--audio` in the process args (pnpm: `pnpm tauri dev -- -- --audio`) or
-/// `WZRD_AUDIO=1` in the environment.
-fn audio_requested() -> bool {
-    if std::env::args().skip(1).any(|a| a == "--audio") {
-        return true;
-    }
-    matches!(
+/// The shell starts the audio feature server at boot (no page) unless
+/// `WZRD_AUDIO=0` (or `false` / `off` / `no`) opts out.
+fn audio_autostart() -> bool {
+    !matches!(
         std::env::var("WZRD_AUDIO").ok().as_deref(),
-        Some("1") | Some("true") | Some("yes")
+        Some("0") | Some("false") | Some("off") | Some("no")
     )
 }
 
@@ -308,13 +304,14 @@ pub fn run() {
             output::spawn_watcher(app.handle().clone());
 
             let audio_server = audio::AudioServer::new(app.handle());
-            if audio_requested() {
+            if audio_autostart() {
                 // Non-fatal and off the main thread: it may build first, and
-                // the shell is fully usable without audio.
+                // the shell is fully usable without audio. No page: only the
+                // lamp's click opens it.
                 let (audio_server, handle) = (Arc::clone(&audio_server), app.handle().clone());
                 let _ = std::thread::Builder::new()
                     .name("audio-server-start".into())
-                    .spawn(move || audio_server.ensure(&handle));
+                    .spawn(move || audio_server.ensure(&handle, false));
             }
             app.manage(audio_server);
 

@@ -18,16 +18,17 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use serde::{Deserialize, Serialize};
 
-use crate::gpu::{build_effect_pipeline, compose_shader, create_layer_bind_group_layout};
+use crate::gpu::{build_effect_pipeline, compose_shader, create_layer_bind_group_layout, EffectSource};
 
 struct Job {
     key: String,
-    wgsl: String,
+    wgsl: Arc<EffectSource>,
 }
 
 /// A finished background compile. `error` means the shader is bad and would
@@ -59,8 +60,10 @@ impl Precompiler {
         Self { jobs, done_tx, done }
     }
 
-    pub fn submit(&self, key: &str, wgsl: &str) {
-        let job = Job { key: key.to_string(), wgsl: wgsl.to_string() };
+    /// Compile `wgsl` on the shadow device. It shares the body's one parse
+    /// (shader-memory P0): parsed here first if nobody needed it yet.
+    pub fn submit(&self, key: &str, wgsl: &Arc<EffectSource>) {
+        let job = Job { key: key.to_string(), wgsl: Arc::clone(wgsl) };
         if self.jobs.send(job).is_err() {
             // No worker: report it done so the caller compiles on the real
             // device (the old cost) rather than waiting forever.

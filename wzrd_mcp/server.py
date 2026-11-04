@@ -197,8 +197,9 @@ and tell the operator. Any media argument takes "asset:<name>" (the show's pinne
 maps: edges, regions, depth… of the surface, white = the feature, for shape inputs, masks and \
 shaders); show_info lists both. \
 Generators write to the media library ~/WZRD/media unless dest="project" or "project/<folder>", and \
-work with no show open unless they need a region. Look at what you made (view_media) before presenting \
-it and let the user judge; at most 6 generations in parallel.
+work with no show open unless they need a region. Look at what you made before presenting it and let the \
+user judge: view_media shows any image, video or shader (layer:<id>, effect:<id>, design) as a contact sheet \
+at the moments you pick (at=[…]), on the real wall with on_wall; at most 6 generations in parallel.
 
 Jobs → tools. Before a job, load its skill with load_skill(name): the workflow, prompt formulas and \
 settings live there; tool docs hold only the contract."""
@@ -213,8 +214,9 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("A story or creature animated on the surface (keyframes → a video model; skill video-prompting "
      "says which)", ("projection-story", "video-prompting"),
      ("pika_h3_image_to_video", "kling_v25_image_to_video", "extract_frames", "concat_videos", "subtract_background")),
-    ("See how a finished clip will really look on the wall (materials, colour shifts, what gets "
-     "lost), or try other dials on any light", (), ("simulate_projection", "subtract_background")),
+    ("See how light will really look on the wall (materials, colour shifts, what gets lost): look with "
+     "view_media(on_wall=True); write the simulated file, or try and save other dials", (),
+     ("view_media", "simulate_projection", "subtract_background")),
     ("Abstract looping textures, VJ loops, region fills, style recipes", ("textureflow",),
      ("texture_flow", "list_recipes", "save_recipe")),
     ("Check a clip and make it engine-playable", (), ("view_media", "check_frames", "make_playable")),
@@ -224,9 +226,9 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
      "get_scene_context first)",
      ("live-engine",),
      ("get_scene_context", "upsert_layer", "remove_layer", "upsert_effect", "set_groups",
-      "set_labels", "get_preview")),
+      "set_labels", "view_media")),
     ("Write or rework a WGSL shader (an effect on a clip, or a generator that makes its own picture) that holds frame rate and looks rich", ("shader-craft", "live-engine"),
-     ("upsert_effect",)),
+     ("upsert_effect", "view_media")),
 ]
 
 

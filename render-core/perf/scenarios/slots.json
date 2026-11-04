@@ -1,0 +1,9 @@
+{
+  "description": "Shader-memory Phase 4 (M2): orbiters on every region of the fixture pack with every slot in use (count 64, split across the regions): one tick a frame, 64 fragments into a 64×1 Rgba32Float + a 1 KB copy, before the composite that loops over the slots (GPU pass `slots`). Check: `gpu.slots` under 0.05 ms.",
+  "scene": "../scenes/slots/slots.scene.json",
+  "warmup_frames": 120,
+  "frames": 900,
+  "gate": {
+    "steady": true
+  }
+}

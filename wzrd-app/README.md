@@ -73,10 +73,10 @@ OUTPUT pill; `WZRD_OUTPUT=window` or `WZRD_OUTPUT=display:<idx>` (older:
 `WZRD_SPIKE=panic|device_loss` deliberately crashes the render thread ~5 s
 in (crash-containment test hook).
 
-The TopBar **Audio** lamp starts the audio feature server (the Rust binary in a
-`Realtime_PyAudio_FFT` checkout, FFT off) and opens its page in a new tab of the
-default browser. `WZRD_AUDIO=1` or `--audio` (`pnpm tauri dev -- -- --audio`) does the same
-at boot. A server the app started is killed with it. Finding the checkout:
+The shell starts the audio feature server at every boot (the Rust binary in a
+`Realtime_PyAudio_FFT` checkout, FFT off) without opening its page; `WZRD_AUDIO=0`
+opts out. The TopBar **Audio** lamp starts it if it isn't running and opens its page
+in a new tab of the default browser. A server the app started is killed with it. Finding the checkout:
 `WZRD_AUDIO_DIR`, else the folder linked from the lamp's popover (`audio_server_dir`
 in `settings.json`), else the usual code folders. Log:
 `~/WZRD/media/.wzrd/audio-server.log`.

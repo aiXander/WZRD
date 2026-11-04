@@ -30,7 +30,9 @@ Needs the engine running locally (Tauri shell or headless render-core with
 4. **Read the verdict** in every write reply: probe band + a thumbnail of the
    design composite. Green, yellow and orange all load: they're the cost cue
    the operator sees for that effect. Red = refused, too heavy even alone:
-   simplify. No probe ran (cached shaders) → `get_preview` to look.
+   simplify. To look (no probe ran, or to see motion):
+   `view_media(["layer:<id>"], at=[…])`, `"design"` for the whole composite,
+   `on_wall=True` for what the audience sees.
 5. Report what changed in one or two lines and invite the operator to
    promote when it looks right.
 

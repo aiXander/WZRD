@@ -245,6 +245,21 @@ fn a_memory_scene_simulates_from_zero_to_each_moment() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// shader-memory K13: the simulation runs every step: 4 steps a frame at ½ scale count
+/// 4 × 120 updates by `--at 2` (a count, exact in f16; summing `dt` to 8 isn't).
+#[test]
+fn a_memory_scene_simulates_every_step() {
+    let mut layer = memory_layer("acc", "a", "return m + vec4<f32>(1.0, 0.0, 0.0, 0.0);");
+    layer["effect"]["memory"] = json!({"steps": 4, "scale": 0.5});
+    let dir = piece("memory-steps", json!([layer]));
+    let Some(report) = still_with(&dir, "2", &["--no-cost"]) else { return };
+    assert_eq!(report["warmup_frames"], json!(120), "{report}");
+    let samples = report["memory_stats"]["acc"]["samples"].as_array().unwrap().clone();
+    let red = samples.last().unwrap()["mean"][0].as_f64().unwrap();
+    assert_eq!(red, 480.0, "4 steps × 120 frames");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// K14's four verdicts over 10 s at half resolution.
 #[test]
 fn memory_stats_diagnose_steady_grows_dies_and_blew_up() {
@@ -262,5 +277,21 @@ fn memory_stats_diagnose_steady_grows_dies_and_blew_up() {
     for (layer, want) in [("steady", "steady"), ("grows", "grows"), ("dies", "dies"), ("blew", "blew up")] {
         assert_eq!(report["memory_stats"][layer]["diagnosis"], json!(want), "{layer}: {}", report["memory_stats"][layer]);
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// shader-memory K12 + K11: a slots scene (no memory) is simulated from 0 too, a tick a
+/// frame: at `--at 2` slot 0 has counted exactly 120 ticks, and the still shows it.
+#[test]
+fn a_slots_scene_simulates_from_zero() {
+    let wgsl = "fn tick(i: u32) -> vec4<f32> { return slot(i) + vec4<f32>(1.0, 0.0, 0.0, 0.0); }\n\
+                fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(select(0.0, 1.0, slot(0u).x == 120.0)) * mask; }\n";
+    let layer = json!({"id": "count", "select": {"region": "b"}, "effect": {"inline": true, "name": "count", "wgsl": wgsl}});
+    let dir = piece("slots", json!([layer]));
+    let Some(report) = still_with(&dir, "2,1", &["--no-cost"]) else { return };
+    assert_eq!(report["warmup_frames"], json!(120), "{report}");
+    let level = |k: usize| right_side_level(report["stills"][k]["path"].as_str().unwrap());
+    assert!(level(0) > 100.0, "120 ticks by 2 s: {}", level(0));
+    assert!(level(1) < 10.0, "60 by 1 s: {}", level(1));
     let _ = std::fs::remove_dir_all(&dir);
 }

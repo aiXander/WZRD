@@ -29,7 +29,25 @@ ping-pong textures (`sample_feedback` reads last frame's), from `max(0, t − wa
 up to the still's time `t`; then `effect()` reads the memory just written.
 `memory_meta.x` counts updates since the clear (0 on the first). `--warmup` sets the
 seconds (default 2). An effect without `update` renders exactly as before: `state.dt`
-0, no memory bound (binding 8 a 1×1 zero texture).
+0, no memory bound (binding 8 a 1×1 zero texture). A descriptor's `"memory": {"steps",
+"scale"}` (K13) runs like the engine: the memory is the canvas at `scale` (a whole number
+of texels, so `layer_box` may pass 1 by under a texel), `memory_meta.w` its scale code,
+and each frame runs `steps` updates back to back, each draw's instance = the steps after
+it (`feedback_age()` counts steps).
+
+Slots (shader-memory K12): an effect whose body defines `fn tick(i: u32)` gets
+`effect_tick.wgsl` appended and a `fs_tick` pipeline into a 64×1 `rgba32float` pair
+(binding 10). It is simulated like a memory (from 0, `--warmup` s at 1/60 s): each frame
+one tick, before the updates (reading last frame's slots and memory), then the updates
+and `effect()` read this frame's slots. `memory_meta.y` = `slots_age()`, the ticks
+before this one since the clear.
+
+Bakes (shader-memory P1): an effect whose body defines `fn prepare(uv)` gets
+`effect_prepare.wgsl` appended and a third pipeline (`fs_prepare` into an `rgba16float`
+texture). It is baked once per effect and surface over the whole canvas (`layer_box` =
+the canvas, dials 0: a bake can't read them), its mips made with the engine's own pass
+(`prepare_mips.wgsl`), and bound at binding 9 with `memory_meta.z` bit 4 for
+`sample_prepared`. An effect without `prepare` binds the 1×1 zero texture as before.
 
     uv run scripts/fx_still.py sheet gradientMap inkLines --frames a.png b.png --out /tmp/x
     uv run scripts/fx_still.py sheet inkLines --frames a.png --set radius=3 --set mode=1
@@ -69,8 +87,10 @@ LAYER_BYTES = 512  # LayerParams
 MEMORY_DT = 1 / 60          # K11: offscreen tools step memory at a fixed 60 fps
 MEMORY_DT_MAX = 1 / 15      # K8: the engine clamps state.dt here
 MEMORY_BOUND = 1            # memory_meta.z bit: sample_feedback reads binding 8
+PREPARED_BOUND = 4          # memory_meta.z bit: sample_prepared reads binding 9 (P1)
 NO_MEMORY = (0, 0, 0, 0)
 FULL_BOX = (0.0, 0.0, 1.0, 1.0)
+MEMORY_SCALES = {1: 0, 0.5: 1, 0.25: 2}  # K13: descriptor scale → memory_meta.w scale code
 WALL_DEFAULT = (0.18, 2.5, 1.0, 0.0)  # (wall_luma, albedo_max, reflectance_contrast, _): FrameStateGpu::zeroed
 
 
@@ -106,6 +126,9 @@ def strip_comments(wgsl: str) -> str:
 
 
 _UPDATE_FN = re.compile(r"\bfn\s+update\s*\(")
+_TICK_FN = re.compile(r"\bfn\s+tick\s*\(")
+SLOT_COUNT = 64  # K12: slots per layer, a 64×1 rgba32float texture
+_PREPARE_FN = re.compile(r"\bfn\s+prepare\s*\(")
 
 
 def defines_update(body: str) -> bool:
@@ -113,20 +136,45 @@ def defines_update(body: str) -> bool:
     return bool(_UPDATE_FN.search(strip_comments(body)))
 
 
+def defines_tick(body: str) -> bool:
+    """Does an effect body define the slots' writer, `fn tick(i)` (K12)?"""
+    return bool(_TICK_FN.search(strip_comments(body)))
+def defines_prepare(body: str) -> bool:
+    """Does an effect body define the bake's writer, `fn prepare(uv)` (P1)?"""
+    return bool(_PREPARE_FN.search(strip_comments(body)))
+
+
 def compose_shader(body: str) -> str:
-    """The engine's composition (`gpu.rs::full_prelude` + `compose_effect_source`): the
+    """The engine's composition (`gpu.rs::full_prelude` + `parse_effect`): the
     catalog's `MAP_*` constants, the prelude, the wall model, then the body and main, plus
-    `effect_update.wgsl` (the `fs_update` entry) when the body defines `fn update`."""
+    `effect_update.wgsl` (the `fs_update` entry) when the body defines `fn update`, and
+    `effect_tick.wgsl` (`fs_tick`) when it defines `fn tick`, and `effect_prepare.wgsl`
+    (`fs_prepare`) when it defines `fn prepare`."""
     consts = "".join(f"const MAP_{m['id'].upper()}: u32 = {m['index']}u;\n" for m in catalog())
     prelude = f"{consts}\n{(SHADERS / 'effect_prelude.wgsl').read_text()}\n{(SHADERS / 'wall_model.wgsl').read_text()}"
     src = f"{prelude}\n{body}\n{(SHADERS / 'effect_main.wgsl').read_text()}"
     if defines_update(body):
         src = f"{src}\n{(SHADERS / 'effect_update.wgsl').read_text()}"
+    if defines_tick(body):
+        src = f"{src}\n{(SHADERS / 'effect_tick.wgsl').read_text()}"
+    if defines_prepare(body):
+        src = f"{src}\n{(SHADERS / 'effect_prepare.wgsl').read_text()}"
     return src
 
 
+def memory_shape(desc: dict) -> tuple[int, int]:
+    """A descriptor's `"memory"` block (K13) as (steps, scale code); (1, 0) without one.
+    The engine refuses what K7 refuses (`steps × scale² ≤ 1`); so does this."""
+    m = desc.get("memory") or {}
+    steps, code = int(m.get("steps", 1)), MEMORY_SCALES.get(m.get("scale", 1))
+    if code is None or not 1 <= steps <= 4 or steps > 4 ** code:
+        raise SystemExit(f"{desc.get('name', '?')}: \"memory\" {m} is outside K13/K7 (steps 1–4, scale 1|0.5|0.25, "
+                         "steps × scale² ≤ 1)")
+    return steps, code
+
+
 def layout_entries() -> list[dict]:
-    """Group 0 as the engine binds it (`create_layer_bind_group_layout`); 7, 9, 10 unused."""
+    """Group 0 as the engine binds it (`create_layer_bind_group_layout`); 7 unused."""
     vis = wgpu.ShaderStage.FRAGMENT
     tex = {"sample_type": "float"}
     arr = {"sample_type": "float", "view_dimension": "2d-array"}
@@ -139,6 +187,8 @@ def layout_entries() -> list[dict]:
         {"binding": 5, "visibility": vis, "sampler": {"type": "filtering"}},
         {"binding": 6, "visibility": vis, "texture": tex},
         {"binding": 8, "visibility": vis, "texture": tex},   # feedback_tex: the layer's memory
+        {"binding": 9, "visibility": vis, "texture": tex},   # prepared_tex: the layer's bake (P1)
+        {"binding": 10, "visibility": vis, "texture": {"sample_type": "unfilterable-float"}},  # slots_tex (K12)
         {"binding": 11, "visibility": vis, "texture": arr},  # surface_tex: the wall bundle
         {"binding": 12, "visibility": vis, "texture": arr},  # conditioning_tex
         {"binding": 13, "visibility": vis, "texture": arr},  # sdf_atlas
@@ -195,13 +245,15 @@ def pack_state(t: float, bpm: float, audio: tuple, depth_bound: float, w: int, h
 
 
 def pack_layer(floats: list, colors: list, box: tuple, seed: float = 0.5, sdf: tuple = (0.0,) * 4,
-               wall: float = 0.0, integ: list | None = None, memory: tuple = NO_MEMORY) -> bytes:
+               wall: float = 0.0, integ: list | None = None, memory: tuple = NO_MEMORY,
+               layer_box: tuple = FULL_BOX) -> bytes:
     """`LayerParams` (512 bytes) for one full-canvas region with its image bound and no fades.
     `sdf` zeros = no shape landed, so `region_sdf` reads +1 (deep inside). `wall` = the
     layer's `@wall` override (W1: `fs_main` confines the light to `wall_weight`); `integ`
     the integrated dials (`i_param`, D1: `integrals`). `layer_box` is the whole canvas
-    (the memory covers it, K4); `memory` = `memory_meta` (updates since the clear, 0,
-    flags, 0), zeros when the effect has none."""
+    (the memory covers it, K4; at reduced scale a whole number of texels, so it may pass
+    1); `memory` = `memory_meta` (the age the frame's last update sees, 0, flags, scale
+    code), zeros when the effect has none."""
     b = struct.pack(
         "<4I2f2f4f32f16f4f4f4f4f4f4f4f32f4f4I", 0, 0, 0, 1, seed, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
         *floats, *[v for c in colors for v in c], *box,
@@ -211,7 +263,7 @@ def pack_layer(floats: list, colors: list, box: tuple, seed: float = 0.5, sdf: t
         *sdf,
         wall, 0.0, 0.0, 0.0,  # wall + pad
         *(integ or [0.0] * 32),
-        *FULL_BOX, *memory)
+        *layer_box, *memory)
     assert len(b) == LAYER_BYTES
     return b
 
@@ -325,11 +377,18 @@ def show_pack(show_dir: Path) -> Path:
 
 
 class EffectPipe:
-    """An effect's pipelines from one module: `fs_main` into the canvas, and `fs_update`
-    into its memory when the body defines `fn update` (else `update` is None)."""
+    """An effect's pipelines from one module: `fs_main` into the canvas, `fs_update`
+    into its memory when the body defines `fn update` (else `update` is None),
+    `fs_tick` into its slots when it defines `fn tick` (else `tick` is None), and
+    `fs_prepare` into its bake when it defines `fn prepare` (else `prepare` is None)."""
 
-    def __init__(self, draw, update=None):
-        self.draw, self.update = draw, update
+    def __init__(self, draw, update=None, tick=None, prepare=None):
+        self.draw, self.update, self.tick, self.prepare = draw, update, tick, prepare
+
+    @property
+    def keeps_state(self) -> bool:
+        """A memory or slots: simulated from 0, frame by frame (K11)."""
+        return self.update is not None or self.tick is not None
 
 
 class Renderer:
@@ -356,7 +415,14 @@ class Renderer:
         # binding 8 without a memory: 1×1 zero (a new texture reads 0)
         self.no_memory = d.create_texture(size=(1, 1, 1), format="rgba16float",
                                           usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+        # bindings 9 (bake) and 10 (slots) without one: 1×1 zero, as the engine's dummies
+        self.no_prepared = d.create_texture(size=(1, 1, 1), format="rgba16float",
+                                            usage=wgpu.TextureUsage.TEXTURE_BINDING)
+        self.no_slots = d.create_texture(size=(1, 1, 1), format="rgba32float",
+                                         usage=wgpu.TextureUsage.TEXTURE_BINDING)
         self.warmup = 2.0  # seconds of memory simulated before a still (`--warmup`)
+        self.bake = None   # the current effect's bake (binding 9), `use_bake`
+        self.bakes: dict[int, object] = {}  # id(pipe) → its bake on the current surface
         self.memory_clear()
         self.cond_layers = max(m["index"] for m in catalog()) + 1
         self.layer_wall = 0.0  # the `@wall` override (`--wall`)
@@ -385,6 +451,7 @@ class Renderer:
 
     def clear_surface(self):
         """No surface: zero dummies, flags 0 (every surface read returns its "absent" value)."""
+        self.bakes = {}  # a bake reads the wall
         self.surface_tex = self._array("rgba16float", (1, 1), 3)
         self.cond_tex = self._array("rgba8unorm", (1, 1), self.cond_layers)
         self.sdf_tex = self._array("r16float", (1, 1), 1)
@@ -455,9 +522,10 @@ class Renderer:
 
     # ── one pass ─────────────────────────────────────────────────────────────
 
-    def bind_entries(self, image, image_from=None, feedback=None) -> list[dict]:
+    def bind_entries(self, image, image_from=None, feedback=None, slots=None) -> list[dict]:
         """Group 0's resources, `layout_entries()` order. `feedback`: the memory texture
-        binding 8 reads (default the zero dummy)."""
+        binding 8 reads, `slots` the slots texture binding 10 reads (default the zero
+        dummies)."""
         return [
             {"binding": 0, "resource": self.mask.create_view(dimension="2d-array")},
             {"binding": 1, "resource": self.mask_sampler},
@@ -467,6 +535,8 @@ class Renderer:
             {"binding": 5, "resource": self.sampler},
             {"binding": 6, "resource": (image_from or image).create_view()},
             {"binding": 8, "resource": (feedback or self.no_memory).create_view()},
+            {"binding": 9, "resource": (self.bake or self.no_prepared).create_view()},
+            {"binding": 10, "resource": (slots or self.no_slots).create_view()},
             {"binding": 11, "resource": self.surface_tex.create_view(dimension="2d-array")},
             {"binding": 12, "resource": self.cond_tex.create_view(dimension="2d-array")},
             {"binding": 13, "resource": self.sdf_tex.create_view(dimension="2d-array")},
@@ -476,22 +546,27 @@ class Renderer:
         d = self.device
         mod = d.create_shader_module(code=compose_shader(body))
 
-        def entry(fs: str):
+        def entry(vs: str, fs: str, fmt: str = "rgba16float"):
             return d.create_render_pipeline(
                 layout=self.pipeline_layout,
-                vertex={"module": mod, "entry_point": "vs_main"},
-                fragment={"module": mod, "entry_point": fs, "targets": [{"format": "rgba16float"}]},
+                vertex={"module": mod, "entry_point": vs},
+                fragment={"module": mod, "entry_point": fs, "targets": [{"format": fmt}]},
                 primitive={"topology": "triangle-list"},
             )
-        return EffectPipe(entry("fs_main"), entry("fs_update") if defines_update(body) else None)
+        # `vs_update` hands the draw's instance (steps still to run this frame, K13) on
+        return EffectPipe(entry("vs_main", "fs_main"),
+                          entry("vs_update", "fs_update") if defines_update(body) else None,
+                          entry("vs_tick", "fs_tick", "rgba32float") if defines_tick(body) else None,
+                          entry("vs_main", "fs_prepare") if defines_prepare(body) else None)
 
     def pipeline(self, name: str) -> EffectPipe:
         if name not in self.pipelines:
             self.pipelines[name] = self.make_pipeline((LIB / name / "shader.wgsl").read_text())
         return self.pipelines[name]
 
-    def _pass(self, pipeline, entries: list[dict], target):
-        """Encode and submit one fullscreen pass into `target`, cleared first."""
+    def _pass(self, pipeline, entries: list[dict], target, instance: int = 0):
+        """Encode and submit one fullscreen pass into `target`, cleared first. `instance`:
+        the draw's first instance (a memory step's `_memory_back`, K13)."""
         d = self.device
         bg = d.create_bind_group(layout=self.bgl, entries=entries)
         enc = d.create_command_encoder()
@@ -499,7 +574,7 @@ class Renderer:
             "view": target.create_view(), "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
         rp.set_pipeline(pipeline)
         rp.set_bind_group(0, bg)
-        rp.draw(3)
+        rp.draw(3, 1, 0, instance)
         rp.end()
         d.queue.submit([enc.finish()])
 
@@ -514,48 +589,137 @@ class Renderer:
 
     def write_uniforms(self, desc: dict, overrides: dict | None, t: float, bpm: float, audio: tuple,
                        iw: int, ih: int, flip: bool = False, seed: float = 0.5, name: str = "",
-                       dt: float = 0.0, memory: tuple = NO_MEMORY):
+                       dt: float = 0.0, memory: tuple = NO_MEMORY, layer_box: tuple = FULL_BOX):
         floats, colors = dial_values(desc, overrides, name)
+        if self.bake is not None:
+            memory = (memory[0], memory[1], memory[2] | PREPARED_BOUND, memory[3])
         q = self.device.queue
         q.write_buffer(self.state, 0, pack_state(t, bpm, audio, self.depth_bound, self.w, self.h, self.flags,
                                                  self.wall, dt))
         q.write_buffer(self.layer, 0, pack_layer(floats, colors, contain_box(iw, ih, self.w, self.h, flip), seed,
                                                  wall=self.layer_wall, integ=integrals(desc, floats, t, bpm),
-                                                 memory=memory))
+                                                 memory=memory, layer_box=layer_box))
+
+    # ── bakes (shader-memory P1) ─────────────────────────────────────────────
+
+    def use_bake(self, pipe: EffectPipe):
+        """Bind `pipe`'s bake (binding 9) for the passes that follow: made once per effect
+        and surface, as the engine shares one per (shader, box, surface). None without
+        `fn prepare`."""
+        if pipe.prepare is None:
+            self.bake = None
+            return
+        if id(pipe) not in self.bakes:
+            self.bakes[id(pipe)] = self._bake(pipe)
+        self.bake = self.bakes[id(pipe)]
+
+    def _bake(self, pipe: EffectPipe):
+        """`fs_prepare` over the whole canvas into a mipped `rgba16float` texture, dials 0
+        (P1: a bake can't read them), then the engine's mips."""
+        d = self.device
+        mips = max(self.w, self.h).bit_length()
+        tex = d.create_texture(size=(self.w, self.h, 1), format="rgba16float", mip_level_count=mips,
+                               usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING)
+        q = d.queue
+        q.write_buffer(self.state, 0, pack_state(0.0, 120.0, (0.0,) * 6, self.depth_bound, self.w, self.h,
+                                                 self.flags, self.wall, 0.0))
+        q.write_buffer(self.layer, 0, pack_layer([0.0] * 32, [(0.0, 0.0, 0.0, 0.0)] * 4, FULL_BOX))
+        saved, self.bake = self.bake, None
+        bg = d.create_bind_group(layout=self.bgl, entries=self.bind_entries(self.no_memory))
+        self.bake = saved
+        enc = d.create_command_encoder()
+        rp = enc.begin_render_pass(color_attachments=[{
+            "view": tex.create_view(base_mip_level=0, mip_level_count=1),
+            "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
+        rp.set_pipeline(pipe.prepare)
+        rp.set_bind_group(0, bg)
+        rp.draw(3)
+        rp.end()
+        if not hasattr(self, "_mips"):
+            mod = d.create_shader_module(code=(SHADERS / "fullscreen_vs.wgsl").read_text() + "\n"
+                                         + (SHADERS / "prepare_mips.wgsl").read_text())
+            bgl = d.create_bind_group_layout(entries=[{"binding": 0, "visibility": wgpu.ShaderStage.FRAGMENT,
+                                                       "texture": {"sample_type": "unfilterable-float"}}])
+            self._mips = (bgl, d.create_render_pipeline(
+                layout=d.create_pipeline_layout(bind_group_layouts=[bgl]),
+                vertex={"module": mod, "entry_point": "vs_main"},
+                fragment={"module": mod, "entry_point": "fs_main", "targets": [{"format": "rgba16float"}]},
+                primitive={"topology": "triangle-list"}))
+        bgl, pipeline = self._mips
+        for level in range(1, mips):
+            src = d.create_bind_group(layout=bgl, entries=[
+                {"binding": 0, "resource": tex.create_view(base_mip_level=level - 1, mip_level_count=1)}])
+            rp = enc.begin_render_pass(color_attachments=[{
+                "view": tex.create_view(base_mip_level=level, mip_level_count=1),
+                "clear_value": (0, 0, 0, 0), "load_op": "clear", "store_op": "store"}])
+            rp.set_pipeline(pipeline)
+            rp.set_bind_group(0, src)
+            rp.draw(3)
+            rp.end()
+        q.submit([enc.finish()])
+        return tex
 
     # ── memory (shader-memory K1, K2, K11) ───────────────────────────────────
 
-    def memory_clear(self):
-        """A fresh ping-pong pair over the whole canvas (`layer_box` = the canvas), all 0."""
+    def memory_clear(self, desc: dict | None = None):
+        """A fresh ping-pong pair over the whole canvas at the descriptor's scale (K13), all
+        0. Like the engine's `memory_rect`, a whole number of texels: `layer_box` grows to
+        cover them."""
+        self.mem_steps, code = memory_shape(desc or {})
+        div = 1 << code
+        mw, mh = -(-self.w // div), -(-self.h // div)
+        self.mem_code, self.mem_box = code, (0.0, 0.0, mw * div / self.w, mh * div / self.h)
         usage = wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_SRC
-        self.memory = [self.device.create_texture(size=(self.w, self.h, 1), format="rgba16float", usage=usage)
+        self.memory = [self.device.create_texture(size=(mw, mh, 1), format="rgba16float", usage=usage)
                        for _ in range(2)]
         self.memory_cur = 0  # the texture holding the latest memory
         self.memory_age = 0  # updates since the clear
+        # K12: the slots' pair, 0, and the ticks since the clear
+        self.slots = [self.device.create_texture(size=(SLOT_COUNT, 1, 1), format="rgba32float", usage=usage)
+                      for _ in range(2)]
+        self.slots_cur = 0
+        self.slots_age = 0
 
     def memory_frame(self, pipe: EffectPipe, desc: dict, overrides: dict | None, t: float, bpm: float,
                      audio: tuple, image, iw: int, ih: int, flip: bool = False, seed: float = 0.5,
                      name: str = "", dt: float = MEMORY_DT, draw: bool = True) -> np.ndarray | None:
-        """One engine frame of a memory effect: `update` reads last frame's memory and
-        writes the other texture, then (`draw`) `effect()` reads the one just written."""
+        """One engine frame of a memory and/or slots effect: its tick (K12: last frame's
+        slots and memory in, this frame's slots out), its `steps` updates (K13), each
+        reading the memory the one before wrote and writing the other texture, then
+        (`draw`) `effect()` reads the memory and slots just written."""
         dt = min(dt, MEMORY_DT_MAX)
         args = (desc, overrides, t, bpm, audio, iw, ih, flip, seed, name, dt)
-        prev, nxt = self.memory[self.memory_cur], self.memory[1 - self.memory_cur]
-        # One LayerParams per pass, as the engine: update and effect read the same age.
-        age = self.memory_age
-        self.write_uniforms(*args, memory=(age, 0, MEMORY_BOUND, 0))
-        self._pass(pipe.update, self.bind_entries(image, feedback=prev), nxt)
-        self.memory_cur, self.memory_age = 1 - self.memory_cur, self.memory_age + 1
+        # One LayerParams per frame, as the engine: `memory_meta.x` = the age the last
+        # update sees, an earlier step reads it minus its draw's instance; `.y` the age the
+        # tick sees.
+        mem = pipe.update is not None
+        meta = ((self.memory_age + self.mem_steps - 1, self.slots_age, MEMORY_BOUND, self.mem_code) if mem
+                else (0, self.slots_age, 0, 0))
+        self.write_uniforms(*args, memory=meta, layer_box=self.mem_box if mem else FULL_BOX)
+        feedback = self.memory[self.memory_cur] if mem else None
+        if pipe.tick is not None:
+            prev, nxt = self.slots[self.slots_cur], self.slots[1 - self.slots_cur]
+            self._pass(pipe.tick, self.bind_entries(image, feedback=feedback, slots=prev), nxt)
+            self.slots_cur = 1 - self.slots_cur
+            self.slots_age += 1
+        slots = self.slots[self.slots_cur] if pipe.tick is not None else None
+        if mem:
+            for k in range(self.mem_steps):
+                prev, nxt = self.memory[self.memory_cur], self.memory[1 - self.memory_cur]
+                self._pass(pipe.update, self.bind_entries(image, feedback=prev, slots=slots), nxt,
+                           instance=self.mem_steps - 1 - k)
+                self.memory_cur = 1 - self.memory_cur
+            self.memory_age += self.mem_steps
+            feedback = self.memory[self.memory_cur]
         if not draw:
             return None
-        self.write_uniforms(*args, memory=(age, 0, MEMORY_BOUND, 0))
-        return self.draw(pipe, self.bind_entries(image, feedback=nxt))
+        return self.draw(pipe, self.bind_entries(image, feedback=feedback, slots=slots))
 
     def render_memory(self, pipe: EffectPipe, desc: dict, overrides: dict | None, t: float, bpm: float,
                       audio: tuple, image, iw: int, ih: int, flip: bool = False, name: str = "") -> np.ndarray:
         """K11: clear, simulate `self.warmup` seconds at 1/60 s ending at `t` (from 0 when
         `t` is shorter), the last frame being the still."""
-        self.memory_clear()
+        self.memory_clear(desc)
         n = max(1, round(min(self.warmup, t) / MEMORY_DT))
         for k in range(n):
             tk = t - (n - 1 - k) * MEMORY_DT
@@ -578,7 +742,8 @@ class Renderer:
         desc = json.loads((LIB / name / "descriptor.json").read_text())
         tex, iw, ih = self.image(frame)
         pipe = self.pipeline(name)
-        if pipe.update is not None:
+        self.use_bake(pipe)
+        if pipe.keeps_state:
             return self.render_memory(pipe, desc, overrides, time, bpm, audio, tex, iw, ih, flip, name)
         self.write_uniforms(desc, overrides, time, bpm, audio, iw, ih, flip, name=name)
         return self.draw(pipe, self.bind_entries(tex))

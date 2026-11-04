@@ -257,8 +257,12 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
     let scaled = |v: u32| ((v as f32 * args.scale).round() as u32).max(1);
     let (width, height) = (scaled(width), scaled(height));
     core.init_gpu_offscreen(width, height, None)?;
-    // A still shows the wall the scene reads: wait for the surface maps.
+    // A still shows the wall the scene reads: wait for the surface maps, then for the
+    // layers' bakes on it (shader-memory P1; one too heavy for a show is refused, P2).
     core.finish_surface_loads();
+    for why in core.finish_bakes() {
+        report.warnings.push(format!("bake refused: {why}"));
+    }
     core.attach_preview_offscreen(width, height)?;
     core.set_preview_params(PreviewParams { surface: Some(args.surface), ..Default::default() });
     core.set_preview_visible(true);
@@ -277,8 +281,9 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
     wait_for_audio(core);
 
     let memory = !core.read_memories().is_empty();
-    if memory {
-        core.set_memory_diagnosis(true);
+    // Slots (K12) accumulate like a memory: simulated from 0 too (K11).
+    if memory || core.keeps_slots() {
+        core.set_memory_diagnosis(memory);
         simulate(core, args, out, report)?;
     } else {
         for (i, &at) in args.at.iter().enumerate() {
@@ -444,7 +449,7 @@ fn diagnose(samples: &[MemorySample]) -> &'static str {
 /// one reply can name every broken layer.
 fn preflight(scene: &SceneFile, registry: &EffectRegistry, pack: &LoadedPack) -> Vec<StillError> {
     let mut errors = Vec::new();
-    let mut shaders: Vec<(String, String, String)> = Vec::new(); // (layer, pipeline key, wgsl)
+    let mut shaders: Vec<(String, String, std::sync::Arc<crate::gpu::EffectSource>)> = Vec::new(); // (layer, pipeline key, wgsl)
     for layer in &scene.layers {
         if let Err(e) = resolve_selector(&layer.select, pack) {
             errors.push(StillError::of_layer(&layer.id, format!("{e:#}")));
@@ -464,7 +469,7 @@ fn check_effect(
     layer: &LayerSpec,
     registry: &EffectRegistry,
     errors: &mut Vec<StillError>,
-    shaders: &mut Vec<(String, String, String)>,
+    shaders: &mut Vec<(String, String, std::sync::Arc<crate::gpu::EffectSource>)>,
 ) {
     let def = match crate::compositor::resolve_effect_def(layer, registry) {
         Ok(def) => def,
@@ -551,7 +556,7 @@ fn error_chain(e: &dyn std::error::Error) -> String {
 
 /// Compile on a shadow device: an error scope there turns what the driver or layout
 /// refuses into a message, where the render device would panic.
-fn shadow_compile(shaders: &[(String, String, String)]) -> Vec<StillError> {
+fn shadow_compile(shaders: &[(String, String, std::sync::Arc<crate::gpu::EffectSource>)]) -> Vec<StillError> {
     let compiler = Precompiler::spawn();
     let mut waiting: Vec<&String> = Vec::new();
     for (_, key, wgsl) in shaders {

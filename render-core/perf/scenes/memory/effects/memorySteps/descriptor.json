@@ -1,0 +1,6 @@
+{
+  "name": "memorySteps",
+  "description": "Bench only: memoryCanvas's 3×3 update as 4 steps at ½ scale (K7's budget, steps × scale² = 1).",
+  "inputs": [{"name": "decay", "type": "float", "default": 0.8, "min": 0, "max": 1}],
+  "memory": {"steps": 4, "scale": 0.5}
+}

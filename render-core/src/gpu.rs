@@ -38,6 +38,12 @@ const PRELUDE_WGSL: &str = include_str!("shaders/effect_prelude.wgsl");
 const MAIN_WGSL: &str = include_str!("shaders/effect_main.wgsl");
 /// `fs_update`, appended only to an effect that defines `fn update(uv)` (shader-memory K1).
 const UPDATE_WGSL: &str = include_str!("shaders/effect_update.wgsl");
+/// `fs_tick`, appended only to an effect that defines `fn tick(i)` (shader-memory K12).
+const TICK_WGSL: &str = include_str!("shaders/effect_tick.wgsl");
+/// `fs_prepare`, appended only to an effect that defines `fn prepare(uv)` (shader-memory P1).
+const PREPARE_WGSL: &str = include_str!("shaders/effect_prepare.wgsl");
+/// A bake's mip chain (`prepare.rs`).
+pub(crate) const PREPARE_MIPS_WGSL: &str = include_str!("shaders/prepare_mips.wgsl");
 const BUILTIN_BODY_WGSL: &str = include_str!("shaders/builtin_effects.wgsl");
 /// Shared by the final pass and the warp bake so the two can't drift on the
 /// dest-uv convention (a Y-flip mismatch renders as a mirrored warp).
@@ -203,6 +209,8 @@ pub const MEMORY_BOUND: u32 = 1;
 /// `memory_meta[2]` bit: an offscreen diagnosis runs (`--still`'s `memory_stats`), so
 /// the update sanitizer marks NaN/Inf as the clamp instead of zeroing them.
 pub const MEMORY_DIAGNOSE: u32 = 2;
+/// `memory_meta[2]` bit: the pass's bake is bound (shader-memory P1, `sample_prepared`).
+pub const PREPARED_BOUND: u32 = 4;
 
 /// The (bound, encoding, reciprocals) vector for a bound image.
 fn bound_image_meta(image_box: [f32; 4], encoding: ImageEncoding) -> [f32; 4] {
@@ -258,10 +266,27 @@ impl LayerParamsGpu {
         }
     }
 
-    /// The layer's memory: its box and how many updates it has had since a clear.
-    pub fn with_memory(mut self, layer_box: [f32; 4], age: u32, diagnose: bool) -> Self {
+    /// The layer's slots (shader-memory K12): `slots_age()`, the age this frame's tick
+    /// saw. Call after [`Self::with_memory`], which resets the lane.
+    pub fn with_slots(mut self, age: u32) -> Self {
+        self.memory_meta[1] = age;
+        self
+    }
+
+    /// The layer's memory: its box, the age its frame's last update sees (an earlier
+    /// step of the frame reads it minus the steps after it, K13), and its scale code
+    /// (`MemoryShape::scale_code`: `feedback_texel`).
+    pub fn with_memory(mut self, layer_box: [f32; 4], age: u32, diagnose: bool, scale_code: u32) -> Self {
         self.layer_box = layer_box;
-        self.memory_meta = [age, 0, MEMORY_BOUND | if diagnose { MEMORY_DIAGNOSE } else { 0 }, 0];
+        self.memory_meta = [age, 0, MEMORY_BOUND | if diagnose { MEMORY_DIAGNOSE } else { 0 }, scale_code];
+        self
+    }
+
+    /// The layer's bake is bound (shader-memory P1): `sample_prepared` reads binding 9
+    /// over `layer_box` (the same box as a memory's, K4). Call after [`Self::with_memory`].
+    pub fn with_prepared(mut self, layer_box: [f32; 4]) -> Self {
+        self.layer_box = layer_box;
+        self.memory_meta[2] |= PREPARED_BOUND;
         self
     }
 
@@ -845,6 +870,8 @@ pub struct GpuContext {
     /// reference); 0.18 until a photo is set.
     photo_wall_luma: f32,
     wall_dials: crate::wall_model::WallDials,
+    /// Moves when the wall dials change: part of the bakes' surface version (P3).
+    wall_version: u64,
     wall_room_level: f32,
     /// `set_surface_photo_lit`; None = the pack has no bright crop.
     photo_blend: Option<PhotoBlend>,
@@ -876,6 +903,11 @@ pub struct GpuContext {
     /// transparent texture every pass without an image binds in slot 4.
     pub image_sampler: wgpu::Sampler,
     pub dummy_image_view: wgpu::TextureView,
+    /// Binding 10 without slots: 1×1 `Rgba32Float` zero (`slot(i)` reads 0).
+    pub dummy_slots_view: wgpu::TextureView,
+    /// Every layer's `fn prepare` bake (shader-memory P1–P3): once per process, beside
+    /// the surface bundle, shared by both legs, feeds and retiring plans.
+    pub bakes: crate::prepare::Bakes,
     /// A 1×1 white one-slice "atlas": a chain stage reads it as its mask, so a
     /// generator paints its whole box and only the layer's last effect is cut to
     /// the region. No shader or uniform pays for this.
@@ -1086,6 +1118,7 @@ impl GpuContext {
         });
         let surface = crate::surface::SurfaceGpu::new(&device, pack);
         let dummy_image_view = create_dummy_image(&device, &queue);
+        let dummy_slots_view = create_dummy_slots(&device);
         let white_mask_view = create_white_mask(&device, &queue);
 
         let layer_bind_group_layout = create_layer_bind_group_layout(&device);
@@ -1100,7 +1133,7 @@ impl GpuContext {
             &device,
             &layer_pipeline_layout,
             "builtin",
-            BUILTIN_BODY_WGSL,
+            &EffectSource::new(BUILTIN_BODY_WGSL),
         )
         .context("compiling built-in effect pipeline")?;
         pipeline_cache.insert(BUILTIN_PIPELINE_KEY.to_string(), builtin_pipeline);
@@ -1131,6 +1164,7 @@ impl GpuContext {
         );
 
         let (photo_texture, photo_view) = create_photo_texture(&device, &queue, 1, 1, &[0, 0, 0, 255]);
+        let bakes = crate::prepare::Bakes::new(&device, &queue, timestamps_supported);
 
         Ok(Self {
             instance,
@@ -1146,6 +1180,7 @@ impl GpuContext {
             photo_view,
             photo_wall_luma: 0.18,
             wall_dials: Default::default(),
+            wall_version: 0,
             wall_room_level: crate::wall_model::Calibration::default().room_level,
             photo_blend: None,
             photo_lit_amount: 0.0,
@@ -1161,7 +1196,9 @@ impl GpuContext {
             mask_sampler,
             image_sampler,
             dummy_image_view,
+            dummy_slots_view,
             white_mask_view,
+            bakes,
             surface,
             feed_targets: HashMap::new(),
             layer_bind_group_layout,
@@ -1377,12 +1414,24 @@ impl GpuContext {
 
     /// The show's calibration, for every view that draws the wall model.
     pub fn set_wall_calibration(&mut self, calibration: &crate::wall_model::Calibration) {
+        // `surface_albedo` reads the dials live, so a bake that read them is stale (P3).
+        if calibration.dials() != self.wall_dials {
+            self.wall_version += 1;
+        }
         self.wall_dials = calibration.dials();
         self.wall_room_level = calibration.room_level;
     }
 
     pub fn wall_dials(&self) -> crate::wall_model::WallDials {
         self.wall_dials
+    }
+
+    /// shader-memory P3: what a bake read of the wall, as one number that moves with
+    /// the bundle bake, the conditioning set and the wall dials. Part of every
+    /// [`crate::prepare::BakeKey`]: a plan whose bakes were keyed on an older one
+    /// re-bakes (keeping the old result drawing until the new one lands).
+    pub fn bake_surface_version(&self) -> u64 {
+        self.surface.version() + self.wall_version
     }
 
     pub fn warp_size(&self) -> (u32, u32) {
@@ -1418,6 +1467,7 @@ impl GpuContext {
             + texture_bytes(&self.overlay_texture)
             + self.photo_blend.as_ref().map_or(0, |b| texture_bytes(&b.lit) + texture_bytes(&b.target))
             + self.surface.gpu_bytes()
+            + self.bakes.gpu_bytes()
             + self.feed_targets.values().map(|t| t.lock().map_or(0, |t| t.gpu_bytes())).sum::<u64>()
             + match &self.output {
                 Output::Window(_) => swapchain(&self.surface_config),
@@ -2054,7 +2104,7 @@ impl GpuContext {
     ///
     /// Validates the WGSL with `naga` first so a bad shader surfaces as an
     /// error rather than crashing the device (§3.6 swap-on-success).
-    pub fn upsert_user_pipeline(&mut self, pipeline_key: &str, wgsl: &str) -> Result<()> {
+    pub fn upsert_user_pipeline(&mut self, pipeline_key: &str, wgsl: &EffectSource) -> Result<()> {
         let pipeline = self.compile_user_pipeline(pipeline_key, wgsl)?;
         self.pipeline_cache
             .insert(pipeline_key.to_string(), pipeline);
@@ -2065,7 +2115,7 @@ impl GpuContext {
     /// **Holds wgpu's device-wide Metal lock for the whole compile**: call it
     /// on a shader the background compiler already prepared (`warm.rs`), or
     /// the render thread stalls.
-    pub fn compile_user_pipeline(&self, pipeline_key: &str, wgsl: &str) -> Result<EffectPipeline> {
+    pub fn compile_user_pipeline(&self, pipeline_key: &str, wgsl: &EffectSource) -> Result<EffectPipeline> {
         let body = wgsl;
         build_effect_pipeline(
             &self.device,
@@ -2149,13 +2199,36 @@ pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::Bin
                 },
                 count: None,
             },
-            // 7 (the old depth map) folded into 11; 9–10 are reserved (shader-memory plan).
+            // 7 (the old depth map) folded into 11.
             // 8: the layer's memory (shader-memory K2; the 1×1 dummy without one)
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // 9: the layer's bake, `fn prepare` (shader-memory P1; the 1×1 dummy without one)
+            wgpu::BindGroupLayoutEntry {
+                binding: 9,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // 10: the layer's slots, `fn tick` (K12): `Rgba32Float`, `textureLoad` only,
+            // so unfilterable (core: no `float32-filterable` feature needed)
+            wgpu::BindGroupLayoutEntry {
+                binding: 10,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
@@ -2198,6 +2271,15 @@ pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::Bin
     })
 }
 
+/// A pass's per-layer state textures (shader-memory): binding 8 its memory, 9 its
+/// bake, 10 its slots. `None` binds the matching 1×1 dummy.
+#[derive(Clone, Copy, Default)]
+pub struct PassTextures<'a> {
+    pub feedback: Option<&'a wgpu::TextureView>,
+    pub prepared: Option<&'a wgpu::TextureView>,
+    pub slots: Option<&'a wgpu::TextureView>,
+}
+
 /// The layer bind group: shared mask atlas + frame state, the pass's own
 /// uniform, and its image (or the dummy). The one constructor every pass
 /// and probe item goes through, so the slot layout lives in one place.
@@ -2210,9 +2292,9 @@ pub fn layer_bind_group(
     layer_params: wgpu::BufferBinding<'_>,
     image: Option<&wgpu::TextureView>,
     image_from: Option<&wgpu::TextureView>,
-    feedback: Option<&wgpu::TextureView>,
+    state: PassTextures<'_>,
 ) -> wgpu::BindGroup {
-    bind_group_over(gpu, &gpu.mask_atlas_view, label, frame_state, layer_params, image, image_from, feedback)
+    bind_group_over(gpu, &gpu.mask_atlas_view, label, frame_state, layer_params, image, image_from, state)
 }
 
 /// [`layer_bind_group`] for a chain stage: its mask is white everywhere, at slice 0.
@@ -2222,9 +2304,9 @@ pub fn stage_bind_group(
     frame_state: wgpu::BufferBinding<'_>,
     layer_params: wgpu::BufferBinding<'_>,
     image: Option<&wgpu::TextureView>,
-    feedback: Option<&wgpu::TextureView>,
+    state: PassTextures<'_>,
 ) -> wgpu::BindGroup {
-    bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, None, feedback)
+    bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, None, state)
 }
 
 /// [`layer_bind_group`] for a `canvas` layer: the stage's white mask (slice 0),
@@ -2236,9 +2318,9 @@ pub fn canvas_bind_group(
     layer_params: wgpu::BufferBinding<'_>,
     image: Option<&wgpu::TextureView>,
     image_from: Option<&wgpu::TextureView>,
-    feedback: Option<&wgpu::TextureView>,
+    state: PassTextures<'_>,
 ) -> wgpu::BindGroup {
-    bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, image_from, feedback)
+    bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, image_from, state)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2250,7 +2332,7 @@ fn bind_group_over(
     layer_params: wgpu::BufferBinding<'_>,
     image: Option<&wgpu::TextureView>,
     image_from: Option<&wgpu::TextureView>,
-    feedback: Option<&wgpu::TextureView>,
+    state: PassTextures<'_>,
 ) -> wgpu::BindGroup {
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
@@ -2290,7 +2372,15 @@ fn bind_group_over(
             },
             wgpu::BindGroupEntry {
                 binding: 8,
-                resource: wgpu::BindingResource::TextureView(feedback.unwrap_or(&gpu.dummy_image_view)),
+                resource: wgpu::BindingResource::TextureView(state.feedback.unwrap_or(&gpu.dummy_image_view)),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(state.prepared.unwrap_or(&gpu.dummy_image_view)),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::TextureView(state.slots.unwrap_or(&gpu.dummy_slots_view)),
             },
             wgpu::BindGroupEntry {
                 binding: 11,
@@ -2328,6 +2418,22 @@ fn create_white_mask(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Textur
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     })
+}
+
+/// Binding 10's stand-in: wgpu zero-initialises it, so `slot(i)` reads 0.
+fn create_dummy_slots(device: &wgpu::Device) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("slots dummy (1×1 Rgba32Float zero)"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 fn create_dummy_image(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
@@ -2510,12 +2616,17 @@ fn write_mask_slice(gpu: &GpuContext, slice: u32, bytes: &[u8]) {
     );
 }
 
-/// An effect's pipelines, from one shader module: `fs_main` into the composite, and
+/// An effect's pipelines, from one shader module: `fs_main` into the composite,
 /// `fs_update` into its memory when the body defines `fn update(uv)` (shader-memory
-/// K1). Derefs to the composite pipeline, so a draw reads like any pipeline.
+/// K1), `fs_tick` into its slots when it defines `fn tick(i)` (K12), `fs_prepare` into
+/// its bake when it defines `fn prepare(uv)` (P1). Derefs to the composite pipeline,
+/// so a draw reads like any pipeline.
 pub struct EffectPipeline {
     pub draw: wgpu::RenderPipeline,
     pub update: Option<wgpu::RenderPipeline>,
+    pub tick: Option<wgpu::RenderPipeline>,
+    /// `fs_prepare` into a bake (shader-memory P1), when the body defines `fn prepare`.
+    pub prepare: Option<wgpu::RenderPipeline>,
 }
 
 impl std::ops::Deref for EffectPipeline {
@@ -2527,59 +2638,175 @@ impl std::ops::Deref for EffectPipeline {
 
 /// The memory texture format (K5): filterable, linear, any meaning.
 pub const MEMORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// A bake's format (shader-memory P1): filterable, mipped, any meaning.
+pub const PREPARED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// Does a parsed module define `fn update` (the memory's writer)?
-fn defines_update(module: &naga::Module) -> bool {
-    module.functions.iter().any(|(_, f)| f.name.as_deref() == Some("update"))
+/// The slots' format (K12): exact, so counters accumulate without drift. Core
+/// WebGPU renders to it and `textureLoad`s it (no filtering, no blending).
+pub const SLOTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+
+/// Slots per layer (K12): the slots texture is `SLOT_COUNT`×1.
+pub const SLOT_COUNT: u32 = 64;
+
+/// One parse of an effect body (shader-memory P0): the composed source, naga's module
+/// and what the readers derive from it. Every reader of a body shares this instead of
+/// parsing the ~30 KB composed source again: `rpc::validate_wgsl`, bounds inference
+/// (`effects::Bounds`), the memory entry, and wgpu itself (`ShaderSource::Naga`).
+pub struct ParsedEffect {
+    /// prelude + body + main (+ `fs_update` when the body defines `fn update`, +
+    /// `fs_tick` when it defines `fn tick`).
+    pub source: String,
+    pub module: naga::Module,
+    /// The body defines `fn update` (K3), so `fs_update` is in `source`.
+    pub memory: bool,
+    /// The body defines `fn tick` (K12), so `fs_tick` is in `source`.
+    pub slots: bool,
+    /// The body defines `fn prepare` (P1), so `fs_prepare` is in `source`.
+    pub prepare: bool,
+    /// `fn effect`'s `mask` argument feeds something (naga's ref counts): what
+    /// `Bounds::infer` reads. False when the module fails validation.
+    pub mask_used: bool,
 }
 
-/// The composed source the device compiles: [`compose_shader`], plus `fs_update`
-/// when the body defines `fn update`. `Err` is naga's parse error, emitted.
-pub fn compose_effect_source(effect_body: &str) -> std::result::Result<(String, bool), String> {
-    let source = compose_shader(effect_body);
-    let module = naga::front::wgsl::parse_str(&source).map_err(|e| e.emit_to_string(&source))?;
-    if !defines_update(&module) {
-        return Ok((source, false));
+impl std::fmt::Debug for ParsedEffect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParsedEffect")
+            .field("memory", &self.memory)
+            .field("slots", &self.slots)
+            .field("prepare", &self.prepare)
+            .field("mask_used", &self.mask_used)
+            .finish()
     }
-    let source = format!("{source}\n{UPDATE_WGSL}");
-    naga::front::wgsl::parse_str(&source).map_err(|e| e.emit_to_string(&source))?;
-    Ok((source, true))
 }
 
-/// Stitch prelude + effect body + main (+ the update entry) into one shader source,
-/// run it through `naga` for early validation (gives nicer errors than wgpu's
-/// internal panic path), then create the render pipeline(s).
+/// Parse a body once: compose ([`compose_shader`] + the entries it needs), parse, and
+/// validate for the analyses. `Err` is naga's parse error with the composed source it
+/// spans (line mapping: [`prelude_newlines`]).
+pub fn parse_effect(body: &str) -> std::result::Result<ParsedEffect, (naga::front::wgsl::ParseError, String)> {
+    // Text detection (comment-free, `effects::check_memory`) decides the entry before
+    // the one parse; an `update` of the wrong shape is a load error there.
+    let memory = crate::effects::check_memory(body).unwrap_or(false);
+    let slots = crate::effects::check_slots(body).unwrap_or(false);
+    // The same for the bake's writer (P1): its purity is checked on this parse
+    // (`effects::check_prepare`).
+    let prepare = crate::effects::defines_prepare(body);
+    let mut source = compose_shader(body);
+    if memory {
+        source.push('\n');
+        source.push_str(UPDATE_WGSL);
+    }
+    if slots {
+        source.push('\n');
+        source.push_str(TICK_WGSL);
+    }
+    if prepare {
+        source.push('\n');
+        source.push_str(PREPARE_WGSL);
+    }
+    let module = match naga::front::wgsl::parse_str(&source) {
+        Ok(m) => m,
+        Err(e) => return Err((e, source)),
+    };
+    let mask_used = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+        .validate(&module)
+        .ok()
+        .is_some_and(|info| effect_mask_used(&module, &info));
+    Ok(ParsedEffect { source, module, memory, slots, prepare, mask_used })
+}
+
+/// Does `fn effect`'s second argument feed anything?
+fn effect_mask_used(module: &naga::Module, info: &naga::valid::ModuleInfo) -> bool {
+    let Some((handle, func)) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("effect")) else {
+        return false;
+    };
+    let fi = &info[handle];
+    func.expressions
+        .iter()
+        .any(|(h, e)| matches!(e, naga::Expression::FunctionArgument(1)) && fi[h].ref_count > 0)
+}
+
+/// An effect body with its one parse, made on first need and shared by every clone
+/// of the `EffectDef` that holds it (and by the background compiler). Never cached
+/// by content: an edit is a new `EffectSource`, so it pays exactly one parse.
+pub struct EffectSource {
+    body: String,
+    parsed: std::sync::OnceLock<std::result::Result<Arc<ParsedEffect>, String>>,
+}
+
+impl std::fmt::Debug for EffectSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EffectSource").field("bytes", &self.body.len()).finish()
+    }
+}
+
+impl std::ops::Deref for EffectSource {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.body
+    }
+}
+
+impl EffectSource {
+    pub fn new(body: impl Into<String>) -> Arc<Self> {
+        Arc::new(Self { body: body.into(), parsed: std::sync::OnceLock::new() })
+    }
+
+    /// A body already parsed (`rpc::validate_wgsl`'s parse, handed to the loader).
+    pub fn with_parse(body: impl Into<String>, parsed: ParsedEffect) -> Arc<Self> {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(Ok(Arc::new(parsed)));
+        Arc::new(Self { body: body.into(), parsed: cell })
+    }
+
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
+    /// The parse, made on the first call. `Err` is naga's message, emitted.
+    pub fn parsed(&self) -> std::result::Result<&Arc<ParsedEffect>, &str> {
+        self.parsed
+            .get_or_init(|| parse_effect(&self.body).map(Arc::new).map_err(|(e, src)| e.emit_to_string(&src)))
+            .as_ref()
+            .map_err(String::as_str)
+    }
+}
+
+/// Create the render pipeline(s) of an effect from its one parse: `fs_main`, plus
+/// `fs_update` for a memory effect. wgpu gets naga's module (`ShaderSource::Naga`), so
+/// it doesn't parse the WGSL again; a body that failed to parse never reaches the
+/// device (a clean error with file:line instead of a device-level panic).
 pub(crate) fn build_effect_pipeline(
     device: &wgpu::Device,
     pipeline_layout: &wgpu::PipelineLayout,
     label: &str,
-    effect_body: &str,
+    effect: &EffectSource,
 ) -> Result<EffectPipeline> {
-    // naga pre-validation. Gives a clean error with file:line, without
-    // device-level wgpu panic on a malformed module.
-    let (source, memory) = compose_effect_source(effect_body).map_err(|msg| {
+    let parsed = effect.parsed().map_err(|msg| {
         let hint = if msg.contains("redefinition") {
             "\n(the effect prelude reserves that name: the surface reads, `MAP_*`, the wall model's `wall_*`, `sample_feedback`; rename yours)"
         } else if msg.contains("fs_update") || msg.contains("update(") {
             "\n(`fn update` is the memory's writer: it must be `fn update(uv: vec2<f32>) -> vec4<f32>`)"
+        } else if msg.contains("fs_tick") || msg.contains("tick(") {
+            "\n(`fn tick` is the slots' writer: it must be `fn tick(i: u32) -> vec4<f32>`)"
         } else {
             ""
         };
         anyhow::anyhow!("WGSL parse failure in {label}: {msg}{hint}")
     })?;
+    let (memory, slots) = (parsed.memory, parsed.slots);
 
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(&format!("effect shader [{label}]")),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(parsed.module.clone())),
     });
 
-    let pipeline = |entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>| {
+    let pipeline = |vertex: &str, entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&format!("effect pipeline [{label}] {entry}")),
             layout: Some(pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vs_main"),
+                entry_point: Some(vertex),
                 buffers: &[],
                 compilation_options: Default::default(),
             },
@@ -2611,10 +2838,15 @@ pub(crate) fn build_effect_pipeline(
         dst_factor: wgpu::BlendFactor::One,
         operation: wgpu::BlendOperation::Add,
     };
-    let draw = pipeline("fs_main", COMPOSITE_FORMAT, Some(wgpu::BlendState { color: additive, alpha: additive }));
+    let draw = pipeline("vs_main", "fs_main", COMPOSITE_FORMAT, Some(wgpu::BlendState { color: additive, alpha: additive }));
     // The memory is replaced, never blended: what `update` returns is the picture.
-    let update = memory.then(|| pipeline("fs_update", MEMORY_FORMAT, None));
-    Ok(EffectPipeline { draw, update })
+    // `vs_update` carries the draw's instance index (steps still to run this frame, K13).
+    let update = memory.then(|| pipeline("vs_update", "fs_update", MEMORY_FORMAT, None));
+    // The slots too (K12): `Rgba32Float` is renderable but never blendable in core.
+    let tick = slots.then(|| pipeline("vs_tick", "fs_tick", SLOTS_FORMAT, None));
+    // A bake is replaced too, tile by tile (P2).
+    let prepare = parsed.prepare.then(|| pipeline("vs_main", "fs_prepare", PREPARED_FORMAT, None));
+    Ok(EffectPipeline { draw, update, tick, prepare })
 }
 
 /// The prelude every effect compiles against: the catalog's `MAP_*` constants,
@@ -2780,7 +3012,7 @@ mod tests {
     /// the error names it.
     #[test]
     fn prelude_names_are_reserved() {
-        for name in ["surface_lit", "region_sdf", "wall_albedo", "wall_weight", "i_param", "MAP_EDGES_CANNY"] {
+        for name in ["surface_lit", "region_sdf", "wall_albedo", "wall_weight", "i_param", "sample_prepared", "MAP_EDGES_CANNY", "load_feedback", "feedback_texel", "slot", "slots_age"] {
             let body = if name.starts_with("MAP_") {
                 format!("const {name}: u32 = 7u;\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(mask); }}")
             } else {
@@ -2800,6 +3032,7 @@ mod tests {
             ("warp_bake", WARP_BAKE_WGSL),
             ("downscale", DOWNSCALE_WGSL),
             ("file_preview", FILE_PREVIEW_WGSL),
+            ("prepare_mips", PREPARE_MIPS_WGSL),
         ] {
             let composed = compose_output_shader(src);
             let module = naga::front::wgsl::parse_str(&composed)

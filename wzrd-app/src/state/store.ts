@@ -148,7 +148,8 @@ function patchedTable(table: OverrideTable, layer: string, param: string, value:
   else delete next[layer];
   return next;
 }
-/** `memory`: the effect keeps a picture between frames (`fn update`); absent = false (older engines). */
+/** `memory`: the effect keeps state between frames (a picture, `fn update`, or slots, `fn tick`), so its
+ *  layer gets a Clear; absent = false (older engines). */
 export type Catalog = Record<
   string,
   { kind: string; description?: string; inputs: EffectInput[]; costBand?: CostBand; costMs?: number; memory?: boolean }

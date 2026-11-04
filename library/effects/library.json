@@ -1,6 +1,7 @@
 {
   "groups": [
     {
+      "collapsed": true,
       "effects": [
         "glyphs",
         "asciiContour",
@@ -13,6 +14,7 @@
       "name": "Main"
     },
     {
+      "collapsed": true,
       "effects": [
         "dither",
         "edgeGlow",
@@ -37,7 +39,8 @@
       "effects": [
         "lightTrails",
         "echo",
-        "inkBleed"
+        "inkBleed",
+        "reactionDiffusion"
       ],
       "id": "memory",
       "name": "Trails & memory"
@@ -77,7 +80,8 @@
     {
       "effects": [
         "surfaceWarp",
-        "grainLight"
+        "grainLight",
+        "stoneCells"
       ],
       "id": "surface",
       "name": "Surface"
@@ -89,7 +93,8 @@
         "caustics",
         "warpStars",
         "noisePath",
-        "asciiWorld"
+        "asciiWorld",
+        "orbiters"
       ],
       "id": "generators",
       "name": "Generators"

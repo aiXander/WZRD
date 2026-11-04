@@ -1,0 +1,9 @@
+{
+  "description": "Shader-memory Phase 4 (M3): memory-canvas's canvas-sized 3×3 update as 4 steps a frame at ½ scale (K13), the K7 budget's other end: the same pixel work in four render passes (GPU pass `memory`). Check: within 10 % of memory-canvas's `gpu.memory`.",
+  "scene": "../scenes/memory/memory-steps.scene.json",
+  "warmup_frames": 120,
+  "frames": 900,
+  "gate": {
+    "steady": true
+  }
+}

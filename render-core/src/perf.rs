@@ -184,13 +184,19 @@ pub enum GpuPass {
     /// shader-memory: the layers' memory updates (`fn update`), first to last of the
     /// first leg that runs any. A stage's update counts under `Stages`.
     Memory,
+    /// shader-memory K12: the layers' slot ticks (`fn tick`), first to last of the
+    /// first leg that runs any. A stage's tick counts under `Stages`.
+    Slots,
+    /// shader-memory P2: one `fn prepare` bake tile (or its mips), first in the frame
+    /// after the warp bake, shared by both legs (`prepare.rs`).
+    Prepare,
     /// §5.6 pre-flight probe frames (their own submits) — must stay last:
     /// its query pairs follow the fixed passes.
     Probe,
 }
 
 impl GpuPass {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 12;
     pub const ALL: [GpuPass; GpuPass::COUNT] = [
         GpuPass::WarpBake,
         GpuPass::Feeds,
@@ -201,6 +207,8 @@ impl GpuPass {
         GpuPass::PhotoBake,
         GpuPass::Stages,
         GpuPass::Memory,
+        GpuPass::Slots,
+        GpuPass::Prepare,
         GpuPass::Probe,
     ];
 
@@ -215,6 +223,8 @@ impl GpuPass {
             GpuPass::PhotoBake => "photo_bake",
             GpuPass::Stages => "stages",
             GpuPass::Memory => "memory",
+            GpuPass::Slots => "slots",
+            GpuPass::Prepare => "prepare",
             GpuPass::Probe => "probe",
         }
     }

@@ -1,10 +1,12 @@
 """Media tools: let the agent SEE what it made, and stitch segments together.
 
-`view_media` closes the loop the local-first move opened: tools return paths,
-and a client without file access (Claude Desktop) would otherwise never look
-at a keyframe before choosing it. Images come back downscaled; videos as one
-contact sheet of evenly spaced frames — enough to catch camera drift, a
-changed background or a dark subject, at a fraction of the tokens.
+`view_media` is the one way to look. Images come back downscaled; anything that moves
+comes back as one contact sheet per item, each frame stamped with its time: a video
+file, or a shader rendered offscreen by the engine (`layer:<id>` a design layer,
+`effect:<id>` a generator on its own, `design` the whole design scene; `stills.py`).
+`on_wall` puts the same frames through the engine's wall model on the show's surface
+photos (`light_tools.show_wall`, `wzrd.wall_model.simulate_frames`): what the audience
+sees, with the report on where the light went.
 """
 
 from __future__ import annotations
@@ -15,9 +17,11 @@ import io
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Union
+from typing import Literal, Optional, Union
 
+import numpy as np
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.utilities.types import Image
@@ -28,6 +32,10 @@ from .server import tool
 
 _VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"}
 _MAX_ITEMS = 6
+_MAX_FRAMES = 12
+_SHADER_SPAN = 10.0     # s: a shader's default moments spread over this
+_SHADER_MAX_AT = 60.0   # s: a memory shader is simulated from 0 up to its last moment
+_LIT_SRGB = 25          # a pixel above this (any channel) gives light: wall_model.LIT_LUMA
 
 
 def _jpeg(img, max_side: int) -> bytes:
@@ -38,19 +46,28 @@ def _jpeg(img, max_side: int) -> bytes:
     return buf.getvalue()
 
 
-def _image_preview(path: str, max_side: int) -> tuple[str, bytes]:
-    from PIL import Image as PILImage
+@dataclass
+class _Look:
+    """One item's frames before the sheet: the light, when each frame is, how to say it."""
+    caption: str
+    frames: list[np.ndarray]                 # RGB uint8, projector light (or the raw file)
+    times: list[Optional[float]]             # seconds, None for a still image
+    box: Optional[list[float]] = None        # uv crop of the wall view (and of `frames` if shader)
+    shader: bool = False                     # rendered by the engine: full canvas, already placed
+    full: Optional[list[np.ndarray]] = None  # a shader's uncropped frames: the wall view needs the canvas
+    lines: list[str] = field(default_factory=list)
 
-    with PILImage.open(path) as img:
-        caption = f"{path} — image {img.width}x{img.height}"
-        return caption, _jpeg(img, max_side)
+
+def _moments(at: Optional[list[float]], frames: int, span: float) -> list[float]:
+    if at:
+        return sorted({round(float(t), 3) for t in at})[:_MAX_FRAMES]
+    n = max(1, min(frames, _MAX_FRAMES))
+    return [round(span * (i + 1) / n, 2) for i in range(n)]
 
 
-def _video_sheet(path: str, max_side: int, frames: int) -> tuple[str, bytes]:
-    """Evenly spaced frames tiled into one grid, each stamped with its time."""
+def _video_look(path: str, at: Optional[list[float]], frames: int) -> _Look:
+    """The frames at `at` (seconds), else `frames` evenly spaced from first to last."""
     import cv2
-    import numpy as np
-    from PIL import Image as PILImage
 
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
@@ -59,71 +76,238 @@ def _video_sheet(path: str, max_side: int, frames: int) -> tuple[str, bytes]:
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
         fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
         w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        n = max(1, min(frames, total))
-        picks = [round(i * (total - 1) / max(1, n - 1)) for i in range(n)]
-        tiles = []
+        if at:
+            picks = sorted({min(max(round(t * fps), 0), total - 1) for t in at})[:_MAX_FRAMES]
+        else:
+            n = max(1, min(frames, total, _MAX_FRAMES))
+            picks = [round(i * (total - 1) / max(1, n - 1)) for i in range(n)]
+        tiles, times = [], []
         for idx in picks:
             cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
             ok, frame = cap.read()
-            if not ok:
-                continue
-            cv2.putText(frame, f"{idx / fps:.1f}s", (12, 40), cv2.FONT_HERSHEY_SIMPLEX,
-                        max(0.8, h / 600), (0, 255, 255), 2, cv2.LINE_AA)
-            tiles.append(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            if ok:
+                tiles.append(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                times.append(idx / fps)
     finally:
         cap.release()
     if not tiles:
         raise ToolError(f"no decodable frames in {path}")
+    caption = f"{path} — video {w}x{h}, {total / fps:.1f}s @ {fps:.0f} fps"
+    if at and max(at) > (total - 1) / fps + 1e-3:
+        caption += " (moments past its end show the last frame)"
+    return _Look(caption, tiles, times)
+
+
+def _image_look(path: str) -> _Look:
+    from PIL import Image as PILImage
+
+    with PILImage.open(path) as img:
+        return _Look(f"{path} — image {img.width}x{img.height}", [np.asarray(img.convert("RGB"))], [None])
+
+
+# -- shaders -------------------------------------------------------------------
+_SHADER_REFS = ("layer:", "effect:")
+
+
+def _is_shader_ref(ref: str) -> bool:
+    return ref == "design" or ref.startswith(_SHADER_REFS)
+
+
+async def _shader_look(ref: str, moments: list[float]) -> _Look:
+    """`layer:<id>`, `effect:<id>` or `design`, rendered by `render-core --still` at
+    `moments` as the projector signal (surface 0)."""
+    import json
+
+    from . import stills
+    from .compat import normalize_scene
+    from .engine_tools import _MEMORY_GLOSS, _client, _is_generator
+
+    if max(moments) > _SHADER_MAX_AT:
+        raise ToolError(f"{ref}: moments go up to {_SHADER_MAX_AT:.0f} s (a memory shader is simulated from 0 up to the last one)")
+    state = await _client.request("scene.getState", {"leg": "design"})
+    scene = normalize_scene(json.loads(state["json"]))
+    scene_dir = state.get("scene_dir") or ""
+    layers = scene.get("layers") or []
+    post, drop, box = False, stills.FADERS, None
+    if ref == "design":
+        if not layers:
+            raise ToolError("design: the design scene has no layers yet")
+        chosen, post, drop = layers, True, ()
+        what = f"the design scene ({len(layers)} layers)"
+    elif ref.startswith("layer:"):
+        lid = ref[len("layer:"):]
+        layer = next((lay for lay in layers if lay.get("id") == lid), None)
+        if layer is None:
+            raise ToolError(f"{ref}: no design layer has that id; layers: {[lay.get('id') for lay in layers]}")
+        chosen, box = [layer], stills.target_box(layer, scene, scene_dir)
+        what = f"layer '{lid}' ({layer.get('effect')} on {json.dumps(layer.get('select'))}, faders ignored)"
+    else:
+        name = ref[len("effect:"):]
+        try:
+            described = await _client.request("effect.describe", {"name": name})
+        except ToolError as exc:
+            raise ToolError(f"{ref}: {exc}") from exc
+        if not _is_generator(described.get("inputs") or []):
+            raise ToolError(f"{ref} is a clip effect: it needs a clip. Bind it on a design layer (upsert_layer) "
+                            f"and view layer:<id>")
+        chosen = [{"id": f"view_{name}", "select": {"all": True}, "effect": name, "params": {}}]
+        what = f"generator '{name}' on every region, default dials"
+    try:
+        report = await stills.render(
+            stills.piece(scene, chosen, scene_dir, drop=drop, post=post), scene_dir, moments,
+            effects=stills.effects_root(scene_dir, stills.effect_names(chosen)), surface=0.0)
+    except stills.StillFailed as exc:
+        raise ToolError(f"{ref}: {exc}") from exc
+    frames = [np.asarray(stills.crop(im, box)) for im in report["images"]]
+    times = [s.get("at") for s in report.get("stills") or []]
+    look = _Look(f"{ref} — {what}, rendered offscreen at ½ res with audio pinned at its peak"
+                 + (", cropped to its box" if box else ""), frames, times, box=box, shader=True)
+    look.full = [np.asarray(im) for im in report["images"]]
+    lit = [float((f.max(axis=-1) > _LIT_SRGB).mean()) for f in frames]
+    look.lines.append("lit (share of the " + ("box" if box else "canvas") + " giving light): "
+                      + " · ".join(f"{t:g}s {v:.0%}" for t, v in zip(times, lit)))
+    for lid, stats in (report.get("memory_stats") or {}).items():
+        d = stats.get("diagnosis")
+        if d:
+            gloss = _MEMORY_GLOSS.get(d, "unknown diagnosis").replace("10 s", f"{max(moments):g} s")  # the film's span
+            look.lines.append(f"memory '{lid}': {d} — {gloss}")
+    look.lines += [f"warning: {w}" for w in report.get("warnings") or []]
+    return look
+
+
+# -- the sheet -----------------------------------------------------------------
+def _sheet(tiles: list[np.ndarray], times: list[Optional[float]], width: int) -> bytes:
+    """Tiles left→right, top→bottom, each stamped with its time, `width` px wide."""
+    import cv2
+    from PIL import Image as PILImage
+
     cols = 3 if len(tiles) > 4 else 2 if len(tiles) > 1 else 1
     rows = -(-len(tiles) // cols)
-    sheet = np.zeros((rows * h, cols * w, 3), dtype=np.uint8)
-    for i, t in enumerate(tiles):
+    tw = max(1, width // cols)
+    th = max(1, round(tw * tiles[0].shape[0] / tiles[0].shape[1]))
+    sheet = np.zeros((rows * th, cols * tw, 3), dtype=np.uint8)
+    for i, (tile, t) in enumerate(zip(tiles, times)):
+        tile = cv2.resize(np.ascontiguousarray(tile), (tw, th), interpolation=cv2.INTER_AREA)
+        if t is not None:
+            scale = max(0.5, th / 300)
+            cv2.putText(tile, f"{t:g}s", (8, int(28 * scale)), cv2.FONT_HERSHEY_SIMPLEX, scale,
+                        (0, 255, 255), max(1, int(2 * scale)), cv2.LINE_AA)
         r, c = divmod(i, cols)
-        sheet[r * h:(r + 1) * h, c * w:(c + 1) * w] = t[:h, :w]
-    caption = (f"{path} — video {w}x{h}, {total / fps:.1f}s @ {fps:.0f} fps; "
-               f"contact sheet of {len(tiles)} frames, left→right, top→bottom")
-    return caption, _jpeg(PILImage.fromarray(sheet), max_side * 2)
+        sheet[r * th:(r + 1) * th, c * tw:(c + 1) * tw] = tile
+    buf = io.BytesIO()
+    PILImage.fromarray(sheet).save(buf, "JPEG", quality=82)
+    return buf.getvalue()
 
 
-@tool(title="View images / videos", tags={"preview"}, read_only=True, idempotent=True)
+def _still(frame: np.ndarray, max_side: int) -> bytes:
+    from PIL import Image as PILImage
+
+    return _jpeg(PILImage.fromarray(frame), max_side)
+
+
+def _wall_lines(report: dict, wall) -> list[str]:
+    numbers = {k: report[k] for k in ("lit_fraction", "efficiency", "delta_e", "outside_regions") if k in report}
+    text = ", ".join(f"{k} {v}" for k, v in numbers.items()) or report.get("note", "")
+    lines = [f"on the wall ({'calibrated' if wall.saved else 'uncalibrated: estimates, compare options against each other'}; "
+             f"albedo from {wall.model.reflectance_from}): {text}"]
+    for row in (report.get("regions") or [])[:4]:
+        lines.append(f"  {row.get('label') or row['region']}: light_share {row['light_share']}, "
+                     f"transfer {row['transfer']}, over_room {row['over_room']}")
+    lines += [f"wall warning: {w}" for w in report.get("warnings") or []]
+    lines += [f"wall note: {n}" for n in wall.model.notes]
+    return lines
+
+
+@tool(title="View images / videos / shaders", tags={"preview"}, read_only=True, idempotent=True)
 async def view_media(
     paths: list[str],
+    at: Optional[list[float]] = None,
+    on_wall: Union[bool, Literal["both"]] = False,
+    region: Optional[str] = None,
+    frames: int = 6,
     max_side: int = 768,
-    video_frames: int = 6,
     ctx: Optional[Context] = None,
 ) -> list:
-    """Look at images and videos: returns downscaled images, and one contact sheet of evenly spaced frames per video.
+    """Look at images, videos and shaders: one downscaled image per still, one contact sheet (each frame stamped with its time) per video or shader. No spend.
 
-    Use it to check generated keyframes and clips before presenting or
-    building on them: is the structure unmoved and unchanged apart from
-    intended light, the subject bright and the right size, the camera static,
-    the motion plausible?
+    Use it before presenting or building on anything: is the structure unmoved
+    apart from intended light, the subject bright and the right size, the camera
+    static, the motion plausible? For a shader: is most of its box true black,
+    does it move the way you meant at each moment, does it hold up over time?
+
+    A path is a file or URL (asset:/map: too), or a shader the engine renders
+    offscreen at each moment (its own process, never the wall; audio pinned at
+    its peak; a memory shader simulated from 0 s):
+    - "layer:<id>": a design layer as it is (target, dials, stages, clip),
+      cropped to its target's box. Faders (mute/solo/opacity) are ignored.
+    - "effect:<id>": a generator on its own, on every region, default dials.
+      A clip effect needs a clip: put it on a design layer and use layer:.
+    - "design": the whole design scene.
+    Shaders reply with `lit` per moment and, for a memory, its diagnosis.
 
     Args:
-        paths: Up to 6 local paths or URLs (images or videos).
-        max_side: Long side in pixels per image (videos get a sheet up to 2x this). Smaller = fewer tokens.
-        video_frames: Frames per video contact sheet (1-12).
+        paths: Up to 6 items.
+        at: Moments to show, seconds: e.g. [0.2, 0.4, 1, 3, 10] for fast and slow change. Up to 12; shaders up to 60 s. Default: `frames` evenly spaced (a video first to last, a shader over 10 s).
+        on_wall: True = what the audience sees: the frames as projector light on the show's wall (its surface photos, materials, room light, saved calibration), plus where the light went. "both" = the light sheet and the wall sheet. A file must be projector light (black = no light; a keyframe or raw clip still shows the wall: check_keyframes, or subtract_background first).
+        region: A file is a clip for this region or "group:<id>": on the wall it plays in that box. Shader refs place themselves.
+        frames: How many evenly spaced frames when `at` is not given (1-12).
+        max_side: Long side in pixels per image (sheets get up to 2x this). Smaller = fewer tokens.
     """
+    from PIL import Image as PILImage
+
+    from wzrd.wall_model import simulate_frames
+
+    from . import stills
+    from .light_tools import show_wall
+
     if not paths:
         raise ToolError("paths is empty")
     if len(paths) > _MAX_ITEMS:
         raise ToolError(f"at most {_MAX_ITEMS} items per call (got {len(paths)}); split the call")
+    if at is not None and (not at or min(at) < 0):
+        raise ToolError("at takes seconds from 0 up, e.g. [0.5, 2, 5]")
     max_side = max(128, min(max_side, 1568))
-    video_frames = max(1, min(video_frames, 12))
+    gpu = asyncio.Lock()  # one engine render at a time: they share the GPU with the wall
 
-    async def one(ref: str) -> list:
+    async def look(ref: str) -> _Look:
+        if _is_shader_ref(ref):
+            async with gpu:
+                return await _shader_look(ref, _moments(at, frames, _SHADER_SPAN))
         local = await resolve_input_async(ref)
-        is_video = Path(local).suffix.lower() in _VIDEO_EXTS
-        caption, data = await asyncio.to_thread(
-            _video_sheet if is_video else _image_preview,
-            local, max_side, *([video_frames] if is_video else []),
-        )
-        return [caption, Image(data=data, format="jpeg")]
+        if Path(local).suffix.lower() in _VIDEO_EXTS:
+            return await asyncio.to_thread(_video_look, local, at, frames)
+        return await asyncio.to_thread(_image_look, local)
 
-    out: list = []
-    for item in await asyncio.gather(*(one(p) for p in paths)):
-        out += item
-    return out
+    looks = await asyncio.gather(*(look(p) for p in paths))
+
+    walls: dict = {}
+    try:
+        out: list = []
+        for item in looks:
+            moving = any(t is not None for t in item.times)
+            if on_wall is not True:
+                caption = item.caption + (f"; sheet of {len(item.frames)} frames, left→right, top→bottom" if moving else "")
+                out.append("\n".join([caption, *item.lines]))
+                data = _sheet(item.frames, item.times, max_side * 2) if moving else _still(item.frames[0], max_side)
+                out.append(Image(data=data, format="jpeg"))
+            if on_wall:
+                key = None if item.shader else region
+                if key not in walls:
+                    walls[key] = await show_wall(key)
+                wall = walls[key]
+                views, report = await asyncio.to_thread(simulate_frames, item.full or item.frames, wall.model,
+                                                        None if item.shader else wall.box)
+                box = item.box if item.shader else (stills.pad_box(wall.box, *wall.model.size) if wall.box else None)
+                if box:
+                    views = [np.asarray(stills.crop(PILImage.fromarray(v), box)) for v in views]
+                lines = ([item.caption, *item.lines] if on_wall is True else []) + _wall_lines(report, wall)
+                out.append("\n".join(lines))
+                data = _sheet(views, item.times, max_side * 2) if moving else _still(views[0], max_side)
+                out.append(Image(data=data, format="jpeg"))
+        return out
+    finally:
+        for wall in walls.values():
+            wall.model.close()
 
 
 @tool(title="Concatenate videos", tags={"content", "video"}, dest_arg=True)

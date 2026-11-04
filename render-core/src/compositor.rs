@@ -22,13 +22,15 @@ use crate::drivers::{ClipFadeSpec, FrameContext, ParamOverrides, PickRate, Scala
 use crate::telemetry::DriverRow;
 use crate::effects::{
     Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImageDefault, ImageFit, ImageParam, ImagePlace, ImagePlacement,
-    InlineEffectSpec, Integrate, IntegrateClock, MAX_SCALAR_PARAMS,
+    InlineEffectSpec, Integrate, IntegrateClock, MemoryShape, MAX_SCALAR_PARAMS,
 };
 use crate::gpu::{
     canvas_bind_group, layer_bind_group, stage_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
+    PassTextures,
     BUILTIN_PIPELINE_KEY,
 };
-use crate::memory::{self, Memory, SharedMemory};
+use crate::memory::{self, Memory, SharedMemory, SharedSlots, Slots};
+use crate::prepare::{Bake, BakeKey};
 use crate::video::{ClipWindow, ImageSource};
 use crate::pack::LoadedPack;
 use crate::scene::{resolve_selector, LayerSpec, EffectRef, PickMode, SceneFile};
@@ -101,10 +103,20 @@ pub struct LayerPass {
     /// (the region's box; the whole memory for a canvas, merged layer or stage).
     memory: Option<usize>,
     update_scissor: [u32; 4],
+    /// shader-memory P1: index into `PassPlan::bakes` when the effect defines
+    /// `fn prepare`. The pass doesn't draw until its layer's first bake has landed.
+    bake: Option<usize>,
     /// The bind group reading the memory's *other* texture: the update reads last
     /// frame's picture through it while rendering into the one `bind_group` reads
     /// (K2). Swapped with `bind_group` each frame the update runs.
     memory_read: Option<wgpu::BindGroup>,
+    /// shader-memory K12: index into `PassPlan::slot_sets` when the effect defines
+    /// `fn tick` (every pass of the layer binds its slots' front texture).
+    slots: Option<usize>,
+    /// The pass's two bind groups (`bind_group`, `memory_read`) again, binding the
+    /// slots' *other* texture: last frame's values once the tick flips the pair, what
+    /// the tick reads through. Swapped with them each frame the tick runs.
+    slots_alt: Option<(wgpu::BindGroup, Option<wgpu::BindGroup>)>,
 
     /// This pass's `LayerParams` slot in the plan's uniform buffer (slot 0
     /// is the FrameState); its bind group points at that offset.
@@ -357,6 +369,9 @@ struct LayerMemory {
     layer_id: String,
     /// The effect's name: a change of effect starts the memory over (K9).
     effect: String,
+    /// Steps a frame and scale (K13): a change of either is a new shape, so it
+    /// starts over too.
+    shape: MemoryShape,
     /// The memory in canvas pixels `[x0, y0, x1, y1]` ([`memory::memory_rect`]) and
     /// the canvas it was cut from: either changing starts it over.
     rect: [u32; 4],
@@ -368,7 +383,8 @@ struct LayerMemory {
     /// `tick` (a plan built while its predecessor kept drawing may lag it).
     bound_front: usize,
     /// This frame (last tick): some pass of the layer draws; the update runs (it
-    /// draws, the leg renders and `dt` > 0, K8/K10); `feedback_age()` this frame.
+    /// draws, the leg renders and `dt` > 0, K8/K10); `feedback_age()` of the frame's
+    /// last update (K13: an earlier step reads it minus the steps after it).
     drawn: bool,
     run: bool,
     age: u32,
@@ -376,7 +392,65 @@ struct LayerMemory {
 
 impl LayerMemory {
     fn same_memory(&self, other: &LayerMemory) -> bool {
-        self.layer_id == other.layer_id && self.effect == other.effect && self.rect == other.rect && self.canvas == other.canvas
+        self.layer_id == other.layer_id
+            && self.effect == other.effect
+            && self.shape == other.shape
+            && self.rect == other.rect
+            && self.canvas == other.canvas
+    }
+}
+
+/// shader-memory K12 (M2): one layer's 64 slots in this plan. Made with the plan (2 KB)
+/// or handed on by a [`Carry::Replace`] rebuild that keeps the layer id and effect name
+/// (K9: box and canvas don't matter to slots).
+struct LayerSlots {
+    layer_id: String,
+    effect: String,
+    slots: SharedSlots,
+    /// Which texture the passes' `bind_group`s read; realigned to `SlotsState::front`
+    /// in `tick` (as a memory's `bound_front`).
+    bound_front: usize,
+    /// This frame (last tick): the tick runs (the layer draws, the leg renders, `dt`
+    /// > 0, K8/K10), through this pass (index into `layer_passes`: the layer's first
+    /// drawing region, lowest `region_index`); the age it sees (`slots_age()`).
+    drawn: bool,
+    run: bool,
+    tick_pass: Option<usize>,
+    age: u32,
+}
+
+impl LayerSlots {
+    fn same_slots(&self, layer_id: &str, effect: &str) -> bool {
+        self.layer_id == layer_id && self.effect == effect
+    }
+}
+
+/// shader-memory P1–P3: one layer's (or stage's) bake in this plan. `want` is the bake
+/// for the current key, shared through `GpuContext::bakes` with every plan whose layer
+/// has that key (the other leg, a TAKE, a feed); `shown` is what the passes read:
+/// `want` once it has landed, until then the bake this layer showed in the plan this
+/// one followed (a shader edit or a surface change keeps the old result up and swaps on
+/// completion, P2), or none (a new layer doesn't draw until its first bake lands, then
+/// fades in like any new layer). Holding the `Arc`s is what keeps a bake alive (P3).
+struct LayerBake {
+    layer_id: String,
+    /// The effect's name: a bake is only carried to the same effect on the same box.
+    effect: String,
+    key: BakeKey,
+    identity: RegionIdentity,
+    label: String,
+    want: Arc<Bake>,
+    shown: Option<Arc<Bake>>,
+}
+
+impl LayerBake {
+    /// Takes `want` once it has landed. True when `shown` changed (rebind the passes).
+    fn adopt(&mut self) -> bool {
+        if self.want.is_done() && !self.shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, &self.want)) {
+            self.shown = Some(Arc::clone(&self.want));
+            return true;
+        }
+        false
     }
 }
 
@@ -404,6 +478,10 @@ pub struct PassPlan {
     integrators: Vec<Integrator>,
     /// shader-memory K1–K10: one per layer (or stage) whose effect defines `update`.
     memories: Vec<LayerMemory>,
+    /// shader-memory K12: one per layer (or stage) whose effect defines `tick`.
+    slot_sets: Vec<LayerSlots>,
+    /// shader-memory P1–P3: one per layer (or stage) whose effect defines `prepare`.
+    bakes: Vec<LayerBake>,
     /// Transport seconds the last tick advanced, clamped (K8): `state.dt`.
     dt: f32,
     /// `--still`'s memory diagnosis is running: the update marks NaN/Inf (K14).
@@ -675,6 +753,8 @@ impl PassPlan {
         let mut picks: Vec<PickGroup> = Vec::new();
         let mut integrators: Vec<Integrator> = Vec::new();
         let mut memories: Vec<LayerMemory> = Vec::new();
+        let mut slot_sets: Vec<LayerSlots> = Vec::new();
+        let mut bakes: Vec<LayerBake> = Vec::new();
         let mut images: Vec<LayerImage> = Vec::new();
         let mut warnings: Vec<String> = Vec::new();
 
@@ -913,14 +993,16 @@ impl PassPlan {
             // K4: the layer's memory covers the union of its regions' boxes (a canvas,
             // merged layer or stage: its one surface's), a texel wider each way.
             let surface_box = |slice: u32| canvas_surface.or(merged).map_or_else(|| pack.geoms[slice as usize].region_box_uv(), |(_, b)| b);
+            let union = slices.iter().map(|&s| surface_box(s)).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, b| {
+                [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+            });
             let memory_index = if resolved.def.memory {
-                let union = slices.iter().map(|&s| surface_box(s)).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, b| {
-                    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
-                });
-                memory::memory_rect(union, canvas).map(|rect| {
+                let shape = resolved.def.memory_shape;
+                memory::memory_rect(union, canvas, shape.divisor()).map(|rect| {
                     let mut lm = LayerMemory {
                         layer_id: layer.id.clone(),
                         effect: resolved.def.name.clone(),
+                        shape,
                         rect,
                         canvas,
                         box_uv: memory::rect_uv(rect, canvas),
@@ -941,6 +1023,92 @@ impl PassPlan {
                 })
             } else {
                 None
+            };
+            // K12: the layer's slots, carried by the same leg's rebuild (K9, K10).
+            let slots_index = resolved.def.slots.then(|| {
+                let carried = match carry {
+                    Carry::Replace(prev) => prev
+                        .slot_sets
+                        .iter()
+                        .find(|s| s.same_slots(&layer.id, &resolved.def.name))
+                        .map(|s| Arc::clone(&s.slots)),
+                    _ => None,
+                };
+                slot_sets.push(LayerSlots {
+                    layer_id: layer.id.clone(),
+                    effect: resolved.def.name.clone(),
+                    slots: carried.unwrap_or_else(|| Arc::new(Slots::new(gpu, &layer.id))),
+                    bound_front: 0,
+                    drawn: false,
+                    run: false,
+                    tick_pass: None,
+                    age: 0,
+                });
+                slot_sets.len() - 1
+            });
+            // Slots (and a carried memory) bind once the plan is built (`rebind`).
+            let pass_textures = PassTextures::default();
+            // P1–P3: the layer's bake covers the same box, once for the whole target (its
+            // identity, its distance field), shared through the engine's bakes. The very
+            // rect of the memory (same divisor, so whole memory texels): `layer_box` is one
+            // box for `sample_feedback` and `sample_prepared` alike.
+            let bake_rect = memory::memory_rect(union, canvas, resolved.def.memory_shape.divisor());
+            let bake_index = match (resolved.def.prepare, bake_rect) {
+                (true, Some(rect)) => gpu.pipeline_cache.get(&pipeline_key).and_then(|p| p.prepare.clone()).map(|pipeline| {
+                    let identity = if let Some((identity, _)) = canvas_surface {
+                        identity
+                    } else if target_shape.len() > 1 {
+                        merged_surface(pack, &target_shape).0
+                    } else {
+                        let s = target_shape[0] as usize;
+                        RegionIdentity {
+                            region_seed: seed01(&pack.manifest.regions[s].id),
+                            region_index: 0,
+                            region_count: 1,
+                            centroid_uv: pack.geoms[s].centroid_uv,
+                            bbox_uv: pack.geoms[s].bbox_uv,
+                        }
+                    };
+                    let g: &GpuContext = gpu;
+                    let key = BakeKey {
+                        pipeline_key: pipeline_key.clone(),
+                        rect,
+                        canvas,
+                        shape: target_shape.clone(),
+                        whole_canvas: layer.select.canvas,
+                        pack: pack.pack_dir.clone(),
+                        surface: g.bake_surface_version(),
+                    };
+                    let label = format!("{} ({})", layer.id, resolved.def.name);
+                    let want = g.bakes.get_or_make(g, key.clone(), &pipeline, identity, &label);
+                    // What this layer showed before keeps drawing until `want` lands (P2).
+                    let shown = if want.is_done() {
+                        Some(Arc::clone(&want))
+                    } else {
+                        carry
+                            .plan()
+                            .and_then(|p| {
+                                p.bakes.iter().find(|b| {
+                                    b.layer_id == layer.id && b.effect == resolved.def.name && b.key.rect == rect && b.key.canvas == canvas
+                                })
+                            })
+                            .and_then(|b| b.shown.clone())
+                    };
+                    if !sdf_shapes.contains(&target_shape) {
+                        sdf_shapes.push(target_shape.clone());
+                    }
+                    bakes.push(LayerBake {
+                        layer_id: layer.id.clone(),
+                        effect: resolved.def.name.clone(),
+                        key,
+                        identity,
+                        label,
+                        want,
+                        shown,
+                    });
+                    bakes.len() - 1
+                }),
+                _ => None,
             };
 
             for (region_index, slice) in slices.iter().copied().enumerate() {
@@ -991,7 +1159,7 @@ impl PassPlan {
                 let frame_binding = slot_binding(&uniforms, 0, uniform_stride, std::mem::size_of::<FrameStateGpu>());
                 let params_binding = slot_binding(&uniforms, slot, uniform_stride, std::mem::size_of::<LayerParamsGpu>());
                 let bind_group = if is_stage {
-                    stage_bind_group(gpu, &label, frame_binding, params_binding, source.as_ref().map(|s| s.view()), None)
+                    stage_bind_group(gpu, &label, frame_binding, params_binding, source.as_ref().map(|s| s.view()), pass_textures)
                 } else if is_canvas {
                     canvas_bind_group(
                         gpu,
@@ -1000,7 +1168,7 @@ impl PassPlan {
                         params_binding,
                         source.as_ref().map(|s| s.view()),
                         None,
-                        None,
+                        pass_textures,
                     )
                 } else {
                     layer_bind_group(
@@ -1010,14 +1178,14 @@ impl PassPlan {
                         params_binding,
                         source.as_ref().map(|s| s.view()),
                         None,
-                        None,
+                        pass_textures,
                     )
                 };
                 drop(source);
                 let sdf_shape = if is_stage || is_canvas || merged.is_some() { target_shape.clone() } else { vec![slice] };
                 let update_scissor = memory_index.map_or([0; 4], |m| {
                     let draw = if is_canvas { [0, 0, canvas.0, canvas.1] } else { box_scissor(region_box, canvas) };
-                    memory::scissor_in(memories[m].rect, draw)
+                    memory::scissor_in(memories[m].rect, draw, memories[m].shape.divisor())
                 });
                 if !sdf_shapes.contains(&sdf_shape) {
                     sdf_shapes.push(sdf_shape.clone());
@@ -1051,7 +1219,10 @@ impl PassPlan {
                     scissor,
                     memory: memory_index,
                     update_scissor,
+                    bake: bake_index,
                     memory_read: None,
+                    slots: slots_index,
+                    slots_alt: None,
                     slot,
                     bind_group,
                 });
@@ -1079,6 +1250,8 @@ impl PassPlan {
             layer_passes: passes,
             integrators,
             memories,
+            slot_sets,
+            bakes,
             dt: 0.0,
             diagnose_memory: carry.plan().is_some_and(|p| p.diagnose_memory),
             picks,
@@ -1100,11 +1273,26 @@ impl PassPlan {
             uniform_bytes,
             uniform_stride,
         };
-        // A carried memory binds from the start (a new one on its first draw).
+        // A carried memory binds from the start (a new one on its first draw), and so
+        // do the slots (made with the plan or carried).
         for m in 0..plan.memories.len() {
             if let Some(mem) = plan.memories[m].memory.clone() {
                 plan.memories[m].bound_front = memory::lock(&mem).front;
-                plan.rebind_memory(gpu, m);
+            }
+        }
+        for ls in &mut plan.slot_sets {
+            ls.bound_front = ls.slots.state().front;
+        }
+        for k in 0..plan.layer_passes.len() {
+            let pass = &plan.layer_passes[k];
+            if pass.slots.is_some() || pass.memory.is_some_and(|m| plan.memories[m].memory.is_some()) {
+                plan.rebind(gpu, k);
+            }
+        }
+        // So does a bake that has landed (or the one carried while it re-bakes).
+        for b in 0..plan.bakes.len() {
+            if plan.bakes[b].shown.is_some() {
+                plan.rebind_bake(gpu, b);
             }
         }
         Ok(plan)
@@ -1137,36 +1325,76 @@ impl PassPlan {
         }
     }
 
-    /// A pass's bind group as things stand: its image + its fade's outgoing one, and
-    /// its memory's front texture (the one `effect()` reads).
-    fn pass_bind_group(&self, gpu: &GpuContext, pass: &LayerPass) -> wgpu::BindGroup {
-        let front = pass.memory.map(|m| &self.memories[m]).and_then(|m| m.memory.as_ref().map(|mem| (mem, m.bound_front)));
-        let guard = front.map(|(mem, k)| (memory::lock(mem), k));
-        self.bind_group_reading(gpu, pass, guard.as_ref().map(|(g, k)| g.view(*k)))
-    }
-
-    /// Rebuild both bind groups of a pass with a memory: the front one and the one
-    /// reading the other texture (`memory_read`).
+    /// Rebuild a pass's bind groups as things stand (its image + its fade's outgoing
+    /// one): `bind_group` reads its memory's front texture and its slots' front,
+    /// `memory_read` the memory's other texture (a memory pass), `slots_alt` both of
+    /// those with the slots' other texture (a slots pass).
     fn rebind(&mut self, gpu: &GpuContext, k: usize) {
         let pass = &self.layer_passes[k];
-        let Some(m) = pass.memory else {
-            self.layer_passes[k].bind_group = self.pass_bind_group(gpu, pass);
-            return;
+        let lm = pass.memory.map(|m| &self.memories[m]);
+        let mem = lm.and_then(|m| m.memory.as_ref().map(|mem| (memory::lock(mem), m.bound_front)));
+        let slots = pass.slots.map(|s| (&self.slot_sets[s].slots, self.slot_sets[s].bound_front));
+        let feedback = |other: bool| mem.as_ref().map(|(g, f)| g.view(if other { 1 - f } else { *f }));
+        let slot_view = |other: bool| slots.map(|(sl, f)| sl.view(if other { 1 - f } else { f }));
+        let pair = |other_slots: bool| {
+            let main = self.bind_group_reading(gpu, pass, feedback(false), slot_view(other_slots));
+            let read = mem.is_some().then(|| self.bind_group_reading(gpu, pass, feedback(true), slot_view(other_slots)));
+            (main, read)
         };
-        let (main, read) = match self.memories[m].memory.as_ref() {
-            Some(mem) => {
-                let front = self.memories[m].bound_front;
-                let mem = memory::lock(mem);
-                (
-                    self.bind_group_reading(gpu, pass, Some(mem.view(front))),
-                    Some(self.bind_group_reading(gpu, pass, Some(mem.view(1 - front)))),
-                )
-            }
-            None => (self.bind_group_reading(gpu, pass, None), None),
-        };
+        let (main, read) = pair(false);
+        let alt = slots.is_some().then(|| pair(true));
+        drop(mem);
         let pass = &mut self.layer_passes[k];
         pass.bind_group = main;
         pass.memory_read = read;
+        pass.slots_alt = alt;
+    }
+
+    /// Every pass of one bake, rebound.
+    fn rebind_bake(&mut self, gpu: &GpuContext, b: usize) {
+        for k in 0..self.layer_passes.len() {
+            if self.layer_passes[k].bake == Some(b) {
+                self.rebind(gpu, k);
+            }
+        }
+    }
+
+    /// shader-memory P2/P3, at the top of every tick: a surface that moved since the
+    /// bakes were keyed re-keys them (the old result keeps drawing), and a bake that
+    /// has landed is taken (its passes rebound). A layer still without one doesn't draw
+    /// (`tick` holds its fader at 0) and a new layer's fade-in waits for it.
+    fn tick_bakes(&mut self, gpu: &GpuContext) {
+        if self.bakes.is_empty() {
+            return;
+        }
+        let version = gpu.bake_surface_version();
+        for b in 0..self.bakes.len() {
+            let lb = &mut self.bakes[b];
+            if lb.key.surface != version {
+                lb.key.surface = version;
+                let pipeline = lb.want.pipeline().clone();
+                lb.want = gpu.bakes.get_or_make(gpu, lb.key.clone(), &pipeline, lb.identity, &lb.label);
+            }
+            if lb.adopt() {
+                self.rebind_bake(gpu, b);
+            }
+        }
+    }
+
+    /// [`Self::tick_bakes`] outside a frame, retiring plans included (`--still` blocks
+    /// on the bakes between two of these).
+    pub fn refresh_bakes(&mut self, gpu: &GpuContext) {
+        self.tick_bakes(gpu);
+        for r in &mut self.retiring {
+            r.plan.refresh_bakes(gpu);
+        }
+    }
+
+    /// Why a layer of this plan still has no bake to draw: its bake was refused (P2).
+    pub fn bake_refusals(&self) -> Vec<String> {
+        let own = self.bakes.iter().filter(|b| b.shown.is_none()).filter_map(|b| b.want.refused());
+        let retiring = self.retiring.iter().flat_map(|r| r.plan.bake_refusals());
+        own.chain(retiring).collect()
     }
 
     /// Every pass of one memory, rebound.
@@ -1178,9 +1406,17 @@ impl PassPlan {
         }
     }
 
-    fn bind_group_reading(&self, gpu: &GpuContext, pass: &LayerPass, feedback: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+    fn bind_group_reading(
+        &self,
+        gpu: &GpuContext,
+        pass: &LayerPass,
+        feedback: Option<&wgpu::TextureView>,
+        slots: Option<&wgpu::TextureView>,
+    ) -> wgpu::BindGroup {
         let stride = self.uniform_stride;
+        let prepared = pass.bake.and_then(|b| self.bakes[b].shown.as_ref()).map(|b| b.view());
         let source = pass.image.map(|(i, ..)| self.images[i].source());
+        let textures = PassTextures { feedback, prepared, slots };
         if pass.stage.is_some() {
             return stage_bind_group(
                 gpu,
@@ -1188,7 +1424,7 @@ impl PassPlan {
                 slot_binding(&self.uniforms, 0, stride, std::mem::size_of::<FrameStateGpu>()),
                 slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
                 source.as_ref().map(|s| s.view()),
-                feedback,
+                textures,
             );
         }
         let from = pass
@@ -1204,7 +1440,7 @@ impl PassPlan {
                 slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
                 source.as_ref().map(|s| s.view()),
                 from.as_ref().map(|s| s.view()),
-                feedback,
+                textures,
             );
         }
         layer_bind_group(
@@ -1214,7 +1450,7 @@ impl PassPlan {
             slot_binding(&self.uniforms, pass.slot, stride, std::mem::size_of::<LayerParamsGpu>()),
             source.as_ref().map(|s| s.view()),
             from.as_ref().map(|s| s.view()),
-            feedback,
+            textures,
         )
     }
 
@@ -1528,7 +1764,9 @@ impl PassPlan {
                 .iter()
                 .any(|p| p.layer_id == fade.layer_id && p.active && p.opacity > 0.0);
             let incoming_shows = fade.incoming.is_none_or(|i| self.images[i].current);
-            if fade.started.is_none() && (incoming_shows || !fade.drawn) {
+            // P2: a new layer fades in once its first bake has landed, not while it waits.
+            let baked = !self.bakes.iter().any(|b| b.layer_id == fade.layer_id && b.shown.is_none());
+            if fade.started.is_none() && baked && (incoming_shows || !fade.drawn) {
                 fade.started = Some(now);
             }
             fade.mix = fade.started.map_or(0.0, |s| (now - s).as_secs_f32() / fade.seconds);
@@ -1578,6 +1816,7 @@ impl PassPlan {
     /// was skipped (picked out, faded to 0, leg unrendered) is current the
     /// first frame it draws again.
     pub fn tick(&mut self, gpu: &GpuContext, ctx: &FrameContext, overrides: &ParamOverrides, upload: bool) {
+        self.tick_bakes(gpu);
         let prev_clock = std::mem::replace(&mut self.clock_sec, ctx.elapsed_sec as f64);
         // K8: what the transport advanced (speed master applied, 0 when paused),
         // capped so a hitch can't blow up a simulation.
@@ -1620,6 +1859,10 @@ impl PassPlan {
             // A stage feeds its layer, whose own fader is the one the operator has.
             pass.opacity = if pass.stage.is_some() { 1.0 } else { layer_opacity(overrides, &pass.layer_id, any_solo) };
             pass.wall = if pass.stage.is_some() { 0.0 } else { layer_wall(overrides, &pass.layer_id) };
+            // P2: no bake to read yet, nothing to draw (nor decode, nor update).
+            if pass.bake.is_some_and(|b| self.bakes[b].shown.is_none()) {
+                pass.opacity = 0.0;
+            }
         }
 
         // Per image: does any drawing pass sample it this frame (once per
@@ -1635,7 +1878,7 @@ impl PassPlan {
         // picked-out layer costs nothing upstream.
         for pass in self.layer_passes.iter_mut().rev() {
             let Some(output) = pass.stage else { continue };
-            pass.active = self.drawn[output];
+            pass.active = self.drawn[output] && pass.opacity > 0.0;
             if let Some((i, _, _)) = pass.image {
                 self.drawn[i] |= pass.active;
             }
@@ -1681,6 +1924,7 @@ impl PassPlan {
         }
 
         self.tick_memories(gpu, upload);
+        self.tick_slots(upload);
 
         // D1: integrate every tick, whether or not this frame uploads.
         for k in 0..self.integrators.len() {
@@ -1759,7 +2003,13 @@ impl PassPlan {
             }
             params.sdf = gpu.surface.sdf_params(&pass.sdf_shape);
             if let Some(lm) = pass.memory.map(|m| &self.memories[m]).filter(|m| m.memory.is_some()) {
-                params = params.with_memory(lm.box_uv, lm.age, self.diagnose_memory);
+                params = params.with_memory(lm.box_uv, lm.age, self.diagnose_memory, lm.shape.scale_code);
+            }
+            if let Some(k) = pass.slots {
+                params = params.with_slots(self.slot_sets[k].age);
+            }
+            if let Some(lb) = pass.bake.map(|b| &self.bakes[b]).filter(|b| b.shown.is_some()) {
+                params = params.with_prepared(lb.key.box_uv());
             }
             if let Some(f) = pass.fade {
                 if let Some(fade) = &self.fades[f.slot] {
@@ -1797,7 +2047,7 @@ impl PassPlan {
                 continue;
             }
             if lm.memory.is_none() {
-                let size = (lm.rect[2] - lm.rect[0], lm.rect[3] - lm.rect[1]);
+                let size = memory::memory_size(lm.rect, lm.shape.divisor());
                 lm.memory = Some(Arc::new(Mutex::new(Memory::new(gpu, size, &lm.layer_id))));
                 lm.bound_front = 0;
                 self.rebind_memory(gpu, m);
@@ -1808,13 +2058,16 @@ impl PassPlan {
             if mem.pending_clear {
                 mem.age = 0;
             }
+            // K13: `steps` updates back to back, each flipping the pair.
+            let steps = lm.shape.steps.max(1);
             if self.dt > 0.0 {
-                mem.front = 1 - mem.front;
+                mem.front ^= (steps & 1) as usize;
                 lm.run = true;
             }
             lm.age = mem.age;
             if lm.run {
-                mem.age = mem.age.saturating_add(1);
+                lm.age = mem.age.saturating_add(steps - 1);
+                mem.age = mem.age.saturating_add(steps);
             }
             let front = mem.front;
             drop(mem);
@@ -1824,14 +2077,87 @@ impl PassPlan {
                     if let Some(read) = pass.memory_read.as_mut() {
                         std::mem::swap(&mut pass.bind_group, read);
                     }
+                    if let Some((main, Some(read))) = pass.slots_alt.as_mut() {
+                        std::mem::swap(main, read);
+                    }
                 }
             }
         }
     }
 
+    /// shader-memory K12 (K8/K10 as for memory), once per tick after the draw flags:
+    /// which slots tick this frame, and through which pass. A tick runs only when the
+    /// layer draws, the leg renders and `dt` > 0 (paused slots hold), once per layer
+    /// per frame (not per step), with the LayerParams of its first drawing region.
+    fn tick_slots(&mut self, upload: bool) {
+        let stages_only = self.stages_only;
+        for k in 0..self.slot_sets.len() {
+            let tick_pass = (0..self.layer_passes.len())
+                .filter(|&i| {
+                    let p = &self.layer_passes[i];
+                    p.slots == Some(k) && p.active && p.opacity > 0.0 && (p.stage.is_some() || !stages_only)
+                })
+                .min_by_key(|&i| self.layer_passes[i].identity.region_index);
+            let ls = &mut self.slot_sets[k];
+            ls.drawn = tick_pass.is_some() && upload;
+            ls.run = ls.drawn && self.dt > 0.0;
+            ls.tick_pass = tick_pass;
+            let mut st = ls.slots.state();
+            if st.pending_clear {
+                st.age = 0;
+            }
+            if ls.run {
+                ls.age = st.age;
+                st.age = st.age.saturating_add(1);
+                // The tick renders into the other texture, which becomes the front.
+                st.front ^= 1;
+            } else {
+                ls.age = st.age.saturating_sub(1);
+            }
+            let front = st.front;
+            drop(st);
+            // The passes' bind groups follow the front; the alternates (the old front)
+            // are what the tick reads through.
+            if ls.bound_front != front {
+                ls.bound_front = front;
+                for pass in self.layer_passes.iter_mut().filter(|p| p.slots == Some(k)) {
+                    if let Some((main, read)) = pass.slots_alt.as_mut() {
+                        std::mem::swap(&mut pass.bind_group, main);
+                        if let (Some(a), Some(b)) = (pass.memory_read.as_mut(), read.as_mut()) {
+                            std::mem::swap(a, b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// One layer's tick (K12) into `encoder`, rendering the slots' front texture
+    /// through its tick pass's alternate bind group (the old front: last frame's
+    /// values), or, when the pass's memory flipped this frame, the alternate reading
+    /// last frame's memory too (so `sample_feedback` inside `tick` is last frame's,
+    /// like `slot`).
+    fn encode_tick(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        k: usize,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let ls = &self.slot_sets[k];
+        let Some(lp) = ls.tick_pass.map(|i| &self.layer_passes[i]) else { return };
+        // The effect lost its `tick` in an edit the registry hasn't caught up with.
+        let Some(tick) = gpu.pipeline_cache.get(&lp.pipeline_key).and_then(|p| p.tick.as_ref()) else { return };
+        let Some((main, read)) = lp.slots_alt.as_ref() else { return };
+        let flipped = lp.memory.is_some_and(|m| self.memories[m].run && self.memories[m].shape.steps & 1 == 1);
+        let bind_group = if flipped { read.as_ref().unwrap_or(main) } else { main };
+        ls.slots.encode_tick(encoder, ls.bound_front, tick, bind_group, timestamp_writes);
+    }
+
     /// `layer.clearMemory` (M1c): the layer's memory, and its stages', go to 0 the
-    /// next frame it draws, and `feedback_age()` reads 0. False when the layer keeps no
-    /// memory on this plan.
+    /// next frame it draws, and `feedback_age()` reads 0; its slots too (K12,
+    /// `slots_age()` 0). False when the layer keeps neither memory nor slots on this
+    /// plan.
     pub fn clear_memory(&mut self, layer: &str) -> bool {
         let stages: Vec<&str> = self
             .scene
@@ -1848,6 +2174,12 @@ impl PassPlan {
                 mem.pending_clear = true;
                 mem.age = 0;
             }
+        }
+        for ls in self.slot_sets.iter().filter(|s| s.layer_id == layer || stages.contains(&s.layer_id.as_str())) {
+            found = true;
+            let mut st = ls.slots.state();
+            st.pending_clear = true;
+            st.age = 0;
         }
         found
     }
@@ -1876,7 +2208,7 @@ impl PassPlan {
             };
             if self.memories[m].memory.is_none() {
                 let lm = &mut self.memories[m];
-                let size = (lm.rect[2] - lm.rect[0], lm.rect[3] - lm.rect[1]);
+                let size = memory::memory_size(lm.rect, lm.shape.divisor());
                 lm.memory = Some(Arc::new(Mutex::new(Memory::new(gpu, size, &lm.layer_id))));
                 lm.bound_front = 0;
                 self.rebind_memory(gpu, m);
@@ -1895,6 +2227,23 @@ impl PassPlan {
             dst.age = src.age;
             dst.pending_clear = src.pending_clear;
         }
+        // K12: slots copy K10's rule unchanged.
+        for ls in &self.slot_sets {
+            let source = live.slot_sets.iter().find(|l| l.same_slots(&ls.layer_id, &ls.effect));
+            let Some(source) = source else {
+                let mut st = ls.slots.state();
+                st.pending_clear = true;
+                st.age = 0;
+                continue;
+            };
+            if Arc::ptr_eq(&source.slots, &ls.slots) {
+                continue;
+            }
+            let encoder = encoder.get_or_insert_with(|| {
+                gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("memory seed (TAKE)") })
+            });
+            ls.slots.encode_copy_from(encoder, &source.slots);
+        }
         if let Some(encoder) = encoder {
             gpu.queue.submit([encoder.finish()]);
         }
@@ -1905,9 +2254,20 @@ impl PassPlan {
         self.memories.iter().map(|m| m.layer_id.as_str())
     }
 
-    /// Perf-monitor's GPU-MB inventory: this plan's memory textures.
+    /// The layers (and stages) of this plan that keep slots (K12), in plan order.
+    pub fn slot_layers(&self) -> impl Iterator<Item = &str> {
+        self.slot_sets.iter().map(|s| s.layer_id.as_str())
+    }
+
+    /// One layer's 64 slot values, read back (blocking: tests and offscreen tools).
+    pub fn slot_values(&self, gpu: &GpuContext, layer: &str) -> Option<Vec<[f32; 4]>> {
+        Some(self.slot_sets.iter().find(|s| s.layer_id == layer)?.slots.read_back(gpu))
+    }
+
+    /// Perf-monitor's GPU-MB inventory: this plan's memory (and slot) textures.
     pub fn memory_gpu_bytes(&self) -> u64 {
-        let own: u64 = self.memories.iter().filter_map(|m| m.memory.as_ref()).map(|m| memory::lock(m).gpu_bytes()).sum();
+        let own: u64 = self.memories.iter().filter_map(|m| m.memory.as_ref()).map(|m| memory::lock(m).gpu_bytes()).sum::<u64>()
+            + self.slot_sets.iter().map(|s| s.slots.gpu_bytes()).sum::<u64>();
         own + self.retiring.iter().map(|r| r.plan.memory_gpu_bytes()).sum::<u64>()
     }
 
@@ -2110,19 +2470,40 @@ impl PassPlan {
                 }
             }
         }
-        let running: Vec<&LayerPass> = self.layer_passes.iter().take_while(|p| p.stage.is_some()).filter(|p| p.active).collect();
+        for ls in self.slot_sets.iter().filter(|s| s.drawn) {
+            if ls.slots.state().pending_clear {
+                ls.slots.encode_clear(encoder);
+            }
+        }
+        // K12: a tick runs before its layer's updates; a stage's just before its own.
+        let ticks_here = |i: usize| self.slot_sets.iter().position(|s| s.run && s.tick_pass == Some(i));
+        let running: Vec<(usize, &LayerPass)> = self
+            .layer_passes
+            .iter()
+            .enumerate()
+            .take_while(|(_, p)| p.stage.is_some())
+            .filter(|(_, p)| p.active)
+            .collect();
         if !running.is_empty() {
-            // One timed span over every stage pass (and their updates): begin on the
-            // first render pass, end on the last.
-            let updates = running.iter().filter(|p| p.memory.is_some_and(|m| self.memories[m].run)).count();
-            let count = running.len() + updates;
+            // One timed span over every stage pass (and their ticks and updates): begin
+            // on the first render pass, end on the last.
+            let updates: usize = running
+                .iter()
+                .filter_map(|(_, p)| p.memory.filter(|&m| self.memories[m].run))
+                .map(|m| self.memories[m].shape.steps.max(1) as usize)
+                .sum();
+            let ticks = running.iter().filter(|(i, _)| ticks_here(*i).is_some()).count();
+            let count = running.len() + updates + ticks;
             let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Stages));
             let span = |k: usize| span_writes(writes.as_ref(), k, count);
             let mut k = 0;
-            for lp in running {
-                if let Some(m) = lp.memory.filter(|&m| self.memories[m].run) {
-                    self.encode_update(gpu, encoder, m, span(k));
+            for (i, lp) in running {
+                if let Some(s) = ticks_here(i) {
+                    self.encode_tick(gpu, encoder, s, span(k));
                     k += 1;
+                }
+                if let Some(m) = lp.memory.filter(|&m| self.memories[m].run) {
+                    k += self.encode_update(gpu, encoder, m, writes.as_ref(), k, count);
                 }
                 let output = self.images[lp.stage.expect("filtered above")].source();
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2154,6 +2535,21 @@ impl PassPlan {
                 pass.draw(0..3, 0..1);
             }
         }
+        // The layers' own ticks (K12), before any update: one render pass each (+ a
+        // 1 KB copy). GPU pass `slots`.
+        let layer_ticks: Vec<usize> = (0..self.slot_sets.len())
+            .filter(|&s| {
+                let ls = &self.slot_sets[s];
+                ls.run && ls.tick_pass.is_some_and(|i| self.layer_passes[i].stage.is_none())
+            })
+            .collect();
+        if !layer_ticks.is_empty() {
+            let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Slots));
+            let count = layer_ticks.len();
+            for (k, s) in layer_ticks.into_iter().enumerate() {
+                self.encode_tick(gpu, encoder, s, span_writes(writes.as_ref(), k, count));
+            }
+        }
         // The layers' own updates: one render pass per memory, one scissored draw
         // per drawing region (K4). GPU pass `memory`.
         let layer_updates: Vec<usize> = (0..self.memories.len())
@@ -2164,56 +2560,72 @@ impl PassPlan {
         if layer_updates.is_empty() {
             return;
         }
-        let count = layer_updates.len();
+        // One timed span over every step of every memory.
+        let count: usize = layer_updates.iter().map(|&m| self.memories[m].shape.steps.max(1) as usize).sum();
         let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Memory));
-        for (k, m) in layer_updates.into_iter().enumerate() {
-            self.encode_update(gpu, encoder, m, span_writes(writes.as_ref(), k, count));
+        let mut k = 0;
+        for m in layer_updates {
+            k += self.encode_update(gpu, encoder, m, writes.as_ref(), k, count);
         }
     }
 
-    /// One memory's update (K1, K4): into its front texture (flipped by this frame's
-    /// tick), one draw per drawing pass, each through the bind group that reads the
-    /// other texture (last frame's picture) and scissored to that region's box. The
-    /// texture loads first, so what no region drew this frame keeps its picture.
+    /// One memory's update (K1, K4, K13): its `steps` render passes back to back, so
+    /// step n + 1 reads step n's picture; the last renders into the front texture
+    /// (flipped by this frame's tick), each step into the texture the next one reads.
+    /// One draw per drawing pass per step, scissored to that region's box, through the
+    /// bind group reading the other texture: `memory_read` for a step with an even
+    /// number of steps after it, else the main `bind_group` (it reads the front). Each
+    /// draw's instance is that number (`_memory_back`, for `feedback_age`). Textures
+    /// load first, so what no region drew keeps its picture. `writes` + `k`/`count`
+    /// place the passes in a timed span; returns how many passes it encoded.
     fn encode_update(
         &self,
         gpu: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
         m: usize,
-        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
-    ) {
+        writes: Option<&wgpu::RenderPassTimestampWrites<'_>>,
+        k: usize,
+        count: usize,
+    ) -> usize {
         let lm = &self.memories[m];
-        let Some(shared) = &lm.memory else { return };
+        let Some(shared) = &lm.memory else { return 0 };
         let mem = memory::lock(shared);
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("memory update"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: mem.view(mem.front),
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-            timestamp_writes,
-        });
+        let steps = lm.shape.steps.max(1);
         let stages_only = self.stages_only;
-        for lp in self.layer_passes.iter().filter(|p| {
-            p.memory == Some(m) && p.active && p.opacity > 0.0 && (p.stage.is_some() || !stages_only)
-        }) {
-            // The effect lost its `update` in an edit the registry hasn't caught up with.
-            let Some(update) = gpu.pipeline_cache.get(&lp.pipeline_key).and_then(|p| p.update.as_ref()) else { continue };
-            let Some(read) = lp.memory_read.as_ref() else { continue };
-            let [x, y, w, h] = lp.update_scissor;
-            if w == 0 || h == 0 {
-                continue;
+        for step in 0..steps {
+            let back = steps - 1 - step;
+            let target = if back % 2 == 0 { mem.front } else { 1 - mem.front };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("memory update"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: mem.view(target),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+                timestamp_writes: span_writes(writes, k + step as usize, count),
+            });
+            for lp in self.layer_passes.iter().filter(|p| {
+                p.memory == Some(m) && p.active && p.opacity > 0.0 && (p.stage.is_some() || !stages_only)
+            }) {
+                // The effect lost its `update` in an edit the registry hasn't caught up with.
+                let Some(update) = gpu.pipeline_cache.get(&lp.pipeline_key).and_then(|p| p.update.as_ref()) else { continue };
+                let Some(read) = lp.memory_read.as_ref() else { continue };
+                let read = if back % 2 == 0 { read } else { &lp.bind_group };
+                let [x, y, w, h] = lp.update_scissor;
+                if w == 0 || h == 0 {
+                    continue;
+                }
+                pass.set_pipeline(update);
+                pass.set_scissor_rect(x, y, w, h);
+                pass.set_bind_group(0, read, &[]);
+                pass.draw(0..3, back..back + 1);
             }
-            pass.set_pipeline(update);
-            pass.set_scissor_rect(x, y, w, h);
-            pass.set_bind_group(0, read, &[]);
-            pass.draw(0..3, 0..1);
         }
+        steps as usize
     }
 
     /// Encode the per-layer composite pass into `encoder`, targeting
@@ -4580,6 +4992,139 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    // ---------- shader-memory Phase 4 (M3): steps + scale ----------
+
+    /// A canvas-layer memory effect with a `"memory"` block (K13).
+    fn shaped_fx(name: &str, update: &str, effect: &str, memory: serde_json::Value) -> serde_json::Value {
+        let mut fx = memory_fx(name, update, effect, serde_json::json!([]));
+        fx["memory"] = memory;
+        fx
+    }
+
+    fn canvas_layer(fx: serde_json::Value) -> SceneFile {
+        memory_scene(serde_json::json!([{ "id": "m", "select": { "canvas": true }, "effect": fx }]))
+    }
+
+    /// K13: `steps` updates run back to back, step n + 1 reading step n's picture (a
+    /// +1 per update lands `steps` per frame, for odd and even step counts alike), and
+    /// `feedback_age()` counts steps: the last update of frame f reads `steps·f − 1`,
+    /// and `effect()` reads that too.
+    #[test]
+    fn steps_run_in_order_and_age_counts_them() {
+        let (dir, pack) = merge_fixture("memory-steps");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let update = "let m = sample_feedback(uv); return vec4<f32>(m.r + 1.0, f32(feedback_age()), 0.0, 0.0);";
+        let effect = "return vec4<f32>(sample_feedback(uv).r / 1000.0, f32(feedback_age()) / 1000.0, 0.0, 0.0);";
+        for steps in [1u32, 2, 3, 4] {
+            let fx = shaped_fx(&format!("steps{steps}"), update, effect, serde_json::json!({ "steps": steps, "scale": 0.5 }));
+            let mut plan = PassPlan::build(&mut gpu, &pack, &canvas_layer(fx), &registry, &dir, Carry::Fresh).unwrap();
+            run_frames(&gpu, &mut plan, &overrides, 0..10); // frame 0: dt 0, then 9 frames
+            // The 10th by hand, keeping its composite (a second render of one tick would
+            // run its steps again).
+            let (audio, sliders) = (AudioFeatures::new(), SliderBank::new());
+            let ctx = FrameContext { elapsed_sec: 10.0 / 60.0, bpm: 120.0, beat_offset: 0.0, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+            plan.tick(&gpu, &ctx, &overrides, true);
+            let composite = render_composite(&gpu, &plan);
+            let want = (10 * steps) as f32;
+            assert_eq!(channel_range(&gpu, &plan, "m", 0), (want, want), "{steps} steps × 10 frames, each reading the last");
+            assert_eq!(channel_range(&gpu, &plan, "m", 1), (want - 1.0, want - 1.0), "{steps} steps: the last update's age");
+            let lit = composite_rgb(&composite, 64, 64);
+            assert!((lit[0] - want / 1000.0).abs() < 1e-3 && (lit[1] - (want - 1.0) / 1000.0).abs() < 1e-3, "{steps}: effect() {lit:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K13: the scale code reaches `memory_meta.w` and `feedback_texel()`: on a
+    /// 128-px canvas a ½-scale memory is 64 texels of 2 px, a ¼ one 32 of 4 px.
+    #[test]
+    fn scale_code_reaches_memory_meta_and_feedback_texel() {
+        let (dir, pack) = merge_fixture("memory-scale");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let update = "let t = feedback_texel(); return vec4<f32>(t.x * 128.0, t.y * 128.0, f32(layer.memory_meta.w), 0.0);";
+        for (scale, size, code) in [(1.0, 128u32, 0.0f32), (0.5, 64, 1.0), (0.25, 32, 2.0)] {
+            let fx = shaped_fx("texel", update, ACC_EFFECT, serde_json::json!({ "scale": scale }));
+            let mut plan = PassPlan::build(&mut gpu, &pack, &canvas_layer(fx), &registry, &dir, Carry::Fresh).unwrap();
+            run_frames(&gpu, &mut plan, &overrides, 0..2);
+            let (w, h, _) = plan.memory_texels(&gpu, "m").unwrap();
+            assert_eq!((w, h), (size, size), "scale {scale}");
+            let px = 1.0 / scale as f32;
+            assert_eq!(channel_range(&gpu, &plan, "m", 0), (px, px), "feedback_texel().x at {scale}");
+            assert_eq!(channel_range(&gpu, &plan, "m", 1), (px, px), "feedback_texel().y at {scale}");
+            assert_eq!(channel_range(&gpu, &plan, "m", 2), (code, code), "memory_meta.w at {scale}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K13: `load_feedback` reads one texel exactly (no filtering), 0 out of range.
+    /// Step 0 seeds each texel with its own index; step 1 reads it back and its right
+    /// neighbour's (the last column's neighbour is out of range).
+    #[test]
+    fn load_feedback_is_exact() {
+        let (dir, pack) = merge_fixture("memory-load");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let update = "let me = vec2<i32>(floor((uv - layer.layer_box.xy) / feedback_texel())); \
+            if (feedback_age() == 0u) { return vec4<f32>(vec2<f32>(me), 0.0, 0.0); } \
+            let own = load_feedback(me); let right = load_feedback(me + vec2<i32>(1, 0)); \
+            return vec4<f32>(own.xy, right.x, select(0.0, 1.0, all(own.xy == vec2<f32>(me))));";
+        let fx = shaped_fx("load", update, ACC_EFFECT, serde_json::json!({ "steps": 2, "scale": 0.5 }));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &canvas_layer(fx), &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 0..2);
+        let (w, h, texels) = plan.memory_texels(&gpu, "m").unwrap();
+        assert_eq!((w, h), (64, 64));
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let t = texels[y * w as usize + x];
+                let right = if x + 1 < w as usize { (x + 1) as f32 } else { 0.0 };
+                assert_eq!(t, [x as f32, y as f32, right, 1.0], "texel ({x}, {y})");
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K9 + K13: a rebuild keeping steps and scale keeps the memory; a change of
+    /// either is a new memory shape and starts at 0.
+    #[test]
+    fn a_memory_shape_change_clears() {
+        let (dir, pack) = merge_fixture("memory-shape");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let scene = |memory: serde_json::Value| canvas_layer(shaped_fx("acc", ACC_UPDATE, ACC_EFFECT, memory));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene(serde_json::json!({ "steps": 2, "scale": 0.5 })), &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 0..16);
+        let kept = channel_range(&gpu, &plan, "m", 0).1;
+        assert!((kept - 0.5).abs() < 2e-3, "2 steps × 15 frames × 1/60: {kept}");
+        plan = PassPlan::build(&mut gpu, &pack, &scene(serde_json::json!({ "steps": 2, "scale": 0.5 })), &registry, &dir, Carry::Replace(&plan)).unwrap();
+        assert!((channel_range(&gpu, &plan, "m", 0).1 - kept).abs() < 1e-6, "same shape: kept");
+        for (k, memory) in [serde_json::json!({ "steps": 3, "scale": 0.5 }), serde_json::json!({ "steps": 3, "scale": 0.25 })].into_iter().enumerate() {
+            plan = PassPlan::build(&mut gpu, &pack, &scene(memory.clone()), &registry, &dir, Carry::Replace(&plan)).unwrap();
+            assert!(plan.memory_texels(&gpu, "m").is_none(), "{memory}: a new shape starts over");
+            let f = 16 + k as u32;
+            run_frames(&gpu, &mut plan, &overrides, f..f + 1);
+            let got = channel_range(&gpu, &plan, "m", 0).1;
+            assert!((got - 3.0 / 60.0).abs() < 1e-3, "{memory}: regrows from 0, {got}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// K4: one scissored update per region, each with its own `LayerParams`, so on a
     /// two-region layer the memory under each region holds that region's own clip
     /// placement (the gradient restarts in each box), and `sample_image` reads in
@@ -4663,6 +5208,281 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    // ---------- shader-memory Phase 4 (P1–P3) ----------
+
+    /// An inline effect with a bake: `prepare` and `effect` bodies, a stable `name`.
+    fn prepare_fx(name: &str, prepare: &str, effect: &str) -> serde_json::Value {
+        serde_json::json!({
+            "inline": true,
+            "name": name,
+            "wgsl": format!(
+                "fn prepare(uv: vec2<f32>) -> vec4<f32> {{ {prepare} }}\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ {effect} }}"
+            ),
+        })
+    }
+
+    /// One engine frame of bakes: a tile (or the mips) of the oldest unfinished bake.
+    fn bake_frame(gpu: &GpuContext) {
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        gpu.bakes.encode_step(gpu, &mut enc, &mut None);
+        gpu.queue.submit(Some(enc.finish()));
+        gpu.bakes.after_submit();
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    fn bake_layer<'p>(plan: &'p PassPlan, layer: &str) -> &'p LayerBake {
+        plan.bakes.iter().find(|b| b.layer_id == layer).expect("a bake")
+    }
+
+    const READ_BAKE: &str = "return sample_prepared(uv, 0.0) * mask;";
+
+    /// P1/P2: the bake covers the layer's box at canvas uv (`sample_prepared` maps into
+    /// it, 0 outside); a new layer draws nothing until its bake lands, and the bake
+    /// takes several one-tile frames; the layer draws once its plan takes it.
+    #[test]
+    fn a_bake_lands_tile_by_tile_and_reads_at_canvas_uv() {
+        let (dir, pack) = merge_fixture("prepare-land");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, true)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        // The bake is its own uv; effect() reads it here and half a canvas up-left (outside the box).
+        let fx = prepare_fx(
+            "uvbake",
+            "return vec4<f32>(uv, 0.25, 1.0);",
+            "return (sample_prepared(uv, 0.0) + vec4<f32>(0.0, 0.0, sample_prepared(uv - vec2<f32>(0.5), 0.0).b, 0.0)) * mask;",
+        );
+        let scene = memory_scene(serde_json::json!([{ "id": "p", "select": { "region": "br" }, "effect": fx }]));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 0..2);
+        assert!(bake_layer(&plan, "p").shown.is_none());
+        assert_eq!(composite_rgb(&render_composite(&gpu, &plan), 96, 96), [0.0; 3], "no bake, no light");
+        let mut frames = 0;
+        while !bake_layer(&plan, "p").want.is_done() {
+            bake_frame(&gpu);
+            frames += 1;
+            assert!(frames < 100, "the bake finishes");
+        }
+        assert!(frames > 2, "a box of ~66×66 px takes several 1024 px tiles plus the mips: {frames}");
+        run_frames(&gpu, &mut plan, &overrides, 2..3);
+        let got = composite_rgb(&render_composite(&gpu, &plan), 96, 96);
+        let want = [96.5 / 128.0, 96.5 / 128.0, 0.25];
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 4e-3), "the bake at canvas uv: {got:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P2: a box wider than a tile bakes in spans of a row (the tile in a scratch
+    /// texture's corner, copied to its column), and the spans land where whole rows
+    /// would: each texel holds its own canvas uv.
+    #[test]
+    fn a_wide_box_bakes_in_row_spans_to_the_right_texels() {
+        let (w, h) = (2048u32, 8u32);
+        let dir = std::env::temp_dir().join(format!("wzrd-prepare-spans-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        image::GrayImage::from_pixel(w, h, image::Luma([255])).save(dir.join("all.png")).unwrap();
+        let pack = serde_json::json!({ "version": 1, "projector_resolution": [w, h], "regions": [{ "id": "all", "mask": "all.png" }] });
+        std::fs::write(dir.join("pack.json"), pack.to_string()).unwrap();
+        let pack = LoadedPack::load(&dir).unwrap();
+        // No GPU timing: every tile is the first size (1024 px), so a 2048-px row is two spans.
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(w, h, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let fx = prepare_fx("uvspans", "return vec4<f32>(uv, 0.25, 1.0);", READ_BAKE);
+        let scene = memory_scene(serde_json::json!([{ "id": "p", "select": { "region": "all" }, "effect": fx }]));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        while !bake_layer(&plan, "p").want.is_done() {
+            bake_frame(&gpu);
+            assert!(bake_layer(&plan, "p").want.tiles() < 100, "the bake finishes");
+        }
+        assert_eq!(bake_layer(&plan, "p").want.tiles(), 2 * h, "two spans a row");
+        run_frames(&gpu, &mut plan, &ParamOverrides::new(), 0..1);
+        let bytes = render_composite(&gpu, &plan);
+        let rg = |x: u32, y: u32| -> [f32; 2] {
+            let at = (y * w * 8 + x * 8) as usize;
+            std::array::from_fn(|c| half::f16::from_le_bytes([bytes[at + c * 2], bytes[at + c * 2 + 1]]).to_f32())
+        };
+        for (x, y) in [(5, 1), (1023, 3), (1024, 3), (2000, 6), (2047, 7)] {
+            let (got, want) = (rg(x, y), [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32]);
+            assert!((got[0] - want[0]).abs() < 2e-3 && (got[1] - want[1]).abs() < 4e-3, "({x},{y}): {got:?} vs {want:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P2: an edit to `effect()` (a new shader, so a new bake key) never blanks the
+    /// layer: the old bake keeps drawing until the new one lands, then swaps. A surface
+    /// change (the wall dials) re-bakes the same way. P3: both legs and a TAKE share
+    /// one bake (no re-bake), and the old one is freed once nothing holds it.
+    #[test]
+    fn an_edit_keeps_the_old_bake_drawing_until_the_new_one_lands() {
+        let (dir, pack) = merge_fixture("prepare-edit");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, true)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let layer = |effect: &str| {
+            memory_scene(serde_json::json!([{
+                "id": "p", "select": { "region": "br" },
+                "effect": prepare_fx("cells", "return vec4<f32>(0.25);", effect)
+            }]))
+        };
+        let mut plan = PassPlan::build(&mut gpu, &pack, &layer(READ_BAKE), &registry, &dir, Carry::Fresh).unwrap();
+        gpu.bakes.finish(&gpu);
+        run_frames(&gpu, &mut plan, &overrides, 0..1);
+        let lit = |gpu: &GpuContext, plan: &PassPlan| composite_rgb(&render_composite(gpu, plan), 96, 96)[0];
+        assert!((lit(&gpu, &plan) - 0.25).abs() < 2e-3);
+
+        // The other leg (a TAKE's rebuild, a pull) shares the very bake.
+        let mirrored = PassPlan::build(&mut gpu, &pack, &layer(READ_BAKE), &registry, &dir, Carry::Mirror(&plan)).unwrap();
+        assert!(Arc::ptr_eq(&bake_layer(&mirrored, "p").want, &bake_layer(&plan, "p").want), "TAKE never re-bakes");
+        assert!(bake_layer(&mirrored, "p").shown.is_some(), "and draws it from its first frame");
+        drop(mirrored);
+        assert_eq!(gpu.bakes.alive(), 1);
+
+        // An effect() edit: a new key, baking; the old bake draws meanwhile (doubled).
+        let next = PassPlan::build(&mut gpu, &pack, &layer("return sample_prepared(uv, 0.0) * 2.0 * mask;"), &registry, &dir, Carry::Replace(&plan)).unwrap();
+        plan = next;
+        assert!(!bake_layer(&plan, "p").want.is_done());
+        assert_eq!(gpu.bakes.alive(), 2, "the old bake, held while the new one bakes");
+        for k in 1..4 {
+            run_frames(&gpu, &mut plan, &overrides, k..k + 1);
+            assert!((lit(&gpu, &plan) - 0.5).abs() < 2e-3, "frame {k}: never blank, {}", lit(&gpu, &plan));
+            bake_frame(&gpu);
+        }
+        gpu.bakes.finish(&gpu);
+        run_frames(&gpu, &mut plan, &overrides, 4..5);
+        assert!((lit(&gpu, &plan) - 0.5).abs() < 2e-3);
+        assert_eq!(gpu.bakes.alive(), 1, "swapped: the old bake is freed");
+
+        // A surface change (the wall dials move `surface_albedo`) re-bakes, old one up.
+        let mut calibration = crate::wall_model::Calibration::default();
+        calibration.albedo_max += 0.5;
+        gpu.set_wall_calibration(&calibration);
+        run_frames(&gpu, &mut plan, &overrides, 5..6);
+        assert!(!bake_layer(&plan, "p").want.is_done() && bake_layer(&plan, "p").shown.is_some());
+        assert!((lit(&gpu, &plan) - 0.5).abs() < 2e-3, "a re-bake never blanks");
+        gpu.bakes.finish(&gpu);
+        run_frames(&gpu, &mut plan, &overrides, 6..7);
+        assert!(Arc::ptr_eq(bake_layer(&plan, "p").shown.as_ref().unwrap(), &bake_layer(&plan, "p").want));
+        assert_eq!(gpu.bakes.alive(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P3's drop rule: 50 edits of a `prepare` (each a new key, some landing before the
+    /// next edit, some not) leave one bake alive and the bakes' GPU bytes where one
+    /// bake puts them.
+    #[test]
+    fn fifty_edits_leave_one_bake_alive() {
+        let (dir, pack) = merge_fixture("prepare-churn");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, true)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let layer = |k: u32| {
+            memory_scene(serde_json::json!([{
+                "id": "p", "select": { "region": "br" },
+                "effect": prepare_fx("cells", &format!("return vec4<f32>({}.0 / 100.0);", k), READ_BAKE)
+            }]))
+        };
+        let mut plan = PassPlan::build(&mut gpu, &pack, &layer(0), &registry, &dir, Carry::Fresh).unwrap();
+        gpu.bakes.finish(&gpu);
+        run_frames(&gpu, &mut plan, &overrides, 0..1);
+        let one = gpu.bakes.gpu_bytes();
+        for k in 1..=50u32 {
+            let next = PassPlan::build(&mut gpu, &pack, &layer(k), &registry, &dir, Carry::Replace(&plan)).unwrap();
+            plan = next;
+            // Every third edit lands before the next one; the others are overtaken.
+            for _ in 0..if k % 3 == 0 { 40 } else { 1 } {
+                bake_frame(&gpu);
+            }
+            run_frames(&gpu, &mut plan, &overrides, k..k + 1);
+            assert!(gpu.bakes.alive() <= 2, "edit {k}: {} bakes alive", gpu.bakes.alive());
+        }
+        gpu.bakes.finish(&gpu);
+        run_frames(&gpu, &mut plan, &overrides, 51..52);
+        assert_eq!(gpu.bakes.alive(), 1);
+        assert_eq!(gpu.bakes.gpu_bytes(), one, "flat GPU memory");
+        let lit = composite_rgb(&render_composite(&gpu, &plan), 96, 96)[0];
+        assert!((lit - 0.5).abs() < 2e-3, "the last edit's bake: {lit}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P2: a bake whose total passes 1 s of GPU is refused, whether the probe priced
+    /// it before a tile ran or its own timed tiles say so; a new layer with a refused
+    /// bake never draws, and says why.
+    #[test]
+    fn a_bake_over_a_second_is_refused() {
+        let (dir, pack) = merge_fixture("prepare-refuse");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, true)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let scene = |prepare: &str| {
+            memory_scene(serde_json::json!([{ "id": "p", "select": { "region": "br" }, "effect": prepare_fx("heavy", prepare, READ_BAKE) }]))
+        };
+        // The probe's price (the engine notes it by pipeline key): 1 ms a pixel.
+        let probed = scene("return vec4<f32>(1.0);");
+        let key = PassPlan::build(&mut gpu, &pack, &probed, &registry, &dir, Carry::Fresh).unwrap().layer_passes[0].pipeline_key.clone();
+        gpu.bakes.note_cost(&key, 1e6);
+        let mut plan = PassPlan::build(&mut gpu, &pack, &probed, &registry, &dir, Carry::Fresh).unwrap();
+        let why = bake_layer(&plan, "p").want.refused().expect("refused before a tile ran");
+        assert!(why.contains("belongs offline"), "{why}");
+        gpu.bakes.finish(&gpu);
+        run_frames(&gpu, &mut plan, &overrides, 0..2);
+        assert_eq!(composite_rgb(&render_composite(&gpu, &plan), 96, 96), [0.0; 3], "never draws");
+        assert_eq!(plan.bake_refusals().len(), 1);
+
+        // Without a probe price, its own timed tiles: small ones (they don't fill the
+        // GPU, so their time per pixel overstates the cost) never refuse; a big one at
+        // 50 µs a pixel projects ~0.2 s on this box, fine; one at 1 ms a pixel refuses.
+        let plan = PassPlan::build(&mut gpu, &pack, &scene("return vec4<f32>(0.5);"), &registry, &dir, Carry::Fresh).unwrap();
+        let bake = &bake_layer(&plan, "p").want;
+        bake.note_tile_ms(1000, 1000.0);
+        assert!(bake.refused().is_none(), "a 1000 px tile proves nothing");
+        bake.note_tile_ms(100_000, 5000.0);
+        bake.note_tile_ms(100_000, 100_000.0);
+        assert!(bake.refused().is_none(), "the best big tile is the cost (noise only adds time)");
+        let plan = PassPlan::build(&mut gpu, &pack, &scene("return vec4<f32>(0.75);"), &registry, &dir, Carry::Fresh).unwrap();
+        let bake = &bake_layer(&plan, "p").want;
+        bake.note_tile_ms(100_000, 100_000.0);
+        assert!(bake.refused().is_some_and(|w| w.contains("1000 ms")), "{:?}", bake.refused());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P2: a new layer's fade-in starts when its bake lands, not while it waits.
+    #[test]
+    fn a_new_layer_fades_in_once_its_bake_lands() {
+        let (dir, pack) = merge_fixture("prepare-fade");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, true)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let empty = memory_scene(serde_json::json!([]));
+        let mut prev = PassPlan::build(&mut gpu, &pack, &empty, &registry, &dir, Carry::Fresh).unwrap();
+        let fx = prepare_fx("cells", "return vec4<f32>(1.0);", READ_BAKE);
+        let scene = memory_scene(serde_json::json!([{ "id": "p", "select": { "region": "br" }, "effect": fx }]));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Replace(&prev)).unwrap();
+        plan.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut prev, ClipFadeSpec { seconds: 0.5, mode: 0 });
+        run_frames(&gpu, &mut plan, &overrides, 0..3);
+        let fade = plan.fades.iter().flatten().next().expect("an entering fade");
+        assert!(fade.enters && fade.started.is_none(), "the fade waits for the bake");
+        gpu.bakes.finish(&gpu);
+        run_frames(&gpu, &mut plan, &overrides, 3..4);
+        assert!(plan.fades.iter().flatten().next().is_some_and(|f| f.started.is_some()), "then starts");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// A layer that doesn't keep a memory renders exactly as before: no memory, no
     /// update pass, the dummy at binding 8 (the byte-identity check of every library
     /// effect against HEAD is the strong form of this, run with `fx_still`).
@@ -4678,6 +5498,296 @@ pub(crate) mod tests {
         let plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
         assert_eq!(plan.memory_layers().count(), 0);
         assert!(gpu.pipeline_cache.values().all(|p| p.update.is_none()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---------- shader-memory Phase 4 (M2): slots ----------
+
+    /// An inline slots effect: `tick` and `effect` bodies (+ an optional `update`), a
+    /// stable `name` (K9's effect identity) and its inputs.
+    fn slots_fx(name: &str, tick: &str, update: Option<&str>, effect: &str, inputs: serde_json::Value) -> serde_json::Value {
+        let update = update.map_or(String::new(), |u| format!("fn update(uv: vec2<f32>) -> vec4<f32> {{ {u} }}\n"));
+        serde_json::json!({
+            "inline": true,
+            "name": name,
+            "wgsl": format!(
+                "fn tick(i: u32) -> vec4<f32> {{ {tick} }}\n{update}fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ {effect} }}"
+            ),
+            "inputs": inputs,
+        })
+    }
+
+    /// Adds 1 to x each tick, keeps its own index in y and the age it read in z, adds
+    /// `dt` in w.
+    const COUNT_TICK: &str = "let s = slot(i); return vec4<f32>(s.x + 1.0, f32(i), f32(slots_age()), s.w + state.dt);";
+    /// Draws slot 0's count / 100 in red, `slots_age()` / 100 in green.
+    const COUNT_EFFECT: &str = "return vec4<f32>(slot(0u).x / 100.0, f32(slots_age()) / 100.0, 0.0, 0.0) * mask;";
+
+    /// Ticks + encodes `plan`'s stages (ticks and updates) for each frame, without a
+    /// composite or a readback: the fast path for long runs.
+    fn tick_frames(gpu: &GpuContext, plan: &mut PassPlan, overrides: &ParamOverrides, frames: std::ops::Range<u32>) {
+        let (audio, sliders) = (AudioFeatures::new(), SliderBank::new());
+        for k in frames {
+            let ctx = FrameContext { elapsed_sec: k as f32 / 60.0, bpm: 120.0, beat_offset: 0.0, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+            plan.tick(gpu, &ctx, overrides, true);
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            plan.encode_stages(gpu, &mut enc, &mut None);
+            gpu.queue.submit(Some(enc.finish()));
+            if k % 500 == 0 {
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+        }
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    /// Slot `i`'s value (x, y, z, w).
+    fn slot_of(gpu: &GpuContext, plan: &PassPlan, layer: &str, i: usize) -> [f32; 4] {
+        plan.slot_values(gpu, layer).expect("slots")[i]
+    }
+
+    /// K12: a tick doing `slot(i) + 1` counts exactly over 10 000 frames (f32, no
+    /// drift), on every one of the 64 slots, each seeing its own index; `slots_age()`
+    /// counts ticks from 0; `effect()` reads this frame's values; a paused clock (`dt`
+    /// 0) ticks nothing.
+    #[test]
+    fn slots_count_exactly_over_ten_thousand_frames() {
+        let (dir, pack) = merge_fixture("slots-count");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let fx = slots_fx("count", COUNT_TICK, None, COUNT_EFFECT, serde_json::json!([]));
+        let scene = memory_scene(serde_json::json!([{ "id": "s", "select": { "region": "br" }, "effect": fx }]));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        assert_eq!(plan.slot_layers().collect::<Vec<_>>(), ["s"]);
+        assert_eq!(plan.memory_layers().count(), 0, "slots alone keep no memory");
+
+        run_frames(&gpu, &mut plan, &overrides, 0..30); // frame 0: dt 0, then 29 ticks
+        // The 30th by hand, keeping its composite (a second render of one tick would
+        // tick again).
+        let (audio, sliders) = (AudioFeatures::new(), SliderBank::new());
+        let ctx = FrameContext { elapsed_sec: 30.0 / 60.0, bpm: 120.0, beat_offset: 0.0, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+        plan.tick(&gpu, &ctx, &overrides, true);
+        let lit = composite_rgb(&render_composite(&gpu, &plan), 96, 96);
+        assert!((lit[0] - 0.30).abs() < 1e-3 && (lit[1] - 0.29).abs() < 1e-3, "effect() reads this frame's: {lit:?}");
+
+        tick_frames(&gpu, &mut plan, &overrides, 31..10_001);
+        let values = plan.slot_values(&gpu, "s").unwrap();
+        assert_eq!(values.len(), 64);
+        for (i, v) in values.iter().enumerate() {
+            assert_eq!([v[0], v[1], v[2]], [10_000.0, i as f32, 9_999.0], "slot {i}");
+        }
+        assert!((values[0][3] - 10_000.0 / 60.0).abs() < 0.05, "dt sums: {}", values[0][3]);
+
+        let before = plan.slot_values(&gpu, "s").unwrap();
+        for _ in 0..30 {
+            run_frames(&gpu, &mut plan, &overrides, 10_000..10_001); // the clock holds: dt 0
+        }
+        assert_eq!(plan.slot_values(&gpu, "s").unwrap(), before, "paused slots hold");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K12 + K9: a same-leg rebuild keeping layer id + effect name keeps the slots
+    /// (a dial, a clip, even a new target: slots have no box); a layer that doesn't
+    /// draw ticks nothing (opacity 0, mute); Clear and a new effect name start them at
+    /// 0; `Carry::Mirror` never shares them.
+    #[test]
+    fn slots_survive_dials_and_clips_and_clear_on_effect_change() {
+        let (dir, pack) = merge_fixture("slots-k9");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255])).save(dir.join("white.png")).unwrap();
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let inputs = serde_json::json!([{ "name": "gain", "type": "float", "default": 1.0 }, { "name": "image", "type": "image" }]);
+        let layer = |name: &str, region: &str, gain: f32, clip: &str| {
+            memory_scene(serde_json::json!([{
+                "id": "s", "select": { "region": region },
+                "effect": slots_fx(name, COUNT_TICK, None, COUNT_EFFECT, inputs.clone()),
+                "params": { "gain": gain, "image": { "clip": clip } }
+            }]))
+        };
+        let mut plan = PassPlan::build(&mut gpu, &pack, &layer("count", "br", 1.0, "gradient.png"), &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 0..13);
+        assert_eq!(slot_of(&gpu, &plan, "s", 5)[0], 12.0);
+        for (what, scene) in [
+            ("a dial", layer("count", "br", 0.3, "gradient.png")),
+            ("a clip", layer("count", "br", 0.3, "white.png")),
+            ("a new target", layer("count", "tl", 0.3, "white.png")),
+        ] {
+            plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Replace(&plan)).unwrap();
+            assert_eq!(slot_of(&gpu, &plan, "s", 5)[0], 12.0, "{what} keeps the slots");
+        }
+        overrides.set("s", LAYER_OPACITY, 0.0);
+        run_frames(&gpu, &mut plan, &overrides, 13..20);
+        overrides.set("s", LAYER_OPACITY, 1.0);
+        overrides.set("s", LAYER_MUTE, 1.0);
+        run_frames(&gpu, &mut plan, &overrides, 20..30);
+        overrides.clear("s", LAYER_MUTE);
+        assert_eq!(slot_of(&gpu, &plan, "s", 5)[0], 12.0, "a layer that doesn't draw ticks nothing");
+        run_frames(&gpu, &mut plan, &overrides, 30..36);
+        assert_eq!(slot_of(&gpu, &plan, "s", 5)[..3], [18.0, 5.0, 17.0], "and resumes where it waited");
+
+        let mirrored = PassPlan::build(&mut gpu, &pack, &layer("count", "tl", 0.3, "white.png"), &registry, &dir, Carry::Mirror(&plan)).unwrap();
+        assert_eq!(slot_of(&gpu, &mirrored, "s", 5)[0], 0.0, "the other leg never shares slots");
+
+        assert!(plan.clear_memory("s") && !plan.clear_memory("nope"), "Clear reaches a slots-only layer");
+        run_frames(&gpu, &mut plan, &overrides, 36..37);
+        assert_eq!(slot_of(&gpu, &plan, "s", 5)[..3], [1.0, 5.0, 0.0], "Clear: counts from 0, slots_age restarts");
+
+        plan = PassPlan::build(&mut gpu, &pack, &layer("other", "tl", 0.3, "white.png"), &registry, &dir, Carry::Replace(&plan)).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 37..38);
+        assert_eq!(slot_of(&gpu, &plan, "s", 5)[..3], [1.0, 5.0, 0.0], "a new effect name starts at 0");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K10 for slots, unchanged: when a TAKE's ramp starts, design's slots copy live's
+    /// for the same layer + effect, and start at 0 for a layer or effect live lacks.
+    #[test]
+    fn take_keeps_lives_slots_for_the_same_effect_and_starts_new_ones_at_zero() {
+        let (dir, pack) = merge_fixture("slots-take");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, true, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let inputs = serde_json::json!([{ "name": "gain", "type": "float", "default": 1.0 }]);
+        let layers = |name: &str, gain: f32, extra: bool| {
+            let mut l = vec![serde_json::json!({
+                "id": "s", "select": { "region": "br" },
+                "effect": slots_fx(name, COUNT_TICK, None, COUNT_EFFECT, inputs.clone()), "params": { "gain": gain }
+            })];
+            if extra {
+                l.push(serde_json::json!({ "id": "n", "select": { "region": "tl" }, "effect": slots_fx("count", COUNT_TICK, None, COUNT_EFFECT, inputs.clone()) }));
+            }
+            memory_scene(serde_json::Value::Array(l))
+        };
+        let mut live = PassPlan::build(&mut gpu, &pack, &layers("count", 1.0, false), &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut live, &overrides, 0..31);
+
+        // Design was edited a while ago and ticked on its own.
+        let mut design = PassPlan::build(&mut gpu, &pack, &layers("count", 0.5, true), &registry, &dir, Carry::Mirror(&live)).unwrap();
+        run_frames(&gpu, &mut design, &overrides, 0..7);
+        design.seed_memory_from(&gpu, &live);
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        assert_eq!(slot_of(&gpu, &design, "s", 0)[0], 30.0, "a dial tweak keeps live's");
+        run_frames(&gpu, &mut design, &overrides, 7..8);
+        assert_eq!(slot_of(&gpu, &design, "s", 0)[..3], [31.0, 0.0, 30.0], "and carries on, age included");
+        assert_eq!(slot_of(&gpu, &design, "n", 0)[..3], [1.0, 0.0, 0.0], "a layer new to live starts at 0");
+
+        let mut other = PassPlan::build(&mut gpu, &pack, &layers("swirl", 1.0, false), &registry, &dir, Carry::Mirror(&live)).unwrap();
+        run_frames(&gpu, &mut other, &overrides, 0..10);
+        other.seed_memory_from(&gpu, &live);
+        run_frames(&gpu, &mut other, &overrides, 10..11);
+        assert_eq!(slot_of(&gpu, &other, "s", 0)[0], 1.0, "a changed effect name starts at 0");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K12 order: tick → update(s) → effect. The tick runs once a frame however many
+    /// steps the memory takes (M3), inside it `sample_feedback` is last frame's memory,
+    /// and every update step reads this frame's slots. It runs with the LayerParams of
+    /// the layer's first region (`region_index` 0 of `region_count`).
+    #[test]
+    fn a_tick_runs_once_a_frame_before_the_updates() {
+        let (dir, pack) = merge_fixture("slots-order");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let tick = "let s = slot(i); return vec4<f32>(s.x + 1.0, sample_feedback(vec2<f32>(0.5)).g, f32(region_index()), f32(region_count()));";
+        let update = "let m = sample_feedback(uv); return vec4<f32>(slot(0u).x, m.g + 1.0, 0.0, 0.0);";
+        for steps in [1u32, 2] {
+            let mut fx = slots_fx(&format!("order{steps}"), tick, Some(update), "return vec4<f32>(0.0);", serde_json::json!([]));
+            fx["memory"] = serde_json::json!({ "steps": steps, "scale": 0.5 });
+            let scene = memory_scene(serde_json::json!([{ "id": "m", "select": { "group": "whole" }, "effect": fx }]));
+            let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+            run_frames(&gpu, &mut plan, &overrides, 0..11); // 10 frames that tick
+            let s = slot_of(&gpu, &plan, "m", 0);
+            let n = 10.0;
+            assert_eq!(s[0], n, "{steps} steps: one tick a frame");
+            assert_eq!(s[1], (n - 1.0) * steps as f32, "{steps} steps: tick reads last frame's memory");
+            assert_eq!([s[2], s[3]], [0.0, 2.0], "the first region's LayerParams");
+            // Every region's update wrote this frame's count (texels no region covers stay 0).
+            assert_eq!(channel_range(&gpu, &plan, "m", 0).1, n, "{steps} steps: updates read this frame's slots");
+            assert_eq!(channel_range(&gpu, &plan, "m", 1).1, n * steps as f32);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// K12's sanitizer: a tick returning NaN or Inf leaves 0; a runaway value stops at
+    /// ±1e30 (not K6's ±65 000: counters and pixel positions must pass that).
+    #[test]
+    fn a_nan_tick_leaves_zero_and_big_values_pass() {
+        let (dir, pack) = merge_fixture("slots-nan");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let overrides = ParamOverrides::new();
+        let bad = "let z = state.dt * 0.0; return vec4<f32>(z / z, 1.0 / z, 1.0e35 * (state.dt + 1.0), 100000.0);";
+        let fx = slots_fx("nan", bad, None, "return vec4<f32>(0.0);", serde_json::json!([]));
+        let scene = memory_scene(serde_json::json!([{ "id": "s", "select": { "region": "br" }, "effect": fx }]));
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        run_frames(&gpu, &mut plan, &overrides, 0..3);
+        assert_eq!(slot_of(&gpu, &plan, "s", 7), [0.0, 0.0, 1.0e30, 100_000.0]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The probe prices a slots effect with its tick (and its updates): a slots +
+    /// memory effect probes to a verdict without a wgpu validation error.
+    #[test]
+    fn the_probe_runs_a_tick() {
+        let (dir, pack) = merge_fixture("slots-probe");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let tick = "return slot(i) + vec4<f32>(state.dt);";
+        let update = "return sample_feedback(uv) * 0.5 + slot(0u);";
+        let fx = slots_fx("probed", tick, Some(update), "return sample_feedback(uv) * slot(1u).x * mask;", serde_json::json!([]));
+        let scene = memory_scene(serde_json::json!([{ "id": "p", "select": { "region": "br" }, "effect": fx }]));
+        let plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        let key = plan.layer_passes[0].pipeline_key.clone();
+        assert!(gpu.pipeline_cache.get(&key).is_some_and(|p| p.tick.is_some() && p.update.is_some()));
+        let identity = plan.layer_passes[0].identity;
+        let spec = crate::probe::ProbeItemSpec {
+            key: key.clone(),
+            cache_key: key,
+            label: "probed".into(),
+            layer_params: LayerParamsGpu::build(0, 0, &identity, &[], &[]),
+            memory: MemoryShape::ONE,
+            thumbnail: true,
+        };
+        let mut session = crate::probe::ProbeSession::new(&gpu, 128, 128, vec![spec], false, 0.1);
+        while !session.step(&gpu, None, std::time::Duration::from_millis(50)) {}
+        let result = session.finalize(Some(0.1), &crate::probe::ProbeThresholds::new());
+        assert_eq!(result.verdicts.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A layer without `tick` keeps no slots and binds the 1×1 dummy (bit-identity of
+    /// every library effect against HEAD is the strong form, run with `fx_still`).
+    #[test]
+    fn a_plain_effect_keeps_no_slots() {
+        let (dir, pack) = merge_fixture("slots-none");
+        let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let registry = EffectRegistry::new(None);
+        let scene = memory_scene(serde_json::json!([{ "id": "p", "select": { "region": "br" }, "effect": inline_fx("return vec4<f32>(mask);", false) }]));
+        let plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        assert_eq!(plan.slot_layers().count(), 0);
+        assert!(gpu.pipeline_cache.values().all(|p| p.tick.is_none()));
         std::fs::remove_dir_all(&dir).ok();
     }
 

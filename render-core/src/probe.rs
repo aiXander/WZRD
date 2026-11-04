@@ -73,6 +73,13 @@ pub const PROBE_NULL_KEY: &str = "__wzrd_probe_null";
 pub const PROBE_NULL_WGSL: &str =
     "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(0.0); }";
 
+/// [`PROBE_NULL_WGSL`] with its one parse, shared by the shadow and real compiles.
+pub fn probe_null_source() -> std::sync::Arc<crate::gpu::EffectSource> {
+    static SOURCE: std::sync::LazyLock<std::sync::Arc<crate::gpu::EffectSource>> =
+        std::sync::LazyLock::new(|| crate::gpu::EffectSource::new(PROBE_NULL_WGSL));
+    SOURCE.clone()
+}
+
 /// Frames rendered per probed pipeline / per calibration run. The first
 /// `PROBE_WARMUP` are discarded (pipeline warmup, first-use residency).
 const PROBE_FRAMES: u32 = 60;
@@ -226,6 +233,17 @@ pub struct KeyVerdict {
     pub band: String,
     /// 160-px JPEG of the probe target's last frame, base64.
     pub thumbnail_b64: Option<String>,
+    /// shader-memory P2, for an effect with `fn prepare`: its bake over the whole canvas
+    /// at full resolution, in GPU ms (predicted from tiles at half resolution), and the
+    /// frames the engine spreads it over (one ≤ 2 ms tile per frame). A layer's bake
+    /// covers its box, so it is usually cheaper. Over 1 s it is refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepare_ms: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepare_tiles: Option<u32>,
+    /// The same as a cost per full-resolution pixel (ns), for the engine's tiler.
+    #[serde(skip)]
+    pub prepare_ns_per_px: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -252,6 +270,9 @@ pub struct ProbeItemSpec {
     pub cache_key: String,
     pub label: String,
     pub layer_params: LayerParamsGpu,
+    /// shader-memory K13: a memory effect's steps and scale (its descriptor's), so
+    /// the probe prices every step at its size.
+    pub memory: crate::effects::MemoryShape,
     /// Read back a JPEG for the verdict (a blocking readback; the background
     /// warm-up has no reader for it, so it skips the cost).
     pub thumbnail: bool,
@@ -274,6 +295,12 @@ struct ProbeItem {
     /// draw, before the effect: `(bind group reading the other texture, target)` per
     /// texture, ping-ponged.
     memory: Option<ProbeMemory>,
+    /// shader-memory K12: an effect with `tick` is priced with it, once per draw
+    /// before its updates (64 fragments: a fixed cost).
+    slots: Option<crate::memory::Slots>,
+    /// shader-memory P2: its `fn prepare` priced in growing tiles once its frames are
+    /// done (`None` without one).
+    prepare: Option<ProbePrepare>,
     /// Kept alive for the bind group.
     _layer_buffer: wgpu::Buffer,
     p95_ms: Option<f32>,
@@ -349,6 +376,7 @@ impl ProbeSession {
                     cache_key: PROBE_NULL_KEY.to_string(),
                     label: "calibration".to_string(),
                     thumbnail: false,
+                    memory: crate::effects::MemoryShape::ONE,
                     layer_params: LayerParamsGpu::build(
                         0,
                         0,
@@ -393,9 +421,15 @@ impl ProbeSession {
         let mut layer_params = spec.layer_params;
         layer_params.sdf = [0.0, 1.0, 1.0, 0.0];
         let has_update = gpu.pipeline_cache.get(&spec.cache_key).is_some_and(|p| p.update.is_some());
+        let has_prepare = gpu.pipeline_cache.get(&spec.cache_key).is_some_and(|p| p.prepare.is_some());
         if has_update {
             // Past the first update, so an effect that seeds at age 0 is priced running.
-            layer_params = layer_params.with_memory([0.0, 0.0, 1.0, 1.0], PROBE_WARMUP, false);
+            layer_params = layer_params.with_memory([0.0, 0.0, 1.0, 1.0], PROBE_WARMUP, false, spec.memory.scale_code);
+        }
+        let has_tick = gpu.pipeline_cache.get(&spec.cache_key).is_some_and(|p| p.tick.is_some());
+        if has_tick {
+            // Past the first tick too (K12).
+            layer_params = layer_params.with_slots(PROBE_WARMUP);
         }
         let layer_buffer = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(&format!("probe layer params [{}]", spec.label)),
@@ -403,8 +437,12 @@ impl ProbeSession {
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let (probe_w, probe_h) = ((gpu.composite_width / 2).max(1), (gpu.composite_height / 2).max(1));
+        let slots = has_tick.then(|| crate::memory::Slots::new(gpu, &spec.label));
+        let slots_view = slots.as_ref().map(|s| s.view(0));
         let memory = has_update.then(|| {
-            let pair = crate::memory::Memory::new(gpu, (probe_w, probe_h), &spec.label);
+            // K13: the pair at the effect's scale, `steps` updates per draw.
+            let div = spec.memory.divisor();
+            let pair = crate::memory::Memory::new(gpu, (probe_w.div_ceil(div), probe_h.div_ceil(div)), &spec.label);
             let read = |k: usize| {
                 crate::gpu::layer_bind_group(
                     gpu,
@@ -413,10 +451,10 @@ impl ProbeSession {
                     layer_buffer.as_entire_buffer_binding(),
                     None,
                     None,
-                    Some(pair.view(k)),
+                    crate::gpu::PassTextures { feedback: Some(pair.view(k)), slots: slots_view, ..Default::default() },
                 )
             };
-            ProbeMemory { reads: [read(0), read(1)], pair }
+            ProbeMemory { reads: [read(0), read(1)], pair, steps: spec.memory.steps.max(1) }
         });
         let bind_group = crate::gpu::layer_bind_group(
             gpu,
@@ -425,7 +463,7 @@ impl ProbeSession {
             layer_buffer.as_entire_buffer_binding(),
             None,
             None,
-            memory.as_ref().map(|m| m.pair.view(0)),
+            crate::gpu::PassTextures { feedback: memory.as_ref().map(|m| m.pair.view(0)), slots: slots_view, ..Default::default() },
         );
         ProbeItem {
             key: spec.key,
@@ -443,6 +481,8 @@ impl ProbeSession {
             samples: Vec::with_capacity(PROBE_FRAMES as usize),
             bind_group,
             memory,
+            slots,
+            prepare: has_prepare.then_some(ProbePrepare { tile_px: PREPARE_FIRST_PX, best_ns: None, samples: 0 }),
             _layer_buffer: layer_buffer,
             p95_ms: None,
             thumbnail_b64: None,
@@ -478,26 +518,50 @@ impl ProbeSession {
                 return true;
             };
             if item.frames_done >= item.frames_total {
-                item.p95_ms = Some(p95(&item.samples));
-                if item.calibration {
-                    self.floor_ms = item.p95_ms.unwrap_or(self.floor_ms);
+                if item.p95_ms.is_none() {
+                    item.p95_ms = Some(p95(&item.samples));
+                    if item.calibration {
+                        self.floor_ms = item.p95_ms.unwrap_or(self.floor_ms);
+                    }
+                    if item.thumbnail {
+                        // The pipeline blends additively, so a batched frame is
+                        // `draws`× too bright: re-render one draw for the picture.
+                        if item.draws > 1 {
+                            if let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) {
+                                draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, item.memory.as_ref(), item.slots.as_ref(), 1, None);
+                            }
+                        }
+                        item.thumbnail_b64 = read_thumbnail(
+                            gpu,
+                            &self.target_texture,
+                            self.probe_w,
+                            self.probe_h,
+                        );
+                    }
                 }
-                if item.thumbnail {
-                    // The pipeline blends additively, so a batched frame is
-                    // `draws`× too bright: re-render one draw for the picture.
-                    if item.draws > 1 {
-                        if let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) {
-                            draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, item.memory.as_ref(), 1, None);
+                // shader-memory P2: then its bake, one timed tile per iteration.
+                let pipeline = gpu.pipeline_cache.get(&item.cache_key).and_then(|p| p.prepare.as_ref());
+                match (item.prepare.as_mut().filter(|p| p.samples < PREPARE_SAMPLES), pipeline) {
+                    (Some(prep), Some(pipeline)) => {
+                        let rows = ((prep.tile_px / self.probe_w as u64) as u32).clamp(1, self.probe_h);
+                        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+                        let t0 = Instant::now();
+                        // GPU time where the adapter has timestamps (no floor to take off).
+                        let (ms, floor) = match draw_prepare(gpu, &self.target_view, pipeline, &item.bind_group, [self.probe_w, rows]) {
+                            Some(gpu_ms) => (gpu_ms, 0.0),
+                            None => (t0.elapsed().as_secs_f64() * 1000.0, self.floor_ms as f64),
+                        };
+                        if ms < floor + PREPARE_READABLE_MS && rows < self.probe_h {
+                            // Too small to read above the frame's fixed floor: four times the pixels.
+                            prep.tile_px *= 4;
+                        } else {
+                            let ns = (ms - floor).max(0.0) * 1e6 / (rows as f64 * self.probe_w as f64);
+                            prep.best_ns = Some(prep.best_ns.map_or(ns, |b| b.min(ns)));
+                            prep.samples += 1;
                         }
                     }
-                    item.thumbnail_b64 = read_thumbnail(
-                        gpu,
-                        &self.target_texture,
-                        self.probe_w,
-                        self.probe_h,
-                    );
+                    _ => self.current += 1,
                 }
-                self.current += 1;
                 continue;
             }
             let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) else {
@@ -528,7 +592,7 @@ impl ProbeSession {
             let writes = timer
                 .as_deref_mut()
                 .and_then(|t| t.writes(crate::perf::GpuPass::Probe));
-            draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, item.memory.as_ref(), item.draws, writes);
+            draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, item.memory.as_ref(), item.slots.as_ref(), item.draws, writes);
             let elapsed = t0.elapsed();
             if item.frames_done >= PROBE_WARMUP {
                 item.samples.push(elapsed.as_secs_f32() * 1000.0);
@@ -570,12 +634,22 @@ impl ProbeSession {
                 predicted,
                 band.as_str()
             );
+            // Cost per pixel doesn't change with resolution: the full canvas has `ratio`×
+            // the probe's pixels.
+            let prepare_ns = item.prepare.as_ref().and_then(|p| p.best_ns);
+            let prepare_ms = prepare_ns.map(|ns| (ns * self.probe_w as f64 * self.probe_h as f64 * self.ratio as f64 / 1e6) as f32);
+            if let Some(ms) = prepare_ms {
+                log::info!("probe [{}]: prepare ≈ {ms:.1} ms over the full canvas", item.label);
+            }
             verdicts.push(KeyVerdict {
                 key: item.key,
                 label: item.label,
                 predicted_p95_ms: predicted,
                 band: band.as_str().to_string(),
                 thumbnail_b64: item.thumbnail_b64,
+                prepare_ms,
+                prepare_tiles: prepare_ms.map(|ms| (ms as f64 / crate::prepare::TILE_TARGET_MS).ceil().max(1.0) as u32),
+                prepare_ns_per_px: prepare_ns,
             });
         }
         SessionResult {
@@ -651,12 +725,59 @@ fn predict(overhead_ms: f32, measured_ms: f32, draws: u32, ratio: f32) -> f32 {
     overhead_ms + (measured_ms - overhead_ms).max(0.0) / draws.max(1) as f32 * ratio
 }
 
+/// shader-memory P2: a `prepare` is priced on growing tiles from this many pixels (at
+/// half resolution), ×4 until a tile reads [`PREPARE_READABLE_MS`] of GPU time (wall
+/// clock above the frame's floor without timestamp queries) or covers the probe canvas,
+/// then the best of [`PREPARE_SAMPLES`] tiles.
+/// Even a refused-heavy bake costs the live output a few ms per probe step.
+const PREPARE_FIRST_PX: u64 = 256;
+const PREPARE_READABLE_MS: f64 = 1.0;
+const PREPARE_SAMPLES: u32 = 3;
+
+/// A probed item's `fn prepare`: the tile size it reached and the best cost per pixel.
+struct ProbePrepare {
+    tile_px: u64,
+    best_ns: Option<f64>,
+    samples: u32,
+}
+
+/// One timed tile of a bake: `[w, rows]` from the top of the probe target.
+fn draw_prepare(
+    gpu: &GpuContext,
+    target: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    bind_group: &wgpu::BindGroup,
+    [w, rows]: [u32; 2],
+) -> Option<f64> {
+    crate::prepare::timed_pass_blocking(gpu, "probe prepare encoder", |encoder, timestamp_writes| {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("probe prepare tile"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+            timestamp_writes,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_scissor_rect(0, 0, w, rows);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    })
+}
+
 /// Submit one probe frame of `draws` fullscreen draws (cleared first).
 /// A probe item's memory: the texture pair and, per texture, the bind group that
 /// reads the *other* one (what an update renders through).
 struct ProbeMemory {
     pair: crate::memory::Memory,
     reads: [wgpu::BindGroup; 2],
+    /// Updates per draw (K13's steps).
+    steps: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -666,6 +787,7 @@ fn draw_frame(
     pipeline: &crate::gpu::EffectPipeline,
     bind_group: &wgpu::BindGroup,
     memory: Option<&ProbeMemory>,
+    slots: Option<&crate::memory::Slots>,
     draws: u32,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) {
@@ -674,10 +796,17 @@ fn draw_frame(
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("probe frame encoder"),
         });
-    // One full-canvas update per draw, ping-ponging (the effect then reads texture 0,
-    // whichever frame wrote it last: cost, not content, is the point).
+    // K12: one tick per draw, before the updates, as a frame runs it.
+    if let (Some(slots), Some(tick)) = (slots, pipeline.tick.as_ref()) {
+        for _ in 0..draws {
+            // The bind group reads texture 0; cost, not content, is the point.
+            slots.encode_tick(&mut encoder, 1, tick, bind_group, None);
+        }
+    }
+    // `steps` full-canvas updates per draw (K13), ping-ponging (the effect then reads
+    // texture 0, whichever frame wrote it last: cost, not content, is the point).
     if let (Some(m), Some(update)) = (memory, pipeline.update.as_ref()) {
-        for d in 0..draws {
+        for d in 0..draws * m.steps {
             let k = (d % 2) as usize;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("probe memory update"),

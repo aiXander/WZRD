@@ -17,15 +17,18 @@ against the source's: under 1 calms a flickery clip; includes real motion).
 Stills miss what matters most on generated footage: boil, flicker, anything animated. `--root DIR`
 reads effects from DIR before library/effects (a work-in-progress folder).
 `--show projects/<show>` (or `--pack <dir>`) gives the surface reads that show's wall, as in fx_still.py;
-`--depth <png>` binds only a depth map.
+`--depth <png>` binds only a depth map. An effect with `fn prepare` (shader-memory P1) is baked
+once on that surface before the first frame, as in fx_still.py.
 
 Memory (shader-memory K1, K2, K11) is automatic: an effect whose body defines `fn update(uv)` runs
 the engine's order every frame, `update` into a canvas-sized ping-pong memory (reading last frame's
 with `sample_feedback`) at `state.dt` = 1/fps (clamped to 1/15 s, as the engine does), then
-`effect()` reading the memory just written. The memory starts at 0 on the first frame of the clip,
+`effect()` reading the memory just written (a descriptor's `"memory": {"steps", "scale"}` runs
+as the engine does, see fx_still.py). The memory starts at 0 on the first frame of the clip,
 so the film shows the effect growing from empty, as after a TAKE. `--feedback` is kept for old
 command lines and does nothing (it warns when the effect has no `update`); the old emulation (the
 effect's own previous output at binding 8) is gone. The floor check clears the memory first.
+Slots (`fn tick(i)`, K12) run the same way: one tick a frame before the updates, from 0.
 
     uv run scripts/fx_video.py lightTrails --clip clip.mp4 --fps 30 --dur 8   # a memory effect
 """
@@ -63,11 +66,13 @@ class VidRenderer(fx_still.Renderer):
     def load(self, dirpath: Path):
         self.pipe = self.make_pipeline((dirpath / "shader.wgsl").read_text())
         self.desc = json.loads((dirpath / "descriptor.json").read_text())
-        self.memory_clear()
+        self.memory_clear(self.desc)
+        self.use_bake(self.pipe)  # an effect with `fn prepare`: baked once on this surface (P1)
 
     @property
     def has_memory(self) -> bool:
-        return self.pipe.update is not None
+        """A memory (`fn update`) or slots (`fn tick`, K12): frame by frame from 0."""
+        return self.pipe.keeps_state
 
     def upload(self, rgba: np.ndarray):
         h, w = rgba.shape[:2]
@@ -185,10 +190,13 @@ def main():
     sh.save(a.out / f"{stem}_sheet.jpg", quality=87)
     # floor: an all-black frame
     r.upload(np.zeros((64, 64, 4), np.uint8) + np.array([0, 0, 0, 255], np.uint8))
-    r.memory_clear()  # the trail of the film isn't the floor
+    r.memory_clear(r.desc)  # the trail of the film isn't the floor
     floor = float(fx_still.encode(r.frame(ov, 3.0)).max())
     boil = np.mean(boil_e) / max(np.mean(boil_s), 1e-5) if boil_e else 0
-    mem = f"  memory: {len(frames)} updates at dt {min(r.dt, fx_still.MEMORY_DT_MAX):.4f}" if r.has_memory else ""
+    steps = " + ".join(([f"{r.mem_steps} update(s)"] if r.pipe.update is not None else [])
+                       + (["1 tick"] if r.pipe.tick is not None else []))
+    mem = (f"  memory: {len(frames)} frames × {steps} at dt {min(r.dt, fx_still.MEMORY_DT_MAX):.4f}"
+           if r.has_memory else "")
     print(f"{stem}: lit {np.mean(lits):.1f}%  floor {floor:.3f}  boil {boil:.2f}{mem}  "
           f"(harness ms/frame {np.median(ms):.1f})  -> {a.out / (stem + '_sheet.jpg')}")
 
