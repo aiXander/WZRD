@@ -321,10 +321,8 @@ kept because Phase 4 cites them:
   own `create_shader_module`. The bundle stats and SDF requests are noise (< 2 %). Why it
   matters: in the app the render thread serves RPC, so a 5.5 ms edit eats a third of a
   frame while an agent live-codes.
-- [ ] **On screen:** `grainLight` + the ported `surfaceWarp` at 60 fps under the flash cap.
-  AFK runbook block B16 ([afk-test-session.md](afk-test-session.md)). Since the
-  whole-level blur, `grainLight`'s 1.5 px "fine" flow read lands on a 2 px level: judge
-  its lines there.
+- [x] **On screen** (`grainLight` + ported `surfaceWarp`, 60 fps, flash cap): confirmed by
+  Xander in the real app, 2026-11-04.
 - [ ] **SDF slots are never freed** (`surface.rs`, `sdf_slots`). Every distinct shape an
   engine ever requested keeps its atlas slice. Past 256, new shapes stay unlanded, and
   `region_sdf` reads +1 ("deep inside") with only a log warning. At 1376×768 that is
@@ -362,10 +360,9 @@ Done — see [render-engine.md](../reference/render-engine.md) §2.4 "Surface re
 ## Phase 2 — Wall gate + integrated dials (W1 + D1): landed
 
 **Open:**
-- [ ] **On screen:** the `@wall` fader in the real shell, `@wall` 1 on the output window, five
-  layers at `@wall` 1 at 60 fps, a ridden `speed` at 60 fps. AFK runbook block B17
-  ([afk-test-session.md](afk-test-session.md)). Then judge `@wall` on a real wall: the
-  thresholds were tuned on photos.
+- [x] **On screen** (`@wall` fader, `@wall` 1 at 60 fps, a ridden `speed`): confirmed by Xander
+  in the real app, 2026-11-04.
+- [ ] Judge `@wall` on a real wall at the next venue: the thresholds were tuned on photos.
 
 **Gate results:** `@wall` 0 byte-identical to before on all 46 library effects (bare and with
 `fey`'s surface; `fx_still` vs the HEAD shaders). `@wall` 1 judged on `fey` + `kasbah_test2`:
@@ -394,11 +391,10 @@ Done — see [render-engine.md](../reference/render-engine.md) §2.4.
 ## Phase 3 — Memory (M1 + M1b + M1c): landed
 
 **Open:**
-- [ ] **On screen** (AFK runbook block B18, [afk-test-session.md](afk-test-session.md)): the
-  three effects through `fx_gate.py run` (60 fps, flash cap), Clear in both rooms, a TAKE of
-  a dial tweak keeping the trails, headless `--still` against the app's frame. Then delete
-  `library/prototypes/lightTrails/` (superseded by the library one). Judge `inkBleed` on a
-  real wall: on photos its grain-following is subtle.
+- [x] **On screen** (the three effects, Clear in both rooms, a TAKE keeping the trails):
+  confirmed by Xander in the real app, 2026-11-04; `library/prototypes/lightTrails/`
+  deleted (superseded). K10's TAKE rule holds, so M2 slots copy it unchanged.
+- [ ] Judge `inkBleed` on a real wall (on photos its grain-following is subtle).
 - [x] **Re-baselined on a quiet GPU** (2026-11-04): `gpu.memory` 0.60 ms (`memory-trails`),
   0.44 ms (`memory-canvas`), `gpu.stages` 0.09 ms (`stage-source`). The earlier "busy"
   refusals were the gate reading its own previous bench (fixed: `perf_gate.py`
@@ -448,11 +444,10 @@ P0 lands first; then P1, M2 and M3 are independent and run as parallel lanes.
 
 ### Start conditions (Xander, 2026-11-04)
 
-- Phase 3 committed; memory benches re-baselined (done, see Phase 3).
-- **The on-screen checks (AFK blocks B16–B18) do not gate Phase 4**; they trail it, but run
-  before any memory effect goes on a gig. If B18 finds the TAKE rule (K10) wrong, M2 slots
-  change with it.
-- K10 accepted as built; P3 gains the drop-when-unused rule.
+All met: Phase 3 committed (`1235b90`), memory benches re-baselined, Phases 1–3 confirmed
+on screen by Xander, K10 accepted as built (slots copy it), P3 gains the drop-when-unused
+rule. Not in Phase 4's scope: the film's pacing (Phase 3 open list, awaiting Xander) and
+the SDF-slot / Linux-watch leftovers (Phase 1 open list).
 
 ### P0 — parse once (ENG, before P1)
 
