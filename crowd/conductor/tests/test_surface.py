@@ -1,5 +1,8 @@
 """The surface kit from a pack on disk: names people and Makers both use."""
 
+import json
+from pathlib import Path
+
 import pytest
 from PIL import Image, ImageDraw
 
@@ -128,3 +131,35 @@ def test_qr_has_white_quiet_zone(tmp_path):
     # The standard 4-module border: the outermost ring is white, and the code's dark squares start inside it.
     assert {image.getpixel((x, 0)) for x in range(0, w, 8)} == {255}
     assert 0 in {image.getpixel((x, y)) for x in range(0, w, 8) for y in range(0, h, 8)}
+
+
+async def test_following_the_app_a_switched_show_reaches_the_phones(rig, tmp_path):
+    rig.agent["show"] = "follow"
+    await rig.c.check_hub()
+    await rig.c.push_surface()
+    other = write_fixture_show(tmp_path / "other", [{"id": "gate", "label": "Gate", "bbox": [0, 0, 320, 180]}])
+    rig.hub.show, rig.hub.show_dir = "other", str(other)
+    await rig.c.check_hub()
+    assert rig.c.show_ok and rig.c.show_name == "other" and rig.c.kit.pack_dir.startswith(str(other))
+    await rig.c.push_surface()
+    assert [r["label"] for r in rig.cloud.gig_pushes[-1]["regions"]] == ["Gate"]
+
+
+async def test_following_the_app_with_no_show_open_stops_the_makers(rig):
+    rig.agent["show"] = "follow"
+    rig.hub.show = None
+    await rig.c.check_hub()
+    assert rig.c.show_ok is False and rig.c.dispatcher.blocked_reason(rig.clock.now()) == "the app has no show open"
+
+
+async def test_a_relabelled_pack_is_resent_and_an_unchanged_one_is_not(rig):
+    await rig.c.check_hub()
+    await rig.c.push_surface()
+    pushes = len(rig.cloud.gig_pushes)
+    await rig.c.check_hub()
+    await rig.c.push_surface()
+    assert len(rig.cloud.gig_pushes) == pushes, "an unchanged pack is not rebuilt or re-sent on every sync"
+    (Path(rig.hub.show_dir) / "packs/p/identity.json").write_text(json.dumps({"labels": {"door": "Front door"}}))
+    await rig.c.check_hub()
+    await rig.c.push_surface()
+    assert "Front door" in [r["label"] for r in rig.cloud.gig_pushes[-1]["regions"]]

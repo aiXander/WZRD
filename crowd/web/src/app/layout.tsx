@@ -1,13 +1,11 @@
 import type { Metadata, Viewport } from "next";
-import { Atkinson_Hyperlegible, Gloock } from "next/font/google";
+import { Sixtyfour, Space_Grotesk, Space_Mono } from "next/font/google";
 import "./globals.css";
 
-const gloock = Gloock({ weight: "400", subsets: ["latin"], variable: "--font-gloock" });
-const atkinson = Atkinson_Hyperlegible({
-  weight: ["400", "700"],
-  subsets: ["latin"],
-  variable: "--font-atkinson",
-});
+// "Chrome Signal", the GLITCH residency's look: a scanline pixel face for display, a grotesk for reading, a mono for the HUD.
+const sixtyfour = Sixtyfour({ weight: "400", subsets: ["latin"], variable: "--font-sixtyfour" });
+const grotesk = Space_Grotesk({ weight: ["400", "500", "700"], subsets: ["latin"], variable: "--font-grotesk" });
+const mono = Space_Mono({ weight: ["400", "700"], subsets: ["latin"], variable: "--font-mono-hud" });
 
 export const metadata: Metadata = {
   title: "Paint the wall",
@@ -18,12 +16,13 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#0f1436",
+  themeColor: "#060609",
+  colorScheme: "dark",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${gloock.variable} ${atkinson.variable}`}>
+    <html lang="en" className={`${sixtyfour.variable} ${grotesk.variable} ${mono.variable}`}>
       <body>{children}</body>
     </html>
   );

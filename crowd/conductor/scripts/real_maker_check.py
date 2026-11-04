@@ -30,7 +30,7 @@ from crowd_conductor.settings import load_gig
 
 GIG = "chateau-2026-11"
 
-PAID = {"nano_banana", "kling_v25_image_to_video", "texture_flow"}
+PAID = {"nano_banana", "pika_h3_image_to_video", "kling_v25_image_to_video", "texture_flow"}
 fails: list[str] = []
 
 

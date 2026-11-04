@@ -22,15 +22,28 @@ export function NameGate({
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-xl flex-col">
       {photo && (
-        <div className="gate-photo relative h-[44dvh] shrink-0 overflow-hidden">
+        <div className="gate-photo wall-frame relative h-[46dvh] shrink-0 overflow-hidden">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={photo} alt="" className="h-full w-full object-cover" />
+          <img src={photo} alt="" className="wall-photo h-full w-full object-cover" />
+          <div aria-hidden className="wall-tint absolute inset-0" />
+          <div aria-hidden className="wall-scanlines absolute inset-0" />
+          <span aria-hidden className="wall-roll" />
+          <div aria-hidden className="wall-corners top-only" />
+          <p aria-hidden className="hud text-ink absolute top-[max(1rem,env(safe-area-inset-top))] left-5 z-10 flex items-center gap-2 text-[0.625rem]">
+            <span className="bg-magenta blink h-1.5 w-1.5" />
+            Incoming signal
+          </p>
         </div>
       )}
       <div className={`flex flex-1 flex-col px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] ${photo ? "-mt-8" : "pt-[max(2rem,env(safe-area-inset-top))]"}`}>
-        <h1 className="font-display relative text-5xl leading-[1.02] [text-wrap:balance]">{title}</h1>
-        <p className="text-haze mt-3 text-lg leading-snug">
-          Send this building an idea. An AI agent paints it on the wall in light.
+        <h1
+          data-text={title}
+          className="tear tune-in rgb font-display relative z-10 text-[clamp(1.625rem,8vw,2.5rem)] leading-[1.25] [text-wrap:balance]"
+        >
+          {title}
+        </h1>
+        <p className="text-dim mt-4 text-lg leading-snug">
+          Send this building an idea. WZRD paints it on the wall in light.
         </p>
         {ready && (
           <form
@@ -40,7 +53,7 @@ export function NameGate({
               if (trimmed) onEnter(trimmed);
             }}
           >
-            <label htmlFor="crowd-name" className="text-stone text-lg">
+            <label htmlFor="crowd-name" className="hud text-cyan">
               What&apos;s your name?
             </label>
             <input
@@ -51,16 +64,15 @@ export function NameGate({
               autoCapitalize="words"
               enterKeyHint="go"
               onChange={(e) => setName(e.target.value)}
-              className="bg-dusk border-line focus:border-beam min-h-14 rounded-xl border px-4 text-xl focus:outline-none"
+              className="bg-panel border-edge focus:border-cyan text-ink min-h-14 border px-4 text-xl focus:outline-none"
             />
             <button
               type="submit"
               disabled={!trimmed}
-              className="send-button min-h-14 rounded-xl text-lg font-bold"
+              className="send-button hud min-h-14 text-[0.9375rem] font-bold tracking-[0.16em]"
             >
-              Continue
+              Tune in
             </button>
-            <p className="text-haze text-sm">It shows next to your ideas for everyone here, and stays for the night.</p>
           </form>
         )}
       </div>

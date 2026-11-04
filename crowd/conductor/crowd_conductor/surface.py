@@ -60,6 +60,14 @@ def find_pack(show_dir: Path) -> Path:
     return packs[-1].parent
 
 
+def surface_stamp(show_dir: Path) -> tuple:
+    """What a kit is built from, as (pack, files with mtime and size): a rebuilt pack, relabelled regions or a new
+    surface crop changes it. Stats only, so it's cheap enough to run on every sync."""
+    pack_dir = find_pack(Path(show_dir))
+    files = [p for d in (pack_dir, pack_dir / "masks") if d.is_dir() for p in d.iterdir() if p.is_file()]
+    return str(pack_dir), tuple(sorted((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in files))
+
+
 def read_pack(pack_dir: Path) -> tuple[dict, list[dict], dict[str, list[str]]]:
     """(manifest, regions with merged labels, group id -> members)."""
     manifest = json.loads((pack_dir / "pack.json").read_text())

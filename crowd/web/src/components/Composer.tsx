@@ -42,6 +42,7 @@ export function Composer({
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastSent, setLastSent] = useState(0);
+  const [sentCount, setSentCount] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
 
@@ -129,6 +130,7 @@ export function Composer({
       saveLocalLastSent(slug, now);
       setLastSent(now);
       onSent(body.id, text.slice(0, 140));
+      setSentCount((n) => n + 1);
       files.forEach((f) => URL.revokeObjectURL(f.url));
       setFiles([]);
       setText("");
@@ -148,7 +150,7 @@ export function Composer({
       aria-label="Add photos"
       disabled={files.length >= gig.max_images}
       onClick={() => picker.current?.click()}
-      className="text-haze active:text-beam flex h-11 w-11 shrink-0 items-center justify-center rounded-lg disabled:opacity-40"
+      className="text-dim active:text-cyan flex h-11 w-11 shrink-0 items-center justify-center rounded-lg disabled:opacity-40"
     >
       <svg aria-hidden viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
         <path d="M20 13v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h8" />
@@ -164,10 +166,12 @@ export function Composer({
         e.preventDefault();
         void send();
       }}
-      className="bg-night/95 border-line sticky bottom-0 z-10 border-t px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur"
+      className="seam bg-void/85 sticky bottom-0 z-10 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-md"
     >
+      {/* Keyed by the count, so each send plays it once and nothing runs in between. */}
+      {sentCount > 0 && <span key={sentCount} aria-hidden className="transmit" />}
       {error && (
-        <p role="alert" className="text-rose mb-2 px-1 text-base">
+        <p role="alert" className="text-alert mb-2 px-1 text-base">
           {error}
         </p>
       )}
@@ -185,18 +189,18 @@ export function Composer({
         }}
       />
 
-      <div className="bg-dusk border-line focus-within:border-beam/70 rounded-xl border transition-colors">
+      <div className="bg-panel border-edge focus-within:border-cyan/70 border transition-colors">
         {expanded && files.length > 0 && (
           <ul className="flex gap-2 overflow-x-auto px-2 pt-2">
             {files.map(({ url }) => (
               <li key={url} className="relative shrink-0">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={url} alt="" className="h-20 w-20 rounded-lg object-cover" />
+                <img src={url} alt="" className="border-edge h-20 w-20 border object-cover" />
                 <button
                   type="button"
                   aria-label="Remove this photo"
                   onClick={() => removeFile(url)}
-                  className="bg-night/90 absolute top-0 right-0 h-8 w-8 rounded-lg text-lg"
+                  className="bg-void/90 text-ink absolute top-0 right-0 h-8 w-8 text-lg"
                 >
                   ×
                 </button>
@@ -216,7 +220,7 @@ export function Composer({
             aria-label="Your idea"
             onFocus={() => setExpanded(true)}
             onChange={(e) => setText(e.target.value)}
-            className={`placeholder:text-haze block min-w-0 resize-none bg-transparent py-3 text-base leading-snug focus:outline-none ${
+            className={`placeholder:text-dim text-ink block min-w-0 resize-none bg-transparent py-3 text-base leading-snug focus:outline-none ${
               expanded ? "w-full px-3.5" : "flex-1 pr-3 pl-1"
             }`}
           />
@@ -231,16 +235,20 @@ export function Composer({
 
       {expanded && (
         <>
-          {tooLong && <p className="text-rose mt-2 px-1 text-sm">Keep it under {gig.prompt_max} characters.</p>}
+          {tooLong && <p className="text-alert mt-2 px-1 text-sm">Keep it under {gig.prompt_max} characters.</p>}
           <div className="mt-2 flex gap-2">
-            <button type="submit" disabled={!canSend} className="send-button min-h-13 min-w-0 flex-1 rounded-xl text-lg font-bold">
-              {sendLabel}
+            <button
+              type="submit"
+              disabled={!canSend}
+              className={`send-button hud min-h-13 min-w-0 flex-1 text-[0.875rem] font-bold tracking-[0.12em] ${busy ? "is-sending" : ""}`}
+            >
+              <span className="block truncate px-2">{sendLabel}</span>
             </button>
             <button
               type="button"
               aria-label="Close"
               onClick={collapse}
-              className="border-line text-haze flex h-13 w-13 shrink-0 items-center justify-center rounded-xl border"
+              className="border-edge text-dim active:text-ink flex h-13 w-13 shrink-0 items-center justify-center border"
             >
               <svg aria-hidden viewBox="0 0 20 20" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                 <path d="m5 8 5 5 5-5" />

@@ -27,12 +27,13 @@ from .paths import GigPaths
 from .scheduler import Scheduler
 from .settings import Gig, Settings
 from .store import Store
-from .surface import NoPack, SurfaceKit, build_kit, make_qr
+from .surface import NoPack, SurfaceKit, build_kit, make_qr, surface_stamp
 from .sync import CloudClient, CloudDown, Sync
 
 ENGINE_URL = "ws://127.0.0.1:9123"
 HUB_URL = "http://127.0.0.1:8787"
 PORT = 8790
+FOLLOW = "follow"  # gig.yaml `show: follow`: the gig runs on whichever show the app has open
 
 
 class Conductor:
@@ -53,7 +54,9 @@ class Conductor:
         self.hub_ok = False
         self.show_ok: bool | None = None  # None: not known yet
         self.show_dir: str | None = None
+        self.show_name: str | None = None  # the show the kit was built from
         self.kit: SurfaceKit | None = None
+        self._surface_key: tuple | None = None  # (show dir, pack files) the kit was built from
         self.alerts: dict[str, str] = {}  # turn the Console red
         self.last_preflight: dict | None = None  # the Console shows the last run's results
         self._qr_for: str | None = None
@@ -98,14 +101,27 @@ class Conductor:
         return float(self.store.get("night_started"))
 
     # -- health -----------------------------------------------------------------------------------------------------
+    def follows(self) -> bool:
+        return self.settings.current().show == FOLLOW
+
+    def show_label(self) -> str:
+        """The gig's show for the Console: its name, or under `follow` the open one."""
+        if self.follows():
+            return f"{self.show_name} (follows the app)" if self.show_name else "whichever show the app has open"
+        return self.settings.current().show
+
     async def check_hub(self) -> None:
-        """Runs with every sync: is the hub up, and is the gig's show the one open in the app?"""
+        """Runs with every sync: is the hub up, and is the gig's show the one open in the app? Under `follow` any open
+        show is right. Then the kit follows the show and its pack: a switched show, rebuilt regions, new labels or a
+        re-cropped surface reach the Makers and the phones within a sync."""
         show = self.settings.current().show
+        follow = show == FOLLOW
         active: dict = {}
         try:
             await self.hub.hello()
             active = await self.hub.project()
-            hub_ok, show_ok = True, active.get("project") == show
+            name = active.get("project")
+            hub_ok, show_ok = True, bool(name) if follow else name == show
         except HubDown:
             hub_ok, show_ok = False, self.show_ok
         if hub_ok != self.hub_ok:
@@ -113,27 +129,46 @@ class Conductor:
         if show_ok != self.show_ok:
             if show_ok is False:
                 self.events.emit("wrong_show", active=active.get("project"), want=show)
-                self.alerts["show"] = f"The app has {active.get('project')} open; this gig runs on {show}."
+                self.alerts["show"] = ("The app has no show open." if follow else
+                                       f"The app has {active.get('project')} open; this gig runs on {show}.")
             elif show_ok:
-                self.events.emit("right_show", show=show)
+                self.events.emit("right_show", show=active.get("project"))
                 self.alerts.pop("show", None)
         self.hub_ok, self.show_ok = hub_ok, show_ok
-        if hub_ok and self.kit is None:
-            await self.build_surface()
+        if not hub_ok:
+            return
+        if follow:
+            if show_ok:
+                await self.build_surface(info=active, only_if_changed=True)
+        elif self.show_dir:  # a named show's folder doesn't move: no hub call per sync
+            await self.build_surface(info={"project": show, "project_dir": self.show_dir}, only_if_changed=True)
+        else:
+            await self.build_surface(only_if_changed=True)
 
-    async def build_surface(self) -> None:
+    async def build_surface(self, *, info: dict | None = None, only_if_changed: bool = False) -> None:
+        """Build the kit from the show's pack. `only_if_changed`: skip it when neither the show nor its pack files
+        changed since the last build (a stat per sync, no image work)."""
         show = self.settings.current().show
+        key = None
         try:
-            info = await self.hub.project(show)
-            self.show_dir = info["project_dir"]
-            self.kit = await asyncio.to_thread(build_kit, self.show_dir, self.paths.surface)
+            if info is None:
+                info = await self.hub.project(None if show == FOLLOW else show)
+            show_dir = info.get("project_dir")
+            if not show_dir:
+                return
+            key = (show_dir, await asyncio.to_thread(surface_stamp, Path(show_dir)))
+            if only_if_changed and key == self._surface_key:
+                return
+            self.kit = await asyncio.to_thread(build_kit, show_dir, self.paths.surface)
+            self.show_dir, self.show_name, self._surface_key = show_dir, info.get("project"), key
             self.store.set("surface_pushed", False)
             self.alerts.pop("surface", None)
-            self.events.emit("surface", regions=len(self.kit.regions), unlabelled=len(self.kit.unlabelled))
+            self.events.emit("surface", show=self.show_name, regions=len(self.kit.regions),
+                             unlabelled=len(self.kit.unlabelled))
         except HubDown:
             pass
         except (NoPack, OSError, KeyError, ValueError) as exc:
-            self.kit = None
+            self.kit, self._surface_key = None, key  # retried when the pack changes, or by "refresh surface"
             self.alerts["surface"] = f"No surface kit: {exc}"
 
     async def push_surface(self) -> None:
@@ -282,7 +317,7 @@ class Conductor:
 
         next_id = sched.next_id()
         return {
-            "gig": {"slug": self.gig.slug, "state": self.gig_state(), "show": settings.show, "url": self.qr_url()},
+            "gig": {"slug": self.gig.slug, "state": self.gig_state(), "show": self.show_label(), "url": self.qr_url()},
             "armed": sched.armed, "started": sched.started, "hold": sched.hold,
             "health": {"engine": self.engine.connected, "feeds": self.engine.feeds_ok, "hub": self.hub_ok,
                        "show_ok": self.show_ok, "cloud": self.sync.ok, "cloud_error": self.sync.last_error,
@@ -354,7 +389,7 @@ class Conductor:
         notices: list[str] = []
         blocked = self.dispatcher.blocked
         store = self.store
-        show = self.settings.current().show
+        show = "a show" if self.follows() else self.settings.current().show
         if blocked:
             if store.get("dispatcher_paused"):
                 red.append({"why": f"Makers are stopped: {store.get('dispatcher_paused')}", "resume": True,
@@ -402,8 +437,8 @@ def _check(name: str, ok: bool, detail: str = "", fix: str = "") -> dict:
 
 async def _check_active_show(c: Conductor) -> dict:
     await c.check_hub()
-    return _check("active_show", c.show_ok is True, f"gig show: {c.settings.current().show}",
-                  "Open the gig's show in the app.")
+    return _check("active_show", c.show_ok is True, f"gig show: {c.show_label()}",
+                  "Open a show in the app." if c.follows() else "Open the gig's show in the app.")
 
 
 async def _check_regions(c: Conductor) -> dict:

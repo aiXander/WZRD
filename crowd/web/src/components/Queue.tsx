@@ -15,46 +15,55 @@ interface RowProps {
   time?: string;
   mine?: boolean;
   now?: boolean;
+  /** Your piece is being made right now: a bar of signal runs under it. */
+  making?: boolean;
   stills?: string[];
   explain?: string;
   onOpen: () => void;
 }
 
-function Row({ title, who, status, time, mine, now, stills, explain, onOpen }: RowProps) {
+function Row({ title, who, status, time, mine, now, making, stills, explain, onOpen }: RowProps) {
   return (
-    <li className="relative pl-9">
+    <li className="signal-in relative pl-9">
       <span
         aria-hidden
-        className={`absolute top-[0.95rem] rounded-full ${
+        className={`absolute ${
           now
-            ? "now-node bg-beam left-[3px] h-[18px] w-[18px]"
+            ? "now-node bg-magenta top-[2.1rem] left-[4px] h-4 w-4"
             : mine
-              ? "bg-beam left-[6px] h-3 w-3"
-              : "border-line bg-night left-[6px] h-3 w-3 border-2"
+              ? "bg-magenta top-[1.05rem] left-[7px] h-2.5 w-2.5"
+              : "border-dim bg-void top-[1.05rem] left-[7px] h-2.5 w-2.5 border"
         }`}
       />
-      <button type="button" onClick={onOpen} className="block min-h-14 w-full py-2 text-left">
+      <button type="button" onClick={onOpen} className="block min-h-14 w-full py-2.5 text-left">
+        {now && <span className="hud text-magenta mb-1.5 block text-[0.6875rem]">On the wall</span>}
         <span className="flex items-baseline justify-between gap-3">
           <span
-            className={`min-w-0 leading-snug ${now ? "font-display text-[1.75rem] leading-[1.1]" : "text-lg"} ${
-              mine ? "text-beam" : ""
+            className={`min-w-0 [overflow-wrap:anywhere] ${now ? "text-[1.625rem] leading-[1.12] font-bold tracking-[-0.01em]" : "text-lg leading-snug font-medium"} ${
+              mine ? "text-magenta-soft" : ""
             }`}
           >
             {title}
           </span>
-          {time && <span className={`shrink-0 ${now ? "font-display text-2xl" : "text-haze text-base"}`}>{time}</span>}
+          {time && (
+            <span className={`shrink-0 tabular-nums ${now ? "font-display rgb-sm text-lg" : "hud text-cyan text-[0.8125rem]"}`}>
+              {time}
+            </span>
+          )}
         </span>
-        <span className="text-haze mt-0.5 block text-base leading-snug">
-          {who && (mine ? `Yours, as ${who}` : who)}
-          {who && status ? ". " : ""}
+        <span className="text-dim mt-1 block text-base leading-snug">
+          {mine && who && <span className="hud text-magenta mr-2 text-[0.6875rem]">Yours</span>}
+          {who}
+          {who && status ? " · " : ""}
           {status && status.charAt(0).toUpperCase() + status.slice(1)}
         </span>
-        {explain && <span className="text-haze mt-1 block text-sm leading-snug">{explain}</span>}
+        {making && <span aria-hidden className="making-bar mt-2.5 block w-full max-w-60" />}
+        {explain && <span className="text-dim/80 mt-1.5 block text-sm leading-snug">{explain}</span>}
         {stills && stills.length > 0 && (
-          <span className="mt-2 flex gap-2 overflow-x-auto">
+          <span className="mt-2.5 flex gap-2 overflow-x-auto">
             {stills.map((src) => (
               // eslint-disable-next-line @next/next/no-img-element
-              <img key={src} src={src} alt="A still of your piece" className="h-24 shrink-0 rounded-sm" />
+              <img key={src} src={src} alt="A still of your piece" className="border-edge h-24 shrink-0 border" />
             ))}
           </span>
         )}
@@ -124,7 +133,7 @@ export function Queue({
   const nothing = !wall.now && wall.next.length === 0 && queued.length === 0 && inFlight.length === 0;
 
   return (
-    <section className="px-4 pt-2 pb-6">
+    <section className="px-4 pt-4 pb-8">
       <div className="relative">
         <div className="rail" aria-hidden />
         <ol className="relative">
@@ -140,10 +149,11 @@ export function Queue({
             />
           )}
           {!wall.now && (
-            <li className="relative py-3 pl-9">
-              <span aria-hidden className="border-beam bg-night absolute top-[1.1rem] left-[6px] h-3 w-3 rounded-full border-2" />
-              <p className="font-display text-[1.75rem] leading-[1.1]">The wall is dark for now</p>
-              <p className="text-haze mt-1 text-base">{nothing ? "Nothing in the queue yet. Send the first idea." : "The first piece is on its way."}</p>
+            <li className="relative py-2.5 pl-9">
+              <span aria-hidden className="border-magenta bg-void absolute top-[2.05rem] left-[4px] h-4 w-4 border-[1.5px]" />
+              <p className="hud text-dim mb-1.5 text-[0.6875rem]">On the wall</p>
+              <p className="text-[1.625rem] leading-[1.12] font-bold tracking-[-0.01em]">The wall is dark for now</p>
+              <p className="text-dim mt-1 text-base">{nothing ? "Nothing in the queue yet. Send the first idea." : "The first piece is on its way."}</p>
             </li>
           )}
           {wall.next.map((n) => {
@@ -175,6 +185,7 @@ export function Queue({
                 mine={isMine}
                 status={s.status}
                 explain={s.explain}
+                making={isMine && (t?.state ?? idea.state) === "making"}
                 stills={isMine ? t?.stills : undefined}
                 onOpen={() => onOpen(idea.id)}
               />
@@ -194,15 +205,15 @@ export function Queue({
       </div>
 
       {endedMine.length > 0 && (
-        <ul className="mt-5">
+        <ul className="border-alert/40 mt-6 border-l pl-4">
           {endedMine.map((idea) => {
             const t = tickets[idea.id];
             const expired = (t?.state ?? idea.state) === "expired";
             return (
               <li key={idea.id}>
                 <button type="button" onClick={() => onOpen(idea.id)} className="block min-h-12 w-full py-2 text-left">
-                  <span className="text-lg leading-snug">{describe(idea)}</span>
-                  <span className="text-rose mt-0.5 block text-base leading-snug">
+                  <span className="text-lg leading-snug font-medium">{describe(idea)}</span>
+                  <span className="text-alert mt-0.5 block text-base leading-snug">
                     {t?.note ?? (expired ? "The night ended before this one was made." : "This one couldn't be made. Your place has been freed.")}
                   </span>
                 </button>
@@ -213,14 +224,17 @@ export function Queue({
       )}
 
       {played.length > 0 && (
-        <details className="mt-5">
-          <summary className="text-haze min-h-11 cursor-pointer py-2 text-base">Earlier tonight ({played.length})</summary>
+        <details className="border-edge mt-6 border-t pt-2">
+          <summary className="hud text-dim flex min-h-11 cursor-pointer items-center gap-2 py-2 [&::-webkit-details-marker]:hidden">
+            <span aria-hidden className="text-cyan">▸</span>Earlier tonight
+            <span className="text-cyan tabular-nums">{String(played.length).padStart(2, "0")}</span>
+          </summary>
           <ul>
             {[...played].reverse().map((idea) => (
               <li key={idea.id}>
                 <button type="button" onClick={() => onOpen(idea.id)} className="block min-h-12 w-full py-2 text-left">
-                  <span className={`text-lg leading-snug ${mine.has(idea.id) ? "text-beam" : ""}`}>{describe(idea)}</span>
-                  <span className="text-haze block text-base">{idea.nickname}</span>
+                  <span className={`text-lg leading-snug font-medium ${mine.has(idea.id) ? "text-magenta-soft" : ""}`}>{describe(idea)}</span>
+                  <span className="text-dim block text-base">{idea.nickname}</span>
                 </button>
               </li>
             ))}

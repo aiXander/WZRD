@@ -1,16 +1,16 @@
 # The first Crowd show. Seed values: everything under `agent:` is overridden live from the Console.
 # Spec: docs/TODO/crowd-live-gigs.md, D4.
 public:
-  title: "Chateau"                     # placeholder; `crowd gig push chateau-2026-11` publishes changes without a redeploy
-  starts_at: "2026-11-07T19:00:00+01:00"   # placeholder hours: the date is the show's, the times aren't confirmed
-  ends_at: "2026-11-08T01:00:00+01:00"
+  title: "GLITCH the Chateau"          # `crowd gig push chateau-2026-11` publishes changes without a redeploy
+  starts_at: "2026-11-04T18:00:00+01:00"   # open non-stop for testing through the 7 Nov show; tighten to show hours later
+  ends_at: "2026-11-08T09:00:00+01:00"
   cooldown_s: 30
   max_waiting: 5
   max_images: 4
   prompt_max: 5000
 
 agent:   # never leaves this machine
-  show: fey
+  show: follow                    # the show open in the app; switching shows re-sends the wall + regions to phones
   turn_s: 60                      # time per piece; the swap lands on the next bar line; pieces loop until it's up
   turn_range_s: [30, 120]         # clamps a piece's own turn_s hint
   fade_s: 3
@@ -29,7 +29,7 @@ agent:   # never leaves this machine
     - simulate_projection
     - get_scene_context
     - nano_banana
-    - kling_v25_image_to_video
+    - pika_h3_image_to_video
     - extract_frames
     - concat_videos
     - subtract_background
@@ -37,5 +37,5 @@ agent:   # never leaves this machine
     - texture_flow
     - list_recipes
     - jobs
-  budget: { gig_usd: 100, piece_usd: 5 }   # real money only: Kling and Google renders, from the hub's jobs
+  budget: { gig_usd: 100, piece_usd: 5 }   # real money only: Pika and Google renders, from the hub's jobs
   model: claude-opus-5-5

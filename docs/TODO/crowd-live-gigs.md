@@ -12,11 +12,11 @@
 
 **Xander wants everything built before testing, so step 1 comes first.** Tuning then happens through the real pipeline.
 
-1. **Agent: rehearsal tooling (CR11).** `crowd simulate --rate N` posting fixture ideas through the real web (a private test gig) and a real windowless engine, using the real `gig.yaml`: `simulate` on fakes never loads that file and missed a parse bug in it. Plus the fixes in "Found while building, not fixed yet": `upsert_layer`'s schema, the stale docs.
-2. **Xander: keys and cap.** Add `FAL_KEY` to `.env` and restart the hub from its lamp; raise the hub's daily cap above the night's budget (default $20 against `budget.gig_usd` $100).
-3. **Xander: deploy.** `git push` from the repo root runs the phone page's first git-driven deploy; check it builds (`crowd/web/src/lib/` must be in the commit, and is). Then, from `crowd/conductor` with the env in `crowd/CLAUDE.md`, `uv run crowd gig push chateau-2026-11`, after replacing the placeholder title and hours in `gig.yaml`, then `uv run crowd gig surface chateau-2026-11 ../../projects/fey` so phones have the wall before the Conductor runs.
-4. **The real surface.** The regions have real labels, but `photo_lit` and `photo_ambient` are still the same daytime photo; the wizard wants a lit one with the projector on white. Decide there whether seven regions are enough: there's no "left tower" to name (see "The first surface"). Redoing the pack means re-running "refresh surface" in the Console. The labels are now public: a tap on the phone's wall shows and copies them, so `facade_bright` and `facade_dark` need names people would say.
-5. **A real story, Xander's go-ahead (it spends money and Max).** One Kling piece end to end. Never exercised for real: `crowd_wait` on a real job, `make_playable` with `wait=false`, a Kling clip through the Gate's `loop_seam` check, a real usage-limit stream.
+1. ~~Rehearsal tooling (CR11)~~ **dropped** (Xander, 2026-11-04): he tests as the audience himself, through the real pipeline. Still open from "Found while building, not fixed yet": `upsert_layer`'s schema, the stale docs.
+2. **Xander: cap.** Raise the hub's daily cap above the night's budget (default $20 against `budget.gig_usd` $100). Video is Pika H3 (Xander, 2026-11-04): `gig.yaml` lists `pika_h3_image_to_video`, not Kling, so `FAL_KEY` isn't needed; preflight checks `PIKA_API_KEY`.
+3. ~~Publish the gig~~ **done 2026-11-04:** `gig push` ran, title "GLITCH the Chateau", open 4 Nov 18:00 → 8 Nov 09:00 for testing (tighten to show hours later), `show: follow` (the show open in the app; a switch re-sends the wall and regions to phones on its own). The gig's state is a separate switch: **Open** in the Console, or phones can't send. The phone page got the GLITCH restyle the same day; audience-facing copy calls the agent "WZRD".
+4. **The real surface.** The regions have real labels, but `photo_lit` and `photo_ambient` are still the same daytime photo; the wizard wants a lit one with the projector on white. Decide there whether seven regions are enough: there's no "left tower" to name (see "The first surface"). A redone pack reaches Makers and phones on the next sync by itself (`show: follow`). The labels are now public: a tap on the phone's wall shows and copies them, so `facade_bright` and `facade_dark` need names people would say.
+5. **A real story, Xander's go-ahead (it spends money and Max).** One Pika piece end to end. Never exercised for real: `crowd_wait` on a real job, `make_playable` with `wait=false`, a Pika clip through the Gate's `loop_seam` check, a real usage-limit stream.
 6. **Tuning, on the wall.** `crowd/agent/hand-phase.md`: 5 ideas written by other people, `maker.md` counts as tuned when at least 3 are good enough unedited. Fill `brief.md`: theme, music, voice, every `[confirm]`. Record numbers under "Measurements", then set `makers`, `horizon`, turn length and `model` from them.
 7. **On-screen and on-site checks.**
    - `docs/TODO/afk-test-session.md` blocks B14 (per-layer controls through the real shell) and B15 (a feed and the QR on the real output window). Nothing has run on a real window or projector.
@@ -102,7 +102,7 @@ existing perf baselines pass without an update. Feed costs get their own new sce
 
 ## Traps already known
 
-- **`FAL_KEY` isn't in this machine's `.env`** (checked), so every Kling call fails until it's added.
+- **`FAL_KEY` isn't in this machine's `.env`**, so Kling would fail; the gig uses Pika instead.
 - **Skills name tools a Maker doesn't have.** `shader-craft` and `projection-story` send it to `upsert_effect` and `get_preview`.
   `maker.md` says what replaces them; a Maker that burns turns on denied calls means that wording needs sharpening.
 - **Accepted, no guard:** `allow_over_cap` is a render tool arg a Maker could set. The key limits are the hard stop and the
@@ -173,7 +173,7 @@ Not needed for a trusted room, required before anything open:
 | CR6 App + per-layer controls | Done in a browser against a windowless engine | Block B14 through the real shell. |
 | CR7 Conductor core, CR8 Makers + Gate, CR9 Console | Done | Real Kling story; Console on the real screen. |
 | CR10 Web | Done | Real iPhone; first git-driven deploy. |
-| **CR11 Rehearsal** | **Open** | `crowd simulate --rate`; all of the above on the real show. |
+| **CR11 Rehearsal** | Tooling dropped | Xander rehearses as the audience on the real show. |
 
 ## How this meets the other plans
 

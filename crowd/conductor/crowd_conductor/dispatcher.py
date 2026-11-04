@@ -134,6 +134,8 @@ class Dispatcher:
         if not self.c.hub_ok:
             return "waiting for the hub"
         if self.c.show_ok is False:
+            if self.c.follows():
+                return "the app has no show open"
             return f"the app has another show open (gig show: {self.c.settings.current().show})"
         if self.c.kit is None:
             return "no surface kit: the show has no pack yet"

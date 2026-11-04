@@ -89,42 +89,68 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
     return <NameGate title={gig.title} photo={state.map_url} ready={hydrated} onEnter={saveName} />;
   }
 
+  const onAir = gig.state === "open" || gig.state === "paused";
+
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col">
       {stale && (
-        <p role="status" className="bg-rose text-night px-4 py-2 text-base font-bold">
+        <p role="status" className="bg-alert text-void flex items-baseline gap-3 px-4 py-2.5 text-base leading-snug font-bold">
+          <span className="hud shrink-0 font-bold">No signal</span>
           The wall lost its connection. Your idea is safe.
         </p>
       )}
 
-      <header className="px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-4">
-        <h1 className="font-display text-[2.5rem] leading-[1.02] [text-wrap:balance]">{gig.title}</h1>
+      <header className="px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-5">
+        <div className="hud text-dim flex items-center justify-between gap-3 text-[0.625rem]">
+          <span className="flex items-center gap-2">
+            <span
+              aria-hidden
+              className={`h-1.5 w-1.5 ${gig.state === "open" ? "bg-magenta blink" : gig.state === "paused" ? "bg-alert" : "bg-dim"}`}
+            />
+            {{ before: "Standby", open: "On air", paused: "Paused", closed: "Off air" }[gig.state]}
+          </span>
+          {name && <span className="text-ink/80 max-w-[50%] truncate normal-case tracking-[0.06em]">◆ {name}</span>}
+        </div>
+        <h1
+          data-text={gig.title}
+          className="tear tune-in rgb font-display mt-4 text-[clamp(1.25rem,5.8vw,1.875rem)] leading-[1.3] [text-wrap:balance]"
+        >
+          {gig.title}
+        </h1>
       </header>
 
       {gig.state === "before" && (
         <>
-          <section className="px-4 pt-4 pb-6">
+          <section className="px-4 pb-7">
             {startsIn !== null && startsIn > 0 ? (
               <>
-                <p className="text-haze text-lg">The wall opens in</p>
-                <p className="font-display text-beam text-7xl leading-none tabular-nums">{longCountdown(startsIn)}</p>
+                <p className="hud text-cyan">{"// The wall opens in"}</p>
+                <p className="font-display rgb mt-3 text-[clamp(2.25rem,12vw,3.5rem)] leading-none tabular-nums">
+                  {longCountdown(startsIn)}
+                </p>
               </>
             ) : (
-              <p className="font-display text-beam text-5xl leading-tight">Any moment now</p>
+              <>
+                <p className="hud text-cyan">{"// Tuning in"}</p>
+                <p className="font-display rgb mt-3 text-[clamp(1.75rem,8.5vw,2.5rem)] leading-[1.2]">
+                  Any moment now
+                </p>
+              </>
             )}
-            <p className="text-haze mt-4 text-lg leading-snug">
-              Then you can send it an idea: a few words, a photo, or both. An AI agent turns it into a piece, and the pieces take turns on this building.
+            <p className="text-dim mt-5 text-lg leading-snug">
+              Then you can send it an idea: a few words, a photo, or both. WZRD turns it into a piece, and the pieces take turns on this building.
             </p>
           </section>
           <Wall url={state.map_url} regions={state.regions} />
         </>
       )}
 
-      {(gig.state === "open" || gig.state === "paused") && (
+      {onAir && (
         <>
           <Wall
             url={state.map_url}
             regions={state.regions}
+            live={gig.state === "open"}
             onPick={gig.state === "open" ? (label) => composer.current?.insert(label) : undefined}
           />
           <div className="flex-1">
@@ -138,8 +164,9 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
             />
           </div>
           {gig.state === "open" && state.last_call && (
-            <p className="text-beam px-4 pb-2 text-lg leading-snug">
-              Last call. The wall plays out what&apos;s made, so new ideas may not reach it tonight.
+            <p className="text-ink px-4 pb-3 text-base leading-snug">
+              <span className="hud text-magenta mb-1 block">Last call</span>
+              The wall plays out what&apos;s made, so new ideas may not reach it tonight.
             </p>
           )}
           {gig.state === "open" && hydrated && name && (
@@ -154,7 +181,8 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
             />
           )}
           {gig.state === "paused" && (
-            <p className="bg-night border-line text-haze sticky bottom-0 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-lg leading-snug">
+            <p className="seam bg-void/90 text-dim sticky bottom-0 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-base leading-snug backdrop-blur-md">
+              <span className="hud text-alert mb-1 block">Paused</span>
               The wall isn&apos;t taking new ideas right now. Everything in the queue still plays.
             </p>
           )}
@@ -163,7 +191,7 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
 
       {gig.state === "closed" && (
         <>
-          <p className="text-haze px-4 pt-1 pb-5 text-lg leading-snug">
+          <p className="text-dim px-4 pb-6 text-lg leading-snug">
             That was the night. Here is what the room made. Everything is deleted after 30 days.
           </p>
           <Gallery ideas={state.ideas} mine={mine} onOpen={setOpenId} />
