@@ -51,7 +51,7 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (40)
+## Catalog (45)
 
 Every effect ends with a `gain` dial (0–2). "Audio" is the dial to put an
 `audio.*` driver on (with a `range`, render-engine.md §2.1). Defaults look
@@ -135,7 +135,7 @@ Why these, from how NPR and VJ practice treat footage:
   earlier passes; a wide 4-tap gradient stands in for it) and CMY plates (light
   adds, so plates are R/G/B).
 
-**Style lock** (10, own picker group) exists to give every AI clip of a show one house look,
+**Style lock** (9 shipped + `paletteLock`, own picker group) exists to give every AI clip of a show one house look,
 so Kling/Pika renders stop reading as generic AI gloss. Each takes over the clip's surface
 (marks, palette or material), or gives its light sources a treatment the render lacks.
 ms: composite GPU of one full 1376×768 layer via `render-core --still` on a loaded M2,
@@ -143,7 +143,7 @@ where `filmGrade` read 2.5 (so about the 1080p numbers above × 2.5).
 
 | Effect | What it does | Audio dial | ms |
 |---|---|---|---|
-| `paletteLock` | every pixel snapped to 5 colours + black in Oklab (6 baked palettes + Custom); `hue` 0 = tone ramp, 1 = nearest colour; fixed dither screen between the two nearest | `hue` | 1.0 |
+| `paletteLock` | **not shipped: no `library/effects/paletteLock/` has ever been in git** (written, never committed). Every pixel snapped to 5 colours + black in Oklab (6 baked palettes + Custom); `hue` 0 = tone ramp, 1 = nearest colour; fixed dither screen between the two nearest | `hue` | 1.0 |
 | `fireflies` | particles born where the clip is bright: Rise (embers cool gold → red as they climb), Hover (blinking fireflies), Swarm; + jittered halo + torch flicker on the cast light | `sparks` | 2.9 |
 | `rays` | god rays: 14 taps march from each pixel, only over-`threshold` light scatters; Direction / Fan from point / Region centre; beams + drifting motes | `amount` | 3.1 |
 | `aura` | stepped, drawn halo round light sources (Steps or Rings), hue walks to `outer`; subject stays crisp | `spread` | 3.5 |
@@ -183,8 +183,18 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
   domain-warped coordinates in three octaves (travel weighted to wavelength), patches
   swelling (a noise gradient), and a rhythmic breath around the centre. The same recipe
   real trip-replication shaders use. Slow `speed` (≈ 0.25/bar) suits it.
-- **Parallax has no depth model:** brightness stands in for depth. A real depth map is
-  one per surface photo (static), so it would be computed once at pack build, not live.
+- **Parallax reads the show's depth map** (`sample_depth`, render-engine.md) when the pack
+  has one, solved backwards (src = uv − travel · near(src), 4 fixed-point steps) so the near
+  side of an edge covers the far side instead of smearing. Without one it falls back to
+  brightness as depth, which shreds detailed facades (every bright shutter or mullion jumps
+  on its own): give the show a depth map rather than tuning the fallback. `focus` is the depth
+  that stays still, `near` / `far` scale travel in front of / behind it (0 freezes that side:
+  foreground bushes), `smooth` averages the depth (9 taps × 4 steps) for travel only.
+- **Every light read goes through a cubic B-spline** (`read_base_smooth`: moved, rest, wall).
+  Bilinear is sharp at whole-pixel shifts and soft at half ones, so a sub-pixel shift drifting
+  across fine regular texture (roof tiles) slid as bands of sharp and soft: moiré. On the raw
+  monitor the rest of the roof moiré is `compensate`'s ratio of two shifted gratings, which the
+  real wall multiplies back out (simulate it: light × the lit photo); judge it on the wall.
 - **One effect with a `warp` selector, not a warp filter + a base effect.** Chains
   don't exist yet (roadmap §5.15), and the operator wants everything in one place.
 - **`compensate` is what sells it.** A wall shows reflectance × light, and the lit crop
@@ -211,8 +221,8 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
   `saturation` replace it. Silent trap: the engine refuses a param the descriptor doesn't
   declare, so deleting the input outright turns every show saved with `tint` dark.
 - **`edges` skips the divisor**, or dividing would cancel what it amplified. The ring is
-  fixed (2–5 px at 1376×768): the effect has used all 24 dial slots, so a new dial means
-  retiring one or growing `params_f`.
+  fixed (2–5 px at 1376×768). The engine has 32 float slots (`MAX_SCALAR_PARAMS`); this
+  effect uses 28.
 - **`light_at_rest` 0 is WZRD's additive idea:** only what the warp changed gets light,
   and a still wall stays dark. Needs ambient light on the wall to read.
 - **A hit is stateless.** Progress is `1 − envelope`, and `pow(onset, 1/decay)` stretches
@@ -223,6 +233,34 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
   cut seams at their borders, so they can pull in what's outside the masks.
 - Flash rate (`check_flash`, offscreen, 30 fps): 0.5/s at the defaults and at Beat 8/bar,
   dark at rest, big amount, 120 and 140 BPM. The warp moves detail, not large areas of light.
+
+**Generators** (6, own picker group) make their own picture: no clip input, played from a
+deck slot (skill `live-engine`, "Generators"). ms: composite GPU of one layer over all four
+kasbah regions (≈ the whole 1376×768 canvas) via `render-core --still`, audio pinned at
+peak, on a machine shared with other agents.
+
+| Effect | What it does | Audio dial | ms |
+|---|---|---|---|
+| `phoenixFire` | a wall of fire climbing the region: coals → flames → white-hot blaze, lava veins, sparks; `energy`/`warmth` take a `clip.energy` driver | `audio` | 3.3 |
+| `caustics` | pool caustics: a Voronoi edge net (F2 − F1) through a turbulence warp, a deeper rotated net, slanted light shafts that light the net; canvas space, one water body across regions | `ripple` (kick ring that refracts the net) | 3.6 |
+| `aurora` | up to 3 folded curtains per region box: fold brightening (brighter where the sheet turns edge-on), rays from a sharp lower edge, green → violet with height, gaps where a sheet starts/stops | `audio` (pulse along the curtain, mid shimmer) | 1.3 |
+| `warpStars` | hyperspace: 3 layers of one-star-per-wedge round each region's centroid (`x`/`y` move it), radius 1/(1 − z), streaks stretch as they near | `audio` (kick stretches streaks) | 0.8 |
+| `edgeRunner` | a line just inside each region's outline + inward glow, comets running round it; `cascade` hands them region to region by `region_index` | `kick` (pulse up both sides from the foot) | 1.3 |
+| `traces` | circuit grid: segmented horizontal/vertical lanes carrying packets with tails, pads flare at live crossings, lanes re-roll slowly | `kick` (ring lights the grid) | 1.8 |
+
+- **`edgeRunner` reads the mask, so it's invisible in `fx_still.py`** (its mask is one white
+  texel: no edges). Look at it with `render-core --still` on a real pack. The edge distance is
+  the share of an 8-tap mask ring that falls outside, d = r·cos(π·share), exact for a straight
+  edge. One ring of 8 shows stair steps at wide radii and a per-pixel-rotated ring shows grain,
+  hence three fixed rings turned 15° apart for the glow, behind a 4-tap probe that skips the
+  region's interior. It declares `"bounds": "region"` (it calls `sample_mask`). Comet position is
+  the angle round the centroid, so on a strongly non-convex region comets jump across folds.
+- **The classic Shadertoy water caustic (Dave Hoskins) was rejected for `caustics`.** Its
+  `p / sin · 0.005` term only behaves near p ≈ (−250, −250), it tiles every 2π, and thresholding
+  it gave shards, never a connected net. The Voronoi net is guaranteed connected.
+- **Time wraps at a period every rate divides** (`caustics`: 2π·64 over integer rates), so a
+  long set never jumps; noise-driven drift wraps at 4096 s instead (one reshuffle an hour or so).
+  The `speed` dials multiply time, so riding one moves the phase, as in `surfaceWarp`.
 
 Not in the library because they need previous frames: Trails, Delay RGB,
 feedback looks, datamosh, slit-scan, temporal denoising. Those wait for feedback +
@@ -300,7 +338,9 @@ Light model, cost table and tested code: skill `shader-craft`
 
 **`scripts/fx_video.py`** is the same renderer over a real clip, frame by frame: a
 source | effect mp4, a 6-frame sheet, a full-size frame, and lit / floor / boil. Use it for
-anything that moves (particles, flicker, boil); stills hide all three.
+anything that moves (particles, flicker, boil); stills hide all three. `--depth <png>` binds a
+depth map for `sample_depth` (`fx_still.Renderer.set_depth`); `--feedback` emulation sits in
+binding 8, above the prelude's 7.
 
 **`scripts/fx_still.py`** needs no engine, window or screen, so use it while
 writing an effect: it composes prelude + shader + main and renders one region

@@ -72,9 +72,14 @@
       "name": "Surface"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
-        "phoenixFire"
+        "phoenixFire",
+        "caustics",
+        "aurora",
+        "warpStars",
+        "edgeRunner",
+        "traces"
       ],
       "id": "generators",
       "name": "Generators"

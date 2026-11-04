@@ -483,6 +483,34 @@ async def _surface_alignment(request, body):
     return {"clip": out, "job": json.loads(res.content[0].text).get("job")}
 
 
+@api("/api/surface/depth", ("POST",))
+async def _surface_depth(request, body):
+    """Show setup's "Lock in this crop": start the crop's depth map {image, project, out?}
+    (`estimate_depth`, a background job). Replies {depth, job} at once, or
+    {depth: null, unavailable} on a machine that can't run the model. Earlier crops'
+    depth maps beside it go to the trash: only the locked crop's lines up."""
+    from wzrd import depth as wdepth
+
+    ok, why = wdepth.available()
+    if not ok:
+        return {"depth": None, "job": None, "unavailable": why}
+    image = str(Path(body["image"]).resolve())
+    out = str(Path(body.get("out") or wdepth.depth_path_for(image)).resolve())
+    stale = [str(p) for p in Path(out).parent.glob("*_depth.png") if str(p) != out]
+    if stale:
+        await _thread(library.delete, stale, False)
+    running = [j["job"] for j in jobs.recent(200, "running") if j["tool"] == "estimate_depth" and j["args"].get("out") == out]
+    if running:
+        return {"depth": out, "job": running[0]}
+    t = await mcp.local_provider.get_tool("estimate_depth")
+    token = jobs.current_by.set("app")
+    try:
+        res = await t.run({"image": image, "out": out, "project": body["project"], "wait": False})
+    finally:
+        jobs.current_by.reset(token)
+    return {"depth": out, "job": json.loads(res.content[0].text).get("job")}
+
+
 PREVIEW_KEEP = 12  # crops whose alignment previews stay cached
 
 

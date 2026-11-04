@@ -281,9 +281,6 @@ export const libraryTags = () => call<Record<string, number>>('library_tags');
  *  `exists` says whether the file is on disk. */
 export const libraryItems = (paths: string[]) =>
   call<(Partial<LibraryItem> & { path: string; exists: boolean })[]>('library_items', { paths });
-/** The newest playable renders made for a show (D1's incoming strip). */
-export const libraryIncoming = (project: string, limit = 24) =>
-  call<LibraryItem[]>('library_incoming', { project, limit });
 /** Hand a library file or folder to the OS: its default app (a folder: the
  *  file browser), or with `reveal` the file browser with it selected. */
 export const openInOs = (path: string, reveal = false) => call<null>('library_open', { path, reveal });

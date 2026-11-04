@@ -694,7 +694,7 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 User code implements `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>`
 (premultiplied RGBA, additive) with access to `state.*` (time, bar/beat
 phase, bpm, audio bands/onsets, resolution), `f_param(N)` / `c_param(N)`
-(24 scalar + 4 colour slots), and `sample_mask(uv)`. `fs_main` multiplies the
+(32 scalar + 4 colour slots), and `sample_mask(uv)`. `fs_main` multiplies the
 effect's output by `layer.opacity` (the operator layer fader, §2.5) — user
 code never has to honour it. The engine composes
 `shaders/effect_prelude.wgsl + body + shaders/effect_main.wgsl` and
@@ -796,6 +796,18 @@ touching it:
   binding, so no other effect pays for it, and `image_alt_bound()` is false during a
   fade of that layer's image. One texture, shared by both legs: decoded once on the
   render thread (`GpuContext::load_surface_alt`, keyed by path + mtime).
+- **`sample_depth(uv)` (the surface's depth map):** binding 7 in every layer pass, the
+  pack's `depth.png` (show setup's MoGe-3 run, `wzrd/depth.py`): canvas uv, one linear
+  R16Float channel (8 bits stepped the parallax travel into visible bands), 1 = nearest surface, ≈0.04 = farthest, 0 = no surface (sky, voids),
+  normalised per show. `depth_bound()` reads `FrameState.depth_bound` (the old
+  `_pad0`). **By file presence, not a `pack.json` field:** the depth job can land after
+  the pack is built (`wzrd.pack.attach_depth` copies it in), the manifest is read only
+  at boot, and every plan build calls `GpuContext::load_surface_depth` (path + mtime
+  cache), so the map appears or disappears at the next plan rebuild. Bind groups
+  capture the view, so a plan built before a change keeps the old map until it
+  rebuilds. Pinned by `pack_depth_map_reaches_sample_depth`. **Trap:** effects in the
+  shared library hot-reload into a running app, so a shader calling `sample_depth`
+  fails to parse ("no definition in scope") on an engine built before this; rebuild it.
 
   All three share one set of weights, so a clip and a shader clip crossfade
   alike. Modes by persisted index: 0 alpha, 1 add, 2 luma (new ones go at the

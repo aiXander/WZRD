@@ -27,6 +27,7 @@ import {
   pinAsset,
   rectifySurface,
   snapToLight,
+  startDepthMap,
   tidySetup,
   unpinAsset,
   type LightFound,
@@ -34,6 +35,7 @@ import {
   type RectifyResult,
 } from '../../api/project';
 import { startAlignmentClip } from '../../state/decks';
+import { refreshJobs } from '../../state/hub';
 import { AlignmentOptions, chosenMaps, loadedCatalog } from './AlignmentOptions';
 import { refreshProjectInfo } from '../../state/projectAssets';
 import {
@@ -68,6 +70,20 @@ function usePhotoAspect(path: string | undefined): number | null {
     };
   }, [path]);
   return aspect && aspect.path === path ? aspect.a : null;
+}
+
+/** The locked crop's depth map, in the background: Parallax and anything else that
+ *  reads `sample_depth` use it once it lands (pinned as the `depth` asset). */
+async function startDepth(project: string, crop: string) {
+  const toast = useStore.getState().toast;
+  try {
+    const r = await startDepthMap(project, crop);
+    if (r.unavailable) return toast(`No depth map: ${r.unavailable}`, 'info');
+    refreshJobs();
+    toast('Depth map computing in the background (a few minutes the first time on this machine)', 'info');
+  } catch (e) {
+    toast(`Depth map not started: ${e}`, 'warn');
+  }
 }
 
 type Output = { role: 'surface_lit' | 'surface' | 'surface_ambient'; label: string; what: string; path: string };
@@ -221,6 +237,7 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
     const crop = run?.surface_lit ?? info.assets.surface_lit?.path;
     const align = useSetup.getState().alignment;
     if (align.on && crop) void startAlignmentClip(info.project_dir, crop, chosenMaps(align, loadedCatalog()));
+    if (crop) void startDepth(project, crop);
     nextSetupStep();
   };
 

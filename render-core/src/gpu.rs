@@ -91,9 +91,10 @@ pub struct FrameStateGpu {
     pub onset_low: f32,
     pub onset_mid: f32,
     pub onset_high: f32,
-    // Two scalars of padding to hit std140 16-byte alignment ahead of
-    // `resolution` (vec4). Keep both — the prelude struct mirrors this.
-    pub _pad0: f32,
+    /// 1 when the plan's pack has a depth map (`depth_bound()` in the prelude).
+    /// Sits where the first of two padding scalars was: the prelude mirrors it.
+    pub depth_bound: f32,
+    // Padding to std140 16-byte alignment ahead of `resolution` (vec4).
     pub _pad1: f32,
     pub resolution: [f32; 4],
 }
@@ -111,7 +112,7 @@ impl FrameStateGpu {
             onset_low: 0.0,
             onset_mid: 0.0,
             onset_high: 0.0,
-            _pad0: 0.0,
+            depth_bound: 0.0,
             _pad1: 0.0,
             resolution: [width as f32, height as f32, 0.0, 0.0],
         }
@@ -145,8 +146,8 @@ pub struct LayerParamsGpu {
     pub opacity: f32,
     pub centroid_uv: [f32; 2],
     pub bbox_uv: [f32; 4],
-    /// 24 scalar slots packed as six vec4 lanes.
-    pub params_f: [[f32; 4]; 6],
+    /// `MAX_SCALAR_PARAMS` (32) scalar slots packed as eight vec4 lanes.
+    pub params_f: [[f32; 4]; MAX_SCALAR_PARAMS / 4],
     pub params_c: [[f32; 4]; MAX_COLOR_PARAMS],
     /// C5 image placement rect, uv (min_x, min_y, max_x, max_y).
     pub image_box: [f32; 4],
@@ -183,7 +184,7 @@ impl LayerParamsGpu {
         scalars: &[f32],
         colors: &[[f32; 4]],
     ) -> Self {
-        let mut params_f = [[0.0f32; 4]; 6];
+        let mut params_f = [[0.0f32; 4]; MAX_SCALAR_PARAMS / 4];
         for (i, v) in scalars.iter().enumerate().take(MAX_SCALAR_PARAMS) {
             params_f[i / 4][i % 4] = *v;
         }
@@ -449,6 +450,17 @@ impl PreviewExtraUniforms {
 }
 
 /// The opened darkened surface, with what says it's still the file on disk.
+/// The pack's depth map behind `sample_depth` (`depth.png`), decoded to one
+/// linear R16Float channel: a depth is data, never sRGB, and 8 bits step the
+/// parallax travel visibly (moiré on fine texture as the bands slide).
+struct SurfaceDepth {
+    path: std::path::PathBuf,
+    modified: Option<std::time::SystemTime>,
+    #[allow(dead_code)] // keeps the texture alive; the view is what binds
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
 struct SurfaceAlt {
     path: std::path::PathBuf,
     modified: Option<std::time::SystemTime>,
@@ -845,6 +857,9 @@ pub struct GpuContext {
     /// The darkened surface behind `sample_image_alt`, opened by the first layer
     /// that wants it and shared by every layer on both legs ([`Self::load_surface_alt`]).
     surface_alt: Option<SurfaceAlt>,
+    /// The pack's depth map behind `sample_depth`, loaded by every plan build
+    /// ([`Self::load_surface_depth`]) and bound in slot 7 of every layer pass.
+    surface_depth: Option<SurfaceDepth>,
     /// What each named feed renders into and its readers sample
     /// ([`Self::feed_target`], `feeds.rs`).
     feed_targets: HashMap<String, Arc<Mutex<crate::video::ImageSource>>>,
@@ -1121,6 +1136,7 @@ impl GpuContext {
             dummy_image_view,
             white_mask_view,
             surface_alt: None,
+            surface_depth: None,
             feed_targets: HashMap::new(),
             layer_bind_group_layout,
             layer_pipeline_layout,
@@ -1164,6 +1180,49 @@ impl GpuContext {
         let target = Arc::new(Mutex::new(crate::video::ImageSource::stage_output(self)));
         self.feed_targets.insert(name.to_string(), Arc::clone(&target));
         target
+    }
+
+    /// Hold `path` as the depth map behind `sample_depth`, or none when it is
+    /// `None` or missing. Decodes only when the file changed: plans rebuild on every
+    /// structural edit, on the render thread. True when one is held. A bind group
+    /// keeps the view it was built with, so a plan built before a change reads the
+    /// old map until it rebuilds.
+    pub fn load_surface_depth(&mut self, path: Option<&std::path::Path>) -> bool {
+        let Some(path) = path.filter(|p| p.is_file()) else {
+            self.surface_depth = None;
+            return false;
+        };
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        if self.surface_depth.as_ref().is_some_and(|d| d.path == path && d.modified == modified) {
+            return true;
+        }
+        let grey = match image::open(path) {
+            Ok(img) => img.into_luma16(),
+            Err(e) => {
+                log::warn!("depth map {}: {e:#}", path.display());
+                self.surface_depth = None;
+                return false;
+            }
+        };
+        let texture = self.device.create_texture_with_data(
+            &self.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("surface depth"),
+                size: wgpu::Extent3d { width: grey.width(), height: grey.height(), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &grey.as_raw().iter().flat_map(|v| unit_f16_bits(f32::from(*v) / 65535.0).to_le_bytes()).collect::<Vec<u8>>(),
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        log::info!("depth map {} ({}×{})", path.display(), grey.width(), grey.height());
+        self.surface_depth = Some(SurfaceDepth { path: path.to_path_buf(), modified, texture, view });
+        true
     }
 
     pub fn surface_alt_view(&self) -> Option<&wgpu::TextureView> {
@@ -2103,6 +2162,17 @@ pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::Bin
                 },
                 count: None,
             },
+            // 7: the pack's depth map (1×1 dummy without one)
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     })
 }
@@ -2192,6 +2262,12 @@ fn bind_group_over(
                     image_from.unwrap_or(&gpu.dummy_image_view),
                 ),
             },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(
+                    gpu.surface_depth.as_ref().map(|d| &d.view).unwrap_or(&gpu.dummy_image_view),
+                ),
+            },
         ],
     })
 }
@@ -2216,6 +2292,17 @@ fn create_white_mask(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Textur
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     })
+}
+
+/// `v` in [0, 1] as IEEE half-float bits, rounded to nearest; below the smallest
+/// normal half (6.1e-5) is 0. Enough for a depth map without a `half` dependency.
+fn unit_f16_bits(v: f32) -> u16 {
+    if !(v >= 6.1e-5) {
+        return 0;
+    }
+    let b = v.min(1.0).to_bits() + 0x1000; // round the 13 dropped mantissa bits
+    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    ((exp as u32) << 10 | ((b >> 13) & 0x3ff)) as u16
 }
 
 fn create_dummy_image(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
@@ -2485,19 +2572,31 @@ mod tests {
 
     /// The Rust struct must byte-match the WGSL `LayerParams` uniform:
     /// 16 (u32 header) + 8 (seed + pad) + 8 (centroid vec2) + 16 (bbox vec4)
-    /// + 96 (params_f) + 64 (params_c) + 16 (image_box) + 16 (image_meta)
-    /// = 240, and 16-aligned throughout.
+    /// + 128 (params_f) + 64 (params_c) + 16 (image_box) + 16 (image_meta)
+    /// + 32 (image_from_*) + 16 (fade) = 320, and 16-aligned throughout.
+    /// The depth map's half floats: exact at the powers of two, rounded, 0 below range.
+    #[test]
+    fn unit_f16_bits_encodes_depth() {
+        assert_eq!(unit_f16_bits(1.0), 0x3c00);
+        assert_eq!(unit_f16_bits(0.5), 0x3800);
+        assert_eq!(unit_f16_bits(0.25), 0x3400);
+        assert_eq!(unit_f16_bits(0.0), 0);
+        assert_eq!(unit_f16_bits(f32::NAN), 0);
+        assert_eq!(unit_f16_bits(1.0 + 2f32.powi(-12)), 0x3c00, "clamped to 1");
+        assert_eq!(unit_f16_bits(0.5 + 2f32.powi(-11) * 0.6), 0x3801, "rounds to nearest");
+    }
+
     #[test]
     fn layer_params_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 288);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_from_box), 240);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, fade), 272);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_box), 208);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_meta), 224);
+        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 320);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_from_box), 272);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, fade), 304);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_box), 240);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_meta), 256);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, centroid_uv), 24);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, bbox_uv), 32);
         assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_f), 48);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_c), 144);
+        assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_c), 176);
     }
 
     /// §5.14 — the bake uniform must byte-match `WarpBake` in

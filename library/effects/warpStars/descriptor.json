@@ -1,0 +1,16 @@
+{
+  "audio": "audio (a low-band kick stretches every streak into a warp jump, the high band brightens; 0 = none)",
+  "description": "Generator: hyperspace starfield, warp speed. Stars pour out of each region's centre and stretch into streaks as they pass, so the wall reads as a tunnel; each window its own vanishing point. Space, stars, light speed, tunnel, zoom, travel.",
+  "inputs": [
+    {"name": "density", "type": "float", "default": 1.4, "min": 0.2, "max": 2.5, "step": 0.01},
+    {"name": "speed", "type": "float", "default": 1, "min": 0, "max": 4, "step": 0.01},
+    {"name": "stretch", "type": "float", "default": 1, "min": 0, "max": 4, "step": 0.01},
+    {"name": "x", "type": "float", "default": 0, "min": -0.5, "max": 0.5, "step": 0.01},
+    {"name": "y", "type": "float", "default": 0, "min": -0.5, "max": 0.5, "step": 0.01},
+    {"name": "hue", "type": "float", "default": 4.4, "min": 0, "max": 6.283, "step": 0.01},
+    {"name": "tint", "type": "float", "default": 0.7, "min": 0, "max": 1.5, "step": 0.01},
+    {"name": "audio", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01}
+  ],
+  "name": "warpStars"
+}

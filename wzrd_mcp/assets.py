@@ -43,6 +43,7 @@ ROLES: dict[str, str] = {
     "surface": "dark colour-corrected surface at the canvas — nano_banana image_1, subtraction background",
     "surface_ambient": "rectified, aligned ambient photo, undarkened",
     "segmentation": "flat-colour region map — extract_color_regions input",
+    "depth": "depth map of the locked crop (near = bright, 0 = sky/void) — Parallax, sample_depth; show setup makes it",
 }
 
 _lock = threading.Lock()

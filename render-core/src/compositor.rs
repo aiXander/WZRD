@@ -314,6 +314,9 @@ pub struct PassPlan {
     /// tick). Promote waits on this so a TAKE never projects a stale or
     /// unbound clip frame.
     clips_ready: bool,
+    /// The pack has a depth map (`depth.png`), bound in every pass's slot 7:
+    /// `depth_bound()` reads this through the FrameState.
+    has_depth: bool,
     /// Per-plan uniform buffer: slot 0 = FrameState, slot `1 + k` = pass
     /// k's LayerParams, each slot `uniform_stride` bytes (the device's
     /// uniform offset alignment). Per plan (§5.6 full-control-switch): the
@@ -503,6 +506,8 @@ impl PassPlan {
         opened: Option<Vec<(usize, Result<ImageSource>)>>,
     ) -> Result<Self> {
         let clock_sec = carry.plan().map_or(0.0, |p| p.clock_sec);
+        // Before any bind group exists: they capture the depth map's view.
+        let has_depth = gpu.load_surface_depth(Some(&pack.pack_dir.join(DEPTH_FILE)));
         let mut passes: Vec<LayerPass> = Vec::new();
         let mut picks: Vec<PickGroup> = Vec::new();
         let mut images: Vec<LayerImage> = Vec::new();
@@ -850,6 +855,7 @@ impl PassPlan {
             warnings,
             clock_sec,
             clips_ready: true,
+            has_depth,
             draws_clips: false,
             uniforms_fresh: false,
             clip_follows,
@@ -1395,7 +1401,7 @@ impl PassPlan {
             onset_low: ctx.onset(crate::osc::AudioBand::Low, 0.18),
             onset_mid: ctx.onset(crate::osc::AudioBand::Mid, 0.15),
             onset_high: ctx.onset(crate::osc::AudioBand::High, 0.10),
-            _pad0: 0.0,
+            depth_bound: if self.has_depth { 1.0 } else { 0.0 },
             _pad1: 0.0,
             resolution: [
                 gpu.composite_width as f32,
@@ -2148,6 +2154,11 @@ fn layer_image(resolved: &LayerEffect, pack: &LoadedPack, layer_id: &str) -> Opt
     .ok()
 }
 
+/// The pack's depth map, by convention rather than a `pack.json` field: show
+/// setup adds it once its depth job lands, possibly after the pack was built,
+/// and a plan build is the moment that notices (the manifest is read at boot).
+pub const DEPTH_FILE: &str = "depth.png";
+
 /// The files behind `sample_image_alt`, (dark, lit): a layer showing the lit crop by
 /// default also gets the darkened surface. A scene `image` param, or a pack with one
 /// photo, has none.
@@ -2839,6 +2850,66 @@ pub(crate) mod tests {
         // Not vacuous: nearly everything drew light, nearly everything is bounded.
         assert!(lit * 4 >= cases.len() * 3, "only {lit}/{} effects lit any pixel", cases.len());
         assert!(bounded + 1 >= cases.len(), "only {bounded}/{} effects region-bounded", cases.len());
+    }
+
+    /// A pack's `depth.png` reaches every effect as `sample_depth`, as one linear
+    /// channel (a 16-bit file too), `depth_bound()` says whether there is one, and a
+    /// plan rebuild notices it arriving or leaving (show setup adds it late).
+    #[test]
+    fn pack_depth_map_reaches_sample_depth() {
+        let Some(mut gpu) = test_gpu() else {
+            eprintln!("no adapter — skipping");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("wzrd-depth-{}", std::process::id()));
+        let fx = dir.join("effects").join("depthProbe");
+        std::fs::create_dir_all(&fx).unwrap();
+        image::GrayImage::from_pixel(64, 32, image::Luma([255])).save(dir.join("a.png")).unwrap();
+        std::fs::write(
+            dir.join("pack.json"),
+            r#"{"version":1,"projector_resolution":[64,32],"regions":[{"id":"a","mask":"a.png"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(fx.join("descriptor.json"), r#"{"name":"depthProbe","inputs":[]}"#).unwrap();
+        std::fs::write(
+            fx.join("shader.wgsl"),
+            "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n    var v = 0.25;\n    if (depth_bound()) { v = sample_depth(uv); }\n    return vec4<f32>(v, v, v, 1.0) * mask;\n}\n",
+        )
+        .unwrap();
+        let pack = LoadedPack::load(&dir).unwrap();
+        let registry = EffectRegistry::new(Some(dir.join("effects")));
+        let scene = SceneFile::parse(
+            r#"{"version":1,"pack":".","layers":[{"id":"d","select":{"region":"a"},"effect":"depthProbe"}]}"#,
+        )
+        .unwrap();
+        let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+        let ctx = FrameContext {
+            elapsed_sec: 1.0,
+            bpm: 120.0,
+            beat_offset: 0.0,
+            audio: &audio,
+            sliders: &sliders,
+            audio_listen: 1.0,
+        };
+        let mut centre = || -> f32 {
+            let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+            assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+            plan.tick(&gpu, &ctx, &overrides, true);
+            let bytes = render_composite(&gpu, &plan);
+            let at = 16 * (64 * 8) + 32 * 8;
+            let bits = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+            let (exp, frac) = (i32::from(bits >> 10 & 31), f32::from(bits & 1023) / 1024.0);
+            (1.0 + frac) * 2f32.powi(exp - 15)
+        };
+        assert!((centre() - 0.25).abs() < 1e-3, "no depth map: depth_bound() is false");
+        image::ImageBuffer::<image::Luma<u16>, _>::from_pixel(16, 8, image::Luma([128 * 257]))
+            .save(dir.join(DEPTH_FILE))
+            .unwrap();
+        let v = centre();
+        assert!((v - 128.0 / 255.0).abs() < 5e-4, "16-bit depth 128·257 reads {v}, not 128/255 (linear, not sRGB, not 8-bit)");
+        std::fs::remove_file(dir.join(DEPTH_FILE)).unwrap();
+        assert!((centre() - 0.25).abs() < 1e-3, "a removed depth map unbinds on the next build");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// `lit_dark` reaches the pack's second photo, raised to the lit one's brightness.

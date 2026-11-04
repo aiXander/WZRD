@@ -290,6 +290,7 @@ def build_pack(
     include_background: bool = False,
     mask_frame: Optional[Tuple[int, int]] = None,
     surface_lit: Optional[PathLike] = None,
+    depth: Optional[PathLike] = None,
 ) -> Dict[str, Any]:
     """Emit a pack from masks + surface + tags.
 
@@ -315,6 +316,10 @@ def build_pack(
         mask_frame: (width, height) masks of another size are uncropped
             into before scaling to projector resolution. Defaults to the
             surface's size; pass the project canvas when there is no surface.
+        depth: The surface's depth map (``wzrd.depth``, 16-bit grey at the canvas):
+            copied as ``depth.png``, which the engine reads as ``sample_depth``
+            by the file's presence (no manifest field: it may arrive after the
+            pack, see ``attach_depth``).
         surface_lit: Path to the bright crop the surface was darkened from
             (becomes ``surface_lit.png``). Preview only: the operator's
             lit view of the wall, frame-for-frame with ``surface``.
@@ -382,6 +387,9 @@ def build_pack(
             lit_arr = cv2.resize(lit_arr, (pw, ph), interpolation=cv2.INTER_AREA)
         surface_lit_rel = "surface_lit.png"
         cv2.imwrite(str(output_dir / surface_lit_rel), lit_arr)
+
+    if depth is not None:
+        attach_depth(output_dir, depth, (pw, ph))
 
     # Reference images
     ref_capture_rel: Optional[str] = None
@@ -515,6 +523,45 @@ def build_pack(
         json.dump(pack, f, indent=2)
 
     return pack
+
+
+DEPTH_FILE = "depth.png"  # render-core/src/compositor.rs::DEPTH_FILE
+
+
+def attach_depth(pack_dir: PathLike, depth: PathLike, size: Optional[Tuple[int, int]] = None) -> Path:
+    """Put a depth map into a pack as ``depth.png`` (16 bits kept), resized to
+    *size* (the projector resolution; default the pack's own). The engine picks it
+    up at its next plan build."""
+    pack_dir = Path(pack_dir)
+    if size is None:
+        manifest = json.loads((pack_dir / "pack.json").read_text())
+        size = tuple(manifest["projector_resolution"])
+    arr = cv2.imread(str(depth), cv2.IMREAD_UNCHANGED)
+    if arr is None:
+        raise FileNotFoundError(f"could not read depth map {depth}")
+    if arr.ndim == 3:
+        arr = arr[..., 0]
+    if (arr.shape[1], arr.shape[0]) != tuple(size):
+        arr = cv2.resize(arr, tuple(size), interpolation=cv2.INTER_LINEAR)
+    out = pack_dir / DEPTH_FILE
+    tmp = pack_dir / f".{DEPTH_FILE}.tmp.png"
+    cv2.imwrite(str(tmp), arr)
+    tmp.replace(out)
+    return out
+
+
+def packs_from_crop(packs_root: PathLike, crop: PathLike) -> list[Path]:
+    """The packs under *packs_root* built from *crop* (their ``surface_lit.png``
+    has its pixels): the ones a depth map of that crop belongs in."""
+    want = cv2.imread(str(crop), cv2.IMREAD_COLOR)
+    if want is None:
+        return []
+    hits = []
+    for lit in sorted(Path(packs_root).glob(f"*/surface_lit.png")):
+        have = cv2.imread(str(lit), cv2.IMREAD_COLOR)
+        if have is not None and have.shape == want.shape and np.array_equal(have, want):
+            hits.append(lit.parent)
+    return hits
 
 
 # ──────────────────────────────────────────────────────────────────────────────

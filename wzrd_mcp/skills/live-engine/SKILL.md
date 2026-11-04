@@ -163,7 +163,7 @@ the generator's frame time on top of the effect's.
 additive RGBA (black = no light). Available: `state.time`, `bar_phase`, `beat_phase`,
 `bpm`, `resolution`, `audio_low|mid|high`, `onset_low|mid|high` (audio already scaled
 by the operator's audio master),
-`f_param(N)` (24 floats) / `c_param(N)` (4 colors) in descriptor input order,
+`f_param(N)` (32 floats) / `c_param(N)` (4 colors) in descriptor input order,
 `sample_mask(uv)`, `sample_image(uv)` (the clip of an `image` input, premultiplied, transparent outside its placement box), and per-region identity `region_seed()`, `region_index()`,
 `region_count()`, `region_centroid()`, `region_bbox()` — add `region_seed()` to a
 phase to desync copies across regions. Descriptor:

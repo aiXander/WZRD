@@ -48,6 +48,45 @@ fn read_base(uv: vec2<f32>, dark: f32) -> vec3<f32> {
     return mix(lit, sample_image_alt(at).rgb, dark);
 }
 
+// Cubic B-spline weights for fractional position `v` (GPU Gems 2, ch. 20).
+fn bspline_weights(v: f32) -> vec4<f32> {
+    let n = vec4<f32>(1.0, 2.0, 3.0, 4.0) - v;
+    let s = n * n * n;
+    let x = s.x;
+    let y = s.y - 4.0 * s.x;
+    let z = s.z - 4.0 * s.y + 6.0 * s.x;
+    return vec4<f32>(x, y, z, 6.0 - x - y - z) / 6.0;
+}
+
+// `read_base` through a cubic B-spline (four bilinear reads). A warp shifts the
+// photo by a sub-pixel amount that drifts across the surface; bilinear is sharp at
+// whole-pixel shifts and soft at half ones, so fine regular texture (roof tiles)
+// turned into slowly sliding bands of sharp and soft: moiré, and `compensate`
+// amplified it by dividing by the sharp photo. The B-spline is equally soft at
+// every shift. Used for every read the light is made of (moved, rest, wall), so the
+// ratio compares like with like; the edge and depth taps stay bilinear.
+fn read_base_smooth(uv: vec2<f32>, dark: f32) -> vec3<f32> {
+    let b = layer.image_box;
+    let size = max(b.zw - b.xy, vec2<f32>(1e-6));
+    let dims = vec2<f32>(textureDimensions(image_tex, 0));
+    let texel = size / dims;
+    let c = (uv - b.xy) / texel - 0.5;
+    let f = fract(c);
+    let i = c - f;
+    let wx = bspline_weights(f.x);
+    let wy = bspline_weights(f.y);
+    let sw = vec4<f32>(wx.x + wx.y, wx.z + wx.w, wy.x + wy.y, wy.z + wy.w);
+    let o = (i.xxyy + vec4<f32>(-0.5, 1.5, -0.5, 1.5) + vec4<f32>(wx.y, wx.w, wy.y, wy.w) / sw);
+    let at = vec4<f32>(b.x + o.x * texel.x, b.x + o.y * texel.x, b.y + o.z * texel.y, b.y + o.w * texel.y);
+    let s0 = read_base(at.xz, dark);
+    let s1 = read_base(at.yz, dark);
+    let s2 = read_base(at.xw, dark);
+    let s3 = read_base(at.yw, dark);
+    let sx = sw.x / (sw.x + sw.y);
+    let sy = sw.z / (sw.z + sw.w);
+    return mix(mix(s3, s2, sx), mix(s1, s0, sx), sy);
+}
+
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
@@ -262,13 +301,10 @@ fn field(warp: i32, p: vec2<f32>, pl: Play, amount: f32, scale: f32, fh: f32, n:
             let pulse = 0.5 + 0.5 * sin(pl.phi + h * TAU);
             return -local * clamp(amount * 9.0 * pulse * pl.env, 0.0, 0.9);
         }
-        // Parallax: brightness as depth, near things slide further. The view orbits;
-        // a hit jolts it along `angle` instead.
+        // Parallax without a depth map: brightness stands in for depth, near things
+        // slide further. (With one, `effect` calls `depth_parallax` instead.)
         case 10 {
-            let depth = clamp(sqrt(lum) * 2.0 - 1.0, -1.0, 1.0);
-            var view = vec2<f32>(cos(pl.phi), sin(pl.phi));
-            if (pl.shot) { view = n * pl.pose; }
-            return view * depth * amount * 1.5 * pl.env;
+            return parallax_view(pl, n) * lum * amount * 1.5 * pl.env;
         }
         case 12 {
             return trip(p, pl, amount, scale, fh);
@@ -278,6 +314,54 @@ fn field(warp: i32, p: vec2<f32>, pl: Play, amount: f32, scale: f32, fh: f32, n:
             return liquid(p, pl, amount, scale);
         }
     }
+}
+
+// Parallax's camera move: the view orbits; a hit jolts it along `angle` instead.
+fn parallax_view(pl: Play, n: vec2<f32>) -> vec2<f32> {
+    if (pl.shot) {
+        return n * pl.pose;
+    }
+    return vec2<f32>(cos(pl.phi), sin(pl.phi));
+}
+
+// How far a point at nearness `t` (0 farthest .. 1 nearest) travels, -1..1 at the
+// default dials: `focus` stays put, nearer things move with the view at `near`,
+// farther ones against it at `far` (0 freezes that side: the foreground bushes, say).
+fn depth_response(t: f32, focus: f32, near: f32, far: f32) -> f32 {
+    let delta = t - focus;
+    return delta * select(far, near, delta > 0.0) * 2.0;
+}
+
+// The depth map at `uv`, averaged over a ring of `radius` (canvas heights) when that
+// is > 0. MoGe resolves single roof tiles; parallax over that relief shifts each
+// tile on its own and the pattern beats into moiré, so travel wants the shape only.
+fn smooth_depth(uv: vec2<f32>, radius: f32, aspect: f32) -> f32 {
+    var sum = sample_depth(uv);
+    if (radius <= 0.0) {
+        return sum;
+    }
+    for (var i = 0; i < 8; i++) {
+        let a = f32(i) * TAU / 8.0 + 0.39;
+        let r = radius * (0.5 + 0.5 * f32(i & 1));
+        sum += sample_depth(uv + vec2<f32>(cos(a) / aspect, sin(a)) * r);
+    }
+    return sum / 9.0;
+}
+
+// Parallax over the show's depth map (`sample_depth`, show setup's MoGe-3 run): each
+// point slides along `travel` by `depth_response`. Solved backwards, src = uv −
+// travel · response(src), by a few fixed-point steps, so at an edge between near and
+// far the near side covers the far one instead of the edge stretching. The map's
+// valid surface spans 0.04..1 and no surface (sky) is 0: both rescale to 0..1, so sky
+// is the farthest thing there is.
+fn depth_parallax(uv: vec2<f32>, travel: vec2<f32>, aspect: f32, focus: f32, near: f32, far: f32, radius: f32) -> vec2<f32> {
+    var d = vec2<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let z = smooth_depth(uv + d / vec2<f32>(aspect, 1.0), radius, aspect);
+        let t = clamp((z - 0.04) / 0.96, 0.0, 1.0);
+        d = -travel * depth_response(t, focus, near, far);
+    }
+    return d;
 }
 
 // Luma with the photo's grain gone. Parallax turns luma into travel, so per-pixel
@@ -358,6 +442,10 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let contrast = f_param(21u);
     let black = f_param(22u);
     let gain = f_param(23u);
+    let focus = f_param(24u);
+    let near = f_param(25u);
+    let far = f_param(26u);
+    let smooth_r = f_param(27u);
 
     let aspect = state.resolution.x / max(state.resolution.y, 1.0);
     let pl = play_signal(mode, speed, band, decay, region_seed() * stagger);
@@ -372,12 +460,17 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let fh = size.y;
     let p = (uv - (frame.xy + centre * size)) * vec2<f32>(aspect, 1.0);
 
-    let plain_rest = read_base(uv, dark);
+    let plain_rest = read_base_smooth(uv, dark);
+    let n = vec2<f32>(cos(angle), sin(angle));
+    let real_depth = warp == 10 && depth_bound();
     var depth_lum = luma(plain_rest);
-    if (warp == 10) {
-        depth_lum = blurred_luma(uv, aspect, dark);
+    if (warp == 10 && !real_depth) {
+        depth_lum = depth_response(sqrt(blurred_luma(uv, aspect, dark)), focus, near, far);
     }
-    let raw = field(warp, p, pl, amount, scale, fh, vec2<f32>(cos(angle), sin(angle)), depth_lum);
+    var raw = field(warp, p, pl, amount, scale, fh, n, depth_lum);
+    if (real_depth) {
+        raw = depth_parallax(uv, parallax_view(pl, n) * amount * 1.5 * pl.env, aspect, focus, near, far, smooth_r);
+    }
 
     // Pin: travel fades out toward the frame's edge, so the outline stays attached.
     var hold = 1.0;
@@ -395,7 +488,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
     let src = uv + raw * hold / vec2<f32>(aspect, 1.0);
     let rest = amplify_edges(plain_rest, uv, aspect, dark, edges);
-    var moved = amplify_edges(read_base(src, dark), src, aspect, dark, edges);
+    var moved = amplify_edges(read_base_smooth(src, dark), src, aspect, dark, edges);
     // One region's warp never drags in what's outside it (sky behind a wall): those
     // reads stay at rest. Across regions moving as one surface it would cut seams.
     if (!together || region_count() == 1u) {
@@ -408,7 +501,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // weak channels (and a void dividing by nothing).
     var wall = plain_rest;
     if (dark > 0.0) {
-        wall = read_base(uv, 0.0);
+        wall = read_base_smooth(uv, 0.0);
     }
     let floor_c = vec3<f32>(0.015 + 0.25 * luma(wall));
     let brightness = vec3<f32>(max(max(wall.r, wall.g), wall.b));

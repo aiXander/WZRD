@@ -81,6 +81,12 @@ export async function tidySetup(project: string, step: 'surface' | 'segmentation
   }
 }
 
+/** Show setup's depth map of the locked crop: a background hub job (`estimate_depth`,
+ *  MoGe-3) that pins the show's `depth` asset and adds it to the crop's packs when it
+ *  lands. `unavailable` says why on a machine that can't run the model. */
+export const startDepthMap = (project: string, image: string) =>
+  hubCall<{ depth: string | null; job: string | null; unavailable?: string }>('POST', '/api/surface/depth', { project, image });
+
 export type RectifyArgs = {
   project: string;
   lit_photo: string;

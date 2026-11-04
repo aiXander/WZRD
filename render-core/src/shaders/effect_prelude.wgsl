@@ -25,7 +25,8 @@ struct FrameState {
     onset_low: f32,
     onset_mid: f32,
     onset_high: f32,
-    _pad0: f32,
+    // 1 when the pack has a depth map (`depth_bound()`), else 0.
+    depth_bound: f32,
     _pad1: f32,
     resolution: vec4<f32>,   // (width, height, _, _)
 };
@@ -44,8 +45,8 @@ struct LayerParams {
     opacity: f32,
     centroid_uv: vec2<f32>,
     bbox_uv: vec4<f32>,      // (min_x, min_y, max_x, max_y), uv space
-    // 24 scalar slots packed into six vec4s (std140 16-byte alignment).
-    params_f: array<vec4<f32>, 6>,
+    // 32 scalar slots packed into eight vec4s (std140 16-byte alignment).
+    params_f: array<vec4<f32>, 8>,
     // 4 colour slots.
     params_c: array<vec4<f32>, 4>,
     // Gig plan C5 image placement: the uv rect the image is stretched into
@@ -73,6 +74,8 @@ struct LayerParams {
 @group(0) @binding(5) var image_sampler: sampler;
 // The clip a clip fade is leaving (a 1×1 transparent texture otherwise).
 @group(0) @binding(6) var image_from_tex: texture_2d<f32>;
+// The pack's depth map (`sample_depth`; a 1×1 transparent texture without one).
+@group(0) @binding(7) var depth_tex: texture_2d<f32>;
 
 // Helper accessors so effect code reads `f_param(0u)` instead of unpacking
 // vec4 lanes by hand.
@@ -238,4 +241,16 @@ fn image_alt_bound() -> bool {
 fn sample_image_alt(uv: vec2<f32>) -> vec4<f32> {
     let t = textureSampleLevel(image_from_tex, image_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
     return vec4<f32>(t.rgb * t.a * layer.image_from_meta.y, t.a);
+}
+
+// The surface's depth map (the pack's `depth.png`, made by show setup from the
+// locked crop), at canvas uv, bilinear: 1 = the nearest surface, about 0.04 = the
+// farthest, 0 = no surface (sky, voids). Relative, normalised per show. Every layer
+// can read it; a pack without one reads 0 everywhere, so check `depth_bound()`.
+fn depth_bound() -> bool {
+    return state.depth_bound > 0.5;
+}
+
+fn sample_depth(uv: vec2<f32>) -> f32 {
+    return textureSampleLevel(depth_tex, image_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;
 }

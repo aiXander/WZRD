@@ -2,15 +2,15 @@
 // queued renders per TextureFlow backend (M = Modal, L = the desktop GPU;
 // other tools count under Modal's side as "other"), a thin aggregate
 // progress bar along its bottom, and today's spend against the daily cap,
-// in the TopBar of every room. Click: the render queue's two lanes
+// in the TopBar — Studio only: rendering stays out of the show rooms. Click: the render queue's two lanes
 // (`studio/RenderQueue.tsx`, compact) + "Open in Studio", then the recent
 // jobs with their args, and Cancel for a running one (H2's
-// `/api/jobs/cancel`). Holds the job feed outside Studio (Studio holds it
-// anyway); the queue poll runs only while the popover is open.
+// `/api/jobs/cancel`). Studio holds the job feed; the queue poll runs only
+// while the popover is open.
 
 import { useRef, useState } from 'react';
 import { cancelJob, type Job } from '../api/hub';
-import { refreshJobs, useHub, useJobsFeed } from '../state/hub';
+import { refreshJobs, useHub } from '../state/hub';
 import { aggregatePct, jobBackend, setQueueOpen, useQueue } from '../state/renderQueue';
 import { useStore } from '../state/store';
 import { RenderQueue } from './studio/RenderQueue';
@@ -34,10 +34,7 @@ export function JobsPill() {
   const queueOpen = useQueue((s) => s.open);
   const anchor = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
-  // Outside Studio the pill keeps a cheap long-poll too, so an agent's
-  // render shows up in any room.
-  useJobsFeed(up && route !== 'studio');
-  if (!up) return null;
+  if (!up || route !== 'studio') return null;
   const active = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
   const count = (b: 'modal' | 'local', st: Job['status']) =>
     active.filter((j) => j.tool === 'texture_flow' && jobBackend(j) === b && j.status === st).length;
@@ -93,18 +90,17 @@ export function JobsPill() {
           <div className="h-[280px] flex flex-col mb-2 font-sans">
             <RenderQueue compact />
           </div>
-          {route !== 'studio' || !queueOpen ? (
+          {!queueOpen ? (
             <div className="flex justify-end -mt-1 mb-2">
               <Btn
                 size="xs"
                 onClick={() => {
                   setQueueOpen(true);
-                  useStore.getState().setRoute('studio');
                   setOpen(false);
                 }}
                 title="Dock the queue under Studio's grid"
               >
-                Open in Studio
+                Dock under the grid
               </Btn>
             </div>
           ) : null}

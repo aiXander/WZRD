@@ -1,7 +1,6 @@
 // The deck grid (studio plan D1; was gig A2's clip grid). Resolume's clip
 // stacks: deck tabs on top (one deck shown at a time — switching never
-// changes what plays), an **incoming** strip of the newest playable renders
-// made for this show, then one row per target — the groups, then the regions
+// changes what plays), then one row per target — the groups, then the regions
 // (+ Unassigned) — whose slots are the active deck's clips, library files
 // referenced in place.
 //
@@ -11,8 +10,8 @@
 // the draft (TAKE sends it); in Live it is the wall, at once — no TAKE there,
 // and no DESIGN marks either.
 // Rows are independent: a group's clip and a member's own clip add up.
-// DESIGN = design-colour ring, LIVE = red top bar. Drag a slot (or an
-// incoming render) onto a row / slot to file it there — a playing slot keeps
+// DESIGN = design-colour ring, LIVE = red top bar. Drag a slot onto a row /
+// slot to file it there — a playing slot keeps
 // playing, on its new row (state/decks.ts::followRefiled); ✕ on hover removes
 // it from the deck (the file stays). A slot whose file is gone shows ⚠ —
 // click it (or "Relink missing" in the project menu) to find it again (D3).
@@ -29,12 +28,12 @@
 // Rules + keys: state/decks.ts "selection + clipboard".
 //
 // Same tiles and row width in both show rooms, so a clip doesn't move between
-// them. Each room passes `header` for the row labels: Design's are its list of
+// them. Renders in flight show only in Studio, never here. Each room passes `header` for the row labels: Design's are its list of
 // targets and layers (`TargetHeader.tsx`, plus `after`, its row for layers with
 // no target); Live's name the row and aim the dials.
 
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { libraryIncoming, libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
+import { libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
 import type { PackInfo } from '../api/ipc';
 import { clipsByTarget, generatorEffect, isGeneratorPath, playSlot, stopSlot } from '../state/clips';
 import {
@@ -42,7 +41,6 @@ import {
   activeDeck,
   addGenerator,
   anchorAt,
-  addToDeck,
   createDeck,
   deleteDeck,
   duplicateGenerator,
@@ -56,14 +54,13 @@ import {
   restoreToDeck,
   renameDeck,
   retryConversion,
-  rowFor,
   selectSlot,
   setActive,
   useDecks,
   useDecksLivePoll,
   type Slot,
 } from '../state/decks';
-import { showName, useHub, useJobsFeed } from '../state/hub';
+import { useHub, useJobsFeed } from '../state/hub';
 import { getMask, useMaskVersion } from '../state/masks';
 import { displayName, useEffectLibrary, useEffectNames } from '../state/effectLibrary';
 import { CANVAS_TARGET, groupTarget, hueForIndex, needsClip, prettify, regionName, targetGroup, targetName } from '../state/scene';
@@ -77,10 +74,6 @@ import { GroupChip } from './LayerStack';
 // Drags are pointer events (pathDrag.ts): HTML5 drops never reach the page in
 // the shell. Clip paths are absolute, so this prefix can't collide with one.
 const DECK_DRAG = 'deck:';
-// A path can't carry an incoming render's record; set when that drag starts.
-let incomingDrag: LibraryItem | null = null;
-
-/** Drop a dragged slot or incoming render on a row, or at a slot of it. */
 /** The Design room's handler for an effect card dropped on a row. Elsewhere rows take no effects. */
 const EffectDrop = createContext<((target: string, effect: string, at?: number) => void) | null>(null);
 
@@ -89,7 +82,6 @@ function useSlotDrop(row: string, at?: number) {
   return usePathDrop(
     (paths) => {
       if (paths[0].startsWith(EFFECT_DRAG)) onEffect?.(row, paths[0].slice(EFFECT_DRAG.length), at);
-      else if (incomingDrag) addToDeck([incomingDrag], row, at);
       else moveSlots(paths, row, at);
     },
     (paths) =>
@@ -100,7 +92,7 @@ function useSlotDrop(row: string, at?: number) {
 export type Row = { id: string; label: string; hue: number | null; members?: string[] };
 /** A group row's caption: what's in it, "Facade + Tower". */
 export const memberNames = (pack: PackInfo | null, members: string[]) => members.map((m) => regionName(pack, m)).join(' + ');
-/** Replaces a row's label: `width` px wide, also the incoming strip's label width. */
+/** Replaces a row's label: `width` px wide. */
 export type RowHeader = { width: number; render: (row: Row, clips: number) => React.ReactNode };
 type SlotInfo = Partial<LibraryItem> & { path: string; exists?: boolean };
 
@@ -205,11 +197,10 @@ export function ClipGrid({
         </div>
       )}
       <DeckTabs canDelete={canDeleteDecks} />
-      <Incoming inDeck={inDeck} labelWidth={header.width} />
       <div data-drag-scroll className="flex-1 min-h-0 overflow-auto">
         {inDeck.size === 0 && (
           <div className="px-3 py-2 text-[11px] text-fg3 leading-snug">
-            This deck is empty. Drop video files from Finder onto a row, add renders from Studio (“+ Deck”), drag one in from the incoming strip, or add a shader with a row’s ✦.
+            This deck is empty. Drop video files from Finder onto a row, add renders from Studio (“+ Deck”), or add a shader with a row’s ✦.
           </div>
         )}
         {rows.map((row, i) => {
@@ -370,67 +361,6 @@ function DeckTab({ name, index, className, children }: { name: string; index: nu
       className={className + (hovering ? ' ring-1 ring-deck' : '')}
     >
       {children}
-    </div>
-  );
-}
-
-/** The newest playable renders made for this show that aren't in the
- *  active deck yet. Click = add to the deck (in its region's row) and play
- *  it there on DESIGN; drag = file it on a row of your choice. */
-function Incoming({ inDeck, labelWidth }: { inDeck: Set<string>; labelWidth: number }) {
-  const up = useHub((s) => s.status?.state === 'up');
-  const pack = useStore((s) => s.pack);
-  const project = useStore((s) => s.project?.dir);
-  const [items, setItems] = useState<LibraryItem[]>([]);
-  useEffect(() => {
-    const show = showName();
-    if (!show) return;
-    let live = true;
-    const load = () =>
-      libraryIncoming(show, 16)
-        .then((r) => live && setItems(r))
-        .catch(() => {});
-    load();
-    const t = window.setInterval(() => !document.hidden && load(), 4000);
-    return () => {
-      live = false;
-      window.clearInterval(t);
-    };
-  }, [project, up]);
-  const fresh = items.filter((i) => !inDeck.has(i.path));
-  if (!fresh.length) return null;
-  return (
-    <div className="flex items-center gap-2 px-2 py-1 border-b border-amber/40 bg-amber/5 shrink-0">
-      <div className={'shrink-0 text-[9px] font-bold tracking-[0.14em] text-amber'} style={{ width: labelWidth }}>
-        INCOMING · {fresh.length}
-      </div>
-      <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto py-0.5">
-        {fresh.map((it) => (
-          <button
-            key={it.path}
-            onPointerDown={(e) =>
-              startPathDrag(e, () => {
-                incomingDrag = it;
-                return { paths: [it.path], thumb: it.thumb ?? null };
-              })
-            }
-            onClick={async () => {
-              if (!(await addToDeck([it]))) return;
-              const row = rowFor(it.region);
-              if (row !== UNASSIGNED) playSlot({ path: it.path }, row);
-              else useStore.getState().toast('Added to Unassigned — drag it onto a region to play it', 'info');
-            }}
-            title={`${it.name}${it.region ? ` — made for ${targetName(pack, it.region)}` : ''}\nclick: add to this deck and play it on DESIGN · drag: file it on a row`}
-            className={
-              'group relative shrink-0 rounded-md overflow-hidden border-2 border-amber/60 bg-black ' +
-              'w-[114px] h-[64px]'
-            }
-          >
-            {it.thumb && <img src={mediaUrl(it.thumb)} draggable={false} className="absolute inset-0 w-full h-full object-cover" />}
-            <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate">{it.name}</span>
-          </button>
-        ))}
-      </div>
     </div>
   );
 }
@@ -659,7 +589,6 @@ function SlotTile({
       data-deck-slot={at}
       onPointerDown={(e) =>
         startPathDrag(e, () => {
-          incomingDrag = null;
           // A selected tile carries the whole selection along.
           const sel = useDecks.getState().selected;
           return { paths: sel.length > 1 && sel.includes(slot.path) ? inGridOrder(sel) : [slot.path], thumb: info?.thumb ?? null };

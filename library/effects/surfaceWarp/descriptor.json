@@ -1,7 +1,7 @@
 {
   "audio": "play = Audio or Hit (band picks low/mid/high), no driver needed. Or play = Manual with a driver on amount.",
   "bounds": "region",
-  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (wave, ripple, liquid, slices, parallax, trip, ...) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines, 'hue' and 'saturation' recolour the light. 'Light at rest' 0 lights only what moved.",
+  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (wave, ripple, liquid, slices, parallax, trip, ...; parallax uses the show's depth map when it has one, else brightness: 'focus' is the depth that stays still, 'near' / 'far' how much nearer / farther things move (0 = still), 'smooth' blurs the depth against moir\u00e9) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines, 'hue' and 'saturation' recolour the light. 'Light at rest' 0 lights only what moved.",
   "inputs": [
     {
       "default": "surface",
@@ -319,6 +319,67 @@
       "name": "gain",
       "step": 0.01,
       "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "focus",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Depth",
+        "show_when": {
+          "warp": [
+            10
+          ]
+        }
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "near",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "warp": [
+            10
+          ]
+        }
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "far",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "warp": [
+            10
+          ]
+        }
+      }
+    },
+    {
+      "default": 0.012,
+      "max": 0.05,
+      "min": 0,
+      "name": "smooth",
+      "step": 0.0005,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "warp": [
+            10
+          ]
+        }
+      }
     }
   ],
   "name": "surfaceWarp"

@@ -572,7 +572,7 @@ fn pessimistic_frame_state(frame_idx: u32, w: u32, h: u32) -> FrameStateGpu {
         onset_low: 1.0,
         onset_mid: 1.0,
         onset_high: 1.0,
-        _pad0: 0.0,
+        depth_bound: 0.0,
         _pad1: 0.0,
         resolution: [w as f32, h as f32, 0.0, 0.0],
     }

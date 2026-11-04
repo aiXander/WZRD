@@ -1238,7 +1238,7 @@ async def build_pack(
         masks_dir=str(masks_dir), output_dir=str(pack_dir), surface=surf_path, tags=rekeyed,
         projector_resolution=projector_resolution, source_capture=src_path, canny=cny_path,
         feather_px=feather_px, include_background=include_background, mask_frame=size,
-        surface_lit=lit_path,
+        surface_lit=lit_path, depth=_crop_depth(lit_path),
     )
     _carry_groups(pack_dir, pack, prior_groups)
     scene_json, created = _starter_scene(pack_dir)
@@ -1255,6 +1255,54 @@ async def build_pack(
     if blocked:
         result["note"] = f"scene.json still uses its old pack: its layers target {blocked}, not in this pack. Give those regions the same ids, or change the layers."
     return result
+
+
+def _crop_depth(lit_path: Optional[str]) -> Optional[str]:
+    """The depth map show setup made of this crop (`<run>_depth.png` beside
+    `<run>_lit.png`), if it has landed yet: `estimate_depth` adds it to the pack
+    later otherwise."""
+    if not lit_path:
+        return None
+    from wzrd.depth import depth_path_for
+
+    cand = depth_path_for(lit_path)
+    return str(cand) if cand.is_file() else None
+
+
+@tool(title="Depth map", tags={"surface"}, idempotent=True, render=True, app_only=True, project_arg=True)
+async def estimate_depth(image: str, out: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
+    """The surface's depth map (MoGe-3 Large, wzrd/depth.py): a 16-bit grey PNG at the crop's size, inverse depth with near = bright, 0 = no surface (sky, voids), normalised per show. Show setup starts it in the background when a crop is locked in.
+
+    It reads the run's aligned ambient photo (`<run>_ambient.png`) when there is one (the room lit is a fairer picture of the shapes than the projector's white), else the crop. When done it pins the show's `depth` asset and copies the map into every pack built from this crop (`<pack>/depth.png`), where the engine reads it as `sample_depth` from its next plan build. First run per machine: minutes (packages + ~1.5 GB of weights); then ~25 s on an M2, under a minute on Linux/NVIDIA.
+
+    Args:
+        image: The locked crop (`<run>_lit.png`).
+        out: Exact output path (.png). Default: `<run>_depth.png` beside the crop.
+    """
+    from wzrd import depth as wdepth
+    from wzrd.pack import attach_depth, packs_from_crop
+
+    from . import assets
+
+    ok, why = wdepth.available()
+    if not ok:
+        raise ToolError(why)
+    crop = await resolve_input_async(image, suffix=".png")
+    dest = Path(out) if out else wdepth.depth_path_for(crop)
+    if job := jobs.current_job.get():
+        jobs.update(job, dest=str(dest.parent))
+    jobs.submitted()
+    ambient = Path(crop).with_name(wdepth.depth_path_for(crop).name.replace("_depth.png", "_ambient.png"))
+    source = str(ambient) if ambient.is_file() else crop
+    log_progress("estimate_depth", f"MoGe-3 on {Path(source).name}")
+    res = await asyncio.to_thread(wdepth.estimate_depth, source, dest)
+    show = project.active_project()
+    await asyncio.to_thread(assets.pin, "depth", str(dest), by="app", name=show)
+    packs = await asyncio.to_thread(packs_from_crop, project.kind_dir(project.PACKS), crop)
+    for p in packs:
+        await asyncio.to_thread(attach_depth, p, dest)
+    return {**res, "source": source, "show": show, "packs": [str(p) for p in packs],
+            "_provenance": {"parent": {str(dest): source}}}
 
 
 def _carry_groups(pack_dir: Path, pack: dict, prior: list[dict]) -> None:

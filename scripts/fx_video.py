@@ -39,7 +39,7 @@ import wgpu  # noqa: E402
 
 
 FEEDBACK_PRELUDE = """
-@group(0) @binding(7) var feedback_tex: texture_2d<f32>;
+@group(0) @binding(8) var feedback_tex: texture_2d<f32>;
 // The layer's own previous output (premultiplied, linear), canvas uv.
 fn sample_feedback(uv: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(feedback_tex, image_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
@@ -71,6 +71,7 @@ class VidRenderer(fx_still.Renderer):
                 {"binding": 5, "visibility": vis, "sampler": {"type": "filtering"}},
                 {"binding": 6, "visibility": vis, "texture": {"sample_type": "float"}},
                 {"binding": 7, "visibility": vis, "texture": {"sample_type": "float"}},
+                {"binding": 8, "visibility": vis, "texture": {"sample_type": "float"}},
             ])
             self.fb = [d.create_texture(size=(self.w, self.h, 1), format="rgba16float",
                                         usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC
@@ -106,8 +107,8 @@ class VidRenderer(fx_still.Renderer):
                 floats.append(float(val))
             elif inp["type"] == "color":
                 colors.append(fx_still.hex_color(val))
-        assert len(floats) <= 24 and len(colors) <= 4, (len(floats), len(colors))
-        floats += [0.0] * (24 - len(floats))
+        assert len(floats) <= 32 and len(colors) <= 4, (len(floats), len(colors))
+        floats += [0.0] * (32 - len(floats))
         colors += [(0.0, 0.0, 0.0, 1.0)] * (4 - len(colors))
         iw, ih = self.tex_size
         s = min(self.w / iw, self.h / ih)
@@ -116,9 +117,9 @@ class VidRenderer(fx_still.Renderer):
         beat = (t * bpm / 60) % 1
         bar = (t * bpm / 240) % 1
         d.queue.write_buffer(self.state, 0, struct.pack(
-            "<12f4f", t, bar, beat, bpm, *audio, 0.0, 0.0, self.w, self.h, 0.0, 0.0))
+            "<12f4f", t, bar, beat, bpm, *audio, self.depth_bound, 0.0, self.w, self.h, 0.0, 0.0))
         d.queue.write_buffer(self.layer, 0, struct.pack(
-            "<4I2f2f4f24f16f4f4f4f4f4f", 0, 0, 0, 1, 0.37, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
+            "<4I2f2f4f32f16f4f4f4f4f4f", 0, 0, 0, 1, 0.37, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
             *floats, *[v for c in colors for v in c], *box,
             1.0, 0.0, 1.0 / (box[2] - box[0]), 1.0 / (box[3] - box[1]),
             0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0,
@@ -131,11 +132,12 @@ class VidRenderer(fx_still.Renderer):
             {"binding": 4, "resource": self.tex.create_view()},
             {"binding": 5, "resource": self.sampler},
             {"binding": 6, "resource": self.tex.create_view()},
+            {"binding": 7, "resource": self.depth_tex.create_view()},
         ]
         target = self.target
         if self.feedback:
             prev, target = self.fb[self.fb_i], self.fb[1 - self.fb_i]
-            entries.append({"binding": 7, "resource": prev.create_view()})
+            entries.append({"binding": 8, "resource": prev.create_view()})
             self.fb_i = 1 - self.fb_i
         bg = d.create_bind_group(layout=self.bgl, entries=entries)
         enc = d.create_command_encoder()
@@ -185,6 +187,7 @@ def main():
     ap.add_argument("--out", type=Path, default=REPO / "test_results" / "fx_video")
     ap.add_argument("--nosrc", action="store_true", help="mp4 shows the effect only")
     ap.add_argument("--audio", default="0,0,0,0,0,0")
+    ap.add_argument("--depth", type=Path, help="a depth map for sample_depth (a pack's depth.png)")
     a = ap.parse_args()
     ov = {}
     for kv in a.set:
@@ -194,6 +197,8 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     frames = read_frames(a.clip, a.ss, a.dur, a.fps)
     r = VidRenderer(feedback=a.feedback)
+    if a.depth:
+        r.set_depth(a.depth)
     r.load(find(a.effect, a.root))
     stem = a.effect + (f"_{a.tag}" if a.tag else "")
     W, H = r.w, r.h

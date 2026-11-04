@@ -65,7 +65,7 @@ class Renderer:
         self.sampler = d.create_sampler(mag_filter="linear", min_filter="linear",
                                         address_mode_u="clamp-to-edge", address_mode_v="clamp-to-edge")
         self.state = d.create_buffer(size=64, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
-        self.layer = d.create_buffer(size=288, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
+        self.layer = d.create_buffer(size=320, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         vis = wgpu.ShaderStage.FRAGMENT
         self.bgl = d.create_bind_group_layout(entries=[
             {"binding": 0, "visibility": vis, "texture": {"sample_type": "float", "view_dimension": "2d-array"}},
@@ -75,8 +75,27 @@ class Renderer:
             {"binding": 4, "visibility": vis, "texture": {"sample_type": "float"}},
             {"binding": 5, "visibility": vis, "sampler": {"type": "filtering"}},
             {"binding": 6, "visibility": vis, "texture": {"sample_type": "float"}},
+            {"binding": 7, "visibility": vis, "texture": {"sample_type": "float"}},
         ])
         self.pipelines: dict[str, object] = {}
+        self.set_depth(None)
+
+    def set_depth(self, path: Path | None):
+        """The map `sample_depth` reads (a pack's `depth.png`, 16-bit grey), or none: `depth_bound()`
+        false. Half floats, as the engine holds it (`GpuContext::load_surface_depth`)."""
+        if path:
+            arr = np.asarray(Image.open(path))
+            if arr.ndim == 3:
+                arr = arr[..., 0]
+            unit = arr / (65535.0 if arr.dtype != np.uint8 else 255.0)
+        else:
+            unit = np.zeros((1, 1))
+        h, w = unit.shape
+        self.depth_tex = self.device.create_texture(
+            size=(w, h, 1), format="r16float", usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+        self.device.queue.write_texture({"texture": self.depth_tex}, np.ascontiguousarray(unit.astype(np.float16)).tobytes(),
+                                        {"bytes_per_row": w * 2}, (w, h, 1))
+        self.depth_bound = 1.0 if path else 0.0
 
     def pipeline(self, name: str):
         if name in self.pipelines:
@@ -115,9 +134,9 @@ class Renderer:
                 floats.append(float(val))
             elif inp["type"] == "color":
                 colors.append(hex_color(val))
-        if len(floats) > 24 or len(colors) > 4:
-            raise SystemExit(f"{name}: {len(floats)} floats / {len(colors)} colours; the engine has 24 / 4 slots")
-        floats += [0.0] * (24 - len(floats))
+        if len(floats) > 32 or len(colors) > 4:
+            raise SystemExit(f"{name}: {len(floats)} floats / {len(colors)} colours; the engine has 32 / 4 slots")
+        floats += [0.0] * (32 - len(floats))
         colors += [(0.0, 0.0, 0.0, 1.0)] * (4 - len(colors))
         tex, iw, ih = self.image(frame)
         # contain-fit, the engine's default placement
@@ -130,9 +149,9 @@ class Renderer:
         beat = (bars_time * bpm / 60) % 1
         bar = (bars_time * bpm / 240) % 1
         d.queue.write_buffer(self.state, 0, struct.pack(
-            "<12f4f", bars_time, bar, beat, bpm, *audio, 0.0, 0.0, self.w, self.h, 0.0, 0.0))
+            "<12f4f", bars_time, bar, beat, bpm, *audio, self.depth_bound, 0.0, self.w, self.h, 0.0, 0.0))
         d.queue.write_buffer(self.layer, 0, struct.pack(
-            "<4I2f2f4f24f16f4f4f4f4f4f", 0, 0, 0, 1, 0.5, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
+            "<4I2f2f4f32f16f4f4f4f4f4f", 0, 0, 0, 1, 0.5, 1.0, 0.5, 0.5, 0.0, 0.0, 1.0, 1.0,
             *floats, *[v for c in colors for v in c], *box,
             1.0, 0.0, 1.0 / (box[2] - box[0]), 1.0 / (box[3] - box[1]),
             0.0, 0.0, 1.0, 1.0, float(alt is not None), alt_level, 1.0, 1.0,
@@ -146,6 +165,7 @@ class Renderer:
             {"binding": 4, "resource": tex.create_view()},
             {"binding": 5, "resource": self.sampler},
             {"binding": 6, "resource": alt_tex.create_view()},
+            {"binding": 7, "resource": self.depth_tex.create_view()},
         ])
         enc = d.create_command_encoder()
         rp = enc.begin_render_pass(color_attachments=[{

@@ -27,7 +27,7 @@ use crate::drivers::{parse_color_value, ScalarValue};
 
 /// Maximum scalar / colour slots the per-layer uniform exposes. Anything
 /// past this is just bytes the GPU never reads.
-pub const MAX_SCALAR_PARAMS: usize = 24;
+pub const MAX_SCALAR_PARAMS: usize = 32;
 pub const MAX_COLOR_PARAMS: usize = 4;
 
 /// Effect-id constants for built-ins — must match the switch in
