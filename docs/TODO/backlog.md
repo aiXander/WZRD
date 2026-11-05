@@ -23,6 +23,19 @@ Promote an item into a real plan if it grows past a few hours.
   durable sink — a Modal Volume mounted as `WZRD_PROJECTS_ROOT`, or
   `file_io.upload` against a self-owned bucket. Its secret is
   `WZRD_MODAL_SECRET` (default `wzrd-secrets`).
+- **Shader authoring with the app closed (awaiting Xander's yes).** Agent feedback
+  2026-11-05 (show fey, writing the `dawnPortal` generator): with no engine on
+  :9123, `upsert_effect` and `view_media(layer:/effect:/design)` all fail at their
+  first engine call (`effect.describe` / `scene.getState`), although everything
+  after that already runs through `render-core --still` (`wzrd_mcp/stills.py`).
+  The agent hand-rolled the fallback: scratch effects dir + temp scene with an
+  `{"all": true, "merge": true}` layer + `--still --surface 0|1`, then copied the
+  folder into `~/WZRD/effects`. Sketch: on `engine unreachable`, `view_media`
+  reads the open show's `scene.json` from disk and descriptors from the effects
+  library; `upsert_effect` takes its name-clash catalog from the library folder +
+  `library.json`, validates and thumbnails through `--still` on the open show (its
+  errors are already line-mapped), writes `shader.wgsl` + `descriptor.json` into
+  the library itself, and says in the reply that no probe band was measured.
 
 ## Engine: Wall correction master
 

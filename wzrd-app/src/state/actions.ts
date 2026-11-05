@@ -49,7 +49,7 @@ import { demandChannel } from '../api/telemetryDemand';
 import { addGenerator, renameDeckRow, retireDeckRow } from './decks';
 import { effectLabel } from './effectLibrary';
 import { newestEntryId, recordPin, recordSceneChange, resetHistory, setPinWriter, undo } from './history';
-import { commitDraftMutation, commitSceneMutation, commitSceneMutationNow, commitSceneMutationPerFrame, commitSceneNow, commitSceneText, editsTheWall, refreshLiveScene, settleCommits } from './sceneCommit';
+import { commitDraftMutation, commitSceneMutation, commitSceneMutationNow, commitSceneMutationPerFrame, commitSceneNow, commitSceneText, editsTheWall, refreshLiveScene, settleCommits, settleDraft } from './sceneCommit';
 import {
   PLAIN_CLIP,
   canonical,
@@ -80,23 +80,41 @@ import { useStore, type AudioFeature, type EffectInput, type Masters, type Overr
 // ---------- throttle ----------
 
 const lastSent: Record<string, number> = {};
-const trailing: Record<string, number> = {};
+const trailing: Record<string, { timer: number; fn: () => unknown }> = {};
+/** Sends still on their way to the engine (`fn`'s promise, when it returns one). */
+const sending = new Set<Promise<unknown>>();
+
+function send(key: string, fn: () => unknown) {
+  lastSent[key] = performance.now();
+  const p = Promise.resolve(fn());
+  sending.add(p);
+  void p.finally(() => sending.delete(p));
+}
+
 /** Leading + trailing throttle per key: first event goes now, the latest
  *  value always lands, never more than one send per `ms`. */
-function throttled(key: string, ms: number, fn: () => void) {
-  const now = performance.now();
-  const wait = (lastSent[key] ?? 0) + ms - now;
-  if (trailing[key] != null) window.clearTimeout(trailing[key]);
+function throttled(key: string, ms: number, fn: () => unknown) {
+  const wait = (lastSent[key] ?? 0) + ms - performance.now();
+  if (trailing[key] != null) window.clearTimeout(trailing[key].timer);
   if (wait <= 0) {
-    lastSent[key] = now;
-    fn();
+    send(key, fn);
   } else {
-    trailing[key] = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       delete trailing[key];
-      lastSent[key] = performance.now();
-      fn();
+      send(key, fn);
     }, wait);
+    trailing[key] = { timer, fn };
   }
+}
+
+/** Every throttled write out now, resolved once the engine has answered them all. */
+async function flushThrottled() {
+  for (const [key, { timer, fn }] of Object.entries(trailing)) {
+    window.clearTimeout(timer);
+    delete trailing[key];
+    send(key, fn);
+  }
+  await Promise.allSettled([...sending]);
 }
 
 const warn = (what: string) => (e: unknown) => console.warn(what, e);
@@ -105,7 +123,7 @@ const warn = (what: string) => (e: unknown) => console.warn(what, e);
  *  the blackout/flash/freeze memories of the previous room. */
 export function resetActionState() {
   for (const k of Object.keys(trailing)) {
-    window.clearTimeout(trailing[k]);
+    window.clearTimeout(trailing[k].timer);
     delete trailing[k];
   }
   beforeOff = {};
@@ -188,18 +206,29 @@ export function setQuantize(q: Quantize) {
   quantize = q;
 }
 
-/** TAKE — crossfade the projector to design over the FADE master. */
+/** TAKE — crossfade the projector to design over the FADE master. What it sends
+ *  is the draft as the operator sees it at the press: the writes still on their
+ *  way go out first, and the engine fixes what goes at the promote (render-engine
+ *  §2.6): the draft stays editable, but nothing done while the TAKE waits for the
+ *  bar line reaches the wall.
+ *  The marks below are read at the press for the same reason: a look cued during
+ *  the wait is the next one, not this one. */
 export async function take(opts?: { now?: boolean }) {
   const st = useStore.getState();
   const fadeS = st.masters?.crossfade ?? 0.5;
   const q: Quantize = opts?.now ? 'now' : quantize;
+  const cued = st.cuedLook;
+  const groups = st.groupsPending;
+  // A group edit made during the wait sets it again: that one goes with the next TAKE.
+  if (groups) st.setGroupsPending(false);
   try {
+    await flushThrottled();
+    await settleDraft();
     await clearDesignSolo();
     await promote(Math.round(fadeS * 1000), q);
-    st.setGroupsPending(false);
-    const cued = st.cuedLook;
-    if (cued) st.setLiveLook(cued);
+    if (cued) useStore.getState().setLiveLook(cued);
   } catch (e) {
+    if (groups) useStore.getState().setGroupsPending(true);
     st.toast(`TAKE refused — ${e}`, 'warn');
   }
 }
@@ -332,19 +361,19 @@ export function setMaster(name: keyof Masters, value: number) {
       design: { ...st.masters.design, [name]: value },
     });
   }
-  throttled(`master:${name}`, 25, () => {
-    masterSet(name, value, 'live').catch(warn('master.set live'));
-    masterSet(name, value, 'design').catch(warn('master.set design'));
-  });
+  throttled(`master:${name}`, 25, () =>
+    Promise.all([
+      masterSet(name, value, 'live').catch(warn('master.set live')),
+      masterSet(name, value, 'design').catch(warn('master.set design')),
+    ])
+  );
 }
 
 /** An engine-wide master (not per leg): the store at once, the engine throttled. */
 function setEngineMaster(name: 'crossfade' | 'clipFade' | 'clipFadeMode' | 'wallCorrection', value: number) {
   const st = useStore.getState();
   if (st.masters) st.setMasters({ ...st.masters, [name]: value });
-  throttled(`master:${name}`, 25, () => {
-    masterSet(name, value).catch(warn(`master.set ${name}`));
-  });
+  throttled(`master:${name}`, 25, () => masterSet(name, value).catch(warn(`master.set ${name}`)));
 }
 
 /** The TAKE fade, in seconds. */
@@ -409,17 +438,15 @@ setPinWriter((layer, param, value) => writePin(layer, param, value, 'design'));
 
 function writePin(layer: string, param: string, value: number | null, leg: LegName) {
   useStore.getState().patchOverride(leg, layer, param, value);
-  throttled(`pin:${leg}:${layer}:${param}`, 25, () => {
-    paramOverride(layer, param, value, leg).catch(warn('param.set override'));
-  });
+  throttled(`pin:${leg}:${layer}:${param}`, 25, () =>
+    paramOverride(layer, param, value, leg).catch(warn('param.set override'))
+  );
 }
 
 /** A shared knob (a `ui.slider` driver: one value every layer bound to it reads)
  *  on a leg. Not scene content and not a layer pin: the engine keeps it per leg. */
 export function setSharedKnob(name: string, value: number, leg = controlLeg()) {
-  throttled(`knob:${leg}:${name}`, 25, () => {
-    paramSet(name, value, leg).catch(warn('param.set knob'));
-  });
+  throttled(`knob:${leg}:${name}`, 25, () => paramSet(name, value, leg).catch(warn('param.set knob')));
 }
 
 /** A dial, fader or mute on one layer of the piece playing on a feed. Not scene

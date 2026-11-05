@@ -1,0 +1,129 @@
+{
+  "audio": "none (audio never moves the flakes: it read as jitter on the wall)",
+  "brief": "Snow falls, piles on the roofs and ledges, then melts and drips",
+  "description": "Generator: a snowstorm on the building. Flakes fall in four depths (tiny far flakes to big soft near ones), slanted by the wind, some crystals flashing as they tumble (sparkle); the storm eases in from a few flakes; snow settles where the wall faces up (roofs, sills, bush tops, from the depth map) and caps every ledge, cornice, pediment and band top, starting as a speckled dusting that thickens into a white blanket. Then it melts from the low edges up, wet and patchy, with drips running down the stone, and the next storm starts. speed 0 freezes the snow where it is. Surface map: mask or reveal by a wall map, or pile (snow settles where the map is white). Snow, winter, christmas, weather, frost, ice, storm, blizzard, flakes, melt, cold.",
+  "inputs": [
+    {
+      "default": 1.6472005208333331,
+      "integrate": {
+        "clock": "seconds",
+        "wrap": 45
+      },
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "unit": "× (1 = 45 s cycle)"
+    },
+    {
+      "default": 1.1148274739583333,
+      "max": 2.5,
+      "min": 0,
+      "name": "snowfall",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2.5,
+      "min": 0.4,
+      "name": "flake_size",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.2582617402076721,
+      "max": 0.6,
+      "min": -0.6,
+      "name": "wind",
+      "step": 0.005,
+      "type": "float",
+      "unit": "drift per fall (− left, + right)"
+    },
+    {
+      "default": 22.0560546875,
+      "max": 38,
+      "min": 2,
+      "name": "pile",
+      "step": 0.5,
+      "type": "float",
+      "unit": "px"
+    },
+    {
+      "default": 0.4056445368740242,
+      "max": 0.9,
+      "min": 0.3,
+      "name": "melt",
+      "step": 0.01,
+      "type": "float",
+      "unit": "of the cycle"
+    },
+    {
+      "default": 0.05406900867819786,
+      "max": 2,
+      "min": 0,
+      "name": "sparkle",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "tint",
+      "type": "color"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Pile"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "gust",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    }
+  ],
+  "name": "snowfall"
+}

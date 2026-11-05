@@ -44,7 +44,7 @@ _CALIBRATION_ARG = {
         "projector_gamma": {"type": "number", "description": "Signal to light: 0 = the sRGB curve, else a power law. Default 0."},
         "projector_white": {"type": "array", "items": {"type": "number"}, "description": "The lamp's colour, [r, g, b] at full signal. Default [1, 1, 1]."},
         "black_level": {"type": "number", "description": "Light leaked at black, fraction of white. Default 0.001."},
-        "reflectance_contrast": {"type": "number", "description": "Exponent on the albedo: >1 widens the gap between materials. Default 1."},
+        "reflectance_contrast": {"type": "number", "description": "Exponent on the albedo's luminance (hue kept): >1 widens the gap between materials. Default 1.2."},
         "region_gain": {"type": "object", "additionalProperties": True, "description": 'Per-region albedo correction, {region id or label: factor 0-1 or [r, g, b]}, e.g. {"windows": 0, "roof": 0.5}: what the photo can\'t show.'},
     },
 }

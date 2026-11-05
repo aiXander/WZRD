@@ -29,6 +29,7 @@ import {
   type MapEntry,
 } from '../state/conditioningMaps';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
+import { ColorPicker } from '../ui/ColorPicker';
 import {
   inputsFor,
   isDriver,
@@ -624,6 +625,7 @@ function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: Effe
   const raw = layer.params?.[input.name] ?? input.default ?? '#ffffff';
   const hex = toHex(raw);
   const dark = hex.toLowerCase() === '#000000';
+  const [picker, setPicker] = useState<HTMLElement | null>(null);
   return (
     <div
       className={
@@ -631,9 +633,16 @@ function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: Effe
         (inert ? ' opacity-50 hover:opacity-80 transition-opacity' : '')
       }
     >
-      <label
+      <button
+        type="button"
+        disabled={!editable}
+        onClick={(e) => {
+          const el = e.currentTarget;
+          setPicker((p) => (p ? null : el));
+        }}
         className={
-          'relative flex items-center gap-2 h-[26px] rounded-[5px] border border-line bg-panel2 px-2 ' +
+          'relative flex items-center gap-2 h-[26px] rounded-[5px] border bg-panel2 px-2 text-left ' +
+          (picker ? 'border-fg3 ' : 'border-line ') +
           (editable ? 'hover:border-line2 cursor-pointer' : 'opacity-70')
         }
         title={inert ?? (editable ? 'Pick a colour' : 'Colours are edited in the Design room')}
@@ -642,16 +651,16 @@ function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: Effe
         {dark && <span className="text-[9px] text-amber" title="Black adds no light on an additive surface">no light</span>}
         <span className="num text-[10px] text-fg3">{hex}</span>
         <span className="w-8 h-4 rounded-sm border border-line2" style={{ background: hex }} />
-        {editable && (
-          <input
-            type="color"
-            value={hex}
-            className="absolute inset-0 opacity-0 cursor-pointer"
-            onChange={(e) => setSceneParam(layer.id, input.name, e.target.value)}
-          />
-        )}
-      </label>
+      </button>
       <div />
+      {picker && editable && (
+        <ColorPicker
+          anchor={picker}
+          value={hex}
+          onChange={(c) => setSceneParam(layer.id, input.name, c)}
+          onClose={() => setPicker(null)}
+        />
+      )}
     </div>
   );
 }

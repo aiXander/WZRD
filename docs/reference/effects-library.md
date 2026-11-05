@@ -310,7 +310,7 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 - Flash rate (`check_flash`, offscreen, 30 fps): 0.5/s at the defaults and at Beat 8/bar,
   dark at rest, big amount, 120 and 140 BPM. The warp moves detail, not large areas of light.
 
-**Generators** (9, own picker group) make their own picture: no clip input, played from a
+**Generators** (11, own picker group) make their own picture: no clip input, played from a
 deck slot (skill `live-engine`, "Generators"). ms: composite GPU of one layer over all four
 kasbah regions (≈ the whole 1376×768 canvas) via `render-core --still`, audio pinned at
 peak, on a machine shared with other agents. Rows marked † are the ISF ports measured on
@@ -327,8 +327,22 @@ the same windows), "max" with every cost dial at its max.
 | `solarFlare` † | a sun on black from a polar filament fbm (nimitz "Flaring" via mojovideotech's CosmicFlare): white-hot core, corona, rays drifting out to exact black at `reach`; Sun / Eclipse (black disc + corona) / Starburst; Oklch `temperature` red dwarf → blue giant; `rake` lights relief facets facing the sun (normals), `catch` glints rays on canny edges | `gain` (kick swells the core + flare ring) | 2.3 (max 4.9) |
 | `jewelVortex` † | jewelled whirlpool (chunderfpv "jvr2"): power-law spiral arms with beads travelling along them, `morph` tight coil ↔ loose arms, 7 Oklch palettes; `relief` bends the radius into the deepest point, `glint` flashes beads on facets facing an orbiting light | `gain` (kick bead ring, mid twist) | 1.2 (max 1.9) |
 | `lavaFlow` † | lava-lamp / marbled filaments: an iterated cosine domain warp read as glowing contours; Contours / Liquid / Marble; 6 palettes; `grain` runs the contours along the wall's lines (`surface_flow`), `relief` makes them topographic (depth) | `amplitude` (low swells the big folds) | 2.8 (max 4.7) |
+| `dawnPortal` | a mirror-symmetric light portal at dawn: log-spaced nested diamonds zooming out of a white-hot core, anamorphic horizon flare with drifting knots, god rays, a cool haze column walled in by 2D-fbm cloud banks with gold-burning rims and mottled lit bodies, chromatic halo arcs, embers, 24 fps film grain; Frame Canvas (default) centres one portal so it can sit on a symmetric facade's axis; `rake` lights relief from the portal, `catch` burns the XDoG line art where its light lands; trio mode **Clouds** turns the map's masses into the banks (rims face the portal; on `lineart_xdog` the building's own drawing burns gold) and **Delay** bends the tunnel's phase | `gain` (built in: kick sends a diamond pulse out + swells the flare) | 3.4 on `fey`, a busy window where `solarFlare` read 2.7; Clouds mode +1 |
 | `noisePath` | port of Kamoshika's "3D Noise-Driven Path" (compute.toys/view/3353): a tangled 3D path per region seen by an orbiting camera with shallow depth of field, white-hot in focus, grainy bokeh tubes out of it; a new path draws in from its tip every `cycle` beats, the beat punches zoom + RGB split | `audio` (kick widens the punch) | 7–10 |
+| `snowfall` | a snow cycle (from the crowd piece "Snowfall on the Château"): flakes in 4 parallax depths slanted by `wind`, easing in from a few flakes after a 1 s bare wall; the storm and the piling are laid out as shares of the time before `melt` (full snowfall at 40 %, piling 30–95 %), so a low `melt` shrinks them proportionally instead of crushing them; flakes keep falling on the finished pack into the melt's quiet start and die away as the thaw shows; the melt ends exactly at the wrap; `sparkle` makes about half of them crystals that flash (hot core, 4-point star on the bigger ones); snow settles from just before the storm peaks: a speckled dusting on every up-facing surface (`surface_normal`; roofs, sills, bush tops) thickening into a blanket, caps on every ledge (`pile` px) and thinner ones on band tops (stone over a brick course); then a wet, patchy melt from the low edges up with drips; `speed` integrated (1 = 45 s cycle, 0 freezes the snow), `melt` = when in the cycle it starts; trio mode **Pile** settles snow on the map's white instead | none (audio moved flakes, which read as jitter) | 1.2–1.9 on `fey` (the crowd original read 7.5) |
 
+- **`snowfall` bakes where snow settles** (`fn prepare`: distance down to the nearest ledge
+  top, up-facing score, drift noise, drip zone) and decides only how much has fallen/melted
+  per frame, so it costs a sixth of the per-frame original. Three lessons from the operator
+  watching it on the wall: **falling particles must never take a live value times time** (an
+  audio `gust` × time shook the field even at 0.02); **wind is a shear of the cell columns, not
+  an x scroll** (a scroll slid flakes across columns, each with its own speed and offset, so they
+  jumped); and **no audio moves a flake at all**, not even a bounded flutter. Judge it with
+  `render-core --still` from a real show folder: a scene file outside it gets no conditioning
+  maps (no normals, so no roof snow), and `maps.json` must name the same pack path. Band
+  tops (no depth step) are found by a blurred, ±8 px-long, lighter-above edge over a surface
+  that returns light: without that last test every window pane's top frame over dark glass
+  passed, and the windows filled with snow.
 - **The ISF ports (†, here, Patterns and `noiseResolve`) share a shape:** a region-local frame
   by default (centroid, bbox height, `region_seed` desync) with `frame` = Canvas for one picture
   across merged regions; black outside the marks (backgrounds and grey floors of the originals

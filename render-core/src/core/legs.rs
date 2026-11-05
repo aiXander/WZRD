@@ -4,6 +4,7 @@
 //! channel. Every one runs on the render thread, from `rpc::handle`.
 
 use super::*;
+use crate::drivers::MastersSnapshot;
 
 /// §5.6 — when a bar-quantized promote starts its fade.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,89 @@ pub(super) enum PromotePhase {
         fade_ms: f32,
         gated: bool,
     },
+}
+
+/// §5.6 what a TAKE sends is what design held at the press: only that can reach
+/// the wall, nothing done during the wait for the bar line or the fade. Design
+/// itself stays fully editable meanwhile. Taken by `promote`, dropped when the
+/// TAKE lands or a PULL cancels it.
+///
+/// The press copies only the controls. The plan is design's own until the first
+/// draft edit after the press (`finish_design_apply`), which parks it here as
+/// `candidate` and gives design a new plan beside it: so a TAKE with no edit in
+/// its wait costs nothing extra, and one with an edit costs only that edit's
+/// own build. While the fade runs, the design composite shows the candidate
+/// ([`design_slot`]) under the press's controls.
+pub(super) struct TakeSnapshot {
+    /// Design's controls at the press: what the fade renders and live adopts.
+    pub(super) design: LegControls,
+    /// Live's at the press: a live control that differs at the landing was
+    /// played on the wall during the wait, and keeps its value.
+    live: LegControls,
+    /// Design's plan, scene and raw JSON at the press, once a draft edit has
+    /// moved design on.
+    pub(super) candidate: Option<Candidate>,
+}
+
+pub(super) struct Candidate {
+    pub(super) plan: PassPlan,
+    scene: SceneFile,
+    raw: String,
+}
+
+/// The first draft edit after a TAKE press: park design's plan as the TAKE's
+/// candidate (design is then without one until the edit's build lands). True
+/// when it parked one now.
+pub(super) fn park_candidate(take: &mut Option<TakeSnapshot>, design: &mut Option<DesignLeg>) -> bool {
+    let (Some(t), Some(d)) = (take.as_mut(), design.as_mut()) else { return false };
+    if t.candidate.is_some() {
+        return false;
+    }
+    let Some(plan) = d.plan.take() else { return false };
+    t.candidate = Some(Candidate { plan, scene: d.scene.clone(), raw: d.raw.clone() });
+    true
+}
+
+/// The edit that parked the candidate failed to build: design gets its plan back.
+pub(super) fn unpark_candidate(take: &mut Option<TakeSnapshot>, design: &mut Option<DesignLeg>) {
+    if let (Some(d), Some(c)) = (design.as_mut(), take.as_mut().and_then(|t| t.candidate.take())) {
+        d.plan = Some(c.plan);
+    }
+}
+
+pub(super) fn candidate(take: &Option<TakeSnapshot>) -> Option<&PassPlan> {
+    take.as_ref().and_then(|t| t.candidate.as_ref()).map(|c| &c.plan)
+}
+
+/// The plan the design composite shows this frame: while a TAKE fades in, what
+/// it sends (the parked candidate, else design's own plan, unedited since the
+/// press); otherwise design's own.
+pub(super) fn design_slot<'a>(
+    promote: &PromotePhase,
+    take: &'a mut Option<TakeSnapshot>,
+    design: &'a mut Option<DesignLeg>,
+) -> Option<&'a mut PassPlan> {
+    let fading = matches!(promote, PromotePhase::Ramping { .. });
+    match take.as_mut().and_then(|t| t.candidate.as_mut()) {
+        Some(c) if fading => Some(&mut c.plan),
+        _ => design.as_mut().and_then(|d| d.plan.as_mut()),
+    }
+}
+
+/// One leg's knobs, masters and pins, copied out of the shared tables.
+pub(super) struct LegControls {
+    pub(super) sliders: SliderBank,
+    pub(super) masters: MastersSnapshot,
+    pub(super) overrides: ParamOverrides,
+}
+
+impl LegControls {
+    fn copy_of(sliders: &SliderBank, masters: &Masters, overrides: &ParamOverrides) -> Self {
+        let out = Self { sliders: SliderBank::default(), masters: masters.snapshot(), overrides: ParamOverrides::default() };
+        out.sliders.copy_from(sliders);
+        out.overrides.copy_from(overrides);
+        out
+    }
 }
 
 /// Longest a TAKE waits for the design leg's clips to show their playhead
@@ -68,6 +152,15 @@ impl Core {
         }
         if matches!(self.promote, PromotePhase::Ramping { .. }) {
             return Err("a promote fade is already ramping — wait for it to complete".into());
+        }
+        // The press fixes what goes. A re-press while one is pending replaces its
+        // timing, not its content: during the wait the draft is the candidate.
+        if self.take.is_none() {
+            self.take = Some(TakeSnapshot {
+                design: LegControls::copy_of(&self.design_sliders, &self.design_masters, &self.design_overrides),
+                live: LegControls::copy_of(&self.sliders, &self.masters, &self.overrides),
+                candidate: None,
+            });
         }
         // A pending (bar-quantized) promote is *replaced* by a newer one.
         let state = match quantize {
@@ -112,6 +205,7 @@ impl Core {
                 let _ = r.send(Err("superseded by pull".into()));
             }
         }
+        self.take = None;
         let raw = self
             .live_scene_state
             .get()
@@ -395,11 +489,8 @@ impl Core {
                 // a fade ever puts an old or blank clip frame on the
                 // projector.
                 let start = if gated {
-                    let ready = self
-                        .design
-                        .as_ref()
-                        .and_then(|d| d.plan.as_ref())
-                        .is_none_or(PassPlan::clips_ready);
+                    let ready = design_slot(&self.promote, &mut self.take, &mut self.design)
+                        .is_none_or(|p| p.clips_ready());
                     if !ready && start.elapsed() < PROMOTE_CLIP_GATE {
                         return;
                     }
@@ -411,10 +502,12 @@ impl Core {
                     }
                     // shader-memory K10: the plan going live starts from live's memories
                     // (0 for a new layer or effect), now, so the fade already shows them.
-                    if let (Some(gpu), Some(live), Some(design)) =
-                        (self.gpu.as_ref(), self.plan.as_ref(), self.design.as_mut().and_then(|d| d.plan.as_mut()))
-                    {
-                        design.seed_memory_from(gpu, live);
+                    if let (Some(gpu), Some(live), Some(going)) = (
+                        self.gpu.as_ref(),
+                        self.plan.as_ref(),
+                        design_slot(&self.promote, &mut self.take, &mut self.design),
+                    ) {
+                        going.seed_memory_from(gpu, live);
                     }
                     let now = Instant::now();
                     self.promote = PromotePhase::Ramping {
@@ -438,19 +531,32 @@ impl Core {
         }
     }
 
-    /// Ramp completion: live adopts design's already-built plan (zero
+    /// Ramp completion: live adopts the already-built plan the TAKE sends (zero
     /// rebuild, zero hitch on the projector leg — safe because picks are
-    /// stateless and pipelines cache-hit), then design rebuilds from the
-    /// same scene JSON on the leg nobody is projecting. Promote is
-    /// semantically a **copy**: design keeps its content, so "promote, push
-    /// further, promote again" needs no manual pull between rounds.
+    /// stateless and pipelines cache-hit). Unedited since the press, that is
+    /// design's own, and design then rebuilds from the same scene JSON on the
+    /// leg nobody is projecting; edited, it is the parked candidate, and design
+    /// keeps the plan it has. Promote is semantically a **copy**: design keeps
+    /// its content, so "promote, push further, promote again" needs no manual
+    /// pull between rounds.
     pub(super) fn complete_promote(&mut self) {
-        let Some(design) = self.design.as_mut() else {
-            self.promote = PromotePhase::Idle;
-            self.mix = 0.0;
-            return;
+        let take = self.take.take();
+        let (take, candidate) = match take {
+            Some(mut t) => {
+                let c = t.candidate.take();
+                (Some(t), c)
+            }
+            None => (None, None),
         };
-        let Some(design_plan) = design.plan.take() else {
+        let edited = candidate.is_some();
+        let going = match candidate {
+            Some(c) => Some((c.plan, c.scene, c.raw)),
+            None => self
+                .design
+                .as_mut()
+                .and_then(|d| d.plan.take().map(|p| (p, d.scene.clone(), d.raw.clone()))),
+        };
+        let Some((plan, scene, raw)) = going else {
             log::error!("promote completion with no design plan — aborting");
             self.promote = PromotePhase::Idle;
             self.mix = 0.0;
@@ -458,18 +564,28 @@ impl Core {
             return;
         };
         // Pointer swap: the projector leg adopts the built plan.
-        self.plan = Some(design_plan);
-        self.scene = design.scene.clone();
-        let raw = design.raw.clone();
+        self.plan = Some(plan);
+        self.scene = scene;
         self.live_scene_state.set(raw);
         // §5.6 full-control-switch: live adopts design's *entire* control
-        // state — masters (incl. speed), knobs, overrides, and the design
-        // clock itself — so the promoted content continues exactly as it
-        // looked in the design preview. Design keeps its copies (promote is
-        // a copy, not an exchange).
-        self.masters.copy_from(&self.design_masters);
-        self.sliders.copy_from(&self.design_sliders);
-        self.overrides.copy_from(&self.design_overrides);
+        // state as it stood at the press — masters (incl. speed), knobs,
+        // overrides — plus the design clock itself, so the promoted content
+        // continues exactly as it looked in the design preview. A control
+        // played on the wall during the wait keeps its value. Design keeps its
+        // own copies, with whatever was edited after the press (promote is a
+        // copy, not an exchange).
+        match &take {
+            Some(t) => {
+                self.masters.adopt_take(&t.design.masters, &t.live.masters);
+                self.sliders.adopt_take(&t.design.sliders, &t.live.sliders);
+                self.overrides.adopt_take(&t.design.overrides, &t.live.overrides);
+            }
+            None => {
+                self.masters.copy_from(&self.design_masters);
+                self.sliders.copy_from(&self.design_sliders);
+                self.overrides.copy_from(&self.design_overrides);
+            }
+        }
         self.transport.sync_from(&self.design_transport);
         session::touch(&self.session_dirty);
         self.bus.emit_masters(rpc::masters_state(&self.rpc_ctx));
@@ -478,34 +594,38 @@ impl Core {
         self.mix = 0.0;
         self.promote = PromotePhase::Idle;
 
-        // Rebuild design's plan from the same scene in the "background" —
-        // pipelines cache-hit, so this is buffer/bind-group creation only.
-        let rebuilt = {
-            let Self {
-                gpu,
-                pack,
-                registry,
-                design,
-                scene_path,
-                plan: live,
-                ..
-            } = self;
-            let design = design.as_mut().expect("checked above");
-            // Design reopens its own streams (never shared across legs) at
-            // the playheads live just adopted, so the next TAKE is seamless.
-            let carry = live.as_ref().map_or(Carry::Fresh, Carry::Mirror);
-            gpu.as_mut().and_then(
-                |g| match PassPlan::build(g, pack, &design.scene, registry, scene_dir(scene_path), carry) {
-                    Ok(p) => Some(p),
-                    Err(e) => {
-                        log::error!("design rebuild after promote failed: {e:#}");
-                        None
+        if !edited {
+            // Rebuild design's plan from the same scene in the "background" —
+            // pipelines cache-hit, so this is buffer/bind-group creation only.
+            let rebuilt = {
+                let Self {
+                    gpu,
+                    pack,
+                    registry,
+                    design,
+                    scene_path,
+                    plan: live,
+                    ..
+                } = self;
+                // Design reopens its own streams (never shared across legs) at
+                // the playheads live just adopted, so the next TAKE is seamless.
+                let carry = live.as_ref().map_or(Carry::Fresh, Carry::Mirror);
+                match (gpu.as_mut(), design.as_ref()) {
+                    (Some(g), Some(d)) => {
+                        match PassPlan::build(g, pack, &d.scene, registry, scene_dir(scene_path), carry) {
+                            Ok(p) => Some(p),
+                            Err(e) => {
+                                log::error!("design rebuild after promote failed: {e:#}");
+                                None
+                            }
+                        }
                     }
-                },
-            )
-        };
-        if let Some(d) = self.design.as_mut() {
-            d.plan = rebuilt;
+                    _ => None,
+                }
+            };
+            if let Some(d) = self.design.as_mut() {
+                d.plan = rebuilt;
+            }
         }
         self.gc_pipelines();
         log::info!("promote complete — design content is now live");

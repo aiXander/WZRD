@@ -9,7 +9,9 @@
 // debounce — there is no save button on purpose.
 
 import { nativeUnderlay } from '../api/previewMode';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { ColorPicker } from '../ui/ColorPicker';
+import { toHex } from '../state/scene';
 import { useStore } from '../state/store';
 import { WarpCanvas } from '../components/WarpCanvas';
 import { Btn, Panel, Seg } from '../ui/primitives';
@@ -55,6 +57,7 @@ export function Align() {
   }, [doc]);
 
   const backgroundLit = !!doc && doc.background.toLowerCase() !== '#000000';
+  const [bgPicker, setBgPicker] = useState<HTMLElement | null>(null);
 
   return (
     <div className="flex h-full min-h-0 gap-2 p-2">
@@ -132,18 +135,27 @@ export function Align() {
 
         <Panel title="Background">
           <div className="p-3 flex flex-col gap-2">
-            <label className="relative flex items-center gap-2 h-7 rounded-md border border-line bg-panel2 px-2 cursor-pointer hover:border-line2">
+            <button
+              type="button"
+              disabled={!doc}
+              onClick={(e) => {
+                const el = e.currentTarget;
+                setBgPicker((p) => (p ? null : el));
+              }}
+              className="relative flex items-center gap-2 h-7 rounded-md border border-line bg-panel2 px-2 text-left cursor-pointer hover:border-line2 disabled:opacity-60"
+            >
               <span className="text-[11px] text-fg2 flex-1">Fill outside the content</span>
               <span className="num text-[10px] text-fg3">{doc?.background ?? '#000000'}</span>
               <span className="w-6 h-4 rounded-sm border border-line2" style={{ background: doc?.background ?? '#000' }} />
-              <input
-                type="color"
-                className="absolute inset-0 opacity-0 cursor-pointer"
-                value={doc?.background ?? '#000000'}
-                disabled={!doc}
-                onChange={(e) => setAlignmentBackground(e.target.value)}
+            </button>
+            {bgPicker && doc && (
+              <ColorPicker
+                anchor={bgPicker}
+                value={toHex(doc.background ?? '#000000')}
+                onChange={setAlignmentBackground}
+                onClose={() => setBgPicker(null)}
               />
-            </label>
+            )}
             {backgroundLit && (
               // A non-black background floods the physical surface with light
               // and breaks the additive thesis. It persists, so the warning

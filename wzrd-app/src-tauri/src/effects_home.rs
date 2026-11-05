@@ -41,6 +41,12 @@ pub fn dir_for(scene_path: &Path) -> PathBuf {
     }
 }
 
+/// The show plays its own `effects/` (a `.local` marker). Otherwise that folder is
+/// read once, as a seed for the shared library, so autosave and Save-as leave it out.
+pub fn plays_own(scene_path: &Path) -> bool {
+    own_effects(scene_path).is_some_and(|own| own.join(LOCAL_MARKER).exists())
+}
+
 /// `dir_for`, with the shared library brought up to date first.
 pub fn prepare(scene_path: &Path) -> PathBuf {
     let dir = dir_for(scene_path);
@@ -150,8 +156,10 @@ mod tests {
         let own = tmp.join("effects");
         std::fs::create_dir_all(&own).unwrap();
         assert_ne!(dir_for(&scene), own);
+        assert!(!plays_own(&scene));
         std::fs::write(own.join(LOCAL_MARKER), "").unwrap();
         assert_eq!(dir_for(&scene), own);
+        assert!(plays_own(&scene));
         assert_eq!(prepare(&scene), own);
     }
 }

@@ -37,7 +37,9 @@ pub struct Calibration {
     pub projector_white: [f32; 3],
     /// Light a projector leaks at black, as a fraction of white (0.001 = 1000:1).
     pub black_level: f32,
-    /// Exponent on the albedo: >1 widens the gap between materials, undoing a camera's compression.
+    /// Exponent on the albedo's luminance (hue kept): >1 widens the gap between materials,
+    /// undoing a daylight photo's compression. Default 1.2, nudged from 1 by the first
+    /// real wall (fey, 2026-11-05: its brick and foliage fit ~1.4).
     pub reflectance_contrast: f32,
     /// Correction of a region's albedo, by id or label: what a photo can't show, such
     /// as glass (0) or a glossy roof. Up to 1: the reflectance photo is 8-bit.
@@ -70,7 +72,7 @@ impl Default for Calibration {
             projector_gamma: 0.0,
             projector_white: [1.0; 3],
             black_level: 0.001,
-            reflectance_contrast: 1.0,
+            reflectance_contrast: 1.2,
             region_gain: BTreeMap::new(),
         }
     }

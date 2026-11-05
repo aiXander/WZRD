@@ -67,7 +67,7 @@ pub use design_apply::EffectWarm;
 pub use legs::Quantize;
 pub use preview::{PreviewParams, PreviewSource};
 use design_apply::{ApplyStage, PendingDesignApply, WarmState, WARM_HOLD_PREFIX};
-use legs::PromotePhase;
+use legs::{PromotePhase, TakeSnapshot};
 use preview::FilePreview;
 
 /// §5.6 design leg — the AI/operator scratchpad. `None` on single-leg
@@ -100,6 +100,8 @@ pub struct Core {
 
     /// §5.6 promote machinery — see [`PromotePhase`].
     promote: PromotePhase,
+    /// What the TAKE in flight sends: design as it stood at the press.
+    take: Option<TakeSnapshot>,
     /// Live→design crossfade position (0..1) fed into the final pass.
     mix: f32,
     /// Which composite the native preview samples (LIVE ⇄ DESIGN toggle).
@@ -549,6 +551,7 @@ impl Core {
             design: None,
             live_scene_state,
             promote: PromotePhase::Idle,
+            take: None,
             mix: 0.0,
             preview_source: Leg::Design,
             last_deck_emit: Instant::now(),
@@ -1264,7 +1267,8 @@ impl Core {
         if let (Some(done), Some(gpu)) = (done, self.gpu.as_mut()) {
             let grew = crate::gpu::land_feather(gpu, &mut self.pack, done);
             let design = self.design.as_mut().and_then(|d| d.plan.as_mut());
-            for plan in self.plan.iter_mut().chain(design) {
+            let parked = self.take.as_mut().and_then(|t| t.candidate.as_mut()).map(|c| &mut c.plan);
+            for plan in self.plan.iter_mut().chain(design).chain(parked) {
                 plan.feather_landed(gpu, &self.pack, grew);
             }
             self.feeds.feather_landed(gpu, &self.pack, grew);
@@ -1287,7 +1291,8 @@ impl Core {
     fn surface_landed(&mut self) {
         let Some(gpu) = self.gpu.as_ref() else { return };
         let design = self.design.as_mut().and_then(|d| d.plan.as_mut());
-        for plan in self.plan.iter_mut().chain(design) {
+        let parked = self.take.as_mut().and_then(|t| t.candidate.as_mut()).map(|c| &mut c.plan);
+        for plan in self.plan.iter_mut().chain(design).chain(parked) {
             plan.surface_landed(gpu);
         }
         self.feeds.surface_landed(gpu);
@@ -1342,6 +1347,7 @@ impl Core {
             gpu,
             plan,
             design,
+            take,
             pending_apply,
             registry,
             warm,
@@ -1353,7 +1359,7 @@ impl Core {
         feeds.keep_pipelines(&mut keep);
         keep.insert(crate::gpu::BUILTIN_PIPELINE_KEY.to_string());
         keep.insert(PROBE_NULL_KEY.to_string());
-        if let Some(p) = plan.as_ref() {
+        for p in plan.iter().chain(legs::candidate(take)) {
             keep.extend(p.pipeline_keys().map(String::from));
         }
         if let Some(d) = design.as_ref() {
@@ -1573,6 +1579,8 @@ impl Core {
             design_sliders,
             design_masters,
             design_overrides,
+            take,
+            promote,
             feeds,
             clip_fade,
             bus,
@@ -1585,24 +1593,40 @@ impl Core {
             plan.tick(gpu, &ctx, overrides, render_live);
         }
         let span = perf.lap(Stage::TickLive, span);
-        if let Some(d) = design.as_mut() {
-            if let Some(p) = d.plan.as_mut() {
-                let ctx = design_transport.frame_context(
-                    audio_state,
-                    design_sliders,
-                    design_masters.audio_listen(),
-                );
-                p.tick(gpu, &ctx, design_overrides, render_design);
-            }
+        // §5.6 while a TAKE fades in, the design composite shows what it sends
+        // (`legs::design_slot`) under the controls of the press.
+        let fading = matches!(promote, PromotePhase::Ramping { .. });
+        let (pressed, parked) = match take.as_mut() {
+            Some(t) if fading => (Some(&t.design), t.candidate.as_mut().map(|c| &mut c.plan)),
+            _ => (None, None),
+        };
+        let own = (&**design_sliders, design_masters.audio_listen(), &**design_overrides);
+        let press = pressed.map(|c| (&c.sliders, c.masters.audio_listen, &c.overrides));
+        if let Some(p) = design.as_mut().and_then(|d| d.plan.as_mut()) {
+            let ((sliders, listen, overrides), upload) = match (press, parked.is_some()) {
+                (Some(c), false) => (c, render_design),
+                (Some(_), true) => (own, false),
+                (None, _) => (own, render_design),
+            };
+            let ctx = design_transport.frame_context(audio_state, sliders, listen);
+            p.tick(gpu, &ctx, overrides, upload);
+        }
+        if let (Some(p), Some((sliders, listen, overrides))) = (parked, press) {
+            let ctx = design_transport.frame_context(audio_state, sliders, listen);
+            p.tick(gpu, &ctx, overrides, render_design);
         }
         let span = perf.lap(Stage::TickDesign, span);
         // After the legs (their readers' draw flags are this frame's), on live's
         // clock, so the speed master, tempo and audio listen all apply.
         let ctx = transport.frame_context(audio_state, sliders, masters.audio_listen());
+        let slot = match take.as_ref().and_then(|t| t.candidate.as_ref()) {
+            Some(c) if fading => Some(&c.plan),
+            _ => design.as_ref().and_then(|d| d.plan.as_ref()),
+        };
         let legs = feeds::Legs {
             live: plan.as_ref(),
             live_rendered: render_live,
-            design: design.as_ref().and_then(|d| d.plan.as_ref()),
+            design: slot,
             design_rendered: render_design,
         };
         let bar = (transport.beats() / 4.0).floor().max(0.0) as u64;
@@ -1622,7 +1646,7 @@ impl Core {
             }
         }
         if design_rendered {
-            if let Some(p) = self.design.as_mut().and_then(|d| d.plan.as_mut()) {
+            if let Some(p) = legs::design_slot(&self.promote, &mut self.take, &mut self.design) {
                 clips |= p.after_submit();
             }
         }
@@ -1710,12 +1734,11 @@ impl Core {
         //    nothing.
         let mut design_rendered = false;
         if design_demand {
-            if let (Some(d), Some(view)) = (self.design.as_mut(), gpu.design_view.as_ref()) {
-                if let Some(p) = d.plan.as_mut() {
-                    encode_leg(p, gpu, &mut encoder, view, &mut self.gpu_timer, GpuPass::CompositeDesign);
-                    design_rendered = true;
-                    self.composites_design += 1;
-                }
+            let slot = legs::design_slot(&self.promote, &mut self.take, &mut self.design);
+            if let (Some(p), Some(view)) = (slot, gpu.design_view.as_ref()) {
+                encode_leg(p, gpu, &mut encoder, view, &mut self.gpu_timer, GpuPass::CompositeDesign);
+                design_rendered = true;
+                self.composites_design += 1;
             }
         }
         // 3) Final pass: live × design lerped by the promote mix → masters
@@ -1813,11 +1836,10 @@ impl Core {
                 encode_leg(plan, gpu, &mut encoder, &gpu.composite_view, &mut self.gpu_timer, GpuPass::CompositeLive);
             }
             if design_demand {
-                if let (Some(d), Some(view)) = (self.design.as_mut(), gpu.design_view.as_ref()) {
-                    if let Some(p) = d.plan.as_mut() {
-                        encode_leg(p, gpu, &mut encoder, view, &mut self.gpu_timer, GpuPass::CompositeDesign);
-                        design_rendered = true;
-                    }
+                let slot = legs::design_slot(&self.promote, &mut self.take, &mut self.design);
+                if let (Some(p), Some(view)) = (slot, gpu.design_view.as_ref()) {
+                    encode_leg(p, gpu, &mut encoder, view, &mut self.gpu_timer, GpuPass::CompositeDesign);
+                    design_rendered = true;
                 }
             }
             let commands = encoder.finish();
@@ -2744,6 +2766,145 @@ mod tests {
         core.clip_fade.set_seconds(0.0);
         core.apply_design_scene(scene_json("c"), "scene", Actor::Ui, None);
         assert_eq!(bytes(&core), one_clip, "0 s is a cut");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// §5.6 TAKE sends what design held at the press. During the wait for the bar
+    /// line, a draft edit (a scene apply, a pin, a knob, a design-only master)
+    /// lands on design at once and never reaches the wall; what is played on the
+    /// wall meanwhile (a live pin, a master both legs got) stays on the wall.
+    #[test]
+    fn a_take_sends_the_draft_as_it_was_at_the_press() {
+        let dir = std::env::temp_dir().join(format!("wzrd-take-press-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, colour) in [("a", [255, 0, 0, 255]), ("b", [0, 0, 255, 255]), ("c", [0, 255, 0, 255])] {
+            image::RgbaImage::from_pixel(8, 8, image::Rgba(colour)).save(dir.join(format!("{name}.png"))).unwrap();
+        }
+        let pack = dir.join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        image::GrayImage::from_pixel(64, 32, image::Luma([255])).save(pack.join("a.png")).unwrap();
+        std::fs::write(
+            pack.join("pack.json"),
+            r#"{"version":1,"projector_resolution":[64,32],"regions":[{"id":"a","mask":"a.png"}]}"#,
+        )
+        .unwrap();
+        let scene_json = |clip: &str| {
+            serde_json::json!({
+                "version": 1,
+                "pack": "pack",
+                "layers": [{
+                    "id": "c",
+                    "select": { "region": "a" },
+                    "effect": "videoClip",
+                    "params": { "image": { "clip": format!("{clip}.png") } },
+                }],
+            })
+            .to_string()
+        };
+        let scene = dir.join("scene.json");
+        std::fs::write(&scene, scene_json("a")).unwrap();
+        let cli = Cli {
+            pack: None,
+            scene,
+            effects: None,
+            display: None,
+            windowed: false,
+            no_osc: true,
+            osc_addr: "127.0.0.1:9000".parse().unwrap(),
+            ws_addr: None,
+            frame_cap_hz: 0,
+            perf: Default::default(),
+            gpu_timing: 0,
+        };
+        let mut core = Core::with_topology(&cli, true).unwrap();
+        if core.init_gpu_offscreen(64, 32, None).is_err() {
+            eprintln!("no adapter — skipping");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        }
+        core.clip_fade.set_seconds(0.0);
+        let land = |core: &mut Core| {
+            let t0 = Instant::now();
+            while !matches!(core.promote, PromotePhase::Idle) {
+                assert!(t0.elapsed() < Duration::from_secs(5), "TAKE never landed");
+                core.redraw().unwrap();
+            }
+        };
+        let design_raw = |core: &Core| core.design.as_ref().unwrap().raw.clone();
+
+        // The press: design holds b, a pin, a knob and a master of its own.
+        core.apply_design_scene(scene_json("b"), "scene", Actor::Ui, None);
+        core.design_overrides.set("c", "gain", 0.5);
+        core.design_sliders.set("k", 0.25);
+        core.design_masters.set("brightness", 0.8).unwrap();
+        core.cmd_promote(0.0, Quantize::Bar).unwrap();
+        assert!(matches!(core.promote, PromotePhase::Pending { .. }));
+        assert!(legs::candidate(&core.take).is_none(), "no edit yet: nothing parked, nothing built");
+
+        // The wait: draft edits after the press land on design at once…
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        core.apply_design_scene(scene_json("c"), "scene", Actor::Agent, Some(tx));
+        assert!(rx.try_recv().unwrap().is_ok(), "the reply doesn't wait for the TAKE");
+        assert_eq!(design_raw(&core), scene_json("c"), "design stays editable");
+        assert!(legs::candidate(&core.take).is_some(), "the press's plan is parked for the TAKE");
+        core.redraw().unwrap();
+        core.design_overrides.set("c", "gain", 0.9);
+        core.design_sliders.set("k", 0.75);
+        core.design_masters.set("brightness", 0.3).unwrap();
+        // …and the wall played: a live pin (the UI also writes it to the draft)
+        // and a master the panel writes to both legs.
+        core.overrides.set("c", "@opacity", 0.4);
+        core.design_overrides.set("c", "@opacity", 0.4);
+        core.masters.set("saturation", 0.5).unwrap();
+        core.design_masters.set("saturation", 0.5).unwrap();
+
+        // A re-press changes the timing, not what goes.
+        core.cmd_promote(0.0, Quantize::Now).unwrap();
+        land(&mut core);
+
+        assert_eq!(core.live_scene_state.get().as_deref(), Some(scene_json("b").as_str()));
+        assert_eq!(core.overrides.get("c", "gain"), Some(0.5));
+        assert_eq!(core.sliders.get("k"), Some(0.25));
+        assert_eq!(core.masters.brightness(), 0.8);
+        assert_eq!(core.overrides.get("c", "@opacity"), Some(0.4), "a pin played on the wall stays");
+        assert_eq!(core.masters.saturation(), 0.5, "so does a master moved during the wait");
+        // Design kept its own edits and its own plan.
+        assert_eq!(design_raw(&core), scene_json("c"));
+        assert!(core.design.as_ref().unwrap().plan.is_some());
+        assert_eq!(core.design_overrides.get("c", "gain"), Some(0.9));
+        assert_eq!(core.design_sliders.get("k"), Some(0.75));
+        assert_eq!(core.design_masters.brightness(), 0.3);
+        // On the projector: b (blue), not the green edit.
+        core.masters.set("saturation", 1.0).unwrap();
+        for _ in 0..3 {
+            core.redraw().unwrap();
+        }
+        let px = core.gpu.as_ref().unwrap().read_offscreen_output();
+        let at = (16 * 64 + 32) * 4;
+        assert!(px[at + 1] < 30 && px[at].max(px[at + 2]) > 100, "the wall shows b: {:?}", &px[at..at + 4]);
+
+        // An edit during the fade itself: the fade keeps showing the press (c, green
+        // over the wall's blue), the red edit stays on design.
+        core.cmd_promote(400.0, Quantize::Now).unwrap();
+        core.redraw().unwrap();
+        core.apply_design_scene(scene_json("a"), "scene", Actor::Ui, None);
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(200) {
+            core.redraw().unwrap();
+        }
+        let px = core.gpu.as_ref().unwrap().read_offscreen_output();
+        assert!(px[at + 1] > 40, "mid-fade: c is fading in: {:?}", &px[at..at + 4]);
+        assert!(px[at].min(px[at + 2]) < 30, "and the red edit isn't: {:?}", &px[at..at + 4]);
+        land(&mut core);
+        assert_eq!(core.live_scene_state.get().as_deref(), Some(scene_json("c").as_str()));
+        assert_eq!(design_raw(&core), scene_json("a"));
+
+        // A PULL cancels a pending TAKE and drops what it parked.
+        core.cmd_promote(0.0, Quantize::Bar).unwrap();
+        core.apply_design_scene(scene_json("a"), "scene", Actor::Ui, None);
+        core.cmd_pull(Actor::Ui).unwrap();
+        assert!(core.take.is_none());
+        assert_eq!(design_raw(&core), scene_json("c"), "design is the wall again");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

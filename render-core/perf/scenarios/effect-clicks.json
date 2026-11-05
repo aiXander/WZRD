@@ -1,6 +1,6 @@
 {
-  "description": "Clicking effects (every 0.5 s, four library effects, one region) after the background warm-up has prepared them all: the click must apply in about a frame with no probe, and the output must not stall. Guards render-engine.md \u00a72.6 'preparing effects'.",
-  "scene": "../scenes/fabric7/click-hueShift.scene.json",
+  "description": "Clicking effects (every 0.5 s, four library effects, one region) after the background warm-up has prepared them all: the click must apply in about a frame with no probe, and the output must not stall. The scene folder pins a four-effect catalog (links into library/effects): the warm-up tests every catalog effect for ~1 s, so the whole shipped library would still be warming inside the measured window. Guards render-engine.md \u00a72.6 'preparing effects'.",
+  "scene": "../scenes/effect-clicks/click-hueShift.scene.json",
   "paced": true,
   "warm_effects": true,
   "warmup_frames": 1200,
@@ -15,16 +15,16 @@
         "json": {
           "$alt": [
             {
-              "$scene": "../scenes/fabric7/click-hueShift.scene.json"
+              "$scene": "../scenes/effect-clicks/click-hueShift.scene.json"
             },
             {
-              "$scene": "../scenes/fabric7/click-kaleido.scene.json"
+              "$scene": "../scenes/effect-clicks/click-kaleido.scene.json"
             },
             {
-              "$scene": "../scenes/fabric7/click-mirror.scene.json"
+              "$scene": "../scenes/effect-clicks/click-mirror.scene.json"
             },
             {
-              "$scene": "../scenes/fabric7/click-pixelate.scene.json"
+              "$scene": "../scenes/effect-clicks/click-pixelate.scene.json"
             }
           ]
         }

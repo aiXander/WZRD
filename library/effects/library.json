@@ -99,7 +99,9 @@
         "noisePath",
         "asciiWorld",
         "jewelVortex",
-        "lavaFlow"
+        "lavaFlow",
+        "dawnPortal",
+        "snowfall"
       ],
       "id": "generators",
       "name": "Generators"

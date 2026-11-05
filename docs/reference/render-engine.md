@@ -644,7 +644,7 @@ Rules an edit must keep:
 | `scene.reload` | queued | Re-read from disk (same design-leg routing). |
 | `live.load {json}` | queued | The Live room's scene edit (a clip click): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink, a changed one fades over the clip-fade master); the wall's tempo is kept. Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every Live edit onto the draft. Two-leg only. No MCP verb. |
 | `live.setParam {layer, param, value}` | queued | The Live room's modulation editor: swap one scalar (a number or driver object) on the live plan in place (`PassPlan::set_scalar`), and in the live scene JSON so `scene.getState` and `pull` see it. No rebuild, so clips and frame time don't notice; the uniform slot is the same whatever drives it. Two-leg only. No MCP verb: the agent never touches live. |
-| `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the §5.4 crossfade-time master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
+| `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the §5.4 crossfade-time master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Sends design as it stood at the first press (§2.6: later design edits stay on design). Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
 | `pull` | queued | §2.6 — hard-copy live's scene back into design. Rejected mid-ramp; cancels a pending promote + any in-flight probe apply. |
 | `preview.setSource {source}` | queued | §2.6 — `"live"` \| `"design"`: which composite the native preview blits (when the slot doesn't pin one). |
 | `preview.file {path \| null}` | queued | Studio monitor (§1b "Studio file preview"): open one clip `.mov` or PNG/JPEG still (absolute, or relative to the scene dir) for a slot whose params set `file`; `null` closes it. Never touches a leg. Reply `{path, kind: clip\|still, width, height, fps?, frames?, duration_s?, open_ms}`; a non-HAP / unreadable file is an error naming why. |
@@ -1274,9 +1274,40 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   Semantically a **copy, not an exchange**: design keeps its content, so
   "promote, push further, promote again" needs no `pull` between rounds.
   Re-entrancy (deterministic — the auto-pilot playlist will drive it):
-  pending quantized promote → *replaced* by a newer promote; actively
-  ramping → `promote`/`pull` *rejected*. `pull` also cancels a pending
-  promote and any in-flight probe apply.
+  pending quantized promote → *replaced* by a newer promote (its timing; the
+  content stays the first press's); actively ramping → `promote`/`pull`
+  *rejected*. `pull` also cancels a pending promote and any in-flight probe
+  apply.
+- **A TAKE sends design as it stood at the press, and design never freezes**
+  (Xander's rules: nothing after the press may reach the wall; design stays
+  editable and previewing live throughout). `cmd_promote` takes a
+  `legs.rs::TakeSnapshot` of design's knobs, masters and pins, plus live's to
+  compare against (µs: no plan build at the press). The plan stays design's own
+  until the first draft apply after the press: `finish_design_apply` then parks
+  design's plan, scene and raw as the TAKE's `candidate` and builds the edit
+  with `Carry::Mirror` from it (never `Replace`: that shares clip streams,
+  memories and slots with the plan it replaces, which must then be dropped). So
+  an edit during the wait costs only its own build, and the landing then skips
+  design's rebuild. While the fade runs, the design composite shows
+  `legs::design_slot` (the candidate, else design's unedited plan) under the
+  press's controls; the clip gate, memory seeding, feeds, GC, feather and
+  surface reloads all follow the slot or include the candidate. At the swap live
+  adopts the slot plan and the snapshot's controls, except an entry live itself
+  changed during the wait (a wall pin, which the UI also writes to the draft; a
+  master, which the panel writes to both legs): that keeps its live value
+  (`adopt_take` in `drivers.rs`), or a BLACKOUT during the wait would be undone at
+  the landing. Pinned by `core::tests::a_take_sends_the_draft_as_it_was_at_the_press`
+  (incl. an edit mid-fade, checked on the projector's pixels). Costs while a
+  forked TAKE waits: a second set of clip streams, memory/slot textures and
+  stage outputs; the candidate is ticked and drawn only during the fade.
+  Accepted: during the fade (FADE master, default 0.5 s) the design monitor
+  shows the candidate, since both share the one design composite; the first
+  edit after a press reopens design's clips and restarts its memories
+  (`Mirror`). Not covered: runtime verbs on design (`clip.transport`,
+  `layer.clearMemory`) act on design's own plan, so before the first edit they
+  reach the candidate; a design-only `transport.set` reaches live through the
+  clock adoption; a Live-room `live.load` during a pending TAKE is overwritten
+  by the landing.
 - **Pipeline cache is GC'd, never evicted by key.** User pipeline keys are
   **content-derived** (`file:<path>#<hash>`, `inline:<hash>`), so an edited
   shader gets a fresh cache slot while live keeps drawing the old one.
@@ -1911,7 +1942,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |
 | `overlay` | smoke + `overlay.set` on: the §2.13 image's read in the final pass | uncapped |
 | `wall-correction` | smoke + the Wall correction master at 1: one read of the small blurred reflectance per output pixel | uncapped |
-| `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe | paced |
+| `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe. Its scene folder pins a four-effect catalog (`perf/scenes/effect-clicks/effects/`, links into `library/effects`): each warm-up test takes ~1 s, so the full library (63 effects) is still warming at 8 ms a frame inside the measured window | paced |
 | `edit-churn` | 300 × `effect.upsert` + 300 × `scene.load`, single leg: resource counts flat, rebuild ms | uncapped |
 | `preview-remote` | a `preview` subscriber as design's only consumer (JPEG readback; design renders on capture frames only) | uncapped |
 | `preview-clips` | `clips-7` + a `preview` subscriber: a clip-drawing design leg stays per-frame, **stale = 0**, JPEG ≈ 15 Hz | paced |

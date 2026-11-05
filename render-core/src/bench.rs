@@ -578,7 +578,9 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let dest = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        // Follows symlinks: a fixture's `effects/` may link single library
+        // effects (`perf/scenes/effect-clicks/effects/`).
+        if entry.path().is_dir() {
             copy_dir(&entry.path(), &dest)?;
         } else {
             std::fs::copy(entry.path(), &dest)?;

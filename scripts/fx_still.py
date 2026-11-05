@@ -91,7 +91,7 @@ PREPARED_BOUND = 4          # memory_meta.z bit: sample_prepared reads binding 9
 NO_MEMORY = (0, 0, 0, 0)
 FULL_BOX = (0.0, 0.0, 1.0, 1.0)
 MEMORY_SCALES = {1: 0, 0.5: 1, 0.25: 2}  # K13: descriptor scale → memory_meta.w scale code
-WALL_DEFAULT = (0.18, 2.5, 1.0, 0.0)  # (wall_luma, albedo_max, reflectance_contrast, _): FrameStateGpu::zeroed
+WALL_DEFAULT = (0.18, 2.5, 1.2, 0.0)  # (wall_luma, albedo_max, reflectance_contrast, _): FrameStateGpu::zeroed
 
 
 def hex_color(s: str) -> tuple[float, float, float, float]:
@@ -511,7 +511,7 @@ class Renderer:
         self.depth_bound = 1.0 if f["depth"] else 0.0
         self.flags = (bits, int(f["dark"]), int(f["loaded"]), 0)
         self.wall = (max(f["wall_luma"], 1e-3), float(cal.get("albedo_max", 2.5)),
-                     float(cal.get("reflectance_contrast", 1.0)), 0.0)
+                     float(cal.get("reflectance_contrast", 1.2)), 0.0)
         print(f"surface: {pack_dir} (lit {bool(lit)}, dark {f['dark']}, depth {f['depth']}, "
               f"wall_luma {self.wall[0]:.3f}, {len(cond)} conditioning maps)", file=sys.stderr)
 

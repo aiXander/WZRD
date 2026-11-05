@@ -99,6 +99,8 @@ re-renders every tile past `memo`).
 
 **One click replaces the draft** in two places, a look tile and PULL, and there are no confirm dialogs mid-set: if the draft held edits, the toast offers Undo (`actions.ts::draftSnapshot`: scene + pins + cued look). A deck tab's ✕ shows only in Design. T and P only fire in Design, where TAKE is on screen; B, F and Z work in Debug too.
 
+**TAKE sends the press.** Only what design holds when TAKE is pressed reaches the wall (engine side: render-engine.md §2.6). `actions.ts::take` therefore sends every throttled write and the debounced draft push first (`flushThrottled`, `sceneCommit.ts::settleDraft`, which also waits for a push still probing), then promotes; the look it marks live and the `groupsPending` flag it clears are read at the press, so a look cued or a group edited during the wait for the bar line goes with the next TAKE. The draft stays editable during the wait and the Design preview shows those edits at once (only during the fade itself does it show what is fading in); they never reach the wall with this TAKE. No repo test pins the UI half: keep the reads above the first `await`.
+
 **Pins across TAKE.** The engine's promote copies design's overrides onto live, so `actions.ts::pin` mirrors a Live pin onto the draft when the draft has that layer. Without it, a TAKE of an unrelated clip jumps a faded layer back in front of the crowd, and every wall fader falsely arms TAKE. **Solo never crosses:** `take()` clears the draft's solos first (a carried solo would hide what the TAKE brings), and `overridesKey` ignores `@solo` when arming.
 
 `TopBar.tsx` is shared and holds still in every room: project menu (`ProjectMenu.tsx`), rooms (Studio | Design | Live as fixed-width tabs — Align is a once-per-gig room, so it and Debug live in the ⚙ **Setup** menu with the panel-layout controls; while you're in one it shows as an extra active pill; a stored `wzrd.route=align` boots into Live),
@@ -191,8 +193,10 @@ scene — the crash recovery.
   `actions.ts::saveProjectAs` settles scene commits + `session.save`, then
   `fork.rs::project_save_as` copies the show into a **sibling folder**:
   every root `*.json` (scene files, session, alignment, decks, ui_layout,
-  project), `effects/`, `packs/`, `looks/` and the design draft
-  `.wzrd/design.scene.json`; media (`generated/`, …) are **not** copied —
+  project), `packs/`, `looks/` and the design draft
+  `.wzrd/design.scene.json`; `effects/` only for a show that plays its own
+  (`effects_home::plays_own`, a `.local` marker: the test scenes), since every
+  other show plays `~/WZRD/effects`; media (`generated/`, …) are **not** copied —
   every relative `"clip"` in the copied JSON becomes the absolute path
   into the original, so both shows play the same files. Temp folder +
   rename (no half fork); an existing name refuses. Then it opens the fork
@@ -216,7 +220,11 @@ scene — the crash recovery.
   a boot brings up live from `scene.json` and restores the draft into design, so
   no engine change was needed; `projects.rs::open_with` applies it between
   engine exit and boot, since the exit saves `session.json`/`alignment.json`
-  over anything written earlier. **Trap:** the snapshot is deliberately not
+  over anything written earlier. The show's `effects/` is left out (the engine
+  plays the shared `~/WZRD/effects`) unless the show plays its own (`.local`);
+  an older snapshot that carries `effects/` still restores, writing those files
+  back only into such a show, so a restore never resurrects a folder nothing
+  reads. **Trap:** the snapshot is deliberately not
   replaced until the show changes after opening, and never while the engine is
   down, so a relaunch can't overwrite what you came back to restore. Boots a
   crash-looping show can't reach the menu: then copy from the file by hand.
@@ -1096,6 +1104,10 @@ window (underlay included) even when it is covered.
   down and the banner's "Restart engine" fixes it.
 - Colour defaults from `effect.describe` arrive as float arrays — convert
   with `LayerParams.tsx::toHex` before writing a scene.
+- **Never use `<input type="color">`**: in the Tauri webview it opens macOS's
+  fixed swatch grid, which never marks the current colour. Colour rows open
+  `ui/ColorPicker.tsx` (a popover: saturation/value field + hue strip with
+  markers on the active colour, before → now swatches, hex field, presets).
 - **A page reload skips React unmount cleanups**, so a `<NativeSlot>` never
   gets to hide itself; `initPreviewMode` resets the slot to hidden at every
   boot. Same family: an effect that only measures on mount misses a

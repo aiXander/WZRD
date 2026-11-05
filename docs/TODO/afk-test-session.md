@@ -81,6 +81,7 @@ point is one sitting.
 | B18 | ISF shader ports | ≈ 15 min | the 11 ported effects hold 60 fps on the real output and stay under the flash cap; `noiseResolve`'s kick ring stays partial on real decaying onsets |
 | B19 | `surfaceFluid` | ≈ 6 min | the kick-blown wall fluid holds 60 fps on the real output with real kicks, and stays under the flash cap |
 | B20 | Wall correction master | ≈ 6 min | the Masters panel's Wall fader fits the bank, moves the Design room's wall preview and the output window live, never touches the alignment patterns, and is back after a show switch |
+| B21 | TAKE sends the press | ≈ 5 min | a dial moved and a look cued while a bar-quantized TAKE waits stay on the draft and show on the Design preview at once; the wall gets what design showed at the press; a BLACKOUT pressed during the wait stays black after the landing |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -414,6 +415,26 @@ In the Design room, open the Masters tab (side panel), surface slider on the wal
 **Results:** _(filled by the runner)_
 
 **After the run:** a layout problem → fix `components/MastersPanel.tsx`; set Wall back to 0 % on `fey`; delete this block and its row.
+
+### B21 — TAKE sends the press: edits during the wait stay on the draft
+
+**Owner:** two-leg TAKE ([render-engine.md](../reference/render-engine.md) §2.6 "A TAKE sends design as it stood at the press"). **Duration:** ≈ 5 min.
+
+**Why here:** the engine half is pinned by `core::tests::a_take_sends_the_draft_as_it_was_at_the_press` and the UI half by a node harness; not reached: the real shell's timing (throttles, the bar wait, the output window, the native Design preview).
+
+**Preconditions:** a fixture project with two saved looks (`uv run python wzrd-app/scripts/fixture_projects.py`), a release build. Tempo slow enough to act inside a bar: set 60 BPM in the top bar first.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    cd wzrd-app && WZRD_OUTPUT=window pnpm tauri dev
+
+In Design with BAR quantize: cue look 1, press TAKE, and within the bar drag a layer's dial far, screenshot the Design preview (still inside the bar), then click look 2's tile (cue, not GO). Screenshot the output window and the Design preview after the landing. Then TAKE again with BAR, and press B (BLACKOUT) inside the bar; screenshot the output after the landing.
+
+**Pass criteria:** after the first landing the wall shows look 1 without the dial move; the look bank marks look 1 LIVE and look 2 CUED; dial moves during the wait show on the Design preview at once, and look 2 shows there as soon as it is cued, before the landing; TAKE is lit again. After the second: the output stays black.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a fail → `state/actions.ts::take` (UI) or `core/legs.rs` (engine); press B again to bring the wall back; delete this block and its row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

@@ -801,20 +801,33 @@ impl Core {
                 scene_path,
                 design,
                 clip_fade,
+                take,
                 ..
             } = self;
             let gpu = gpu.as_mut().expect("apply_design_scene checked gpu");
+            // §5.6 the first draft edit after a TAKE press: the plan design held
+            // at the press becomes what the TAKE sends, and design builds beside
+            // it on streams and memories of its own (`Mirror`: the two never share).
+            let forked = legs::park_candidate(take, design);
             // Same leg: clips the old design plan plays carry straight over
             // — an edit never reopens, blanks or jumps them — and a clip it
             // changes fades over the clip-fade master.
-            let carry = design.as_ref().and_then(|d| d.plan.as_ref()).map_or(Carry::Fresh, Carry::Replace);
+            let carry = match (design.as_ref().and_then(|d| d.plan.as_ref()), legs::candidate(take)) {
+                (Some(prev), _) => Carry::Replace(prev),
+                (None, Some(parked)) => Carry::Mirror(parked),
+                (None, None) => Carry::Fresh,
+            };
             let dir = scene_dir(scene_path);
-            PassPlan::build(gpu, pack, &scene, registry, dir, carry).map(|mut plan| {
+            let built = PassPlan::build(gpu, pack, &scene, registry, dir, carry).map(|mut plan| {
                 if let Some(prev) = design.as_mut().and_then(|d| d.plan.as_mut()) {
                     plan.begin_clip_fades(gpu, pack, registry, dir, prev, clip_fade.spec());
                 }
                 plan
-            })
+            });
+            if built.is_err() && forked {
+                legs::unpark_candidate(take, design);
+            }
+            built
         };
         match build {
             Ok(plan) => {

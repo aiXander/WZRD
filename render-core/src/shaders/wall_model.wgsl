@@ -53,10 +53,14 @@ fn wall_sent(light: vec3<f32>, amount: f32, dials: WallDials) -> vec3<f32> {
 // The patch's albedo: its reflectance over the wall's luminance, so a typical lit
 // patch is 1, spread by `reflectance_contrast` and capped at `albedo_max`. Effects
 // read it as `surface_albedo` (the effect prelude composes this file in).
+// The contrast is an exponent on the patch's luminance only, so the hue holds: on
+// the first real wall (fey) the photo had each material's colour right and only
+// understated how dark the dark ones are. A per-channel exponent over-saturated them.
 fn wall_albedo(reflectance: vec3<f32>, wall_luma: f32, dials: WallDials) -> vec3<f32> {
-    var ratio = reflectance / wall_luma;
+    var ratio = max(reflectance / wall_luma, vec3<f32>(0.0));
     if (dials.levels.z != 1.0) {
-        ratio = pow(max(ratio, vec3<f32>(0.0)), vec3<f32>(dials.levels.z));
+        let luma = max(dot(ratio, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
+        ratio = ratio * pow(luma, dials.levels.z - 1.0);
     }
     return clamp(ratio, vec3<f32>(0.0), vec3<f32>(dials.levels.y));
 }

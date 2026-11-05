@@ -4,9 +4,12 @@
 //!
 //! What a fork carries: every JSON file at the show's root (scene files,
 //! `session.json`, `alignment.json`, `decks.json`, `ui_layout.json`,
-//! `project.json`), `effects/`, `packs/`, `looks/` and the engine's design
-//! draft (`.wzrd/design.scene.json`). What it doesn't: media (`generated/`,
-//! `surfaces/`, …) — clips stay where they are and are **referenced**: a
+//! `project.json`), `packs/`, `looks/` and the engine's design draft
+//! (`.wzrd/design.scene.json`). `effects/` only when the show plays its own
+//! folder (a `.local` marker): every other show plays the shared
+//! `~/WZRD/effects`, which already holds what that folder could seed. What it
+//! doesn't: media (`generated/`, `surfaces/`, …) — clips stay where they are
+//! and are **referenced**: a
 //! relative `"clip"` value anywhere in the copied JSON (C5 layers in the
 //! scene, looks and the draft) is rewritten to the absolute path in the
 //! original show, so both shows play the same files. `decks.json` slots are
@@ -23,10 +26,12 @@ use serde_json::Value;
 use tauri::{AppHandle, State};
 
 use crate::files::{map_clips, DESIGN_DRAFT as DRAFT};
-use crate::{projects, AppState};
+use crate::{effects_home, projects, AppState};
 
 /// Folders copied whole (relative `clip`s inside their JSON rewritten).
-const DIRS: &[&str] = &["effects", "packs", "looks"];
+const DIRS: &[&str] = &["packs", "looks"];
+/// Copied too, when the show plays it (`effects_home::plays_own`).
+const EFFECTS: &str = "effects";
 
 /// A folder name: non-empty, no path separators, not hidden.
 fn check_name(name: &str) -> Result<&str, String> {
@@ -78,8 +83,9 @@ fn copy_tree(from: &Path, to: &Path, src_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Fork `src_dir` into `dest` (must not exist). Returns the files copied.
-pub fn fork(src_dir: &Path, dest: &Path) -> Result<usize, String> {
+/// Fork `src_dir` into `dest` (must not exist). `effects`: also copy the
+/// show's `effects/`. Returns the files copied.
+pub fn fork(src_dir: &Path, dest: &Path, effects: bool) -> Result<usize, String> {
     if dest.exists() {
         return Err(format!("{} exists already — pick another name", dest.display()));
     }
@@ -96,7 +102,7 @@ pub fn fork(src_dir: &Path, dest: &Path) -> Result<usize, String> {
                 n += 1;
             }
         }
-        for d in DIRS {
+        for d in DIRS.iter().copied().chain(effects.then_some(EFFECTS)) {
             let from = src_dir.join(d);
             if from.is_dir() {
                 copy_tree(&from, &tmp.join(d), src_dir)?;
@@ -125,8 +131,9 @@ pub fn project_save_as(app: AppHandle, state: State<AppState>, name: String) -> 
     let src_dir = session.scene_dir();
     let scene_file = session.scene_path.file_name().ok_or("no scene file")?.to_owned();
     let dest: PathBuf = src_dir.parent().ok_or("the show has no parent folder")?.join(name);
+    let effects = effects_home::plays_own(&session.scene_path);
     drop(session);
-    let n = fork(&src_dir, &dest)?;
+    let n = fork(&src_dir, &dest, effects)?;
     log::info!("save as: {} → {} ({n} entries)", src_dir.display(), dest.display());
     projects::open(&app, &state, dest.join(scene_file))
 }
@@ -158,22 +165,26 @@ mod tests {
         std::fs::write(src.join(".wzrd/scene_agent_latest.json"), "{}").unwrap();
 
         let dest = root.join("fork");
-        fork(&src, &dest).unwrap();
+        fork(&src, &dest, false).unwrap();
         let abs = src.join("generated/a.mov").to_string_lossy().into_owned();
         for (f, key) in [("show.scene.json", "layers"), ("looks/drop.json", "bindings"), (".wzrd/design.scene.json", "layers")] {
             let v: Value = serde_json::from_str(&std::fs::read_to_string(dest.join(f)).unwrap()).unwrap();
             assert_eq!(v[key][0]["params"]["image"]["clip"], json!(abs), "{f}");
             assert_eq!(v[key][1]["params"]["image"]["clip"], json!("/abs/b.mov"), "{f}");
         }
-        assert!(dest.join("effects/glow/shader.wgsl").is_file());
+        assert!(!dest.join("effects").exists(), "the shared library plays, not the show's copy");
         assert!(dest.join("decks.json").is_file());
         assert!(!dest.join("generated").exists(), "media are referenced, not copied");
         assert!(!dest.join(".wzrd/scene_agent_latest.json").exists());
         // The original is untouched.
         let v: Value = serde_json::from_str(&std::fs::read_to_string(src.join("show.scene.json")).unwrap()).unwrap();
         assert_eq!(v["layers"][0]["params"]["image"]["clip"], json!("generated/a.mov"));
+        // A show that plays its own effects takes them along.
+        let local = root.join("local");
+        fork(&src, &local, true).unwrap();
+        assert!(local.join("effects/glow/shader.wgsl").is_file());
         // A second fork onto the same name refuses; no temp folder is left.
-        assert!(fork(&src, &dest).is_err());
+        assert!(fork(&src, &dest, false).is_err());
         let leftovers = std::fs::read_dir(&root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')).count();
         assert_eq!(leftovers, 0);
         let _ = std::fs::remove_dir_all(&root);

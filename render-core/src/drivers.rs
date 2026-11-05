@@ -63,6 +63,24 @@ impl SliderBank {
         let src = other.values.read().expect("slider bank lock").clone();
         *self.values.write().expect("slider bank lock") = src;
     }
+
+    /// §5.6 a TAKE landing on this (live) bank: `take`, design's values at the
+    /// press, except the knobs this bank moved since `before` (its own values
+    /// at the press): those were played on the wall during the wait and stay.
+    pub fn adopt_take(&self, take: &SliderBank, before: &SliderBank) {
+        let mut now = self.values.write().expect("slider bank lock");
+        let before = before.values.read().expect("slider bank lock");
+        let mut out = take.values.read().expect("slider bank lock").clone();
+        for name in now.keys().chain(before.keys()) {
+            if now.get(name) != before.get(name) {
+                match now.get(name) {
+                    Some(v) => out.insert(name.clone(), *v),
+                    None => out.remove(name),
+                };
+            }
+        }
+        *now = out;
+    }
 }
 
 /// §5.4 masters — engine-level, operator-owned globals. Deliberately outside
@@ -166,6 +184,20 @@ impl Masters {
     /// §5.6 full-control-switch: adopt `other`'s values wholesale.
     pub fn copy_from(&self, other: &Masters) {
         self.restore(&other.snapshot());
+    }
+
+    /// §5.6 a TAKE landing on these (live) masters: `take`, design's at the
+    /// press, except a master moved here since `before` (live's at the press).
+    /// The Masters panel writes both legs, so a BLACKOUT during the wait stays.
+    pub fn adopt_take(&self, take: &MastersSnapshot, before: &MastersSnapshot) {
+        let now = self.snapshot();
+        let pick = |now: f32, before: f32, take: f32| if now.to_bits() != before.to_bits() { now } else { take };
+        self.restore(&MastersSnapshot {
+            brightness: pick(now.brightness, before.brightness, take.brightness),
+            speed: pick(now.speed, before.speed, take.speed),
+            saturation: pick(now.saturation, before.saturation, take.saturation),
+            audio_listen: pick(now.audio_listen, before.audio_listen, take.audio_listen),
+        });
     }
 }
 
@@ -432,6 +464,40 @@ impl ParamOverrides {
     pub fn copy_from(&self, other: &ParamOverrides) {
         let src = other.values.read().expect("param overrides lock").clone();
         *self.values.write().expect("param overrides lock") = src;
+    }
+
+    /// §5.6 a TAKE landing on this (live) table: `take`, design's pins at the
+    /// press, except the pins this table changed since `before` (its own at the
+    /// press). A pin played on the wall during the wait stays: the UI writes it
+    /// to the draft too, but the draft's copy came after the press.
+    pub fn adopt_take(&self, take: &ParamOverrides, before: &ParamOverrides) {
+        let mut now = self.values.write().expect("param overrides lock");
+        let before = before.values.read().expect("param overrides lock");
+        let mut out = take.values.read().expect("param overrides lock").clone();
+        let get = |m: &HashMap<String, HashMap<String, f32>>, layer: &str, param: &str| {
+            m.get(layer).and_then(|row| row.get(param)).copied()
+        };
+        let keys = now.iter().chain(before.iter()).flat_map(|(layer, row)| row.keys().map(move |p| (layer, p)));
+        for (layer, param) in keys {
+            let v = get(&now, layer, param);
+            if v == get(&before, layer, param) {
+                continue;
+            }
+            match v {
+                Some(v) => {
+                    out.entry(layer.clone()).or_default().insert(param.clone(), v);
+                }
+                None => {
+                    if let Some(row) = out.get_mut(layer) {
+                        row.remove(param);
+                        if row.is_empty() {
+                            out.remove(layer);
+                        }
+                    }
+                }
+            }
+        }
+        *now = out;
     }
 }
 

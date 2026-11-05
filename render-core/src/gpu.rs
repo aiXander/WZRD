@@ -141,7 +141,7 @@ impl FrameStateGpu {
             dt: 0.0,
             resolution: [width as f32, height as f32, 0.0, 0.0],
             surface_flags: [0; 4],
-            wall: [0.18, 2.5, 1.0, 0.0],
+            wall: [0.18, 2.5, 1.2, 0.0],
         }
     }
 

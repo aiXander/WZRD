@@ -18,9 +18,14 @@
 //! and while the engine runs, so relaunching after a crash can't overwrite the
 //! state you came back to restore.
 //!
-//! Not in it: media and pack masks (generated once, referenced by path) and
-//! the hub's `project.json` / `assets.json`. A restore never deletes: looks and
-//! effects made since the snapshot stay. It first keeps what it replaces in
+//! Not in it: media and pack masks (generated once, referenced by path), the
+//! hub's `project.json` / `assets.json`, and the show's `effects/` folder: the
+//! engine plays the shared `~/WZRD/effects`, so that copy is nothing a rollback
+//! needs. Only a show that plays its own folder (a `.local` marker, the test
+//! scenes) keeps its effects in the snapshot. A snapshot from before that
+//! carries `effects/` still restores; its effect files are written back only
+//! into such a show. A restore never deletes: looks and effects made since the
+//! snapshot stay. It first keeps what it replaces in
 //! `.wzrd/autosave.before-restore.json` (by hand: nothing reads that back).
 
 use std::collections::hash_map::DefaultHasher;
@@ -37,7 +42,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State};
 
 use crate::files::{self, DESIGN_DRAFT as DRAFT};
-use crate::{projects, AppState, Session};
+use crate::{effects_home, projects, AppState, Session};
 
 const INTERVAL: Duration = Duration::from_secs(120);
 const SNAPSHOT: &str = ".wzrd/autosave.json";
@@ -45,6 +50,8 @@ const BEFORE_RESTORE: &str = ".wzrd/autosave.before-restore.json";
 /// Show state at the root, each with one writer in this process.
 const ROOT_FILES: &[&str] = &["session.json", "alignment.json", "decks.json"];
 const SETTING: &str = "autosave";
+/// The show's own effect folder, as snapshot keys start.
+const EFFECTS: &str = "effects/";
 
 #[derive(Serialize, Deserialize, Clone, Hash)]
 struct Snapshot {
@@ -97,9 +104,11 @@ fn collect(scene_path: &Path, live: Option<String>) -> Result<Snapshot, String> 
             add_file(&mut files, dir, format!("looks/{look}"));
         }
     }
-    for fx in names(&dir.join("effects")) {
-        add_file(&mut files, dir, format!("effects/{fx}/shader.wgsl"));
-        add_file(&mut files, dir, format!("effects/{fx}/descriptor.json"));
+    if effects_home::plays_own(scene_path) {
+        for fx in names(&dir.join(EFFECTS)) {
+            add_file(&mut files, dir, format!("{EFFECTS}{fx}/shader.wgsl"));
+            add_file(&mut files, dir, format!("{EFFECTS}{fx}/descriptor.json"));
+        }
     }
     for pack in names(&dir.join("packs")) {
         add_file(&mut files, dir, format!("packs/{pack}/identity.json"));
@@ -128,15 +137,21 @@ fn read_snapshot(path: &Path) -> Result<Snapshot, String> {
 }
 
 /// Put a snapshot's state back. The engine must be down: it saves its session
-/// on exit and watches the scene.
+/// on exit and watches the scene. An older snapshot's `effects/` files go back
+/// only into a show that plays its own folder: elsewhere nothing reads them, and
+/// writing them would bring back effect folders the show no longer has.
 fn apply(snap: &Snapshot, scene_path: &Path) -> Result<(), String> {
     let dir = scene_path.parent().ok_or("scene has no folder")?;
+    let own_effects = effects_home::plays_own(scene_path);
     write_atomic(scene_path, &snap.live)?;
     write_atomic(&dir.join(DRAFT), &snap.design)?;
     for (rel, text) in &snap.files {
         // Stays inside the show, whatever a shared project folder carries.
         if !Path::new(rel).components().all(|c| matches!(c, Component::Normal(_))) {
             return Err(format!("the autosave names an unsafe path: {rel}"));
+        }
+        if rel.starts_with(EFFECTS) && !own_effects {
+            continue;
         }
         write_atomic(&dir.join(rel), text)?;
     }
@@ -314,6 +329,7 @@ mod tests {
         let dir = show("restore");
         let scene = dir.join("scene.json");
         let snap = collect(&scene, Some(r#"{"v":"live"}"#.into())).unwrap();
+        assert!(!snap.files.keys().any(|k| k.starts_with(EFFECTS)), "the shared library plays, not the show's copy");
         save(&dir.join(SNAPSHOT), &snap).unwrap();
 
         put(&dir, "scene.json", "{ broken");
@@ -327,9 +343,38 @@ mod tests {
         assert_eq!(get(&dir, "scene.json"), r#"{"v":"live"}"#);
         assert_eq!(get(&dir, DRAFT), r#"{"v":"design"}"#);
         assert_eq!(get(&dir, "session.json"), r#"{"v":1}"#);
-        assert_eq!(get(&dir, "effects/glow/shader.wgsl"), "// v1");
+        assert_eq!(get(&dir, "effects/glow/shader.wgsl"), "// v2", "not in the snapshot, so untouched");
         assert_eq!(get(&dir, "packs/p/identity.json"), r#"{"v":1}"#);
         assert!(dir.join("looks/new.json").is_file(), "a restore never deletes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A show that plays its own `effects/` (`.local`) keeps them in the snapshot.
+    /// A snapshot from before effects were left out still restores everything
+    /// else, and writes its effects back only into such a show.
+    #[test]
+    fn effects_ride_along_only_where_the_show_plays_them() {
+        let dir = show("local-fx");
+        let scene = dir.join("scene.json");
+        put(&dir, "effects/.local", "");
+        let snap = collect(&scene, None).unwrap();
+        assert_eq!(snap.files.get("effects/glow/shader.wgsl").map(String::as_str), Some("// v1"));
+        put(&dir, "effects/glow/shader.wgsl", "// v2");
+        apply(&snap, &scene).unwrap();
+        assert_eq!(get(&dir, "effects/glow/shader.wgsl"), "// v1");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = show("old-snapshot");
+        let scene = dir.join("scene.json");
+        let mut files = BTreeMap::new();
+        files.insert("effects/glow/shader.wgsl".to_string(), "// old".to_string());
+        files.insert("effects/gone/shader.wgsl".to_string(), "// old".to_string());
+        files.insert("session.json".to_string(), r#"{"v":0}"#.to_string());
+        let old = Snapshot { live: "{}".into(), design: "{}".into(), files };
+        apply(&old, &scene).unwrap();
+        assert_eq!(get(&dir, "session.json"), r#"{"v":0}"#);
+        assert_eq!(get(&dir, "effects/glow/shader.wgsl"), "// v1");
+        assert!(!dir.join("effects/gone").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

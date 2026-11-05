@@ -59,13 +59,34 @@ function stageDraft(text: string) {
  *  Reload pill at once (the engine's sticky hot_reload FAIL follows, this beats
  *  the fan-out) and leaves the disk file untouched. */
 async function pushDraft(text: string): Promise<void> {
+  const push = sceneLoad(text);
+  inflight = push;
   try {
-    await sceneLoad(text);
+    await push;
   } catch (e) {
     useStore.getState().setHotReload({ target: 'scene', ok: false, elapsed_ms: 0, message: String(e) });
     throw e;
+  } finally {
+    if (inflight === push) inflight = null;
   }
   schedulePersist(text);
+}
+
+/** The newest `scene.load` still waiting on the engine (its probe can take a second). */
+let inflight: Promise<unknown> | null = null;
+
+/** Push a draft edit still in its debounce now, and resolve once the engine has
+ *  answered the newest push: TAKE sends design as the engine holds it at the
+ *  press, so it must hold what the operator sees. A refused push is already on
+ *  the Reload pill and doesn't stop the TAKE. */
+export async function settleDraft(): Promise<void> {
+  flushFrameQueue();
+  if (pushTimer != null && pending != null) {
+    window.clearTimeout(pushTimer);
+    pushTimer = null;
+    pushDraft(pending).catch((e) => console.error('scene apply:', e));
+  }
+  await inflight?.catch(() => {});
 }
 
 export function commitSceneText(text: string) {
