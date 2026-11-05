@@ -730,7 +730,8 @@ shears DXV clips whose width isn't a multiple of 16, with no error, and Homebrew
 The hub logs what's wrong at start (`clips.ffmpeg_problems`) and a conversion refuses with that fix; `hub.rs` adds Homebrew's folders
 to the spawned `PATH`, since a Finder-launched app has none. The ffmpeg side is
 `wzrd/clips.py`: HAP's sides padded (centred, black) to multiples of 4, fps and
-frame count kept, audio dropped; codec is a parameter. The pad is an expression on
+frame count kept, the first audio track kept as PCM (the engine reads only the video
+track; playing it is [clip-audio.md](../TODO/clip-audio.md)); codec is a parameter. The pad is an expression on
 the frame it receives, not on probed sizes: ffmpeg applies a phone video's
 rotation first, and sizes probed from the stream made the encode fail. `extract_frames`
 pulls stills (`"first"`, `"last"`, seconds, or `count` evenly spaced) into

@@ -181,7 +181,7 @@ async def pika_h3_image_to_video(
 ) -> dict:
     """Animate a start frame, into an end frame, or toward an end frame alone, as a 3-15 s video with Pika H3 Flex via the Pika API.
 
-    The mp4 carries generated audio; the playable clip drops it. Which video
+    The mp4 carries generated audio; the playable clip keeps it (the engine plays no sound yet). Which video
     model to use, and how to prompt one for projection: skill `video-prompting`.
 
     Args:

@@ -201,7 +201,7 @@ Balance: `GET /billing/balance`.
 - **`rewrite` defaults off.** Pika's prompt rewriter makes prompts cinematic and
   can add camera moves; a projection clip must stay locked off.
 - **No negative prompt**: the static-camera sentence lives in `prompt`.
-- **The mp4 has generated audio** (no switch to turn it off); the DXV clip drops it.
+- **The mp4 has generated audio** (no switch to turn it off); the DXV clip keeps it, the engine doesn't play it yet.
 - Either keyframe may be omitted (an end frame alone: the clip builds toward it); `aspect_ratio` defaults to the nearest of
   Pika's 11 ratios to the start frame (keyframes are center-cropped to it).
 - First run: a 5 s 768p clip of a glowing horse rendered in 16 s (1.3 s of

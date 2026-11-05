@@ -853,6 +853,19 @@ def test_clips():
     info = encode_clip(src, os.path.join(out_dir, "clip_hap.mov"), "hap")
     assert info["size"] == [204, 116] and info["padded"], info
     assert fourcc(info["path"]) == "Hap1", fourcc(info["path"])
+    def audio_codec(path):
+        return subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+                               "stream=codec_name", "-of", "csv=p=0", path],
+                              capture_output=True, text=True).stdout.strip()
+
+    assert audio_codec(dxv["path"]) == "", "a silent source stays silent"
+    # A generated clip with sound (Pika): the playable clip keeps it as PCM.
+    voiced = os.path.join(out_dir, "voiced.mp4")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", src, "-f", "lavfi", "-i", "sine=f=440:d=1",
+                    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-shortest", voiced], check=True)
+    voiced_dxv = encode_clip(voiced)
+    assert audio_codec(voiced_dxv["path"]) == "pcm_s16le" and fourcc(voiced_dxv["path"]) == "DXD3"
+    assert audio_codec(encode_clip(voiced, os.path.join(out_dir, "voiced_hap.mov"), "hap")["path"]) == "pcm_s16le"
     hap_q = encode_clip(src, os.path.join(out_dir, "clip_q.mov"), "hap_q")["path"]
     assert clip_codec_for(hap_q) == "hap_q" and clip_codec_for(info["path"]) == "dxv"
 

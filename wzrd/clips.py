@@ -181,7 +181,7 @@ def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[s
     DXV keeps the source size: the encoder pads its own texture. HAP's encoder
     refuses sizes other than multiples of 4 (BC textures work in 4x4 blocks),
     so odd dimensions are padded (centred, black — additive projection makes
-    black free). Frame rate and frame count are kept; audio is dropped.
+    black free). Frame rate and frame count are kept, and so is the first audio track (as PCM).
     Rotation metadata (a phone video) is applied by ffmpeg before the pad, so
     the pad is written in terms of the frame it receives.
 
@@ -207,8 +207,11 @@ def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[s
     try:
         # V, not v: skips a cover image attached to the file. Niced: a batch
         # import may run while the engine plays a show.
-        _run(["nice", "-n", "10", "ffmpeg", "-y", "-v", "error", "-i", str(src), "-map", "0:V:0", *vf, "-an",
-              *encoder, str(tmp)])
+        # The first audio track rides along as PCM (what Resolume writes next to DXV;
+        # a future clip-sound player reads it without an AAC decoder). The engine reads
+        # only the video track (video.rs), so playback is unchanged.
+        _run(["nice", "-n", "10", "ffmpeg", "-y", "-v", "error", "-i", str(src), "-map", "0:V:0", "-map", "0:a:0?",
+              *vf, *encoder, "-c:a", "pcm_s16le", str(tmp)])
         tmp.replace(dst)
     finally:
         tmp.unlink(missing_ok=True)

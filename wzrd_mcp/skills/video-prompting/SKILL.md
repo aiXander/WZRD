@@ -30,7 +30,7 @@ user explicitly asks for the absolute best quality.** Both are enabled.
 | Keyframes | start, start + end, or an end frame alone | start, or start + end |
 | Negative prompt | none: the static-camera sentence in the prompt carries it alone | `negative_prompt`: keep blur and distortion, add "camera movement, zoom, pan, overall brightness change, exposure change, building moving" (names the global failure, leaves a flame free to flicker) |
 | Own dials | `rewrite` stays off (Pika's prompt rewrite can add camera moves); another `seed` = another take | `cfg_scale` |
-| Audio | the mp4 has generated audio; the playable clip drops it | none |
+| Audio | the mp4 has generated audio; the playable clip keeps it, the engine doesn't play it yet | none |
 
 ## Every call
 

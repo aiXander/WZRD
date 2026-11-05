@@ -319,7 +319,7 @@ Evidence quality: forum material comes from search summaries, not direct reads. 
 | 3D object calibration (CamSchnappr), 3D stage visualisers (disguise) | design spec: "not a 3D scene editor" |
 | Syphon / Spout / NDI / capture cards | rejected for v1; only for a future Resolume hand-off |
 | Recording, offline render export | rejected in the engine docs |
-| Audio playback, audio effects, VST | WZRD isn't an audio tool |
+| Audio effects, VST, general audio playback | WZRD isn't an audio tool (a clip's own sound, for marked clips only, is planned: [clip-audio.md](clip-audio.md)) |
 | TouchDesigner two-way "Bind" between peers | WZRD's single commit path for scene edits is deliberate |
 | Calendar (ICS) scheduling, understudy backup machines | installation / big-show features; revisit for installs |
 | Leap Motion, QR/OCR inputs, vision effects (depth, background removal) | no fit with an offline-segmented surface |
