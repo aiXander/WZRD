@@ -24,6 +24,7 @@ import {
   ensureMapThumb,
   loadShowMaps,
   mapAt,
+  mapLabel,
   useConditioningMaps,
   useShowMaps,
   type MapEntry,
@@ -294,7 +295,9 @@ function MapRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: 
   const lacks = (m: MapEntry | null) => !!m && !!have && !have.has(m.id);
   // The list: the show's maps, plus the held one when the show lacks it.
   const rows = current && lacks(current) ? [...usable, current].sort((a, b) => a.index - b.index) : usable;
-  const absent = have ? MAP_CATALOG.filter((m) => !have.has(m.id) && m !== current) : [];
+  // Empty show slots aren't worth listing: only the computed maps this show lacks.
+  const absent = have ? MAP_CATALOG.filter((m) => !have.has(m.id) && m !== current && !m.show) : [];
+  const label = (m: MapEntry) => mapLabel(m, maps.labels);
 
   const step = (dir: 1 | -1) => {
     if (!usable.length) return;
@@ -317,7 +320,7 @@ function MapRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: 
     void loadShowMaps(maps.dir, useStore.getState().pack, true);
   };
 
-  const name = current ? current.label : `Map ${value}`;
+  const name = current ? label(current) : `Map ${value}`;
   const arrow = 'shrink-0 w-5 h-6 rounded text-[11px] text-fg3 hover:text-fg hover:bg-panel2 disabled:opacity-30';
   return (
     <div className="flex items-center gap-2 h-[26px] min-w-0">
@@ -366,14 +369,14 @@ function MapRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: 
                   onClick={() => !missing && set(m.index)}
                 >
                   <MapThumb id={m.id} missing={missing} w={48} h={27} />
-                  <span className={'flex-1 truncate ' + (missing ? 'line-through text-fg3' : '')}>{m.label}</span>
+                  <span className={'flex-1 truncate ' + (missing ? 'line-through text-fg3' : '')}>{label(m)}</span>
                   {missing && <span className="text-[9px] text-amber">missing</span>}
                 </button>
               );
             })}
             {absent.length > 0 && (
               <div className="px-2 pt-1.5 pb-0.5 text-[10px] text-fg4 border-t border-line mt-1">
-                Not in this show: {absent.map((m) => m.label).join(', ')}
+                Not in this show: {absent.map(label).join(', ')}
               </div>
             )}
           </div>

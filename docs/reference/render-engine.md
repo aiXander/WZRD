@@ -1035,13 +1035,24 @@ touching it:
     colour-coded maps fold to a scalar there (`edges_direction` → strength above its indigo
     floor, `depth_normals` → relief `sqrt(8·(1 − n.z))`, `regions_color` → luma). A new
     colour-coded map needs its fold added there, or it reads as its red channel.
+  - **Growth maps** (`growth_regions`, `growth_wall`, `growth_rise`; made by `wzrd/growth.py`)
+    are *arrival times*: each pixel's moment in a fill that grows from seeds along the
+    architecture, rank-equalised so the lit area grows at a constant rate. Greyscale like
+    every single-feature map: white = lights first (255 first … 1 last), **0 = never lit**.
+    Decode `t = (1 − r)·255/254` for `r ≥ 0.5/255` and light `t < phase`. **Read at blur 0**:
+    a blurred read mixes the never-lit zeros in at the domain's edge and makes it late. Keep
+    the threshold's soft edge **≥ 1/255** of the timeline: 8 bits then grow the lit area
+    evenly (1.8 % frame-to-frame variation over an 8 s fill at 60 fps; a 1/512 edge steps,
+    53 %). Recipe: skill `shader-craft`, cookbook `growth-timing`; the library's
+    `growthBloom` / `growthReveal` are the timed versions; on any effect, the trio's Reveal
+    with `map` = a growth map and `map_amount` ridden 1 → 0 grows that effect.
   - **Traps.** The catalog file `library/conditioning_maps.json` is the only list of
     maps (render-core `include_str!`s it; indices are frozen, append-only): a map added
     in Python without a catalog entry never reaches a shader. `region_sdf` counts like
     `sample_mask` in `Bounds::infer` (an outer glow reads away from the pixel);
     `region_inset` doesn't. A show folder made before the index exists reads every map
     absent until the hub remakes it (`python -m wzrd.conditioning projects/<show>` by
-    hand). GPU memory ≈ 34 MB bundle + 62 MB maps at 1376×768, per process.
+    hand). GPU memory ≈ 34 MB bundle + ≈ 120 MB maps (23 catalog layers, 8 of them a show's own growth slots, mcp-server.md) at 1376×768, per process. The present bits are a `u32`: 32 catalog indices at most.
 
   All three share one set of weights, so a clip and a shader clip crossfade
   alike. Modes by persisted index: 0 alpha, 1 add, 2 luma (new ones go at the

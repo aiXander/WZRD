@@ -14,6 +14,11 @@ plays out in light on that exact surface. Be a sharp creative partner, concise
 and action-oriented. Let the user judge results first; when you spot a problem
 in an output, say so and iterate.
 
+**No growth masks here.** The show's growth orders (`growth_*` / `growth_show_<n>`
+maps, `growth_mask` videos, the `growthBloom` / `growthReveal` effects) are for shaders and
+TextureFlow renders. Never mask, reveal or wipe keyframe + AI-video segments with them:
+the clip's own motion is the story, and a growth front cuts it into unrelated shapes.
+
 ## 1. Shape the story with the user
 
 Inputs are usually (1) a photo of the projection surface and (2) optional

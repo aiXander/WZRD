@@ -157,13 +157,25 @@ def resolve(asset: str, name: Optional[str] = None) -> str:
 
 def list_maps(name: Optional[str] = None) -> dict[str, dict]:
     """The show's conditioning maps on disk: id -> {path, what, index} (catalog order).
-    `index` is the catalog index: the value an effect's map-picker dial (`map`) takes."""
-    from wzrd.conditioning import CATALOG, FOLDER, MAPS
+    `index` is the catalog index: the value an effect's map-picker dial (`map`) takes.
+    The show's own maps (`growth_show_<n>` slots) count when its `show_maps.json`
+    names them; their `what` is the show's label for them."""
+    from wzrd.conditioning import CATALOG, FOLDER, MAPS, show_maps
 
     folder = project.project_dir(name) / FOLDER
-    index = {e["id"]: e["index"] for e in CATALOG}
-    return {mid: {"path": str(folder / f"{mid}.png"), "what": what, "index": index[mid]}
-            for mid, (what, _) in MAPS.items() if (folder / f"{mid}.png").is_file()}
+    own = show_maps(folder)["maps"]
+    out = {}
+    for e in sorted(CATALOG, key=lambda e: e["index"]):
+        mid = e["id"]
+        if mid in MAPS:
+            what = MAPS[mid][0]
+        elif mid in own:
+            what = f"{own[mid].get('label', mid)} (this show's own growth order; white = first)"
+        else:
+            continue
+        if (folder / f"{mid}.png").is_file():
+            out[mid] = {"path": str(folder / f"{mid}.png"), "what": what, "index": e["index"]}
+    return out
 
 
 def resolve_map(ref: str, name: Optional[str] = None) -> str:

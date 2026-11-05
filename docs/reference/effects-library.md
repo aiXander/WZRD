@@ -51,7 +51,7 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (64)
+## Catalog (66)
 
 Every effect has a `gain` dial (0–2) and ends with the surface-map trio (`map`, `map_mode`,
 `map_amount`; "Authoring conventions"): which modes each offers is in its descriptor's
@@ -227,6 +227,39 @@ cools from white to `glow` (`tint`), curls and fades (`dissolve`) before the nex
 - Judge it with `trigger` Beat: `--still` pins onsets at 8 Hz, which never lets it settle.
   30 s films read `steady` on every trigger and with every fluid dial at max (velocity sits
   at its 3 canvas-heights/s clamp there).
+
+**`growthBloom`** (a generator) and **`growthReveal`** (a clip effect: the clip, or the stage
+under it when stacked on top, shows where the growth has arrived) light the wall in the order
+of a growth map (render-engine.md §2.4): a fill that spreads from seeds along the
+architecture, holds, and clears (Wipe in the same order, Shrink back, Fade). `field` picks the
+order (default `growth_wall`; any graded map works: `regions_distance` grows centre-out),
+`direction` In plays it backwards. Play: Loop / Beat (`speed` cycles per bar; Loop integrated,
+Beat on the grid), Audio, Hit, Manual (`phase` = grown share: a knob scrubs the bloom).
+`inner` Solid / Trail / Ripples, `front` a bright band at the edge, `fizz` a crackling edge;
+Bloom's `palette` gives each region its `regions_color` hue. Cost: a full-canvas layer runs at
+plain `videoClip`'s cost (composite ≈ 1.0 ms on `fey`, `--still`), +0.24 ms with Ripples,
+palette, fizz and the trio's Delay all on. The app's probe: Bloom green, Reveal yellow (≈ 3.0 / 3.9 ms predicted, debug build). The timing block is duplicated in both shaders
+between `growth timing: SHARED` markers: keep the copies identical (a `diff` of the two
+blocks is the check). Why it looks the way it does:
+- **Photosensitivity sets three rules.** A fill → clear cycle never runs faster than once a
+  second, a Fade-clear never under 0.33 s (both capped in the shader from the BPM, so a fast
+  `speed` at a high tempo plays slower, not faster). **Hit sends a thin travelling band, never
+  a fill:** each onset restarts the wave, dropping the previous band, so the bright part is
+  capped at 3 % of the growth order (trail and front), under `check_flash`'s 10 %-of-frame
+  area. A wider band read 3.5–6.5 flashes/s on a dense onset track. **Audio moves a bright
+  front over a faint fill** (the grown part at 0.1): a level that pumps on every kick turned
+  a full fill into a 4 flashes/s wall strobe. Measured (`check_flash`, 30 fps films on
+  `fey`, every play mode, fastest Beat at 300 BPM, Hit at 8 onsets/s with the widest dials,
+  Audio as a 4 Hz square): ≤ 1.5 flashes/s, Hit and Audio 0.
+- **Hit's timeline needs no state** (as `surfaceFluid`): seconds since the onset come back
+  out of the engine's envelope, `−τ·ln(env)` with τ = 0.18 / 0.15 / 0.10 s per band
+  (`compositor/mod.rs` FrameState), so the wave crosses the order at a constant pace in
+  `decay` seconds (≥ 0.4). A change to those τ constants changes the wave's speed.
+- **The soft edge is floored at 1/255** of the timeline (the 8-bit map steps below it).
+- **Reveal keeps black black:** its front band is scaled by the picture's own brightness
+  there (it lit a black clip at 0.58 before).
+- `fx_still` / `fx_video` hold audio constant, so Hit and Audio films need per-frame audio:
+  render through `fx_video.VidRenderer.frame(…, audio=…)` frame by frame.
 
 `surfaceWarp`: the wall's own photo warped and projected
 back, so the wall seems to move. It needs no clip (below). Eight warps (Wobble, Wave,

@@ -239,6 +239,25 @@ Which map for which job (the `textureflow` skill has the same table):
 | `regions_distance` | `sqrt(region_inset)`; prefer `region_inset` / `region_sdf` | a centre-weighted mask |
 | `depth_normals` | read as `surface_normal` | shape-aware lighting reference |
 | `depth_contours` | equal-depth lines: reveals in depth order | `control_input` with relief, no texture |
+| `growth_regions` | arrival time per region (white = first, 0 = never lit): decode at blur 0, threshold against a phase so each region grows from its deepest point (cookbook `growth-timing`) | `growth_mask` builds the matching mask videos |
+| `growth_wall` | arrival time over the whole lit wall from a few pale seeds: same decode; the default order for `growthBloom` / `growthReveal` | a bright-first picture; `growth_mask` for videos |
+| `growth_rise` | arrival time climbing from the ground up: same decode | a bright-at-the-bottom picture; `growth_mask` for videos |
+| `growth_show_<n>` | a growth order the show supplies itself (curated masks, slots 1–8; `show_info` names each): same decode; only in shows that filled them | its name says the order; `growth_mask` for videos |
+
+**The show's own growth orders** (`growth_show_<n>`). A show can carry curated fill
+orders the operator picked by eye (e.g. "Lines race first", "Regions near→far, centres
+out"); `show_info` and the app's map picker list them by name. They read exactly like the
+computed growth maps: set `growthBloom` / `growthReveal`'s `field` to the slot's index
+(`show_info` gives it, 15–22), or read `conditioning(MAP_GROWTH_SHOW_<n>, uv, 0.0)` in your
+own shader. A show that has them may have dropped the computed `growth_*` maps, and then
+`field`'s default 13 (`growth_wall`) reads nothing: **always set `field`** there.
+**Use one deliberately, not by default.** A growth order is one specific look (the wall
+fills black → white, holds, wipes clear); reach for it when the operator asks for a
+growth/reveal or the piece is built around one, not as garnish on every effect. **Never
+put one over keyframe + AI-video content** (`nano_banana` → `kling_*` / `pika_*` clips,
+skill `projection-story`): that footage carries its own motion and story, and a growth
+mask cuts it into shapes that have nothing to do with it. Growth orders are for shaders
+and TextureFlow renders only.
 
 **Footguns.** Gate "is there a wall here" with `surface_coverage`, never `surface_depth >
 0` (a show without a depth map reads 0 everywhere and the piece goes dark). Calling

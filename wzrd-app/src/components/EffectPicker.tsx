@@ -10,7 +10,7 @@
 // One library for every show. State + disk: state/effectLibrary.ts.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { needsClip as effectNeedsClip, prettify } from '../state/scene';
+import { PLAIN_CLIP, needsClip as effectNeedsClip, prettify } from '../state/scene';
 import { useStore, type CostBand } from '../state/store';
 import {
   createEffectGroup,
@@ -37,7 +37,18 @@ import { Btn, RenameField } from '../ui/primitives';
 type Section = { id: string; name: string; effects: string[]; collapsed: boolean; fixed: boolean; accent?: boolean };
 type Menu = { x: number; y: number; items: MenuItem[] };
 
-export function EffectPicker({ current, onPick, kind = 'effects' }: { current: string | null; onPick: (name: string) => void; kind?: 'effects' | 'generators' }) {
+export function EffectPicker({
+  current,
+  onPick,
+  onStack,
+  kind = 'effects',
+}: {
+  current: string | null;
+  onPick: (name: string) => void;
+  /** Run this clip effect over what the layer shows now instead of replacing its effect (⇧-click, or the card's menu). */
+  onStack?: (name: string) => void;
+  kind?: 'effects' | 'generators';
+}) {
   const catalog = useStore((s) => s.catalog);
   const doc = useEffectLibrary((s) => s.doc);
   const thumbs = useEffectLibrary((s) => s.thumbs);
@@ -117,6 +128,20 @@ export function EffectPicker({ current, onPick, kind = 'effects' }: { current: s
     const user = catalog[name]?.kind === 'user';
     const at = groupOf(doc, name);
     const items: MenuItem[] = [];
+    const stackable = !!onStack && !!current && current !== PLAIN_CLIP && current !== name && needsClip(name);
+    if (onStack && needsClip(name)) {
+      items.push(
+        {
+          label: 'Add on top (⇧-click)',
+          disabled: !stackable,
+          title: stackable
+            ? `Runs ${displayName(name)} over what this layer shows now: ${displayName(current!)} keeps running underneath`
+            : 'Select a layer that already shows an effect: this one then runs over it',
+          onClick: () => onStack(name),
+        },
+        'separator'
+      );
+    }
     if (user) {
       items.push(
         { label: 'Rename', onClick: () => setRenamingEffect(name) },
@@ -185,10 +210,12 @@ export function EffectPicker({ current, onPick, kind = 'effects' }: { current: s
             : 'Click: play on the picked row · drag onto a row to add it there · '
           : current === name
             ? 'Click to turn off · '
-            : ''
+            : onStack && current && current !== PLAIN_CLIP && needsClip(name)
+              ? 'Click: replace the effect · ⇧-click: add on top of it · '
+              : ''
       }
       renaming={renamingEffect === name}
-      onPick={() => onPick(name)}
+      onPick={(shift) => (shift && onStack && current && current !== name && needsClip(name) ? onStack(name) : onPick(name))}
       onMenu={(e) => cardMenu(e, name)}
       onRenamed={(v) => {
         setRenamingEffect(null);
@@ -402,7 +429,7 @@ function EffectCard({
   active: boolean;
   clickHint: string;
   renaming: boolean;
-  onPick: () => void;
+  onPick: (shift: boolean) => void;
   onMenu: (e: React.MouseEvent) => void;
   onRenamed: (v: string | null) => void;
 }) {
@@ -415,8 +442,8 @@ function EffectCard({
         if (renaming) return;
         startPathDrag(e, () => ({ paths: [EFFECT_DRAG + name], thumb: null, url: thumb, label: displayName(name) }));
       }}
-      onClick={() => !renaming && onPick()}
-      onKeyDown={(e) => !renaming && (e.key === 'Enter' || e.key === ' ') && onPick()}
+      onClick={(e) => !renaming && onPick(e.shiftKey)}
+      onKeyDown={(e) => !renaming && (e.key === 'Enter' || e.key === ' ') && onPick(e.shiftKey)}
       onContextMenu={onMenu}
       title={(description ? description + '\n\n' : '') + (displayName(name) === prettify(name) ? '' : `Id: ${name}\n`) + clickHint + 'Right-click: rename, thumbnail, defaults, move, delete'}
       className={

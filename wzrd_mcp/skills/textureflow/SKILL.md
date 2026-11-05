@@ -66,6 +66,42 @@ loose images whenever a recipe fits.
 | Motion-driven | a simple motion clip/GIF as `control_input` |
 | Animated QR code | QR as `control_input`, `preprocessor1="none"` (luminance mode) |
 | Follow a dancer's pose | person clip as `control_input`, `preprocessor1="OpenposePreprocessor"` |
+| **A style blooms across the wall** | `growth_mask(output="mask", seconds=N)` → `diffusion_mask=<video>`, `n_seconds=N`, **no** `control_input`. Details below |
+| **Styles conquer the wall** | `growth_mask(output="territories", seeds=k)` → `control_input=<video>`, `diffusion_mask=<reply's mask>`, `map_shape_input_to_ip_masks=true`, k + 1 `images` |
+
+**Growth (`growth_mask`, free).** It renders organic growth over the show's wall (seeds
+spreading along the architecture, holding, clearing) as a looping mask at TextureFlow's
+own 8 fps. As `diffusion_mask` the style materialises along the growing front and clears
+with it; black stays black, also through the HD pass. The model draws the mask's black
+shapes as dark silhouettes (trunks, hills), so the growth edge becomes part of the
+picture. Rules:
+- `seconds` = `n_seconds`, `fps` 8: TextureFlow resamples every input to 8 fps and loops
+  the mask to the clip, so any other length jumps mid-growth. Both cycles (`wipe`,
+  `pingpong`) start and end empty, so the clip loops without a seam.
+- Keep `grain` coarse (2-6): detail finer than about 1/100 of the frame width vanishes in
+  TextureFlow's latent grid.
+- **Territories:** one grey per seed, rising in seed order, unclaimed wall black.
+  TextureFlow maps style images to colour clusters **dark → light**, so `images[0]` is the
+  unclaimed wall (any image; the mask keeps it black) and `images[k]` is seed k's territory.
+  Always pass the reply's `mask` as `diffusion_mask`, or the unclaimed wall is diffused
+  with style 1. At most 5 seeds.
+- `start`: `pale` (the palest stone: where light reads), `deepest`, `bottom` (a climb),
+  `spread`, `random`, or exact `[u, v]` seeds. `domain="map:surface_pale"` blooms only on
+  stone. Same look again: pass the reply's `seed` back.
+- **Per region:** `region=<id>` (or `group:<id>`) cuts the mask to that target's box; render
+  with `region=` and `output_width`/`output_height` = the reply's `size`.
+- `output="front"` (only the growing edge, as a `control_input`) is experimental.
+- **The show's own growth orders:** some shows carry curated fill orders the operator
+  picked by eye (`map:growth_show_<n>`; `show_info` lists them by name, e.g. "Lines race
+  first"). `growth_mask(order="map:growth_show_<n>", seconds=N)` renders one as the mask
+  instead of solving seeds (seeds/start/texture/follow are then ignored; mask or front
+  only). Prefer them over a seeded growth when the operator asks for "the growth masks" or
+  a named order, or the bloom should follow this building the way they already approved.
+- **Deliberate, not default.** A growth mask is one specific look (black → full wall →
+  wipe clear). Most TextureFlow renders need none: add one only when the piece is a bloom
+  or reveal. Growth masks are for TextureFlow renders and shaders only, **never** for
+  keyframe + AI-video animation (`nano_banana` → `kling_*` / `pika_*`): that footage
+  carries its own motion, and a mask chops it into unrelated shapes.
 
 Light landing on non-reflective areas (sky, voids) is invisible anyway, so a
 full-frame TextureFlow render can usually be projected as-is, without
@@ -91,6 +127,10 @@ has the same table):
 | `regions_distance` | `sqrt(region_inset)`; prefer `region_inset` / `region_sdf` | a centre-weighted mask |
 | `depth_normals` | read as `surface_normal` | shape-aware lighting reference |
 | `depth_contours` | equal-depth lines: reveals in depth order | `control_input` with relief, no texture |
+| `growth_regions` | arrival time per region (white = first, 0 = never lit): decode at blur 0, threshold against a phase so each region grows from its deepest point (cookbook `growth-timing`) | `growth_mask` builds the matching mask videos |
+| `growth_wall` | arrival time over the whole lit wall from a few pale seeds: same decode; the default order for `growthBloom` / `growthReveal` | a bright-first picture; `growth_mask` for videos |
+| `growth_rise` | arrival time climbing from the ground up: same decode | a bright-at-the-bottom picture; `growth_mask` for videos |
+| `growth_show_<n>` | a growth order the show supplies itself (curated masks, slots 1–8; `show_info` names each): same decode; only in shows that filled them | its name says the order; `growth_mask` for videos |
 
 ## For the live engine
 

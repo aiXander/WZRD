@@ -74,6 +74,24 @@ bakes; contracts in [render-engine.md](../reference/render-engine.md) §2.4) lef
   `inkBleed`'s grain-following (subtle on photos); `reactionDiffusion`, `orbiters`,
   `stoneCells`.
 
+## Engine: stages
+
+- **A memory stage fed by another stage crashes the engine (wgpu validation, fatal).**
+  Seen in the app (two legs), not reproduced headless (`--still`, or a single-leg
+  windowed engine given the same two scenes over WS): layer `growthReveal` with stage
+  `lightTrails` (keeps a memory) rendered fine; a design rebuild that slotted a
+  generator stage *under* it (`stages: [phoenixFire, lightTrails]`) killed the render
+  thread on the next frame: "Texture 'memory [<stage id>] 1' … conflicting usages
+  RESOURCE and COLOR_TARGET" in the 'offscreen frame encoder', i.e. the memory update
+  pass (`compositor/encode.rs::encode_update`) bound the texture it was writing.
+  Suspect: the ping-pong parity of a stage's carried memory vs the bind groups the new
+  plan built (`Carry::Replace`), with both legs alive. The UI never builds that chain
+  (`actions.ts::stackLayerEffect` refuses to stack over a memory effect with stages;
+  `clips.ts::playGeneratorOn` plays the generator as its own layer instead), but a
+  scene file or an agent's `upsert_layer` still can. Repro: the app on a fixture show,
+  a layer running a memory effect, ⇧-click `growthReveal`, then play a deck generator
+  on that row with the UI guard removed. Fix in the engine, then drop both UI guards.
+
 ## Effects: the surface-map trio (2026-11-04 sweep)
 
 Every library effect got `map` / `map_mode` / `map_amount` (effects-library.md, "Authoring

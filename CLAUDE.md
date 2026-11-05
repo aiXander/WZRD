@@ -66,7 +66,7 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 | `scripts/` | Perf gate + GPU lock, effect gates (`fx_*`), model shootouts and probes. |
 | `projects/` | Show folders, gitignored (`WZRD_PROJECTS_ROOT` moves the root). |
 | `test.py`, `test_imgs/`, `test_results/` | Smoke tests (custom runner, no pytest), their inputs and outputs. |
-| `shape_filling/`, `prompts.yaml` | Pre-refactor leftovers; nothing uses them. |
+| `prompts.yaml` | Pre-refactor leftover; nothing uses it. |
 
 **`wzrd/` modules** (each runs standalone: `python -m wzrd.<module> --help`):
 
@@ -84,7 +84,8 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 | `depth` (+ `depth_worker`) | MoGe-3 depth of a surface crop in a throwaway uv env (MLX on Apple, PyTorch on Linux) |
 | `align_aids` | projector-alignment maps + the alignment clip |
 | `pack` | authors the pack (`pack.json` + `masks/` + `references/`) the engine plays |
-| `conditioning` | a show's conditioning maps (edges, regions, depth normals…), passed to tools as `map:<id>` |
+| `conditioning` | a show's conditioning maps (edges, regions, depth normals, growth…), passed to tools as `map:<id>` |
+| `growth` | growth fields: when each pixel lights in a fill growing from seeds (Dijkstra over a noisy cost), as maps and mask videos |
 | `clips`, `concat`, `check_frames` | playable clips, joining videos, frame checks |
 | `interpolate` | in-between frames (Smooth); macOS only, `available()` is false elsewhere |
 
@@ -102,7 +103,7 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 10. **A show's canvas is locked once** (`project.json`, a Nano Banana native size). Surface/region/pack tools refuse sizing args after that, and every model-output → surface mapping undoes the model's crop (`wzrd.utils.uncrop_*`), never a stretch.
 11. **Old files load forever**: `wzrd_mcp/compat.py`, `state/scene.ts::parseScene`, `pack.rs`. A format change adds a read path; it never drops one.
 12. **Perf gate after any change under `render-core/` or `wzrd-app/src-tauri/`** (or a UI change that subscribes to a high-rate telemetry channel): the quick check plus the scenarios your change touches; paste its table in your summary. The gate queues on one GPU lock and compares a FAIL against the last passing binary under the same load, so trust its verdict: **FAIL** is confirmed (check it's your code; the footer lists other agents' uncommitted edits in the binary); **NOISE** or exit 3 (BUSY/UNSURE) is not a finding, re-run when `--status` is quiet. The whole suite (`--full --why`) is only for a baseline refresh, closing a batch of merged engine changes, or when Xander asks. A cost added on purpose gets a scenario in `render-core/perf/scenarios/` plus `--update-baseline --reason "…"`. A new cost path adds a `perf::Stage` (CPU) or `perf::GpuPass`. Details: `render-engine.md` §2.10.
-13. **Holds — don't start until Xander lifts them:** the post-swap probation window (E2) and the MIDI controller (`docs/TODO/midi-controller.md`); the post-gig VJ toolbox (`docs/TODO/vj-toolbox.md`) waits for the gig plan to finish.
+13. **Holds — don't start until Xander lifts them:** the post-swap probation window (E2) and the MIDI controller (`docs/TODO/midi-controller.md`); the post-gig VJ toolbox (`docs/TODO/vj-toolbox.md`) waits for the gig plan to finish; live growth seeds (phase 4 of `docs/TODO/growth-fields.md`).
 14. **Screen-bound tests** (fps gates, 60 fps flash recordings, window screenshots) go as a block in `docs/TODO/afk-test-session.md` (template at its bottom) for Xander's next AFK window; don't ask for a session of your own. Running one: the `afk-session` skill (`.claude/skills/afk-session/SKILL.md`).
 
 ## 7. Definition of done

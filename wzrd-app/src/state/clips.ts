@@ -145,13 +145,27 @@ function stopOn(s: Scene, target: string, path?: string) {
   }
 }
 
-/** Take a playing source off the stages of `target`'s layers; the effect stays. */
+/** A stage that filters a clip rather than being the source: a clip effect stacked
+ *  under another (`actions.ts::stackLayerEffect`). A clip played on its row goes into
+ *  it, and stopping only takes its clip, so the chain survives a clip change. */
+function isFilterStage(st: Stage): boolean {
+  return !isGeneratorLayer(st.id) && st.effect !== 'videoClip' && takesClip(st as Layer);
+}
+
+/** Take a playing source off the stages of `target`'s layers; the effect stays.
+ *  A filter stage keeps its place and loses only its clip. */
 function dropStagesOn(s: Scene, target: string, path?: string) {
   for (const b of s.layers ?? []) {
     if (!b.stages || rowOfSelect(b.select) !== target) continue;
     b.stages = b.stages.filter((st) => {
       const played = playedBy(st);
-      return !(played != null && (path == null || played === path));
+      const hit = played != null && (path == null || played === path);
+      if (hit && isFilterStage(st)) {
+        const { image: _drop, ...rest } = st.params ?? {};
+        st.params = rest;
+        return true;
+      }
+      return !hit;
     });
     if (!b.stages.length) delete b.stages;
   }
@@ -162,6 +176,22 @@ function dropStagesOn(s: Scene, target: string, path?: string) {
 function takesClip(b: Layer): boolean {
   const { catalog } = useStore.getState();
   return inputsFor(b.effect, catalog).some((i) => i.type === 'image' && i.default == null);
+}
+
+/**
+ * A stacked chain on the row (`actions.ts::stackLayerEffect`): the clip feeds its first
+ * stage, so every effect on top keeps running. A generator stacked under (picked on the
+ * layer, not a deck slot) is the row's source, so the clip takes its place as a plain
+ * clip stage. Returns the chain's layer id, or null when the row has none.
+ */
+function feedChain(layers: Layer[], target: string, path: string, settings?: ClipSettings): string | null {
+  const chained = layers.filter((b) => rowOfSelect(b.select) === target && b.stages?.length);
+  const chain = chained.find((b) => targetOfSelect(b.select) === target) ?? chained[0];
+  if (!chain) return null;
+  const first = chain.stages![0];
+  if (isFilterStage(first)) first.params = { ...(first.params ?? {}), image: imageParam(path, settings) };
+  else chain.stages![0] = { id: first.id, effect: 'videoClip', params: { image: imageParam(path, settings) } };
+  return chain.id;
 }
 
 /** Put a slot on `target`, replacing what the row played. Returns its layer id. */
@@ -183,6 +213,8 @@ function playClipOn(s: Scene, { path, settings }: Playable, target: string): str
   const layers = (s.layers ?? []).filter((b) => !(isGeneratorLayer(b.id) && rowOfSelect(b.select) === target));
   s.layers = layers;
   dropStagesOn(s, target);
+  const chain = feedChain(layers, target, path, settings);
+  if (chain) return chain;
   // What the row already plays is what this replaces, even on a layer lighting a
   // group's members one by one, which keeps lighting them that way.
   const onRow = layers.filter((b) => rowOfSelect(b.select) === target && takesClip(b));
@@ -243,8 +275,13 @@ function playGeneratorOn(s: Scene, slot: Playable, effect: string, target: strin
   };
   const readers = layers.filter((b) => rowOfSelect(b.select) === target && b.effect !== 'videoClip' && !isGeneratorLayer(b.id) && takesClip(b));
   const reader = readers.find((b) => targetOfSelect(b.select) === target) ?? readers[0];
-  if (reader) {
-    reader.stages = [source];
+  // A stacked chain keeps its filters: the generator goes underneath them. Not under a
+  // filter that keeps a memory: a memory stage fed by another stage crashes the engine
+  // (see `actions.ts::stackLayerEffect`), so the generator plays as a layer of its own.
+  const filters = (reader?.stages ?? []).filter(isFilterStage);
+  const { catalog } = useStore.getState();
+  if (reader && !filters.some((st) => catalog[st.effect]?.memory)) {
+    reader.stages = [source, ...filters];
     return reader.id;
   }
   layers.push({ ...source, select: selectForTarget(target) });

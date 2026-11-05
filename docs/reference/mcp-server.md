@@ -276,6 +276,55 @@ the engine loads a set only through it and only for the pack it plays, so a hub
 refresh must always end with it (the CLI without `--maps`/`-o` does too, which is
 how an old show folder is fixed by hand).
 
+**A show's own maps** (`growth_show_1…8`, catalog entries with `"source": "show"`): slots
+with no function that a show fills with curated PNGs, e.g. growth orders the operator
+picked from a `growth_mask_batch` round. `conditioning.set_show_maps` (front end:
+`scripts/growth_mask_batch.py --install slug=label …`) copies them in and writes
+`conditioning/show_maps.json` (`{maps: {slot: {label, from, …}}, skip: [computed ids
+the show drops]}`); `refresh` honours it on every remake: skipped maps are neither made
+nor kept, slot PNGs are never remade or deleted, and they are listed (with `labels` for
+the app's picker) only while their PNG matches the canvas. `show_info` names them by
+label, `map:growth_show_<n>` resolves, and `growth_mask(order=…)` renders one as a
+TextureFlow mask. Why slots and not per-show catalog entries: the engine and the app
+compile the catalog in and bind one texture layer per index, so a show can't add ids;
+the slots cost every show ≈ 5 MB GPU each, hence only 8. When to use them (deliberately;
+never on keyframe + AI-video clips) lives in skills `shader-craft` / `textureflow` /
+`projection-story`. Trap: a show that skips `growth_wall` reads nothing on
+`growthBloom` / `growthReveal`'s default `field` (13) until `field` is set. Pinned by
+`test.py conditioning` (set, relabel, shrink, wrong-size slot) and `test.py growth` (`order=`).
+
+**Growth maps and `growth_mask`** (`wzrd/growth.py`, `growth_tools.py`). Three maps are
+arrival times of an organic fill (`growth_regions` per region from each island's deepest
+point, `growth_wall` from five seeds on the palest stone, `growth_rise` from the ground up;
+the decode is render-engine.md §2.4). They are solved by Dijkstra over a noisy cost field
+(scipy, a core dependency now), ≈ 0.4 s each at the canvas, and are deterministic: every
+random draw is seeded from a hash of the pack's `pack.json` bytes, so a remade set is byte
+for byte the same (`test.py conditioning`). Their seeds and costs are frozen in the map
+functions; there is no config. `growth_mask` is the free tool that renders the same kind
+of field as a looping video for TextureFlow (`diffusion_mask`, territories, front):
+recipes in skill `textureflow` "Setups". Its traps: a mask must start and end empty (both
+cycles do; a fill that ends grown cuts the whole wall at the loop's wrap), `seconds` must
+equal `texture_flow`'s `n_seconds` and `fps` stay 8 (TextureFlow resamples to 8 fps and
+loops the mask to the clip), territory greys rise with the seed index because TextureFlow
+sorts its style clusters dark → light, and `mask`/`front` outputs seed every island the
+counted seeds can't reach (`growth.seed_islands`) while `territories` never do (an extra
+seed would need its own style image). `region=` cuts to `provenance.region_inputs`' box.
+`hold` is symmetric (held full and held empty, each); `hold_full` / `hold_empty`
+(`growth.frames`, the tool's args) set them apart, e.g. 0.5 / 0.02 = fill a quarter, full
+white half the loop, wipe a quarter. Keep `hold_empty` > 0: with 0 the last frame is still
+mid-clear and the loop wraps on lit pixels. Old calls stay byte-identical (only `hold` given
+→ the old clip to 0..0.45). Pinned by `test.py growth`.
+
+`scripts/growth_mask_batch.py` renders a curation batch of full-screen fills for a show
+(`--batch v1`: Dijkstra seeds, conditioning maps ranked directly as the order, combos;
+`--batch v2`, built on v1's scores: regions or their islands filled one after another or as
+an overlapping cascade, lines/outlines conducting the front, palest/depth orders) into
+`<show>/generated/growth_masks[_v2]/` with arrival PNGs, 8-bit maps, sheets, `index.json`
+recipes and labeling-page sidecars; `--only <slug>` remakes one. A map ranked as the order breaks
+its ties by smooth noise (`rank`), never raster order (an 8-bit map is mostly ties, and a
+stable sort turns each level into a top-to-bottom scan). A clean circle needs Euclidean
+distance: Dijkstra's 8-neighbour grid grows an octagon.
+
 **Prompt templates** (`prompts.py`, contract P1): `<kind>/<name>.json`
 (`{schema, kind, name, prompt, notes, updated, from}`) in two scopes — WZRD
 (`library/prompts/`, `WZRD_PROMPTS_ROOT` overrides, resolved like
@@ -819,6 +868,7 @@ returning issue shows up as a regression.
 | `jobs.py` | job rows, status (lost = no `ended` + dead pid), ETA, estimators, `wait=false` detach + cancel, the daily spend cap |
 | `studio_tools.py` | the agent's view of the Studio: `jobs`, `studio_selection` |
 | `provenance.py` | render records for every output (`record_outputs`), legacy sidecar reads, `region=` → region/group box |
+| `growth_tools.py` | `growth_mask`: growth fields (`wzrd/growth.py`) on the open show as mask / territories / front videos for TextureFlow |
 | `recipe_tools.py` | style recipe library: `list_recipes`, `save_recipe`, `apply_recipe` (the `texture_flow(recipe=)` merge) |
 | `tf_spec.py`, `textureflow_spec.json` | TextureFlow's published arg spec: cache → committed snapshot, background refresh from the app's `spec()`, the generated `texture_flow` params/docs, unknown-arg checks — [textureflow.md](textureflow.md) |
 | `textureflow_local.py`, `tf_queue.py`, `tf_eta.py`, `tf_eta_3090_samples.json` | TextureFlow's desktop client (wire contract v1 + the additive queue routes), the render queue (Modal lane, local view, moves, SSH start, re-adoption, progress) and the stage-time ETA model + its 3090 priors — [textureflow.md](textureflow.md) |

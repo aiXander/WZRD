@@ -82,6 +82,7 @@ point is one sitting.
 | B19 | `surfaceFluid` | ≈ 6 min | the kick-blown wall fluid holds 60 fps on the real output with real kicks, and stays under the flash cap |
 | B20 | Wall correction master | ≈ 6 min | the Masters panel's Wall fader fits the bank, moves the Design room's wall preview and the output window live, never touches the alignment patterns, and is back after a show switch |
 | B21 | TAKE sends the press | ≈ 5 min | a dial moved and a look cued while a bar-quantized TAKE waits stay on the draft and show on the Design preview at once; the wall gets what design showed at the press; a BLACKOUT pressed during the wait stays black after the landing |
+| B22 | growth effects on the real output | ≈ 8 min | `growthBloom` / `growthReveal` probe green or yellow; 60 fps output recordings of Beat at 2/bar and Hit under a real kick read ≤ 2.5 flashes/s; live p95 ≈ 16.7–17.5 ms |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -435,6 +436,26 @@ In Design with BAR quantize: cue look 1, press TAKE, and within the bar drag a l
 **Results:** _(filled by the runner)_
 
 **After the run:** a fail → `state/actions.ts::take` (UI) or `core/legs.rs` (engine); press B again to bring the wall back; delete this block and its row.
+
+### B22 — growth effects: fps + flash on the real output
+
+**Owner:** `growthBloom` / `growthReveal` ([effects-library.md](../reference/effects-library.md) "Surface"; plan [growth-fields.md](growth-fields.md)). **Duration:** ≈ 8 min.
+
+**Why here:** measured windowless only: `render-core --still` on `fey` (a full-canvas layer costs what `videoClip` does), the app's probe (Bloom green, Reveal yellow, debug build), and 30 fps offscreen films through `check_flash` with synthetic audio (every play mode ≤ 1.5 flashes/s; Hit and Audio 0). Not reached: a real swapchain at 60 fps and real onsets.
+
+**Preconditions:** `projects/fey` with its growth maps (`conditioning/growth_*.png`, present since 2026-11-05), a release build of `render-core`, the audio server (`cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server`) playing music with a clear kick at ~125 bpm.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    uv run python scripts/fx_gate.py probe --bench projects/fey growthBloom growthReveal
+
+Then `render-core --scene` (`--effects library/effects`) on a scratch copy of `fey` whose only layer is `{"id": "g", "select": {"all": true, "merge": true}, "effect": "growthBloom", "params": {"play": 1, "speed": 2, "hold": 0}}`, record the window at 60 fps for 10 s into `test_results/fx_gate_growth/beat.mp4`; again with `"params": {"play": 3, "decay": 0.4, "trail": 0.6, "front": 0.15, "front_gain": 3, "gain": 2}` into `hit.mp4`.
+
+**Pass criteria:** probe band green or yellow for both; each recording's `wzrd.check_frames` flashes/s ≤ 2.5; the Beat contact sheet shows the wall filling and clearing in growth order (not blinking whole), the Hit sheet thin rings travelling out from the seeds on each kick.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** put the bands in the growth paragraph of effects-library.md; a flash fail → the caps in the shared `growth timing` block of both shaders (keep the copies identical); delete this block and its row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

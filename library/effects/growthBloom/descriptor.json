@@ -1,0 +1,304 @@
+{
+  "name": "growthBloom",
+  "brief": "Light grows across the wall from seeds, hugging its lines",
+  "description": "The wall fills with its own light, growing organically from seeds along the architecture (fingers and clouds that hug the mouldings), then clears. Field picks the growth order: growth_wall (a few seeds on pale stone), growth_regions (every region from its heart), growth_rise (climbing from the ground), or any graded map (regions_distance: centre out); or the show's own curated orders (growth_show_1-8, named in show_info and the map picker; a show with them may lack growth_wall, so set Field). For shaders and TextureFlow pieces, never over keyframe + AI-video clips. Play: Loop / Beat (cycles per bar), Audio (louder = more grown), Hit (each onset sends a wave out from the seeds), Manual (phase = how much has grown, scrub it with a knob). Clear: Wipe in the same order, Shrink back, Fade. A bright front band, Trail (only a travelling wave glows), Ripples (geodesic rings), fizz (a crackling edge). Palette: a hue per region. Surface map: Mask / Reveal by a wall map, Delay the growth where the map is dark. Bloom, grow, spread, creep, infection, vines, fill, reveal, wipe.",
+  "audio": "play = Audio or Hit (band picks low/mid/high), no driver needed. Or play = Manual with a driver on phase.",
+  "inputs": [
+    {
+      "name": "field",
+      "type": "float",
+      "default": 13,
+      "min": 0,
+      "max": 31,
+      "step": 1,
+      "ui": {
+        "picks": "map",
+        "section": "Growth"
+      }
+    },
+    {
+      "name": "direction",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Out",
+          "In"
+        ]
+      }
+    },
+    {
+      "name": "play",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 4,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Loop",
+          "Beat",
+          "Audio",
+          "Hit",
+          "Manual"
+        ]
+      }
+    },
+    {
+      "name": "speed",
+      "type": "float",
+      "default": 0.125,
+      "min": 0.03125,
+      "max": 2,
+      "step": 0.03125,
+      "unit": "per bar",
+      "integrate": {
+        "clock": "bars"
+      },
+      "ui": {
+        "show_when": {
+          "play": [
+            0,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "band",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Low",
+          "Mid",
+          "High"
+        ],
+        "show_when": {
+          "play": [
+            2,
+            3
+          ]
+        }
+      }
+    },
+    {
+      "name": "decay",
+      "type": "float",
+      "default": 1.5,
+      "min": 0.4,
+      "max": 6,
+      "step": 0.05,
+      "ui": {
+        "show_when": {
+          "play": [
+            3
+          ]
+        }
+      },
+      "unit": "s"
+    },
+    {
+      "name": "phase",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.001,
+      "ui": {
+        "show_when": {
+          "play": [
+            4
+          ]
+        }
+      }
+    },
+    {
+      "name": "hold",
+      "type": "float",
+      "default": 0.12,
+      "min": 0,
+      "max": 0.4,
+      "step": 0.01,
+      "ui": {
+        "show_when": {
+          "play": [
+            0,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "clear",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Wipe",
+          "Shrink",
+          "Fade"
+        ],
+        "show_when": {
+          "play": [
+            0,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "soft",
+      "type": "float",
+      "default": 0.02,
+      "min": 0,
+      "max": 0.2,
+      "step": 0.001
+    },
+    {
+      "name": "front",
+      "type": "float",
+      "default": 0.03,
+      "min": 0.001,
+      "max": 0.15,
+      "step": 0.001
+    },
+    {
+      "name": "front_gain",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 3,
+      "step": 0.01
+    },
+    {
+      "name": "inner",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Solid",
+          "Trail",
+          "Ripples"
+        ]
+      }
+    },
+    {
+      "name": "trail",
+      "type": "float",
+      "default": 0.12,
+      "min": 0.01,
+      "max": 0.6,
+      "step": 0.005
+    },
+    {
+      "name": "waves",
+      "type": "float",
+      "default": 4,
+      "min": 1,
+      "max": 16,
+      "step": 1,
+      "ui": {
+        "show_when": {
+          "inner": [
+            2
+          ]
+        }
+      }
+    },
+    {
+      "name": "fizz",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "palette",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Off",
+          "Per region"
+        ],
+        "section": "Colour"
+      }
+    },
+    {
+      "name": "gain",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01
+    },
+    {
+      "name": "map",
+      "type": "float",
+      "default": 5,
+      "min": 0,
+      "max": 31,
+      "step": 1,
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "name": "map_mode",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Delay"
+        ]
+      }
+    },
+    {
+      "name": "map_amount",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "color",
+      "type": "color",
+      "default": "#ffd9a0",
+      "ui": {
+        "section": "Colour"
+      }
+    },
+    {
+      "name": "front_color",
+      "type": "color",
+      "default": "#ffffff",
+      "ui": {
+        "section": "Colour"
+      }
+    }
+  ]
+}

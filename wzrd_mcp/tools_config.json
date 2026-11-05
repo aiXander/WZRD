@@ -14,6 +14,7 @@
   "tidy_setup": {"enabled": true, "timeout": 120},
   "build_pack": {"enabled": true, "timeout": 120},
   "texture_flow": {"enabled": true, "timeout": 1500},
+  "growth_mask": {"enabled": true, "timeout": 120},
   "kling_v25_image_to_video": {"enabled": true, "timeout": 1500},
   "kling_v3_image_to_video": {"enabled": false, "timeout": 420},
   "pika_h3_image_to_video": {"enabled": true, "timeout": 1500},

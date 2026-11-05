@@ -21,7 +21,9 @@ import { mediaUrl } from '../api/hub';
 import { prettify } from './scene';
 import { useStore } from './store';
 
-export type MapEntry = { id: string; index: number; what: string; label: string };
+/** `show`: a slot the show fills with its own map (`"source": "show"` in the catalog,
+ *  e.g. curated growth masks); its name comes from the show's maps.json `labels`. */
+export type MapEntry = { id: string; index: number; what: string; label: string; show: boolean };
 
 /** Short names for the picker; a map missing here shows its prettified id. */
 const LABELS: Record<string, string> = {
@@ -37,10 +39,19 @@ const LABELS: Record<string, string> = {
   depth_normals: 'Depth normals',
   depth_contours: 'Depth contours',
   surface_reflectance: 'Reflectance',
+  growth_regions: 'Growth: per region',
+  growth_wall: 'Growth: whole wall',
+  growth_rise: 'Growth: rising',
 };
 
-export const MAP_CATALOG: MapEntry[] = (catalogJson as { id: string; index: number; what: string }[])
-  .map((e) => ({ ...e, label: LABELS[e.id] ?? prettify(e.id) }))
+export const MAP_CATALOG: MapEntry[] = (catalogJson as { id: string; index: number; what: string; source?: string }[])
+  .map((e) => ({
+    id: e.id,
+    index: e.index,
+    what: e.what,
+    show: e.source === 'show',
+    label: LABELS[e.id] ?? (e.source === 'show' ? `Show growth ${e.id.replace(/\D+/g, '')}` : prettify(e.id)),
+  }))
   .sort((a, b) => a.index - b.index);
 
 export const mapAt = (index: number): MapEntry | null => MAP_CATALOG.find((e) => e.index === index) ?? null;
@@ -50,6 +61,8 @@ type MapsState = {
   /** Ids the show has (maps.json); `null` = unknown (no show, or the file can't be
    *  read from here): the picker then offers the whole catalog. */
   have: string[] | null;
+  /** maps.json `labels`: the show's names for its own maps (slot id → name). */
+  labels: Record<string, string>;
   /** maps.json as last read: a re-read only bumps `v` when it changed. */
   text: string | null;
   /** Bumped on every reload: thumbnails are keyed by it (and cache-bust the URL). */
@@ -59,7 +72,10 @@ type MapsState = {
   thumbs: Record<string, string | null>;
 };
 
-export const useShowMaps = create<MapsState>(() => ({ dir: null, have: null, text: null, v: 0, thumbs: {} }));
+export const useShowMaps = create<MapsState>(() => ({ dir: null, have: null, labels: {}, text: null, v: 0, thumbs: {} }));
+
+/** A map's name in the open show: the show's own label for a show slot. */
+export const mapLabel = (m: MapEntry, labels: Record<string, string>): string => (m.show && labels[m.id]) || m.label;
 
 const mapPath = (dir: string, file: string) => `${dir.replace(/\/+$/, '')}/conditioning/${file}`;
 
@@ -73,17 +89,23 @@ export async function loadShowMaps(dir: string | null, pack: unknown, force = fa
   if (!fresh && !force) return;
   loadedFor = { dir, pack };
   if (!dir) {
-    useShowMaps.setState((s) => ({ dir: null, have: null, text: null, v: s.v + 1, thumbs: {} }));
+    useShowMaps.setState((s) => ({ dir: null, have: null, labels: {}, text: null, v: s.v + 1, thumbs: {} }));
     return;
   }
   let text: string | null = null;
   let have: string[] | null = null;
+  let labels: Record<string, string> = {};
   try {
     const r = await fetch(withQuery(mediaUrl(mapPath(dir, 'maps.json')), `t=${Date.now()}`));
     if (r.ok) {
       text = await r.text();
-      const ids = JSON.parse(text)?.maps;
+      const index = JSON.parse(text);
+      const ids = index?.maps;
       have = Array.isArray(ids) ? ids.filter((x: unknown): x is string => typeof x === 'string') : [];
+      const named = index?.labels;
+      if (named && typeof named === 'object') {
+        labels = Object.fromEntries(Object.entries(named).filter((kv): kv is [string, string] => typeof kv[1] === 'string'));
+      }
     } else if (r.status === 404 || r.status === 500) {
       // Not there (Tauri's asset protocol answers a missing file with 500): no maps yet.
       text = '';
@@ -96,7 +118,7 @@ export async function loadShowMaps(dir: string | null, pack: unknown, force = fa
   const s = useShowMaps.getState();
   if (!fresh && s.dir === dir && s.text === text) return;
   pending.clear();
-  useShowMaps.setState({ dir, have, text, v: s.v + 1, thumbs: {} });
+  useShowMaps.setState({ dir, have, labels, text, v: s.v + 1, thumbs: {} });
 }
 
 /** A cache-busting key on a media URL (its browser form already carries a query;

@@ -85,7 +85,9 @@
         "surfaceWarp",
         "surfaceFluid",
         "grainLight",
-        "stoneCells"
+        "stoneCells",
+        "growthBloom",
+        "growthReveal"
       ],
       "id": "surface",
       "name": "Surface"

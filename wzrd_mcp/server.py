@@ -132,6 +132,7 @@ from . import skill_tools as _skill_tools  # noqa: E402, F401
 from . import tools as _tools  # noqa: E402, F401
 from . import light_tools as _light_tools  # noqa: E402, F401
 from . import recipe_tools as _recipe_tools  # noqa: E402, F401
+from . import growth_tools as _growth_tools  # noqa: E402, F401
 from . import media_tools as _media_tools  # noqa: E402, F401
 from . import fal_tools as _fal_tools  # noqa: E402, F401
 from . import pika_tools as _pika_tools  # noqa: E402, F401
@@ -222,8 +223,8 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("See how light will really look on the wall (materials, colour shifts, what gets lost): look with "
      "view_media(on_wall=True); write the simulated file, or try and save other dials", (),
      ("view_media", "simulate_projection", "subtract_background")),
-    ("Abstract looping textures, VJ loops, region fills, style recipes", ("textureflow",),
-     ("texture_flow", "list_recipes", "save_recipe")),
+    ("Abstract looping textures, VJ loops, region fills, style recipes, growth that blooms across the wall", ("textureflow",),
+     ("texture_flow", "growth_mask", "list_recipes", "save_recipe")),
     ("Check a clip and make it engine-playable", (), ("view_media", "check_frames", "make_playable")),
     ("The operator's Studio selection (\"these styles\", \"these clips\") and render jobs", (),
      ("studio_selection", "jobs")),

@@ -16,6 +16,7 @@ import {
   renameLayer,
   setLayerMembers,
   setLayerTarget,
+  stackLayerEffect,
   switchLayerEffect,
   type MembersMode,
 } from '../state/actions';
@@ -90,6 +91,12 @@ export function LayerInspector({
     if (next !== current) useStore.getState().setSelectedLayerId(switchLayerEffect(layer.id, next));
   }
 
+  /** ⇧-click: run the effect over what the layer shows (its effect becomes a stage). */
+  function stack(name: string) {
+    if (!layer) return onCreate(name);
+    useStore.getState().setSelectedLayerId(stackLayerEffect(layer.id, name));
+  }
+
   // An effect with an `image` input samples transparent until a clip is bound,
   // so the layer is silently dark (C5). Say so wherever the panel is scrolled.
   const missingClip =
@@ -117,7 +124,7 @@ export function LayerInspector({
                 <span className="font-semibold text-fg2">No effect:</span> the clip plays as-is. Pick an effect to run it through one; click it again to go back.
               </div>
             )}
-            <EffectPicker current={current} onPick={pick} />
+            <EffectPicker current={current} onPick={pick} onStack={stack} />
           </>
         )}
         {layer && !current && <div className="mt-1.5 text-[11px] text-fg3">Inline WGSL effect — edit it under Code.</div>}

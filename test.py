@@ -595,7 +595,8 @@ def test_conditioning():
     # The catalog is the only list: every live id has a function and back, indices 0..n-1.
     indices = [e["index"] for e in conditioning.CATALOG]
     assert sorted(indices) == list(range(len(indices))), f"catalog indices not unique + contiguous: {indices}"
-    assert all(set(e) <= {"id", "index", "what", "retired"} for e in conditioning.CATALOG)
+    assert all(set(e) <= {"id", "index", "what", "retired", "source"} for e in conditioning.CATALOG)
+    assert all(e.get("source") in (None, "show") for e in conditioning.CATALOG)
     # Skills `shader-craft` and `textureflow` share one "which map for which job" table:
     # identical rows, one per live catalog map.
     def map_rows(skill):
@@ -604,9 +605,9 @@ def test_conditioning():
         return [ln for ln in text.splitlines() if ln.startswith("| `") and "`" in ln[3:] and ln.split("`")[1] in {e["id"] for e in conditioning.CATALOG}]
     rows = map_rows("shader-craft")
     assert rows == map_rows("textureflow"), "the two skills' map tables differ"
-    live = [e["id"] for e in conditioning.CATALOG if not e.get("retired")]
+    live = [e["id"] for e in conditioning.CATALOG if not e.get("retired") and e.get("source") != "show"]
     assert sorted(r.split("`")[1] for r in rows) == sorted(live), f"map table rows vs catalog: {[r.split('`')[1] for r in rows]} vs {live}"
-    live = [e["id"] for e in sorted(conditioning.CATALOG, key=lambda e: e["index"]) if not e.get("retired")]
+    live = [e["id"] for e in sorted(conditioning.CATALOG, key=lambda e: e["index"]) if not e.get("retired") and e.get("source") != "show"]
     assert not set(live) - set(conditioning._FUNCTIONS), f"catalog ids without a function: {set(live) - set(conditioning._FUNCTIONS)}"
     assert not set(conditioning._FUNCTIONS) - set(live), f"functions not in the catalog: {set(conditioning._FUNCTIONS) - set(live)}"
     assert list(conditioning.MAPS) == live
@@ -644,6 +645,201 @@ def test_conditioning():
     Image.fromarray(np.full((h, w), 40000, np.uint16)).save(flat)
     assert "surface_mask" not in conditioning.write_maps(pack_dir, out, ["surface_mask"], depth=flat), \
         "an all-white surface_mask (no sky) should be skipped"
+
+    # Growth maps (arrival times, white = first, 0 = never lit).
+    import shutil
+    growth_ids = ["growth_regions", "growth_wall", "growth_rise"]
+    s = conditioning.Surface(pack_dir)
+    covered = s.covered
+    first = conditioning.write_maps(pack_dir, os.path.join(out, "g1"), growth_ids)
+    again = conditioning.write_maps(pack_dir, os.path.join(out, "g2"), growth_ids)
+    for mid in growth_ids:
+        a, b = np.array(Image.open(first[mid])), np.array(Image.open(again[mid]))
+        assert np.array_equal(a, b), f"{mid}: remaking the maps is not byte-identical"
+        assert a.ndim == 2 or (a[..., 0] == a[..., 1]).all(), f"{mid} is not greyscale"
+        g = a if a.ndim == 2 else a[..., 0]
+        assert not (g[~covered] > 0).any(), f"{mid} lights pixels outside Surface.covered"
+        assert g.max() == 255 and (g[covered] > 0).mean() > 0.95, f"{mid}: reached {(g[covered] > 0).mean():.0%} of the wall"
+    # growth_regions never crosses a region border: each region starts (255) inside itself.
+    g = np.array(Image.open(first["growth_regions"]))
+    lab = conditioning._label_map(s)
+    for i in range(1, lab.max() + 1):
+        if (lab == i).sum() > 200:
+            assert g[lab == i].max() == 255, f"region {i} has no first-lit pixel of its own"
+    # A pack without regions: the shared-clock maps on the full frame, no growth_regions.
+    bare = os.path.join(out, "bare_pack")
+    shutil.rmtree(bare, ignore_errors=True)
+    os.makedirs(bare)
+    manifest = json.load(open(os.path.join(pack_dir, "pack.json")))
+    for f in ("surface.png", "surface_lit.png"):
+        shutil.copy(os.path.join(pack_dir, f), bare)
+    manifest["regions"] = []
+    json.dump(manifest, open(os.path.join(bare, "pack.json"), "w"))
+    bare_maps = conditioning.write_maps(bare, os.path.join(out, "g3"), growth_ids)
+    assert set(bare_maps) == {"growth_wall", "growth_rise"}, sorted(bare_maps)
+
+    # A show's own maps: set_show_maps fills the slots, refresh lists them with their labels,
+    # keeps them across a remake, drops the skipped computed maps, and ignores a slot PNG
+    # at the wrong size.
+    sm_show = os.path.join(out, "own_show")
+    shutil.rmtree(sm_show, ignore_errors=True)
+    shutil.copytree(pack_dir, os.path.join(sm_show, "packs", "p"))
+    json.dump({"pack": "packs/p"}, open(os.path.join(sm_show, "scene.json"), "w"))
+    ramp8 = os.path.join(out, "own_ramp.png")
+    Image.fromarray(np.tile(np.linspace(255, 1, w).astype(np.uint8), (h, 1))).save(ramp8)
+    slots = conditioning.SHOW_SLOTS
+    assert len(slots) >= 2 and all(s not in conditioning.MAPS for s in slots)
+    got = conditioning.set_show_maps(sm_show, [{"png": ramp8, "label": "Left to right"}, {"png": ramp8, "label": "Again"}],
+                                     skip=growth_ids)
+    folder = os.path.join(sm_show, conditioning.FOLDER)
+    idx = json.load(open(os.path.join(folder, conditioning.INDEX)))
+    assert idx["maps"][-2:] == slots[:2] and idx["labels"] == {slots[0]: "Left to right", slots[1]: "Again"}, idx
+    assert not set(growth_ids) & set(idx["maps"]) and not any(os.path.exists(os.path.join(folder, f"{g}.png")) for g in growth_ids)
+    assert list(got) == idx["maps"]
+    conditioning.set_show_maps(sm_show, [{"png": ramp8, "label": "Only one"}])  # fewer: the old slot 2 goes
+    assert not os.path.exists(os.path.join(folder, f"{slots[1]}.png"))
+    again_idx = conditioning.refresh(os.path.join(sm_show, "packs", "p"), folder)
+    assert slots[0] in again_idx and set(growth_ids) <= set(again_idx), "no skip now: the computed growth maps are back"
+    Image.fromarray(np.zeros((8, 8), np.uint8)).save(os.path.join(folder, f"{slots[0]}.png"))
+    assert slots[0] not in conditioning.refresh(os.path.join(sm_show, "packs", "p"), folder), "a slot PNG at the wrong size listed"
+
+
+def test_growth():
+    """wzrd.growth's contract on a toy domain, and the `growth_mask` tool on a tiny
+    synthetic show: every output writes, territories carry seeds + 1 greys in seed
+    order, region= cuts to region_inputs' box, the loop is seconds × fps frames and
+    starts and ends black."""
+    import asyncio
+    import json
+    import tempfile
+    from pathlib import Path
+    import cv2
+    import numpy as np
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+    from PIL import Image, ImageDraw
+    from wzrd import growth
+    from wzrd_mcp import hub, library, provenance
+    from wzrd_mcp.server import mcp
+
+    # The module: barriers keep two halves apart, unreachable = inf / -1, equalise is 0..1.
+    dom = np.ones((40, 60), bool)
+    dom[:, 29:31] = False  # a wall: the right half has no seed
+    T, src = growth.arrival(dom, [(20, 5)], np.ones(dom.shape, np.float32))
+    assert np.isinf(T[:, 40:]).all() and (src[:, 40:] == -1).all() and (src[:, :29] == 0).all()
+    lab = np.zeros(dom.shape, int); lab[:, 30:] = 1
+    T2, src2 = growth.arrival(np.ones(dom.shape, bool), [(20, 5), (20, 50)], np.ones(dom.shape, np.float32), barriers=lab)
+    assert (src2[:, :30] == 0).all() and (src2[:, 30:] == 1).all(), "a barrier was crossed"
+    t = growth.equalise(T)
+    assert np.nanmin(t) == 0 and np.nanmax(t) == 1 and np.isnan(t[:, 40:]).all()
+    enc = growth.encode(t)
+    assert enc[20, 5] == 255 and (enc[:, 40:] == 0).all() and enc[:, :29].min() == 1
+    assert np.allclose(growth.decode(enc)[:, :29], t[:, :29], atol=1 / 254)
+    Td, srcd = growth.arrival(np.ones(dom.shape, bool), [(20, 5), (20, 50)], np.ones(dom.shape, np.float32), delays=[0, 1000])
+    assert (srcd == 0).all(), "a seed delayed past the whole fill should claim nothing"
+    sp = growth.seeds_spread(np.ones((50, 50), bool), 1, rng=np.random.default_rng(0))
+    assert abs(sp[0][0] - 25) <= 2 and abs(sp[0][1] - 25) <= 2, f"spread seed on the border: {sp}"
+    fr = list(growth.frames(t, seconds=2, fps=8))
+    assert len(fr) == 16 and fr[0].max() == 0 and fr[-1].max() == 0 and max(f.max() for f in fr) == 255
+    # Asymmetric holds: fill 24 %, full 50 %, clear 24 % in the order it grew, a short black rest.
+    tf = growth.equalise(T2)  # reaches every pixel
+    fa = list(growth.frames(tf, seconds=10, fps=10, hold_full=0.5, hold_empty=0.02))
+    n_full = sum(int(f.min() == 255) for f in fa)
+    assert len(fa) == 100 and fa[0].max() == 0 and fa[-1].max() == 0 and 48 <= n_full <= 51, n_full
+    wipe = fa[86]  # mid-clear: the first pixels lit are the first dark
+    assert wipe[tf < 0.3].max() == 0 and wipe[tf > 0.8].min() == 255
+    try:
+        next(growth.frames(tf, seconds=1, fps=8, hold_full=0.6, hold_empty=0.4))
+        raise AssertionError("holds over MAX_HOLDS should refuse")
+    except ValueError:
+        pass
+    assert growth.territory_greys(3) == [85, 170, 255]
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_growth_"))
+    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
+    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
+    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    show, canvas = "growth-t", (1376, 768)
+    masks = {}
+    for name, box in (("a", (100, 100, 699, 599)), ("b", (800, 200, 1199, 499))):
+        im = Image.new("L", canvas)
+        ImageDraw.Draw(im).rectangle(box, fill=255)
+        masks[name] = tmp / f"{name}.png"
+        im.save(masks[name])
+    surface = tmp / "surface.png"
+    Image.new("RGB", canvas, "white").save(surface)
+
+    def frames_of(path):
+        cap, out = cv2.VideoCapture(path), []
+        while True:
+            ok, f = cap.read()
+            if not ok:
+                return np.stack(out)
+            out.append(f[..., 1])
+
+    async def run():
+        async with Client(mcp) as c:
+            await hub.run_tool("set_project", {"name": show, "canvas": "16:9"})
+            library.set_selection({"project": show})
+            await hub.run_tool("build_pack", {"masks": [str(masks["a"]), str(masks["b"])], "mask_ids": ["a", "b"],
+                                              "surface_image": str(surface), "feather_px": 0, "project": show})
+
+            async def call(args):
+                return json.loads((await c.call_tool("growth_mask", args)).content[0].text)
+
+            m = await call({"seconds": 2, "fps": 8, "seed": 3})
+            v = frames_of(m["video"])
+            assert len(v) == m["frames"] == 16 and v[0].max() < 8 and v[-1].max() < 8, (len(v), v[0].max(), v[-1].max())
+            assert v.max() > 240 and m["coverage"] == 1.0 and m["seed"] == 3, m
+            assert Path(m["arrival"]).is_file() and cv2.imread(m["arrival"], cv2.IMREAD_UNCHANGED).dtype == np.uint16
+            again = await call({"seconds": 2, "fps": 8, "seed": 3})
+            assert np.array_equal(frames_of(again["video"]), v), "the same seed remakes the same mask"
+
+            terr = await call({"output": "territories", "seeds": [[0.2, 0.3], [0.45, 0.6], [0.7, 0.45]], "seconds": 2, "fps": 8, "seed": 1})
+            assert terr["styles_needed"] == 4 and Path(terr["mask"]).is_file(), terr
+            tv = frames_of(terr["video"])
+            held = tv[int(0.45 * len(tv))]  # inside the hold: everything reachable is claimed
+            levels = [0, 85, 170, 255]
+            near = np.abs(held[..., None].astype(int) - np.array(levels)).min(-1) <= 6
+            assert near.mean() > 0.99, f"territories hold other greys: {np.unique(held)}"
+            for (u, vv), grey in zip(terr["seeds"], levels[1:]):
+                px = held[int(vv * canvas[1]), int(u * canvas[0])]
+                assert abs(int(px) - grey) <= 6, f"seed at {(u, vv)} is grey {px}, wanted {grey}"
+            asym = frames_of((await call({"seconds": 5, "fps": 8, "hold_full": 0.5, "hold_empty": 0.05, "seed": 3}))["video"])
+            means = asym.reshape(len(asym), -1).mean(axis=1)  # the domain is the two lit regions, not the frame
+            n_full = int((means >= means.max() - 1.0).sum())
+            assert len(asym) == 40 and asym[-1].max() < 8 and 19 <= n_full <= 21, (len(asym), n_full)
+            # order=: a ready growth map is the order (left first here), no solve.
+            ramp = tmp / "order.png"
+            Image.fromarray(np.tile(np.linspace(255, 1, canvas[0]).astype(np.uint8), (canvas[1], 1))).save(ramp)
+            ov = frames_of((await call({"order": str(ramp), "seconds": 2, "fps": 8}))["video"])
+            mid = ov[4]  # mid-fill: the left lit, the right still dark
+            assert mid[:, :200].min() > 200 and mid[:, -200:].max() < 30, (mid[:, :200].min(), mid[:, -200:].max())
+            fr = await call({"output": "front", "seconds": 2, "fps": 8})
+            assert Path(fr["video"]).is_file() and Path(fr["mask"]).is_file()
+
+            reg = await call({"region": "b", "seconds": 1, "fps": 8})
+            box = provenance.region_inputs("b")["source_box"]
+            rv = frames_of(reg["video"])
+            assert reg["source_box"] == box and rv.shape[1:] == ((box[3] - box[1]) // 2 * 2, (box[2] - box[0]) // 2 * 2), (rv.shape, box)
+            assert library.render(reg["video"])["record"]["tool"] == "growth_mask"
+
+            for bad, needle in (({"output": "territories", "seeds": 6}, "at most 5"),
+                                ({"output": "territories", "start": "bottom", "seeds": 2}, "column"),
+                                ({"seeds": [[2.0, 2.0]]}, "inside the domain"),
+                                ({"hold_full": 0.8, "hold_empty": 0.2}, "together at most"),
+                                ({"order": "x.png", "output": "territories"}, "need seeds")):
+                try:
+                    await call(bad)
+                    raise AssertionError(f"accepted {bad}")
+                except ToolError as e:
+                    assert needle in str(e), (bad, str(e))
+
+    try:
+        asyncio.run(run())
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 
 def test_detect():
@@ -3209,6 +3405,7 @@ TESTS = {    "darken": test_darken,
     "engine_reads": test_engine_reads,
     "mcp": test_mcp,
     "groups": test_groups,
+    "growth": test_growth,
     "netwait": test_netwait,
     "perf_gate": test_perf_gate,
     "textureflow": test_textureflow,

@@ -10,5 +10,16 @@
   {"id": "regions_distance", "index": 8, "what": "per region: 0 at its edge, 1 at its deepest inside point"},
   {"id": "depth_normals", "index": 9, "what": "surface normals from the depth map (RGB = xyz, y up)"},
   {"id": "depth_contours", "index": 10, "what": "lines of equal depth, like a topographic map"},
-  {"id": "surface_reflectance", "index": 11, "what": "how much projected light each spot sends back, smoothed: white = the palest material, black = none (sky, voids, outside every region)"}
+  {"id": "surface_reflectance", "index": 11, "what": "how much projected light each spot sends back, smoothed: white = the palest material, black = none (sky, voids, outside every region)"},
+  {"id": "growth_regions", "index": 12, "what": "per region: when light arrives, growing from its deepest point; white = first, black = never lit"},
+  {"id": "growth_wall", "index": 13, "what": "the whole lit wall filled from a few seeds on pale stone; white = first, black = never lit"},
+  {"id": "growth_rise", "index": 14, "what": "light climbing the wall from the ground up; white = first, black = never lit"},
+  {"id": "growth_show_1", "index": 15, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
+  {"id": "growth_show_2", "index": 16, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
+  {"id": "growth_show_3", "index": 17, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
+  {"id": "growth_show_4", "index": 18, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
+  {"id": "growth_show_5", "index": 19, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
+  {"id": "growth_show_6", "index": 20, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
+  {"id": "growth_show_7", "index": 21, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"},
+  {"id": "growth_show_8", "index": 22, "source": "show", "what": "a growth order the show supplies itself (a curated mask, named in its conditioning/show_maps.json); white = first, black = never lit"}
 ]

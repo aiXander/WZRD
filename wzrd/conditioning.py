@@ -10,8 +10,9 @@ has one, its depth map; ``surface_reflectance`` falls back to the show's
 undarkened ``surface_ambient`` photo when the pack has no lit crop. Every map is a PNG at the canvas size, one fixed filename
 per map, in one folder (``<show>/conditioning/``). Convention: **white = the
 feature** (an edge, a region, near), black = nothing, so a map projected as-is
-lights exactly what it names. Cheap on purpose: OpenCV only, about a second for
-the whole set at 1376×768.
+lights exactly what it names. Cheap on purpose: about 2.5 s for the whole set at
+1376×768, of which the three growth maps (``wzrd.growth``: a Dijkstra solve each,
+scipy) take about 1.5 s; the rest is OpenCV.
 
 **The catalog, ``library/conditioning_maps.json``, is the only list of maps**:
 ``[{id, index, what}]``, indices frozen and append-only (a retired map keeps its
@@ -19,7 +20,9 @@ index with ``"retired": true``). This module takes the ids and descriptions from
 it and keeps only the functions (one per id, the function named like the map);
 render-core compiles the same file in, and a map's ``index`` is its layer in the
 engine's conditioning texture. A new map: append an entry, write its function,
-add it to ``_FUNCTIONS``.
+add it to ``_FUNCTIONS``. Entries with ``"source": "show"`` (``growth_show_<n>``)
+are slots with no function: a show fills them with its own PNGs and names them
+(:func:`set_show_maps`, ``show_maps.json``), e.g. curated growth masks.
 
 ``refresh`` writes the folder's index ``maps.json`` last
 (``{"pack": "packs/<name>", "maps": [ids]}``, the pack relative to the show
@@ -41,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import colorsys
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -84,6 +88,10 @@ class Surface:
         self.regions = self._masks(manifest)
         self.depth = self._depth()
         self._reflectance: Optional[np.ndarray] = None
+        self._edges: Optional[np.ndarray] = None
+        #: The pack.json bytes' hash: seeds every random draw (growth maps), so
+        #: remaking a pack's maps reproduces them byte for byte.
+        self.seed = int.from_bytes(hashlib.sha256((self.pack_dir / "pack.json").read_bytes()).digest()[:8], "little")
 
     def _masks(self, manifest: dict) -> List[np.ndarray]:
         """Binary region masks (bool), in z order (later paints over earlier)."""
@@ -193,7 +201,14 @@ def _calm(s: Surface) -> np.ndarray:
 def edges_canny(s: Surface) -> np.ndarray:
     """Thin edges of every visible shape, traced on the calmed photo (texture
     left out), thresholds from its own gradient, fragments shorter than ~2 % of
-    the height dropped."""
+    the height dropped. Cached on *s*: the growth maps steer by it."""
+    if s._edges is not None:
+        return s._edges
+    s._edges = _edges_canny(s)
+    return s._edges
+
+
+def _edges_canny(s: Surface) -> np.ndarray:
     g = _calm(s)
     gx = cv2.Sobel(g, cv2.CV_32F, 1, 0)
     gy = cv2.Sobel(g, cv2.CV_32F, 0, 1)
@@ -394,14 +409,72 @@ def depth_contours(s: Surface, bands: int = 14) -> Optional[np.ndarray]:
     return _u8(_drop_specks(edge, int(_scale(s, 0.02))))
 
 
+# Growth maps: arrival times (``wzrd.growth``), encoded white = lights first,
+# 255 = first … 1 = last, 0 = never lit. Shaders read them at blur 0 (a blurred
+# read mixes the "never lit" zeros in at the domain's edge).
+
+def _rng(s: Surface, mid: str) -> np.random.Generator:
+    """A generator per (pack, map): one map's draws never shift another's."""
+    return np.random.default_rng([s.seed, int(hashlib.sha256(mid.encode()).hexdigest()[:8], 16)])
+
+
+def growth_regions(s: Surface) -> Optional[np.ndarray]:
+    """Per region: when light arrives, growing from each island's deepest point,
+    hugging the edges, never across a region border; every region starts and
+    finishes together. None without regions."""
+    if not s.regions:
+        return None
+    from . import growth
+    lab = _label_map(s)
+    domain = lab > 0
+    rng = _rng(s, "growth_regions")
+    seeds = growth.seeds_deepest(domain, labels=lab, min_area=20)
+    cost = growth.cost_field(domain.shape, texture=1.0, follow=growth.steer(edges_canny(s)), follow_gain=10.0, rng=rng)
+    T, _ = growth.arrival(domain, seeds, cost, barriers=lab)
+    return growth.encode(growth.equalise(T, parts=lab))
+
+
+def growth_wall(s: Surface) -> np.ndarray:
+    """The whole lit wall filled from five seeds spread over its palest stone
+    (plus one per island they can't reach), hugging the edges, one shared clock."""
+    from . import growth
+    domain = s.covered
+    rng = _rng(s, "growth_wall")
+    seeds = growth.seeds_spread(domain, 5, weight=_reflectance(s), rng=rng)
+    seeds = growth.seed_islands(domain, seeds)
+    cost = growth.cost_field(domain.shape, texture=1.0, follow=growth.steer(edges_canny(s)), follow_gain=10.0, rng=rng)
+    T, _ = growth.arrival(domain, seeds, cost)
+    return growth.encode(growth.equalise(T))
+
+
+def growth_rise(s: Surface) -> np.ndarray:
+    """Light climbing the wall from the ground up, racing up its lines first. It
+    rises through the gaps too (at 4× the cost, never lit there), so a window or
+    a part above a gap lights when the climb gets there, not from its own sill."""
+    from . import growth
+    domain = s.covered
+    h, w = domain.shape
+    rng = _rng(s, "growth_rise")
+    cost = growth.cost_field(domain.shape, texture=0.8, follow=growth.steer(edges_canny(s)), follow_gain=-1.0, rng=rng)
+    cost = np.where(domain, cost, 4.0 * cost)
+    T, _ = growth.arrival(np.ones((h, w), bool), growth.seeds_bottom(domain), cost)
+    T[~domain] = np.inf
+    return growth.encode(growth.equalise(T))
+
+
 CATALOG_PATH = Path(__file__).resolve().parents[1] / "library" / "conditioning_maps.json"
 INDEX = "maps.json"
+#: A show's own maps (``<show>/conditioning/show_maps.json``): ``{"maps": {slot id:
+#: {"label", ...}}, "skip": [computed ids this show doesn't want]}``. Written by
+#: :func:`set_show_maps`, honoured by :func:`refresh`.
+SHOW_INDEX = "show_maps.json"
 
-#: id -> function. Every live catalog id needs one (``test.py conditioning`` checks both ways).
+#: id -> function. Every live catalog id needs one, except the show slots
+#: (``"source": "show"``: a show supplies the PNG). ``test.py conditioning`` checks both ways.
 _FUNCTIONS = {f.__name__: f for f in (
     edges_canny, edges_direction, lineart_xdog, surface_soft, surface_mask, surface_pale,
     regions_color, regions_outline, regions_distance, depth_normals, depth_contours,
-    surface_reflectance,
+    surface_reflectance, growth_regions, growth_wall, growth_rise,
 )}
 
 
@@ -414,15 +487,19 @@ def _load_catalog() -> List[dict]:
             "it ships in the repo's library/ folder)") from None
 
 
-#: The catalog as read (retired entries included): ``[{id, index, what[, retired]}]``.
+#: The catalog as read (retired entries included): ``[{id, index, what[, retired, source]}]``.
 CATALOG: List[dict] = _load_catalog()
+
+#: Slots a show fills with its own maps (``"source": "show"``), catalog order.
+SHOW_SLOTS: List[str] = [e["id"] for e in sorted(CATALOG, key=lambda e: e["index"])
+                         if e.get("source") == "show" and not e.get("retired")]
 
 #: id -> (what it is, function), catalog order = the order written and shown;
 #: retired maps and ids without a function are left out.
 MAPS: Dict[str, tuple] = {
     e["id"]: (e["what"], _FUNCTIONS[e["id"]])
     for e in sorted(CATALOG, key=lambda e: e["index"])
-    if not e.get("retired") and e["id"] in _FUNCTIONS
+    if not e.get("retired") and e.get("source") != "show" and e["id"] in _FUNCTIONS
 }
 
 
@@ -470,22 +547,82 @@ def write_maps(pack_dir: PathLike, out_dir: PathLike,
     return written
 
 
+def show_maps(out_dir: PathLike) -> dict:
+    """The folder's ``show_maps.json`` (``{"maps": {}, "skip": []}`` without one)."""
+    try:
+        d = json.loads(Path(out_dir, SHOW_INDEX).read_text())
+    except (OSError, ValueError):
+        d = {}
+    return {"maps": dict(d.get("maps") or {}), "skip": list(d.get("skip") or [])}
+
+
 def refresh(pack_dir: PathLike, out_dir: PathLike, depth: Optional[PathLike] = None) -> Dict[str, str]:
     """Remake the whole set from *pack_dir* and delete catalog maps this pack can't
     make (a map of the previous pack would no longer line up), then write the
-    folder's index ``maps.json`` last (``{"pack", "maps"}``: the pack relative to
-    *out_dir*'s parent, the show folder, posix separators; the ids written, catalog
-    order). Other files in *out_dir* are left alone."""
+    folder's index ``maps.json`` last (``{"pack", "maps", "labels"}``: the pack
+    relative to *out_dir*'s parent, the show folder, posix separators; the ids,
+    catalog order; labels of the show's own maps). ``show_maps.json`` is honoured:
+    its ``skip`` ids are neither made nor kept, its slot maps are listed when their
+    PNG is there at the canvas size (they are the show's, never remade or deleted
+    here). Other files in *out_dir* are left alone."""
     out = Path(out_dir)
-    written = write_maps(pack_dir, out, depth=depth)
+    own = show_maps(out)
+    written = write_maps(pack_dir, out, [m for m in MAPS if m not in own["skip"]], depth=depth)
     for mid in MAPS:
         if mid not in written:
             Path(out, f"{mid}.png").unlink(missing_ok=True)
+    size = tuple(json.loads(Path(pack_dir, "pack.json").read_text())["projector_resolution"])
+    labels = {}
+    for slot in SHOW_SLOTS:
+        if slot not in own["maps"]:
+            continue
+        png = out / f"{slot}.png"
+        img = cv2.imread(str(png), cv2.IMREAD_UNCHANGED)
+        if img is None or (img.shape[1], img.shape[0]) != size:
+            continue  # missing, or made for another canvas: it would not line up
+        written[slot] = str(png)
+        labels[slot] = str(own["maps"][slot].get("label") or slot)
+    ids = [e["id"] for e in sorted(CATALOG, key=lambda e: e["index"]) if e["id"] in written]
+    written = {mid: written[mid] for mid in ids}
     pack_rel = Path(os.path.relpath(Path(pack_dir).resolve(), out.resolve().parent)).as_posix()
+    index = {"pack": pack_rel, "maps": ids, **({"labels": labels} if labels else {})}
     tmp = out / f".{INDEX}.tmp"
-    tmp.write_text(json.dumps({"pack": pack_rel, "maps": list(written)}, indent=2) + "\n")
+    tmp.write_text(json.dumps(index, indent=2) + "\n")
     tmp.replace(out / INDEX)
     return written
+
+
+def set_show_maps(show: PathLike, maps: Sequence[dict], skip: Sequence[str] = ()) -> Dict[str, str]:
+    """Make *maps* the show's own maps, slot by slot, then :func:`refresh` the set.
+
+    *maps*: ``[{"png": growth-map PNG at the canvas, "label": picker name, ...}]``
+    (any other keys are kept in ``show_maps.json`` as the map's record), filling
+    :data:`SHOW_SLOTS` in order. Replaces the show's previous own maps (slot PNGs
+    no longer used are deleted). *skip*: computed map ids this show drops."""
+    show = Path(show)
+    if len(maps) > len(SHOW_SLOTS):
+        raise ValueError(f"{len(maps)} maps, but the catalog has {len(SHOW_SLOTS)} show slots")
+    unknown = [m for m in skip if m not in MAPS]
+    if unknown:
+        raise ValueError(f"skip names maps that aren't computed ones: {unknown}")
+    pack = resolve_pack(show)
+    w, h = json.loads((pack / "pack.json").read_text())["projector_resolution"]
+    out = show / FOLDER
+    out.mkdir(parents=True, exist_ok=True)
+    record = {}
+    for slot, m in zip(SHOW_SLOTS, maps):
+        img = cv2.imread(str(m["png"]), cv2.IMREAD_GRAYSCALE)
+        if img is None or img.shape != (h, w):
+            raise ValueError(f"{m['png']}: not a {w}x{h} image (the show's canvas)")
+        tmp = out / f".{slot}.tmp.png"
+        cv2.imwrite(str(tmp), img)
+        tmp.replace(out / f"{slot}.png")
+        record[slot] = {k: str(v) for k, v in m.items() if k != "png"} | {"from": str(m["png"])}
+    for slot in SHOW_SLOTS[len(maps):]:
+        Path(out, f"{slot}.png").unlink(missing_ok=True)
+    (out / SHOW_INDEX).write_text(json.dumps({"maps": record, "skip": list(skip)}, indent=2) + "\n")
+    depth = None if (pack / "depth.png").is_file() else _show_depth(show)
+    return refresh(pack, out, depth)
 
 
 def _show_asset(show: Path, name: str) -> Optional[str]:

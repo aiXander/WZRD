@@ -1,0 +1,296 @@
+{
+  "name": "growthReveal",
+  "brief": "Reveals the clip by growth from seeds across the wall",
+  "description": "Reveals whatever it sits on (a clip, or the stage under it when put last on a layer) by organic growth across the wall: the picture lights where the growth has arrived, along the architecture, and clears with it. Field picks the growth order: growth_wall, growth_regions, growth_rise or any graded map; or the show's own curated orders (growth_show_1-8, named in show_info and the map picker; a show with them may lack growth_wall, so set Field). For shaders and TextureFlow pieces, never over keyframe + AI-video clips. Play: Loop / Beat (cycles per bar), Audio (louder = more shown), Hit (each onset sends a wave out), Manual (phase = how much shows, scrub it with a knob). Clear: Wipe, Shrink, Fade. Floor keeps some of the hidden picture. A front band in the picture's colour mixed with front color, Trail, Ripples, fizz. Surface map: Mask / Reveal by a wall map, Delay the growth where the map is dark. Grow, mask, wipe, transition, bloom, spread, reveal.",
+  "audio": "play = Audio or Hit (band picks low/mid/high), no driver needed. Or play = Manual with a driver on phase.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "name": "field",
+      "type": "float",
+      "default": 13,
+      "min": 0,
+      "max": 31,
+      "step": 1,
+      "ui": {
+        "picks": "map",
+        "section": "Growth"
+      }
+    },
+    {
+      "name": "direction",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Out",
+          "In"
+        ]
+      }
+    },
+    {
+      "name": "play",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 4,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Loop",
+          "Beat",
+          "Audio",
+          "Hit",
+          "Manual"
+        ]
+      }
+    },
+    {
+      "name": "speed",
+      "type": "float",
+      "default": 0.125,
+      "min": 0.03125,
+      "max": 2,
+      "step": 0.03125,
+      "unit": "per bar",
+      "integrate": {
+        "clock": "bars"
+      },
+      "ui": {
+        "show_when": {
+          "play": [
+            0,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "band",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Low",
+          "Mid",
+          "High"
+        ],
+        "show_when": {
+          "play": [
+            2,
+            3
+          ]
+        }
+      }
+    },
+    {
+      "name": "decay",
+      "type": "float",
+      "default": 1.5,
+      "min": 0.4,
+      "max": 6,
+      "step": 0.05,
+      "ui": {
+        "show_when": {
+          "play": [
+            3
+          ]
+        }
+      },
+      "unit": "s"
+    },
+    {
+      "name": "phase",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.001,
+      "ui": {
+        "show_when": {
+          "play": [
+            4
+          ]
+        }
+      }
+    },
+    {
+      "name": "hold",
+      "type": "float",
+      "default": 0.12,
+      "min": 0,
+      "max": 0.4,
+      "step": 0.01,
+      "ui": {
+        "show_when": {
+          "play": [
+            0,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "clear",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Wipe",
+          "Shrink",
+          "Fade"
+        ],
+        "show_when": {
+          "play": [
+            0,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "soft",
+      "type": "float",
+      "default": 0.02,
+      "min": 0,
+      "max": 0.2,
+      "step": 0.001
+    },
+    {
+      "name": "front",
+      "type": "float",
+      "default": 0.03,
+      "min": 0.001,
+      "max": 0.15,
+      "step": 0.001
+    },
+    {
+      "name": "front_gain",
+      "type": "float",
+      "default": 0.6,
+      "min": 0,
+      "max": 3,
+      "step": 0.01
+    },
+    {
+      "name": "inner",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Solid",
+          "Trail",
+          "Ripples"
+        ]
+      }
+    },
+    {
+      "name": "trail",
+      "type": "float",
+      "default": 0.12,
+      "min": 0.01,
+      "max": 0.6,
+      "step": 0.005
+    },
+    {
+      "name": "waves",
+      "type": "float",
+      "default": 4,
+      "min": 1,
+      "max": 16,
+      "step": 1,
+      "ui": {
+        "show_when": {
+          "inner": [
+            2
+          ]
+        }
+      }
+    },
+    {
+      "name": "fizz",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "floor",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "ui": {
+        "section": "Picture"
+      }
+    },
+    {
+      "name": "gain",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01
+    },
+    {
+      "name": "map",
+      "type": "float",
+      "default": 5,
+      "min": 0,
+      "max": 31,
+      "step": 1,
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "name": "map_mode",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Delay"
+        ]
+      }
+    },
+    {
+      "name": "map_amount",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "front_color",
+      "type": "color",
+      "default": "#ffffff",
+      "ui": {
+        "section": "Picture"
+      }
+    }
+  ]
+}

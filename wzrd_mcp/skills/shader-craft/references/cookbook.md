@@ -452,6 +452,39 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 }
 ```
 
+### growth-timing
+
+Make any effect **grow** across the wall: the three growth maps (`MAP_GROWTH_WALL`,
+`MAP_GROWTH_REGIONS`, `MAP_GROWTH_RISE`) hold each pixel's arrival time, white = lights
+first, 255 = first … 1 = last, **0 = never lit**. Read them at **blur 0** (a blurred read
+mixes the zeros in at the domain's edge and makes it late), decode to `t` 0..1, and light
+what has arrived: `t < grown`. Keep the front's softness **≥ 1/255** of the timeline, or
+the 8-bit field steps visibly as it grows. Rank-equalised, so the lit area grows at a
+constant rate. The library's `growthBloom` / `growthReveal` are this with play modes.
+
+```wgsl
+// 2.0 = never lit (past any `grown`), else 0 = first … 1 = last.
+fn growth_t(map: u32, uv: vec2<f32>) -> f32 {
+    let r = conditioning_field(map, uv, 0.0);
+    if (r < 0.5 / 255.0) { return 2.0; }
+    return (1.0 - r) * 255.0 / 254.0;
+}
+
+fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
+    let t = growth_t(MAP_GROWTH_WALL, uv);
+    let grown = fract(state.time / 8.0) * 1.2;          // one fill per 8 s, then a rest
+    // (in bars: an integrated dial, `"integrate": {"clock": "bars"}`, as surfaceWarp's `speed`)
+    let soft = max(0.02, 1.0 / 255.0);                    // never below 1/255
+    let lit = clamp((grown - t) / soft, 0.0, 1.0);        // 1 behind the front
+    let front = exp(-pow((grown - t) / 0.03, 2.0)) * step(t, grown + soft);
+    let i = lit * 0.35 + front;                           // a bright edge on a dim fill
+    return out(oklch(0.85, 0.1, 1.1 + 2.0 * t) * i, mask);
+}
+```
+
+To make an existing effect grow without writing a shader: set its surface-map trio to
+`map` = a growth map, mode **Reveal**, and ride `map_amount` from 1 down to 0.
+
 ## A complete effect with dials
 
 The shape to copy: mask early-out, dials read once, per-region desync, a kick that

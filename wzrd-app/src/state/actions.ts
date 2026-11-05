@@ -708,6 +708,48 @@ export function switchLayerEffect(id: string, name: string): string {
   return shown;
 }
 
+/**
+ * Run a clip effect over whatever layer `id` shows now (Resolume's effect stack:
+ * add, don't replace). The layer's current effect, its dials and any clip it plays
+ * become its last stage; `name` becomes the layer's effect at its defaults, reading
+ * that stage. The layer keeps its id, target, fader and mods; draft pins of the old
+ * effect's dials move to the stage. Where nothing would be stacked (no effect, a
+ * plain clip, a deck generator, an effect that makes its own picture) it is an
+ * ordinary switch. Returns the layer to select.
+ */
+export function stackLayerEffect(id: string, name: string): string {
+  const st = useStore.getState();
+  const layer = draftLayers().find((x) => x.id === id);
+  const inputs = st.catalog[name]?.inputs ?? [];
+  const reads = inputs.some((input) => input.type === 'image' && input.default == null);
+  if (!layer || !reads || !layer.effect || layer.effect === PLAIN_CLIP || isGeneratorLayer(id) || name === PLAIN_CLIP) {
+    return switchLayerEffect(id, name);
+  }
+  // Engine trap: a stage that keeps a memory, fed by another stage, crashes the engine
+  // when the design leg rebuilds (wgpu: its memory texture bound and written in one
+  // pass; backlog "memory stage over a stage"). Until that's fixed, a memory effect
+  // only ever reads a clip itself.
+  if (layer.stages?.length && st.catalog[layer.effect]?.memory) {
+    st.toast(`${effectLabel(layer.effect)} keeps a memory, so it can't run over another stage yet: stop the generator under it first`, 'info');
+    return id;
+  }
+  const stageId = uniqueId(`${id}_${layer.effect}`, new Set(layersAndStages(draftLayers()).map((x) => x.id)));
+  commitSceneMutationNow((s) => {
+    const b: Layer | undefined = (s.layers ?? []).find((x: Layer) => x.id === id);
+    if (!b) return s;
+    b.stages = [...(b.stages ?? []), { id: stageId, effect: b.effect, params: b.params ?? {} }];
+    b.effect = name;
+    b.params = defaultsFor(inputs, {});
+    delete b.params.image; // fed by the stage; the engine ignores a scene image there
+    return s;
+  });
+  for (const [param, value] of Object.entries(st.overrides.design[id] ?? {})) {
+    pin(stageId, param, value, 'design');
+    pin(id, param, null, 'design');
+  }
+  return id;
+}
+
 /** One layer's scene edit (the layer itself, not a stage). */
 function editLayer(id: string, fn: (b: Layer) => void) {
   commitSceneMutation((s) => {
