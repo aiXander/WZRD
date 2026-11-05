@@ -342,7 +342,7 @@ const lastStep = new Map<string, SetupStep>();
 const SAVE_DELAY_MS = 600;
 const saveTimers = new Map<string, number>();
 
-export async function restoreSetup(project: string, resumeStep = false) {
+async function restoreSetup(project: string, resumeStep = false) {
   if (useSetup.getState().restored[project]) return;
   const mark = (v: 'loading' | 'ready') => useSetup.setState((s) => ({ restored: { ...s.restored, [project]: v } }));
   mark('loading');

@@ -38,6 +38,7 @@ import { modalOpen } from '../ui/media/modalState';
 import { softDelete } from '../ui/media/trash';
 import { toMediaRef } from '../ui/media/types';
 import { Btn, Seg } from '../ui/primitives';
+import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
 import { addToDeck } from '../state/decks';
 import { useHub, useJobsFeed } from '../state/hub';
 import {
@@ -62,21 +63,7 @@ type SideTab = 'record' | 'render';
 /** Under the monitor: the focused item's record + labels, or the Render
  *  panel (R1). The choice is a per-machine convenience (localStorage). */
 function SideTabs({ onPrompt }: { onPrompt: (k: PromptKind) => void }) {
-  const [tab, setTab] = useState<SideTab>(() => {
-    try {
-      return localStorage.getItem(TAB_KEY) === 'render' ? 'render' : 'record';
-    } catch {
-      return 'record';
-    }
-  });
-  const pick = (t: SideTab) => {
-    setTab(t);
-    try {
-      localStorage.setItem(TAB_KEY, t);
-    } catch {
-      /* ignore */
-    }
-  };
+  const [tab, pick] = useStoredChoice<SideTab>(TAB_KEY, 'record', oneOf<SideTab>('record', 'render'));
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-1.5">
       <Seg<SideTab>

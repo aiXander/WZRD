@@ -106,6 +106,7 @@ class WallModel:
         calibration: Optional[dict] = None,
         size: Optional[Tuple[int, int]] = None,
         target: Optional[List[str]] = None,
+        correction: float = 0.0,
     ):
         """
         Args:
@@ -117,7 +118,13 @@ class WallModel:
                 anything left out takes its default. The engine refuses bad ones: ValueError.
             size: (width, height) of the frame, default the first photo's.
             target: Region ids this media is for: light lands only on them.
+            correction: The Wall correction master (0..1), as the projector applies it:
+                the light divided by the wall's blurred albedo^correction. The report's
+                `delta_e` still judges against the uncorrected light on a neutral wall.
         """
+        if not 0.0 <= correction <= 1.0:
+            raise ValueError(f"correction is {correction}, not 0..1")
+        self.correction = float(correction)
         self.calibration = dict(calibration or {})
         self.labels = labels or {}
         photos = {"lit": _rgb(lit), "ambient": _rgb(ambient), "dark": _rgb(dark)}
@@ -148,7 +155,7 @@ class WallModel:
                               "physics: rebuild (cargo build --release in render-core/)")
         tmp = Path(self._tmp)
         manifest: dict = {"width": self.size[0], "height": self.size[1], "calibration": self.calibration,
-                          "gate": target, "regions": []}
+                          "gate": target, "regions": [], "correction": self.correction}
         for key, photo in photos.items():
             if photo is not None:
                 manifest[key] = str(tmp / f"{key}.png")
@@ -344,7 +351,7 @@ class _Report:
                     "light_share": round(share, 3),
                     "returned_share": round(returned / max(self.returned, 1e-6), 3),
                     "transfer": round(transfer, 2),
-                    "rgb": [round(float(r / max(s, 1e-6)), 2) for r, s in zip(row["returned"], row["sent"])],
+                    "rgb": [round(float(r / max(s, 1e-6)), 2) for r, s in zip(row["returned"], row["sent"], strict=True)],
                     "over_room": round(row["returned_lit"] / max(row["room"], 1e-6), 1),
                     "delta_e": round(row["de"] / max(row["lit"], 1), 1),
                 })
@@ -383,7 +390,7 @@ def compare_sheet(light: np.ndarray, frame: WallFrame, panel_width: int = 768) -
     de = np.clip(delta_e_map(frame) / 40.0 * 255, 0, 255).astype(np.uint8)
     heat = cv2.cvtColor(cv2.applyColorMap(de, cv2.COLORMAP_INFERNO), cv2.COLOR_BGR2RGB)
     panels = [resize(light).copy(), resize(frame.view).copy(), resize(heat).copy()]
-    for panel, title in zip(panels, ("sent", "on the wall", "changed by the wall (dE, 40 = white)")):
+    for panel, title in zip(panels, ("sent", "on the wall", "changed by the wall (dE, 40 = white)"), strict=True):
         cv2.putText(panel, title, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
         cv2.putText(panel, title, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 1, cv2.LINE_AA)
     return np.hstack(panels)
@@ -488,9 +495,11 @@ def _cli() -> None:
     p.add_argument("-o", "--output", required=True, help="the simulated view")
     p.add_argument("--compare", help="a still also writes a sent / wall / changed sheet here")
     p.add_argument("--calibration", help="JSON: the dials (Calibration in render-core/src/wall_model.rs)")
+    p.add_argument("--correction", type=float, default=0.0, help="the Wall correction master, 0..1")
     args = p.parse_args()
     calibration = json.loads(args.calibration) if args.calibration else None
-    with WallModel(lit=args.lit, dark=args.dark, ambient=args.ambient, calibration=calibration) as model:
+    with WallModel(lit=args.lit, dark=args.dark, ambient=args.ambient, calibration=calibration,
+                   correction=args.correction) as model:
         print(json.dumps(simulate(args.media, model, args.output, compare_path=args.compare), indent=2))
 
 

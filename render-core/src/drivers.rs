@@ -179,7 +179,7 @@ impl Masters {
 /// 3 black (a dip through black, with a held black middle).
 /// Persisted in `session.json`, so new modes go at the end.
 pub struct ClipFade {
-    seconds: AtomicU32,
+    seconds: FadeSeconds,
     mode: AtomicU32,
 }
 
@@ -198,9 +198,33 @@ impl ClipFadeSpec {
     }
 }
 
+/// A fade time, f32 bits in an atomic: `0..=30` s, 0 = cut, a non-finite write
+/// = the 0.5 s default. The clip-fade and crossfade masters share it.
+struct FadeSeconds(AtomicU32);
+
+impl FadeSeconds {
+    const DEFAULT: f32 = 0.5;
+    const MAX: f32 = 30.0;
+
+    fn new() -> Self {
+        Self(AtomicU32::new(Self::DEFAULT.to_bits()))
+    }
+
+    /// Returns what was stored.
+    fn set(&self, seconds: f32) -> f32 {
+        let v = if seconds.is_finite() { seconds.clamp(0.0, Self::MAX) } else { Self::DEFAULT };
+        self.0.store(v.to_bits(), Ordering::Relaxed);
+        v
+    }
+
+    fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
 impl ClipFade {
-    pub const DEFAULT_SECONDS: f32 = 0.5;
-    pub const MAX_SECONDS: f32 = 30.0;
+    pub const DEFAULT_SECONDS: f32 = FadeSeconds::DEFAULT;
+    pub const MAX_SECONDS: f32 = FadeSeconds::MAX;
     pub const MODES: u32 = 4;
     /// The names `feed.go`'s `mode` takes, in index order.
     pub const MODE_NAMES: [&'static str; 4] = ["alpha", "add", "luma", "black"];
@@ -210,21 +234,12 @@ impl ClipFade {
     pub const DIP_EDGE: f32 = 0.4;
 
     pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            seconds: AtomicU32::new(Self::DEFAULT_SECONDS.to_bits()),
-            mode: AtomicU32::new(0),
-        })
+        Arc::new(Self { seconds: FadeSeconds::new(), mode: AtomicU32::new(0) })
     }
 
     /// Clamps into `0..=30` s (0 = cut; non-finite = the default); returns what was stored.
     pub fn set_seconds(&self, seconds: f32) -> f32 {
-        let v = if seconds.is_finite() {
-            seconds.clamp(0.0, Self::MAX_SECONDS)
-        } else {
-            Self::DEFAULT_SECONDS
-        };
-        self.seconds.store(v.to_bits(), Ordering::Relaxed);
-        v
+        self.seconds.set(seconds)
     }
 
     /// An unknown mode falls back to alpha; returns what was stored.
@@ -235,7 +250,7 @@ impl ClipFade {
     }
 
     pub fn seconds(&self) -> f32 {
-        f32::from_bits(self.seconds.load(Ordering::Relaxed))
+        self.seconds.get()
     }
 
     pub fn mode(&self) -> u32 {
@@ -244,6 +259,32 @@ impl ClipFade {
 
     pub fn spec(&self) -> ClipFadeSpec {
         ClipFadeSpec { seconds: self.seconds(), mode: self.mode() }
+    }
+}
+
+/// The Wall correction master: how far the projector's final pass divides the light
+/// by the wall's colours (`wall_compensate`), 0 = off (today's light, the default) to
+/// 1 = full correction (pale stone dimmed, dark and coloured patches boosted). One per
+/// engine like [`Crossfade`]: it describes the wall, not a leg, and is never copied on
+/// promote. Persisted per show in the §5.3 session sidecar; on the `masters` channel.
+pub struct WallCorrection {
+    strength: AtomicU32,
+}
+
+impl WallCorrection {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self { strength: AtomicU32::new(0.0f32.to_bits()) })
+    }
+
+    /// Clamps into 0..=1 (non-finite → 0) and returns the value stored.
+    pub fn set(&self, strength: f32) -> f32 {
+        let v = if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 };
+        self.strength.store(v.to_bits(), Ordering::Relaxed);
+        v
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.strength.load(Ordering::Relaxed))
     }
 }
 
@@ -256,35 +297,27 @@ impl ClipFade {
 /// bits in an atomic, same lock-free discipline as `Masters`. Persisted in
 /// the §5.3 session sidecar and surfaced on the `masters` telemetry channel.
 pub struct Crossfade {
-    seconds: AtomicU32,
+    seconds: FadeSeconds,
 }
 
 impl Crossfade {
     /// Default matches the historical hard-coded promote fade (500 ms), so an
     /// untouched master reproduces the pre-master behaviour exactly.
-    pub const DEFAULT_SECONDS: f32 = 0.5;
-    pub const MAX_SECONDS: f32 = 30.0;
+    pub const DEFAULT_SECONDS: f32 = FadeSeconds::DEFAULT;
+    pub const MAX_SECONDS: f32 = FadeSeconds::MAX;
 
     pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            seconds: AtomicU32::new(Self::DEFAULT_SECONDS.to_bits()),
-        })
+        Arc::new(Self { seconds: FadeSeconds::new() })
     }
 
     /// Set from seconds; clamps into `0..=30` s (a non-finite value falls back
     /// to the default) and returns the value actually stored.
     pub fn set(&self, seconds: f32) -> f32 {
-        let v = if seconds.is_finite() {
-            seconds.clamp(0.0, Self::MAX_SECONDS)
-        } else {
-            Self::DEFAULT_SECONDS
-        };
-        self.seconds.store(v.to_bits(), Ordering::Relaxed);
-        v
+        self.seconds.set(seconds)
     }
 
     pub fn seconds(&self) -> f32 {
-        f32::from_bits(self.seconds.load(Ordering::Relaxed))
+        self.seconds.get()
     }
 
     /// The promote path speaks milliseconds.
@@ -538,18 +571,9 @@ impl DriverSpec {
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("driver object missing `driver` field: {v}"))?;
         match driver {
-            "clock.bars" => {
-                let n = v.get("n").and_then(Value::as_f64).unwrap_or(1.0).max(1e-3) as f32;
-                Ok(Self::ClockBars { n, shape: Shape::parse(v)? })
-            }
-            "clock.beats" => {
-                let n = v.get("n").and_then(Value::as_f64).unwrap_or(1.0).max(1e-3) as f32;
-                Ok(Self::ClockBeats { n, shape: Shape::parse(v)? })
-            }
-            "clock.phase" => {
-                let rate = v.get("rate").and_then(Value::as_f64).unwrap_or(0.1) as f32;
-                Ok(Self::ClockPhase { rate, shape: Shape::parse(v)? })
-            }
+            "clock.bars" => Ok(Self::ClockBars { n: clock_n(v), shape: Shape::parse(v)? }),
+            "clock.beats" => Ok(Self::ClockBeats { n: clock_n(v), shape: Shape::parse(v)? }),
+            "clock.phase" => Ok(Self::ClockPhase { rate: clock_rate(v), shape: Shape::parse(v)? }),
             // These have no cycle to shape — a `shape` here is a mistake
             // worth surfacing, not silently ignoring.
             "const" | "clock.time" | "audio.band" | "audio.onset" | "audio.feature" | "ui.slider" | "clip.energy"
@@ -679,20 +703,9 @@ impl PickRate {
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("pick rate object missing `driver` field: {v}"))?;
         match driver {
-            "clock.bars" => {
-                let n = v.get("n").and_then(Value::as_f64).unwrap_or(1.0).max(1e-3) as f32;
-                Ok(Self::Bars { n })
-            }
-            "clock.beats" => {
-                let n = v.get("n").and_then(Value::as_f64).unwrap_or(1.0).max(1e-3) as f32;
-                Ok(Self::Beats { n })
-            }
-            "clock.phase" => {
-                let rate = v.get("rate").and_then(Value::as_f64).unwrap_or(0.1) as f32;
-                Ok(Self::Seconds {
-                    period: 1.0 / rate.max(1e-6),
-                })
-            }
+            "clock.bars" => Ok(Self::Bars { n: clock_n(v) }),
+            "clock.beats" => Ok(Self::Beats { n: clock_n(v) }),
+            "clock.phase" => Ok(Self::Seconds { period: 1.0 / clock_rate(v).max(1e-6) }),
             other => bail!(
                 "pick rate must be a clock.bars / clock.beats / clock.phase driver \
                  (got {other:?}) — picks are transport-locked so runs stay deterministic"
@@ -718,6 +731,16 @@ impl PickRate {
             Self::Seconds { period } => format!("clock.phase({})", 1.0 / period.max(1e-6)),
         }
     }
+}
+
+/// A `clock.bars` / `clock.beats` object's `n` (default 1, at least 1e-3).
+fn clock_n(v: &Value) -> f32 {
+    v.get("n").and_then(Value::as_f64).unwrap_or(1.0).max(1e-3) as f32
+}
+
+/// A `clock.phase` object's `rate` in Hz (default 0.1).
+fn clock_rate(v: &Value) -> f32 {
+    v.get("rate").and_then(Value::as_f64).unwrap_or(0.1) as f32
 }
 
 fn band_name(b: AudioBand) -> &'static str {
@@ -1014,49 +1037,26 @@ pub fn parse_color_value(v: &Value) -> Result<[f32; 4]> {
     }
 }
 
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` (the `#` optional). Digits are
+/// checked before any slicing: a multi-byte character used to split mid-char
+/// and panic the thread parsing the scene.
 fn parse_hex_color(s: &str) -> Result<[f32; 4]> {
     let s = s.trim_start_matches('#');
-    let bytes = match s.len() {
-        3 => {
-            let r = u8::from_str_radix(&s[0..1].repeat(2), 16)?;
-            let g = u8::from_str_radix(&s[1..2].repeat(2), 16)?;
-            let b = u8::from_str_radix(&s[2..3].repeat(2), 16)?;
-            [r, g, b, 255]
-        }
-        4 => {
-            let r = u8::from_str_radix(&s[0..1].repeat(2), 16)?;
-            let g = u8::from_str_radix(&s[1..2].repeat(2), 16)?;
-            let b = u8::from_str_radix(&s[2..3].repeat(2), 16)?;
-            let a = u8::from_str_radix(&s[3..4].repeat(2), 16)?;
-            [r, g, b, a]
-        }
-        6 => {
-            let r = u8::from_str_radix(&s[0..2], 16)?;
-            let g = u8::from_str_radix(&s[2..4], 16)?;
-            let b = u8::from_str_radix(&s[4..6], 16)?;
-            [r, g, b, 255]
-        }
-        8 => {
-            let r = u8::from_str_radix(&s[0..2], 16)?;
-            let g = u8::from_str_radix(&s[2..4], 16)?;
-            let b = u8::from_str_radix(&s[4..6], 16)?;
-            let a = u8::from_str_radix(&s[6..8], 16)?;
-            [r, g, b, a]
-        }
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("hex colour {s:?} has a character that isn't a hex digit");
+    }
+    // Digits per channel: one (doubled: `f` is `ff`) or two.
+    let digits = match s.len() {
+        3 | 4 => 1,
+        6 | 8 => 2,
         n => bail!("hex colour must be 3/4/6/8 chars long, got {n}"),
     };
-    Ok([
-        bytes[0] as f32 / 255.0,
-        bytes[1] as f32 / 255.0,
-        bytes[2] as f32 / 255.0,
-        bytes[3] as f32 / 255.0,
-    ])
-}
-
-/// Convenience: build a black `Arc<AudioFeatures>` for tests + headless runs.
-#[allow(dead_code)]
-pub fn null_audio() -> Arc<AudioFeatures> {
-    AudioFeatures::new()
+    let mut rgba = [1.0f32; 4];
+    for (channel, hex) in rgba.iter_mut().zip(s.as_bytes().chunks(digits)) {
+        let v = u8::from_str_radix(std::str::from_utf8(hex)?, 16)?;
+        *channel = if digits == 1 { v * 17 } else { v } as f32 / 255.0;
+    }
+    Ok(rgba)
 }
 
 #[cfg(test)]
@@ -1095,6 +1095,18 @@ mod tests {
         assert_eq!(c.set(f32::NAN), Crossfade::DEFAULT_SECONDS); // non-finite → default
         assert_eq!(c.set(8.0), 8.0);
         assert_eq!(c.ms(), 8000.0);
+    }
+
+    #[test]
+    fn hex_colours_parse_every_length_and_never_panic() {
+        let c = |s: &str| parse_color_value(&Value::String(s.into()));
+        assert_eq!(c("#f80").unwrap(), [1.0, 136.0 / 255.0, 0.0, 1.0]);
+        assert_eq!(c("f808").unwrap()[3], 136.0 / 255.0);
+        assert_eq!(c("#ff8800").unwrap(), c("#f80").unwrap());
+        assert_eq!(c("#ff880080").unwrap()[3], 128.0 / 255.0);
+        for bad in ["#aé", "#ffé1", "#+f+f+f", "#12345", "#ggg"] {
+            assert!(c(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -1250,7 +1262,7 @@ mod tests {
 
     #[test]
     fn audio_listen_scales_audio_drivers_only() {
-        let audio = null_audio();
+        let audio = AudioFeatures::new();
         let sliders = SliderBank::new();
         let t = Transport::new(120.0);
         let ctx = t.frame_context(&audio, &sliders, 0.0);

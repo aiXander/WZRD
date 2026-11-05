@@ -112,18 +112,6 @@ def upload(local_path: str) -> str:
     return f"https://{bucket}.s3.{region}.amazonaws.com/{key}"
 
 
-def make_temp_path(suffix: str = "", prefix: str = "wzrd_") -> str:
-    """Create a temp file path (file not yet written)."""
-    fd, path = tempfile.mkstemp(suffix=suffix, prefix=prefix)
-    os.close(fd)
-    return path
-
-
-def make_temp_dir(prefix: str = "wzrd_") -> str:
-    """Create a temp directory."""
-    return tempfile.mkdtemp(prefix=prefix)
-
-
 # ---------------------------------------------------------------------------
 # Async wrappers (offload blocking I/O to threads)
 # ---------------------------------------------------------------------------
@@ -132,11 +120,6 @@ def make_temp_dir(prefix: str = "wzrd_") -> str:
 async def resolve_input_async(url_or_path: str, suffix: str = "") -> str:
     """Async version of resolve_input — offloads downloads/decoding to a thread."""
     return await asyncio.to_thread(resolve_input, url_or_path, suffix)
-
-
-async def upload_async(local_path: str) -> str:
-    """Async version of upload — offloads S3 I/O to a thread."""
-    return await asyncio.to_thread(upload, local_path)
 
 
 # ---------------------------------------------------------------------------

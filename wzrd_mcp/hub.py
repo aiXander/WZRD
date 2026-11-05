@@ -198,18 +198,41 @@ def _thread(fn, *args, **kwargs):
 
 
 @contextmanager
-def _on_show(name: Optional[str]) -> Iterator[None]:
-    """The app's explicit show for one route: the setup wizard works on its own show
-    while the engine plays another. Omitted = the show open in the app. Only the
-    app reaches this; agents have no way to name a show."""
-    if not name:
-        yield
-        return
-    token = project.call_project.set(project.slugify(name))
+def _as_app(show: Optional[str] = None) -> Iterator[None]:
+    """A route's tool calls run as the app (their jobs say `by: "app"`), on the app's
+    explicit show when it names one: the setup wizard works on its own show while the
+    engine plays another. Omitted = the show open in the app. Only the app reaches
+    this; agents have no way to name a show."""
+    by = jobs.current_by.set("app")
+    pin = project.call_project.set(project.slugify(show)) if show else None
     try:
         yield
     finally:
-        project.call_project.reset(token)
+        if pin is not None:
+            project.call_project.reset(pin)
+        jobs.current_by.reset(by)
+
+
+async def _start_job(name: str, args: dict) -> dict:
+    """Start tool *name* (agent or app-only) as the app with `wait=false`: its parsed
+    reply, which carries the `job`."""
+    t = await mcp.local_provider.get_tool(name)
+    with _as_app():
+        res = await t.run({**args, "wait": False})
+    return json.loads(res.content[0].text)
+
+
+def _running_job(tool: str, out: str) -> Optional[str]:
+    """The running *tool* job already writing *out*: a second click joins it."""
+    return next((j["job"] for j in jobs.recent(200, "running")
+                 if j["tool"] == tool and j["args"].get("out") == out), None)
+
+
+def _trash_siblings(out: str, pattern: str) -> None:
+    """Earlier crops' outputs beside *out* (`pattern`) go to the trash: only the locked crop's line up."""
+    stale = [str(p) for p in Path(out).parent.glob(pattern) if str(p) != out]
+    if stale:
+        library.delete(stale, False)
 
 
 @api("/api/hello")
@@ -293,7 +316,7 @@ async def _signal(request, body):
 
 @api("/api/library/tags")
 async def _tags(request, body):
-    return {"tags": library.all_tags()}
+    return {"tags": await _thread(library.all_tags)}
 
 
 @api("/api/thumb")
@@ -311,8 +334,8 @@ async def _thumb(request, body):
 @api("/api/selection", ("GET", "PUT", "POST"))
 async def _selection(request, body):
     if request.method in ("PUT", "POST"):
-        return library.set_selection(body)
-    return library.selection()
+        return await _thread(library.set_selection, body)
+    return await _thread(library.selection)
 
 
 # -- jobs + spend -----------------------------------------------------------
@@ -331,7 +354,7 @@ async def _jobs(request, body):
     if since is not None:
         t = float(since)
         rows = [j for j in rows if j["status"] in ("running", "queued") or j["started"] >= t or (j["ended"] or 0) >= t]
-    return {"version": jobs.version(), "now": time.time(), "jobs": rows, "spend": jobs.spend()}
+    return {"version": jobs.version(), "now": time.time(), "jobs": rows, "spend": await _thread(jobs.spend)}
 
 
 @api("/api/jobs/cancel", ("POST",))
@@ -380,7 +403,7 @@ async def _jobs_move(request, body):
     from . import tf_queue
 
     await tf_queue.move(body["job"], body["backend"])
-    return jobs.get(body["job"])
+    return await _thread(jobs.get, body["job"])
 
 
 @api("/api/estimate", ("POST",))
@@ -388,8 +411,8 @@ async def _estimate(request, body):
     tool = body["tool"]
     if tool not in jobs.ESTIMATORS:
         raise ValueError(f"no estimate for {tool!r} (free, or not a render tool)")
-    return {"tool": tool, "usd": jobs.estimate(tool, body.get("args") or {}, int(body.get("count", 1))),
-            "spend": jobs.spend()}
+    usd = await _thread(jobs.estimate, tool, body.get("args") or {}, int(body.get("count", 1)))
+    return {"tool": tool, "usd": usd, "spend": await _thread(jobs.spend)}
 
 
 @api("/api/render", ("POST",))
@@ -404,15 +427,11 @@ async def _render(request, body):
         raise ValueError(f"{name!r} is not a render tool")
     if not 1 <= count <= 12:
         raise ValueError("count must be 1-12")
-    token = jobs.current_by.set("app")
     started = []
-    try:
-        with _on_show(body.get("project")):
-            for _ in range(count):
-                res = await t.run({**args, "wait": False})
-                started.append(json.loads(res.content[0].text))
-    finally:
-        jobs.current_by.reset(token)
+    with _as_app(body.get("project")):
+        for _ in range(count):
+            res = await t.run({**args, "wait": False})
+            started.append(json.loads(res.content[0].text))
     return {"jobs": started}
 
 
@@ -425,23 +444,18 @@ async def _clips_import(request, body):
     from .media_tools import plan_import
 
     plan = await _thread(plan_import, [str(p) for p in body["paths"]])
-    t = await mcp.get_tool("make_playable")
-    token = jobs.current_by.set("app")
-    try:
-        for entry in plan:
-            if entry["action"] != "convert":
-                continue
-            if entry["running"]:
-                entry["job"] = entry["running"]
-                continue
-            args = {"video": entry["source"], "codec": entry["codec"], "out": entry["clip"], "wait": False}
-            try:
-                res = await t.run(args)
-                entry["job"] = json.loads(res.content[0].text).get("job")
-            except Exception as exc:  # one bad file must not lose the rest of the batch
-                entry.update(action="skip", clip=None, reason=str(exc))
-    finally:
-        jobs.current_by.reset(token)
+    for entry in plan:
+        if entry["action"] != "convert":
+            continue
+        if entry["running"]:
+            entry["job"] = entry["running"]
+            continue
+        try:
+            started = await _start_job("make_playable", {"video": entry["source"], "codec": entry["codec"],
+                                                         "out": entry["clip"]})
+            entry["job"] = started.get("job")
+        except Exception as exc:  # one bad file must not lose the rest of the batch
+            entry.update(action="skip", clip=None, reason=str(exc))
     return {"clips": plan}
 
 
@@ -462,16 +476,11 @@ async def _clips_smooth(request, body):
     clip = await _thread(smooth_path, src, factor)
     if clip.exists():
         return {"clip": str(clip), "action": "ready", "job": None}
-    running = [j["job"] for j in jobs.recent(200, "running") if j["tool"] == "smooth_clip" and j["args"].get("out") == str(clip)]
+    running = await _thread(_running_job, "smooth_clip", str(clip))
     if running:
-        return {"clip": str(clip), "action": "running", "job": running[0]}
-    t = await mcp.local_provider.get_tool("smooth_clip")
-    token = jobs.current_by.set("app")
-    try:
-        res = await t.run({"video": str(src), "factor": factor, "out": str(clip), "wait": False})
-    finally:
-        jobs.current_by.reset(token)
-    return {"clip": str(clip), "action": "running", "job": json.loads(res.content[0].text).get("job")}
+        return {"clip": str(clip), "action": "running", "job": running}
+    started = await _start_job("smooth_clip", {"video": str(src), "factor": factor, "out": str(clip)})
+    return {"clip": str(clip), "action": "running", "job": started.get("job")}
 
 
 @api("/api/surface/alignment", ("GET", "POST"))
@@ -487,22 +496,12 @@ async def _surface_alignment(request, body):
 
         return {"maps": catalog()}
     out = str(Path(body["out"]).resolve())
-    stale = [str(p) for p in Path(out).parent.glob("*_alignment.mov") if str(p) != out]
-    if stale:
-        await _thread(library.delete, stale, False)
-    running = [j["job"] for j in jobs.recent(200, "running") if j["tool"] == "alignment_clip" and j["args"].get("out") == out]
+    await _thread(_trash_siblings, out, "*_alignment.mov")
+    running = await _thread(_running_job, "alignment_clip", out)
     if running:
-        return {"clip": out, "job": running[0]}
-    t = await mcp.local_provider.get_tool("alignment_clip")
-    token = jobs.current_by.set("app")
-    try:
-        args = {"image": body["image"], "out": out, "wait": False}
-        if body.get("maps"):
-            args["maps"] = list(body["maps"])
-        res = await t.run(args)
-    finally:
-        jobs.current_by.reset(token)
-    return {"clip": out, "job": json.loads(res.content[0].text).get("job")}
+        return {"clip": out, "job": running}
+    args = {"image": body["image"], "out": out, **({"maps": list(body["maps"])} if body.get("maps") else {})}
+    return {"clip": out, "job": (await _start_job("alignment_clip", args)).get("job")}
 
 
 @api("/api/surface/depth", ("POST",))
@@ -513,24 +512,17 @@ async def _surface_depth(request, body):
     depth maps beside it go to the trash: only the locked crop's lines up."""
     from wzrd import depth as wdepth
 
-    ok, why = wdepth.available()
+    ok, why = await _thread(wdepth.available)
     if not ok:
         return {"depth": None, "job": None, "unavailable": why}
     image = str(Path(body["image"]).resolve())
     out = str(Path(body.get("out") or wdepth.depth_path_for(image)).resolve())
-    stale = [str(p) for p in Path(out).parent.glob("*_depth.png") if str(p) != out]
-    if stale:
-        await _thread(library.delete, stale, False)
-    running = [j["job"] for j in jobs.recent(200, "running") if j["tool"] == "estimate_depth" and j["args"].get("out") == out]
+    await _thread(_trash_siblings, out, "*_depth.png")
+    running = await _thread(_running_job, "estimate_depth", out)
     if running:
-        return {"depth": out, "job": running[0]}
-    t = await mcp.local_provider.get_tool("estimate_depth")
-    token = jobs.current_by.set("app")
-    try:
-        res = await t.run({"image": image, "out": out, "project": body["project"], "wait": False})
-    finally:
-        jobs.current_by.reset(token)
-    return {"depth": out, "job": json.loads(res.content[0].text).get("job")}
+        return {"depth": out, "job": running}
+    started = await _start_job("estimate_depth", {"image": image, "out": out, "project": body["project"]})
+    return {"depth": out, "job": started.get("job")}
 
 
 PREVIEW_KEEP = 12  # crops whose alignment previews stay cached
@@ -566,14 +558,14 @@ async def _surface_alignment_previews(request, body):
 
 @api("/api/jobs/item")
 async def _job(request, body):
-    return jobs.get(_q(request, "job") or "")
+    return await _thread(jobs.get, _q(request, "job") or "")
 
 
 @api("/api/spend", ("GET", "POST"))
 async def _spend(request, body):
     if request.method == "POST":
-        jobs.set_daily_cap(float(body["cap_usd"]))
-    return jobs.spend()
+        await _thread(jobs.set_daily_cap, float(body["cap_usd"]))
+    return await _thread(jobs.spend)
 
 
 @api("/api/recipes")
@@ -659,12 +651,8 @@ async def run_tool(name: str, args: dict, show: Optional[str] = None):
         raise ValueError(f"{name!r} is a render tool — use /api/render")
     if t.annotations is not None and t.annotations.destructive_hint:
         raise ValueError(f"{name!r} is destructive — not callable from /api/tool")
-    token = jobs.current_by.set("app")
-    try:
-        with _on_show(show):
-            res = await t.run(args)
-    finally:
-        jobs.current_by.reset(token)
+    with _as_app(show):
+        res = await t.run(args)
     texts = [c.text for c in res.content if getattr(c, "type", None) == "text"]
     if len(texts) == 1 and len(res.content) == 1:
         try:

@@ -309,33 +309,9 @@ function ProbeThresholdsPanel() {
 
   return (
     <div className="flex items-center gap-3 text-xs">
-      <label className="flex items-center gap-1.5">
-        <span className="text-fg3">A (green below)</span>
-        <input
-          className="w-16 bg-bg border border-line2 rounded px-1.5 py-0.5 font-mono"
-          value={a}
-          onChange={(e) => setA(e.target.value)}
-        />
-        <span className="text-fg3">ms</span>
-      </label>
-      <label className="flex items-center gap-1.5">
-        <span className="text-fg3">B (orange from)</span>
-        <input
-          className="w-16 bg-bg border border-line2 rounded px-1.5 py-0.5 font-mono"
-          value={b}
-          onChange={(e) => setB(e.target.value)}
-        />
-        <span className="text-fg3">ms</span>
-      </label>
-      <label className="flex items-center gap-1.5">
-        <span className="text-fg3">Limit (refused above)</span>
-        <input
-          className="w-16 bg-bg border border-line2 rounded px-1.5 py-0.5 font-mono"
-          value={limit}
-          onChange={(e) => setLimit(e.target.value)}
-        />
-        <span className="text-fg3">ms</span>
-      </label>
+      <MsField label="A (green below)" value={a} onChange={setA} />
+      <MsField label="B (orange from)" value={b} onChange={setB} />
+      <MsField label="Limit (refused above)" value={limit} onChange={setLimit} />
       <button
         className="px-2.5 py-0.5 rounded border border-line2 text-fg2 hover:bg-raised"
         onClick={save}
@@ -471,6 +447,16 @@ function GpuTable({ perf }: { perf: PerfPayload }) {
         )}
       </tbody>
     </table>
+  );
+}
+
+function MsField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <label className="flex items-center gap-1.5">
+      <span className="text-fg3">{label}</span>
+      <input className="w-16 bg-bg border border-line2 rounded px-1.5 py-0.5 font-mono" value={value} onChange={(e) => onChange(e.target.value)} />
+      <span className="text-fg3">ms</span>
+    </label>
   );
 }
 

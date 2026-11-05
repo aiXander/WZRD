@@ -138,8 +138,11 @@ async def test_every_way_the_dispatcher_stops_reads_red_with_a_reason(rig):
 
     c.store.set("infra_until", c.clock.now() + 60)
     red = (await problems())["red"]
-    assert red[0]["until"] == c.clock.now() + 60 and not red[0].get("resume")
-    c.store.delete("infra_until")
+    # A usage-limit wait offers Resume: the limit signal has never been seen for real, so the operator can overrule it.
+    assert red[0]["until"] == c.clock.now() + 60 and red[0]["resume"]
+    assert (await c.actions.dispatch("resume"))["ok"]
+    assert c.store.get("infra_until") is None
+    assert (await problems())["red"] == []
 
     rig.hub.show = "other"
     red = (await problems())["red"]

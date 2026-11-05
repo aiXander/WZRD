@@ -98,10 +98,15 @@ def effect_names(layers: Iterable[dict]) -> set[str]:
     return names
 
 
+def effects_library() -> str:
+    """The effects library every show in the app shares (`WZRD_EFFECTS_ROOT` moves it)."""
+    return os.environ.get("WZRD_EFFECTS_ROOT") or os.path.expanduser("~/WZRD/effects")
+
+
 def effects_root(scene_dir: str, names: Iterable[str]) -> str:
     """The effects folder the engine reads: the app's shared library, or a headless
     engine's `<scene_dir>/effects`; the first that holds every one of `names`."""
-    library = os.environ.get("WZRD_EFFECTS_ROOT") or os.path.expanduser("~/WZRD/effects")
+    library = effects_library()
     names = list(names)
     for root in (library, os.path.join(scene_dir, "effects")):
         if names and all(os.path.isfile(os.path.join(root, n, "shader.wgsl")) for n in names):

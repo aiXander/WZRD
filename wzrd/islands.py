@@ -36,26 +36,11 @@ def _closest_standard_aspect(w: int, h: int) -> Tuple[int, int]:
 
     Always pads — the returned ratio guarantees dimensions >= (w, h).
     """
-    current_ratio = w / h
-    best = None
-    best_padding = float('inf')
+    def padding(aspect: Tuple[int, int]) -> int:
+        new_w, new_h = _padded_dims(w, h, *aspect, multiple=1)
+        return new_w * new_h - w * h
 
-    for aw, ah in STANDARD_ASPECT_RATIOS:
-        target_ratio = aw / ah
-        if current_ratio >= target_ratio:
-            # Current is wider or equal — pad height
-            new_w = w
-            new_h = int(np.ceil(w * ah / aw))
-        else:
-            # Current is taller — pad width
-            new_h = h
-            new_w = int(np.ceil(h * aw / ah))
-        padding = new_w * new_h - w * h
-        if padding < best_padding:
-            best_padding = padding
-            best = (aw, ah)
-
-    return best
+    return min(STANDARD_ASPECT_RATIOS, key=padding)  # first of equals, as before
 
 
 def _padded_dims(w: int, h: int, aw: int, ah: int, multiple: int = 8) -> Tuple[int, int]:
@@ -103,13 +88,9 @@ def _extend_surface_crop(
     """
     img_h, img_w = source_img.shape[:2]
 
-    # How much to add on each side (in source coords)
-    extra_w = target_w - w
-    extra_h = target_h - h
-    pad_left = extra_w // 2
-    pad_right = extra_w - pad_left
-    pad_top = extra_h // 2
-    pad_bottom = extra_h - pad_top
+    # How much to add before the box (in source coords); the rest goes after it
+    pad_left = (target_w - w) // 2
+    pad_top = (target_h - h) // 2
 
     # Desired region in source coordinates
     new_x = x - pad_left
@@ -215,22 +196,31 @@ def detect_colors(
     # Light quantisation in LAB to reduce unique-pixel count for speed.
     # Clamp to delta_e_threshold so quantisation never exceeds clustering radius.
     q_step = min(2.0, delta_e_threshold) if delta_e_threshold > 0 else 2.0
-    fg_lab_q = np.round(fg_lab / q_step).astype(np.int32)
-    unique_q, counts = np.unique(fg_lab_q, axis=0, return_counts=True)
+    fg_lab_q = np.round(fg_lab / q_step).astype(np.int64)
+    # Unique rows via one packed int64 key per pixel: np.unique(axis=0) is ~50x
+    # slower. Offsetting each column to >= 0 keeps the rows' lexicographic order.
+    lo = fg_lab_q.min(axis=0)
+    span = fg_lab_q.max(axis=0) - lo + 1
+    shifted = fg_lab_q - lo
+    keys = (shifted[:, 0] * span[1] + shifted[:, 1]) * span[2] + shifted[:, 2]
+    unique_keys, counts = np.unique(keys, return_counts=True)
+    unique_q = np.stack([unique_keys // (span[1] * span[2]), unique_keys // span[2] % span[1],
+                         unique_keys % span[2]], axis=1) + lo
     unique_lab = unique_q.astype(np.float32) * q_step
 
-    # Greedy clustering: largest group first, absorb within threshold
+    # Greedy clustering: largest group first, absorb within threshold. Distances
+    # are only taken to the still-unassigned colours (kept in index order).
     assigned = np.zeros(len(unique_lab), dtype=bool)
+    alive = np.arange(len(unique_lab))
     clusters: List[Tuple[np.ndarray, int]] = []
 
     for idx in np.argsort(-counts):
         if assigned[idx]:
             continue
         seed = unique_lab[idx]
-        dists = np.sqrt(np.sum((unique_lab - seed) ** 2, axis=1))
-        in_cluster = (~assigned) & (dists <= delta_e_threshold)
-        if not np.any(in_cluster):
-            continue
+        dists = np.sqrt(np.sum((unique_lab[alive] - seed) ** 2, axis=1))
+        in_cluster = alive[dists <= delta_e_threshold]
+        alive = alive[dists > delta_e_threshold]
 
         c_counts = counts[in_cluster]
         c_colors = unique_lab[in_cluster]
@@ -270,20 +260,19 @@ def quantize_to_colors(
     # Add background to palette
     palette = np.vstack([np.array([background_color], dtype=np.uint8), colors])
 
-    # Reshape for distance calculation
-    pixels = image.reshape(-1, 3).astype(np.float32)
+    # Nearest palette colour per pixel by squared distance, exact in int32 (same
+    # argmin as the Euclidean norm), one palette entry at a time: no (pixels, K, 3) array.
+    pixels = image.reshape(-1, 3).astype(np.int32)
+    best = np.full(len(pixels), np.iinfo(np.int32).max, dtype=np.int32)
+    nearest_idx = np.zeros(len(pixels), dtype=np.intp)
+    for k, color in enumerate(palette.astype(np.int32)):
+        d = pixels - color
+        d = np.einsum("ij,ij->i", d, d)
+        closer = d < best  # strict: ties keep the earlier entry, as argmin does
+        best[closer] = d[closer]
+        nearest_idx[closer] = k
 
-    # Find nearest color for each pixel
-    distances = np.linalg.norm(
-        pixels[:, np.newaxis, :] - palette[np.newaxis, :, :].astype(np.float32),
-        axis=2
-    )
-    nearest_idx = np.argmin(distances, axis=1)
-
-    # Map to colors
-    quantized = palette[nearest_idx].reshape(image.shape)
-
-    return quantized
+    return palette[nearest_idx].reshape(image.shape)
 
 
 def extract_color_mask(
@@ -392,32 +381,6 @@ def crop_island(
     x, y = island['x'], island['y']
     w, h = island['width'], island['height']
     return image[y:y+h, x:x+w].copy()
-
-
-def crop_island_as_mask(
-    labels_im: np.ndarray,
-    island: Dict,
-) -> np.ndarray:
-    """
-    Crop a single island from labels image as a white mask.
-
-    Args:
-        labels_im: Labels image from connected components
-        island: Island info dict with id, x, y, width, height
-
-    Returns:
-        Binary mask of the island (white on black)
-    """
-    x, y = island['x'], island['y']
-    w, h = island['width'], island['height']
-
-    # Crop the region
-    region = labels_im[y:y+h, x:x+w]
-
-    # Create mask for this specific island
-    mask = (region == island['id']).astype(np.uint8) * 255
-
-    return mask
 
 
 def _write_region(
@@ -667,7 +630,7 @@ def extract_color_regions(
     # Process each color.  When merge_same_color is True the whole color
     # mask is one region; otherwise split by connected components.
     region_counter = 0
-    for color_idx, color in enumerate(colors):
+    for color in colors:
         # Extract mask for this color
         mask = extract_color_mask(img, color, tolerance=color_tolerance)
 
@@ -711,7 +674,7 @@ def extract_color_regions(
 
 # A crumb under this share of the canvas isn't its own piece on a split.
 SPLIT_MIN_PIECE_FRACTION = 0.001
-RegionEdit = Literal["merge", "fill_holes", "split", "remove", "restore", "assign"]
+RegionEdit = Literal["merge", "fill_holes", "split", "remove", "restore", "assign", "paint"]
 # Map pixels brighter than this (max channel) are colour, not background.
 UNCLAIMED_MIN_LEVEL = 40
 # Unclaimed slivers thinner than this (px) along region edges aren't pieces.
@@ -811,7 +774,7 @@ def region_blobs(regions_dir: Union[str, Path]) -> Tuple[np.ndarray, List[Dict]]
         offset = len(blobs)
         on = lab > 0
         labels[on] = lab[on].astype(np.uint32) + offset
-        for k, idx in zip(ids, first):
+        for k, idx in zip(ids, first, strict=True):
             if k == 0:
                 continue
             x, y, w, h, area = (int(v) for v in stats[k])
@@ -927,6 +890,7 @@ def edit_regions(
     max_hole_fraction: Optional[float] = None,
     points: Optional[List[Tuple[int, int]]] = None,
     color: Optional[str] = None,
+    stroke: Optional[Union[str, Path, np.ndarray]] = None,
 ) -> Tuple[List[Dict], bool]:
     """Change an extracted run's regions by hand; returns (regions, changed).
 
@@ -944,6 +908,9 @@ def edit_regions(
     - ``assign``: ``[target]``, or ``[]`` for a new region in *color* (hex) at the end:
       the pieces (see `region_blobs`) under *points* ``[(x, y), ...]`` move into it.
       A region they leave shrinks; one left empty goes.
+    - ``paint``: as ``assign``, but what moves is every pixel of *stroke* (a canvas-size
+      mask, white = painted; a file or an array), wherever it lands: on another
+      region, on unclaimed colour or on black.
 
     A region an edit rewrites names the mask it came from in ``was``.
     """
@@ -955,9 +922,11 @@ def edit_regions(
     known = {r["region_mask"]: r for r in current + meta.get("retired", [])}
     names = [Path(m).name for m in masks]
     unknown = [n for n in names if n not in known]
-    if op == "assign":
+    if op in ("assign", "paint"):
+        if op == "paint" and stroke is None:
+            raise ValueError("paint needs a stroke")
         return _assign(output_dir, meta, current, known, names, points or [], color, surface,
-                       output_min_size, standardize_output_aspect)
+                       output_min_size, standardize_output_aspect, stroke if op == "paint" else None)
     if unknown or not names:
         raise ValueError(f"not a region of this run: {unknown or 'no masks given'}")
     if op != "restore" and (missing := [n for n in names if n not in {r["region_mask"] for r in current}]):
@@ -1029,6 +998,29 @@ def _save_run(meta_path: Path, meta: Dict, known: Dict[str, Dict], regions: List
         json.dump(meta, f, indent=2)
 
 
+def _painted(
+    output_dir: Path, current: List[Dict], target_name: Optional[str], stroke: Union[str, Path, np.ndarray]
+) -> Tuple[Optional[np.ndarray], set]:
+    """``paint``: the pixels a brush stroke moves (None if none) and the regions it takes them from."""
+    if isinstance(stroke, np.ndarray):
+        painted = stroke if stroke.ndim == 2 else stroke.max(axis=2)
+    else:
+        painted = cv2.imread(str(stroke), cv2.IMREAD_GRAYSCALE)
+        if painted is None:
+            raise FileNotFoundError(f"Could not load stroke: {stroke}")
+    masks = {r["region_mask"]: _load_mask(output_dir, r["region_mask"]) for r in current}
+    h, w = next(iter(masks.values())).shape
+    if painted.shape[:2] != (h, w):
+        painted = cv2.resize(painted, (w, h), interpolation=cv2.INTER_NEAREST)
+    moved = painted > 127
+    if target_name is not None:
+        moved &= masks[target_name] == 0
+    if not moved.any():
+        return None, set()
+    losers = {name for name, m in masks.items() if name != target_name and m[moved].any()}
+    return moved, losers
+
+
 def _assign(
     output_dir: Path,
     meta: Dict,
@@ -1040,8 +1032,9 @@ def _assign(
     surface: Optional[Union[str, Path]],
     output_min_size: Optional[int],
     standardize_output_aspect: bool,
+    stroke: Optional[Union[str, Path, np.ndarray]] = None,
 ) -> Tuple[List[Dict], bool]:
-    """`edit_regions` ``assign``: see there."""
+    """`edit_regions` ``assign`` and ``paint`` (with *stroke*): see there."""
     if len(names) > 1:
         raise ValueError("assign takes one target region, or none for a new one")
     target_name = names[0] if names else None
@@ -1049,25 +1042,29 @@ def _assign(
         raise ValueError(f"not a current region: {target_name}")
     if target_name is None and not (color and len(color.lstrip("#")) == 6):
         raise ValueError("a new region needs a colour (#rrggbb)")
-    if not points:
-        raise ValueError("assign needs at least one point")
 
-    labels, blobs = region_blobs(output_dir)
-    h, w = labels.shape
-    picked = set()
-    for x, y in points:
-        x, y = int(x), int(y)
-        if not (0 <= x < w and 0 <= y < h):
-            raise ValueError(f"point ({x}, {y}) is off the {w}x{h} canvas")
-        k = int(labels[y, x])
-        # A new region takes any piece; an existing one, any not already its own.
-        if k and (target_name is None or blobs[k - 1]["region"] != target_name):
-            picked.add(k)
-    if not picked:
-        return current, False
-
-    moved = np.isin(labels, list(picked))
-    losers = {blobs[k - 1]["region"] for k in picked} - {None}
+    if stroke is not None:
+        moved, losers = _painted(output_dir, current, target_name, stroke)
+        if moved is None:
+            return current, False
+    else:
+        if not points:
+            raise ValueError("assign needs at least one point")
+        labels, blobs = region_blobs(output_dir)
+        h, w = labels.shape
+        picked = set()
+        for x, y in points:
+            x, y = int(x), int(y)
+            if not (0 <= x < w and 0 <= y < h):
+                raise ValueError(f"point ({x}, {y}) is off the {w}x{h} canvas")
+            k = int(labels[y, x])
+            # A new region takes any piece; an existing one, any not already its own.
+            if k and (target_name is None or blobs[k - 1]["region"] != target_name):
+                picked.add(k)
+        if not picked:
+            return current, False
+        moved = np.isin(labels, list(picked))
+        losers = {blobs[k - 1]["region"] for k in picked} - {None}
     surface_img = None
     if surface is not None:
         surface_img = cv2.imread(str(surface), cv2.IMREAD_COLOR)

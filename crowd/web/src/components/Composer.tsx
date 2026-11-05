@@ -126,7 +126,13 @@ export function Composer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: text, images, nickname: name }),
       });
-      const body = (await res.json()) as { id?: string; error?: string; code?: string; retry_after_s?: number };
+      // A gateway error page isn't JSON: read it as no body, so the person gets the plain "send it again".
+      const body = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        error?: string;
+        code?: string;
+        retry_after_s?: number;
+      };
       if (body.code === "name_taken") {
         saveLocalDraft(slug, text);
         onNameTaken(body.error ?? "Someone here already goes by that name. Pick another one.");
@@ -145,7 +151,12 @@ export function Composer({
       setText("");
       collapse();
     } catch (err) {
-      setError((err as Error).message.replace(/^Vercel Blob:\s*/, ""));
+      // fetch's own network failure is a bare TypeError ("Load failed" on Safari): say what it means instead.
+      setError(
+        err instanceof TypeError
+          ? "No connection. Send it again."
+          : (err as Error).message.replace(/^Vercel Blob:\s*/, ""),
+      );
     } finally {
       setProgress(null);
     }

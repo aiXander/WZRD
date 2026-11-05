@@ -2,6 +2,8 @@
 
 import asyncio
 
+from conftest import until
+
 from crowd_conductor.dispatcher import MakerResult
 
 
@@ -78,3 +80,23 @@ async def test_the_long_poll_returns_when_a_job_appears(rig):
     await rig.c.ledger.poll_once(wait=5.0)
     assert rig.c.ledger.version != version
     assert rig.c.store.idea_usd("a") == 1.0
+
+
+async def test_the_ledger_outlives_an_unexpected_error(rig, monkeypatch):
+    """A dead Ledger would stop every per-piece and night budget for the rest of the night."""
+    calls = []
+
+    async def flaky(wait=0.0):
+        calls.append(wait)
+        if len(calls) == 1:
+            raise RuntimeError("odd job row")
+        await asyncio.sleep(0.01)  # the real one waits on the hub's long poll
+
+    monkeypatch.setattr(rig.c.ledger, "poll_once", flaky)
+    task = asyncio.create_task(rig.c.ledger.run())
+    try:
+        await until(lambda: len(calls) >= 2)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert any(e["kind"] == "ledger_error" for e in rig.c.events.recent)

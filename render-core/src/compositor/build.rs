@@ -1,0 +1,578 @@
+//! Building a plan: scene → run order → one pass per resolved region, with its
+//! image, memory, slots and bake wired up ([`PassPlan::build`]).
+
+use super::*;
+
+pub(super) fn run_order(scene: &SceneFile) -> Vec<RunLayer> {
+    let mut out = Vec::new();
+    for layer in &scene.layers {
+        for (k, stage) in layer.stages.iter().enumerate() {
+            out.push(RunLayer {
+                spec: layer.stage_as_layer(stage),
+                feeds: Some(layer.stages.get(k + 1).map_or(&layer.id, |next| &next.id).clone()),
+                fed: k > 0,
+            });
+        }
+        out.push(RunLayer { spec: layer.clone(), feeds: None, fed: !layer.stages.is_empty() });
+    }
+    out
+}
+
+impl PassPlan {
+    /// Build a fresh plan. `gpu` is `&mut` because new user-authored effects
+    /// trigger pipeline compilation into the cache.
+    ///
+    /// On error the caller keeps the previous plan rendering (§3.6
+    /// swap-on-success); see `main.rs::rebuild_plan`.
+    ///
+    /// `scene_dir` resolves the relative clip paths of C5 `image` params;
+    /// `carry` says what the plan inherits from its predecessor (clip
+    /// streams + playhead continuity — see [`Carry`]).
+    pub fn build(
+        gpu: &mut GpuContext,
+        pack: &LoadedPack,
+        scene: &SceneFile,
+        registry: &EffectRegistry,
+        scene_dir: &Path,
+        carry: Carry<'_>,
+    ) -> Result<Self> {
+        Self::build_inner(gpu, pack, scene, registry, scene_dir, carry, None)
+    }
+
+    /// A [`Carry::Fresh`] build whose images [`fresh_image_jobs`] listed and the
+    /// caller has opened already, in the same order.
+    pub fn build_opened(
+        gpu: &mut GpuContext,
+        pack: &LoadedPack,
+        scene: &SceneFile,
+        registry: &EffectRegistry,
+        scene_dir: &Path,
+        opened: Vec<(usize, Result<ImageSource>)>,
+    ) -> Result<Self> {
+        Self::build_inner(gpu, pack, scene, registry, scene_dir, Carry::Fresh, Some(opened))
+    }
+
+    fn build_inner(
+        gpu: &mut GpuContext,
+        pack: &LoadedPack,
+        scene: &SceneFile,
+        registry: &EffectRegistry,
+        scene_dir: &Path,
+        carry: Carry<'_>,
+        opened: Option<Vec<(usize, Result<ImageSource>)>>,
+    ) -> Result<Self> {
+        let clock_sec = carry.plan().map_or(0.0, |p| p.clock_sec);
+        // Before any bind group exists: they capture the surface textures' views.
+        // A changed photo or depth map re-bakes (inline here, on a worker in `Core`).
+        gpu.ensure_surface_bundle(pack);
+        let mut sdf_shapes: Vec<Vec<u32>> = Vec::new();
+        let mut passes: Vec<LayerPass> = Vec::new();
+        let mut picks: Vec<PickGroup> = Vec::new();
+        let mut integrators: Vec<Integrator> = Vec::new();
+        let mut memories: Vec<LayerMemory> = Vec::new();
+        let mut slot_sets: Vec<LayerSlots> = Vec::new();
+        let mut bakes: Vec<LayerBake> = Vec::new();
+        let mut images: Vec<LayerImage> = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
+
+        // One uniform buffer for the whole plan (see `uniforms`), sized up
+        // front: slot 0 + one slot per resolved region.
+        let run = run_order(scene);
+        let mut pass_count = 0usize;
+        for entry in &run {
+            let regions = resolve_selector(&entry.spec.select, pack)?.len();
+            pass_count += if entry.feeds.is_some() { regions.min(1) } else { regions };
+        }
+        let mut uniforms = PlanUniforms::new(gpu, pass_count);
+
+        // C5 — every image this plan opens afresh, opened up front and in
+        // parallel (per layer index; the loop below takes them in order,
+        // so warnings stay deterministic).
+        let mut opened: Vec<Option<Result<ImageSource>>> = match opened {
+            None => open_new_images(gpu, scene, pack, registry, scene_dir, carry, clock_sec),
+            Some(done) => {
+                let mut slots: Vec<_> = run.iter().map(|_| None).collect();
+                for (bi, r) in done {
+                    slots[bi] = Some(r);
+                }
+                slots
+            }
+        };
+
+        let canvas = (gpu.composite_width, gpu.composite_height);
+        // What the previous run entry rendered into, for the entry it feeds.
+        let mut stage_input: Option<usize> = None;
+        for (bi, entry) in run.iter().enumerate() {
+            let layer = &entry.spec;
+            let def = resolve_effect_def(layer, registry)?;
+            let (pipeline_key, effect_id) = ensure_pipeline(gpu, &def)?;
+            let bounds = def.bounds;
+            let resolved = LayerEffect::from_params(def, &layer.params)
+                .map_err(|e| anyhow!("layer {:?}: {e:#}", layer.id))?;
+
+            let scalar_names: Vec<String> = resolved
+                .def
+                .inputs
+                .iter()
+                .filter_map(|i| match i {
+                    crate::effects::InputSlot::Scalar { name, .. } => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            // D1: this layer's integrated dials, one integrator each, shared by its passes.
+            let integrated: Vec<(usize, usize)> = resolved
+                .def
+                .inputs
+                .iter()
+                .filter(|i| matches!(i, crate::effects::InputSlot::Scalar { .. }))
+                .enumerate()
+                .filter_map(|(k, i)| match i {
+                    crate::effects::InputSlot::Scalar { name, meta, .. } => meta.integrate.map(|how| (k, name, how)),
+                    _ => None,
+                })
+                .map(|(k, name, how)| {
+                    integrators.push(Integrator::new(&layer.id, name, how, carry.plan()));
+                    (k, integrators.len() - 1)
+                })
+                .collect();
+
+            let mut slices = resolve_selector(&layer.select, pack)?;
+            let mut target_shape = slices.clone();
+            target_shape.sort_unstable();
+            target_shape.dedup();
+            // G4: `merge` on one member is a no-op — it keeps its own frame. A stage
+            // is always one surface: it renders once, over the layer's whole box.
+            let is_stage = entry.feeds.is_some();
+            let merged = ((layer.select.merge || is_stage) && slices.len() > 1).then(|| merged_surface(pack, &slices));
+            if is_stage {
+                slices.truncate(1);
+            }
+            // `canvas`: one surface, the whole frame (its stages render over all of it too).
+            let canvas_surface = layer.select.canvas.then(canvas_surface);
+            let is_canvas = layer.select.canvas && !is_stage;
+            let sibling_count = slices.len() as u32;
+
+            // C5 — open the layer's image once; every resolved region
+            // samples the same texture, each placed in its own box. A bad
+            // clip is a warning, never a plan failure. A clip the
+            // predecessor already plays keeps its position (and, on the same
+            // leg, its very stream — see `Carry`).
+            let fed_by = stage_input.take().filter(|_| entry.fed);
+            let image_param = if fed_by.is_some() { None } else { layer_image(&resolved, pack, &layer.id) };
+            // A feed's target: the `stage:` pattern one level up, shared by every
+            // reader on either leg, and always the whole canvas.
+            let feed_image = image_param.as_ref().and_then(|p| p.feed.as_ref()).map(|name| {
+                let path = PathBuf::from(format!("feed:{name}"));
+                images.push(LayerImage::fixed(&layer.id, path, gpu.feed_target(name), Some(name.clone())));
+                (images.len() - 1, ImagePlace::canvas_stretch(), ImageEncoding::Premultiplied, canvas)
+            });
+            let image = image_param.as_ref().filter(|p| p.feed.is_none()).and_then(|param| {
+                let path = scene_dir.join(&param.clip);
+                let (prev, offset_sec, raw_playhead) =
+                    image_target(carry, &layer.id, &path, param, clock_sec);
+                let source = match (carry, prev) {
+                    (Carry::Replace(_), Some(i)) => Ok(Arc::clone(&i.source)),
+                    _ => opened[bi]
+                        .take()
+                        .unwrap_or_else(|| ImageSource::open(gpu, &path, raw_playhead, param.window))
+                        .map(|s| Arc::new(Mutex::new(s))),
+                };
+                match source {
+                    Ok(source) => {
+                        let (encoding, size, duration_sec, current) = {
+                            let s = source.lock().unwrap_or_else(|e| e.into_inner());
+                            let duration_sec = s.clip_timing().map_or(0.0, |(_, _, d)| d);
+                            let playhead = param.window.map(raw_playhead, duration_sec);
+                            (s.encoding(), s.size(), duration_sec, s.is_current(playhead, 0.0, param.window))
+                        };
+                        images.push(LayerImage {
+                            layer_id: layer.id.clone(),
+                            path,
+                            source,
+                            rate: param.rate,
+                            offset_sec,
+                            window: param.window,
+                            duration_sec,
+                            step_sec: prev.map_or(0.0, |i| i.step_sec),
+                            current,
+                            target: deck_target(&layer.select),
+                            feed: None,
+                            // A pause holds across any rebuild or TAKE (the same
+                            // file on the same layer); `raw_playhead` is its frame.
+                            paused: prev.and_then(|i| i.paused).map(|_| raw_playhead),
+                            seeking: false,
+                        });
+                        Some((images.len() - 1, param.place, encoding, size))
+                    }
+                    Err(e) => {
+                        warnings.push(format!(
+                            "layer {:?}: image {:?} not loaded, layer draws nothing: {e:#}",
+                            layer.id, param.clip
+                        ));
+                        None
+                    }
+                }
+            });
+            // A stage's output is a canvas-sized picture in canvas uv: it lands
+            // exactly where the stage drew it.
+            let image = match fed_by {
+                Some(i) => Some((i, ImagePlace::canvas_stretch(), ImageEncoding::Premultiplied, canvas)),
+                None => feed_image.or(image),
+            };
+            // Where a stage renders: handed on from the plan it replaces, so an edit
+            // reallocates nothing.
+            let stage_output = entry.feeds.as_ref().map(|reader| {
+                let path = PathBuf::from(format!("stage:{}", layer.id));
+                let prev = match carry {
+                    Carry::Replace(p) => p
+                        .images
+                        .iter()
+                        .find(|i| i.layer_id == *reader && i.path == path && i.source().size() == canvas),
+                    _ => None,
+                };
+                let source = prev.map_or_else(
+                    || Arc::new(Mutex::new(ImageSource::stage_output(gpu))),
+                    |i| Arc::clone(&i.source),
+                );
+                images.push(LayerImage::fixed(reader, path, source, None));
+                images.len() - 1
+            });
+            stage_input = stage_output;
+
+            // §5.2 pick — one group per picked layer. Members start
+            // inactive; the first tick() runs the initial pick.
+            let pick_group = match layer.select.pick.as_ref().filter(|_| !is_stage) {
+                Some(pick) => {
+                    let rate = match pick.mode {
+                        PickMode::RandomEach => {
+                            // rate presence is enforced at scene parse.
+                            let raw = pick.rate.as_ref().ok_or_else(|| {
+                                anyhow!("layer {:?}: pick.rate missing", layer.id)
+                            })?;
+                            Some(PickRate::parse(raw).map_err(|e| {
+                                anyhow!("layer {:?}: {e:#}", layer.id)
+                            })?)
+                        }
+                        PickMode::RandomStatic => None,
+                    };
+                    picks.push(PickGroup {
+                        layer_id: layer.id.clone(),
+                        pick_seed: fnv1a(&layer.id),
+                        rate,
+                        pass_indices: Vec::new(),
+                        last_cycle: None,
+                    });
+                    Some(picks.len() - 1)
+                }
+                None => None,
+            };
+
+            // K4: the layer's memory covers the union of its regions' boxes (a canvas,
+            // merged layer or stage: its one surface's), a texel wider each way.
+            let surface_box = |slice: u32| canvas_surface.or(merged).map_or_else(|| pack.geoms[slice as usize].region_box_uv(), |(_, b)| b);
+            let union = slices.iter().map(|&s| surface_box(s)).fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |a, b| {
+                [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+            });
+            let memory_index = if resolved.def.memory {
+                let shape = resolved.def.memory_shape;
+                memory::memory_rect(union, canvas, shape.divisor()).map(|rect| {
+                    let mut lm = LayerMemory {
+                        layer_id: layer.id.clone(),
+                        effect: resolved.def.name.clone(),
+                        shape,
+                        rect,
+                        canvas,
+                        box_uv: memory::rect_uv(rect, canvas),
+                        memory: None,
+                        bound_front: 0,
+                        drawn: false,
+                        run: false,
+                        age: 0,
+                    };
+                    // Only the same leg's rebuild hands a memory on (K9, K10).
+                    if let Carry::Replace(prev) = carry {
+                        if let Some(old) = prev.memories.iter().find(|m| m.same_memory(&lm)) {
+                            lm.memory = old.memory.clone();
+                        }
+                    }
+                    memories.push(lm);
+                    memories.len() - 1
+                })
+            } else {
+                None
+            };
+            // K12: the layer's slots, carried by the same leg's rebuild (K9, K10).
+            let slots_index = resolved.def.slots.then(|| {
+                let carried = match carry {
+                    Carry::Replace(prev) => prev
+                        .slot_sets
+                        .iter()
+                        .find(|s| s.same_slots(&layer.id, &resolved.def.name))
+                        .map(|s| Arc::clone(&s.slots)),
+                    _ => None,
+                };
+                slot_sets.push(LayerSlots {
+                    layer_id: layer.id.clone(),
+                    effect: resolved.def.name.clone(),
+                    slots: carried.unwrap_or_else(|| Arc::new(Slots::new(gpu, &layer.id))),
+                    bound_front: 0,
+                    drawn: false,
+                    run: false,
+                    tick_pass: None,
+                    age: 0,
+                });
+                slot_sets.len() - 1
+            });
+            // Slots (and a carried memory) bind once the plan is built (`rebind`).
+            let pass_textures = PassTextures::default();
+            // P1–P3: the layer's bake covers the same box, once for the whole target (its
+            // identity, its distance field), shared through the engine's bakes. The very
+            // rect of the memory (same divisor, so whole memory texels): `layer_box` is one
+            // box for `sample_feedback` and `sample_prepared` alike.
+            let bake_rect = memory::memory_rect(union, canvas, resolved.def.memory_shape.divisor());
+            let bake_index = match (resolved.def.prepare, bake_rect) {
+                (true, Some(rect)) => gpu.pipeline_cache.get(&pipeline_key).and_then(|p| p.prepare.clone()).map(|pipeline| {
+                    let identity = if let Some((identity, _)) = canvas_surface {
+                        identity
+                    } else if target_shape.len() > 1 {
+                        merged_surface(pack, &target_shape).0
+                    } else {
+                        let s = target_shape[0] as usize;
+                        RegionIdentity {
+                            region_seed: seed01(&pack.manifest.regions[s].id),
+                            region_index: 0,
+                            region_count: 1,
+                            centroid_uv: pack.geoms[s].centroid_uv,
+                            bbox_uv: pack.geoms[s].bbox_uv,
+                        }
+                    };
+                    let g: &GpuContext = gpu;
+                    let key = BakeKey {
+                        pipeline_key: pipeline_key.clone(),
+                        rect,
+                        canvas,
+                        shape: target_shape.clone(),
+                        whole_canvas: layer.select.canvas,
+                        pack: pack.pack_dir.clone(),
+                        surface: g.bake_surface_version(),
+                    };
+                    let label = format!("{} ({})", layer.id, resolved.def.name);
+                    let want = g.bakes.get_or_make(g, key.clone(), &pipeline, identity, &label);
+                    // What this layer showed before keeps drawing until `want` lands (P2).
+                    let shown = if want.is_done() {
+                        Some(Arc::clone(&want))
+                    } else {
+                        carry
+                            .plan()
+                            .and_then(|p| {
+                                p.bakes.iter().find(|b| {
+                                    b.layer_id == layer.id && b.effect == resolved.def.name && b.key.rect == rect && b.key.canvas == canvas
+                                })
+                            })
+                            .and_then(|b| b.shown.clone())
+                    };
+                    if !sdf_shapes.contains(&target_shape) {
+                        sdf_shapes.push(target_shape.clone());
+                    }
+                    bakes.push(LayerBake {
+                        layer_id: layer.id.clone(),
+                        effect: resolved.def.name.clone(),
+                        key,
+                        identity,
+                        label,
+                        want,
+                        shown,
+                    });
+                    bakes.len() - 1
+                }),
+                _ => None,
+            };
+
+            for (region_index, slice) in slices.iter().copied().enumerate() {
+                let z = pack.manifest.regions[slice as usize].z;
+                let geom = pack.geoms[slice as usize];
+                let (identity, region_box) = canvas_surface.or(merged).unwrap_or_else(|| {
+                    let identity = RegionIdentity {
+                        region_seed: seed01(&pack.manifest.regions[slice as usize].id),
+                        region_index: region_index as u32,
+                        region_count: sibling_count,
+                        centroid_uv: geom.centroid_uv,
+                        bbox_uv: geom.bbox_uv,
+                    };
+                    (identity, geom.region_box_uv())
+                });
+                let scissor = match bounds {
+                    _ if is_canvas => None,
+                    _ if is_stage => Some(box_scissor(region_box, canvas)),
+                    Bounds::Region => Some(region_scissor(
+                        geom.support_uv,
+                        (pack.atlas_width, pack.atlas_height),
+                        canvas,
+                    )),
+                    Bounds::Canvas => None,
+                };
+                let pass_image = image.map(|(i, place, encoding, size)| {
+                    (i, image_box(place, region_box, identity.bbox_uv, size, canvas), encoding)
+                });
+                let group = layer.select.group.clone();
+                // A stage's mask is the one-slice white one, and so is a canvas layer's.
+                let draw_slice = if is_stage || is_canvas { 0 } else { pack.feather.draw_slice(group.as_deref(), slice) };
+                let mut initial = LayerParamsGpu::build(
+                    draw_slice,
+                    effect_id,
+                    &identity,
+                    &vec![0.0; resolved.scalars.len()],
+                    &resolved.colors,
+                );
+                if let Some((i, b, enc)) = pass_image {
+                    if images[i].current {
+                        initial = initial.with_image(b, enc);
+                    }
+                }
+                let slot = passes.len() + 1;
+                uniforms.write(slot, bytemuck::bytes_of(&initial));
+                let source = image.map(|(i, ..)| images[i].source());
+                let binding = PassBinding { layer_id: &layer.id, slot, stage: is_stage, canvas: is_canvas, slice: draw_slice };
+                let bind_group = uniforms.bind_group(gpu, binding, source.as_ref().map(|s| s.view()), None, pass_textures);
+                drop(source);
+                let sdf_shape = if is_stage || is_canvas || merged.is_some() { target_shape.clone() } else { vec![slice] };
+                let update_scissor = memory_index.map_or([0; 4], |m| {
+                    let draw = if is_canvas { [0, 0, canvas.0, canvas.1] } else { box_scissor(region_box, canvas) };
+                    memory::scissor_in(memories[m].rect, draw, memories[m].shape.divisor())
+                });
+                if !sdf_shapes.contains(&sdf_shape) {
+                    sdf_shapes.push(sdf_shape.clone());
+                }
+
+                passes.push(LayerPass {
+                    layer_id: layer.id.clone(),
+                    pipeline_key: pipeline_key.clone(),
+                    effect_id,
+                    slice: draw_slice,
+                    region_slice: slice,
+                    group,
+                    canvas: is_canvas,
+                    // Calibration over everything, so it isn't hidden under a region.
+                    z: if is_stage { i32::MIN } else if is_canvas { i32::MAX } else { z },
+                    scalars: resolved.scalars.clone(),
+                    scalar_names: scalar_names.clone(),
+                    integrated: integrated.clone(),
+                    colors: resolved.colors.clone(),
+                    sibling_count,
+                    identity,
+                    pick_group,
+                    // Picked passes start dark until the first tick() picks.
+                    active: pick_group.is_none(),
+                    stage: stage_output,
+                    opacity: 1.0,
+                    wall: 0.0,
+                    image: pass_image,
+                    fade: None,
+                    sdf_shape,
+                    scissor,
+                    memory: memory_index,
+                    update_scissor,
+                    bake: bake_index,
+                    memory_read: None,
+                    slots: slots_index,
+                    slots_alt: None,
+                    slot,
+                    bind_group,
+                });
+            }
+        }
+
+        // Stable z-order; layer order breaks ties.
+        passes.sort_by_key(|p| p.z);
+
+        // Pick groups address passes by post-sort index. The stable sort
+        // keeps member order deterministic, which the pick hash relies on.
+        for (i, pass) in passes.iter().enumerate() {
+            if let Some(g) = pass.pick_group {
+                picks[g].pass_indices.push(i);
+            }
+        }
+
+        // Build-time upload of every slot's initial contents (one staging
+        // buffer); per-frame ticks then rewrite only what draws.
+        uniforms.upload(gpu);
+        gpu.request_region_sdf(pack, sdf_shapes);
+        let drawn = vec![false; images.len()];
+        let clip_follows = plan_follows(&passes, &images, pack, &mut warnings);
+        let mut plan = Self {
+            layer_passes: passes,
+            integrators,
+            memories,
+            slot_sets,
+            bakes,
+            dt: 0.0,
+            diagnose_memory: carry.plan().is_some_and(|p| p.diagnose_memory),
+            picks,
+            clear_color: wgpu::Color::BLACK,
+            images,
+            warnings,
+            clock_sec,
+            time_origin_sec: 0.0,
+            held_until: None,
+            clips_ready: true,
+            draws_clips: false,
+            uniforms_fresh: false,
+            clip_follows,
+            fades: Vec::new(),
+            retiring: Vec::new(),
+            leaving: None,
+            scene: scene.clone(),
+            stages_only: false,
+            drawn,
+            uniforms,
+        };
+        // A carried memory binds from the start (a new one on its first draw), and so
+        // do the slots (made with the plan or carried).
+        for m in 0..plan.memories.len() {
+            if let Some(mem) = plan.memories[m].memory.clone() {
+                plan.memories[m].bound_front = memory::lock(&mem).front;
+            }
+        }
+        for ls in &mut plan.slot_sets {
+            ls.bound_front = ls.slots.state().front;
+        }
+        for k in 0..plan.layer_passes.len() {
+            let pass = &plan.layer_passes[k];
+            if pass.slots.is_some() || pass.memory.is_some_and(|m| plan.memories[m].memory.is_some()) {
+                plan.rebind(gpu, k);
+            }
+        }
+        // So does a bake that has landed (or the one carried while it re-bakes).
+        for b in 0..plan.bakes.len() {
+            if plan.bakes[b].shown.is_some() {
+                plan.rebind_bake(gpu, b);
+            }
+        }
+        Ok(plan)
+    }
+}
+
+/// Make sure the pipeline for this effect is compiled. Returns the cache
+/// key + effect_id the pass should set in its uniform.
+fn ensure_pipeline(gpu: &mut GpuContext, def: &EffectDef) -> Result<(String, u32)> {
+    match &def.kind {
+        EffectKind::BuiltIn { effect_id } => {
+            Ok((BUILTIN_PIPELINE_KEY.to_string(), *effect_id))
+        }
+        EffectKind::User {
+            pipeline_key,
+            wgsl,
+            source_path: _,
+        } => {
+            if !gpu.pipeline_cache.contains_key(pipeline_key) {
+                gpu.upsert_user_pipeline(pipeline_key, wgsl)
+                    .map_err(|e| anyhow!("compiling effect {:?}: {e:#}", def.name))?;
+                log::info!("compiled user effect pipeline {:?}", pipeline_key);
+            }
+            // effect_id is irrelevant for user shaders — the user effect()
+            // function has its own behaviour. We still pass 0 so the uniform
+            // has a defined value.
+            Ok((pipeline_key.clone(), 0))
+        }
+    }
+}

@@ -355,7 +355,9 @@ class RealMaker:
             except BadInit as exc:
                 await stop_process(proc)
                 return self._red(f"A Maker started wrong and was killed: {exc}", job)
-            except asyncio.CancelledError:
+            except BaseException:
+                # Cancelled (stop, time limit, budget), or our own side broke mid-stream (a line over LINE_LIMIT, a
+                # full disk): either way the run is over, so the process must not outlive it and keep rendering.
                 await stop_process(proc)
                 raise
         finally:

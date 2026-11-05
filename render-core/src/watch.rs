@@ -23,7 +23,6 @@ pub enum ChangeKind {
 }
 
 pub struct SceneWatcher {
-    #[allow(dead_code)]
     watcher: RecommendedWatcher,
     rx: Receiver<notify::Result<Event>>,
     scene_target: PathBuf,

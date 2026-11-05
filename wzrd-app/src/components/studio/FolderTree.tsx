@@ -150,7 +150,7 @@ function LibrarySearch({ roots, children }: { roots: Root[]; children: React.Rea
             aria-label="Clear search"
             title="Clear (Esc)"
             onClick={() => setQuery('')}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 px-0.5 text-[11px] leading-none text-fg3 hover:text-fg1"
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 px-0.5 text-[11px] leading-none text-fg3 hover:text-fg"
           >
             ×
           </button>

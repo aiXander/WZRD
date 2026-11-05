@@ -1,9 +1,8 @@
 // Read-side helpers over the design scene + pack: parse once, name things in
 // surface-language, resolve selectors, read effect descriptors.
 
-import { useMemo } from 'react';
 import type { PackInfo, Region } from '../api/ipc';
-import { useStore, type EffectInput } from './store';
+import type { EffectInput } from './store';
 
 export type Layer = {
   id: string;
@@ -65,9 +64,34 @@ export function parseScene(json: string): Scene | null {
   }
 }
 
-export function useScene(): Scene | null {
-  const json = useStore((s) => s.sceneJson);
-  return useMemo(() => parseScene(json), [json]);
+/** A layer as the views that draw a scene's structure see it (rows, chips, the
+ *  map, the inspector header): params cut down to the bound clips and feeds, so a
+ *  dial moving doesn't change it. Never read a dial value from one. */
+function structureOf<T extends Layer | Stage>(l: T): T {
+  const out: any = { ...l };
+  if (l.params) out.params = Object.fromEntries(Object.entries(l.params).filter(([, v]) => imageIsBound(v)));
+  if (Array.isArray((l as Layer).stages)) out.stages = (l as Layer).stages!.map(structureOf);
+  return out;
+}
+
+/** A store selector over one leg's scene text: its layers' structure, the same
+ *  array back while only dial values change, so a dial drag doesn't re-render
+ *  what subscribes through it. Each instance remembers one scene: one per leg. */
+export function layerStructure(): (json: string) => Layer[] {
+  let lastJson: string | null = null;
+  let lastKey = '';
+  let last: Layer[] = [];
+  return (json) => {
+    if (json === lastJson) return last;
+    lastJson = json;
+    const next = (parseScene(json)?.layers ?? []).map(structureOf);
+    const key = JSON.stringify(next);
+    if (key !== lastKey) {
+      lastKey = key;
+      last = next;
+    }
+    return last;
+  };
 }
 
 /** Stable key-sorted serialization, for "is design == live?" checks. */
@@ -103,6 +127,26 @@ export function inputsFor(effect: any, catalog: Record<string, { inputs: EffectI
   if (typeof effect === 'string') return catalog[effect]?.inputs ?? [];
   return [];
 }
+
+/** A colour param as `#rrggbb`: from hex (3 or 6 digits) or a linear 0..1 triple. */
+export function toHex(v: any): string {
+  if (typeof v === 'string') {
+    const raw = v.startsWith('#') ? v.slice(1) : v;
+    if (raw.length === 3) return '#' + raw.split('').map((c) => c + c).join('');
+    return '#' + raw.slice(0, 6).padEnd(6, '0');
+  }
+  if (Array.isArray(v)) {
+    const c = (x: number) =>
+      Math.round(Math.min(1, Math.max(0, x ?? 0)) * 255)
+        .toString(16)
+        .padStart(2, '0');
+    return `#${c(v[0])}${c(v[1])}${c(v[2])}`;
+  }
+  return '#ffffff';
+}
+
+/** The built-in "no effect" every layer can fall back to: the clip as is. */
+export const PLAIN_CLIP = 'videoClip';
 
 /** One stable hue per region index — the region's colour everywhere. */
 export function hueForIndex(i: number): number {

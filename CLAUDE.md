@@ -32,7 +32,7 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 | `mcp-server.md` | touching `wzrd_mcp/` or its skills: registration stack, skills + job map, the hub, media library + render records, projects + locked canvas, named assets + conditioning maps, recipes, prompt templates, trash, how to add a tool or skill. |
 | `textureflow.md` | the `texture_flow` tool, a TextureFlow arg, the render queue (`tf_queue.py`, `/api/tf/*`), the Modal/local backend switch, swapping the Modal app. |
 | `hosted-models.md` | touching `google_tools.py` / `fal_tools.py` / `pika_tools.py`, swapping a model, re-running a shootout. |
-| `wall-model.md` | subtraction, the projection simulator, the wall physics (`wall_model.wgsl`), or a prediction that disagrees with the real wall. |
+| `wall-model.md` | subtraction, the projection simulator, the wall physics (`wall_model.wgsl`) and its inverse (the **Wall correction** master), or a prediction that disagrees with the real wall. |
 | `effects-library.md` | writing or changing a clip effect or generator: catalog, authoring conventions, looking (`view_media`) vs the numeric `fx_still` / `fx_video` / `fx_gate` gates. |
 | `crowd.md` | touching `crowd/`. |
 | `user_design_spec.md` | a product trade-off: the north star every engine choice answers to. |

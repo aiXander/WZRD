@@ -13,18 +13,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { needsClip as effectNeedsClip, prettify } from '../state/scene';
 import { useStore, type CostBand } from '../state/store';
 import {
-  createGroup,
+  createEffectGroup,
   deleteEffect,
-  deleteGroup,
+  deleteEffectGroup,
   displayName,
   groupOf,
   layerFor,
   makeSettingsDefault,
   moveEffect,
-  moveGroup,
+  moveEffectGroup,
   renameEffect,
-  renameGroup,
-  toggleGroup,
+  renameEffectGroup,
+  toggleEffectGroup,
   updateThumbnail,
   useEffectLibrary,
   refreshCosts,
@@ -32,7 +32,7 @@ import {
 import { searchEffects } from '../state/effectSearch';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
-import { Btn } from '../ui/primitives';
+import { Btn, RenameField } from '../ui/primitives';
 
 type Section = { id: string; name: string; effects: string[]; collapsed: boolean; fixed: boolean; accent?: boolean };
 type Menu = { x: number; y: number; items: MenuItem[] };
@@ -107,7 +107,7 @@ export function EffectPicker({ current, onPick, kind = 'effects' }: { current: s
 
   function newGroupWith(name?: string) {
     setQuery(''); // the new group's name field lives in the sections view
-    const id = createGroup();
+    const id = createEffectGroup();
     if (name) moveEffect(name, id);
     setRenamingGroup(id);
   }
@@ -161,7 +161,7 @@ export function EffectPicker({ current, onPick, kind = 'effects' }: { current: s
           label: 'Delete group',
           danger: true,
           title: 'Its shaders move back to New',
-          onClick: () => deleteGroup(s.id),
+          onClick: () => deleteEffectGroup(s.id),
         },
       ],
     });
@@ -226,7 +226,7 @@ export function EffectPicker({ current, onPick, kind = 'effects' }: { current: s
               aria-label="Clear search"
               title="Clear (Esc)"
               onClick={() => setQuery('')}
-              className="absolute right-1 top-1/2 -translate-y-1/2 px-0.5 text-[11px] leading-none text-fg3 hover:text-fg1"
+              className="absolute right-1 top-1/2 -translate-y-1/2 px-0.5 text-[11px] leading-none text-fg3 hover:text-fg"
             >
               ×
             </button>
@@ -252,20 +252,20 @@ export function EffectPicker({ current, onPick, kind = 'effects' }: { current: s
               if (s.fixed || renamingGroup === s.id) return;
               startPathDrag(e, () => ({ paths: [EFFECT_GROUP_DRAG + s.id], thumb: null, label: s.name }));
             }}
-            onClick={() => renamingGroup !== s.id && toggleGroup(s.id)}
+            onClick={() => renamingGroup !== s.id && toggleEffectGroup(s.id)}
             onContextMenu={(e) => headerMenu(e, s)}
             onDoubleClick={() => !s.fixed && setRenamingGroup(s.id)}
             title={s.fixed ? undefined : 'Click to fold · drag to reorder · double-click or right-click to rename'}
           >
             <span className="w-3 text-[9px] text-fg3">{s.collapsed ? '▶' : '▼'}</span>
             {renamingGroup === s.id ? (
-              <RenameInput
+              <RenameField
                 value={s.name}
                 onDone={(v) => {
-                  if (v) renameGroup(s.id, v);
+                  if (v) renameEffectGroup(s.id, v);
                   setRenamingGroup(null);
                 }}
-                className="text-[11px] font-semibold"
+                className="w-full text-[11px] font-semibold"
               />
             ) : (
               <span className={'text-[11px] font-semibold truncate ' + (s.accent ? 'text-design' : 'text-fg2')}>{s.name}</span>
@@ -344,7 +344,7 @@ function SectionDrop({ section, groupOrder, children }: { section: Section; grou
       setMark(null);
       if (isGroup(paths[0])) {
         const next = below(at.y) ? groupOrder[groupOrder.indexOf(section.id) + 1] ?? null : section.id;
-        moveGroup(paths[0].slice(EFFECT_GROUP_DRAG.length), next);
+        moveEffectGroup(paths[0].slice(EFFECT_GROUP_DRAG.length), next);
         return;
       }
       // Fixed sections are sorted by name, and a folded one shows no cards to aim at.
@@ -431,7 +431,7 @@ function EffectCard({
       )}
       <div className="flex min-w-0 flex-1 flex-col justify-center">
         {renaming ? (
-          <RenameInput value={displayName(name)} onDone={onRenamed} className="text-[12px] font-medium" />
+          <RenameField value={displayName(name)} onDone={onRenamed} className="w-full text-[12px] font-medium" />
         ) : (
           <span className="flex items-center gap-1 min-w-0">
             <CostDot band={costBand} ms={costMs} />
@@ -462,30 +462,4 @@ function CostDot({ band, ms }: { band?: CostBand; ms?: number }) {
   const cue = COST_CUES[band];
   const cost = ms == null ? '' : `: about ${ms.toFixed(1)} ms per frame at full canvas with dials at max`;
   return <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${cue.dot}`} title={`${cue.word} on the GPU${cost}`} />;
-}
-
-/** Autofocused one-shot name field: Enter/blur commits, Esc cancels (null). */
-function RenameInput({ value, onDone, className = '' }: { value: string; onDone: (v: string | null) => void; className?: string }) {
-  const [done, setDone] = useState(false);
-  const finish = (v: string | null) => {
-    if (done) return;
-    setDone(true);
-    onDone(v && v.trim() && v.trim() !== value ? v.trim() : null);
-  };
-  return (
-    <input
-      autoFocus
-      defaultValue={value}
-      spellCheck={false}
-      onFocus={(e) => e.currentTarget.select()}
-      onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => {
-        e.stopPropagation();
-        if (e.key === 'Enter') finish(e.currentTarget.value);
-        if (e.key === 'Escape') finish(null);
-      }}
-      onBlur={(e) => finish(e.currentTarget.value)}
-      className={'min-w-0 w-full bg-panel border border-line2 rounded px-1 outline-none ' + className}
-    />
-  );
 }

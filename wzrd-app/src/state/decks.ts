@@ -100,6 +100,9 @@ export const useDecks = create<DecksState>(() => ({
   anchor: null,
 }));
 
+/** A fresh generator slot identity. */
+const newGeneratorPath = () => generatorPath(crypto.randomUUID().slice(0, 8));
+
 type ReadReply = { doc: DecksDoc; mtime_ms: number | null; missing: string[] };
 
 const toast = (t: string, tone: 'info' | 'warn' | 'bad' | 'ok' = 'info') => useStore.getState().toast(t, tone);
@@ -207,6 +210,11 @@ export function activeDeck(doc: DecksDoc | null): Deck | null {
   return doc?.decks.find((d) => d.name === doc.active) ?? doc?.decks[0] ?? null;
 }
 
+/** Every filled slot of one deck, row by row. */
+const slotsOf = (deck: Deck) => Object.values(deck.rows).flat().filter((s): s is NonNullable<Slot> => s != null);
+/** Every filled slot in every deck of the show. */
+const allSlots = (doc: DecksDoc | null) => (doc?.decks ?? []).flatMap(slotsOf);
+
 // ---------- generators ----------
 
 let mirrorTimer = 0;
@@ -223,7 +231,7 @@ function mirrorGenerators(sceneJson: string) {
       const same = slot.generator === b.effect && JSON.stringify(slot.params ?? {}) === JSON.stringify(b.params ?? {});
       return same ? null : b;
     };
-    const slots = (d: DecksDoc) => d.decks.flatMap((deck) => Object.values(deck.rows).flat()).filter((s) => s?.generator != null) as NonNullable<Slot>[];
+    const slots = (d: DecksDoc) => allSlots(d).filter((s) => s.generator != null);
     const doc = useDecks.getState().doc;
     if (!doc || !slots(doc).some(behind)) return;
     void editDecks((d) => {
@@ -239,7 +247,7 @@ function mirrorGenerators(sceneJson: string) {
 
 /** A new generator slot for `effect` on `row`, at the effect's defaults. */
 export async function addGenerator(effect: string, row: string, at?: number) {
-  const slot = { path: generatorPath(crypto.randomUUID().slice(0, 8)), id: null, fp: null, generator: effect, params: {} };
+  const slot = { path: newGeneratorPath(), id: null, fp: null, generator: effect, params: {} };
   const saved = await editDecks((d) => {
     const deck = activeDeck(d);
     if (deck) putSlot(deck.rows, row, slot, at);
@@ -257,8 +265,7 @@ export async function playGenerator(effect: string, row: string) {
 
 /** How many slots in this show's decks run `effect`. */
 export function generatorSlotCount(effect: string): number {
-  const doc = useDecks.getState().doc;
-  return (doc?.decks ?? []).flatMap((deck) => Object.values(deck.rows).flat()).filter((s) => s?.generator === effect).length;
+  return allSlots(useDecks.getState().doc).filter((s) => s.generator === effect).length;
 }
 
 /** Another slot with the same shader and dials: two looks of one generator. */
@@ -268,7 +275,7 @@ export function duplicateGenerator(path: string) {
     const hit = deck && findSlot(deck, path);
     if (!deck || !hit) return;
     const { generator, params } = hit.slot;
-    putSlot(deck.rows, hit.row, { path: generatorPath(crypto.randomUUID().slice(0, 8)), id: null, fp: null, generator, params: structuredClone(params ?? {}) });
+    putSlot(deck.rows, hit.row, { path: newGeneratorPath(), id: null, fp: null, generator, params: structuredClone(params ?? {}) });
   });
 }
 
@@ -333,7 +340,7 @@ export function moveDeck(name: string, to: number) {
 
 /** The row a render goes in: the region or group it was made for, if this
  *  show's pack has it. */
-export function rowFor(target: string | null | undefined): string {
+function rowFor(target: string | null | undefined): string {
   return target && targetExists(useStore.getState().pack, target) ? target : UNASSIGNED;
 }
 
@@ -397,13 +404,8 @@ export async function importFiles(paths: string[], row?: string, at?: number): P
     toast(skipped.length === 1 ? `${name(skipped[0].source)}: ${why}` : `Nothing imported — ${why}`, 'warn');
     return false;
   }
-  let slots: Slot[];
-  try {
-    slots = await call<Slot[]>('deck_slots', { paths: good.map((e) => e.clip) });
-  } catch (e) {
-    toast(`Add to deck failed: ${e}`, 'bad');
-    return false;
-  }
+  const slots = await slotsFor(good.map((e) => e.clip!));
+  if (!slots) return false;
   let moved = 0;
   const ok = await editDecks((d) => {
     moved = 0; // a retry after a concurrent write runs this again
@@ -445,6 +447,16 @@ export async function importFiles(paths: string[], row?: string, at?: number): P
 
 const name = (p: string) => p.split('/').pop() ?? p;
 
+/** The shell's slot (render id + fingerprint) for each file; null + a toast on failure. */
+async function slotsFor(paths: string[]): Promise<Slot[] | null> {
+  try {
+    return await call<Slot[]>('deck_slots', { paths });
+  } catch (e) {
+    toast(`Add to deck failed: ${e}`, 'bad');
+    return null;
+  }
+}
+
 /** Pull a slot out of the deck by path, leaving an empty slot behind. */
 function takeSlot(deck: Deck, path: string): NonNullable<Slot> | null {
   let found: Slot = null;
@@ -474,19 +486,14 @@ export async function addToDeck(
 ): Promise<boolean> {
   if (!items.length) return false;
   if (items.some((i) => i.kind === 'video' && !i.playable)) return importFiles(items.map((i) => i.path), row, at);
-  let slots: Slot[];
-  try {
-    slots = await call<Slot[]>('deck_slots', { paths: items.map((i) => i.path) });
-  } catch (e) {
-    toast(`Add to deck failed: ${e}`, 'bad');
-    return false;
-  }
+  const slots = await slotsFor(items.map((i) => i.path));
+  if (!slots) return false;
   const ok = await editDecks((d) => {
     const deck = activeDeck(d);
     if (!deck) return;
     slots.forEach((s, i) => {
       const r = row ?? rowFor(items[i].region);
-      const already = Object.values(deck.rows).some((ss) => ss.some((x) => x?.path === s?.path));
+      const already = slotsOf(deck).some((x) => x.path === s?.path);
       if (!already) putSlot(deck.rows, r, s, at != null ? at + i : undefined);
     });
   });
@@ -500,23 +507,18 @@ let filling = false;
 async function fillLanded() {
   const { doc, missing } = useDecks.getState();
   if (filling || !doc) return;
-  const bare = new Set<string>();
-  for (const d of doc.decks) {
-    for (const s of Object.values(d.rows).flat()) if (s && !s.generator && !s.fp && !missing.has(s.path)) bare.add(s.path);
-  }
+  const bare = new Set(allSlots(doc).filter((s) => !s.generator && !s.fp && !missing.has(s.path)).map((s) => s.path));
   if (!bare.size) return;
   filling = true;
   try {
     const fresh = await call<Slot[]>('deck_slots', { paths: [...bare] });
     const byPath = new Map(fresh.filter(Boolean).map((s) => [s!.path, s!]));
     await editDecks((d) => {
-      for (const deck of d.decks) {
-        for (const slot of Object.values(deck.rows).flat()) {
-          const f = slot && byPath.get(slot.path);
-          if (slot && f) {
-            slot.id = f.id;
-            slot.fp = f.fp;
-          }
+      for (const slot of allSlots(d)) {
+        const f = byPath.get(slot.path);
+        if (f) {
+          slot.id = f.id;
+          slot.fp = f.fp;
         }
       }
     });
@@ -629,10 +631,10 @@ async function swapSlots(from: string, to: string, original: string | null) {
   const [fresh] = await call<Slot[]>('deck_slots', { paths: [to] });
   const ok = await editDecks((d) => {
     for (const deck of d.decks) {
-      const slots = Object.values(deck.rows).flat();
-      if (slots.some((s) => s?.path === to)) continue;
+      const slots = slotsOf(deck);
+      if (slots.some((s) => s.path === to)) continue;
       for (const s of slots) {
-        if (s?.path !== from) continue;
+        if (s.path !== from) continue;
         s.path = to;
         s.id = fresh?.id ?? null;
         s.fp = fresh?.fp ?? null;
@@ -760,7 +762,7 @@ function restoreSlots(deckName: string, gone: { row: string; at: number; slot: N
   return editDecks((d) => {
     const deck = d.decks.find((x) => x.name === deckName);
     if (!deck) return;
-    const held = new Set(Object.values(deck.rows).flatMap((ss) => ss.map((s) => s?.path)));
+    const held = new Set(slotsOf(deck).map((s) => s.path));
     for (const g of [...gone].sort((a, b) => a.at - b.at)) {
       if (!held.has(g.slot.path)) putSlot(deck.rows, g.row, g.slot, g.at);
     }
@@ -848,7 +850,7 @@ function pastedSlots(rowOf: (row: string) => string) {
   for (const c of clipboard) {
     const slot = structuredClone(c.slot);
     if (slot.generator != null) {
-      if (!c.cut || held.has(slot.path)) slot.path = generatorPath(crypto.randomUUID().slice(0, 8));
+      if (!c.cut || held.has(slot.path)) slot.path = newGeneratorPath();
     } else if (held.has(slot.path)) {
       skipped++;
       continue;

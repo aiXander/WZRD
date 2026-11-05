@@ -15,6 +15,7 @@ import { useMemo, useState } from 'react';
 import {
   designDiffers,
   getQuantize,
+  overridesDiffer,
   pullLive,
   setCrossfade,
   setQuantize,
@@ -26,27 +27,25 @@ import { Btn, Kbd, Seg } from '../ui/primitives';
 import { Fader } from '../ui/Fader';
 import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
 
-function useTakeState() {
-  const deck = useStore((s) => s.deck);
+/** Whether the draft holds something the wall doesn't: TAKE arms on it. It parses
+ *  and canonicalises both scenes, so only TakeButton asks, and the scene half is
+ *  memoised apart from the pins: riding a fader moves only the pins. */
+function useDraftDiffers(): boolean {
   const designJson = useStore((s) => s.sceneJson);
   const liveJson = useStore((s) => s.liveSceneJson);
   const designOv = useStore((s) => s.overrides.design);
   const liveOv = useStore((s) => s.overrides.live);
   const groupsPending = useStore((s) => s.groupsPending);
-  const differs = useMemo(
-    () => groupsPending || designDiffers(designJson, liveJson, designOv, liveOv),
-    [groupsPending, designJson, liveJson, designOv, liveOv]
-  );
-  return {
-    phase: deck?.promote ?? 'idle',
-    mix: deck?.mix ?? 0,
-    differs,
-    twoLeg: deck?.two_leg ?? false,
-  };
+  const scenes = useMemo(() => designDiffers(designJson, liveJson), [designJson, liveJson]);
+  const pins = useMemo(() => overridesDiffer(designOv, liveOv), [designOv, liveOv]);
+  // No scene on a leg yet reads as nothing to take, as in designDiffers.
+  return groupsPending || scenes || (!!designJson && !!liveJson && pins);
 }
 
 function TakeButton() {
-  const { phase, mix, differs } = useTakeState();
+  const phase = useStore((s) => s.deck?.promote ?? 'idle');
+  const mix = useStore((s) => s.deck?.mix ?? 0);
+  const differs = useDraftDiffers();
   const fade = useStore((s) => s.masters?.crossfade ?? 0.5);
   const label =
     phase === 'pending' ? 'ON THE BAR…' : phase === 'ramping' ? `TAKING ${Math.round(mix * 100)}%` : 'TAKE';
@@ -84,7 +83,8 @@ function TakeButton() {
 
 export function DeckPanel() {
   const crossfade = useStore((s) => s.masters?.crossfade ?? 0.5);
-  const { phase, twoLeg } = useTakeState();
+  const phase = useStore((s) => s.deck?.promote ?? 'idle');
+  const twoLeg = useStore((s) => s.deck?.two_leg ?? false);
   const [q, setQ] = useState<Quantize>(getQuantize());
   const wall = useStore((s) => s.route === 'live');
 

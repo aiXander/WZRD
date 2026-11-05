@@ -1,0 +1,604 @@
+//! What the native preview shows (§1b): the view parameters a slot sets, the
+//! leg demand it creates, the present itself, the Studio file preview
+//! (`preview.file`), the JPEG `preview` channel capture and `preview.snapshot`.
+//! The host owns §3.1 for the preview swapchain (`set_preview_visible`).
+
+use super::*;
+
+/// Which composite a preview view samples. Wire form of [`Leg`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PreviewSource {
+    Live,
+    Design,
+}
+
+impl From<PreviewSource> for Leg {
+    fn from(s: PreviewSource) -> Self {
+        match s {
+            PreviewSource::Live => Leg::Live,
+            PreviewSource::Design => Leg::Design,
+        }
+    }
+}
+
+/// What the native preview view shows (docs/TODO/native-preview-underlay.md
+/// D3). One parameter block for every room — Perform, Prepare and Align
+/// differ only in values. Set by the host alongside the slot rect.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PreviewParams {
+    /// Which composite; `None` follows the deck toggle (`preview.setSource`).
+    /// Ignored when `program` is set.
+    pub source: Option<PreviewSource>,
+    /// The exact projector final pass: promote mix, live masters, the §2.8
+    /// warp (LUT indexed by uv) and the §3.6 test pattern.
+    pub program: bool,
+    /// Final multiply, 1.0 = off.
+    pub dim: f32,
+    /// Surface photo (`pack.json` `surface`) added under the light; 0 = off.
+    pub photo_weight: f32,
+    /// The composite itself; 0 = photo only.
+    pub light_weight: f32,
+    /// Surface shine-through, 0..1: when set, replaces `photo_weight` /
+    /// `light_weight` with the physical approximation in `final_pass.wgsl`
+    /// (`shaders/wall_model.wgsl`): 0 = pure light on a black wall, 1 = the
+    /// light reflected off the photographed wall plus the wall under room
+    /// light. Each UI view keeps its own value.
+    pub surface: Option<f32>,
+    /// How bright the room is, 0..1: from the darkened surface (0) to the pack's
+    /// bright crop (`surface_lit`, 1, shown in full at `surface` 1), without
+    /// changing how the light reflects. The mix is baked once per value into a
+    /// cached texture. No such photo = dark.
+    pub surface_lit: f32,
+    /// Studio file preview (studio plan P1): show the file opened with
+    /// `preview.file` instead of any leg — the shell's `"studio"` slot sets
+    /// it. Every other field is ignored, and neither leg renders for it.
+    pub file: bool,
+}
+
+impl Default for PreviewParams {
+    /// Perform's monitor: the deck-toggle leg, no warp, no photo.
+    fn default() -> Self {
+        Self {
+            source: None,
+            program: false,
+            dim: 1.0,
+            photo_weight: 0.0,
+            light_weight: 1.0,
+            surface: None,
+            surface_lit: 0.0,
+            file: false,
+        }
+    }
+}
+
+/// Studio file preview (P1): one media file opened outside any scene and
+/// played into the native preview while `PreviewParams::file` is set. Its
+/// own decode thread (a clip) and playhead (wall clock since open, looping);
+/// it never touches either leg. Dropping it ends the decode thread.
+pub(super) struct FilePreview {
+    pub(super) path: PathBuf,
+    pub(super) source: ImageSource,
+    pub(super) bind_group: wgpu::BindGroup,
+    pub(super) opened: Instant,
+}
+
+/// The reflectance photo as the wall model reads it: the show's region gains baked
+/// in (None without any), and the Wall correction's blurred copy of that
+/// (`wall_model::correction_photo`, weighted by the regions' union). The masks come
+/// from their files: the pack's atlas is freed once it's on the GPU.
+pub(super) fn wall_photos(
+    pack: &LoadedPack,
+    calibration: &crate::wall_model::Calibration,
+    photo: &[u8],
+    width: u32,
+    height: u32,
+) -> (Option<Vec<u8>>, (Vec<u8>, u32, u32)) {
+    let masks = read_masks(pack);
+    let baked = wall_reflectance(pack, calibration, &masks, photo, width, height);
+    let reflectance = baked.as_deref().unwrap_or(photo);
+    let (w, h) = (width as usize, height as usize);
+    let coverage = (!masks.is_empty()).then(|| {
+        let mut union = vec![0u8; w * h];
+        for (_, mask) in &masks {
+            let (mw, mh) = (mask.width() as usize, mask.height() as usize);
+            for y in 0..h {
+                let row = &mask.as_raw()[(y * mh / h) * mw..][..mw];
+                for x in 0..w {
+                    let c = &mut union[y * w + x];
+                    *c = (*c).max(row[x * mw / w]);
+                }
+            }
+        }
+        union
+    });
+    let correction = crate::wall_model::correction_photo(reflectance, width, height, coverage.as_deref());
+    (baked, correction)
+}
+
+fn read_masks(pack: &LoadedPack) -> Vec<(&crate::pack::RegionEntry, image::GrayImage)> {
+    let mut masks = Vec::with_capacity(pack.manifest.regions.len());
+    for region in &pack.manifest.regions {
+        let path = pack.pack_dir.join(&region.mask);
+        match image::open(&path) {
+            Ok(img) => masks.push((region, img.into_luma8())),
+            Err(e) => log::warn!("wall model: mask {} unreadable: {e}", path.display()),
+        }
+    }
+    masks
+}
+
+/// The photo with the show's region gains baked in; None without any.
+fn wall_reflectance(
+    pack: &LoadedPack,
+    calibration: &crate::wall_model::Calibration,
+    masks: &[(&crate::pack::RegionEntry, image::GrayImage)],
+    lit: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<Vec<u8>> {
+    if calibration.region_gain.is_empty() {
+        return None;
+    }
+    let named: Vec<_> = masks.iter().map(|(region, mask)| crate::wall_model::RegionMask {
+        id: &region.id,
+        label: pack.identity.labels.get(&region.id).map(String::as_str).or(region.label.as_deref()),
+        mask: mask.as_raw(),
+        width: mask.width() as usize,
+        height: mask.height() as usize,
+    }).collect();
+    let mut out = lit.to_vec();
+    let missing = calibration.bake_region_gain(&mut out, width, height, &named);
+    if !missing.is_empty() {
+        log::warn!("{}: region_gain names {missing:?}, not regions of this pack", crate::wall_model::CALIBRATION_FILE);
+    }
+    Some(out)
+}
+impl Core {
+    /// §5.6 — is anything consuming the design composite this frame? Both
+    /// legs tick every frame (cheap; keeps transport/pick state coherent),
+    /// but design's render passes only run on demand: every frame while the
+    /// native preview shows DESIGN or a promote is pending/ramping (both
+    /// composites must be current while the final pass lerps); and on
+    /// `jpeg_wants` frames only when the JPEG `preview` stream (~15 Hz) is
+    /// the sole consumer — rendering it every frame for a thumbnail sampled
+    /// every ~66 ms was most of a design-leg GPU frame wasted.
+    pub(super) fn design_demand(&self, jpeg_subscribed: bool) -> bool {
+        if !self.two_leg {
+            return false;
+        }
+        let Some(plan) = self.design.as_ref().and_then(|d| d.plan.as_ref()) else {
+            return false;
+        };
+        matches!(
+            self.promote,
+            PromotePhase::Pending { .. } | PromotePhase::Ramping { .. }
+        ) || (self.preview_visible
+            && !self.preview_params.program
+            && !self.preview_params.file
+            && self.preview_leg() == Leg::Design
+            // Only the preview consumes it, so it renders at the preview's
+            // rate; a clip leg stays per-frame for its decoders' prefetch.
+            && (self.preview_due || plan.draws_clips()))
+            || self.jpeg_wants(jpeg_subscribed, plan)
+    }
+
+    /// Occluded path only — is anything consuming the **live** composite?
+    /// While the projector window is buried nothing presents it, so it
+    /// renders only for the native preview (LIVE, or the program view,
+    /// which samples it through the final pass) or the single-leg JPEG
+    /// stream (headless samples live). The first visible `redraw`
+    /// re-renders it from scratch, so skipping leaves nothing stale behind.
+    pub(super) fn live_demand_occluded(&self, jpeg_subscribed: bool) -> bool {
+        (self.preview_visible
+            && !self.preview_params.file
+            && (self.preview_params.program || self.preview_leg() == Leg::Live))
+            || (!self.two_leg
+                && self.plan.as_ref().is_some_and(|p| self.jpeg_wants(jpeg_subscribed, p)))
+    }
+
+    /// Does the JPEG `preview` stream need `plan` (the leg it samples)
+    /// rendered this frame? Only on capture frames (subscriber, interval up,
+    /// nothing in flight) — except a plan drawing clips renders every frame
+    /// while subscribed, since its decoders need a per-frame playhead.
+    pub(super) fn jpeg_wants(&self, subscribed: bool, plan: &PassPlan) -> bool {
+        subscribed && (plan.draws_clips() || self.preview.capture_due())
+    }
+
+    /// The leg the native preview samples when it isn't the program view:
+    /// the slot's explicit source (Prepare pins design), else the deck
+    /// toggle. Always live on a single-leg run.
+    pub(super) fn preview_leg(&self) -> Leg {
+        if !self.two_leg {
+            return Leg::Live;
+        }
+        self.preview_params
+            .source
+            .map(Leg::from)
+            .unwrap_or(self.preview_source)
+    }
+
+    /// App-collapse Step 3 — attach the native operator-preview surface.
+    /// Call after `init_gpu`; `target` is any rwh-0.6 window handle.
+    pub fn attach_preview_surface(
+        &mut self,
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
+        let gpu = self
+            .gpu
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("attach_preview_surface before init_gpu"))?;
+        gpu.attach_preview(target, width, height)?;
+        self.last_preview_uniforms = None;
+        self.load_preview_photos();
+        Ok(())
+    }
+
+    /// The surface photos only ever feed the preview, so they load on attach,
+    /// not on headless runs. Missing or unreadable → the 1×1 black default,
+    /// i.e. photo weight is moot.
+    pub(super) fn load_preview_photos(&mut self) {
+        let calibration = crate::wall_model::Calibration::load_for_show(scene_dir(&self.scene_path)).unwrap_or_else(|e| {
+            log::warn!("wall model: {e:#}; using the default dials");
+            Default::default()
+        });
+        let Some(gpu) = self.gpu.as_mut() else { return };
+        gpu.set_wall_calibration(&calibration);
+        self.wall_photos_loaded = true;
+        // The Wall correction divides by the reflectance: the lit crop, else the dark photo.
+        let mut correction = None;
+        if let Some(rel) = self.pack.manifest.surface.as_deref() {
+            let path = self.pack.pack_dir.join(rel);
+            match image::open(&path) {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    gpu.set_surface_photo(rgba.as_raw(), rgba.width(), rgba.height(), &self.pack.coverage);
+                    if self.pack.manifest.surface_lit.is_none() {
+                        let (w, h) = rgba.dimensions();
+                        correction = Some(wall_photos(&self.pack, &calibration, rgba.as_raw(), w, h).1);
+                    }
+                    log::info!(
+                        "preview surface photo loaded ({}x{})",
+                        rgba.width(),
+                        rgba.height()
+                    );
+                }
+                Err(e) => log::warn!("surface photo {} unreadable: {e}", path.display()),
+            }
+        }
+        if let Some(rel) = self.pack.manifest.surface_lit.as_deref() {
+            let path = self.pack.pack_dir.join(rel);
+            match image::open(&path) {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    let (reflectance, blurred) = wall_photos(&self.pack, &calibration, rgba.as_raw(), w, h);
+                    gpu.set_surface_photo_lit(rgba.as_raw(), reflectance.as_deref().unwrap_or(rgba.as_raw()), w, h, &self.pack.coverage);
+                    correction = Some(blurred);
+                }
+                Err(e) => log::warn!("lit surface photo {} unreadable: {e}", path.display()),
+            }
+        }
+        if let Some((rgba, w, h)) = correction {
+            gpu.set_correction_photo(&rgba, w, h);
+        }
+        gpu.set_preview_lit(self.preview_params.surface_lit);
+    }
+
+    /// Headless runs never attach a preview, so the photos load the first time the
+    /// Wall correction is turned up (a one-off decode + blur on the render thread).
+    pub(super) fn load_wall_photos_on_demand(&mut self) {
+        if !self.wall_photos_loaded && self.wall_correction.get() > 0.0 && self.gpu.is_some() {
+            self.load_preview_photos();
+        }
+    }
+
+    pub fn resize_preview_surface(&mut self, width: u32, height: u32) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.resize_preview(width, height);
+        }
+    }
+
+    /// Cap the native preview's rate (`0` = every frame). Also paces a design
+    /// leg only the preview consumes.
+    pub fn set_preview_max_hz(&mut self, hz: u32) {
+        self.preview_gate.set_hz(hz);
+    }
+
+    /// Host-reported: present the preview surface each frame while true.
+    /// The host owns the §3.1 responsibility — set false whenever the
+    /// preview window is hidden or occluded.
+    pub fn set_preview_visible(&mut self, visible: bool) {
+        // Another room's slot (a leg / program view) actually showing
+        // releases the Studio file and its decode thread, even if the
+        // webview never sent `preview.file null`. Only a *visible* slot
+        // counts: a hidden non-file config also arrives transiently (a
+        // React remount, a page reload), on a different channel than
+        // `preview.file`, and must not close a file that is about to show.
+        if visible && !self.preview_params.file && self.file_preview.take().is_some() {
+            log::info!("file preview closed (a leg view took the slot)");
+        }
+        if self.preview_visible != visible {
+            log::info!(
+                "native preview {}",
+                if visible { "presenting" } else { "paused (slot hidden or window occluded)" }
+            );
+        }
+        self.preview_visible = visible;
+    }
+
+    /// Host-set preview view parameters (D3) — which composite, program
+    /// view, dim, photo/light weights. Takes effect next frame.
+    pub fn set_preview_params(&mut self, params: PreviewParams) {
+        self.preview_params = params;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.set_preview_lit(params.surface_lit);
+        }
+    }
+
+    /// §2.10 bench: a windowless preview target, so a scenario can hold a
+    /// slot visible (e.g. the Studio file preview) and pay its real cost.
+    pub fn attach_preview_offscreen(&mut self, width: u32, height: u32) -> Result<()> {
+        let gpu = self
+            .gpu
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("attach_preview_offscreen before init_gpu"))?;
+        gpu.attach_preview_offscreen(width, height);
+        self.last_preview_uniforms = None;
+        self.last_file_uniforms = None;
+        self.load_preview_photos();
+        Ok(())
+    }
+
+    /// `preview.file {path | null}` (studio plan P1): open one HAP clip (or
+    /// a PNG/JPEG still) outside any scene for the Studio monitor, or close
+    /// it. Relative paths resolve against the scene dir. Shown only while
+    /// the slot's `PreviewParams::file` is set; never touches a leg.
+    pub fn cmd_preview_file(&mut self, path: Option<String>) -> Result<serde_json::Value, String> {
+        let Some(raw) = path else {
+            if let Some(old) = self.file_preview.take() {
+                log::info!("file preview closed ({})", old.path.display());
+            }
+            return Ok(serde_json::json!({ "path": null }));
+        };
+        let gpu = self.gpu.as_ref().ok_or("no GPU context")?;
+        let path = scene_dir(&self.scene_path).join(&raw);
+        // Drop the previous stream first: its thread ends on disconnect.
+        self.file_preview = None;
+        let started = Instant::now();
+        let source = ImageSource::open(gpu, &path, 0.0, crate::video::ClipWindow::FULL).map_err(|e| format!("{e:#}"))?;
+        let bind_group = gpu
+            .file_preview_bind_group(source.view())
+            .ok_or("no native preview attached")?;
+        let (w, h) = source.size();
+        let mut reply = serde_json::json!({
+            "path": path.to_string_lossy(),
+            "kind": if source.is_clip() { "clip" } else { "still" },
+            "width": w,
+            "height": h,
+            "open_ms": (started.elapsed().as_secs_f64() * 1e4).round() / 10.0,
+        });
+        if let Some((fps, frames, duration)) = source.clip_timing() {
+            reply["fps"] = serde_json::json!((fps * 1000.0).round() / 1000.0);
+            reply["frames"] = serde_json::json!(frames);
+            reply["duration_s"] = serde_json::json!((duration * 1000.0).round() / 1000.0);
+        }
+        log::info!("file preview opened: {} ({w}x{h})", path.display());
+        self.last_file_uniforms = None;
+        self.file_preview = Some(FilePreview {
+            path,
+            source,
+            bind_group,
+            opened: Instant::now(),
+        });
+        Ok(reply)
+    }
+
+    /// The file preview's contain-fit uniform for the current drawable.
+    pub(super) fn file_uniforms(&self) -> FilePreviewUniforms {
+        let target = self.gpu.as_ref().and_then(|g| g.preview_size()).unwrap_or((1, 1));
+        match &self.file_preview {
+            Some(f) => FilePreviewUniforms::contain(f.source.size(), target, f.source.encoding()),
+            None => FilePreviewUniforms::empty(),
+        }
+    }
+
+    /// Studio file preview present (P1): upload the playhead frame, blit.
+    pub(super) fn present_file_preview(&mut self) {
+        let uniforms = self.file_uniforms();
+        let write = (!self
+            .last_file_uniforms
+            .is_some_and(|u| bytemuck::bytes_of(&u) == bytemuck::bytes_of(&uniforms)))
+        .then_some(uniforms);
+        self.last_file_uniforms = Some(uniforms);
+        let ts = self.gpu_timer.as_mut().and_then(|t| t.writes(GpuPass::Preview));
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        let (file, playhead) = match self.file_preview.as_mut() {
+            Some(f) => (
+                Some((&mut f.source, &f.bind_group)),
+                f.opened.elapsed().as_secs_f64(),
+            ),
+            None => (None, 0.0),
+        };
+        match gpu.render_preview_file(file, playhead, write, ts) {
+            Ok(true) => {
+                if let Some(f) = self.file_preview.as_mut() {
+                    f.source.after_submit();
+                }
+            }
+            Ok(false) => {}
+            Err(e) => log::warn!("file preview present failed: {e:?}"),
+        }
+    }
+
+    /// Blit + present the preview if attached and visible. Errors degrade
+    /// to a log line — the preview must never take the projector down.
+    /// What it shows comes from the host's `PreviewParams` (D3): the program
+    /// view runs the projector's exact uniforms (mix, live masters, warp,
+    /// test pattern); otherwise one leg with that leg's own brightness /
+    /// saturation masters (DESIGN was un-mastered until 2026-10-25 — the
+    /// Master/Sat faders then did nothing visible while authoring) — then
+    /// dim / photo / light weights.
+    pub(super) fn present_preview(&mut self) {
+        if !self.preview_due {
+            return;
+        }
+        if self.preview_params.file {
+            self.present_file_preview();
+            return;
+        }
+        let (input, uniforms) = self.preview_uniforms();
+        if let Some(gpu) = self.gpu.as_mut().filter(|g| g.photo_blend_needs_bake()) {
+            gpu.bake_photo_blend(timer_writes(&mut self.gpu_timer, GpuPass::PhotoBake));
+        }
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        let p = self.preview_params;
+        let extra = PreviewExtraUniforms::new(p.dim, p.photo_weight, p.light_weight)
+            .with_surface(p.surface, gpu.wall_luma(), gpu.room_gain(), gpu.wall_dials());
+        // Upload only on change (masters, mix, params move rarely).
+        let write = !self.last_preview_uniforms.is_some_and(|(i, u, x)| {
+            i == input
+                && bytemuck::bytes_of(&u) == bytemuck::bytes_of(&uniforms)
+                && bytemuck::bytes_of(&x) == bytemuck::bytes_of(&extra)
+        });
+        self.last_preview_uniforms = Some((input, uniforms, extra));
+        let ts = self.gpu_timer.as_mut().and_then(|t| t.writes(GpuPass::Preview));
+        if let Err(e) = gpu.render_preview(input, uniforms, extra, write, ts) {
+            log::warn!("preview present failed: {e:?}");
+        }
+    }
+
+    pub(super) fn preview_uniforms(&self) -> (PreviewInput, FinalPassUniforms) {
+        if self.preview_params.program {
+            return (PreviewInput::Program, self.final_pass_uniforms());
+        }
+        let leg = self.preview_leg();
+        let uniforms = match leg {
+            // The promote mix (0 outside a TAKE) so a LIVE monitor shows
+            // the crossfade the projector gets, not the old look until the
+            // swap. Design renders every frame while a promote ramps.
+            Leg::Live => FinalPassUniforms::new(
+                self.masters.brightness(),
+                self.masters.saturation(),
+                self.mix,
+            ),
+            // The design leg's own brightness/saturation (the Masters panel
+            // writes both legs), no mix — so the faders read on the monitor
+            // while authoring, not only on the projector.
+            Leg::Design => FinalPassUniforms::new(
+                self.design_masters.brightness(),
+                self.design_masters.saturation(),
+                0.0,
+            ),
+        };
+        // The edge fade reads here too, sized on the composite (what this view
+        // shows): with the projector off, the monitor is the only way to judge it.
+        let fade = self.alignment.final_pass_inputs().edge_fade;
+        // The Wall correction too: it's what the wall gets, whichever leg is shown.
+        let wall = self.gpu.as_ref().and_then(|g| g.wall_correction_inputs());
+        let uniforms = uniforms
+            .with_edge_fade(fade, self.composite_size())
+            .with_wall_correction(self.wall_correction.get(), wall);
+        (PreviewInput::Leg(leg), uniforms)
+    }
+
+    /// §5.6 blanket leg rule: the JPEG `preview` channel is an authoring
+    /// surface, so it samples the design composite in two-leg mode. Also
+    /// drives in-flight `preview.snapshot` readbacks. `fresh` = the sampled
+    /// composite was rendered this frame; a stream capture only kicks off
+    /// then (demand-gated legs sit frames out).
+    pub(super) fn capture_preview_jpeg(&mut self, subscribed: bool, fresh: bool) {
+        let stream = subscribed && fresh;
+        if !stream && !self.preview.busy() {
+            return;
+        }
+        let Self { gpu, preview, bus, two_leg, .. } = self;
+        let Some(gpu) = gpu.as_ref() else { return };
+        let texture = if *two_leg {
+            gpu.design_texture.as_ref().unwrap_or(&gpu.composite_texture)
+        } else {
+            &gpu.composite_texture
+        };
+        preview.maybe_capture(gpu, bus, texture, stream);
+    }
+
+    /// `preview.snapshot` — render the native preview's current view
+    /// (same params, same uniforms) offscreen at `width` (default: the
+    /// slot's drawable width, capped at 1024) and reply with a JPEG once
+    /// the readback is encoded. Errors when no slot is visible.
+    pub fn cmd_preview_snapshot(
+        &mut self,
+        width: Option<u32>,
+        reply: crossbeam_channel::Sender<Result<serde_json::Value, String>>,
+    ) {
+        let Some(gpu) = self.gpu.as_ref() else {
+            let _ = reply.send(Err("no GPU context".into()));
+            return;
+        };
+        let Some((sw, sh)) = gpu.preview_size().filter(|_| self.preview_visible) else {
+            let _ = reply.send(Err(
+                "no native preview slot is visible (open a room with a monitor/surface/warp view)".into(),
+            ));
+            return;
+        };
+        let w = width.unwrap_or(sw.min(1024)).clamp(16, 4096);
+        let h = ((w as f64 * sh as f64 / sw.max(1) as f64).round() as u32).max(1);
+        let (input, _) = self.preview_uniforms();
+        let file_mode = self.preview_params.file;
+        let draw = if file_mode {
+            PreviewDraw::File(self.file_preview.as_ref().map(|f| &f.bind_group))
+        } else {
+            PreviewDraw::View(input)
+        };
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("preview snapshot encoder"),
+            });
+        let Some((buffer, bytes_per_row, bgra)) =
+            gpu.encode_preview_snapshot(&mut encoder, draw, w, h)
+        else {
+            let _ = reply.send(Err("no native preview attached".into()));
+            return;
+        };
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        let meta = serde_json::json!({
+            "params": self.preview_params,
+            "leg": match input {
+                _ if file_mode => "file",
+                PreviewInput::Program => "program",
+                PreviewInput::Leg(leg) => leg.as_str(),
+            },
+            "file": self.file_preview.as_ref().map(|f| f.path.to_string_lossy().into_owned()),
+            "slot_px": [sw, sh],
+        });
+        self.preview.push_snapshot(
+            buffer,
+            bytes_per_row,
+            w,
+            h,
+            bgra,
+            crate::telemetry::SnapshotReply { reply, meta },
+        );
+    }
+
+    /// Does the native preview present this frame? The Studio file monitor is
+    /// exempt from the UI rate: a clip judged there must play at its own.
+    pub(super) fn preview_is_due(&mut self) -> bool {
+        self.preview_visible && (self.preview_params.file || self.preview_gate.due(Instant::now()))
+    }
+
+    /// Did the composite the JPEG stream samples render this frame? Design
+    /// in two-leg mode (a missing design plan leaves nothing to wait for,
+    /// so its texture is captured as is), live headless.
+    pub(super) fn jpeg_source_fresh(&self, live_rendered: bool, design_rendered: bool) -> bool {
+        if self.two_leg {
+            design_rendered || self.design.as_ref().and_then(|d| d.plan.as_ref()).is_none()
+        } else {
+            live_rendered
+        }
+    }
+}

@@ -541,15 +541,19 @@ def _is_generator(inputs: list[dict]) -> bool:
     return not any(i.get("type") == "image" and i.get("default") is None for i in inputs)
 
 
-def _effect_labels() -> dict[str, str]:
-    """Shader id → the display name the operator gave it, from the library's
-    `library.json` (the app is its only writer; a missing file just means no names)."""
-    root = os.environ.get("WZRD_EFFECTS_ROOT") or os.path.expanduser("~/WZRD/effects")
+def _library_json(key: str) -> Any:
+    """One key of the effects library's `library.json` (the app is its only writer;
+    a missing or unreadable file reads as None)."""
     try:
-        with open(os.path.join(root, "library.json")) as f:
-            labels = json.load(f).get("labels")
+        with open(os.path.join(stills.effects_library(), "library.json")) as f:
+            return json.load(f).get(key)
     except (OSError, ValueError, AttributeError):
-        return {}
+        return None
+
+
+def _effect_labels() -> dict[str, str]:
+    """Shader id → the display name the operator gave it (`library.json` `labels`)."""
+    labels = _library_json("labels")
     return labels if isinstance(labels, dict) else {}
 
 
@@ -643,14 +647,9 @@ def _dial_compact(i: dict) -> Optional[str]:
 
 def _effect_sections() -> list[tuple[str, list[str]]]:
     """The operator's picker groups from `library.json` ((name, effect ids), in their order)."""
-    root = os.environ.get("WZRD_EFFECTS_ROOT") or os.path.expanduser("~/WZRD/effects")
-    try:
-        with open(os.path.join(root, "library.json")) as f:
-            groups = json.load(f).get("groups")
-    except (OSError, ValueError, AttributeError):
-        return []
+    groups = _library_json("groups")
     return [(str(g.get("name") or g.get("id")), list(g.get("effects") or []))
-            for g in groups or [] if isinstance(g, dict)]
+            for g in groups if isinstance(g, dict)] if isinstance(groups, list) else []
 
 
 def _render_effect_digest(catalog: list[dict]) -> str:

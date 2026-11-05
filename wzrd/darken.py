@@ -17,7 +17,6 @@ from pathlib import Path
 from .utils import (
     parse_aspect_ratio,
     normalize_image,
-    compute_target_dimensions,
     _generate_alignment_aids,
     DebugContext,
 )

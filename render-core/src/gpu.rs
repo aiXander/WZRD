@@ -11,7 +11,7 @@
 //! - A WGSL composer that stitches `prelude + effect_body + main` so user
 //!   code only writes `fn effect(uv, mask) -> vec4<f32>`.
 //!
-//! The compositor in `compositor.rs` owns the pass plan and ticks
+//! The compositor (`compositor/`) owns the pass plan and ticks
 //! `FrameState` each frame; this file just exposes the bricks.
 
 use std::cell::{Cell, RefCell};
@@ -25,6 +25,17 @@ use wgpu::util::DeviceExt;
 
 use crate::effects::{MAX_COLOR_PARAMS, MAX_SCALAR_PARAMS};
 use crate::pack::LoadedPack;
+
+mod effect_shader;
+mod preview;
+
+pub(crate) use effect_shader::build_effect_pipeline;
+pub use effect_shader::{compose_shader, parse_effect, prelude_newlines, EffectPipeline, EffectSource, ParsedEffect};
+pub(crate) use preview::wall_luma;
+pub use preview::{
+    Downscaler, FilePreviewUniforms, PreviewDraw, PreviewExtraUniforms, PreviewInput, PreviewTarget, THUMB_FORMAT,
+};
+use preview::*;
 
 /// Format for the offscreen composite buffer.
 ///
@@ -371,6 +382,10 @@ pub struct FinalPassUniforms {
     pub overlay_rect: [f32; 4],
     /// (opacity, _, _, _); 0 = no overlay, no texture read.
     pub overlay_mix: [f32; 4],
+    /// The Wall correction master: (strength 0..1, wall luminance, albedo_max,
+    /// reflectance_contrast). Strength 0 = off, no texture read. See
+    /// [`Self::with_wall_correction`].
+    pub wall: [f32; 4],
 }
 
 impl FinalPassUniforms {
@@ -384,7 +399,18 @@ impl FinalPassUniforms {
             edge: [0.0; 4],
             overlay_rect: [0.0; 4],
             overlay_mix: [0.0; 4],
+            wall: [0.0; 4],
         }
+    }
+
+    /// The Wall correction master (`wall_compensate`): `strength` 0 leaves every pixel
+    /// as today. `wall` is [`GpuContext::wall_correction_inputs`]; None = no photo to
+    /// divide by, so the master is inert.
+    pub fn with_wall_correction(mut self, strength: f32, wall: Option<[f32; 3]>) -> Self {
+        if let Some([luma, albedo_max, contrast]) = wall.filter(|_| strength > 0.0) {
+            self.wall = [strength.min(1.0), luma, albedo_max, contrast];
+        }
+        self
     }
 
     /// The `overlay.set` image, drawn over everything else: `Overlay::uniforms`.
@@ -478,168 +504,22 @@ pub enum Leg {
     Design,
 }
 
-/// What a preview blit samples (docs/TODO/native-preview-underlay.md D3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreviewInput {
-    /// One leg's composite, no warp (Perform's monitor, Prepare).
-    Leg(Leg),
-    /// The projector's own final pass — live × design promote mix, the real
-    /// warp LUT (indexed by uv), test pattern (Align).
-    Program,
-}
-
-/// `fs_preview`'s group-1 uniform: `weights` = (dim, photo_weight,
-/// light_weight, _); `surface` = (amount 0..1, the wall's linear luminance
-/// where light lands, enabled, the room photo's gain) + `dials` — the physical wall
-/// model (`wall_model.wgsl`), which replaces the two weights when enabled.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct PreviewExtraUniforms {
-    pub weights: [f32; 4],
-    pub surface: [f32; 4],
-    pub dials: crate::wall_model::WallDials,
-}
-
-impl PreviewExtraUniforms {
-    pub fn new(dim: f32, photo_weight: f32, light_weight: f32) -> Self {
-        Self {
-            weights: [dim, photo_weight, light_weight, 0.0],
-            surface: [0.0; 4],
-            dials: Default::default(),
-        }
-    }
-
-    /// Switch to the physical model at `amount` (0 = pure light), with the
-    /// wall's luminance as its reflectance reference.
-    pub fn with_surface(mut self, amount: Option<f32>, wall_luma: f32, room_gain: f32, dials: crate::wall_model::WallDials) -> Self {
-        if let Some(a) = amount {
-            self.surface = [a.clamp(0.0, 1.0), wall_luma.max(1e-3), 1.0, room_gain];
-            self.dials = dials;
-        }
-        self
-    }
-}
-
-/// The pack's bright crop (`surface_lit`) and the cached dark↔lit mix the
-/// preview shows: the mix is baked into `target` only when the amount changes,
-/// so at rest a mixed wall costs the same one texture read as a plain photo.
-struct PhotoBlend {
-    lit: wgpu::Texture,
-    lit_view: wgpu::TextureView,
-    /// The lit crop's luminance under the regions: the reflectance reference.
-    lit_wall_luma: f32,
-    target: wgpu::Texture,
-    target_view: wgpu::TextureView,
-    uniform: wgpu::Buffer,
-    pipeline: wgpu::RenderPipeline,
-    bind_group: wgpu::BindGroup,
-    /// The amount `target` holds; `None` until the first bake.
-    baked: Option<f32>,
-}
-
-/// `fs_file`'s uniform (Studio file preview, P1): where the image lands in
-/// dest uv (contain-fit) and how to read it — mirrors `FileUniforms` in
-/// `file_preview.wgsl`.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct FilePreviewUniforms {
-    pub image_box: [f32; 4],
-    /// (bound, encoding, 1 / box width, 1 / box height).
-    pub image_meta: [f32; 4],
-}
-
-impl FilePreviewUniforms {
-    /// Nothing open: the slot shows black.
-    pub fn empty() -> Self {
-        Self { image_box: [0.0; 4], image_meta: [0.0; 4] }
-    }
-
-    /// An `image` (w×h px) contain-fitted into a `target` (w×h px) drawable.
-    pub fn contain(image: (u32, u32), target: (u32, u32), encoding: ImageEncoding) -> Self {
-        let ia = image.0.max(1) as f32 / image.1.max(1) as f32;
-        let ta = target.0.max(1) as f32 / target.1.max(1) as f32;
-        let (bw, bh) = if ia > ta { (1.0, ta / ia) } else { (ia / ta, 1.0) };
-        let (x0, y0) = ((1.0 - bw) * 0.5, (1.0 - bh) * 0.5);
-        Self {
-            image_box: [x0, y0, x0 + bw, y0 + bh],
-            image_meta: [1.0, encoding.as_f32(), 1.0 / bw.max(1e-6), 1.0 / bh.max(1e-6)],
-        }
-    }
-}
-
-/// What a preview present draws: a leg / the program view through
-/// `fs_preview`, or (Studio P1) the file preview's bind group through
-/// `fs_file` (`None` = nothing open → black).
-#[derive(Clone, Copy)]
-pub enum PreviewDraw<'a> {
-    View(PreviewInput),
-    File(Option<&'a wgpu::BindGroup>),
-}
-
-/// Where the preview blit lands: the underlay's swapchain, or (§2.10 bench)
-/// an offscreen texture so a windowless run pays the same blit + decode.
-enum PreviewOut {
-    Surface(wgpu::Surface<'static>),
-    Offscreen {
-        texture: wgpu::Texture,
-        view: Arc<wgpu::TextureView>,
-    },
-}
-
-/// One acquired preview image (see [`PreviewOut`]).
-enum PreviewFrame {
-    Surface {
-        frame: wgpu::SurfaceTexture,
-        view: wgpu::TextureView,
-    },
-    Offscreen(Arc<wgpu::TextureView>),
-}
-
-impl PreviewFrame {
-    fn view(&self) -> &wgpu::TextureView {
+impl Leg {
+    /// The wire name (`"live"` | `"design"`).
+    pub fn as_str(self) -> &'static str {
         match self {
-            PreviewFrame::Surface { view, .. } => view,
-            PreviewFrame::Offscreen(v) => v,
+            Leg::Live => "live",
+            Leg::Design => "design",
         }
     }
 
-    fn present(self, queue: &wgpu::Queue) {
-        if let PreviewFrame::Surface { frame, .. } = self {
-            queue.present(frame);
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "live" => Some(Leg::Live),
+            "design" => Some(Leg::Design),
+            _ => None,
         }
     }
-}
-
-/// Native operator-preview swapchain: a second surface the same device
-/// blits onto — the Resolume-style preview. Runs `fs_preview`, the
-/// final-pass math plus a preview-only group 1 (surface photo + weights).
-///
-/// Bind groups: one per leg (dummy 1×1 LUT, warp off — the §5.6 source
-/// toggle: LIVE renders with the real masters, DESIGN un-mastered) and one
-/// for the program view (the real LUT, which `fs_preview` indexes by uv
-/// because this target is never the LUT's size — D4).
-pub struct PreviewTarget {
-    out: PreviewOut,
-    config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
-    /// Studio file preview (P1): `fs_file` + its group 0 layout + uniform.
-    file_pipeline: wgpu::RenderPipeline,
-    file_layout: wgpu::BindGroupLayout,
-    file_buffer: wgpu::Buffer,
-    bind_group_live: wgpu::BindGroup,
-    bind_group_design: wgpu::BindGroup,
-    /// Rebuilt whenever the warp LUT is reallocated (`resize_warp`).
-    bind_group_program: wgpu::BindGroup,
-    /// `FinalPassUniforms`, rewritten per present from the caller's view.
-    buffer: wgpu::Buffer,
-    extra_layout: wgpu::BindGroupLayout,
-    extra_buffer: wgpu::Buffer,
-    /// Dark photo + reflectance + weights; rebuilt when a photo changes.
-    extra_bind_group: wgpu::BindGroup,
-    /// The same with the baked dark↔lit mix; drawn when `show_blend`.
-    extra_bind_group_blend: Option<wgpu::BindGroup>,
-    /// The lit amount is > 0 (at 0 the dark photo draws directly).
-    show_blend: bool,
 }
 
 /// §5.14 — the baked offset LUT plus everything needed to refill it.
@@ -650,8 +530,7 @@ pub struct PreviewTarget {
 /// frame encoder ahead of the final pass, so there is no window in which the
 /// final pass could sample a LUT of the wrong size.
 pub struct WarpTarget {
-    /// Held to keep the wgpu resource alive; the view is what gets bound.
-    #[allow(dead_code)]
+    /// The view is what gets bound; the texture is sized for `owned_bytes`.
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
@@ -858,11 +737,16 @@ pub struct GpuContext {
 
     /// Attached/detached by the host at runtime (None headless / pre-attach).
     pub preview: Option<PreviewTarget>,
-    /// The pack's surface photo for the preview's PHOTO/BOTH backdrops —
     /// `overlay.set`'s image, bound by the final pass; 1×1 transparent until one
     /// arrives.
     overlay_texture: wgpu::Texture,
     overlay_view: wgpu::TextureView,
+    /// The Wall correction master's photo (`set_correction_photo`), bound by every
+    /// final-pass group; 1×1 black until then, and `has_correction_photo` false.
+    correction_texture: wgpu::Texture,
+    correction_view: wgpu::TextureView,
+    has_correction_photo: bool,
+    /// The pack's surface photo for the preview's photo weight and wall model;
     /// 1×1 black until `set_surface_photo`.
     photo_texture: wgpu::Texture,
     photo_view: wgpu::TextureView,
@@ -881,8 +765,7 @@ pub struct GpuContext {
     /// LIVE-leg composite — what the projector pass warps to the swapchain.
     pub composite_texture: wgpu::Texture,
     pub composite_view: wgpu::TextureView,
-    /// Bound through the homography bind group; not sampled directly.
-    #[allow(dead_code)]
+    /// Bound by the final pass, the preview blits and the photo blend.
     pub composite_sampler: wgpu::Sampler,
     pub composite_width: u32,
     pub composite_height: u32,
@@ -893,8 +776,7 @@ pub struct GpuContext {
     pub design_texture: Option<wgpu::Texture>,
     pub design_view: Option<wgpu::TextureView>,
 
-    /// Held to keep the wgpu resource alive; not sampled directly.
-    #[allow(dead_code)]
+    /// Grown in place by edge-fade bakes (`land_feather`); the view is what binds.
     pub mask_atlas: wgpu::Texture,
     pub mask_atlas_view: wgpu::TextureView,
     pub mask_sampler: wgpu::Sampler,
@@ -1050,39 +932,12 @@ impl GpuContext {
 
         let (output, surface_config) = match surface {
             Some(surface) => {
-                let surface_caps = surface.get_capabilities(&adapter);
-                let surface_format = surface_caps
-                    .formats
-                    .iter()
-                    .copied()
-                    .find(|f| f.is_srgb())
-                    .unwrap_or(surface_caps.formats[0]);
-                let surface_config = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format: surface_format,
-                    width: width.max(1),
-                    height: height.max(1),
-                    present_mode: wgpu::PresentMode::AutoVsync,
-                    alpha_mode: surface_caps.alpha_modes[0],
-                    view_formats: vec![],
-                    color_space: wgpu::SurfaceColorSpace::Auto,
-                    desired_maximum_frame_latency: 2,
-                };
+                let surface_config = window_config(&surface, &adapter, width, height);
                 surface.configure(&device, &surface_config);
                 (Output::Window(surface), surface_config)
             }
             None => {
-                let config = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format: OFFSCREEN_OUTPUT_FORMAT,
-                    width: width.max(1),
-                    height: height.max(1),
-                    present_mode: wgpu::PresentMode::AutoVsync,
-                    alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-                    view_formats: vec![],
-                    color_space: wgpu::SurfaceColorSpace::Auto,
-                    desired_maximum_frame_latency: 2,
-                };
+                let config = output_config(OFFSCREEN_OUTPUT_FORMAT, width, height, wgpu::CompositeAlphaMode::Opaque);
                 let output = Output::Offscreen(OffscreenOutput::new(&device, &config, vsync_hz));
                 (output, config)
             }
@@ -1144,13 +999,11 @@ impl GpuContext {
         let warp = create_warp_target(&device, surface_config.width, surface_config.height);
         let warp_dummy_view = create_warp_dummy(&device, &queue);
 
-        let final_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("final pass uniform"),
-            contents: bytemuck::bytes_of(&FinalPassUniforms::identity()),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let final_buffer = uniform_buffer(&device, "final pass uniform", bytemuck::bytes_of(&FinalPassUniforms::identity()));
         // `overlay.set`'s image; transparent until one arrives.
         let (overlay_texture, overlay_view) = create_photo_texture(&device, &queue, 1, 1, &[0, 0, 0, 0]);
+        // The Wall correction's photo; black (inert) until `set_correction_photo`.
+        let (correction_texture, correction_view) = create_photo_texture(&device, &queue, 1, 1, &[0, 0, 0, 255]);
         let final_bind_group = create_final_bind_group(
             &device,
             &final_bind_group_layout,
@@ -1161,6 +1014,7 @@ impl GpuContext {
             design_view.as_ref().unwrap_or(&composite_view),
             &warp.view,
             &overlay_view,
+            &correction_view,
         );
 
         let (photo_texture, photo_view) = create_photo_texture(&device, &queue, 1, 1, &[0, 0, 0, 255]);
@@ -1210,6 +1064,9 @@ impl GpuContext {
             final_bind_group,
             overlay_texture,
             overlay_view,
+            correction_texture,
+            correction_view,
+            has_correction_photo: false,
             warp,
             warp_dummy_view,
         })
@@ -1291,20 +1148,29 @@ impl GpuContext {
             self.design_view.as_ref().unwrap_or(&self.composite_view),
             &self.warp.view,
             &self.overlay_view,
+            &self.correction_view,
         );
-        if let Some(pv) = self.preview.as_mut() {
-            pv.bind_group_program = create_final_bind_group(
-                &self.device,
-                &self.final_bind_group_layout,
-                "preview bind group (program)",
-                &self.composite_view,
-                &self.composite_sampler,
-                &pv.buffer,
-                self.design_view.as_ref().unwrap_or(&self.composite_view),
-                &self.warp.view,
-                &self.overlay_view,
-            );
+        if let Some(pv) = self.preview.as_ref() {
+            let group = self.program_bind_group(&pv.buffer);
+            self.preview.as_mut().expect("checked").bind_group_program = group;
         }
+    }
+
+    /// The Wall correction's photo (`wall_model::correction_photo`, sRGB RGBA8): every
+    /// bind group of the final pass reads it, the projector's and the preview's.
+    pub fn set_correction_photo(&mut self, rgba: &[u8], width: u32, height: u32) {
+        (self.correction_texture, self.correction_view) =
+            create_photo_texture(&self.device, &self.queue, width, height, rgba);
+        self.has_correction_photo = true;
+        self.rebuild_output_bind_groups();
+        self.rebuild_preview_leg_groups();
+    }
+
+    /// What `FinalPassUniforms::with_wall_correction` needs of the wall: (luminance,
+    /// albedo_max, reflectance_contrast); None until a correction photo is set.
+    pub fn wall_correction_inputs(&self) -> Option<[f32; 3]> {
+        let levels = self.wall_dials.levels;
+        self.has_correction_photo.then(|| [self.wall_luma(), levels[1], levels[2]])
     }
 
     /// Swap the `overlay.set` image (tightly packed RGBA8, sRGB-encoded). The
@@ -1314,102 +1180,6 @@ impl GpuContext {
         (self.overlay_texture, self.overlay_view) =
             create_photo_texture(&self.device, &self.queue, width, height, rgba);
         self.rebuild_output_bind_groups();
-    }
-
-    /// Upload the pack's surface photo (tightly packed RGBA8, sRGB-encoded)
-    /// for the preview's photo weight. Sampled as `Rgba8UnormSrgb`, so the
-    /// shader sees linear light. Drops the dark↔lit mix, which reads this
-    /// photo: upload the lit one after it.
-    ///
-    /// `coverage` is `LoadedPack::coverage`: the brightness that matters is the
-    /// wall's where light can land, not a daylit sky's.
-    pub fn set_surface_photo(&mut self, rgba: &[u8], width: u32, height: u32, coverage: &[u8]) {
-        let (texture, view) = create_photo_texture(&self.device, &self.queue, width, height, rgba);
-        self.photo_texture = texture;
-        self.photo_view = view;
-        self.photo_wall_luma = wall_luma(rgba, width, height, coverage);
-        self.photo_blend = None;
-        self.rebuild_preview_extra_groups();
-    }
-
-    /// Upload the pack's bright crop. Both photos stay on the GPU so moving
-    /// the preview's dark↔lit slider costs no decode on the render thread.
-    ///
-    /// `reflectance` is the same photo with the show's region gains baked in: the
-    /// wall's luminance is measured on `rgba`, since a gain corrects a material,
-    /// not the exposure.
-    pub fn set_surface_photo_lit(&mut self, rgba: &[u8], reflectance: &[u8], width: u32, height: u32, coverage: &[u8]) {
-        let (lit, lit_view) = create_photo_texture(&self.device, &self.queue, width, height, reflectance);
-        self.photo_blend = Some(create_photo_blend(
-            &self.device,
-            &self.photo_view,
-            self.photo_texture.size(),
-            lit,
-            lit_view,
-            wall_luma(rgba, width, height, coverage),
-            &self.composite_sampler,
-        ));
-        self.rebuild_preview_extra_groups();
-    }
-
-    /// Point the preview's group 1 at the current photos: the room photo is the
-    /// dark one or the baked mix, the reflectance always the lit crop if any.
-    fn rebuild_preview_extra_groups(&mut self) {
-        let Some(pv) = self.preview.as_mut() else { return };
-        let reflectance = self.photo_blend.as_ref().map_or(&self.photo_view, |b| &b.lit_view);
-        pv.extra_bind_group = create_preview_extra_bind_group(
-            &self.device,
-            &pv.extra_layout,
-            &self.photo_view,
-            reflectance,
-            &pv.extra_buffer,
-        );
-        pv.extra_bind_group_blend = self.photo_blend.as_ref().map(|b| {
-            create_preview_extra_bind_group(&self.device, &pv.extra_layout, &b.target_view, reflectance, &pv.extra_buffer)
-        });
-    }
-
-    /// How far the preview's wall photo is from dark (0) to lit (1). Takes
-    /// effect at the next preview present; a pack without a lit photo stays dark.
-    pub fn set_preview_lit(&mut self, amount: f32) {
-        self.photo_lit_amount = amount.clamp(0.0, 1.0);
-        if let Some(pv) = self.preview.as_mut() {
-            pv.show_blend = self.photo_lit_amount > 0.0;
-        }
-    }
-
-    /// The shown wall's lit amount: 0 without a lit photo.
-    fn shown_lit_amount(&self) -> f32 {
-        self.photo_blend.as_ref().map_or(0.0, |_| self.photo_lit_amount)
-    }
-
-    /// The cached mix must be rebaked before the next preview draw. Amount 0
-    /// draws the dark photo directly, so it never needs one.
-    pub fn photo_blend_needs_bake(&self) -> bool {
-        let amount = self.shown_lit_amount();
-        amount > 0.0 && self.photo_blend.as_ref().is_some_and(|b| b.baked != Some(amount))
-    }
-
-    /// Refill the cached mix (its own submit, like the preview). Edit-triggered,
-    /// never per frame: guard with `photo_blend_needs_bake`.
-    pub fn bake_photo_blend(&mut self, timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>) {
-        let amount = self.shown_lit_amount();
-        if let Some(blend) = self.photo_blend.as_mut() {
-            encode_photo_blend_bake(&self.device, &self.queue, blend, amount, timestamp_writes);
-        }
-    }
-
-    /// The reflectance photo's luminance under the regions, so a typical lit
-    /// patch of wall reflects the light 1:1.
-    pub fn wall_luma(&self) -> f32 {
-        self.photo_blend.as_ref().map_or(self.photo_wall_luma, |b| b.lit_wall_luma)
-    }
-
-    /// The gain on the shown room photo: the calibrated room level at dark ↔ lit 0,
-    /// where the darkened surface should read as a dim room. It eases to 1 at the lit
-    /// crop, geometrically like the bake.
-    pub fn room_gain(&self) -> f32 {
-        self.wall_room_level.powf(1.0 - self.shown_lit_amount())
     }
 
     /// The show's calibration, for every view that draws the wall model.
@@ -1537,11 +1307,6 @@ impl GpuContext {
         }
     }
 
-    /// True when there is no window surface (PM3 bench).
-    pub fn is_offscreen(&self) -> bool {
-        matches!(self.output, Output::Offscreen(_))
-    }
-
     /// Adapter name + backend for the bench report's machine info.
     pub fn adapter_info(&self) -> wgpu::AdapterInfo {
         self.adapter.get_info()
@@ -1567,416 +1332,12 @@ impl GpuContext {
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("warp bake pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.warp.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-                timestamp_writes,
-            });
+            let mut pass = clear_pass(encoder, "warp bake pass", &self.warp.view, wgpu::Color::TRANSPARENT, timestamp_writes);
             pass.set_pipeline(&self.warp.pipeline);
             pass.set_bind_group(0, &self.warp.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.warp.needs_bake.set(false);
-    }
-
-    /// Attach the native preview surface (app-collapse Step 3). Idempotent
-    /// per target: a second call replaces the previous preview wholesale.
-    pub fn attach_preview(
-        &mut self,
-        target: impl Into<wgpu::SurfaceTarget<'static>>,
-        width: u32,
-        height: u32,
-    ) -> Result<()> {
-        let surface = self
-            .instance
-            .create_surface(target)
-            .context("creating preview surface")?;
-        let caps = surface.get_capabilities(&self.adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .unwrap_or(caps.formats[0]);
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: width.max(1),
-            height: height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: vec![],
-            color_space: wgpu::SurfaceColorSpace::Auto,
-            desired_maximum_frame_latency: 2,
-        };
-        surface.configure(&self.device, &config);
-        self.install_preview(PreviewOut::Surface(surface), config);
-        log::info!("preview surface attached ({width}x{height}, {format:?})");
-        Ok(())
-    }
-
-    /// §2.10 bench: a preview target with no surface — the blit lands in an
-    /// offscreen `Rgba8UnormSrgb` texture, so a windowless run pays the
-    /// same preview work (e.g. the Studio file preview's decode + blit).
-    pub fn attach_preview_offscreen(&mut self, width: u32, height: u32) {
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            width: width.max(1),
-            height: height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-            view_formats: vec![],
-            color_space: wgpu::SurfaceColorSpace::Auto,
-            desired_maximum_frame_latency: 2,
-        };
-        let (texture, view) = create_offscreen_output(&self.device, &config);
-        self.install_preview(
-            PreviewOut::Offscreen { texture, view: Arc::new(view) },
-            config,
-        );
-        log::info!("offscreen preview target attached ({width}x{height})");
-    }
-
-    fn install_preview(&mut self, out: PreviewOut, config: wgpu::SurfaceConfiguration) {
-        let format = config.format;
-        // Same shader as the projector pass, `fs_preview` entry, compiled
-        // for the preview surface's own format; uniforms written per present.
-        let (extra_layout, pipeline) =
-            create_preview_pipeline(&self.device, format, &self.final_bind_group_layout);
-        let (file_layout, file_pipeline) = create_file_preview_pipeline(&self.device, format);
-        let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("preview blit uniform"),
-            contents: bytemuck::bytes_of(&FinalPassUniforms::identity()),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let file_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("file preview uniform"),
-            contents: bytemuck::bytes_of(&FilePreviewUniforms::empty()),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let make_group = |label: &str, view: &wgpu::TextureView, mix_view: &wgpu::TextureView| {
-            create_final_bind_group(
-                &self.device,
-                &self.final_bind_group_layout,
-                label,
-                view,
-                &self.composite_sampler,
-                &buffer,
-                mix_view,
-                // §5.14 — never the real LUT here (see `warp_dummy_view`).
-                &self.warp_dummy_view,
-                &self.overlay_view,
-            )
-        };
-        let design_view = self.design_view.as_ref().unwrap_or(&self.composite_view);
-        // LIVE binds the design composite as its mix partner: during a TAKE
-        // the caller passes the promote mix, so the PROGRAM monitor shows the
-        // crossfade the wall gets (mix 0 otherwise — live only). DESIGN's
-        // mix is always 0; it binds itself again to satisfy the layout.
-        let bind_group_live =
-            make_group("preview blit bind group (live)", &self.composite_view, design_view);
-        let bind_group_design =
-            make_group("preview blit bind group (design)", design_view, design_view);
-        let bind_group_program = create_final_bind_group(
-            &self.device,
-            &self.final_bind_group_layout,
-            "preview bind group (program)",
-            &self.composite_view,
-            &self.composite_sampler,
-            &buffer,
-            self.design_view.as_ref().unwrap_or(&self.composite_view),
-            &self.warp.view,
-            &self.overlay_view,
-        );
-        let extra_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("preview extra uniform"),
-            contents: bytemuck::bytes_of(&PreviewExtraUniforms::new(1.0, 0.0, 1.0)),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let reflectance = self.photo_blend.as_ref().map_or(&self.photo_view, |b| &b.lit_view);
-        let extra_bind_group =
-            create_preview_extra_bind_group(&self.device, &extra_layout, &self.photo_view, reflectance, &extra_buffer);
-        let extra_bind_group_blend = self
-            .photo_blend
-            .as_ref()
-            .map(|b| create_preview_extra_bind_group(&self.device, &extra_layout, &b.target_view, reflectance, &extra_buffer));
-        self.preview = Some(PreviewTarget {
-            out,
-            config,
-            pipeline,
-            file_pipeline,
-            file_layout,
-            file_buffer,
-            bind_group_live,
-            bind_group_design,
-            bind_group_program,
-            buffer,
-            extra_layout,
-            extra_buffer,
-            extra_bind_group,
-            extra_bind_group_blend,
-            show_blend: self.photo_lit_amount > 0.0,
-        });
-    }
-
-    pub fn resize_preview(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        if let Some(pv) = self.preview.as_mut() {
-            if pv.config.width == width && pv.config.height == height {
-                return;
-            }
-            pv.config.width = width;
-            pv.config.height = height;
-            match &mut pv.out {
-                PreviewOut::Surface(surface) => surface.configure(&self.device, &pv.config),
-                PreviewOut::Offscreen { texture, view } => {
-                    let (t, v) = create_offscreen_output(&self.device, &pv.config);
-                    *texture = t;
-                    *view = Arc::new(v);
-                }
-            }
-        }
-    }
-
-    /// The preview's next image. `None` = skip this frame (a swapchain that
-    /// was `Lost`/`Outdated` got reconfigured, or its window just got covered).
-    fn acquire_preview(pv: &PreviewTarget, device: &wgpu::Device) -> Result<Option<PreviewFrame>, AcquireError> {
-        match &pv.out {
-            PreviewOut::Surface(surface) => match acquired(surface.get_current_texture()) {
-                Ok(frame) => {
-                    let view = frame
-                        .texture
-                        .create_view(&wgpu::TextureViewDescriptor::default());
-                    Ok(Some(PreviewFrame::Surface { frame, view }))
-                }
-                Err(AcquireError::Lost | AcquireError::Outdated) => {
-                    surface.configure(device, &pv.config);
-                    Ok(None)
-                }
-                Err(AcquireError::Occluded) => Ok(None),
-                Err(e) => Err(e),
-            },
-            PreviewOut::Offscreen { view, .. } => Ok(Some(PreviewFrame::Offscreen(Arc::clone(view)))),
-        }
-    }
-
-    /// Blit onto the preview surface and present. Self-heals
-    /// `Lost`/`Outdated` by reconfiguring (frame skipped); other errors are
-    /// returned. No-op without an attached preview.
-    ///
-    /// The caller builds `uniforms` for `input`: a leg's own masters with
-    /// the warp off for `Leg` (the per-leg groups bind a dummy LUT, so a
-    /// warp flag there is cleared), the projector's exact uniforms for
-    /// `Program`.
-    ///
-    /// §3.1 caveat: the *caller* must ensure the preview view is visible —
-    /// `get_current_texture` on an occluded macOS window blocks the render
-    /// thread just like the projector swapchain does.
-    ///
-    /// `write_uniforms = false` skips re-uploading `uniforms` / `extra`
-    /// when the caller knows the buffers already hold them (each
-    /// `write_buffer` is a staging allocation in wgpu-core).
-    pub fn render_preview(
-        &self,
-        input: PreviewInput,
-        mut uniforms: FinalPassUniforms,
-        extra: PreviewExtraUniforms,
-        write_uniforms: bool,
-        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
-    ) -> Result<(), AcquireError> {
-        let Some(pv) = self.preview.as_ref() else {
-            return Ok(());
-        };
-        if write_uniforms {
-            if input != PreviewInput::Program {
-                uniforms.adjust[3] = 0.0;
-            }
-            self.queue
-                .write_buffer(&pv.buffer, 0, bytemuck::bytes_of(&uniforms));
-            self.queue
-                .write_buffer(&pv.extra_buffer, 0, bytemuck::bytes_of(&extra));
-        }
-        let Some(frame) = Self::acquire_preview(pv, &self.device)? else {
-            return Ok(());
-        };
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("preview blit encoder"),
-            });
-        Self::encode_preview_pass(pv, &mut encoder, frame.view(), PreviewDraw::View(input), timestamp_writes);
-        self.queue.submit(std::iter::once(encoder.finish()));
-        frame.present(&self.queue);
-        Ok(())
-    }
-
-    /// Studio file preview (P1): upload `source`'s frame at `playhead_sec`
-    /// (a no-op for stills) and blit it contain-fit — never a leg. `file`
-    /// `None` clears the slot to black. `uniforms` is written only when
-    /// `Some` (the caller tracks changes). Returns whether a frame was
-    /// submitted, so the caller knows to recycle the source's staging slots.
-    pub fn render_preview_file(
-        &self,
-        file: Option<(&mut crate::video::ImageSource, &wgpu::BindGroup)>,
-        playhead_sec: f64,
-        uniforms: Option<FilePreviewUniforms>,
-        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
-    ) -> Result<bool, AcquireError> {
-        let Some(pv) = self.preview.as_ref() else {
-            return Ok(false);
-        };
-        if let Some(u) = uniforms {
-            self.queue.write_buffer(&pv.file_buffer, 0, bytemuck::bytes_of(&u));
-        }
-        let Some(frame) = Self::acquire_preview(pv, &self.device)? else {
-            return Ok(false);
-        };
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("file preview encoder"),
-            });
-        let group = match file {
-            Some((source, group)) => {
-                source.encode_upload(&mut encoder, playhead_sec, crate::video::ClipWindow::FULL);
-                Some(group)
-            }
-            None => None,
-        };
-        Self::encode_preview_pass(pv, &mut encoder, frame.view(), PreviewDraw::File(group), timestamp_writes);
-        self.queue.submit(std::iter::once(encoder.finish()));
-        frame.present(&self.queue);
-        Ok(true)
-    }
-
-    /// Bind group for the Studio file preview over one opened source's
-    /// texture. `None` without an attached preview.
-    pub fn file_preview_bind_group(&self, view: &wgpu::TextureView) -> Option<wgpu::BindGroup> {
-        let pv = self.preview.as_ref()?;
-        Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("file preview bind group"),
-            layout: &pv.file_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.image_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: pv.file_buffer.as_entire_binding(),
-                },
-            ],
-        }))
-    }
-
-    /// The preview blit itself, onto any view in the preview surface's
-    /// format — the swapchain frame, or `preview.snapshot`'s offscreen
-    /// target. Uniforms must already be written (`render_preview` /
-    /// `render_preview_file`). `File(None)` just clears to black.
-    fn encode_preview_pass(
-        pv: &PreviewTarget,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        draw: PreviewDraw<'_>,
-        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
-    ) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("preview blit pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-            timestamp_writes,
-        });
-        match draw {
-            PreviewDraw::View(input) => {
-                pass.set_pipeline(&pv.pipeline);
-                pass.set_bind_group(
-                    0,
-                    match input {
-                        PreviewInput::Leg(Leg::Live) => &pv.bind_group_live,
-                        PreviewInput::Leg(Leg::Design) => &pv.bind_group_design,
-                        PreviewInput::Program => &pv.bind_group_program,
-                    },
-                    &[],
-                );
-                let extra = pv.extra_bind_group_blend.as_ref().filter(|_| pv.show_blend);
-                pass.set_bind_group(1, extra.unwrap_or(&pv.extra_bind_group), &[]);
-                pass.draw(0..3, 0..1);
-            }
-            PreviewDraw::File(Some(group)) => {
-                pass.set_pipeline(&pv.file_pipeline);
-                pass.set_bind_group(0, group, &[]);
-                pass.draw(0..3, 0..1);
-            }
-            PreviewDraw::File(None) => {}
-        }
-    }
-
-    /// `preview.snapshot`: render exactly what the native preview shows
-    /// (same draw, uniforms and weights as the last present) into an
-    /// offscreen `width × height` texture in the preview surface's format,
-    /// and copy it into a fresh readback buffer. Returns the buffer, its
-    /// padded row pitch, and whether the bytes are BGRA. `None` without an
-    /// attached preview.
-    pub fn encode_preview_snapshot(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        draw: PreviewDraw<'_>,
-        width: u32,
-        height: u32,
-    ) -> Option<(wgpu::Buffer, u32, bool)> {
-        let pv = self.preview.as_ref()?;
-        let format = pv.config.format;
-        let size = wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        };
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("preview snapshot target"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Self::encode_preview_pass(pv, encoder, &view, draw, None);
-        let (buffer, bytes_per_row) = self.encode_readback(encoder, &texture, width, height);
-        let bgra = matches!(
-            format,
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-        );
-        Some((buffer, bytes_per_row, bgra))
     }
 
     /// Copy a 4-byte-per-pixel texture into a new `MAP_READ` buffer with
@@ -2054,14 +1415,9 @@ impl GpuContext {
         (0..h as usize).flat_map(|y| data[y * row as usize..][..w as usize * 4].to_vec()).collect()
     }
 
-    /// Physical size of the attached preview surface (the slot's drawable).
-    pub fn preview_size(&self) -> Option<(u32, u32)> {
-        self.preview.as_ref().map(|p| (p.config.width, p.config.height))
-    }
-
-    /// Refresh the final-pass uniform: §5.4 output masters + §5.6 promote mix
-    /// + §5.14 warp enable and background. Written once per presented frame
-    /// (the buffer is 48 bytes; a dirty flag would cost more complexity).
+    /// Refresh the final-pass uniform: §5.4 output masters, the §5.6 promote
+    /// mix, the §5.14 warp enable and background. `Core` calls it only when
+    /// the bytes changed (each `write_buffer` is a staging allocation).
     pub fn write_final_pass(&self, uniforms: &FinalPassUniforms) {
         self.queue
             .write_buffer(&self.final_buffer, 0, bytemuck::bytes_of(uniforms));
@@ -2078,22 +1434,7 @@ impl GpuContext {
         target_view: &wgpu::TextureView,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("final pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-            timestamp_writes,
-        });
+        let mut pass = clear_pass(encoder, "final pass", target_view, wgpu::Color::BLACK, timestamp_writes);
         pass.set_pipeline(&self.final_pipeline);
         pass.set_bind_group(0, &self.final_bind_group, &[]);
         pass.draw(0..3, 0..1);
@@ -2116,157 +1457,219 @@ impl GpuContext {
     /// on a shader the background compiler already prepared (`warm.rs`), or
     /// the render thread stalls.
     pub fn compile_user_pipeline(&self, pipeline_key: &str, wgsl: &EffectSource) -> Result<EffectPipeline> {
-        let body = wgsl;
-        build_effect_pipeline(
-            &self.device,
-            &self.layer_pipeline_layout,
-            pipeline_key,
-            body,
-        )
+        build_effect_pipeline(&self.device, &self.layer_pipeline_layout, pipeline_key, wgsl)
     }
 }
 
+// ---------- wgpu boilerplate shared by every pass in this file ----------
+
+/// A fragment-stage texture binding.
+pub(crate) fn texture_entry(
+    binding: u32,
+    view_dimension: wgpu::TextureViewDimension,
+    filterable: bool,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+/// A fragment-stage filtering sampler binding.
+pub(crate) fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+/// A fragment-stage uniform buffer binding.
+pub(crate) fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+/// A uniform buffer holding `contents`, rewritable with `write_buffer`.
+pub(crate) fn uniform_buffer(device: &wgpu::Device, label: &str, contents: &[u8]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    })
+}
+
+/// A fullscreen-triangle pipeline (no vertex buffers, one colour target): the
+/// shape of every pass the engine draws.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fullscreen_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    vertex: &str,
+    fragment: &str,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vertex),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment),
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// [`fullscreen_pipeline`] for a WGSL output shader over one or more bind
+/// group layouts: `vs_main` + `fragment`, no blending.
+fn output_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    wgsl: String,
+    bind_group_layouts: &[Option<&wgpu::BindGroupLayout>],
+    fragment: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(&format!("{label} shader")),
+        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(&format!("{label} pipeline layout")),
+        bind_group_layouts,
+        immediate_size: 0,
+    });
+    fullscreen_pipeline(device, &format!("{label} pipeline"), &layout, &shader, "vs_main", fragment, format, None)
+}
+
+/// A render pass over one colour target, cleared to `clear` first.
+pub(crate) fn clear_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    view: &wgpu::TextureView,
+    clear: wgpu::Color,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+        timestamp_writes,
+    })
+}
+
+/// A swapchain-shaped configuration (also what an offscreen target keeps).
+fn output_config(
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+    alpha_mode: wgpu::CompositeAlphaMode,
+) -> wgpu::SurfaceConfiguration {
+    wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        width: width.max(1),
+        height: height.max(1),
+        present_mode: wgpu::PresentMode::AutoVsync,
+        alpha_mode,
+        view_formats: vec![],
+        color_space: wgpu::SurfaceColorSpace::Auto,
+        desired_maximum_frame_latency: 2,
+    }
+}
+
+/// A window surface's configuration: its first sRGB format, its first alpha mode.
+fn window_config(surface: &wgpu::Surface<'_>, adapter: &wgpu::Adapter, width: u32, height: u32) -> wgpu::SurfaceConfiguration {
+    let caps = surface.get_capabilities(adapter);
+    let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
+    output_config(format, width, height, caps.alpha_modes[0])
+}
+
+/// A linear, clamp-to-edge sampler.
+fn linear_clamp_sampler(device: &wgpu::Device, label: &str) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some(label),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    })
+}
+
 pub(crate) fn create_layer_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    use wgpu::TextureViewDimension::{D2Array, D2};
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("layer bind group layout"),
         entries: &[
-            // 0: mask atlas (Texture2DArray<R8>)
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            // 1: mask sampler
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            // 2: FrameState (shared)
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            // 3: LayerParams (per pass)
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            // 4: C5 image input (HAP frame / still; 1×1 dummy when unbound)
-            wgpu::BindGroupLayoutEntry {
-                binding: 4,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            // 5: image sampler
-            wgpu::BindGroupLayoutEntry {
-                binding: 5,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
+            // 0: mask atlas (Texture2DArray<R8>), 1: its sampler
+            texture_entry(0, D2Array, true),
+            sampler_entry(1),
+            // 2: FrameState (shared), 3: LayerParams (per pass)
+            uniform_entry(2),
+            uniform_entry(3),
+            // 4: C5 image input (HAP frame / still; 1×1 dummy when unbound), 5: its sampler
+            texture_entry(4, D2, true),
+            sampler_entry(5),
             // 6: a clip fade's outgoing image (1×1 dummy when none is fading)
-            wgpu::BindGroupLayoutEntry {
-                binding: 6,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
+            texture_entry(6, D2, true),
             // 7 (the old depth map) folded into 11.
             // 8: the layer's memory (shader-memory K2; the 1×1 dummy without one)
-            wgpu::BindGroupLayoutEntry {
-                binding: 8,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
+            texture_entry(8, D2, true),
             // 9: the layer's bake, `fn prepare` (shader-memory P1; the 1×1 dummy without one)
-            wgpu::BindGroupLayoutEntry {
-                binding: 9,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
+            texture_entry(9, D2, true),
             // 10: the layer's slots, `fn tick` (K12): `Rgba32Float`, `textureLoad` only,
             // so unfilterable (core: no `float32-filterable` feature needed)
-            wgpu::BindGroupLayoutEntry {
-                binding: 10,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            // 11: the wall bundle (surface reads, S1)
-            wgpu::BindGroupLayoutEntry {
-                binding: 11,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            // 12: the conditioning maps (S2)
-            wgpu::BindGroupLayoutEntry {
-                binding: 12,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
-                    multisampled: false,
-                },
-                count: None,
-            },
+            texture_entry(10, D2, false),
+            // 11: the wall bundle (surface reads, S1), 12: the conditioning maps (S2),
             // 13: region distance (S4)
-            wgpu::BindGroupLayoutEntry {
-                binding: 13,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
-                    multisampled: false,
-                },
-                count: None,
-            },
+            texture_entry(11, D2Array, true),
+            texture_entry(12, D2Array, true),
+            texture_entry(13, D2Array, true),
         ],
     })
 }
@@ -2475,26 +1878,14 @@ fn create_composite(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: COMPOSITE_FORMAT,
-        // COPY_SRC is here pre-emptively for Phase 4's preview-thumbnail
-        // readback (architecture review v1 #14) — no readback consumer yet,
-        // but adding the flag now means the texture doesn't have to be
-        // recreated when one lands.
+        // COPY_SRC: probe thumbnails and `effect.thumbnail` read it back.
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("composite sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        ..Default::default()
-    });
-    (tex, view, sampler)
+    (tex, view, linear_clamp_sampler(device, "composite sampler"))
 }
 
 fn upload_mask_atlas(
@@ -2541,16 +1932,7 @@ fn upload_mask_atlas(
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     });
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("mask atlas sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        ..Default::default()
-    });
-    (texture, view, sampler)
+    (texture, view, linear_clamp_sampler(device, "mask atlas sampler"))
 }
 
 /// Put a finished edge-fade bake into the atlas and the pack. Returns whether the
@@ -2616,26 +1998,6 @@ fn write_mask_slice(gpu: &GpuContext, slice: u32, bytes: &[u8]) {
     );
 }
 
-/// An effect's pipelines, from one shader module: `fs_main` into the composite,
-/// `fs_update` into its memory when the body defines `fn update(uv)` (shader-memory
-/// K1), `fs_tick` into its slots when it defines `fn tick(i)` (K12), `fs_prepare` into
-/// its bake when it defines `fn prepare(uv)` (P1). Derefs to the composite pipeline,
-/// so a draw reads like any pipeline.
-pub struct EffectPipeline {
-    pub draw: wgpu::RenderPipeline,
-    pub update: Option<wgpu::RenderPipeline>,
-    pub tick: Option<wgpu::RenderPipeline>,
-    /// `fs_prepare` into a bake (shader-memory P1), when the body defines `fn prepare`.
-    pub prepare: Option<wgpu::RenderPipeline>,
-}
-
-impl std::ops::Deref for EffectPipeline {
-    type Target = wgpu::RenderPipeline;
-    fn deref(&self) -> &wgpu::RenderPipeline {
-        &self.draw
-    }
-}
-
 /// The memory texture format (K5): filterable, linear, any meaning.
 pub const MEMORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// A bake's format (shader-memory P1): filterable, mipped, any meaning.
@@ -2648,1358 +2010,34 @@ pub const SLOTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// Slots per layer (K12): the slots texture is `SLOT_COUNT`×1.
 pub const SLOT_COUNT: u32 = 64;
 
-/// One parse of an effect body (shader-memory P0): the composed source, naga's module
-/// and what the readers derive from it. Every reader of a body shares this instead of
-/// parsing the ~30 KB composed source again: `rpc::validate_wgsl`, bounds inference
-/// (`effects::Bounds`), the memory entry, and wgpu itself (`ShaderSource::Naga`).
-pub struct ParsedEffect {
-    /// prelude + body + main (+ `fs_update` when the body defines `fn update`, +
-    /// `fs_tick` when it defines `fn tick`).
-    pub source: String,
-    pub module: naga::Module,
-    /// The body defines `fn update` (K3), so `fs_update` is in `source`.
-    pub memory: bool,
-    /// The body defines `fn tick` (K12), so `fs_tick` is in `source`.
-    pub slots: bool,
-    /// The body defines `fn prepare` (P1), so `fs_prepare` is in `source`.
-    pub prepare: bool,
-    /// `fn effect`'s `mask` argument feeds something (naga's ref counts): what
-    /// `Bounds::infer` reads. False when the module fails validation.
-    pub mask_used: bool,
-}
-
-impl std::fmt::Debug for ParsedEffect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ParsedEffect")
-            .field("memory", &self.memory)
-            .field("slots", &self.slots)
-            .field("prepare", &self.prepare)
-            .field("mask_used", &self.mask_used)
-            .finish()
-    }
-}
-
-/// Parse a body once: compose ([`compose_shader`] + the entries it needs), parse, and
-/// validate for the analyses. `Err` is naga's parse error with the composed source it
-/// spans (line mapping: [`prelude_newlines`]).
-pub fn parse_effect(body: &str) -> std::result::Result<ParsedEffect, (naga::front::wgsl::ParseError, String)> {
-    // Text detection (comment-free, `effects::check_memory`) decides the entry before
-    // the one parse; an `update` of the wrong shape is a load error there.
-    let memory = crate::effects::check_memory(body).unwrap_or(false);
-    let slots = crate::effects::check_slots(body).unwrap_or(false);
-    // The same for the bake's writer (P1): its purity is checked on this parse
-    // (`effects::check_prepare`).
-    let prepare = crate::effects::defines_prepare(body);
-    let mut source = compose_shader(body);
-    if memory {
-        source.push('\n');
-        source.push_str(UPDATE_WGSL);
-    }
-    if slots {
-        source.push('\n');
-        source.push_str(TICK_WGSL);
-    }
-    if prepare {
-        source.push('\n');
-        source.push_str(PREPARE_WGSL);
-    }
-    let module = match naga::front::wgsl::parse_str(&source) {
-        Ok(m) => m,
-        Err(e) => return Err((e, source)),
-    };
-    let mask_used = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
-        .validate(&module)
-        .ok()
-        .is_some_and(|info| effect_mask_used(&module, &info));
-    Ok(ParsedEffect { source, module, memory, slots, prepare, mask_used })
-}
-
-/// Does `fn effect`'s second argument feed anything?
-fn effect_mask_used(module: &naga::Module, info: &naga::valid::ModuleInfo) -> bool {
-    let Some((handle, func)) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some("effect")) else {
-        return false;
-    };
-    let fi = &info[handle];
-    func.expressions
-        .iter()
-        .any(|(h, e)| matches!(e, naga::Expression::FunctionArgument(1)) && fi[h].ref_count > 0)
-}
-
-/// An effect body with its one parse, made on first need and shared by every clone
-/// of the `EffectDef` that holds it (and by the background compiler). Never cached
-/// by content: an edit is a new `EffectSource`, so it pays exactly one parse.
-pub struct EffectSource {
-    body: String,
-    parsed: std::sync::OnceLock<std::result::Result<Arc<ParsedEffect>, String>>,
-}
-
-impl std::fmt::Debug for EffectSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EffectSource").field("bytes", &self.body.len()).finish()
-    }
-}
-
-impl std::ops::Deref for EffectSource {
-    type Target = str;
-    fn deref(&self) -> &str {
-        &self.body
-    }
-}
-
-impl EffectSource {
-    pub fn new(body: impl Into<String>) -> Arc<Self> {
-        Arc::new(Self { body: body.into(), parsed: std::sync::OnceLock::new() })
-    }
-
-    /// A body already parsed (`rpc::validate_wgsl`'s parse, handed to the loader).
-    pub fn with_parse(body: impl Into<String>, parsed: ParsedEffect) -> Arc<Self> {
-        let cell = std::sync::OnceLock::new();
-        let _ = cell.set(Ok(Arc::new(parsed)));
-        Arc::new(Self { body: body.into(), parsed: cell })
-    }
-
-    pub fn body(&self) -> &str {
-        &self.body
-    }
-
-    /// The parse, made on the first call. `Err` is naga's message, emitted.
-    pub fn parsed(&self) -> std::result::Result<&Arc<ParsedEffect>, &str> {
-        self.parsed
-            .get_or_init(|| parse_effect(&self.body).map(Arc::new).map_err(|(e, src)| e.emit_to_string(&src)))
-            .as_ref()
-            .map_err(String::as_str)
-    }
-}
-
-/// Create the render pipeline(s) of an effect from its one parse: `fs_main`, plus
-/// `fs_update` for a memory effect. wgpu gets naga's module (`ShaderSource::Naga`), so
-/// it doesn't parse the WGSL again; a body that failed to parse never reaches the
-/// device (a clean error with file:line instead of a device-level panic).
-pub(crate) fn build_effect_pipeline(
-    device: &wgpu::Device,
-    pipeline_layout: &wgpu::PipelineLayout,
-    label: &str,
-    effect: &EffectSource,
-) -> Result<EffectPipeline> {
-    let parsed = effect.parsed().map_err(|msg| {
-        let hint = if msg.contains("redefinition") {
-            "\n(the effect prelude reserves that name: the surface reads, `MAP_*`, the wall model's `wall_*`, `sample_feedback`; rename yours)"
-        } else if msg.contains("fs_update") || msg.contains("update(") {
-            "\n(`fn update` is the memory's writer: it must be `fn update(uv: vec2<f32>) -> vec4<f32>`)"
-        } else if msg.contains("fs_tick") || msg.contains("tick(") {
-            "\n(`fn tick` is the slots' writer: it must be `fn tick(i: u32) -> vec4<f32>`)"
-        } else {
-            ""
-        };
-        anyhow::anyhow!("WGSL parse failure in {label}: {msg}{hint}")
-    })?;
-    let (memory, slots) = (parsed.memory, parsed.slots);
-
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(&format!("effect shader [{label}]")),
-        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(parsed.module.clone())),
-    });
-
-    let pipeline = |vertex: &str, entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(&format!("effect pipeline [{label}] {entry}")),
-            layout: Some(pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some(vertex),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(entry),
-                targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
-    // Additive blending — the load-bearing decision behind the whole
-    // "scene-aware additive projection-mapping" thesis (architecture review
-    // v1 #1). Effects return premultiplied RGBA — i.e. `vec4(rgb * a, a)` —
-    // and the GPU accumulates `dst += src` so dark pixels stay dark on the
-    // projector and stacked layers genuinely add light. The Rgba16Float
-    // composite (see `COMPOSITE_FORMAT`) makes overdrive safe; the final sRGB
-    // swapchain write clamps to [0, 1].
-    let additive = wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
-        dst_factor: wgpu::BlendFactor::One,
-        operation: wgpu::BlendOperation::Add,
-    };
-    let draw = pipeline("vs_main", "fs_main", COMPOSITE_FORMAT, Some(wgpu::BlendState { color: additive, alpha: additive }));
-    // The memory is replaced, never blended: what `update` returns is the picture.
-    // `vs_update` carries the draw's instance index (steps still to run this frame, K13).
-    let update = memory.then(|| pipeline("vs_update", "fs_update", MEMORY_FORMAT, None));
-    // The slots too (K12): `Rgba32Float` is renderable but never blendable in core.
-    let tick = slots.then(|| pipeline("vs_tick", "fs_tick", SLOTS_FORMAT, None));
-    // A bake is replaced too, tile by tile (P2).
-    let prepare = parsed.prepare.then(|| pipeline("vs_main", "fs_prepare", PREPARED_FORMAT, None));
-    Ok(EffectPipeline { draw, update, tick, prepare })
-}
-
-/// The prelude every effect compiles against: the catalog's `MAP_*` constants,
-/// `effect_prelude.wgsl` and the wall model (`surface_albedo` calls `wall_albedo`).
-/// Every name in it is reserved: a shader redefining one fails to compile.
-fn full_prelude() -> &'static str {
-    static PRELUDE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        format!(
-            "{}\n{PRELUDE_WGSL}\n{}",
-            crate::surface::map_constants_wgsl(),
-            crate::wall_model::WALL_MODEL_WGSL
-        )
-    });
-    &PRELUDE
-}
-
-/// Newlines in the prelude: a body line `n` is line `n + this + 1` of the composed
-/// shader (what turns a naga error back into the author's line).
-pub fn prelude_newlines() -> u32 {
-    full_prelude().bytes().filter(|b| *b == b'\n').count() as u32
-}
-
-pub fn compose_shader(effect_body: &str) -> String {
-    let prelude = full_prelude();
-    let mut s = String::with_capacity(prelude.len() + effect_body.len() + MAIN_WGSL.len() + 4);
-    s.push_str(prelude);
-    s.push('\n');
-    s.push_str(effect_body);
-    s.push('\n');
-    s.push_str(MAIN_WGSL);
-    s
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The Rust struct must byte-match the WGSL `LayerParams` uniform:
-    /// 16 (u32 header) + 8 (seed + pad) + 8 (centroid vec2) + 16 (bbox vec4)
-    /// + 128 (params_f) + 64 (params_c) + 16 (image_box) + 16 (image_meta)
-    /// + 32 (image_from_*) + 16 (fade) = 320, and 16-aligned throughout.
-    #[test]
-    fn layer_params_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<LayerParamsGpu>(), 512);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, layer_box), 480);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, memory_meta), 496);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_i), 352);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, sdf), 320);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, wall), 336);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_from_box), 272);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, fade), 304);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_box), 240);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_meta), 256);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, centroid_uv), 24);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, bbox_uv), 32);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_f), 48);
-        assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_c), 176);
-    }
-
-    /// `FrameState` in the prelude: ten scalars + depth_bound + pad (48), then
-    /// resolution, surface_flags, wall as vec4s.
-    #[test]
-    fn frame_state_layout_matches_wgsl() {
-        assert_eq!(std::mem::offset_of!(FrameStateGpu, depth_bound), 40);
-        assert_eq!(std::mem::offset_of!(FrameStateGpu, resolution), 48);
-        assert_eq!(std::mem::offset_of!(FrameStateGpu, surface_flags), 64);
-        assert_eq!(std::mem::offset_of!(FrameStateGpu, wall), 80);
-        assert_eq!(std::mem::size_of::<FrameStateGpu>(), 96);
-        let p = PRELUDE_WGSL;
-        assert_eq!(std::mem::offset_of!(FrameStateGpu, dt), 44);
-        let order = ["depth_bound: f32", "dt: f32", "resolution: vec4<f32>", "surface_flags: vec4<u32>", "wall: vec4<f32>"];
-        let at: Vec<usize> = order.iter().map(|f| p.find(f).unwrap_or_else(|| panic!("{f} in the prelude"))).collect();
-        assert!(at.windows(2).all(|w| w[0] < w[1]), "FrameState field order");
-        assert!(p.find("fade: vec4<f32>").unwrap() < p.find("sdf: vec4<f32>").unwrap());
-        assert!(p.find("sdf: vec4<f32>").unwrap() < p.find("    wall: f32,").unwrap());
-        assert!(p.find("    wall: f32,").unwrap() < p.find("params_i: array<vec4<f32>, 8>").unwrap());
-        assert!(p.find("params_i: array<vec4<f32>, 8>").unwrap() < p.find("layer_box: vec4<f32>").unwrap());
-        assert!(p.find("layer_box: vec4<f32>").unwrap() < p.find("memory_meta: vec4<u32>").unwrap());
-    }
-
-    /// §5.14 — the bake uniform must byte-match `WarpBake` in
-    /// `warp_bake.wgsl`: 3 padded rows (48) + meta vec4 (16) + two
-    /// vec4[MAX_POINTS] arrays, 16-aligned throughout.
-    #[test]
-    fn warp_bake_layout_matches_wgsl() {
-        assert_eq!(std::mem::offset_of!(WarpBakeUniforms, counts), 48);
-        assert_eq!(std::mem::offset_of!(WarpBakeUniforms, points), 64);
-        assert_eq!(
-            std::mem::offset_of!(WarpBakeUniforms, weights),
-            64 + 16 * MAX_WARP_POINTS
-        );
-        assert_eq!(
-            std::mem::size_of::<WarpBakeUniforms>(),
-            64 + 32 * MAX_WARP_POINTS
-        );
-        // The handle cap is asserted in three places; keep them one number.
-        assert_eq!(MAX_WARP_POINTS, crate::alignment::MAX_POINTS);
-        assert!(WARP_BAKE_WGSL.contains("const MAX_POINTS: u32 = 64u;"));
-    }
-
-    /// The output-side shaders only ever compile on a real device, which is
-    /// exactly where a typo is most expensive to discover (mid-show, on a
-    /// ladder). naga parses + validates them here for free.
-    #[test]
-    fn builtin_effect_shader_parses_and_validates() {
-        // The prelude (incl. `sample_image`) + built-ins + main, exactly as
-        // the device compiles them at boot — and a user body that calls
-        // `sample_image` from non-uniform control flow, which only the
-        // explicit-LOD sample keeps legal.
-        let user = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n\
-                    if (mask > 0.5) { return sample_image(uv * 2.0); }\n\
-                    return vec4<f32>(0.0);\n}";
-        // The `region_*` accessors, and their old `layer_*` names: existing
-        // shows' shaders call those and must keep compiling.
-        let accessors = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n\
-                    let r = region_seed() + f32(region_index() + region_count()) + region_centroid().x + region_bbox().x;\n\
-                    let l = layer_seed() + f32(layer_index() + layer_count()) + layer_centroid().x + layer_bbox().x;\n\
-                    return vec4<f32>(r + l);\n}";
-        // Every surface read (shader-memory S3) and its old aliases compose, from a branch.
-        let surface = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n\
-                    if (mask < 0.5) { return vec4<f32>(0.0); }\n\
-                    var c = surface_lit(uv, 0.0) + surface_dark(uv, 0.01) + surface_albedo(uv, 0.02);\n\
-                    c += vec3<f32>(surface_depth(uv, 0.0) + surface_coverage(uv, 0.1) + region_sdf(uv) + region_inset(uv));\n\
-                    c += surface_normal(uv, 0.0) + surface_flow(uv, 0.05).xyz + conditioning(MAP_LINEART_XDOG, uv, 0.0).rgb;\n\
-                    c += vec3<f32>(f32(depth_bound()) + f32(surface_dark_bound()) + f32(conditioning_bound(MAP_EDGES_CANNY)));\n\
-                    c += sample_image_alt(uv).rgb * f32(image_alt_bound()) + vec3<f32>(sample_depth(uv));\n\
-                    return vec4<f32>(c, 1.0);\n}";
-        for (name, body) in [("builtin", BUILTIN_BODY_WGSL), ("user", user), ("accessors", accessors), ("surface", surface)] {
-            let composed = compose_shader(body);
-            let module = naga::front::wgsl::parse_str(&composed)
-                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&composed)));
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::empty(),
-            )
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{name} failed validation: {e:?}"));
-        }
-    }
-
-    /// skill `shader-craft`'s cookbook and state reference promise every block compiles
-    /// on this engine: the cookbook's helpers plus each `fn effect` block (the state
-    /// reference's carry their own `update` / `tick` / `prepare`), through the real prelude.
-    #[test]
-    fn cookbook_blocks_compile() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../wzrd_mcp/skills/shader-craft/references");
-        let Ok(md) = std::fs::read_to_string(dir.join("cookbook.md")) else { return };
-        let state = std::fs::read_to_string(dir.join("state.md")).unwrap_or_default();
-        let blocks: Vec<&str> = md.split("```wgsl\n").skip(1).map(|b| b.split("```").next().unwrap_or("")).collect();
-        let helpers = blocks.first().copied().unwrap_or("");
-        let state_blocks = state.split("```wgsl\n").skip(1).map(|b| b.split("```").next().unwrap_or(""));
-        let mut n = 0;
-        for body in blocks.iter().skip(1).copied().chain(state_blocks).filter(|b| b.contains("fn effect(")) {
-            let composed = compose_shader(&format!("{helpers}\n{body}"));
-            let module = naga::front::wgsl::parse_str(&composed)
-                .unwrap_or_else(|e| panic!("{}\n{body}", e.emit_to_string(&composed)));
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
-                .validate(&module)
-                .unwrap_or_else(|e| panic!("{e:?}\n{body}"));
-            n += 1;
-        }
-        assert!(n >= 10, "only {n} cookbook effects found");
-    }
-
-    /// The prelude's names are reserved: a shader redefining one fails to parse, and
-    /// the error names it.
-    #[test]
-    fn prelude_names_are_reserved() {
-        for name in ["surface_lit", "conditioning_field", "region_sdf", "wall_albedo", "wall_weight", "i_param", "sample_prepared", "MAP_EDGES_CANNY", "load_feedback", "feedback_texel", "slot", "slots_age"] {
-            let body = if name.starts_with("MAP_") {
-                format!("const {name}: u32 = 7u;\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(mask); }}")
-            } else {
-                format!("fn {name}(x: f32) -> f32 {{ return x; }}\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {{ return vec4<f32>(mask); }}")
-            };
-            let composed = compose_shader(&body);
-            let err = naga::front::wgsl::parse_str(&composed).expect_err(name).emit_to_string(&composed);
-            assert!(err.contains("redefinition") && err.contains(name), "{name}: {err}");
-        }
-    }
-
-    #[test]
-    fn output_shaders_parse_and_validate() {
-        let final_pass = format!("{}\n{FINAL_PASS_WGSL}", crate::wall_model::WALL_MODEL_WGSL);
-        for (name, src) in [
-            ("final_pass", final_pass.as_str()),
-            ("warp_bake", WARP_BAKE_WGSL),
-            ("downscale", DOWNSCALE_WGSL),
-            ("file_preview", FILE_PREVIEW_WGSL),
-            ("prepare_mips", PREPARE_MIPS_WGSL),
-        ] {
-            let composed = compose_output_shader(src);
-            let module = naga::front::wgsl::parse_str(&composed)
-                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&composed)));
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::empty(),
-            )
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{name} failed validation: {e:?}"));
-        }
-    }
-
-    /// The bake pass must agree with `alignment::AlignmentSolution::warp` at
-    /// every pixel — same projective base, same kernel, and crucially the
-    /// **same dest-uv convention**. A Y-flip mismatch between the two renders
-    /// as a vertically mirrored warp, which looks plausible enough on a wall
-    /// to cost an evening; this catches it on the desk instead.
-    ///
-    /// Skips (rather than fails) when no adapter is available, so the suite
-    /// still runs on a headless box.
-    #[test]
-    fn baked_lut_matches_the_cpu_model() {
-        use crate::alignment::{AlignmentDoc, WarpPoint};
-
-        const W: u32 = 64;
-        const H: u32 = 48;
-
-        let Some((device, queue)) = test_device() else {
-            eprintln!("no GPU device — skipping baked_lut_matches_the_cpu_model");
-            return;
-        };
-
-        // Top-vs-bottom asymmetric keystone plus an off-centre handle, so
-        // neither a Y flip nor a dropped residual can pass unnoticed.
-        let solution = crate::alignment::solve(AlignmentDoc {
-            corners: [[0.12, 0.02], [0.94, 0.10], [0.99, 0.88], [0.03, 0.97]],
-            points: vec![WarpPoint {
-                id: "p1".into(),
-                anchor: [0.5, 0.5],
-                dest: [0.55, 0.35],
-                radius: 0.3,
-            }],
-            ..Default::default()
-        })
-        .expect("test doc solves");
-
-        let warp = create_warp_target(&device, W, H);
-        queue.write_buffer(
-            &warp.buffer,
-            0,
-            bytemuck::bytes_of(&solution.bake_uniforms()),
-        );
-
-        // Rg32Float = 8 B/px; 64 px → 512 B/row, already 256-aligned.
-        let bytes_per_row = W * 8;
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("warp LUT readback"),
-            size: (bytes_per_row * H) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("warp bake test pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &warp.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&warp.pipeline);
-            pass.set_bind_group(0, &warp.bind_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &warp.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(H),
-                },
-            },
-            wgpu::Extent3d {
-                width: W,
-                height: H,
-                depth_or_array_layers: 1,
-            },
-        );
-        queue.submit(std::iter::once(encoder.finish()));
-
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv().expect("map callback").expect("map succeeded");
-        let data = slice.get_mapped_range().expect("buffer is mapped");
-        let texels: &[f32] = bytemuck::cast_slice(&data);
-
-        // The fullscreen triangle interpolates dest uv at the pixel centre,
-        // with uv.y increasing downward — same direction as the framebuffer
-        // row index. That equivalence is the thing under test.
-        let mut worst = 0.0f32;
-        for y in 0..H {
-            for x in 0..W {
-                let uv = [
-                    (x as f32 + 0.5) / W as f32,
-                    (y as f32 + 0.5) / H as f32,
-                ];
-                let want = solution.warp(uv);
-                let i = ((y * W + x) * 2) as usize;
-                let got = [texels[i] + uv[0], texels[i + 1] + uv[1]];
-                worst = worst
-                    .max((got[0] - want[0]).abs())
-                    .max((got[1] - want[1]).abs());
-            }
-        }
-        drop(data);
-        readback.unmap();
-        assert!(
-            worst < 2e-4,
-            "baked LUT diverges from the CPU model by {worst} in source uv"
-        );
-    }
-
-    /// Headless adapter+device, or `None` on a machine without one.
-    fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = crate::gpu::new_instance();
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            }))
-            .ok()?;
-        pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("render-core test device"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
-                memory_hints: wgpu::MemoryHints::Performance,
-                ..Default::default()
-            },
-        ))
-        .ok()
-    }
-
-    /// f32 → f16 bits. Exact for the dyadic values this test uploads.
-    fn f16(v: f32) -> u16 {
-        let x = v.to_bits();
-        let sign = ((x >> 16) & 0x8000) as u16;
-        let exp = ((x >> 23) & 0xff) as i32 - 127 + 15;
-        let mant = ((x >> 13) & 0x03ff) as u16;
-        if exp <= 0 {
-            sign
-        } else if exp >= 31 {
-            sign | 0x7c00
-        } else {
-            sign | ((exp as u16) << 10) | mant
-        }
-    }
-
-    /// The other half of the Y-flip trap: `baked_lut_matches_the_cpu_model`
-    /// proves the LUT holds the right offsets, this proves the **final pass
-    /// reads them at the right texel and in the right direction** — and that
-    /// out-of-source pixels get the background rather than a wrapped sample.
-    ///
-    /// The warp under test is a pure +0.25 translation in dest space, so every
-    /// output pixel must show the composite from exactly 16 texels to its left
-    /// (at 64 px wide) and the left quarter must be pure background. A
-    /// vertical flip anywhere in the chain moves the sampled row and fails.
-    #[test]
-    fn final_pass_samples_through_the_warp() {
-        warp_sample_case(false, 64, 64);
-    }
-
-    /// D4: the preview's program view reads the projector-sized LUT **by uv**
-    /// from a target of a different size, and lands on the same image.
-    #[test]
-    fn program_preview_samples_through_the_warp_at_another_size() {
-        // 128-px LUT read from a 64-px target (rows stay 256-byte aligned).
-        warp_sample_case(true, 128, 64);
-    }
-
-    /// Composite and LUT are `n` px square. `preview = false`: the
-    /// projector pipeline (`fs_main`, LUT by pixel) at the LUT's own size.
-    /// `preview = true`: the preview pipeline (`fs_preview`, LUT by uv) at
-    /// `out` px, light only, no dim.
-    fn warp_sample_case(preview: bool, n: u32, out: u32) {
-        use crate::alignment::AlignmentDoc;
-
-        assert!(preview || out == n, "the projector pass indexes the LUT by pixel");
-
-        // Corners translated +0.25 in x ⇒ W(dest) = dest − (0.25, 0).
-        let solution = crate::alignment::solve(AlignmentDoc {
-            corners: [[0.25, 0.0], [1.25, 0.0], [1.25, 1.0], [0.25, 1.0]],
-            background: "#ffffff".into(),
-            ..Default::default()
-        })
-        .expect("translation solves");
-        let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0)
-            .with_warp(true, solution.background_linear);
-        let Some(px) = render_final_case(FinalCase {
-            composite: (n, n),
-            lut: (n, n),
-            out: (out, out),
-            preview,
-            bake: solution.bake_uniforms(),
-            uniforms,
-        }) else {
-            eprintln!("no GPU device — skipping warp sample case (preview={preview})");
-            return;
-        };
-        // Texel t of the composite holds t/N at its centre, so a bilinear
-        // sample at source u reads u − 0.5/N. Output pixel x sits at dest
-        // u = (x+½)/out and samples source u − 0.25 (the translation). At
-        // out == N that is exactly 16 texels to the left; a vertical flip
-        // anywhere in the chain moves the sampled row and fails.
-        let quarter = out / 4;
-        for y in [1u32, out / 8, out / 2, out - 2] {
-            for x in [quarter + 1, quarter + 5, out - 1] {
-                let got = px(x, y);
-                let want_r = (x as f32 + 0.5) / out as f32 - 0.25 - 0.5 / n as f32;
-                let want_g = (y as f32 + 0.5) / out as f32 - 0.5 / n as f32;
-                assert!(
-                    (got[0] - want_r).abs() < 0.015,
-                    "({x},{y}) column: got r={} want {want_r}",
-                    got[0]
-                );
-                assert!(
-                    (got[1] - want_g).abs() < 0.015,
-                    "({x},{y}) row (Y flip?): got g={} want {want_g}",
-                    got[1]
-                );
-            }
-        }
-        // Left quarter maps outside the composite ⇒ background, not a wrap.
-        for y in [0u32, out / 2, out - 1] {
-            for x in [0u32, quarter / 2, quarter - 2] {
-                assert_background(px(x, y), x, y);
-            }
-        }
-    }
-
-    fn assert_background(got: [f32; 3], x: u32, y: u32) {
-        assert!(
-            got[0] > 0.98 && got[1] > 0.98 && got[2] > 0.98,
-            "({x},{y}) should be background white, got {got:?}"
-        );
-    }
-
-    /// §2.8 output flip — `flip_h` mirrors the projector output, and it is
-    /// applied in dest space **before** the LUT lookup. The warp is the same
-    /// +0.25 translation as above, so the order is observable: flip-first
-    /// puts the background quarter on the *right* (the wall-space image,
-    /// mirrored as a whole); flipping the composite uv after the warp would
-    /// leave it on the left. Rows must be untouched.
-    /// Output px per axis for the edge-fade cases; both multiples of 64.
-    const FADE_OUT: (u32, u32) = (128, 64);
-
-    /// One final pass over the coordinate-coded composite: red rises across x
-    /// and green down y, so the right and bottom edges are the ones that show
-    /// a fade.
-    fn edge_case(uniforms: FinalPassUniforms, preview: bool) -> Option<impl Fn(u32, u32) -> [f32; 3]> {
-        render_final_case(FinalCase {
-            composite: FADE_OUT,
-            lut: FADE_OUT,
-            out: FADE_OUT,
-            preview,
-            bake: WarpBakeUniforms::zeroed(),
-            uniforms,
-        })
-    }
-
-    #[test]
-    fn edge_fade_is_black_at_the_raster_edge_and_clear_past_its_width() {
-        for preview in [false, true] {
-            // 0.25 of mean(128, 64) = 24 px on both axes.
-            let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0).with_warp(false, [0.0; 3]);
-            let plain = uniforms;
-            let faded = uniforms.with_edge_fade(0.25, FADE_OUT);
-            assert_eq!(faded.edge[0], 24.0 / 128.0);
-            assert_eq!(faded.edge[1], 24.0 / 64.0);
-            let (Some(p), Some(f)) = (edge_case(plain, preview), edge_case(faded, preview)) else {
-                eprintln!("no GPU device — skipping edge fade case");
-                return;
-            };
-            let (w, h) = FADE_OUT;
-            // Every outermost pixel reaches black; red rises across x so the
-            // right edge is the informative one, green across y the bottom.
-            for y in [0, h / 2, h - 1] {
-                assert!(f(w - 1, y)[0] < 0.01, "right edge {y}: {:?}", f(w - 1, y));
-            }
-            for x in [0, w / 2, w - 1] {
-                assert!(f(x, h - 1)[1] < 0.01, "bottom edge {x}: {:?}", f(x, h - 1));
-            }
-            // The same px width on both axes, and nothing touched past it.
-            for d in [24u32, 30] {
-                let (x, y) = (w - 1 - d, h / 2);
-                assert!((f(x, y)[0] - p(x, y)[0]).abs() < 0.01, "x inset {d}");
-                let (x, y) = (w / 2, h - 1 - d);
-                assert!((f(x, y)[1] - p(x, y)[1]).abs() < 0.01, "y inset {d}");
-            }
-            // In between it climbs monotonically, and it dims more than a plain
-            // S-curve in linear light would: half way across is well under half
-            // a linear gain, because the ramp is even to the eye, not the meter.
-            let across: Vec<f32> = (0..24).map(|d| f(w - 1 - d, h / 2)[0]).collect();
-            assert!(across.windows(2).all(|a| a[0] <= a[1] + 0.005), "{across:?}");
-            let gain = f(w - 1 - 12, h / 2)[0] / p(w - 1 - 12, h / 2)[0];
-            assert!((0.15..0.35).contains(&gain), "half way: {gain}");
-        }
-    }
-
-    /// The rectangle the audience sees is wherever the light stops: with the
-    /// corners pulled in, or letterboxed, that's the content's own edge.
-    #[test]
-    fn edge_fade_follows_the_content_rect_inside_the_raster() {
-        let (w, _) = FADE_OUT;
-        // Fit: a 4:1 composite on 2:1 output leaves bars above and below.
-        let rect = crate::alignment::fit_rect(crate::alignment::FitMode::Fit, (128, 32), FADE_OUT);
-        let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0)
-            .with_warp(false, [0.0; 3])
-            .with_output_transform(false, false, rect)
-            .with_edge_fade(0.05, FADE_OUT);
-        let Some(px) = render_final_case(FinalCase {
-            composite: (128, 32),
-            lut: FADE_OUT,
-            out: FADE_OUT,
-            preview: false,
-            bake: WarpBakeUniforms::zeroed(),
-            uniforms,
-        }) else {
-            eprintln!("no GPU device — skipping edge fade rect case");
-            return;
-        };
-        // Band is y in [16, 48). Its lower edge is dark though far from the
-        // raster's, and the fade is clear again a ramp (4.8 px) further in.
-        assert!(px(w / 2, 47)[1] < 0.02, "band edge: {:?}", px(w / 2, 47));
-        assert!(px(w / 2, 40)[1] > 0.5, "inside the band: {:?}", px(w / 2, 40));
-    }
-
-    /// The line patterns are for lining the source rect up against the wall and
-    /// white is for photographing the full throw: a fade would hide both.
-    #[test]
-    fn edge_fade_leaves_test_patterns_alone() {
-        for mode in [2.0, 4.0] {
-            let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0)
-                .with_warp(false, [0.0; 3])
-                .with_pattern(mode, 0.05, 8.0)
-                .with_edge_fade(0.25, FADE_OUT);
-            let Some(px) = edge_case(uniforms, false) else {
-                eprintln!("no GPU device — skipping edge fade pattern case");
-                return;
-            };
-            assert!(px(0, 32)[0] > 0.99, "mode {mode}: {:?}", px(0, 32));
-        }
-    }
-
-    #[test]
-    fn flip_h_mirrors_the_final_pass_before_the_warp() {
-        const N: u32 = 64;
-        let solution = crate::alignment::solve(crate::alignment::AlignmentDoc {
-            corners: [[0.25, 0.0], [1.25, 0.0], [1.25, 1.0], [0.25, 1.0]],
-            background: "#ffffff".into(),
-            ..Default::default()
-        })
-        .unwrap();
-        let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0)
-            .with_warp(true, solution.background_linear)
-            .with_output_transform(true, false, ([1.0, 1.0], [0.0, 0.0]));
-        let Some(px) = render_final_case(FinalCase {
-            composite: (N, N),
-            lut: (N, N),
-            out: (N, N),
-            preview: false,
-            bake: solution.bake_uniforms(),
-            uniforms,
-        }) else {
-            eprintln!("no GPU device — skipping flip_h case");
-            return;
-        };
-        for y in [1u32, N / 2, N - 2] {
-            // Output x shows wall pixel N−1−x, which samples source
-            // (N−1−x + ½)/N − 0.25.
-            for x in [0u32, 5, N / 2, N - N / 4 - 2] {
-                let got = px(x, y);
-                let mx = (N - 1 - x) as f32;
-                let want_r = (mx + 0.5) / N as f32 - 0.25 - 0.5 / N as f32;
-                let want_g = (y as f32 + 0.5) / N as f32 - 0.5 / N as f32;
-                assert!((got[0] - want_r).abs() < 0.015, "({x},{y}) r={} want {want_r}", got[0]);
-                assert!((got[1] - want_g).abs() < 0.015, "({x},{y}) g={} want {want_g}", got[1]);
-            }
-            for x in [N - N / 4 + 1, N - 1] {
-                assert_background(px(x, y), x, y);
-            }
-        }
-    }
-
-    /// `flip_v` mirrors rows, and both flips apply with the warp **off**
-    /// (they describe the projector, not the warp).
-    #[test]
-    fn flip_v_mirrors_rows_with_the_warp_disabled() {
-        const N: u32 = 64;
-        let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0)
-            .with_warp(false, [0.0; 3])
-            .with_output_transform(false, true, ([1.0, 1.0], [0.0, 0.0]));
-        let Some(px) = render_final_case(FinalCase {
-            composite: (N, N),
-            lut: (N, N),
-            out: (N, N),
-            preview: false,
-            bake: WarpBakeUniforms::zeroed(),
-            uniforms,
-        }) else {
-            eprintln!("no GPU device — skipping flip_v case");
-            return;
-        };
-        for (x, y) in [(3u32, 0u32), (10, 9), (40, 33), (60, 63)] {
-            let got = px(x, y);
-            let want_r = x as f32 / N as f32;
-            let want_g = (N - 1 - y) as f32 / N as f32;
-            assert!((got[0] - want_r).abs() < 0.015, "({x},{y}) r={} want {want_r}", got[0]);
-            assert!((got[1] - want_g).abs() < 0.015, "({x},{y}) g={} want {want_g}", got[1]);
-        }
-    }
-
-    /// §2.8 `fit: "fit"` — a 2:1 composite on a square output letterboxes:
-    /// the top and bottom quarters are background bars, the middle half
-    /// shows the whole composite at its own aspect. Warp off on purpose (fit
-    /// is enabled-independent). The program view (`fs_preview`) gets the
-    /// same fit but **not** the flip, which is set here to prove it.
-    #[test]
-    fn fit_letterboxes_with_background_bars() {
-        fit_case(false);
-    }
-
-    #[test]
-    fn program_preview_applies_fit_but_not_flip() {
-        fit_case(true);
-    }
-
-    fn fit_case(preview: bool) {
-        let (cw, ch) = (64u32, 32u32);
-        const OUT: u32 = 64;
-        let rect = crate::alignment::fit_rect(crate::alignment::FitMode::Fit, (cw, ch), (OUT, OUT));
-        let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0)
-            .with_warp(false, [1.0; 3])
-            .with_output_transform(preview, false, rect);
-        let Some(px) = render_final_case(FinalCase {
-            composite: (cw, ch),
-            lut: (OUT, OUT),
-            out: (OUT, OUT),
-            preview,
-            bake: WarpBakeUniforms::zeroed(),
-            uniforms,
-        }) else {
-            eprintln!("no GPU device — skipping fit case (preview={preview})");
-            return;
-        };
-        for x in [0u32, 20, OUT - 1] {
-            for y in [0u32, 8, 14, 50, OUT - 1] {
-                assert_background(px(x, y), x, y);
-            }
-            // Inside the bar-free band: composite uv = ((x+½)/64, (s.y − ¼)·2).
-            for y in [17u32, 32, 46] {
-                let got = px(x, y);
-                let want_r = (x as f32 + 0.5) / OUT as f32 - 0.5 / cw as f32;
-                let cy = ((y as f32 + 0.5) / OUT as f32 - 0.25) * 2.0;
-                let want_g = cy - 0.5 / ch as f32;
-                assert!((got[0] - want_r).abs() < 0.02, "({x},{y}) r={} want {want_r} (flipped?)", got[0]);
-                assert!((got[1] - want_g).abs() < 0.02, "({x},{y}) g={} want {want_g}", got[1]);
-                assert!(got[2] < 0.02, "({x},{y}) should be composite, got {got:?}");
-            }
-        }
-    }
-
-    struct FinalCase {
-        /// Composite px; texel (x, y) carries (x/w, y/h) in (r, g).
-        composite: (u32, u32),
-        /// Warp LUT px (`fs_main` indexes it by pixel, so == `out` there).
-        lut: (u32, u32),
-        /// Target px; width a multiple of 64 (256-byte readback rows).
-        out: (u32, u32),
-        /// `fs_preview` (light only, no dim) instead of `fs_main`.
-        preview: bool,
-        bake: WarpBakeUniforms,
-        uniforms: FinalPassUniforms,
-    }
-
-    /// Bake the LUT, run one final pass (projector or preview entry), read
-    /// the linear RGB back. `None` without a GPU adapter.
-    fn render_final_case(case: FinalCase) -> Option<impl Fn(u32, u32) -> [f32; 3]> {
-        render_final_case_over(case, [0, 0, 0, 0])
-    }
-
-    /// [`render_final_case`] with a 1×1 `overlay` image bound.
-    fn render_final_case_over(case: FinalCase, overlay: [u8; 4]) -> Option<impl Fn(u32, u32) -> [f32; 3]> {
-        let (device, queue) = test_device()?;
-        let (cw, ch) = case.composite;
-        let (ow, oh) = case.out;
-
-        // Composite: texel (x, y) carries its own coordinates as (r, g), so a
-        // sample landing on the wrong texel is self-identifying.
-        let size = wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 };
-        let composite = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("test composite"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COMPOSITE_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let mut texels = Vec::with_capacity((cw * ch * 4) as usize);
-        for y in 0..ch {
-            for x in 0..cw {
-                texels.push(f16(x as f32 / cw as f32));
-                texels.push(f16(y as f32 / ch as f32));
-                texels.push(f16(0.0));
-                texels.push(f16(1.0));
-            }
-        }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &composite,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice(&texels),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(cw * 8),
-                rows_per_image: Some(ch),
-            },
-            size,
-        );
-        let composite_view = composite.create_view(&Default::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
-        let warp = create_warp_target(&device, case.lut.0, case.lut.1);
-        queue.write_buffer(&warp.buffer, 0, bytemuck::bytes_of(&case.bake));
-
-        // Non-sRGB target so the readback is the shader's own linear values.
-        let target = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("test output"),
-            size: wgpu::Extent3d { width: ow, height: oh, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let target_view = target.create_view(&Default::default());
-
-        let (bgl, final_pipeline) = create_final_pipeline(&device, wgpu::TextureFormat::Rgba8Unorm);
-        let (extra_bgl, preview_pipeline) =
-            create_preview_pipeline(&device, wgpu::TextureFormat::Rgba8Unorm, &bgl);
-        let (_photo, photo_view) = create_photo_texture(&device, &queue, 1, 1, &[0, 0, 0, 255]);
-        let extra_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("test preview extra"),
-            contents: bytemuck::bytes_of(&PreviewExtraUniforms::new(1.0, 0.0, 1.0)),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let extra_group = create_preview_extra_bind_group(&device, &extra_bgl, &photo_view, &photo_view, &extra_buf);
-        let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("test final uniform"),
-            contents: bytemuck::bytes_of(&case.uniforms),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let (_overlay, overlay_view) = create_photo_texture(&device, &queue, 1, 1, &overlay);
-        let bind_group = create_final_bind_group(
-            &device,
-            &bgl,
-            "test final bind group",
-            &composite_view,
-            &sampler,
-            &ubuf,
-            &composite_view, // mix is 0
-            &warp.view,
-            &overlay_view,
-        );
-
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test readback"),
-            size: (ow * oh * 4) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("test bake"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &warp.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&warp.pipeline);
-            pass.set_bind_group(0, &warp.bind_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("test final"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-                timestamp_writes: None,
-            });
-            if case.preview {
-                pass.set_pipeline(&preview_pipeline);
-                pass.set_bind_group(1, &extra_group, &[]);
-            } else {
-                pass.set_pipeline(&final_pipeline);
-            }
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &target,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(ow * 4),
-                    rows_per_image: Some(oh),
-                },
-            },
-            wgpu::Extent3d { width: ow, height: oh, depth_or_array_layers: 1 },
-        );
-        queue.submit(std::iter::once(encoder.finish()));
-
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv().expect("map callback").expect("map succeeded");
-        let data = slice.get_mapped_range().expect("buffer is mapped").to_vec();
-        readback.unmap();
-        Some(move |x: u32, y: u32| -> [f32; 3] {
-            let i = ((y * ow + x) * 4) as usize;
-            [
-                data[i] as f32 / 255.0,
-                data[i + 1] as f32 / 255.0,
-                data[i + 2] as f32 / 255.0,
-            ]
-        })
-    }
-
-    /// The cached wall photo: a linear-light mix (a sRGB-space or double-encoded
-    /// mix would land elsewhere), row 0 staying row 0 (the preview samples it
-    /// exactly like the photos, so a flip here would mirror the wall).
-    #[test]
-    fn photo_blend_bakes_a_geometric_mix_without_flipping() {
-        let Some((device, queue)) = test_device() else {
-            eprintln!("no GPU device — skipping photo blend case");
-            return;
-        };
-        let srgb = |l: f32| ((if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }) * 255.0).round();
-        // One column, two rows. Top row: black → sRGB 188 (≈ 0.50 linear).
-        // Bottom row: sRGB 188 in both, so it must not move.
-        let dark = [0, 0, 0, 255, 188, 188, 188, 255];
-        let lit = [188, 188, 188, 255, 188, 188, 188, 255];
-        let (dark_tex, dark_view) = create_photo_texture(&device, &queue, 1, 2, &dark);
-        let (lit_tex, lit_view) = create_photo_texture(&device, &queue, 1, 2, &lit);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let mut blend =
-            create_photo_blend(&device, &dark_view, dark_tex.size(), lit_tex, lit_view, 0.5, &sampler);
-        encode_photo_blend_bake(&device, &queue, &mut blend, 0.5, None);
-
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test readback"),
-            size: 512,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            blend.target.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(2) },
-            },
-            blend.target.size(),
-        );
-        queue.submit(std::iter::once(encoder.finish()));
-        let slice = readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map succeeded"));
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        let data = slice.get_mapped_range().expect("buffer is mapped");
-
-        let linear_188 = ((188.0f32 / 255.0 + 0.055) / 1.055).powf(2.4);
-        // Geometric from the black floor: √(floor · lit), far below the 0.25 a
-        // linear mix would give.
-        let want_top = srgb((linear_188 / 4096.0).sqrt());
-        assert!((data[0] as f32 - want_top).abs() <= 1.0, "top row {} want {want_top}", data[0]);
-        assert!((data[256] as f32 - 188.0).abs() <= 1.0, "bottom row {} want 188", data[256]);
-    }
-
-    /// `overlay.set` in the final pass itself. It's in source space, so it moves
-    /// with the warp; it replaces pixels past the masters and the edge fade; and
-    /// opacity mixes with what's under it.
-    #[test]
-    fn overlay_replaces_pixels_in_source_space_past_masters_and_edge_fade() {
-        use crate::alignment::AlignmentDoc;
-        let n = 64;
-        let identity = WarpBakeUniforms::zeroed();
-        let case = |bake: WarpBakeUniforms, uniforms: FinalPassUniforms| FinalCase {
-            composite: (n, n),
-            lut: (n, n),
-            out: (n, n),
-            preview: false,
-            bake,
-            uniforms,
-        };
-        // A rect over source x 0.25..0.5, y 0.25..0.5.
-        let rect = Some(([0.25, 0.25, 4.0, 4.0], 1.0));
-        const WHITE: [u8; 4] = [255; 4];
-        const BLACK: [u8; 4] = [0, 0, 0, 255];
-        let (inside, outside) = ((24, 24), (48, 48));
-
-        // Brightness 0: the composite is gone, the overlay is at full.
-        let dark = FinalPassUniforms::new(0.0, 1.0, 0.0).with_overlay(rect);
-        let Some(px) = render_final_case_over(case(identity, dark), WHITE) else {
-            eprintln!("no GPU device — skipping overlay case");
-            return;
-        };
-        assert!(px(inside.0, inside.1).iter().all(|v| *v > 0.99), "{:?}", px(inside.0, inside.1));
-        assert!(px(outside.0, outside.1).iter().all(|v| *v < 0.01));
-
-        // Opaque black over a lit composite stays black: this is the QR's whole point.
-        let lit = FinalPassUniforms::new(1.0, 1.0, 0.0).with_overlay(rect);
-        let px = render_final_case_over(case(identity, lit), BLACK).unwrap();
-        assert!(px(inside.0, inside.1).iter().all(|v| *v < 0.01), "{:?}", px(inside.0, inside.1));
-        assert!(px(outside.0, outside.1)[0] > 0.5, "the composite shows outside the rect");
-
-        // Opacity 0.5: half of what's under it.
-        let half = FinalPassUniforms::new(1.0, 1.0, 0.0).with_overlay(Some(([0.25, 0.25, 4.0, 4.0], 0.5)));
-        let px = render_final_case_over(case(identity, half), BLACK).unwrap();
-        let want = 0.5 * (inside.0 as f32 + 0.5 - 0.5) / n as f32;
-        assert!((px(inside.0, inside.1)[0] - want).abs() < 0.02, "{:?} want {want}", px(inside.0, inside.1));
-
-        // The edge fade darkens the composite at the raster's edge, not the overlay.
-        let corner = Some(([0.0, 0.0, 4.0, 4.0], 1.0));
-        let faded = FinalPassUniforms::new(1.0, 1.0, 0.0).with_edge_fade(0.25, (n, n)).with_overlay(corner);
-        let px = render_final_case_over(case(identity, faded), WHITE).unwrap();
-        assert!(px(1, 1).iter().all(|v| *v > 0.99), "{:?}", px(1, 1));
-
-        // Corners translated +0.25 in x: source x 0.25..0.5 lands at dest x 0.5..0.75.
-        let solution = crate::alignment::solve(AlignmentDoc {
-            corners: [[0.25, 0.0], [1.25, 0.0], [1.25, 1.0], [0.25, 1.0]],
-            ..Default::default()
-        })
-        .expect("translation solves");
-        let warped = FinalPassUniforms::new(0.0, 1.0, 0.0).with_warp(true, solution.background_linear).with_overlay(rect);
-        let px = render_final_case_over(case(solution.bake_uniforms(), warped), WHITE).unwrap();
-        assert!(px(40, 24).iter().all(|v| *v > 0.99), "moved with the warp: {:?}", px(40, 24));
-        assert!(px(24, 24).iter().all(|v| *v < 0.01), "left its old place: {:?}", px(24, 24));
-    }
-
-    #[test]
-    fn final_pass_uniform_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<FinalPassUniforms>(), 128);
-        assert_eq!(std::mem::offset_of!(FinalPassUniforms, background), 16);
-        assert_eq!(std::mem::offset_of!(FinalPassUniforms, pattern), 32);
-        assert_eq!(std::mem::offset_of!(FinalPassUniforms, fit), 48);
-        assert_eq!(std::mem::offset_of!(FinalPassUniforms, flip), 64);
-        assert_eq!(std::mem::offset_of!(FinalPassUniforms, edge), 80);
-        assert_eq!(std::mem::offset_of!(FinalPassUniforms, overlay_rect), 96);
-        assert_eq!(std::mem::offset_of!(FinalPassUniforms, overlay_mix), 112);
-        // Identity output transform: no flip, unit fit rect.
-        assert_eq!(FinalPassUniforms::identity().fit, [0.0, 0.0, 1.0, 1.0]);
-        assert_eq!(FinalPassUniforms::identity().flip, [0.0; 4]);
-        // Defaults never enable the warp: the per-leg preview groups bind a
-        // 1×1 dummy LUT (`render_preview` also clears the flag for them).
-        assert_eq!(FinalPassUniforms::identity().adjust[3], 0.0);
-        assert_eq!(FinalPassUniforms::new(0.5, 1.0, 0.0).adjust[3], 0.0);
-        assert_eq!(std::mem::size_of::<PreviewExtraUniforms>(), 64);
-        // The legacy weights stay in charge until a surface amount is set.
-        assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(None, 0.2, 0.25, Default::default()).surface[2], 0.0);
-        assert_eq!(PreviewExtraUniforms::new(1.0, 0.0, 1.0).with_surface(Some(2.0), 0.2, 0.25, Default::default()).surface[0], 1.0);
-        // sRGB mid-grey (128) is ~0.216 linear.
-        assert!((mean_linear_luma(&[128, 128, 128, 255]) - 0.216).abs() < 0.01);
-        // The wall's luminance ignores what no mask covers (a bright sky) and
-        // falls back to the whole frame when the masks cover nothing.
-        let n = crate::pack::COVERAGE_GRID;
-        let (mut photo, mut coverage) = (vec![255u8; n * n * 4], vec![0u8; n * n]);
-        for i in 0..n * n / 2 {
-            photo[i * 4..i * 4 + 3].copy_from_slice(&[128, 128, 128]);
-            coverage[i] = 255;
-        }
-        assert!((wall_luma(&photo, n as u32, n as u32, &coverage) - 0.216).abs() < 0.01);
-        assert!(wall_luma(&photo, n as u32, n as u32, &vec![0u8; n * n]) > 0.5);
-    }
-}
+mod tests;
 
 fn create_final_pipeline(
     device: &wgpu::Device,
     swapchain_format: wgpu::TextureFormat,
 ) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+    use wgpu::TextureViewDimension::D2;
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("final pass bind group layout"),
         entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
+            texture_entry(0, D2, true),
+            sampler_entry(1),
+            uniform_entry(2),
             // §5.6 — the design-leg composite (or the live view again in
             // single-leg mode / preview blits, where mix is 0).
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
+            texture_entry(3, D2, true),
             // §5.14 — the baked offset LUT. Non-filterable on purpose: it is
             // only ever `textureLoad`ed, which is what keeps a 32-bit float
             // format on core wgpu.
-            wgpu::BindGroupLayoutEntry {
-                binding: 4,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
+            texture_entry(4, D2, false),
             // `overlay.set`'s image.
-            wgpu::BindGroupLayoutEntry {
-                binding: 5,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
+            texture_entry(5, D2, true),
+            // The Wall correction's blurred reflectance (`correction_photo`).
+            texture_entry(6, D2, true),
         ],
     });
-
-    let source = final_pass_shader();
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("final pass shader"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("final pass pipeline layout"),
-        bind_group_layouts: &[Some(&bgl)],
-        immediate_size: 0,
-    });
-
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("final pass pipeline"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: swapchain_format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    });
+    let pipeline = output_pipeline(device, "final pass", final_pass_shader(), &[Some(&bgl)], "fs_main", swapchain_format);
     (bgl, pipeline)
 }
 
@@ -4014,6 +2052,7 @@ fn create_final_bind_group(
     design_view: &wgpu::TextureView,
     warp_view: &wgpu::TextureView,
     overlay_view: &wgpu::TextureView,
+    wall_view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
@@ -4043,563 +2082,16 @@ fn create_final_bind_group(
                 binding: 5,
                 resource: wgpu::BindingResource::TextureView(overlay_view),
             },
-        ],
-    })
-}
-
-/// GPU thumbnail for the JPEG `preview` channel (D5): samples a composite
-/// into a small `Rgba8UnormSrgb` target with a 3×3 bilinear-tap box filter
-/// (`downscale.wgsl`), so the readback is ~230 KB of display-ready sRGB
-/// bytes instead of the full linear f16 composite.
-pub struct Downscaler {
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    /// Reused while the size holds.
-    target: Option<(wgpu::Texture, wgpu::TextureView, u32, u32)>,
-    /// Bind group over the last source composite, reused while the source
-    /// texture is the same object (a resize or leg change re-keys it).
-    source_group: Option<(wgpu::Texture, wgpu::BindGroup)>,
-}
-
-pub const THUMB_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-
-impl Downscaler {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("downscale bind group layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("downscale shader"),
-            source: wgpu::ShaderSource::Wgsl(compose_output_shader(DOWNSCALE_WGSL).into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("downscale pipeline layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("downscale pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: THUMB_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("downscale sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        Self {
-            pipeline,
-            layout,
-            sampler,
-            target: None,
-            source_group: None,
-        }
-    }
-
-    /// Encode `src` → a `width × height` thumbnail. Returns the target
-    /// texture (to copy out of).
-    pub fn encode(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        src: &wgpu::Texture,
-        width: u32,
-        height: u32,
-    ) -> &wgpu::Texture {
-        if !matches!(self.target, Some((_, _, w, h)) if w == width && h == height) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("preview thumbnail"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: THUMB_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.target = Some((texture, view, width, height));
-        }
-        if !matches!(&self.source_group, Some((held, _)) if held == src) {
-            let src_view = src.create_view(&wgpu::TextureViewDescriptor::default());
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("downscale bind group"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&src_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
-            self.source_group = Some((src.clone(), group));
-        }
-        let (texture, view, _, _) = self.target.as_ref().expect("target just ensured");
-        let (_, group) = self.source_group.as_ref().expect("source group just ensured");
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("downscale pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        texture
-    }
-
-    pub fn gpu_bytes(&self) -> u64 {
-        self.target
-            .as_ref()
-            .map_or(0, |(t, ..)| crate::perf::texture_bytes(t))
-    }
-}
-
-/// The native preview's pipeline: the final-pass shader's `fs_preview`
-/// entry with group 0 = the final-pass layout (shared bind groups) and a
-/// preview-only group 1 (surface photo + `PreviewExtraUniforms`).
-fn create_preview_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    final_bgl: &wgpu::BindGroupLayout,
-) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
-    let extra_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("preview extra bind group layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-        ],
-    });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("preview shader"),
-        source: wgpu::ShaderSource::Wgsl(final_pass_shader().into()),
-    });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("preview pipeline layout"),
-        bind_group_layouts: &[Some(final_bgl), Some(&extra_bgl)],
-        immediate_size: 0,
-    });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("preview pipeline"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_preview"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    });
-    (extra_bgl, pipeline)
-}
-
-/// Studio file preview (P1): `fs_file` over one source texture + its
-/// contain-fit uniform. Group 0 = (texture, sampler, uniform).
-fn create_file_preview_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("file preview bind group layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ],
-    });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("file preview shader"),
-        source: wgpu::ShaderSource::Wgsl(compose_output_shader(FILE_PREVIEW_WGSL).into()),
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("file preview pipeline layout"),
-        bind_group_layouts: &[Some(&layout)],
-        immediate_size: 0,
-    });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("file preview pipeline"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_file"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    });
-    (layout, pipeline)
-}
-
-fn create_preview_extra_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    photo_view: &wgpu::TextureView,
-    reflectance_view: &wgpu::TextureView,
-    extra: &wgpu::Buffer,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("preview extra bind group"),
-        layout,
-        entries: &[
             wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(photo_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: extra.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(reflectance_view),
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(wall_view),
             },
         ],
     })
-}
-
-/// The dark↔lit bake: its pipeline, uniform and target, sized to hold the
-/// larger photo per axis. `lit` is kept for `owned_bytes`.
-fn create_photo_blend(
-    device: &wgpu::Device,
-    dark_view: &wgpu::TextureView,
-    dark_size: wgpu::Extent3d,
-    lit: wgpu::Texture,
-    lit_view: wgpu::TextureView,
-    lit_wall_luma: f32,
-    sampler: &wgpu::Sampler,
-) -> PhotoBlend {
-    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let lit_size = lit.size();
-    let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("surface photo dark-lit mix"),
-        size: wgpu::Extent3d {
-            width: dark_size.width.max(lit_size.width),
-            height: dark_size.height.max(lit_size.height),
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let target_view = target.create_view(&Default::default());
-    let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("photo blend uniform"),
-        size: 16,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let photo_entry = |binding| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    };
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("photo blend bind group layout"),
-        entries: &[
-            photo_entry(0),
-            photo_entry(1),
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ],
-    });
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("photo blend bind group"),
-        layout: &layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(dark_view) },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&lit_view) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
-            wgpu::BindGroupEntry { binding: 3, resource: uniform.as_entire_binding() },
-        ],
-    });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("photo blend shader"),
-        source: wgpu::ShaderSource::Wgsl(compose_output_shader(PHOTO_BLEND_WGSL).into()),
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("photo blend pipeline layout"),
-        bind_group_layouts: &[Some(&layout)],
-        immediate_size: 0,
-    });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("photo blend pipeline"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_photo_blend"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    });
-    PhotoBlend { lit, lit_view, lit_wall_luma, target, target_view, uniform, pipeline, bind_group, baked: None }
-}
-
-fn encode_photo_blend_bake(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    blend: &mut PhotoBlend,
-    amount: f32,
-    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
-) {
-    queue.write_buffer(&blend.uniform, 0, bytemuck::bytes_of(&[amount, 0.0, 0.0, 0.0]));
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("photo blend bake"),
-    });
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("photo blend bake pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &blend.target_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-            timestamp_writes,
-        });
-        pass.set_pipeline(&blend.pipeline);
-        pass.set_bind_group(0, &blend.bind_group, &[]);
-        pass.draw(0..3, 0..1);
-    }
-    queue.submit(std::iter::once(encoder.finish()));
-    blend.baked = Some(amount);
 }
 
 /// The surface photo as `Rgba8UnormSrgb` (sampling linearizes it).
 /// `rgba` is tightly packed, `width × height × 4` bytes.
-/// The photo's mean linear luminance under `coverage` (`LoadedPack::coverage`),
-/// or over the whole frame when the masks cover nothing.
-pub(crate) fn wall_luma(rgba: &[u8], width: u32, height: u32, coverage: &[u8]) -> f32 {
-    let n = crate::pack::COVERAGE_GRID;
-    let (w, h) = (width as usize, height as usize);
-    let (mut sum, mut weight) = (0.0f64, 0.0f64);
-    for (i, &c) in coverage.iter().enumerate() {
-        let (x, y) = ((i % n) * w / n, (i / n) * h / n);
-        let p = &rgba[(y * w + x) * 4..(y * w + x) * 4 + 3];
-        sum += c as f64 * linear_luma(p) as f64;
-        weight += c as f64;
-    }
-    if weight > 0.0 { (sum / weight) as f32 } else { mean_linear_luma(rgba) }
-}
-
-fn linear_luma(p: &[u8]) -> f32 {
-    let lin = |c: u8| {
-        let c = c as f32 / 255.0;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    };
-    0.2126 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[2])
-}
-
-/// Mean linear-light luminance of tightly packed sRGB RGBA8 pixels, sampled
-/// on a sparse grid (a photo is megapixels; the mean needs a few thousand).
-fn mean_linear_luma(rgba: &[u8]) -> f32 {
-    let px = rgba.len() / 4;
-    let step = (px / 4096).max(1);
-    let (mut sum, mut n) = (0.0f64, 0u32);
-    for i in (0..px).step_by(step) {
-        sum += linear_luma(&rgba[i * 4..i * 4 + 3]) as f64;
-        n += 1;
-    }
-    if n == 0 { 0.18 } else { (sum / n as f64) as f32 }
-}
-
 fn create_photo_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -4670,22 +2162,9 @@ fn create_warp_target(device: &wgpu::Device, width: u32, height: u32) -> WarpTar
 
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("warp bake bind group layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
+        entries: &[uniform_entry(0)],
     });
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("warp bake uniform"),
-        contents: bytemuck::bytes_of(&WarpBakeUniforms::zeroed()),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
+    let buffer = uniform_buffer(device, "warp bake uniform", bytemuck::bytes_of(&WarpBakeUniforms::zeroed()));
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("warp bake bind group"),
         layout: &bgl,
@@ -4695,44 +2174,14 @@ fn create_warp_target(device: &wgpu::Device, width: u32, height: u32) -> WarpTar
         }],
     });
 
-    let source = compose_output_shader(WARP_BAKE_WGSL);
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("warp bake shader"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("warp bake pipeline layout"),
-        bind_group_layouts: &[Some(&bgl)],
-        immediate_size: 0,
-    });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("warp bake pipeline"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: WARP_LUT_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    });
+    let pipeline = output_pipeline(
+        device,
+        "warp bake",
+        compose_output_shader(WARP_BAKE_WGSL),
+        &[Some(&bgl)],
+        "fs_main",
+        WARP_LUT_FORMAT,
+    );
 
     WarpTarget {
         texture,

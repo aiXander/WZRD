@@ -1,4 +1,4 @@
-// Prepare's half of a deck row: the row's label is the room's one list of
+// Design's half of a deck row: the row's label is the room's one list of
 // targets. Click = select the target and its first layer (again: next layer,
 // past the last: deselect, like the map), ⇧-click a region = pick it for a
 // group, or with a group selected toggle its membership

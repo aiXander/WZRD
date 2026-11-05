@@ -243,3 +243,41 @@ async def test_run_tasks_are_not_left_behind_on_stop(real, claude):
 async def _cancel(task):
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_a_run_that_breaks_on_our_side_doesnt_leave_its_claude_running(real, claude, monkeypatch):
+    """Anything but a cancel or a bad init raised mid-stream (a line over the limit, a full disk) ends the run: its
+    process has to stop with it, or it keeps rendering on the hub next to the retry."""
+    claude.script([INIT, REPLY, rate("allowed")], then="hang")
+
+    def broken(window, info):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(real.c, "note_rate_limit", broken)
+    await start(real)
+    await until(lambda: (claude.root / "pid.txt").exists(), 5)
+    pid = claude.pid
+    await settled(real)
+    assert not pid_alive(pid)
+    assert real.c.store.runs("a")[-1]["outcome"] == "maker_failure"
+
+
+async def test_resume_during_a_real_limit_tries_once_and_waits_again(real, claude):
+    """The operator overrules a usage-limit wait. Under a real limit the next run hits it at once and sets the wait
+    again: one short run per press, the idea keeps its place, no attempt charged, nothing starts until the next press."""
+    claude.script([INIT, REPLY, rate("rejected", resets=real.clock.now() + 900), error_result("You've hit your limit")], then=1)
+    await start(real)
+    seq = real.c.store.idea("a")["started_seq"]
+    await settled(real)
+    assert real.c.dispatcher.blocked_reason(real.clock.now())
+
+    assert (await real.c.actions.dispatch("resume"))["ok"]
+    assert real.c.store.get("infra_until") is None
+    await real.c.dispatcher.tick()  # the waiting idea starts again
+    assert len(real.c.store.runs("a")) == 2
+    await settled(real)
+    idea = real.c.store.idea("a")
+    assert (idea["state"], idea["attempts"], idea["started_seq"]) == ("waiting", 0, seq)
+    assert real.c.store.get("infra_until") == real.clock.now() + 900
+    await real.c.dispatcher.tick()
+    assert len(real.c.store.runs("a")) == 2, "blocked again: no retry loop"

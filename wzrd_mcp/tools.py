@@ -545,13 +545,14 @@ def _published_regions(regions: list[dict], out: Path) -> dict:
 @tool(title="Edit color regions", tags={"regions"}, project_arg=True, app_only=True)
 async def edit_regions(
     regions_dir: str,
-    op: Literal["merge", "fill_holes", "split", "remove", "restore", "assign"],
+    op: Literal["merge", "fill_holes", "split", "remove", "restore", "assign", "paint"],
     masks: list[str],
     surface_image: Optional[str] = None,
     seal_gap: int = 0,
     max_hole_fraction: Optional[float] = None,
     points: Optional[list[list[int]]] = None,
     color: Optional[str] = None,
+    stroke: Optional[str] = None,
     ctx: Optional[Context] = None,
 ) -> dict:
     """Fix the regions of one extract_color_regions run by hand. Returns the run's regions, as that tool does, plus `changed`.
@@ -562,13 +563,14 @@ async def edit_regions(
 
     Args:
         regions_dir: The run's folder (`regions_dir` from extract_color_regions).
-        op: `merge` (masks = target, then the regions it takes in), `fill_holes` (one mask; see seal_gap, max_hole_fraction), `split` (one mask, into its disconnected pieces, biggest first, in its place), `remove` (the masks to drop), `restore` (all the masks of an earlier state, in order), `assign` (masks = the target, or none for a new region in `color` at the end: the pieces under `points` move into it; see region_pieces).
+        op: `merge` (masks = target, then the regions it takes in), `fill_holes` (one mask; see seal_gap, max_hole_fraction), `split` (one mask, into its disconnected pieces, biggest first, in its place), `remove` (the masks to drop), `restore` (all the masks of an earlier state, in order), `assign` (masks = the target, or none for a new region in `color` at the end: the pieces under `points` move into it; see region_pieces), `paint` (as assign, but every pixel of `stroke` moves, wherever it lands).
         masks: Region mask paths of this run.
         surface_image: The surface to recut the edited regions' surface crops from.
         seal_gap: `fill_holes`: first close cracks up to this many pixels wide, so a hole leaking through one counts.
         max_hole_fraction: `fill_holes`: leave holes bigger than this share of the canvas open.
         points: `assign`: [x, y] canvas pixels, one inside each piece to move (a piece's `seed`).
-        color: `assign` to a new region: its colour, `#rrggbb`.
+        color: `assign` / `paint` to a new region: its colour, `#rrggbb`.
+        stroke: `paint`: a canvas-size mask (white = painted), e.g. a PNG data URL.
     """
     from wzrd.islands import edit_regions as _edit_regions
 
@@ -576,9 +578,10 @@ async def edit_regions(
     size = project.canvas()
     if size and surface:
         _check_canvas_image(surface, size, "surface_image")
+    painted = await resolve_input_async(stroke, suffix=".png") if stroke else None
     regions, changed = await asyncio.to_thread(
         _edit_regions, regions_dir, op, masks, surface=surface, seal_gap=seal_gap, max_hole_fraction=max_hole_fraction,
-        points=[(int(x), int(y)) for x, y in points or []], color=color,
+        points=[(int(x), int(y)) for x, y in points or []], color=color, stroke=painted,
     )
     return {**_published_regions(regions, Path(regions_dir)), "changed": changed}
 

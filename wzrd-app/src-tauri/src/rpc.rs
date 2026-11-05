@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tauri::State;
 
-use crate::AppState;
+use crate::{files, AppState};
 
 // A plain `#[tauri::command]` runs on the main thread, so it blocks the whole
 // webview while it waits. Commands whose reply can wait on a design apply (a
@@ -26,10 +26,7 @@ pub fn engine_status(state: State<AppState>) -> Value {
 
 #[tauri::command]
 pub fn pack_info(state: State<AppState>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("pack.info", json!({}), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("pack.info", json!({}), DEFAULT_TIMEOUT)
 }
 
 /// §5.13 — per-key delta into the pack's `identity.json` (region names, groups, edge fades).
@@ -41,24 +38,18 @@ pub fn identity_set(
     edge_fade: Option<Value>,
     group_edge_fade: Option<Value>,
 ) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "identity.setGroups",
-            json!({ "groups": groups, "labels": labels, "edge_fade": edge_fade, "group_edge_fade": group_edge_fade }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "identity.setGroups",
+        json!({ "groups": groups, "labels": labels, "edge_fade": edge_fade, "group_edge_fade": group_edge_fade }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 /// `leg`: "design" (engine default) | "live" — the deck compares the two to
 /// light TAKE when design holds something the crowd hasn't seen.
 #[tauri::command]
 pub fn scene_get_state(state: State<AppState>, leg: Option<String>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("scene.getState", json!({ "leg": leg }), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("scene.getState", json!({ "leg": leg }), DEFAULT_TIMEOUT)
 }
 
 /// Live tempo / downbeat (`transport.set`). `leg: None` = both legs.
@@ -70,19 +61,16 @@ pub fn transport_set(
     sync: Option<bool>,
     leg: Option<String>,
 ) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "transport.set",
-            json!({
-                "bpm": bpm,
-                "resync": resync.unwrap_or(false),
-                "sync": sync.unwrap_or(false),
-                "leg": leg,
-            }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "transport.set",
+        json!({
+            "bpm": bpm,
+            "resync": resync.unwrap_or(false),
+            "sync": sync.unwrap_or(false),
+            "leg": leg,
+        }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 /// `clip.transport` — pause / resume / seek one layer's clip on a leg, and
@@ -96,14 +84,11 @@ pub fn clip_transport(
     pause: Option<bool>,
     seek: Option<f64>,
 ) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "clip.transport",
-            json!({ "layer": layer, "leg": leg, "pause": pause, "seek": seek }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "clip.transport",
+        json!({ "layer": layer, "leg": leg, "pause": pause, "seek": seek }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 /// `layer.clearMemory` — wipe one memory layer's kept picture on a leg so it
@@ -111,36 +96,19 @@ pub fn clip_transport(
 /// the layer has no memory on that leg. Async, like `clip_transport`.
 #[tauri::command(async)]
 pub fn layer_clear_memory(state: State<AppState>, layer: String, leg: String) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("layer.clearMemory", json!({ "layer": layer, "leg": leg }), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("layer.clearMemory", json!({ "layer": layer, "leg": leg }), DEFAULT_TIMEOUT)
 }
 
 /// `param.list` — one leg's knob values + override table (incl. the
 /// reserved `@opacity`/`@mute`/`@solo` layer-mixer entries).
 #[tauri::command]
 pub fn param_list(state: State<AppState>, leg: Option<String>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("param.list", json!({ "leg": leg }), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("param.list", json!({ "leg": leg }), DEFAULT_TIMEOUT)
 }
 
 #[tauri::command(async)]
 pub fn scene_load(state: State<AppState>, json_text: String) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("scene.load", json!({ "json": json_text }), LONG_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
-}
-
-#[tauri::command(async)]
-pub fn scene_reload(state: State<AppState>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("scene.reload", json!({}), LONG_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("scene.load", json!({ "json": json_text }), LONG_TIMEOUT)
 }
 
 /// Live knob path — sets a named `ui.slider` value inside the engine. No
@@ -153,14 +121,11 @@ pub fn param_set(
     value: f64,
     leg: Option<String>,
 ) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "param.set",
-            json!({ "name": name, "value": value, "leg": leg }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "param.set",
+        json!({ "name": name, "value": value, "leg": leg }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 /// §5.5 live per-layer override — `param.set { layer, param, value }`.
@@ -176,34 +141,25 @@ pub fn param_override(
     leg: Option<String>,
     feed: Option<String>,
 ) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "param.set",
-            json!({ "layer": layer, "param": param, "value": value, "leg": leg, "feed": feed }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "param.set",
+        json!({ "layer": layer, "param": param, "value": value, "leg": leg, "feed": feed }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 /// `live.setParam` — route or re-route one scalar on the wall (the Live room's
 /// modulation editor), no rebuild. `value` is a number or a driver object.
 #[tauri::command]
 pub fn live_set_param(state: State<AppState>, layer: String, param: String, value: Value) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("live.setParam", json!({ "layer": layer, "param": param, "value": value }), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("live.setParam", json!({ "layer": layer, "param": param, "value": value }), DEFAULT_TIMEOUT)
 }
 
 /// `live.load` — the Live room's scene edit straight onto the wall, no TAKE.
 /// Refused with `needs_probe: …` when it needs a shader the draft hasn't tested.
 #[tauri::command]
 pub fn live_load(state: State<AppState>, json: String) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("live.load", json!({ "json": json }), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("live.load", json!({ "json": json }), DEFAULT_TIMEOUT)
 }
 
 /// §5.4 masters — operator-owned globals (brightness / speed / saturation /
@@ -216,33 +172,24 @@ pub fn master_set(
     value: f64,
     leg: Option<String>,
 ) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "master.set",
-            json!({ "name": name, "value": value, "leg": leg }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "master.set",
+        json!({ "name": name, "value": value, "leg": leg }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 /// §5.5 — effect input descriptors (ranges/steps/widgets) so controls render
 /// without guessing. `name: None` returns the whole catalog.
 #[tauri::command]
 pub fn effect_describe(state: State<AppState>, name: Option<String>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("effect.describe", json!({ "name": name }), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("effect.describe", json!({ "name": name }), DEFAULT_TIMEOUT)
 }
 
 /// §5.3 — explicit session sidecar save (masters + knobs + calibration).
 #[tauri::command]
 pub fn session_save(state: State<AppState>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("session.save", json!({}), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("session.save", json!({}), DEFAULT_TIMEOUT)
 }
 
 /// §5.6 — crossfade the projector to the design composite, then adopt
@@ -255,72 +202,51 @@ pub fn promote(
     fade_ms: Option<f64>,
     quantize: Option<String>,
 ) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "promote",
-            json!({ "fade_ms": fade_ms, "quantize": quantize }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "promote",
+        json!({ "fade_ms": fade_ms, "quantize": quantize }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 /// §5.6 — hard-copy live's scene back into design (the explicit reverse).
 #[tauri::command]
 pub fn pull(state: State<AppState>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("pull", json!({}), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("pull", json!({}), DEFAULT_TIMEOUT)
 }
 
 /// §5.6 — LIVE ⇄ DESIGN toggle: which composite the native preview samples.
 #[tauri::command]
 pub fn preview_set_source(state: State<AppState>, source: String) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("preview.setSource", json!({ "source": source }), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("preview.setSource", json!({ "source": source }), DEFAULT_TIMEOUT)
 }
 
 /// Studio monitor (studio plan P1): open one HAP clip / still for the
 /// `"studio"` preview slot, or close it (`path: None`). Never touches a leg.
 #[tauri::command]
 pub fn preview_file(state: State<AppState>, path: Option<String>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("preview.file", json!({ "path": path }), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("preview.file", json!({ "path": path }), DEFAULT_TIMEOUT)
 }
 
 /// §5.6 — pre-flight probe thresholds A < B (ms of predicted full-res p95).
 #[tauri::command]
 pub fn probe_get_thresholds(state: State<AppState>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("probe.getThresholds", json!({}), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("probe.getThresholds", json!({}), DEFAULT_TIMEOUT)
 }
 
 #[tauri::command]
 pub fn probe_set_thresholds(state: State<AppState>, a_ms: f64, b_ms: f64, limit_ms: f64) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "probe.setThresholds",
-            json!({ "a_ms": a_ms, "b_ms": b_ms, "limit_ms": limit_ms }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "probe.setThresholds",
+        json!({ "a_ms": a_ms, "b_ms": b_ms, "limit_ms": limit_ms }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 /// §5.14 — the full alignment document plus `{output, points_max}`.
 #[tauri::command]
 pub fn alignment_get(state: State<AppState>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("alignment.get", json!({}), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("alignment.get", json!({}), DEFAULT_TIMEOUT)
 }
 
 /// §5.14 — partial merge. Sending `corners` alone carries the extra handles
@@ -341,59 +267,47 @@ pub fn alignment_set(
     fit: Option<String>,
     edge_fade: Option<f32>,
 ) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "alignment.set",
-            json!({
-                "enabled": enabled,
-                "background": background,
-                "corners": corners,
-                "points": points,
-                "flip_h": flip_h,
-                "flip_v": flip_v,
-                "fit": fit,
-                "edge_fade": edge_fade,
-            }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "alignment.set",
+        json!({
+            "enabled": enabled,
+            "background": background,
+            "corners": corners,
+            "points": points,
+            "flip_h": flip_h,
+            "flip_v": flip_v,
+            "fit": fit,
+            "edge_fade": edge_fade,
+        }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 /// §5.14 — identity corners, no handles, black background. Leaves the
 /// enabled flag alone.
 #[tauri::command]
 pub fn alignment_reset(state: State<AppState>) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("alignment.reset", json!({}), DEFAULT_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("alignment.reset", json!({}), DEFAULT_TIMEOUT)
 }
 
 /// §3.6 — "none" | "grid" | "border" | "corners". Generated in source space,
 /// so it warps with the content; runtime-only, never persisted.
 #[tauri::command]
 pub fn alignment_set_test_pattern(state: State<AppState>, pattern: String) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "alignment.setTestPattern",
-            json!({ "pattern": pattern }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "alignment.setTestPattern",
+        json!({ "pattern": pattern }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 #[tauri::command]
 pub fn wgsl_validate(state: State<AppState>, source: String) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "wgsl.validate",
-            json!({ "source": source }),
-            DEFAULT_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "wgsl.validate",
+        json!({ "source": source }),
+        DEFAULT_TIMEOUT,
+    )
 }
 
 #[tauri::command(async)]
@@ -403,53 +317,34 @@ pub fn effect_upsert(
     wgsl: String,
     descriptor: Option<Value>,
 ) -> Result<Value, String> {
-    state
-        .engine()?
-        .request(
-            "effect.upsert",
-            json!({
-                "name": name,
-                "wgsl": wgsl,
-                "descriptor": descriptor,
-            }),
-            LONG_TIMEOUT,
-        )
-        .map_err(|e| format!("{e:#}"))
+    state.request(
+        "effect.upsert",
+        json!({
+            "name": name,
+            "wgsl": wgsl,
+            "descriptor": descriptor,
+        }),
+        LONG_TIMEOUT,
+    )
 }
 
 #[tauri::command(async)]
 pub fn effect_remove(state: State<AppState>, name: String) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("effect.remove", json!({ "name": name }), LONG_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
-}
-
-/// Rename a project effect's folder (the caller rewrites layers after).
-#[tauri::command(async)]
-pub fn effect_rename(state: State<AppState>, from: String, to: String) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("effect.rename", json!({ "from": from, "to": to }), LONG_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("effect.remove", json!({ "name": name }), LONG_TIMEOUT)
 }
 
 /// Render one design layer alone and save it as its effect's `preview.jpg`.
 #[tauri::command]
 pub fn effect_thumbnail(state: State<AppState>, layer: String) -> Result<Value, String> {
-    state
-        .engine()?
-        .request("effect.thumbnail", json!({ "layer": layer }), LONG_TIMEOUT)
-        .map_err(|e| format!("{e:#}"))
+    state.request("effect.thumbnail", json!({ "layer": layer }), LONG_TIMEOUT)
 }
 
 /// Every project effect's thumbnail as `{name: data-URL}` (only effects that
 /// have a `preview.jpg`). A few KB each, so one call serves the whole picker.
 #[tauri::command]
 pub fn effect_thumbs(state: State<AppState>) -> Result<Value, String> {
-    let Some(dir) = state.session().effects_dir.clone() else { return Ok(json!({})) };
     let mut out = serde_json::Map::new();
-    let Ok(entries) = std::fs::read_dir(&dir) else { return Ok(json!({})) };
+    let Ok(entries) = std::fs::read_dir(&state.session().effects_dir) else { return Ok(json!({})) };
     use base64::Engine;
     for entry in entries.flatten() {
         let p = entry.path().join("preview.jpg");
@@ -466,12 +361,7 @@ pub fn effect_thumbs(state: State<AppState>) -> Result<Value, String> {
 /// webview (`src/state/effectLibrary.ts`). Null when the project has none.
 #[tauri::command]
 pub fn effect_library_read(state: State<AppState>) -> Result<Value, String> {
-    let Some(dir) = state.session().effects_dir.clone() else { return Ok(Value::Null) };
-    Ok(std::fs::read_to_string(dir.join("library.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(Value::is_object)
-        .unwrap_or(Value::Null))
+    Ok(files::read_json_object(&state.session().effects_dir.join("library.json")).unwrap_or(Value::Null))
 }
 
 /// Replace `<effects>/library.json` (atomic: tmp + rename). `scene_path`
@@ -486,13 +376,8 @@ pub fn effect_library_write(state: State<AppState>, scene_path: String, doc: Val
     if session.scene_path.to_string_lossy() != scene_path {
         return Err("project switched — library write dropped".into());
     }
-    let dir = session.effects_dir.clone().ok_or("no effects directory bound")?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{e}"))?;
-    let target = dir.join("library.json");
-    let tmp = dir.join("library.json.tmp");
-    let text = serde_json::to_string_pretty(&doc).map_err(|e| format!("{e}"))?;
-    std::fs::write(&tmp, text).map_err(|e| format!("{e}"))?;
-    std::fs::rename(&tmp, &target).map_err(|e| format!("{e}"))
+    std::fs::create_dir_all(&session.effects_dir).map_err(|e| format!("{e}"))?;
+    files::write_json_atomic(&session.effects_dir.join("library.json"), &doc)
 }
 
 #[tauri::command]
@@ -536,10 +421,8 @@ pub fn telemetry_demand(state: State<AppState>, channels: Vec<String>) {
 /// into a list of names so the Monaco tab list doesn't need its own watcher.
 #[tauri::command]
 pub fn list_effects(state: State<AppState>) -> Result<Vec<String>, String> {
-    let dir = state.session().effects_dir.clone();
-    let Some(dir) = dir else { return Ok(Vec::new()) };
     let mut names = Vec::new();
-    let entries = std::fs::read_dir(&dir).map_err(|e| format!("{e}"))?;
+    let entries = std::fs::read_dir(&state.session().effects_dir).map_err(|e| format!("{e}"))?;
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_dir() && p.join("shader.wgsl").exists() {
@@ -554,12 +437,7 @@ pub fn list_effects(state: State<AppState>) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 pub fn read_effect(state: State<AppState>, name: String) -> Result<Value, String> {
-    let dir = state
-        .session()
-        .effects_dir
-        .clone()
-        .ok_or_else(|| "no effects directory bound".to_string())?;
-    let path = dir.join(&name);
+    let path = state.session().effects_dir.join(&name);
     let shader = std::fs::read_to_string(path.join("shader.wgsl"))
         .map_err(|e| format!("reading shader.wgsl: {e}"))?;
     let descriptor = std::fs::read_to_string(path.join("descriptor.json")).ok();
@@ -577,7 +455,7 @@ pub fn read_scene_file(state: State<AppState>) -> Result<String, String> {
 
 #[tauri::command]
 pub fn write_scene_file(state: State<AppState>, contents: String) -> Result<(), String> {
-    std::fs::write(&state.session().scene_path, contents).map_err(|e| format!("{e}"))
+    files::write_atomic(&state.session().scene_path, contents)
 }
 
 /// `async`: one call per mask at hydrate — file reads (and a `pack.info`
@@ -690,7 +568,7 @@ pub fn look_write(
     serde_json::from_str::<Value>(&scene).map_err(|e| format!("look is not JSON: {e}"))?;
     let dir = looks_dir(&state);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{e}"))?;
-    std::fs::write(dir.join(format!("{stem}.json")), scene).map_err(|e| format!("{e}"))?;
+    files::write_atomic(&dir.join(format!("{stem}.json")), scene)?;
     if let Some(b64) = thumb_b64 {
         if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
             let _ = std::fs::write(dir.join(format!("{stem}.jpg")), bytes);

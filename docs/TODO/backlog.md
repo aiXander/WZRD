@@ -24,6 +24,11 @@ Promote an item into a real plan if it grows past a few hours.
   `file_io.upload` against a self-owned bucket. Its secret is
   `WZRD_MODAL_SECRET` (default `wzrd-secrets`).
 
+## Engine: Wall correction master
+
+- **Record the `wall-correction` perf baseline.** The scenario (`render-core/perf/scenarios/wall-correction.json`, smoke + the master at 1) is new and only budget-checked: first run 2.03 ms gpu.total p95, ≈ smoke. On a quiet machine: `uv run scripts/perf_gate.py wall-correction --update-baseline --reason "Wall correction: one texture read in the final pass"` (skip if a full baseline refresh already picked it up: `perf/baselines/<machine>.json` has a `wall-correction` key).
+- **`overlay` scenario FAILed on `gpu.composite.live`** (1.07 → 1.66 ms) on a binary carrying the big engine-file split; not the Wall correction (off there, and it lives in the final pass). Whoever closes that refactor re-checks it.
+
 ## Engine: shader memory, slots, bakes, surface reads
 
 What the shader-memory plan (surface reads, memory, sim steps, slots, `fn prepare`

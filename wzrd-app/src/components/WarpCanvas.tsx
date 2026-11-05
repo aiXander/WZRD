@@ -281,9 +281,25 @@ function HandleMenu({
   );
 }
 
+/** The ~15 fps JPEG `preview` frame under the warp handles (browser seat), on its
+ *  own so a frame repaints one <img>, like Stage's `JpegFeed`. */
+function UnderlayFrame({ style }: { style: React.CSSProperties }) {
+  const preview = useStore((s) => s.preview);
+  if (!preview) return null;
+  return (
+    <img
+      alt=""
+      draggable={false}
+      src={`data:image/jpeg;base64,${preview.data_b64}`}
+      style={{ ...style, opacity: 0.55, pointerEvents: 'none' }}
+    />
+  );
+}
+
 export function WarpCanvas() {
   const doc = useStore((s) => s.alignment);
-  const preview = useStore((s) => s.preview);
+  // Only whether frames arrive: each JPEG frame re-renders `UnderlayFrame`, not the SVG.
+  const preview = useStore((s) => s.preview != null);
   const selected = useStore((s) => s.selectedHandle);
   const native = nativeUnderlay();
   usePreviewJpegDemand(!native);
@@ -532,14 +548,7 @@ export function WarpCanvas() {
           style={{ left: originX, top: originY, width: outW * fit, height: outH * fit }}
         />
       )}
-      {underlay && preview && (
-        <img
-          alt=""
-          draggable={false}
-          src={`data:image/jpeg;base64,${preview.data_b64}`}
-          style={{ ...underlay, opacity: 0.55, pointerEvents: 'none' }}
-        />
-      )}
+      {underlay && <UnderlayFrame style={underlay} />}
 
       <svg
         ref={svgRef}

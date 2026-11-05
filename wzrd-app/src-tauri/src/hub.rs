@@ -559,32 +559,28 @@ pub fn hub_status(hub: tauri::State<'_, Arc<Hub>>) -> HubStatus {
 #[tauri::command]
 pub async fn hub_ensure(app: AppHandle, hub: tauri::State<'_, Arc<Hub>>) -> Result<HubStatus, String> {
     let hub = Arc::clone(&hub);
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::blocking(move || {
         hub.ensure(&app);
-        hub.status()
+        Ok(hub.status())
     })
     .await
-    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn hub_restart(app: AppHandle, hub: tauri::State<'_, Arc<Hub>>) -> Result<HubStatus, String> {
     let hub = Arc::clone(&hub);
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::blocking(move || {
         hub.restart(&app)?;
         Ok(hub.status())
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 /// The thin `/api` client: one JSON call to the hub. `path` must start with
 /// `/api/`. Non-2xx → `Err(<the hub's {error}> or "HTTP n")`.
 #[tauri::command]
 pub async fn hub_call(method: String, path: String, body: Option<Value>) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || hub_call_in(&method, &path, body.as_ref()))
-        .await
-        .map_err(|e| e.to_string())?
+    crate::blocking(move || hub_call_in(&method, &path, body.as_ref())).await
 }
 
 /// `hub_call` body — also the devport's entry.

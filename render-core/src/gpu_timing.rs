@@ -76,10 +76,42 @@ const SLOT_BYTES: u64 = PAIRS as u64 * PAIR_STRIDE;
 /// measurement.
 const MAX_SANE_NS: f64 = 1.0e9;
 
-const MAP_IDLE: u8 = 0;
-const MAP_PENDING: u8 = 1;
-const MAP_OK: u8 = 2;
-const MAP_ERR: u8 = 3;
+const MAP_PENDING: u8 = 0;
+const MAP_OK: u8 = 1;
+const MAP_ERR: u8 = 2;
+
+/// A readback buffer's `map_async`, polled without blocking: the callback flips
+/// it, the render thread looks a frame or more later. This timer's slots and the
+/// bakes' tile timer (`prepare.rs`) both read back this way.
+#[derive(Default)]
+pub(crate) struct MapFlag(Arc<AtomicU8>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mapped {
+    Pending,
+    Ready,
+    Failed,
+}
+
+impl MapFlag {
+    /// Start mapping `buffer` for reading.
+    pub(crate) fn request(&self, buffer: &wgpu::Buffer) {
+        self.0.store(MAP_PENDING, Ordering::Relaxed);
+        let cb = Arc::clone(&self.0);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+            cb.store(if res.is_ok() { MAP_OK } else { MAP_ERR }, Ordering::Release);
+        });
+    }
+
+    /// Where the last [`Self::request`] stands.
+    pub(crate) fn poll(&self) -> Mapped {
+        match self.0.load(Ordering::Acquire) {
+            MAP_OK => Mapped::Ready,
+            MAP_ERR => Mapped::Failed,
+            _ => Mapped::Pending,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SlotState {
@@ -97,7 +129,7 @@ enum SlotState {
 struct Slot {
     readback: wgpu::Buffer,
     state: SlotState,
-    map: Arc<AtomicU8>,
+    map: MapFlag,
     /// Bit per pair written this frame (fixed passes, then probe pairs).
     written: u32,
     probe_timed: u8,
@@ -150,7 +182,7 @@ impl GpuTimer {
                 mapped_at_creation: false,
             }),
             state: SlotState::Free,
-            map: Arc::new(AtomicU8::new(MAP_IDLE)),
+            map: MapFlag::default(),
             written: 0,
             probe_timed: 0,
             probe_total: 0,
@@ -256,8 +288,8 @@ impl GpuTimer {
             if self.slots[i].state != SlotState::Mapping {
                 continue;
             }
-            match self.slots[i].map.load(Ordering::Acquire) {
-                MAP_OK => {
+            match self.slots[i].map.poll() {
+                Mapped::Ready => {
                     let frame = self.read_slot(i);
                     self.slots[i].readback.unmap();
                     self.free(i);
@@ -266,18 +298,14 @@ impl GpuTimer {
                         perf.push_gpu(frame);
                     }
                 }
-                MAP_ERR => self.free(i),
-                _ => {}
+                Mapped::Failed => self.free(i),
+                Mapped::Pending => {}
             }
         }
         if let Some(i) = self.slot_in(SlotState::Resolved) {
             let slot = &mut self.slots[i];
             slot.state = SlotState::Mapping;
-            slot.map.store(MAP_PENDING, Ordering::Relaxed);
-            let cb = Arc::clone(&slot.map);
-            slot.readback.slice(..).map_async(wgpu::MapMode::Read, move |res| {
-                cb.store(if res.is_ok() { MAP_OK } else { MAP_ERR }, Ordering::Release);
-            });
+            slot.map.request(&slot.readback);
         }
     }
 
@@ -317,7 +345,6 @@ impl GpuTimer {
     fn free(&mut self, i: usize) {
         let s = &mut self.slots[i];
         s.state = SlotState::Free;
-        s.map.store(MAP_IDLE, Ordering::Relaxed);
         s.written = 0;
         s.probe_timed = 0;
         s.probe_total = 0;

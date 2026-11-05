@@ -46,12 +46,9 @@ outputs go to the media library (`library.output_path`); only venue tools and
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import re
-import shutil
-import tempfile
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
@@ -378,89 +375,18 @@ def output_dir(tool: str, kind: str = GENERATED, name: str = "") -> str:
 
 
 # ---------------------------------------------------------------------------
-# Storing files that were produced elsewhere
+# Downloading remote results
 # ---------------------------------------------------------------------------
-def store(
-    src: str,
-    tool: str = "file",
-    kind: str = GENERATED,
-    ext: str = "",
-    name: str = "",
-    move: bool | None = None,
-) -> str:
-    """Place an existing file into the active project; returns its new path.
-
-    Used for files WZRD did not write directly — a download from FAL, a camera
-    frame, a library output that chose its own path.
-
-    `move=None` (default) moves the file when it sits in the system temp dir
-    and copies otherwise, so a caller's own inputs are never consumed.
-    """
-    source = Path(src).expanduser().resolve()
-    if not source.exists():
-        raise FileNotFoundError(f"cannot store missing file: {source}")
-
-    if move is None:
-        move = _is_temp(source)
-
-    dest = Path(output_path(tool, ext or source.suffix, kind=kind, name=name))
-    if move:
-        shutil.move(str(source), dest)
-    else:
-        shutil.copy2(source, dest)
-    return str(dest)
-
-
-def _is_temp(path: Path) -> bool:
-    try:
-        return path.is_relative_to(Path(tempfile.gettempdir()).resolve())
-    except AttributeError:  # pragma: no cover — Python < 3.9
-        return str(path).startswith(tempfile.gettempdir())
-
-
-# ---------------------------------------------------------------------------
-# Downloading remote results straight into the project
-# ---------------------------------------------------------------------------
-async def download_async(
-    url: str,
-    tool: str = "download",
-    kind: str = GENERATED,
-    ext: str = "",
-    name: str = "",
-    dest: str | None = None,
-) -> str:
-    """Stream a remote result to *dest* (a reserved path — generators pass a
-    `library.output_path`), else into the active project; returns the path.
-
-    Results come home to disk instead of being re-hosted.
-    """
+async def download_async(url: str, dest: str) -> str:
+    """Stream a remote result to *dest* (a reserved path: generators pass a
+    `library.output_path`); returns the path. Results come home to disk
+    instead of being re-hosted."""
     import httpx
 
-    if not ext:
-        from urllib.parse import urlparse
-
-        ext = Path(urlparse(url).path).suffix
-
-    dest = Path(dest) if dest else Path(output_path(tool, ext, kind=kind, name=name))
     async with httpx.AsyncClient(follow_redirects=True, timeout=300) as client:
         async with client.stream("GET", url) as resp:
             resp.raise_for_status()
-            with dest.open("wb") as fh:
+            with Path(dest).open("wb") as fh:
                 async for chunk in resp.aiter_bytes():
                     fh.write(chunk)
-    return str(dest)
-
-
-# ---------------------------------------------------------------------------
-# Async wrappers (file moves/copies can be slow for video)
-# ---------------------------------------------------------------------------
-async def store_async(
-    src: str,
-    tool: str = "file",
-    kind: str = GENERATED,
-    ext: str = "",
-    name: str = "",
-    move: bool | None = None,
-) -> str:
-    """Async version of `store` — offloads the copy/move to a thread."""
-    return await asyncio.to_thread(store, src, tool, kind, ext, name, move)
+    return dest

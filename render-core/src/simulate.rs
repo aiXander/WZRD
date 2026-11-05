@@ -4,8 +4,10 @@
 //! The caller (`wzrd/wall_model.py`) prepares canvas-sized inputs.
 //!
 //! The manifest (JSON file): `{width, height, lit, dark, ambient, regions: [{id,
-//! label, mask}], gate: [region ids] | null, calibration}`; at least one photo.
-//! No `gate` = the regions' union, no regions = light lands everywhere.
+//! label, mask}], gate: [region ids] | null, calibration, correction}`; at least one
+//! photo. No `gate` = the regions' union, no regions = light lands everywhere.
+//! `correction` is the Wall correction master (0..1, default 0), applied to the light
+//! the way the projector's final pass does; the ideal stays the uncorrected light.
 //!
 //! stdout: one JSON line `{wall_luma, albedo_from, room_from}`, then the room's
 //! linear light, then per input frame its outputs. stdin: per frame one flag byte (0 =
@@ -61,6 +63,8 @@ struct Manifest {
     gate: Option<Vec<String>>,
     #[serde(default)]
     calibration: serde_json::Value,
+    #[serde(default)]
+    correction: f32,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +80,8 @@ struct Region {
 struct Uniforms {
     dials: WallDials,
     wall: [f32; 4],
+    /// (Wall correction strength, _, _, _)
+    correct: [f32; 4],
 }
 
 fn open_rgba(path: &Path, width: u32, height: u32) -> Result<Vec<u8>> {
@@ -115,6 +121,9 @@ pub fn run(args: SimulateArgs) -> Result<()> {
     let m: Manifest = serde_json::from_str(&text).context("parsing the manifest")?;
     let cal = Calibration::from_value(if m.calibration.is_null() { serde_json::json!({}) } else { m.calibration.clone() })?;
     let (w, h) = (m.width, m.height);
+    if !(0.0..=1.0).contains(&m.correction) {
+        bail!("correction is {}, not 0..1", m.correction);
+    }
 
     let mut masks: Vec<Vec<u8>> = Vec::with_capacity(m.regions.len());
     let mut coverage = vec![0u8; COVERAGE_GRID * COVERAGE_GRID];
@@ -165,6 +174,18 @@ pub fn run(args: SimulateArgs) -> Result<()> {
         bail!("region_gain names {missing:?}, not regions (regions: {known:?})");
     }
 
+    // What the Wall correction divides by: the same picture the engine builds.
+    let union = (!masks.is_empty()).then(|| {
+        let mut union = vec![0u8; (w * h) as usize];
+        for mask in &masks {
+            for (u, v) in union.iter_mut().zip(mask) {
+                *u = (*u).max(*v);
+            }
+        }
+        union
+    });
+    let (blurred, bw, bh) = crate::wall_model::correction_photo(&reflectance, w, h, union.as_deref());
+
     // Where light lands.
     let mut gate = vec![0u8; (w * h) as usize];
     let chosen: Vec<&Vec<u8>> = match &m.gate {
@@ -212,6 +233,14 @@ pub fn run(args: SimulateArgs) -> Result<()> {
     let room_tex = texture(&device, &queue, w, h, srgb, &room);
     let gate_rgba: Vec<u8> = gate.iter().flat_map(|&g| [g, g, g, 255]).collect();
     let gate_tex = texture(&device, &queue, w, h, wgpu::TextureFormat::Rgba8Unorm, &gate_rgba);
+    let blur_tex = texture(&device, &queue, bw, bh, srgb, &blurred);
+    // The final pass's sampler: the correction photo is smaller than the frame.
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("simulate correction"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
 
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("simulate target"),
@@ -264,7 +293,7 @@ pub fn run(args: SimulateArgs) -> Result<()> {
         multiview_mask: None,
         cache: None,
     });
-    let views = [&light, &reflect_tex, &room_tex, &gate_tex].map(|t| t.create_view(&Default::default()));
+    let views = [&light, &reflect_tex, &room_tex, &gate_tex, &blur_tex].map(|t| t.create_view(&Default::default()));
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("simulate"),
         layout: &pipeline.get_bind_group_layout(0),
@@ -274,6 +303,8 @@ pub fn run(args: SimulateArgs) -> Result<()> {
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&views[2]) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&views[3]) },
             wgpu::BindGroupEntry { binding: 4, resource: uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&views[4]) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&sampler) },
         ],
     });
 
@@ -282,6 +313,7 @@ pub fn run(args: SimulateArgs) -> Result<()> {
         queue.write_buffer(&uniforms, 0, bytemuck::bytes_of(&Uniforms {
             dials: cal.dials(),
             wall: [luma.max(1e-3), room_gain, output, 0.0],
+            correct: [m.correction, 0.0, 0.0, 0.0],
         }));
         let mut encoder = device.create_command_encoder(&Default::default());
         {

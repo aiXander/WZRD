@@ -318,7 +318,7 @@ pub fn run(args: BenchArgs) -> Result<()> {
         let count = action.count.unwrap_or(1);
         let every = action.every_frames.unwrap_or(1).max(1);
         for rep in 0..count {
-            let params = resolve(&action.params, rep, &scenario_dir, &work_dir)?;
+            let params = resolve(&action.params, rep, &scenario_dir)?;
             schedule.push((
                 action.at_frame + rep * every,
                 rep,
@@ -376,7 +376,6 @@ pub fn run(args: BenchArgs) -> Result<()> {
                     *hz,
                     action.clone(),
                     scenario_dir.clone(),
-                    work_dir.clone(),
                     Arc::clone(&stop),
                     Arc::clone(&worker.results),
                 )?);
@@ -589,41 +588,38 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// Expand `$alt` / `$scene` / `$file` / `$json` directives (see [`Action`]).
-fn resolve(v: &Value, rep: usize, scenario_dir: &Path, work_dir: &Path) -> Result<Value> {
+fn resolve(v: &Value, rep: usize, scenario_dir: &Path) -> Result<Value> {
+    // A one-key object whose key is a directive.
+    let directive = match v {
+        Value::Object(m) if m.len() == 1 => m.iter().next().filter(|(k, _)| k.starts_with('$')),
+        _ => None,
+    };
+    if let Some((key, arg)) = directive {
+        if key == "$alt" {
+            let alts = arg.as_array().filter(|a| !a.is_empty()).ok_or_else(|| anyhow!("$alt needs a non-empty array"))?;
+            return resolve(&alts[rep % alts.len()], rep, scenario_dir);
+        }
+        let rel = arg.as_str().ok_or_else(|| anyhow!("{key} needs a path"))?;
+        let path = scenario_dir.join(rel);
+        let read = || std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()));
+        let absolute = || path.canonicalize().with_context(|| format!("resolving {}", path.display()));
+        return Ok(match key.as_str() {
+            "$scene" => json!(staged_scene_json(&absolute()?)?),
+            "$json" => serde_json::from_str(&read()?).with_context(|| format!("parsing {}", path.display()))?,
+            "$path" => json!(absolute()?.to_string_lossy()),
+            "$file" => json!(read()?),
+            other => bail!("unknown directive {other} ($alt | $scene | $json | $path | $file)"),
+        });
+    }
     Ok(match v {
-        Value::Object(m) if m.len() == 1 && m.contains_key("$alt") => {
-            let alts = m["$alt"].as_array().filter(|a| !a.is_empty()).ok_or_else(|| anyhow!("$alt needs a non-empty array"))?;
-            resolve(&alts[rep % alts.len()], rep, scenario_dir, work_dir)?
-        }
-        Value::Object(m) if m.len() == 1 && m.contains_key("$scene") => {
-            let rel = m["$scene"].as_str().ok_or_else(|| anyhow!("$scene needs a path"))?;
-            let path = scenario_dir.join(rel);
-            json!(staged_scene_json(&path.canonicalize().with_context(|| format!("resolving {}", path.display()))?)?)
-        }
-        Value::Object(m) if m.len() == 1 && m.contains_key("$json") => {
-            let rel = m["$json"].as_str().ok_or_else(|| anyhow!("$json needs a path"))?;
-            let path = scenario_dir.join(rel);
-            let raw = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-            serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?
-        }
-        Value::Object(m) if m.len() == 1 && m.contains_key("$path") => {
-            let rel = m["$path"].as_str().ok_or_else(|| anyhow!("$path needs a path"))?;
-            let path = scenario_dir.join(rel);
-            json!(path.canonicalize().with_context(|| format!("resolving {}", path.display()))?.to_string_lossy())
-        }
-        Value::Object(m) if m.len() == 1 && m.contains_key("$file") => {
-            let rel = m["$file"].as_str().ok_or_else(|| anyhow!("$file needs a path"))?;
-            let path = scenario_dir.join(rel);
-            json!(std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?)
-        }
         Value::Object(m) => {
             let mut out = Map::new();
             for (k, val) in m {
-                out.insert(k.clone(), resolve(val, rep, scenario_dir, work_dir)?);
+                out.insert(k.clone(), resolve(val, rep, scenario_dir)?);
             }
             Value::Object(out)
         }
-        Value::Array(a) => Value::Array(a.iter().map(|x| resolve(x, rep, scenario_dir, work_dir)).collect::<Result<_>>()?),
+        Value::Array(a) => Value::Array(a.iter().map(|x| resolve(x, rep, scenario_dir)).collect::<Result<_>>()?),
         other => other.clone(),
     })
 }
@@ -780,7 +776,6 @@ fn spawn_rate_action(
     hz: f64,
     action: Action,
     scenario_dir: PathBuf,
-    work_dir: PathBuf,
     stop: Arc<AtomicBool>,
     results: Results,
 ) -> Result<JoinHandle<()>> {
@@ -795,7 +790,7 @@ fn spawn_rate_action(
                 jsonrpc: Some("2.0".into()),
                 id: None,
                 method: action.method.clone(),
-                params: resolve(&action.params, rep, &scenario_dir, &work_dir)?,
+                params: resolve(&action.params, rep, &scenario_dir)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -888,6 +883,29 @@ fn machine_info(adapter: Option<&crate::wgpu::AdapterInfo>, dir: &Path) -> Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every directive a timeline's params may carry, nested anywhere.
+    #[test]
+    fn timeline_directives_resolve_against_the_scenario_dir() {
+        let dir = std::env::temp_dir().join(format!("wzrd-bench-resolve-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("v.json"), r#"{"a": 1}"#).unwrap();
+        std::fs::write(dir.join("t.wgsl"), "// fx").unwrap();
+        let params = json!({
+            "alt": { "$alt": [1, { "$json": "v.json" }] },
+            "list": [{ "$file": "t.wgsl" }, { "$path": "t.wgsl" }],
+            "plain": { "x": "$not-a-directive", "y": 2 },
+        });
+        let first = resolve(&params, 0, &dir).unwrap();
+        assert_eq!(first["alt"], json!(1));
+        assert_eq!(first["list"][0], json!("// fx"));
+        assert_eq!(first["list"][1], json!(dir.canonicalize().unwrap().join("t.wgsl").to_string_lossy()));
+        assert_eq!(first["plain"], params["plain"]);
+        assert_eq!(resolve(&params, 1, &dir).unwrap()["alt"], json!({ "a": 1 }));
+        assert!(resolve(&json!({ "$json": "missing.json" }), 0, &dir).is_err());
+        assert!(resolve(&json!({ "$typo": "v.json" }), 0, &dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Staging is what keeps a bench out of real projects: the copy must
     /// resolve the pack and clips back to the source (a broken clip path is

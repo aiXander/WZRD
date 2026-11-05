@@ -6,9 +6,11 @@
 //   1b. §2.8 fit (the composite's rect inside warp-source space)
 //   2. §5.6 promote crossfade (live × design lerped by adjust.z)
 //   3. §5.4 output masters (saturation, then brightness)
+//   3b. Wall correction master: light ÷ the wall's albedo^strength
+//      (`wall_compensate`, wall_model.wgsl); never on a test pattern
 //   4. §2.8 edge fade (the light dies out where the image stops)
-//   5. `overlay.set` image, replacing pixels: past the masters and the fade,
-//      so neither can take it off the wall
+//   5. `overlay.set` image, replacing pixels: past the masters, the correction
+//      and the fade, so none of them can take it off the wall
 //
 // Ordering is the point: alignment describes the physical install, so it sits
 // *outside* both legs and outside the masters — it is never duplicated per leg
@@ -52,6 +54,9 @@ struct FinalPass {
     // (opacity, _, _, _). Opacity 0 = none, and the image is never read.
     overlay_rect: vec4<f32>,
     overlay_mix: vec4<f32>,
+    // Wall correction: (strength 0..1, the wall's luminance under the regions,
+    // albedo_max, reflectance_contrast). Strength 0 = off, and `wall_tex` is never read.
+    wall: vec4<f32>,
 };
 
 @group(0) @binding(0) var composite_tex: texture_2d<f32>;
@@ -65,6 +70,18 @@ struct FinalPass {
 // core wgpu (no `float32-filterable`).
 @group(0) @binding(4) var warp_lut: texture_2d<f32>;
 @group(0) @binding(5) var overlay_tex: texture_2d<f32>;
+// The blurred reflectance photo the correction divides by (`correction_photo`),
+// in composite uv; Rgba8UnormSrgb, so samples are linear. 1×1 black without one.
+@group(0) @binding(6) var wall_tex: texture_2d<f32>;
+
+// The Wall correction master. A LOD-0 read needs no derivatives, so it's legal
+// after `shade`'s branches.
+fn wall_correct(rgb: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let w = uniforms.wall;
+    let reflectance = textureSampleLevel(wall_tex, composite_sampler, uv, 0.0).rgb;
+    let dials = WallDials(vec4<f32>(1.0), vec4<f32>(0.0, w.z, w.w, 0.0));
+    return wall_compensate(rgb, reflectance, w.x, max(w.y, 1e-3), dials);
+}
 
 fn test_pattern(uv: vec2<f32>, mode: f32, th: f32, cells: f32) -> vec3<f32> {
     // Every mode outlines the source rectangle — that edge is the single most
@@ -198,6 +215,10 @@ fn shade(uv: vec2<f32>, edge: f32) -> vec4<f32> {
     // readability — both are linear operations on linear-light values.
     let luma = dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     var rgb = mix(vec3<f32>(luma), c.rgb, uniforms.adjust.y) * uniforms.adjust.x;
+    // Alignment aids stay uncorrected: they are lined up against the real wall.
+    if (uniforms.wall.x > 0.0 && uniforms.pattern.x < 0.5) {
+        rgb = wall_correct(rgb, uv);
+    }
     // Clipped first: the projector can't emit overdrive, and fading it would
     // push the visible ramp toward the edge on the hottest content.
     if (edge < 1.0) {

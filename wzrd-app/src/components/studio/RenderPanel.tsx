@@ -39,26 +39,22 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  estimateRender,
   getRecipe,
   getTextureflowSpec,
   listRecipes,
   mediaUrl,
-  startRender,
-  type Estimate,
   type Recipe,
   type RenderTool,
   type TfParam,
   type TfSpec,
 } from '../../api/hub';
-import { refreshJobs, useHub } from '../../state/hub';
+import { useHub } from '../../state/hub';
 import {
   BACKENDS,
   BACKEND_LABEL,
   backendLook,
   preferredBackend,
   setPreferredBackend,
-  startLocal,
   useQueue,
   useRenderQueue,
 } from '../../state/renderQueue';
@@ -73,8 +69,8 @@ import { Btn, Dot, Seg } from '../../ui/primitives';
 import type { TfBackend } from '../../api/hub';
 import { Fader } from '../../ui/Fader';
 import { AssetPicker } from '../../ui/media/AssetPicker';
-import { ModalSlots } from './RenderQueue';
-import { SpendLine, wouldExceedCap } from './SpendLine';
+import { ModalSlots, StartLocalBtn } from './RenderQueue';
+import { SpendLine, useCappedRender } from './SpendLine';
 
 type Kind = 'flow' | 'image' | 'video';
 const TOOL: Record<Kind, RenderTool> = {
@@ -140,10 +136,6 @@ export function RenderPanel() {
   const [final, setFinal] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [count, setCount] = useState(1);
-  const [est, setEst] = useState<Estimate | null>(null);
-  const [estErr, setEstErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [overCap, setOverCap] = useState(false);
   const [controlInput, setControlInput] = useState<string | null>(null);
   const [cnStrengthSet, setCnStrength] = useState<number | null>(null);
   const [diffusionMask, setDiffusionMask] = useState<string | null>(null);
@@ -278,39 +270,15 @@ export function RenderPanel() {
     return { ...common, prompt: prompt.trim(), image_url: startFrame, duration: seconds >= 8 ? '10' : '5' };
   }, [kind, recipe, styles, region, regionBox, seconds, secondsSet, motionSet, look, seed, final, prompt, startFrame, controlInput, cnStrength, diffusionMask, backend, P, tfSpec]);
 
-  // The estimate follows the form (debounced).
-  const argsKey = JSON.stringify([kind, args, count]);
-  useEffect(() => {
-    setEst(null);
-    setEstErr(null);
-    setOverCap(false);
-    if (!hubUp || !args) return;
-    const t = setTimeout(() => {
-      estimateRender(TOOL[kind], args, count)
-        .then(setEst)
-        .catch((e) => setEstErr(String(e)));
-      // (make_playable has no estimate — it's free; it never runs from here.)
-    }, 350);
-    return () => clearTimeout(t);
-  }, [argsKey, hubUp]);
-
-  const wouldExceed = wouldExceedCap(est);
-
-  const go = async (allowOverCap: boolean) => {
-    if (!args) return;
-    setBusy(true);
-    try {
-      const r = await startRender(TOOL[kind], allowOverCap ? { ...args, allow_over_cap: true } : args, count, show);
-      const where = kind === 'flow' ? ` on ${BACKEND_LABEL[backend]}` : '';
-      useStore.getState().toast(`Started ${r.jobs.length} ${kind === 'flow' ? 'TextureFlow' : kind} job${r.jobs.length === 1 ? '' : 's'}${where} → ${short(r.jobs[0]?.dest ?? '')}`, 'ok');
-      setOverCap(false);
-      refreshJobs();
-    } catch (e) {
-      useStore.getState().toast(`Render refused: ${e}`, 'bad');
-    } finally {
-      setBusy(false);
-    }
-  };
+  // The estimate follows the form. (make_playable has no estimate — it's free; it never runs from here.)
+  const render = useCappedRender(TOOL[kind], args, count, {
+    project: show,
+    enabled: hubUp,
+    started: (r) =>
+      `Started ${r.jobs.length} ${kind === 'flow' ? 'TextureFlow' : kind} job${r.jobs.length === 1 ? '' : 's'}${
+        kind === 'flow' ? ` on ${BACKEND_LABEL[backend]}` : ''
+      } → ${short(r.jobs[0]?.dest ?? '')}`,
+  });
 
   if (!hubUp) {
     return <div className="p-3 text-[12px] text-fg3">Rendering needs the content hub — start it from the Hub lamp.</div>;
@@ -473,19 +441,14 @@ export function RenderPanel() {
             {show && (
               <>
                 <Group label="Shape input">
-                  <Clearable value={controlInput} onClear={() => setControlInput(null)}>
-                    <DropSlot onPaths={(p) => setControlInput(p[0])} accept={images}>
-                      <AssetPicker
-                        project={show}
-                        value={controlInput}
-                        onChange={setControlInput}
-                        suggest={['surface_lit', 'surface']}
-                        placeholder="— none —"
-                        compact
-                      />
-                    </DropSlot>
-                  </Clearable>
-                  <AutoHint auto={auto?.shape} value={controlInput} onUse={setControlInput} region={regionLabel} />
+                  <ImageSlot
+                    show={show}
+                    value={controlInput}
+                    onChange={setControlInput}
+                    suggest={['surface_lit', 'surface']}
+                    auto={auto?.shape}
+                    region={regionLabel}
+                  />
                   {controlInput && cnStrength > 0 && (
                     <ChoiceRow label="Guidance" param={P?.preprocessor1} value={knob('preprocessor1')} onChange={(v) => setKnob('preprocessor1', v)} />
                   )}
@@ -519,18 +482,7 @@ export function RenderPanel() {
                   )}
                 </Group>
                 <Group label="Mask (white = animated)">
-                  <Clearable value={diffusionMask} onClear={() => setDiffusionMask(null)}>
-                    <DropSlot onPaths={(p) => setDiffusionMask(p[0])} accept={images}>
-                      <AssetPicker
-                        project={show}
-                        value={diffusionMask}
-                        onChange={setDiffusionMask}
-                        placeholder="— none —"
-                        compact
-                      />
-                    </DropSlot>
-                  </Clearable>
-                  <AutoHint auto={auto?.mask} value={diffusionMask} onUse={setDiffusionMask} region={regionLabel} />
+                  <ImageSlot show={show} value={diffusionMask} onChange={setDiffusionMask} auto={auto?.mask} region={regionLabel} />
                 </Group>
               </>
             )}
@@ -572,21 +524,21 @@ export function RenderPanel() {
       </div>
       <footer className="flex items-center gap-2 p-2 border-t border-line shrink-0">
         <div className="flex-1 min-w-0 text-[11px] leading-tight">
-          <SpendLine missing={missing} estErr={estErr} est={est} />
+          <SpendLine missing={missing} estErr={render.estErr} est={render.est} />
         </div>
         <CountPick value={count} onChange={setCount} />
-        {overCap ? (
-          <Btn tone="danger" disabled={busy} onClick={() => go(true)} title="Render even though it takes today past the daily cap">
+        {render.overCap ? (
+          <Btn tone="danger" disabled={render.busy} onClick={render.confirm} title="Render even though it takes today past the daily cap">
             Past the cap — render anyway
           </Btn>
         ) : (
           <Btn
             tone="deck"
-            disabled={!args || busy || !!missing}
-            onClick={() => (wouldExceed ? setOverCap(true) : go(false))}
+            disabled={!args || render.busy || !!missing}
+            onClick={render.submit}
             title="Start the jobs; they land in the folder on the “Renders land in” card"
           >
-            {busy ? 'Starting…' : count > 1 ? `Render ${count}` : 'Render'}
+            {render.busy ? 'Starting…' : count > 1 ? `Render ${count}` : 'Render'}
           </Btn>
         )}
       </footer>
@@ -604,7 +556,6 @@ function BackendPick({ value, onChange }: { value: TfBackend; onChange: (b: TfBa
     if (unconfigured && value === 'local') onChange('modal');
   }, [unconfigured, value]);
   const look = backendLook(value, backends);
-  const [busy, setBusy] = useState(false);
   return (
     <Group label="Backend">
       <div className="inline-flex self-start rounded-md border border-line bg-panel2 p-[2px]">
@@ -635,21 +586,7 @@ function BackendPick({ value, onChange }: { value: TfBackend; onChange: (b: TfBa
         <span className="text-[10px] text-fg3 leading-snug flex-1">
           {look.line}
         </span>
-        {value === 'local' && backends?.local.state === 'service_down' && (
-          <Btn
-            size="xs"
-            tone="deck"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              await startLocal();
-              setBusy(false);
-            }}
-            title="Start the desktop's job service (textureflow-ctl start over SSH)"
-          >
-            Start
-          </Btn>
-        )}
+        {value === 'local' && backends?.local.state === 'service_down' && <StartLocalBtn />}
       </div>
       {value === 'modal' && <ModalSlots />}
     </Group>
@@ -746,21 +683,6 @@ function Dial({ label, param, value, start, onChange, format }: { label: string;
   );
 }
 
-/** Under a slot: "auto · <target>" while it holds the target's crop, else a
- *  link back to it. Nothing without a target. */
-function AutoHint({ auto, value, onUse, region }: { auto?: string | null; value: string | null; onUse: (p: string) => void; region?: string }) {
-  if (!auto || !region) return null;
-  return value === auto ? (
-    <span className="text-[10px] text-fg3" title="Cut from its box — follows the Made for choice">
-      auto · {region}
-    </span>
-  ) : (
-    <button className="text-[10px] text-fg3 hover:text-fg underline-offset-2 hover:underline text-left" onClick={() => onUse(auto)}>
-      use {region}'s crop
-    </button>
-  );
-}
-
 /** How many renders to start: a small "×N" chip by the Render button (1 by
  *  default — batches are rare), opening a 1–12 grid. Not a native <select>:
  *  macOS draws its menu light. */
@@ -797,21 +719,54 @@ function CountPick({ value, onChange }: { value: number; onChange: (n: number) =
   );
 }
 
-/** A slot with a small × that empties it (only while it holds something). */
-function Clearable({ value, onClear, children }: { value: string | null; onClear: () => void; children: React.ReactNode }) {
+/** A show image slot (Shape input, Mask): an asset picker that also takes
+ *  images dragged from the grid, a × to empty it, and under it "auto · <target>"
+ *  while it holds the target's crop, else a link back to that crop. */
+function ImageSlot({
+  show,
+  value,
+  onChange,
+  suggest,
+  auto,
+  region,
+}: {
+  show: string;
+  value: string | null;
+  onChange: (p: string | null) => void;
+  suggest?: string[];
+  auto?: string | null;
+  region?: string;
+}) {
   return (
-    <div className="flex items-center gap-1 min-w-0">
-      <div className="flex-1 min-w-0">{children}</div>
-      {value && (
-        <button
-          onClick={onClear}
-          className="w-6 h-7 shrink-0 rounded text-fg3 hover:text-fg hover:bg-panel2 text-[14px] leading-none"
-          title="Clear"
-          aria-label="Clear"
-        >
-          ×
-        </button>
-      )}
-    </div>
+    <>
+      <div className="flex items-center gap-1 min-w-0">
+        <div className="flex-1 min-w-0">
+          <DropSlot onPaths={(p) => onChange(p[0])} accept={images}>
+            <AssetPicker project={show} value={value} onChange={onChange} suggest={suggest} placeholder="— none —" compact />
+          </DropSlot>
+        </div>
+        {value && (
+          <button
+            onClick={() => onChange(null)}
+            className="w-6 h-7 shrink-0 rounded text-fg3 hover:text-fg hover:bg-panel2 text-[14px] leading-none"
+            title="Clear"
+            aria-label="Clear"
+          >
+            ×
+          </button>
+        )}
+      </div>
+      {auto &&
+        region &&
+        (value === auto ? (
+          <span className="text-[10px] text-fg3" title="Cut from its box — follows the Made for choice">
+            auto · {region}
+          </span>
+        ) : (
+          <button className="text-[10px] text-fg3 hover:text-fg underline-offset-2 hover:underline text-left" onClick={() => onChange(auto)}>
+            use {region}'s crop
+          </button>
+        ))}
+    </>
   );
 }

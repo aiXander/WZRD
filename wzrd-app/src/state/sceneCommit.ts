@@ -23,6 +23,10 @@
 //     (`needs_probe`): the draft's probe clears it, then the wall retries.
 //     `commitDraftMutation` is the draft-only form, for edits whose wall half
 //     went another way (`live.setParam`, `transport.set`).
+//   - **A drag writes at most once per frame** (`commitSceneMutationPerFrame`):
+//     the first move of a frame lands at once, the frame's other moves fold into
+//     one write at the next frame. Every other write lands those first, so edits
+//     never reorder.
 
 import { liveLoad, sceneGetState, sceneLoad, writeSceneFile } from '../api/ipc';
 import { parseScene } from './scene';
@@ -41,52 +45,48 @@ let pending: string | null = null;
 const PUSH_DEBOUNCE_MS = 150;
 const PERSIST_AFTER_ACCEPT_MS = 650;
 
-export function commitSceneText(text: string) {
+/** The draft becomes `text` in the store (optimistic) and is recorded for undo;
+ *  the engine push is the caller's. */
+function stageDraft(text: string) {
   const st = useStore.getState();
   commitObserver?.(st.sceneJson, text);
   st.setSceneJson(text);
   st.setSceneDirty(true);
   pending = text;
+}
 
+/** Push `text` to the engine; persisted once accepted. A rejection shows on the
+ *  Reload pill at once (the engine's sticky hot_reload FAIL follows, this beats
+ *  the fan-out) and leaves the disk file untouched. */
+async function pushDraft(text: string): Promise<void> {
+  try {
+    await sceneLoad(text);
+  } catch (e) {
+    useStore.getState().setHotReload({ target: 'scene', ok: false, elapsed_ms: 0, message: String(e) });
+    throw e;
+  }
+  schedulePersist(text);
+}
+
+export function commitSceneText(text: string) {
+  flushFrameQueue();
+  stageDraft(text);
   if (pushTimer != null) window.clearTimeout(pushTimer);
   pushTimer = window.setTimeout(() => {
     pushTimer = null;
     if (pending == null) return;
-    const text = pending;
-    sceneLoad(text)
-      .then(() => schedulePersist(text))
-      .catch((e) => {
-        // Rejected: reflect it on the Reload pill immediately (the engine
-        // also emits a sticky hot_reload FAIL, this just beats the fan-out)
-        // and leave the disk file untouched.
-        console.error('scene apply:', e);
-        useStore.getState().setHotReload({
-          target: 'scene',
-          ok: false,
-          elapsed_ms: 0,
-          message: String(e),
-        });
-      });
+    pushDraft(pending).catch((e) => console.error('scene apply:', e));
   }, PUSH_DEBOUNCE_MS);
 }
 
 /** Push immediately (no debounce) and resolve once the engine accepted it —
  *  for actions that must sequence after the apply (recall-then-TAKE). */
 export async function commitSceneNow(text: string): Promise<void> {
-  const st = useStore.getState();
+  flushFrameQueue();
   if (pushTimer != null) window.clearTimeout(pushTimer);
   pushTimer = null;
-  commitObserver?.(st.sceneJson, text);
-  st.setSceneJson(text);
-  st.setSceneDirty(true);
-  pending = text;
-  try {
-    await sceneLoad(text);
-    schedulePersist(text);
-  } catch (e) {
-    useStore.getState().setHotReload({ target: 'scene', ok: false, elapsed_ms: 0, message: String(e) });
-    throw e;
-  }
+  stageDraft(text);
+  await pushDraft(text);
 }
 
 /** Persist an engine-accepted scene text to disk, debounced. Skipped when a
@@ -116,6 +116,7 @@ function schedulePersist(text: string) {
  * content-equality dedupe.
  */
 export function adoptAgentScene(): Promise<void> {
+  flushFrameQueue();
   const st = useStore.getState();
   const text = st.sceneJson;
   return writeSceneFile(text).then(() => {
@@ -132,6 +133,7 @@ export function adoptAgentScene(): Promise<void> {
  * A rejected push is dropped, same rule as always: disk stays last-good.
  */
 export async function settleCommits(): Promise<void> {
+  flushFrameQueue();
   const hadPush = pushTimer != null;
   const hadPersist = persistTimer != null;
   dropPendingTimers();
@@ -156,13 +158,17 @@ export function dropPendingCommits() {
 function dropPendingTimers() {
   if (pushTimer != null) window.clearTimeout(pushTimer);
   if (persistTimer != null) window.clearTimeout(persistTimer);
+  if (frameGate != null) cancelAnimationFrame(frameGate);
   pushTimer = null;
   persistTimer = null;
+  frameGate = null;
+  frameQueue = [];
 }
 
 /** Parse → clone → mutate → stringify; null when the scene doesn't parse. */
-function mutatedScene(mutator: (scene: any) => any, json = useStore.getState().sceneJson): string | null {
-  const scene: any = parseScene(json);
+function mutatedScene(mutator: (scene: any) => any, json?: string): string | null {
+  flushFrameQueue();
+  const scene: any = parseScene(json ?? useStore.getState().sceneJson);
   if (scene == null) {
     console.warn('scene.json does not parse — mutation skipped');
     return null;
@@ -190,6 +196,40 @@ export function commitSceneMutationNow(mutator: (scene: any) => any) {
   if (text != null) commitSceneNow(text).catch((e) => console.error('scene apply:', e));
 }
 
+// ---------- a drag: at most one write per frame ----------
+
+let frameQueue: ((scene: any) => any)[] = [];
+let frameGate: number | null = null;
+
+/** `commitSceneMutation` for a value a drag moves on every pointer event (a dial).
+ *  The first write of a frame lands at once, in the caller's task: the dial
+ *  answers on the next paint, and a pin the same move cleared is the same undo
+ *  step. The frame's further moves fold into one write at the next frame. */
+export function commitSceneMutationPerFrame(mutator: (scene: any) => any) {
+  if (frameGate != null) {
+    frameQueue.push(mutator);
+    return;
+  }
+  commitSceneMutation(mutator);
+  frameGate = requestAnimationFrame(frameTick);
+}
+
+function frameTick() {
+  frameGate = null;
+  if (!frameQueue.length) return;
+  flushFrameQueue();
+  frameGate = requestAnimationFrame(frameTick);
+}
+
+/** Commit the moves still waiting for a frame, as one write. Every other write
+ *  path calls this first, so a click right after a drag lands after it. */
+function flushFrameQueue() {
+  if (!frameQueue.length) return;
+  const queued = frameQueue;
+  frameQueue = [];
+  commitSceneMutation((scene) => queued.reduce((s, m) => m(s) ?? s, scene));
+}
+
 /** A draft-only scene edit, whatever the room. */
 export function commitDraftMutation(mutator: (scene: any) => any) {
   const text = mutatedScene(mutator);
@@ -199,6 +239,7 @@ export function commitDraftMutation(mutator: (scene: any) => any) {
 /** Live room: the draft first, then the wall, so a caller reading what its
  *  mutator returned (the layer it played) gets the wall's answer. */
 function commitToWall(mutator: (scene: any) => any, now: boolean) {
+  flushFrameQueue();
   const st = useStore.getState();
   const draft = mutatedScene(mutator);
   const wall = mutatedScene(mutator, st.liveSceneJson || st.sceneJson);
@@ -233,11 +274,14 @@ async function drainWall() {
         wallFailed(e);
         continue;
       }
-      // The draft carries the same shader: let its probe clear it, then retry.
+      // The draft carries the same shader: let its probe clear it, then retry
+      // with the newest edit. Taken before the await: one queued during the
+      // retry goes out on the next turn of the loop, not dropped.
       try {
         await flushDraft();
-        await liveLoad(wallQueued ?? text);
+        const retry = wallQueued ?? text;
         wallQueued = null;
+        await liveLoad(retry);
       } catch (e2) {
         wallFailed(e2);
       }
@@ -247,11 +291,18 @@ async function drainWall() {
 }
 
 function wallFailed(e: unknown) {
-  const st = useStore.getState();
-  st.toast(`Not on the wall: ${String(e).replace(/^needs_probe: /, '')}`, 'warn');
-  sceneGetState('live')
-    .then((l) => l?.json && useStore.getState().setLiveSceneJson(l.json))
-    .catch((err) => console.warn('live scene', err));
+  useStore.getState().toast(`Not on the wall: ${String(e).replace(/^needs_probe: /, '')}`, 'warn');
+  void refreshLiveScene();
+}
+
+/** Re-read the wall's scene into the store (after a TAKE, a refused wall edit, boot). */
+export async function refreshLiveScene() {
+  try {
+    const l = await sceneGetState('live');
+    if (l?.json) useStore.getState().setLiveSceneJson(l.json);
+  } catch (e) {
+    console.warn('live scene', e);
+  }
 }
 
 /** Push a debounced draft edit now and wait for the engine (incl. its probe). */
@@ -260,13 +311,12 @@ async function flushDraft() {
   if (pushTimer == null || pending == null) return;
   window.clearTimeout(pushTimer);
   pushTimer = null;
-  const text = pending;
-  await sceneLoad(text);
-  schedulePersist(text);
+  await pushDraft(pending);
 }
 
 /** Push + persist the current design scene now (⌘S). */
 export function flushScene(): void {
+  flushFrameQueue();
   const text = useStore.getState().sceneJson;
   commitSceneNow(text).catch((e) => console.error('scene flush:', e));
 }

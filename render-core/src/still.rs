@@ -70,6 +70,9 @@ pub struct StillArgs {
     /// room's, so a still looks like the operator's monitor.
     #[arg(long, default_value_t = 0.5)]
     pub surface: f32,
+    /// The Wall correction master, 0..1. Default: the show's own (its `session.json`).
+    #[arg(long)]
+    pub wall_correction: Option<f32>,
     /// Render the canvas at this fraction of the pack's size (0 < s ≤ 1): a memory
     /// film at ½ resolution simulates in a second or two.
     #[arg(long, default_value_t = 1.0)]
@@ -126,6 +129,8 @@ struct Report {
     gpu_ms: Option<GpuMs>,
     layers: usize,
     clips: usize,
+    /// The Wall correction the stills were drawn with (0..1).
+    wall_correction: f32,
     /// Frames simulated from 0 to reach the moments (a memory scene); 0 otherwise.
     warmup_frames: u64,
     /// Per memory layer (or stage) id; empty without memory.
@@ -280,6 +285,10 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
     for (master, value) in [("brightness", 1.0), ("saturation", 1.0), ("audioListen", 1.0), ("speed", 0.0)] {
         ctx.masters.set(master, value)?;
     }
+    if let Some(strength) = args.wall_correction {
+        ctx.wall_correction.set(strength);
+    }
+    report.wall_correction = ctx.wall_correction.get();
     let pin = AudioPin { lmh: [1.0; 3], onset_hz: AUDIO_ONSET_HZ };
     let _osc = spawn_osc_pin(osc_addr, pin, Arc::new(AtomicBool::new(false)))?;
     wait_for_audio(core);
@@ -291,11 +300,11 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
         simulate(core, args, out, report)?;
     } else {
         for (i, &at) in args.at.iter().enumerate() {
-            seek(core, at, report)?;
-            let jpeg = snapshot(core)?;
-            let path = out.join(format!("still_{i:02}.jpg"));
-            std::fs::write(&path, jpeg).with_context(|| format!("writing {}", path.display()))?;
-            report.stills.push(Still { at, path });
+            // The jump reads as a huge playhead step, which widens what counts
+            // as "current" for the one frame that sees it: a verdict needs two.
+            core.seek_transport(at);
+            settle(core, at, 2, report)?;
+            report.stills.push(write_still(core, out, i, at)?);
         }
     }
 
@@ -350,11 +359,9 @@ fn simulate(core: &mut Core, args: &StillArgs, out: &Path, report: &mut Report) 
                 sample(core, t);
             }
         }
-        settle(core, at, report)?;
-        let jpeg = snapshot(core)?;
-        let path = out.join(format!("still_{i:02}.jpg"));
-        std::fs::write(&path, jpeg).with_context(|| format!("writing {}", path.display()))?;
-        stills[i] = Some(Still { at, path });
+        // The clock doesn't move while it settles, so no update runs (dt 0).
+        settle(core, at, 1, report)?;
+        stills[i] = Some(write_still(core, out, i, at)?);
     }
     if frames % STATS_EVERY_FRAMES != 0 {
         sample(core, last);
@@ -394,15 +401,8 @@ impl SimPacer {
     /// One simulated frame: no 60 fps cap while timestamps read back (the cap stands in
     /// until they do, and for good without them).
     fn frame(&mut self, core: &mut Core) -> Result<()> {
-        core.poll_inbound();
-        if core.exit_requested() {
-            bail!("interrupted");
-        }
         let timed = core.perf_mut().gpu_total_latest_ms().is_some();
-        if !timed {
-            core.pace_frame();
-        }
-        core.redraw().map_err(|e| anyhow!("frame: {e:?}"))?;
+        step(core, !timed)?;
         // The latest reading lags a few frames and repeats between readbacks: an estimate
         // of this frame's cost, which is all the pacing needs.
         if let Some(gpu_ms) = core.perf_mut().gpu_total_latest_ms() {
@@ -418,18 +418,25 @@ impl SimPacer {
     }
 }
 
-/// The clips at `at` show their frames before the snapshot. The clock doesn't move,
-/// so no update runs (dt 0).
-fn settle(core: &mut Core, at: f64, report: &mut Report) -> Result<()> {
+/// Render until the composite shows the moment the clock is at (`at`): its clips on
+/// their frames and their `clip.energy` curves scanned, judged from the
+/// `min_frames`-th frame on, then [`SETTLE_FRAMES`] more. A clip still off its
+/// frame after [`CLIP_WAIT`] is a warning, not an error.
+fn settle(core: &mut Core, at: f64, min_frames: usize, report: &mut Report) -> Result<()> {
     let started = Instant::now();
+    let mut frames = 0;
     loop {
         frame(core)?;
+        frames += 1;
         let plan = core.live_plan().ok_or_else(|| anyhow!("no plan"))?;
-        if plan.clips_ready() && plan.clip_energy_ready() {
+        let (clips, energy) = (plan.clips_ready(), plan.clip_energy_ready());
+        if frames >= min_frames && clips && energy {
             break;
         }
         if started.elapsed() > CLIP_WAIT {
-            report.warnings.push(format!("at {at} s: a clip hasn't shown its frame after {CLIP_WAIT:?}"));
+            if !clips {
+                report.warnings.push(format!("at {at} s: a clip hasn't shown its frame after {CLIP_WAIT:?}"));
+            }
             break;
         }
     }
@@ -437,6 +444,13 @@ fn settle(core: &mut Core, at: f64, report: &mut Report) -> Result<()> {
         frame(core)?;
     }
     Ok(())
+}
+
+/// The preview as `still_<i>.jpg` in `out`.
+fn write_still(core: &mut Core, out: &Path, i: usize, at: f64) -> Result<Still> {
+    let path = out.join(format!("still_{i:02}.jpg"));
+    std::fs::write(&path, snapshot(core)?).with_context(|| format!("writing {}", path.display()))?;
+    Ok(Still { at, path })
 }
 
 /// K14's verdict on one memory over the simulated time: `blew up` when the update's
@@ -622,42 +636,21 @@ fn wait_for_audio(core: &Core) {
     }
 }
 
+/// One frame under the 60 fps cap.
 fn frame(core: &mut Core) -> Result<()> {
+    step(core, true)
+}
+
+/// One frame, `paced` by the frame cap or not.
+fn step(core: &mut Core, paced: bool) -> Result<()> {
     core.poll_inbound();
     if core.exit_requested() {
         bail!("interrupted");
     }
-    core.pace_frame();
+    if paced {
+        core.pace_frame();
+    }
     core.redraw().map_err(|e| anyhow!("frame: {e:?}"))
-}
-
-/// Put the clock at `at` and render until the composite shows that moment.
-///
-/// The jump itself reads as a huge playhead step, which widens what counts as
-/// "current" for the one frame that sees it, so a verdict needs a second frame.
-fn seek(core: &mut Core, at: f64, report: &mut Report) -> Result<()> {
-    core.seek_transport(at);
-    let started = Instant::now();
-    let mut frames = 0;
-    loop {
-        frame(core)?;
-        frames += 1;
-        let plan = core.live_plan().ok_or_else(|| anyhow!("no plan"))?;
-        let (clips, energy) = (plan.clips_ready(), plan.clip_energy_ready());
-        if frames >= 2 && clips && energy {
-            break;
-        }
-        if started.elapsed() > CLIP_WAIT {
-            if !clips {
-                report.warnings.push(format!("at {at} s: a clip hasn't shown its frame after {CLIP_WAIT:?}"));
-            }
-            break;
-        }
-    }
-    for _ in 0..SETTLE_FRAMES {
-        frame(core)?;
-    }
-    Ok(())
 }
 
 /// What the preview shows now, as a JPEG. Its readback lands over later frames.

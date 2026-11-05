@@ -54,7 +54,7 @@ import { Btn, Seg } from '../../ui/primitives';
 import { Lightbox } from '../../ui/media/Lightbox';
 import { MediaTile } from '../../ui/media/MediaTile';
 import type { MediaRef } from '../../ui/media/types';
-import { Note, RetryBtn, SectionTitle, Slider, StepBody, StepCommit, TweakBox, tweakKey } from './common';
+import { Check, Note, RetryBtn, SectionTitle, Slider, StepBody, StepCommit, TweakBox, tweakKey } from './common';
 import { DEFAULT_QUAD, KEYSTONE_MAX, QuadEditor, applyKeystone, viewToPhoto } from './QuadEditor';
 
 /** The photo's width / height as the webview shows it (EXIF orientation applied), null while loading. */
@@ -101,6 +101,80 @@ function outputsOf(run: RectifyResult): Output[] {
 function ViewLabel({ children }: { children: React.ReactNode }) {
   return <span className="text-[11px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-black/80 text-fg border border-line2">{children}</span>;
 }
+
+/** One `rectify_surface` setting as a panel slider; double-click resets to the machine's default. */
+type SliderSpec = {
+  key: keyof SurfaceSettings;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  hint: string;
+  pct?: boolean;
+  digits?: number;
+};
+
+const DETECT_SLIDERS: SliderSpec[] = [
+  {
+    key: 'margin',
+    label: 'Margin',
+    min: 0,
+    max: 0.1,
+    step: 0.0025,
+    pct: true,
+    digits: 3,
+    hint: "Shrinks the detected quad by this much. 0 = the light's own edge (detection finds it to the pixel)",
+  },
+  {
+    key: 'min_projection_fraction',
+    label: 'Min. projection size',
+    min: 0.05,
+    max: 0.6,
+    step: 0.01,
+    pct: true,
+    hint: 'The throw must cover at least this share of the photo — raise it if detection grabs a small bright spot',
+  },
+];
+
+const DARKEN_SLIDERS: SliderSpec[] = [
+  { key: 'max_brightness', label: 'Max brightness', min: 0.05, max: 0.6, step: 0.01, hint: 'Luminance ceiling of the dark surface (0–1)' },
+  { key: 'detail_boost', label: 'Detail boost', min: 0.5, max: 2.5, step: 0.05, hint: '1 keeps the texture as it is, more sharpens it' },
+  { key: 'chroma_correction', label: 'Chroma correction', min: 0, max: 1, step: 0.05, hint: '0 keeps the colours, 1 dims them with the brightness' },
+  { key: 'gradient_source', label: 'Gradient source', min: 0, max: 1, step: 0.05, hint: '0 weights structural edges, 1 weights texture in dark areas' },
+];
+
+function SettingSlider({
+  spec,
+  settings,
+  defaults,
+  set,
+}: {
+  spec: SliderSpec;
+  settings: SurfaceSettings;
+  defaults: SurfaceSettings;
+  set: (patch: Partial<SurfaceSettings>) => void;
+}) {
+  const { key, ...rest } = spec;
+  return <Slider {...rest} value={settings[key]} def={defaults[key]} onChange={(v) => set({ [key]: v })} />;
+}
+
+/** The two Keystone sliders: [top vs bottom, right vs left] of `draft.keystone`. */
+const KEYSTONE_AXES = [
+  {
+    label: 'Keystone ↕',
+    plus: 'top',
+    minus: 'bottom',
+    verb: 'narrower',
+    hint: 'Narrows the top edge (right) or the bottom edge (left). A tall building whose verticals lean in toward the top: narrow the top until they follow the grid. Double-click resets.',
+  },
+  {
+    label: 'Keystone ↔',
+    plus: 'right',
+    minus: 'left',
+    verb: 'shorter',
+    hint: 'Shortens the right edge (right) or the left edge (left), for a wall shot at an angle. Double-click resets.',
+  },
+];
 
 /** Free corners on the photo's own corners. */
 const FULL_PHOTO: [number, number][] = [
@@ -168,6 +242,13 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
     if (photo && draft.litPath !== photo.path) patchSurface(project, { litPath: photo.path, corners: null, tilt: 0, manual: false });
     setFound(null);
   }, [photo?.path]);
+
+  // Free corners need a quad to drag (a rectangle crop fits one itself). Above
+  // the no-photo return: a hook after it would change the hook count the
+  // moment a photo gets pinned with this step open.
+  useEffect(() => {
+    if (freeCrop && !corners) patchSurface(project, { corners: FULL_PHOTO, manual: true });
+  }, [freeCrop, corners]);
 
   const set = (patch: Partial<SurfaceSettings>) => patchSurface(project, { settings: { ...settings, ...patch } });
   const useAmbient = draft.useAmbient ?? true;
@@ -309,16 +390,14 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
   const setKeystone = (k: [number, number]) =>
     patchSurface(project, { keystone: k.map((v) => Math.max(-KEYSTONE_MAX, Math.min(KEYSTONE_MAX, v))) as [number, number], manual: true });
 
-  // Free corners need a quad to drag (a rectangle crop fits one itself).
-  useEffect(() => {
-    if (freeCrop && !corners) patchSurface(project, { corners: FULL_PHOTO, manual: true });
-  }, [freeCrop, corners]);
+  /** Back to detection: the last run's detected quad, if it had one. */
+  const autoCorners = () => (run && !run.manual_corners && run.corners.length === 4 ? run.corners : null);
 
   const setFraming = (f: 'detect' | 'crop') => {
     if (f === framing) return;
     setFound(null);
     if (f === 'crop') patchSurface(project, { framing: f, corners: null, manual: true });
-    else patchSurface(project, { framing: f, manual: false, corners: run && !run.manual_corners && run.corners.length === 4 ? run.corners : null });
+    else patchSurface(project, { framing: f, manual: false, corners: autoCorners() });
     setErr(null);
   };
 
@@ -373,9 +452,7 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
                 {manual ? (
                   <Btn
                     size="xs"
-                    onClick={() =>
-                      patchSurface(project, { manual: false, corners: run && !run.manual_corners && run.corners.length === 4 ? run.corners : null })
-                    }
+                    onClick={() => patchSurface(project, { manual: false, corners: autoCorners() })}
                     title="Forget the hand-placed corners; the next run detects the throw itself"
                   >
                     Auto-detect
@@ -433,28 +510,20 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
             {!crop && found && <FoundNote found={found} />}
             {crop && shape === 'skew' && (
               <div className="grid grid-cols-2 gap-4">
-                <Slider
-                  label="Keystone ↕"
-                  value={keystone[0]}
-                  min={-KEYSTONE_MAX}
-                  max={KEYSTONE_MAX}
-                  step={0.0025}
-                  def={0}
-                  format={(v) => (Math.abs(v) < 1e-4 ? '0' : `${(Math.abs(v) * 100).toFixed(1)} % ${v > 0 ? 'top' : 'bottom'} narrower`)}
-                  onChange={(v) => setKeystone([v, keystone[1]])}
-                  hint="Narrows the top edge (right) or the bottom edge (left). A tall building whose verticals lean in toward the top: narrow the top until they follow the grid. Double-click resets."
-                />
-                <Slider
-                  label="Keystone ↔"
-                  value={keystone[1]}
-                  min={-KEYSTONE_MAX}
-                  max={KEYSTONE_MAX}
-                  step={0.0025}
-                  def={0}
-                  format={(v) => (Math.abs(v) < 1e-4 ? '0' : `${(Math.abs(v) * 100).toFixed(1)} % ${v > 0 ? 'right' : 'left'} shorter`)}
-                  onChange={(v) => setKeystone([keystone[0], v])}
-                  hint="Shortens the right edge (right) or the left edge (left), for a wall shot at an angle. Double-click resets."
-                />
+                {KEYSTONE_AXES.map((ax, i) => (
+                  <Slider
+                    key={ax.label}
+                    label={ax.label}
+                    value={keystone[i]}
+                    min={-KEYSTONE_MAX}
+                    max={KEYSTONE_MAX}
+                    step={0.0025}
+                    def={0}
+                    format={(v) => (Math.abs(v) < 1e-4 ? '0' : `${(Math.abs(v) * 100).toFixed(1)} % ${v > 0 ? ax.plus : ax.minus} ${ax.verb}`)}
+                    onChange={(v) => setKeystone(i === 0 ? [v, keystone[1]] : [keystone[0], v])}
+                    hint={ax.hint}
+                  />
+                ))}
               </div>
             )}
             {crop && !freeCrop && (
@@ -565,70 +634,11 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
       side={
         <>
           {!crop && <span className="label">Detection</span>}
-          {!crop && <Slider
-            label="Margin"
-            value={settings.margin}
-            min={0}
-            max={0.1}
-            step={0.0025}
-            def={defaults.margin}
-            pct
-            digits={3}
-            onChange={(v) => set({ margin: v })}
-            hint="Shrinks the detected quad by this much. 0 = the light's own edge (detection finds it to the pixel)"
-          />}
-          {!crop && <Slider
-            label="Min. projection size"
-            value={settings.min_projection_fraction}
-            min={0.05}
-            max={0.6}
-            step={0.01}
-            def={defaults.min_projection_fraction}
-            pct
-            onChange={(v) => set({ min_projection_fraction: v })}
-            hint="The throw must cover at least this share of the photo — raise it if detection grabs a small bright spot"
-          />}
+          {!crop && DETECT_SLIDERS.map((s) => <SettingSlider key={s.key} spec={s} settings={settings} defaults={defaults} set={set} />)}
           <span className={'label ' + (crop ? '' : 'pt-2 border-t border-line')}>Darken</span>
-          <Slider
-            label="Max brightness"
-            value={settings.max_brightness}
-            min={0.05}
-            max={0.6}
-            step={0.01}
-            def={defaults.max_brightness}
-            onChange={(v) => set({ max_brightness: v })}
-            hint="Luminance ceiling of the dark surface (0–1)"
-          />
-          <Slider
-            label="Detail boost"
-            value={settings.detail_boost}
-            min={0.5}
-            max={2.5}
-            step={0.05}
-            def={defaults.detail_boost}
-            onChange={(v) => set({ detail_boost: v })}
-            hint="1 keeps the texture as it is, more sharpens it"
-          />
-          <Slider
-            label="Chroma correction"
-            value={settings.chroma_correction}
-            min={0}
-            max={1}
-            step={0.05}
-            def={defaults.chroma_correction}
-            onChange={(v) => set({ chroma_correction: v })}
-            hint="0 keeps the colours, 1 dims them with the brightness"
-          />
-          <Slider
-            label="Gradient source"
-            value={settings.gradient_source}
-            min={0}
-            max={1}
-            step={0.05}
-            def={defaults.gradient_source}
-            onChange={(v) => set({ gradient_source: v })}
-            hint="0 weights structural edges, 1 weights texture in dark areas"
-          />
+          {DARKEN_SLIDERS.map((s) => (
+            <SettingSlider key={s.key} spec={s} settings={settings} defaults={defaults} set={set} />
+          ))}
           <div className="flex items-center gap-2">
             <Btn size="xs" tone="ghost" onClick={() => set(defaults)} disabled={isDefault} title="Back to your default settings">
               Defaults
@@ -654,21 +664,16 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
             )}
           </div>
           <AlignmentOptions lit={run?.surface_lit ?? info.assets.surface_lit?.path} dark={run?.surface ?? info.assets.surface?.path} />
-          {lit && <label className="flex items-start gap-2 pt-2 border-t border-line cursor-pointer">
-            <input
-              type="checkbox"
+          {lit && (
+            <Check
+              className="pt-2 border-t border-line"
+              label="Use the ambient photo"
+              hint={ambient ? 'Darken the room-lit view (aligned to the lit crop) instead of the lit crop.' : 'None pinned — the lit crop is darkened.'}
               checked={useAmbient && !!ambient}
               disabled={!ambient}
-              onChange={(e) => patchSurface(project, { useAmbient: e.target.checked })}
-              className="mt-[2px] accent-[rgb(var(--deck))]"
+              onChange={(on) => patchSurface(project, { useAmbient: on })}
             />
-            <span className="text-[11px] leading-snug">
-              <span className="block font-medium">Use the ambient photo</span>
-              <span className="block text-fg3">
-                {ambient ? 'Darken the room-lit view (aligned to the lit crop) instead of the lit crop.' : 'None pinned — the lit crop is darkened.'}
-              </span>
-            </span>
-          </label>}
+          )}
         </>
       }
     />

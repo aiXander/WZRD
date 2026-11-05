@@ -13,6 +13,7 @@
 //! 2. an indexed file with the same fingerprint, on disk;
 //! 3. a walk of the library roots + the projects root: `stat` every file,
 //!    fingerprint only those whose size matches a missing one.
+//!
 //! A file the library never saw at its old place (no id, no fingerprint —
 //! e.g. a clip typed into a scene) falls back to its **file name**: an
 //! indexed file with that name, else the first one the walk meets.
@@ -29,7 +30,8 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 
-use crate::{decks, library, projects, AppState};
+use crate::files::{map_clips, read_json, write_json_atomic};
+use crate::{blocking, decks, library, projects, AppState};
 
 /// Directories the walk never enters (besides dot-folders).
 const SKIP_DIRS: &[&str] = &["node_modules", "target", "__pycache__"];
@@ -38,28 +40,6 @@ const SKIP_DIRS: &[&str] = &["node_modules", "target", "__pycache__"];
 struct Missing {
     id: Option<String>,
     fp: Option<String>,
-}
-
-/// Visit every string under a `"clip"` key; `f` returns a replacement.
-fn map_clips(v: &mut Value, f: &mut dyn FnMut(&str) -> Option<String>) -> usize {
-    match v {
-        Value::Object(m) => {
-            let mut n = 0;
-            for (k, x) in m.iter_mut() {
-                if let (true, Value::String(s)) = (k == "clip", &mut *x) {
-                    if let Some(new) = f(s) {
-                        *s = new;
-                        n += 1;
-                    }
-                } else {
-                    n += map_clips(x, f);
-                }
-            }
-            n
-        }
-        Value::Array(a) => a.iter_mut().map(|x| map_clips(x, f)).sum(),
-        _ => 0,
-    }
 }
 
 fn resolve(scene_dir: &Path, clip: &str) -> PathBuf {
@@ -87,10 +67,6 @@ fn look_files(scene_dir: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
         .collect()
-}
-
-fn read_json(p: &Path) -> Option<Value> {
-    std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok())
 }
 
 /// Walk `root` for files whose size is wanted; fingerprint those and match.
@@ -255,9 +231,7 @@ pub fn run(scene_dir: &Path, roots: &[PathBuf], scene: Option<&str>) -> Result<V
     let mut look_n = 0;
     for (path, mut v) in looks {
         if map_clips(&mut v, &mut |c| remap(c)) > 0 {
-            let tmp = path.with_extension("json.relink.tmp");
-            let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-            std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("{}: {e}", path.display()))?;
+            write_json_atomic(&path, &v)?;
             look_n += 1;
         }
     }
@@ -322,9 +296,7 @@ pub fn search_roots(app: &AppHandle) -> Vec<PathBuf> {
 pub async fn relink_missing(app: AppHandle, state: State<'_, AppState>, scene: Option<String>) -> Result<Value, String> {
     let dir = state.session().scene_dir();
     let roots = search_roots(&app);
-    tauri::async_runtime::spawn_blocking(move || run(&dir, &roots, scene.as_deref()))
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(move || run(&dir, &roots, scene.as_deref())).await
 }
 
 #[cfg(test)]

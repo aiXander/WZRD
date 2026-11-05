@@ -13,15 +13,15 @@
 // No mouse wheel, on purpose (operator feedback 2026-10-14): a wheel over a
 // fader must scroll the panel it sits in — a scroll through the layer mixer
 // used to nudge every fader the pointer crossed. The value path is
-// `onChange`/`onCommit` → an action in state/actions.ts, never DOM-only, so a
+// `onChange` → an action in state/actions.ts, never DOM-only, so a
 // hardware controller (MIDI, docs/TODO/midi-controller.md) drives the same
 // actions without touching this component.
 //
 // "A knob never jumps under my finger": while a drag is in flight the bar
 // shows its own value and ignores the prop, so a stale telemetry frame can't
-// yank it. Optional overlays: `mod` (a modulation range band + the live value
-// riding inside it) and `ghost` (where the scene value sits when an override
-// pins the param elsewhere).
+// yank it. Optional overlays: `ghost` (where the scene value sits when an override
+// pins the param elsewhere) and `live` (a driver's current output). A modulation
+// range is a different control: `RangeFader.tsx`.
 //
 // `curve` (a descriptor's `ui.curve`, default 1 = linear) tapers the bar: the value
 // at position p is min + span · p^curve, so 2 gives the low end twice the travel
@@ -35,7 +35,6 @@ export type FaderProps = {
   min: number;
   max: number;
   onChange: (v: number) => void;
-  onCommit?: (v: number) => void;
   onReset?: () => void;
   defaultValue?: number;
   label?: React.ReactNode;
@@ -49,8 +48,6 @@ export type FaderProps = {
   disabled?: boolean;
   /** Draw from 0 instead of `min` when the range straddles zero. */
   bipolar?: boolean;
-  /** Modulation: the range band (from, to) and the live value inside it. */
-  mod?: { from: number; to: number; live?: number } | null;
   /** Faint tick where the un-overridden value sits. */
   ghost?: number | null;
   /** Live readout dot riding the bar (e.g. a driver's current output). */
@@ -85,7 +82,6 @@ export function Fader({
   min,
   max,
   onChange,
-  onCommit,
   onReset,
   defaultValue,
   label,
@@ -96,7 +92,6 @@ export function Fader({
   step,
   disabled,
   bipolar,
-  mod,
   ghost,
   live,
   curve,
@@ -164,25 +159,18 @@ export function Fader({
   function onPointerUp() {
     if (!dragRef.current) return;
     dragRef.current = null;
-    const v = drag ?? value;
     setDrag(null);
-    onCommit?.(v);
   }
   function reset() {
     if (disabled) return;
     if (onReset) onReset();
-    else if (defaultValue != null) {
-      onChange(defaultValue);
-      onCommit?.(defaultValue);
-    }
+    else if (defaultValue != null) onChange(defaultValue);
   }
   function nudge(dir: number, fine: boolean) {
     // 1% of the bar (0.1% fine), and at least one step: on a coarse dial 1% of the
     // range would snap straight back.
     const moved = fromPos(toPos(value) + dir * (fine ? 0.001 : 0.01)) - value;
-    const v = quant(value + dir * Math.max(Math.abs(moved), step ?? 0));
-    onChange(v);
-    onCommit?.(v);
+    onChange(quant(value + dir * Math.max(Math.abs(moved), step ?? 0)));
   }
 
   const f = toPos;
@@ -265,29 +253,13 @@ export function Fader({
         className="absolute top-0 bottom-0"
         style={{ left: `${lo * 100}%`, width: `${(hi - lo) * 100}%`, background: color, opacity: active ? 0.42 : 0.3 }}
       />
-      {mod && (
-        <>
-          <div
-            className="absolute top-0 bottom-0 bg-mod/20 border-x border-mod/70"
-            style={{ left: `${Math.min(f(mod.from), f(mod.to)) * 100}%`, width: `${Math.abs(f(mod.to) - f(mod.from)) * 100}%` }}
-          />
-          {mod.live != null && (
-            <div
-              className="absolute top-0 bottom-0 w-[2px] bg-mod shadow-[0_0_8px_rgb(var(--mod))]"
-              style={{ left: `calc(${f(mod.live) * 100}% - 1px)` }}
-            />
-          )}
-        </>
-      )}
       {ghost != null && (
         <div className="absolute top-1 bottom-1 w-px bg-fg3/70" style={{ left: `${f(ghost) * 100}%` }} />
       )}
-      {!mod && (
-        <div
-          className="absolute top-0 bottom-0 w-[2px]"
-          style={{ left: `calc(${pos * 100}% - 1px)`, background: color, boxShadow: active ? `0 0 10px ${color}` : undefined }}
-        />
-      )}
+      <div
+        className="absolute top-0 bottom-0 w-[2px]"
+        style={{ left: `calc(${pos * 100}% - 1px)`, background: color, boxShadow: active ? `0 0 10px ${color}` : undefined }}
+      />
       {live != null && (
         <div
           className="absolute bottom-0 h-[3px] w-[3px] rounded-full bg-fg"

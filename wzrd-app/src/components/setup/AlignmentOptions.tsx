@@ -12,6 +12,7 @@ import { hubCall, mediaUrl } from '../../api/hub';
 import { setAlignmentChoice, useSetup } from '../../state/setup';
 import { Lightbox } from '../../ui/media/Lightbox';
 import type { MediaRef } from '../../ui/media/types';
+import { Check } from './common';
 
 export type AlignmentMap = { id: string; label: string; what: string; default: boolean };
 
@@ -74,20 +75,12 @@ export function AlignmentOptions({ lit, dark }: { lit?: string; dark?: string })
   const mapOf = (ref: MediaRef) => shown.find((m) => paths![m.id] === ref.path);
   return (
     <div className="flex flex-col gap-1.5 pt-2 border-t border-line">
-      <label className="flex items-start gap-2 cursor-pointer">
-        <input
-          type="checkbox"
-          checked={choice.on}
-          onChange={(e) => setAlignmentChoice({ on: e.target.checked })}
-          className="mt-[2px] accent-[rgb(var(--deck))]"
-        />
-        <span className="text-[11px] leading-snug">
-          <span className="block font-medium">Make an alignment clip</span>
-          <span className="block text-fg3">
-            On lock-in, render a loop of these maps of the crop in the background and put it on the deck's Full frame row: play it to line the projector up with the wall.
-          </span>
-        </span>
-      </label>
+      <Check
+        label="Make an alignment clip"
+        hint="On lock-in, render a loop of these maps of the crop in the background and put it on the deck's Full frame row: play it to line the projector up with the wall."
+        checked={choice.on}
+        onChange={(on) => setAlignmentChoice({ on })}
+      />
       {choice.on && (
         <div className="flex flex-col gap-0.5 pl-5">
           {!catalog && <span className="text-[10px] text-fg4">Loading the maps…</span>}

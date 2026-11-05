@@ -24,7 +24,7 @@
 // reaches the wall. The total then rolls off instead of clipping per channel, which
 // would turn saturated light pale on bright patches.
 //
-// Keep it closed-form and per-pixel, monotonic in `sent`: compensation will solve it
+// Keep it closed-form and per-pixel, monotonic in `sent`: `wall_compensate` solves it
 // backwards for the signal that lands closest to a target.
 
 const WALL_SHOULDER: f32 = 0.3; // the top of the range the roll-off claims at amount 1
@@ -72,6 +72,26 @@ fn wall_seen(sent: vec3<f32>, room_photo: vec3<f32>, reflectance: vec3<f32>, amo
     let room = room_photo * (room_gain * amount);
     let exposure = mix(1.0, dials.projector.a, amount);
     return wall_shoulder((reflected + room) * exposure, amount);
+}
+
+// The inverse, v1 (the Wall correction master): what to send so the wall shows this
+// light as a perfect neutral wall would, `light / albedo^strength` per channel.
+// Aiming at the neutral wall (what the report's `delta_e` measures against), the
+// room, gain and exposure cancel: black stays black. `reflectance` is the blurred
+// copy (`wall_model::correction_photo`), so it corrects materials, not cracks.
+// Where the wall returns ~nothing (glass, sky, a `region_gain` of 0) the light goes
+// out as sent, easing in over WALL_FLOOR..2×WALL_FLOOR. A pixel pushed past 1 scales
+// all three channels down together: the hue holds, brightness gives. Skips the
+// projector curve and the roll-off (v1; docs/TODO/wall-compensation.md).
+const WALL_FLOOR: f32 = 0.05;
+
+fn wall_compensate(light: vec3<f32>, reflectance: vec3<f32>, strength: f32, wall_luma: f32, dials: WallDials) -> vec3<f32> {
+    let albedo = wall_albedo(reflectance, wall_luma, dials);
+    let reach = smoothstep(WALL_FLOOR, 2.0 * WALL_FLOOR, max(albedo.r, max(albedo.g, albedo.b)));
+    let gain = mix(vec3<f32>(1.0), pow(max(albedo, vec3<f32>(WALL_FLOOR)), vec3<f32>(-strength)), reach);
+    let out = light * gain;
+    let peak = max(out.r, max(out.g, out.b));
+    return out / max(peak, 1.0);
 }
 
 // Identity below the knee; above it the brightest channel eases toward 1 and the

@@ -53,7 +53,16 @@ export function IdeaSheet({
   async function withdraw() {
     setWithdrawing(true);
     setError(null);
-    const res = await fetch(`/api/g/${slug}/ideas/${id}`, { method: "DELETE" });
+    let res: Response;
+    try {
+      res = await fetch(`/api/g/${slug}/ideas/${id}`, { method: "DELETE" });
+    } catch {
+      // No network: without this the button stayed on "Withdrawing" for good.
+      setWithdrawing(false);
+      setError("No connection. Try again.");
+      setConfirming(false);
+      return;
+    }
     setWithdrawing(false);
     if (res.ok) {
       onWithdrawn(id);

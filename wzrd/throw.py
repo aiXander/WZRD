@@ -67,7 +67,7 @@ class Throw:
             "corners": [[round(float(x) / w, 6), round(float(y) / h, 6)] for x, y in self.corners],
             "confidence": round(float(self.confidence), 3),
             "method": self.method,
-            "side_support": {n: round(float(s), 3) for n, s in zip(SIDE_NAMES, self.side_support)},
+            "side_support": {n: round(float(s), 3) for n, s in zip(SIDE_NAMES, self.side_support, strict=True)},
             "warnings": list(self.warnings),
             "off_photo_sides": list(self.off_photo_sides),
             "off_photo_corners": list(self.off_photo_corners),
@@ -144,18 +144,22 @@ def _ransac_line(pts: np.ndarray, thr: float, rng: np.random.Generator, iters: i
     n_pts = len(pts)
     if n_pts < 2:
         return None
-    best = None
-    best_count = -1
-    for _ in range(iters):
-        i, j = rng.choice(n_pts, 2, replace=False)
-        if np.allclose(pts[i], pts[j]):
-            continue
-        n, c = _line_through(pts[i], pts[j])
-        inl = np.abs(pts @ n - c) < thr
-        cnt = int(inl.sum())
-        if cnt > best_count:
-            best, best_count = inl, cnt
-    if best is None or best_count < 2:
+    # All candidate lines at once (same draws, in the same order, as one at a time).
+    ij = np.array([rng.choice(n_pts, 2, replace=False) for _ in range(iters)])
+    a, b = pts[ij[:, 0]], pts[ij[:, 1]]
+    distinct = ~np.isclose(a, b).all(axis=1)  # np.allclose, per pair
+    if not distinct.any():
+        return None
+    a, b = a[distinct], b[distinct]
+    d = (b - a).astype(np.float64)
+    n = np.stack([-d[:, 1], d[:, 0]], axis=1)
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-9)[:, None]
+    c = np.einsum("ij,ij->i", n, a.astype(np.float64))
+    inliers = np.abs(pts @ n.T - c) < thr                  # (n_pts, candidates)
+    counts = inliers.sum(axis=0)
+    k = int(np.argmax(counts))                             # first of the best, as the loop kept
+    best, best_count = inliers[:, k], int(counts[k])
+    if best_count < 2:
         return None
     vx, vy, x0, y0 = cv2.fitLine(pts[best].astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01).ravel()
     n = np.array([-vy, vx], dtype=np.float64)
@@ -512,6 +516,14 @@ def _contrast(m: np.ndarray, q: np.ndarray) -> Tuple[float, float, float]:
     return vin, vout, max(0.0, vin - vout)
 
 
+def _sample_across(m: np.ndarray, pts: np.ndarray, n: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """Per point: the mean of map m at pts + each offset along normal n (NaN when any falls off the map)."""
+    c = pts[:, None, :] + offsets[None, :, None] * n[None, None, :]
+    v = cv2.remap(m, c[..., 0].astype(np.float32), c[..., 1].astype(np.float32), cv2.INTER_LINEAR,
+                  borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
+    return np.where(np.all(v >= 0, axis=1), v.mean(axis=1), np.nan)
+
+
 def _side_steps(m: np.ndarray, q: np.ndarray, n_pts: int = 40) -> List[float]:
     """Per side: how much the light map drops from just inside it to just
     outside it (median over points along the side). A side parked on the
@@ -524,12 +536,7 @@ def _side_steps(m: np.ndarray, q: np.ndarray, n_pts: int = 40) -> List[float]:
         a, b = q[i].astype(np.float64), q[(i + 1) % 4].astype(np.float64)
         ts = np.linspace(0.1, 0.9, n_pts)
         pts = a + ts[:, None] * (b - a)
-        def sample(sign):
-            c = pts[:, None, :] + sign * ds[None, :, None] * n[None, None, :]
-            v = cv2.remap(m, c[..., 0].astype(np.float32), c[..., 1].astype(np.float32), cv2.INTER_LINEAR,
-                          borderMode=cv2.BORDER_CONSTANT, borderValue=-1.0)
-            return np.where(np.all(v >= 0, axis=1), v.mean(axis=1), np.nan)
-        diff = sample(-1) - sample(+1)
+        diff = _sample_across(m, pts, n, -ds) - _sample_across(m, pts, n, ds)
         out.append(float(np.nanmedian(diff)) if np.any(np.isfinite(diff)) else 0.0)
     return out
 
@@ -546,7 +553,7 @@ def _score(m: np.ndarray, blob: np.ndarray, q: np.ndarray, support: Sequence[flo
     steps = _side_steps(m, q)
     need = max(0.1, 0.5 * con)
     edge = float(np.mean([0.5 if o else sup * min(1.0, max(0.0, st) / need)
-                          for sup, st, o in zip(support, steps, off)]))
+                          for sup, st, o in zip(support, steps, off, strict=True)]))
     n_off = sum(bool(o) for o in off)
     off_pen = 1.0 if n_off <= 1 else 0.5 ** (n_off - 1)
     # Crisp straight edges on all four sides are what a throw has and a bright

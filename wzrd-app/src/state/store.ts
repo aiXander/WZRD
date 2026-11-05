@@ -1,6 +1,7 @@
-// Single global store for engine-derived live state. Telemetry events feed
-// in via `useEngineWire` (in App.tsx); routes read what they need with
-// `useStore(s => s.fps)` etc.
+// Single global store for engine-derived live state. Telemetry batches feed
+// in through `state/telemetry.ts` (one write per batch); routes read what they
+// need with `useStore(s => s.fps)` etc. — select primitives from high-rate
+// slices (`transport`, `drivers`, `preview`), or every batch re-renders.
 //
 // Sticky channels (hot_reload, audio_freshness, fps, connectivity) get
 // their last value retained so a route mounting late sees the right pill
@@ -87,6 +88,9 @@ export type MastersState = {
   clipFade: number;
   /** How it changes: an index into `CLIP_FADE_MODES` (components/MastersPanel.tsx). */
   clipFadeMode: number;
+  /** The Wall correction master, 0..1, engine-wide: the projector divides its light
+   *  by the wall's colours. Persisted per show. Absent from an older engine. */
+  wallCorrection?: number;
 };
 /** `transport` channel — both legs' tempo + musical position (beats). */
 export type TransportPayload = {
@@ -232,7 +236,6 @@ export interface Store {
   setOverrides: (leg: LegName, t: OverrideTable) => void;
   /** The `feeds` channel: what plays on each feed, with the playing piece's layers. */
   feeds: Record<string, FeedState>;
-  setFeeds: (feeds: Record<string, FeedState>) => void;
   patchFeedOverride: (feed: string, layer: string, param: string, value: number | null) => void;
   patchOverride: (leg: LegName, layer: string, param: string, value: number | null) => void;
 
@@ -254,33 +257,26 @@ export interface Store {
   showHelp: boolean;
   setShowHelp: (v: boolean) => void;
 
-  // telemetry — sticky/best-effort latest
+  // telemetry — sticky/best-effort latest. Written only by `state/telemetry.ts`
+  // (one store write per batch), so these have no setters.
   fps: FpsPayload | null;
-  setFps: (v: FpsPayload) => void;
 
   audioFresh: AudioFreshness | null;
-  setAudioFresh: (v: AudioFreshness) => void;
 
   hotReload: HotReload | null;
   setHotReload: (v: HotReload) => void;
 
   audioFeatures: AudioFeature[];
-  setAudioFeatures: (v: AudioFeature[]) => void;
 
   frameStats: FrameStats | null;
-  setFrameStats: (v: FrameStats) => void;
 
   // Perf-monitor PM1 — `perf` (2 Hz aggregate) + sticky `perf_spike`.
   perf: PerfPayload | null;
-  setPerf: (v: PerfPayload) => void;
   perfSpike: PerfSpike | null;
-  setPerfSpike: (v: PerfSpike | null) => void;
 
   drivers: DriverRow[];
-  setDrivers: (v: DriverRow[]) => void;
 
   connectivity: Connectivity | null;
-  setConnectivity: (v: Connectivity) => void;
 
   // §5.4/§5.6 masters — sticky, both legs; engine emits on startup, every
   // master.set, and promote/pull control-state copies.
@@ -305,13 +301,10 @@ export interface Store {
   setSelectedHandle: (h: string | null) => void;
 
   preview: { width: number; height: number; data_b64: string } | null;
-  setPreview: (v: Store['preview']) => void;
 
   log: LogLine[];
-  appendLog: (line: LogLine) => void;
 
   hotReloadHistory: HotReload[];
-  appendHotReload: (h: HotReload) => void;
 
   // selected layer (Phase 4.2 inspector)
   selectedLayerId: string | null;
@@ -347,7 +340,7 @@ export interface Store {
   setAgentEdit: (e: ChangeEntry | null) => void;
 }
 
-const LOG_CAP = 2000;
+export const LOG_CAP = 2000;
 let toastSeq = 0;
 
 function initialRoute(): Route {
@@ -364,7 +357,7 @@ function initialRoute(): Route {
   }
   return 'live';
 }
-const HOT_CAP = 200;
+export const HOT_CAP = 200;
 
 /** Project-scoped state, as it is before the first hydrate. Telemetry pills
  *  (fps, audio, connectivity), route, log and toasts survive a re-root. */
@@ -403,6 +396,8 @@ const PROJECT_INITIAL = {
 } satisfies Partial<Store>;
 
 export const useStore = create<Store>((set) => ({
+  ...PROJECT_INITIAL,
+
   engineRunning: false,
   setEngineRunning: (v) => set({ engineRunning: v }),
   engineError: null,
@@ -412,18 +407,10 @@ export const useStore = create<Store>((set) => ({
   setProject: (p) => set({ project: p }),
   resetProject: () => set({ ...PROJECT_INITIAL }),
 
-  pack: null,
   setPack: (p) => set({ pack: p }),
-
-  sceneJson: '',
   setSceneJson: (s) => set({ sceneJson: s }),
-  sceneDirty: false,
   setSceneDirty: (d) => set({ sceneDirty: d }),
-
-  activeTab: { kind: 'scene' },
   setActiveTab: (t) => set({ activeTab: t }),
-
-  effects: [],
   setEffects: (e) => set({ effects: e }),
 
   route: initialRoute(),
@@ -436,19 +423,12 @@ export const useStore = create<Store>((set) => ({
     set({ route: r });
   },
 
-  liveSceneJson: '',
   setLiveSceneJson: (s) => set({ liveSceneJson: s }),
-
-  transport: null,
   setTransport: (t) => set({ transport: t }),
 
-  overrides: { live: {}, design: {} },
   setOverrides: (leg, t) => set((s) => ({ overrides: { ...s.overrides, [leg]: t } })),
   patchOverride: (leg, layer, param, value) =>
     set((s) => ({ overrides: { ...s.overrides, [leg]: patchedTable(s.overrides[leg], layer, param, value) } })),
-
-  feeds: {},
-  setFeeds: (feeds) => set({ feeds }),
   patchFeedOverride: (feed, layer, param, value) =>
     set((s) => {
       const f = s.feeds[feed];
@@ -456,13 +436,8 @@ export const useStore = create<Store>((set) => ({
       return { feeds: { ...s.feeds, [feed]: { ...f, overrides: patchedTable(f.overrides, layer, param, value) } } };
     }),
 
-  catalog: {},
   setCatalog: (c) => set({ catalog: c }),
-
-  looks: [],
   setLooks: (l) => set({ looks: l }),
-  cuedLook: null,
-  liveLook: null,
   setCuedLook: (n) => set({ cuedLook: n }),
   setLiveLook: (n) => set({ liveLook: n }),
 
@@ -479,79 +454,26 @@ export const useStore = create<Store>((set) => ({
   setShowHelp: (v) => set({ showHelp: v }),
 
   fps: null,
-  setFps: (v) => set({ fps: v }),
-
   audioFresh: null,
-  setAudioFresh: (v) => set({ audioFresh: v }),
-
-  hotReload: null,
   setHotReload: (v) => set({ hotReload: v }),
-
   audioFeatures: [],
-  setAudioFeatures: (v) => set({ audioFeatures: v }),
-
   frameStats: null,
-  setFrameStats: (v) => set({ frameStats: v }),
-
-  perf: null,
-  setPerf: (v) => set({ perf: v }),
-  perfSpike: null,
-  setPerfSpike: (v) => set({ perfSpike: v }),
-
-  drivers: [],
-  setDrivers: (v) => set({ drivers: v }),
-
   connectivity: null,
-  setConnectivity: (v) => set({ connectivity: v }),
+  log: [],
 
-  masters: null,
   setMasters: (v) => set({ masters: v }),
-
-  deck: null,
   setDeck: (v) => set({ deck: v }),
 
-  alignment: null,
   setAlignment: (v) => set({ alignment: v }),
-  alignmentError: null,
   setAlignmentError: (e) => set({ alignmentError: e }),
-  selectedHandle: null,
   setSelectedHandle: (h) => set({ selectedHandle: h }),
 
-  preview: null,
-  setPreview: (v) => set({ preview: v }),
-
-  log: [],
-  appendLog: (line) =>
-    set((s) => {
-      const next = [...s.log, line];
-      if (next.length > LOG_CAP) next.splice(0, next.length - LOG_CAP);
-      return { log: next };
-    }),
-
-  hotReloadHistory: [],
-  appendHotReload: (h) =>
-    set((s) => {
-      const next = [h, ...s.hotReloadHistory];
-      if (next.length > HOT_CAP) next.length = HOT_CAP;
-      return { hotReloadHistory: next };
-    }),
-
-  selectedLayerId: null,
   setSelectedLayerId: (id) => set({ selectedLayerId: id }),
-
-  hoveredLayerId: null,
   setHoveredLayerId: (id) => set({ hoveredLayerId: id }),
-
-  selectedRegionId: null,
   setSelectedRegionId: (id) => set({ selectedRegionId: id }),
-  selectedGroupId: null,
   setSelectedGroupId: (id) => set({ selectedGroupId: id }),
-  regionSet: [],
   setRegionSet: (ids) => set({ regionSet: ids }),
-  groupsPending: false,
   setGroupsPending: (pending) => set({ groupsPending: pending }),
-
-  agentEdit: null,
   setAgentEdit: (e) => set({ agentEdit: e }),
 }));
 

@@ -31,12 +31,18 @@ const bump = () => {
   subs.forEach((f) => f());
 };
 
+/** A w×h canvas with `img` drawn to fill it. */
+function drawn(img: HTMLImageElement, w: number, h: number, opts?: CanvasRenderingContext2DSettings) {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', opts)!;
+  ctx.drawImage(img, 0, 0, w, h);
+  return { canvas, ctx };
+}
+
 function build(img: HTMLImageElement, w: number, h: number, hue: number): MaskAsset {
-  const overlay = document.createElement('canvas');
-  overlay.width = w;
-  overlay.height = h;
-  const octx = overlay.getContext('2d')!;
-  octx.drawImage(img, 0, 0, w, h);
+  const { canvas: overlay, ctx: octx } = drawn(img, w, h);
   // Masks are opaque grayscale: move luminance into alpha before tinting.
   const od = octx.getImageData(0, 0, w, h);
   const d = od.data;
@@ -47,19 +53,10 @@ function build(img: HTMLImageElement, w: number, h: number, hue: number): MaskAs
   octx.fillRect(0, 0, w, h);
 
   const pickH = Math.max(1, Math.round((h / w) * PICK_W));
-  const pick = document.createElement('canvas');
-  pick.width = PICK_W;
-  pick.height = pickH;
-  const pctx = pick.getContext('2d', { willReadFrequently: true })!;
-  pctx.drawImage(img, 0, 0, PICK_W, pickH);
-  const pickData = pctx.getImageData(0, 0, PICK_W, pickH).data;
+  const pickData = drawn(img, PICK_W, pickH, { willReadFrequently: true }).ctx.getImageData(0, 0, PICK_W, pickH).data;
 
   const th = Math.max(1, Math.round((h / w) * THUMB_W));
-  const t = document.createElement('canvas');
-  t.width = THUMB_W;
-  t.height = th;
-  const tctx = t.getContext('2d')!;
-  tctx.drawImage(img, 0, 0, THUMB_W, th);
+  const { canvas: t, ctx: tctx } = drawn(img, THUMB_W, th);
   const td = tctx.getImageData(0, 0, THUMB_W, th);
   for (let i = 0; i < td.data.length; i += 4) {
     const a = td.data[i];
@@ -69,6 +66,14 @@ function build(img: HTMLImageElement, w: number, h: number, hue: number): MaskAs
   tctx.putImageData(td, 0, 0);
 
   return { overlay, pickData, pickW: PICK_W, pickH, thumb: t.toDataURL(), hue };
+}
+
+/** One PNG of the pack, decoded. `tolerant`: a decode failure still returns the image. */
+async function loadPng(path: string, tolerant = false): Promise<HTMLImageElement> {
+  const img = new Image();
+  img.src = `data:image/png;base64,${await readMaskPng(path)}`;
+  await (tolerant ? img.decode().catch(() => {}) : img.decode());
+  return img;
 }
 
 export function ensureMasks(pack: PackInfo | null) {
@@ -82,10 +87,7 @@ export function ensureMasks(pack: PackInfo | null) {
   bump();
   pack.regions.forEach(async (region, i) => {
     try {
-      const b64 = await readMaskPng(region.mask_path);
-      const img = new Image();
-      img.src = `data:image/png;base64,${b64}`;
-      await img.decode().catch(() => {});
+      const img = await loadPng(region.mask_path, true);
       if (packKey !== key) return;
       assets[region.id] = build(img, pack.width, pack.height, hueForIndex(i));
       bump();
@@ -93,29 +95,17 @@ export function ensureMasks(pack: PackInfo | null) {
       console.warn('mask load', region.id, e);
     }
   });
-  // The photographed surface (pack.json `surface`, conventionally surface.png).
-  readMaskPng('surface.png')
-    .then(async (b64) => {
-      const img = new Image();
-      img.src = `data:image/png;base64,${b64}`;
-      await img.decode();
-      if (packKey !== key) return;
-      surface = img;
-      bump();
-    })
-    .catch(() => {});
-  if (pack.has_surface_lit) {
-    readMaskPng('surface_lit.png')
-      .then(async (b64) => {
-        const img = new Image();
-        img.src = `data:image/png;base64,${b64}`;
-        await img.decode();
+  // The photographed surface (pack.json `surface`, conventionally surface.png), and its bright crop.
+  const photo = (file: string, put: (img: HTMLImageElement) => void) =>
+    loadPng(file)
+      .then((img) => {
         if (packKey !== key) return;
-        surfaceLit = img;
+        put(img);
         bump();
       })
       .catch(() => {});
-  }
+  photo('surface.png', (img) => (surface = img));
+  if (pack.has_surface_lit) photo('surface_lit.png', (img) => (surfaceLit = img));
 }
 
 export function getMask(id: string): MaskAsset | undefined {

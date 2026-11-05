@@ -6,7 +6,7 @@
 //
 // - Scene: snapshot-based. Every scene commit (`sceneCommit.ts`) reports the
 //   text before and after; undo commits the old text again, no inverse per
-//   action. An agent's edit (the reverse-sync in App.tsx) is an entry too, so
+//   action. An agent's edit (the reverse-sync in telemetry.ts) is an entry too, so
 //   undo walks back in true order instead of wiping it silently.
 // - Pins: `actions.ts::pin` reports each Design-leg write with its old value;
 //   undo writes the old values back. Only the keys an entry touched, so a pin

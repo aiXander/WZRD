@@ -979,11 +979,6 @@ impl Perf {
         }));
     }
 
-    /// Frames recorded since [`Perf::bench_begin`].
-    pub fn bench_frames(&self) -> usize {
-        self.bench.as_ref().map_or(0, |b| b.frames.len())
-    }
-
     /// The Tier-A aggregate over the whole measured window (same stage /
     /// pass / percentile definitions as the `perf` channel), then stop
     /// recording. `null` when no window was recorded.

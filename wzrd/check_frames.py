@@ -39,7 +39,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from .utils import align_to_reference, get_video_info, is_video
+from .utils import align_to_reference, get_video_info, is_video, srgb_decode
 
 PathLike = Union[str, Path]
 
@@ -93,8 +93,7 @@ def _full_frame(path: PathLike, index: int) -> Image.Image:
 
 def _linear_luminance(rgb: np.ndarray) -> np.ndarray:
     """sRGB uint8 → relative luminance 0-1 (WCAG)."""
-    c = rgb.astype(np.float32) / 255.0
-    c = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    c = srgb_decode(rgb)
     return c[..., 0] * 0.2126 + c[..., 1] * 0.7152 + c[..., 2] * 0.0722
 
 

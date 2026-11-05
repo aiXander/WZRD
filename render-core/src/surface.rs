@@ -45,13 +45,15 @@ pub const CATALOG_JSON: &str = include_str!("../../library/conditioning_maps.jso
 /// `<show>/conditioning/`, and the index the hub writes into it last.
 pub const FOLDER: &str = "conditioning";
 pub const INDEX_FILE: &str = "maps.json";
+/// The pack's depth map, by convention rather than a `pack.json` field: show
+/// setup adds it once its depth job lands, possibly after the pack was built,
+/// and a plan build is the moment that notices (the manifest is read at boot).
+pub const DEPTH_FILE: &str = "depth.png";
 
 pub const BUNDLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const CONDITIONING_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const SDF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const BUNDLE_LAYERS: u32 = 3;
-/// Hairline gaps between touching members a merged shape closes, like the edge fade.
-const SEAM_CLOSE_PX: f32 = 3.0;
 
 #[derive(Debug, Deserialize)]
 pub struct CatalogMap {
@@ -114,7 +116,7 @@ impl BundleInputs {
         let lit = file(m.surface_lit.as_ref()).or_else(|| file(m.surface.as_ref()));
         // The dark photo exists only beside a lit crop: a pack with one photo has no other.
         let dark = file(m.surface_lit.as_ref()).and_then(|_| file(m.surface.as_ref()));
-        let depth = Some(pack.pack_dir.join(crate::compositor::DEPTH_FILE)).filter(|p| p.is_file());
+        let depth = Some(pack.pack_dir.join(DEPTH_FILE)).filter(|p| p.is_file());
         Self {
             lit,
             dark,
@@ -501,10 +503,8 @@ pub fn bake_sdf(shape: &[u32], masks: &mut dyn FnMut(u32) -> Result<Vec<u8>>, w:
     }
     let mut inside: Vec<bool> = union.iter().map(|&v| v >= 128).collect();
     if shape.len() > 1 {
-        let outside: Vec<bool> = inside.iter().map(|&v| !v).collect();
-        let grown: Vec<bool> =
-            crate::feather::distance_to_false(&outside, wu, hu).iter().map(|&d| d <= SEAM_CLOSE_PX).collect();
-        inside = crate::feather::distance_to_false(&grown, wu, hu).iter().map(|&d| d > SEAM_CLOSE_PX).collect();
+        // The joins between members are not edges (like the edge fade's).
+        inside = crate::feather::closed_depth(&inside, wu, hu).iter().map(|&d| d > 0.0).collect();
     }
     let outside: Vec<bool> = inside.iter().map(|&v| !v).collect();
     let cap = (wu.max(hu)) as f32;
@@ -619,6 +619,35 @@ fn write_layer(queue: &wgpu::Queue, tex: &Tex, layers: &Layers, layer: u32, byte
     }
 }
 
+/// `job` on a thread of its own; its one result arrives on the receiver.
+fn spawn_job<T: Send + 'static>(name: &str, job: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _ = tx.send(job());
+        })
+        .expect("spawning a thread");
+    rx
+}
+
+/// A job's result once it has one; the slot empties when it does, or when the
+/// worker died without one.
+fn take_done<T>(job: &mut Option<Receiver<T>>) -> Option<T> {
+    let result = job.as_ref()?.try_recv();
+    match result {
+        Ok(v) => {
+            *job = None;
+            Some(v)
+        }
+        Err(crossbeam_channel::TryRecvError::Disconnected) => {
+            *job = None;
+            None
+        }
+        Err(crossbeam_channel::TryRecvError::Empty) => None,
+    }
+}
+
 /// A finished job, uploading into a fresh texture one layer per frame; it swaps in
 /// whole, so a plan never reads a half-landed set.
 enum Landing {
@@ -724,14 +753,8 @@ impl SurfaceGpu {
         }
         self.bundle_key = Some(key);
         if self.async_loads {
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            std::thread::Builder::new()
-                .name("surface-bake".into())
-                .spawn(move || {
-                    let _ = tx.send(bake_bundle(&inputs));
-                })
-                .expect("spawning a thread");
-            self.bundle_job = Some(rx); // a newer job replaces an older one: its result is dropped
+            // A newer job replaces an older one: its result is dropped.
+            self.bundle_job = Some(spawn_job("surface-bake", move || bake_bundle(&inputs)));
         } else {
             self.accept_bundle(device, bake_bundle(&inputs));
             self.land_all(device, queue);
@@ -765,14 +788,7 @@ impl SurfaceGpu {
         }
         self.cond_key = Some(key);
         if self.async_loads {
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            std::thread::Builder::new()
-                .name("conditioning-load".into())
-                .spawn(move || {
-                    let _ = tx.send(bake_conditioning(&inputs));
-                })
-                .expect("spawning a thread");
-            self.cond_job = Some(rx);
+            self.cond_job = Some(spawn_job("conditioning-load", move || bake_conditioning(&inputs)));
         } else {
             self.accept_conditioning(device, bake_conditioning(&inputs));
             self.land_all(device, queue);
@@ -819,13 +835,19 @@ impl SurfaceGpu {
         if !self.async_loads && !self.sdf_queue.is_empty() {
             let shapes = std::mem::take(&mut self.sdf_queue);
             let (w, h) = self.canvas;
-            for baked in bake_sdfs(&shapes, &self.sdf_masks, w, h) {
-                match baked {
-                    Ok(b) => self.landing.push_back(Landing::Sdf(b)),
-                    Err(e) => log::warn!("region distance: {e:#}"),
-                }
-            }
+            let done = bake_sdfs(&shapes, &self.sdf_masks, w, h);
+            self.land_sdfs(done);
             self.land_all(device, queue);
+        }
+    }
+
+    /// Queue finished region-distance bakes to land.
+    fn land_sdfs(&mut self, done: Vec<Result<SdfBaked>>) {
+        for baked in done {
+            match baked {
+                Ok(b) => self.landing.push_back(Landing::Sdf(b)),
+                Err(e) => log::warn!("region distance: {e:#}"),
+            }
         }
     }
 
@@ -841,54 +863,20 @@ impl SurfaceGpu {
     /// True when a texture was swapped or grew: the plans must re-point their bind
     /// groups (`PassPlan::surface_landed`).
     pub fn poll(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
-        use crossbeam_channel::TryRecvError;
-        if let Some(rx) = &self.bundle_job {
-            match rx.try_recv() {
-                Ok(baked) => {
-                    self.bundle_job = None;
-                    self.accept_bundle(device, baked);
-                }
-                Err(TryRecvError::Disconnected) => self.bundle_job = None,
-                Err(TryRecvError::Empty) => {}
-            }
+        if let Some(baked) = take_done(&mut self.bundle_job) {
+            self.accept_bundle(device, baked);
         }
-        if let Some(rx) = &self.cond_job {
-            match rx.try_recv() {
-                Ok(baked) => {
-                    self.cond_job = None;
-                    self.accept_conditioning(device, baked);
-                }
-                Err(TryRecvError::Disconnected) => self.cond_job = None,
-                Err(TryRecvError::Empty) => {}
-            }
+        if let Some(baked) = take_done(&mut self.cond_job) {
+            self.accept_conditioning(device, baked);
         }
-        if let Some(rx) = &self.sdf_job {
-            match rx.try_recv() {
-                Ok(done) => {
-                    self.sdf_job = None;
-                    for baked in done {
-                        match baked {
-                            Ok(b) => self.landing.push_back(Landing::Sdf(b)),
-                            Err(e) => log::warn!("region distance: {e:#}"),
-                        }
-                    }
-                }
-                Err(TryRecvError::Disconnected) => self.sdf_job = None,
-                Err(TryRecvError::Empty) => {}
-            }
+        if let Some(done) = take_done(&mut self.sdf_job) {
+            self.land_sdfs(done);
         }
         if self.sdf_job.is_none() && !self.sdf_queue.is_empty() {
             let shapes = std::mem::take(&mut self.sdf_queue);
             let masks = self.sdf_masks.clone();
             let (w, h) = self.canvas;
-            let (tx, rx) = crossbeam_channel::bounded(1);
-            std::thread::Builder::new()
-                .name("region-sdf-bake".into())
-                .spawn(move || {
-                    let _ = tx.send(bake_sdfs(&shapes, &masks, w, h));
-                })
-                .expect("spawning a thread");
-            self.sdf_job = Some(rx);
+            self.sdf_job = Some(spawn_job("region-sdf-bake", move || bake_sdfs(&shapes, &masks, w, h)));
         }
         self.land_one(device, queue)
     }

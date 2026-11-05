@@ -209,7 +209,7 @@ def _wall_lines(report: dict, wall) -> list[str]:
     numbers = {k: report[k] for k in ("lit_fraction", "efficiency", "delta_e", "outside_regions") if k in report}
     text = ", ".join(f"{k} {v}" for k, v in numbers.items()) or report.get("note", "")
     lines = [f"on the wall ({'calibrated' if wall.saved else 'uncalibrated: estimates, compare options against each other'}; "
-             f"albedo from {wall.model.reflectance_from}): {text}"]
+             f"albedo from {wall.model.reflectance_from}; wall correction {wall.correction:g}): {text}"]
     for row in (report.get("regions") or [])[:4]:
         lines.append(f"  {row.get('label') or row['region']}: light_share {row['light_share']}, "
                      f"transfer {row['transfer']}, over_room {row['over_room']}")
@@ -226,6 +226,7 @@ async def view_media(
     region: Optional[str] = None,
     frames: int = 6,
     max_side: int = 768,
+    wall_correction: Optional[float] = None,
     ctx: Optional[Context] = None,
 ) -> list:
     """Look at images, videos and shaders: one downscaled image per still, one contact sheet (each frame stamped with its time) per video or shader. No spend.
@@ -252,6 +253,7 @@ async def view_media(
         region: A file is a clip for this region or "group:<id>": on the wall it plays in that box. Shader refs place themselves.
         frames: How many evenly spaced frames when `at` is not given (1-12).
         max_side: Long side in pixels per image (sheets get up to 2x this). Smaller = fewer tokens.
+        wall_correction: With on_wall: the Wall correction master, 0 (off) to 1 (full correction of the wall's colours, at the cost of brightness). Default the show's (the operator's slider).
     """
     from PIL import Image as PILImage
 
@@ -280,6 +282,9 @@ async def view_media(
 
     looks = await asyncio.gather(*(look(p) for p in paths))
 
+    def encode(tiles: list, times: list, moving: bool) -> bytes:  # a sheet is a big JPEG: off the event loop
+        return _sheet(tiles, times, max_side * 2) if moving else _still(tiles[0], max_side)
+
     walls: dict = {}
     try:
         out: list = []
@@ -288,22 +293,21 @@ async def view_media(
             if on_wall is not True:
                 caption = item.caption + (f"; sheet of {len(item.frames)} frames, left→right, top→bottom" if moving else "")
                 out.append("\n".join([caption, *item.lines]))
-                data = _sheet(item.frames, item.times, max_side * 2) if moving else _still(item.frames[0], max_side)
-                out.append(Image(data=data, format="jpeg"))
+                out.append(Image(data=await asyncio.to_thread(encode, item.frames, item.times, moving), format="jpeg"))
             if on_wall:
                 key = None if item.shader else region
                 if key not in walls:
-                    walls[key] = await show_wall(key)
+                    walls[key] = await show_wall(key, wall_correction=wall_correction)
                 wall = walls[key]
                 views, report = await asyncio.to_thread(simulate_frames, item.full or item.frames, wall.model,
                                                         None if item.shader else wall.box)
                 box = item.box if item.shader else (stills.pad_box(wall.box, *wall.model.size) if wall.box else None)
                 if box:
-                    views = [np.asarray(stills.crop(PILImage.fromarray(v), box)) for v in views]
+                    views = await asyncio.to_thread(
+                        lambda vs, b: [np.asarray(stills.crop(PILImage.fromarray(v), b)) for v in vs], views, box)
                 lines = ([item.caption, *item.lines] if on_wall is True else []) + _wall_lines(report, wall)
                 out.append("\n".join(lines))
-                data = _sheet(views, item.times, max_side * 2) if moving else _still(views[0], max_side)
-                out.append(Image(data=data, format="jpeg"))
+                out.append(Image(data=await asyncio.to_thread(encode, views, item.times, moving), format="jpeg"))
         return out
     finally:
         for wall in walls.values():

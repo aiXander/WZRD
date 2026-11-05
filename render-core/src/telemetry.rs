@@ -495,6 +495,9 @@ pub struct MastersState {
     pub clip_fade: f32,
     #[serde(rename = "clipFadeMode")]
     pub clip_fade_mode: u32,
+    /// The Wall correction master, 0..1 (engine-wide).
+    #[serde(rename = "wallCorrection")]
+    pub wall_correction: f32,
 }
 
 /// §5.6 deck snapshot — the two-leg state the UI's promote controls render.

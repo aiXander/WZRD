@@ -46,31 +46,16 @@ import {
 } from '../../state/renderQueue';
 import { useStudio } from '../../state/studio';
 import { Btn, Dot, Seg } from '../../ui/primitives';
+import { oneOf, useStoredChoice } from '../../ui/useStoredChoice';
+import { trackPointer } from '../../ui/trackPointer';
 
 type Show = 'both' | TfBackend;
 const SHOW_KEY = 'wzrd.queue.lanes';
 
-function readShow(): Show {
-  try {
-    const v = localStorage.getItem(SHOW_KEY);
-    return v === 'modal' || v === 'local' ? v : 'both';
-  } catch {
-    return 'both';
-  }
-}
-
 export function RenderQueue({ compact = false, onClose }: { compact?: boolean; onClose?: () => void }) {
-  const [show, setShowState] = useState<Show>(readShow);
+  const [show, setShow] = useStoredChoice<Show>(SHOW_KEY, 'both', oneOf<Show>('both', 'modal', 'local'));
   const lanes = useLanes();
   useRenderQueue();
-  const setShow = (v: Show) => {
-    setShowState(v);
-    try {
-      localStorage.setItem(SHOW_KEY, v);
-    } catch {
-      /* per-viewer convenience only */
-    }
-  };
   const visible = show === 'both' ? BACKENDS : [show];
   const total = lanes.modal.length + lanes.local.length;
   return (
@@ -90,7 +75,12 @@ export function RenderQueue({ compact = false, onClose }: { compact?: boolean; o
           ]}
         />
         {onClose && (
-          <button className="text-fg3 hover:text-fg text-[12px] px-1" onClick={onClose} title="Hide the queue (the jobs pill still shows it)">
+          <button
+            className="text-fg3 hover:text-fg text-[12px] px-1"
+            onClick={onClose}
+            title="Hide the queue (the jobs pill still shows it)"
+            aria-label="Hide the queue"
+          >
             ✕
           </button>
         )}
@@ -115,12 +105,6 @@ function Lane({ backend, jobs, compact }: { backend: TfBackend; jobs: QueueEntry
   const eta = laneEta(jobs);
   const local = backends?.local;
   const drag = useLaneDrag(backend, jobs);
-  const [busy, setBusy] = useState(false);
-  const start = async () => {
-    setBusy(true);
-    await startLocal();
-    setBusy(false);
-  };
   const canStart = backend === 'local' && local?.state === 'service_down';
   return (
     <div className="min-h-0 min-w-0 flex flex-col rounded-md border border-line bg-bg/60">
@@ -133,11 +117,7 @@ function Lane({ backend, jobs, compact }: { backend: TfBackend; jobs: QueueEntry
           {running} run · {queued} queued{eta != null ? ` · ${fmtEta(eta)}` : ''}
         </span>
         {backend === 'modal' && <ModalSlots compact />}
-        {canStart && (
-          <Btn size="xs" tone="deck" disabled={busy} onClick={start} title="Start the desktop's job service (textureflow-ctl start over SSH)">
-            Start
-          </Btn>
-        )}
+        {canStart && <StartLocalBtn />}
       </div>
       {look.tone !== 'ok' && backend === 'local' && !compact && (
         <div className="px-2 py-1 text-[10px] text-fg3 leading-snug border-b border-line shrink-0">{look.line}</div>
@@ -210,21 +190,14 @@ function useLaneDrag(backend: TfBackend, jobs: QueueEntry[]) {
       if (insertAt === (ids[at + 1] ?? '__end')) insertAt = null;
       setState({ id, dy, insertAt });
     };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', up);
-      document.body.style.cursor = '';
+    trackPointer(move, () => {
       setState(null);
       if (!active || insertAt == null) return;
       const ids = queuedIds().filter((x) => x !== id);
       const at = insertAt === '__end' ? ids.length : ids.indexOf(insertAt);
       ids.splice(at < 0 ? ids.length : at, 0, id);
       reorderLane(backend, ids);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-    window.addEventListener('pointercancel', up);
+    });
   }
 
   return { listRef, start, dragId: state?.id ?? null, dy: state?.dy ?? 0, insertAt: state?.insertAt ?? null };
@@ -347,6 +320,7 @@ function IconBtn({
       }}
       disabled={disabled}
       title={title}
+      aria-label={title}
       className={
         'w-5 h-5 rounded border border-line2 bg-panel text-[11px] leading-none text-fg2 ' +
         (disabled ? 'opacity-30 cursor-default' : danger ? 'hover:text-bad hover:border-bad/60' : 'hover:text-fg hover:border-fg4')
@@ -354,6 +328,26 @@ function IconBtn({
     >
       {children}
     </button>
+  );
+}
+
+/** Start the desktop's job service (shown while it is `service_down`). */
+export function StartLocalBtn() {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Btn
+      size="xs"
+      tone="deck"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        await startLocal();
+        setBusy(false);
+      }}
+      title="Start the desktop's job service (textureflow-ctl start over SSH)"
+    >
+      Start
+    </Btn>
   );
 }
 

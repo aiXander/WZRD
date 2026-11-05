@@ -36,6 +36,7 @@
       "name": "Clip FX"
     },
     {
+      "collapsed": false,
       "effects": [
         "lightTrails",
         "echo",
@@ -47,7 +48,7 @@
       "name": "Trails & memory"
     },
     {
-      "collapsed": false,
+      "collapsed": true,
       "effects": [
         "filmGrade",
         "riso",
@@ -63,7 +64,7 @@
       "name": "Stylize footage"
     },
     {
-      "collapsed": false,
+      "collapsed": true,
       "effects": [
         "fireflies",
         "rays",
@@ -79,8 +80,10 @@
       "name": "Style lock"
     },
     {
+      "collapsed": false,
       "effects": [
         "surfaceWarp",
+        "surfaceFluid",
         "grainLight",
         "stoneCells"
       ],

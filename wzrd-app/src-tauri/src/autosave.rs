@@ -26,23 +26,22 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State};
 
+use crate::files::{self, DESIGN_DRAFT as DRAFT};
 use crate::{projects, AppState, Session};
 
 const INTERVAL: Duration = Duration::from_secs(120);
 const SNAPSHOT: &str = ".wzrd/autosave.json";
 const BEFORE_RESTORE: &str = ".wzrd/autosave.before-restore.json";
-/// The engine's design-leg draft (render-engine.md §2.6).
-const DRAFT: &str = ".wzrd/design.scene.json";
 /// Show state at the root, each with one writer in this process.
 const ROOT_FILES: &[&str] = &["session.json", "alignment.json", "decks.json"];
 const SETTING: &str = "autosave";
@@ -108,16 +107,13 @@ fn collect(scene_path: &Path, live: Option<String>) -> Result<Snapshot, String> 
     Ok(Snapshot { live, design, files })
 }
 
-/// Temp + rename, so a crash never leaves half a file.
+/// `files::write_atomic`, creating the folder first (a restore may bring back
+/// a look or effect folder that is gone).
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    files::write_atomic(path, text)
 }
 
 fn save(path: &Path, snap: &Snapshot) -> Result<usize, String> {
@@ -250,16 +246,8 @@ fn lower_priority() {
 /// but a stat.
 #[tauri::command]
 pub fn autosave_status(autosave: State<Autosave>, state: State<AppState>) -> Value {
-    let saved_ms = std::fs::metadata(state.session().scene_dir().join(SNAPSHOT))
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64);
-    json!({ "enabled": autosave.enabled.load(Ordering::Relaxed), "saved_ms": saved_ms, "now_ms": now_ms() })
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    let saved_ms = files::mtime_ms(&state.session().scene_dir().join(SNAPSHOT));
+    json!({ "enabled": autosave.enabled.load(Ordering::Relaxed), "saved_ms": saved_ms, "now_ms": files::now_ms() })
 }
 
 #[tauri::command]
@@ -294,6 +282,7 @@ pub fn autosave_restore(app: AppHandle, state: State<AppState>) -> Result<Value,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn put(dir: &Path, rel: &str, text: &str) {
         let p = dir.join(rel);

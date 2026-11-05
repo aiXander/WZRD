@@ -20,12 +20,12 @@
 //! sidecar's `region`) → one deck "Main" with absolute paths.
 
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Map, Value};
 use tauri::State;
 
-use crate::{library, AppState};
+use crate::files::{mtime_ms, read_json, write_json_atomic};
+use crate::{blocking, library, AppState};
 
 const DECKS_FILE: &str = "decks.json";
 pub const UNASSIGNED: &str = "_unassigned";
@@ -51,36 +51,10 @@ pub fn fingerprint(path: &Path) -> std::io::Result<String> {
     Ok(format!("{size}-{}", &h.digest().to_string()[..20]))
 }
 
-fn mtime_ms(p: &Path) -> Option<u64> {
-    std::fs::metadata(p)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-}
-
-fn read_json(p: &Path) -> Option<Value> {
-    std::fs::read_to_string(p)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-}
-
 /// Serialises this app's writes: the CAS check + write must be one step
 /// (two quick edits — a double-click is "show deck" + "rename" — race
-/// otherwise), and each write gets its own temp file.
+/// otherwise).
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn write_atomic(target: &Path, doc: &Value) -> Result<(), String> {
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = target.with_extension(format!("json.{}-{seq}.tmp", std::process::id()));
-    let text = serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("replacing {}: {e}", target.display())
-    })
-}
 
 /// A slot for `path`: its render id + fingerprint from library.db when
 /// indexed, else the fingerprint computed here (id unknown).
@@ -110,7 +84,7 @@ fn migrate(scene_dir: &Path) -> Value {
         .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("mov"))
         .map(|p| (mtime_ms(&p).unwrap_or(0), p))
         .collect();
-    clips.sort_by(|a, b| b.0.cmp(&a.0)); // newest first, as the old grid
+    clips.sort_by_key(|c| std::cmp::Reverse(c.0)); // newest first, as the old grid
     let mut rows: Map<String, Value> = Map::new();
     rows.insert(UNASSIGNED.into(), json!([]));
     for (_, p) in clips {
@@ -167,7 +141,7 @@ pub fn read_in(scene_dir: &Path) -> Result<Value, String> {
             } else {
                 empty_doc()
             };
-            write_atomic(&path, &d)?;
+            write_json_atomic(&path, &d)?;
             log::info!("decks: created {} (migrated the clip grid)", path.display());
             d
         }
@@ -189,7 +163,7 @@ pub fn write_in(scene_dir: &Path, doc: &Value, base_mtime_ms: Option<u64>) -> Re
     if base_mtime_ms.is_some() && mtime_ms(&path) != base_mtime_ms {
         return Err("changed".into());
     }
-    write_atomic(&path, doc)?;
+    write_json_atomic(&path, doc)?;
     Ok(json!({ "mtime_ms": mtime_ms(&path), "missing": missing_paths(doc) }))
 }
 
@@ -223,17 +197,13 @@ fn validate(doc: &Value) -> Result<(), String> {
 #[tauri::command]
 pub async fn decks_read(state: State<'_, AppState>) -> Result<Value, String> {
     let dir = state.session().scene_dir();
-    tauri::async_runtime::spawn_blocking(move || read_in(&dir))
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(move || read_in(&dir)).await
 }
 
 #[tauri::command]
 pub async fn decks_write(state: State<'_, AppState>, doc: Value, base_mtime_ms: Option<u64>) -> Result<Value, String> {
     let dir = state.session().scene_dir();
-    tauri::async_runtime::spawn_blocking(move || write_in(&dir, &doc, base_mtime_ms))
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(move || write_in(&dir, &doc, base_mtime_ms)).await
 }
 
 /// File `slot` first on `row` of deck `deck` (else "Main", else the active
@@ -274,30 +244,24 @@ pub fn place_in(scene_dir: &Path, deck: Option<&str>, row: &str, slot: &Value, r
 
 #[tauri::command]
 pub async fn deck_place(dir: String, deck: Option<String>, row: String, slot: Value, replace_suffix: Option<String>) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || place_in(Path::new(&dir), deck.as_deref(), &row, &slot, replace_suffix.as_deref()))
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(move || place_in(Path::new(&dir), deck.as_deref(), &row, &slot, replace_suffix.as_deref())).await
 }
 
 /// A deck slot for each path (render id + fingerprint) — what the webview
 /// stores when it adds library files to a deck.
 #[tauri::command]
 pub async fn deck_slots(paths: Vec<String>) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        Value::Array(paths.iter().map(|p| slot_for(Path::new(p))).collect())
-    })
-    .await
-    .map_err(|e| e.to_string())
+    blocking(move || Ok(slots_for(paths.iter().map(String::as_str)))).await
+}
+
+fn slots_for<'a>(paths: impl Iterator<Item = &'a str>) -> Value {
+    Value::Array(paths.map(|p| slot_for(Path::new(p))).collect())
 }
 
 /// D1's incoming strip: the newest playable renders made for `project`.
 #[tauri::command]
 pub async fn library_incoming(project: String, limit: Option<u32>) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        library::recent_for_project(&project, limit.unwrap_or(24)).map(Value::Array)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    blocking(move || library::recent_for_project(&project, limit.unwrap_or(24)).map(Value::Array)).await
 }
 
 /// Devport twins (browser bridge).
@@ -313,15 +277,7 @@ pub fn devport_dispatch(cmd: &str, a: &Value, state: &AppState) -> Option<Result
             &a["slot"],
             a["replaceSuffix"].as_str(),
         ),
-        "deck_slots" => Ok(Value::Array(
-            a["paths"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(|p| slot_for(Path::new(p)))
-                .collect(),
-        )),
+        "deck_slots" => Ok(slots_for(a["paths"].as_array().into_iter().flatten().filter_map(Value::as_str))),
         "library_incoming" => library::recent_for_project(
             a["project"].as_str().unwrap_or_default(),
             a.get("limit").and_then(Value::as_u64).unwrap_or(24) as u32,

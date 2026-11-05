@@ -53,25 +53,32 @@ pub const DEFAULT_WS_PORT: u16 = 9123;
 /// "engine crash → restart" check would crash the restarted engine too.
 static SPIKE_FIRED: AtomicBool = AtomicBool::new(false);
 
-/// Methods that mutate engine state and therefore round-trip through the
-/// render thread (queued `EngineCommand` + blocking reply). Everything else
-/// in §3.11 dispatches inline and returns immediately.
-const QUEUED_METHODS: &[&str] = &[
-    "scene.load",
-    "scene.reload",
-    "effect.upsert",
-    "effect.remove",
-    "effect.rename",
-    "effect.thumbnail",
-    "effect.describe",
-    "session.save",
-    "promote",
-    "pull",
-    "preview.setSource",
-    "preview.snapshot",
-    "preview.file",
-    "identity.setGroups",
-    "layer.clearMemory",
+/// Methods `rpc::dispatch` answers on the calling thread without waiting on
+/// the render thread (reads, atomics, local compute): the knobs' hot path.
+/// Every other method queues an `EngineCommand` and blocks on its reply, so
+/// it runs on a helper thread under the caller's timeout. Listing the inline
+/// ones (not the queued ones) makes a new engine method safe by default: a
+/// queued list drifted (`live.load`, `transport.set`, `clip.transport`,
+/// `live.setParam` waited with no timeout, three of them on the main thread).
+const INLINE_METHODS: &[&str] = &[
+    "pack.info",
+    "hello",
+    "changes.list",
+    "scene.getState",
+    "probe.getThresholds",
+    "probe.setThresholds",
+    "alignment.get",
+    "alignment.set",
+    "alignment.reset",
+    "alignment.setTestPattern",
+    "wgsl.validate",
+    "perf.snapshot",
+    "perf.setTrigger",
+    "telemetry.channels",
+    "param.set",
+    "param.list",
+    "master.set",
+    "master.list",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,14 +94,9 @@ pub struct TelemetryFrameOut {
     pub payload: Value,
 }
 
-/// Host → render-thread messages for the native preview surface. Sent by
-/// `preview_set_slot`; drained at frame boundary.
-enum PreviewCmd {
-    Config(PreviewCfg),
-}
-
 /// One preview-slot state as the render thread needs it: physical drawable
-/// size, whether the React slot wants it shown, and what to show.
+/// size, whether the React slot wants it shown, and what to show. Sent by
+/// `preview_set_slot`; drained at the frame boundary.
 #[derive(Clone, Copy)]
 struct PreviewCfg {
     width: u32,
@@ -162,7 +164,7 @@ struct EngineInner {
     /// late render their pills immediately.
     last_payloads: Mutex<HashMap<String, Value>>,
     /// Preview-surface config channel into the render thread.
-    preview_tx: crossbeam_channel::Sender<PreviewCmd>,
+    preview_tx: crossbeam_channel::Sender<PreviewCfg>,
 }
 
 /// The engine output window + native preview host, created once per app
@@ -684,11 +686,11 @@ impl EngineHandle {
             PreviewHost::Window { window, .. } => OcclusionProbe::new(window),
         };
 
-        let (preview_tx, preview_rx) = crossbeam_channel::unbounded::<PreviewCmd>();
+        let (preview_tx, preview_rx) = crossbeam_channel::unbounded::<PreviewCfg>();
         // A restarted engine picks up the preview slot where the webview
         // left it — the React side only re-sends bounds on layout changes.
         if let Some(cfg) = *windows.preview_cfg.lock().expect("preview cfg lock") {
-            let _ = preview_tx.send(PreviewCmd::Config(cfg));
+            let _ = preview_tx.send(cfg);
         }
 
         let inner = Arc::new(EngineInner {
@@ -756,7 +758,7 @@ impl EngineHandle {
         };
         // §5.10 actor identity: Tauri direct dispatch is always the local
         // operator UI (per-connection default, never per call).
-        if !QUEUED_METHODS.contains(&method) {
+        if INLINE_METHODS.contains(&method) {
             let mut actor = rpc::Actor::Ui;
             return rpc::dispatch(&self.inner.ctx, &self.inner.cmd_tx, &req, &mut actor)
                 .map_err(|e| anyhow!(e.message));
@@ -779,7 +781,7 @@ impl EngineHandle {
     }
 
     fn send_preview_cfg(&self, cfg: PreviewCfg) {
-        let _ = self.inner.preview_tx.send(PreviewCmd::Config(cfg));
+        let _ = self.inner.preview_tx.send(cfg);
     }
 
     pub fn last_payload(&self, channel: &str) -> Option<Value> {
@@ -831,7 +833,7 @@ fn render_thread(
     inner: Arc<EngineInner>,
     app: AppHandle,
     sizes: Arc<SizeState>,
-    preview_rx: crossbeam_channel::Receiver<PreviewCmd>,
+    preview_rx: crossbeam_channel::Receiver<PreviewCfg>,
     cap_preview: bool,
     #[cfg(target_os = "macos")] occlusion: Option<OcclusionProbe>,
     #[cfg(target_os = "macos")] preview_occlusion: Option<OcclusionProbe>,
@@ -868,7 +870,7 @@ fn render_thread(
             if let Some((w, h)) = sizes.pending.lock().expect("size lock").take() {
                 core.resize(w, h);
             }
-            while let Ok(PreviewCmd::Config(cfg)) = preview_rx.try_recv() {
+            while let Ok(cfg) = preview_rx.try_recv() {
                 let (w, h) = if cap_preview {
                     let (cw, ch) = core.composite_size();
                     fit_within(cfg.width, cfg.height, cw, ch)
@@ -889,7 +891,7 @@ fn render_thread(
                 // hosting window visible (not minimized/covered).
                 #[cfg(target_os = "macos")]
                 let effective = preview_wanted
-                    && preview_occlusion.as_ref().map_or(true, |p| p.visible());
+                    && preview_occlusion.as_ref().is_none_or(|p| p.visible());
                 #[cfg(not(target_os = "macos"))]
                 let effective = preview_wanted;
                 core.set_preview_visible(effective);

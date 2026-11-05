@@ -62,8 +62,6 @@ with image.imports():
     import sklearn  # noqa: F401
     import PIL  # noqa: F401
     import httpx  # noqa: F401
-    from starlette.middleware import Middleware
-    from starlette.requests import Request
     from starlette.responses import JSONResponse
     from starlette.types import ASGIApp, Receive, Scope, Send
     from wzrd_mcp.server import mcp

@@ -53,9 +53,9 @@ class HubClient:
     async def cancel(self, job: str) -> dict:
         try:
             r = await self.http.post("/api/jobs/cancel", json={"job": job})
-        except httpx.HTTPError as exc:
+            return r.json() if r.content else {}
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: a body that isn't JSON (a 500 page)
             raise HubDown(f"cancel: {exc}") from exc
-        return r.json() if r.content else {}
 
     async def check_frames(self, media: str) -> dict:
         """The hub's `check_frames` tool, through `/api/tool`. Decodes the clip, so it gets the tool's own time limit."""

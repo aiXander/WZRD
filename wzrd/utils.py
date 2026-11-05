@@ -7,7 +7,9 @@ to ensure consistency across AI-generated content.
 
 from PIL import Image
 import numpy as np
+import contextlib
 import subprocess
+import tempfile
 from typing import Iterator, Optional, Sequence, Tuple, Union
 from pathlib import Path
 import cv2
@@ -636,20 +638,6 @@ def compute_target_dimensions(
     return width, height
 
 
-def print_alignment_info(info: dict, prefix: str = "  ") -> None:
-    """Print alignment info in a readable format."""
-    if info['cropped'] or info['resized']:
-        print(f"{prefix}Original size: {info['original_size']}")
-        print(f"{prefix}Final size: {info['final_size']}")
-        if info['cropped']:
-            print(f"{prefix}Applied center crop to match aspect ratio")
-        if info['resized']:
-            print(f"{prefix}Resized to match reference dimensions")
-
-    for warning in info.get('warnings', []):
-        print(f"{prefix}Warning: {warning}")
-
-
 # ---------------------------------------------------------------------------
 # Multi-resolution helpers
 # ---------------------------------------------------------------------------
@@ -861,7 +849,8 @@ def iter_video_frames(
     resized to *target_size* (width, height) when given."""
     width, height, _, _ = get_video_info(video_path)
     cmd = ['ffmpeg', '-i', str(video_path), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-v', 'error', '-']
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # stderr unread, so not a pipe: a damaged file's per-frame errors would fill it and stall ffmpeg
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     frame_size = width * height * 3
     frame_num = 0
     try:
@@ -909,6 +898,9 @@ class VideoWriter:
 
         with VideoWriter(path, width, height, fps) as w:
             w.write(frame_uint8)  # HWC uint8, rgb24
+
+    A failed encode raises RuntimeError with ffmpeg's own message (on write, or on
+    leaving the block), never a silently missing or truncated file.
     """
 
     def __init__(
@@ -945,23 +937,43 @@ class VideoWriter:
         self._process: Optional[subprocess.Popen] = None
 
     def __enter__(self):
-        self._process = subprocess.Popen(
-            self._cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
+        # stderr to a file, not a pipe: nobody reads it while frames go in, so a full
+        # pipe would stall ffmpeg and with it every write
+        self._stderr = tempfile.TemporaryFile()
+        self._process = subprocess.Popen(self._cmd, stdin=subprocess.PIPE, stderr=self._stderr)
         return self
+
+    def _failed(self) -> RuntimeError:
+        self._process.wait()
+        self._stderr.seek(0)
+        tail = self._stderr.read().decode(errors="replace").strip().splitlines()[-3:]
+        return RuntimeError(f"ffmpeg could not write {self.output_path} (exit {self._process.returncode}): "
+                            + (" | ".join(tail) or "no message"))
+
+    def _send(self, raw: bytes) -> None:
+        try:
+            self._process.stdin.write(raw)
+        except BrokenPipeError:
+            raise self._failed() from None
 
     def write(self, frame: np.ndarray) -> None:
         """Write a single frame (uint8 HWC array)."""
         if self._crop:
             frame = frame[:self.height, :self.width]
-        self._process.stdin.write(frame.tobytes())
+        self._send(frame.tobytes())
 
     def write_raw(self, raw: bytes, count: int = 1) -> None:
         """Write pre-serialised frame bytes *count* times."""
         for _ in range(count):
-            self._process.stdin.write(raw)
+            self._send(raw)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        self._process.stdin.close()
+        with contextlib.suppress(BrokenPipeError):  # ffmpeg already gone: _failed says why
+            self._process.stdin.close()
         self._process.wait()
+        try:
+            if self._process.returncode != 0 and exc_type is None:
+                raise self._failed()
+        finally:
+            self._stderr.close()
         return False

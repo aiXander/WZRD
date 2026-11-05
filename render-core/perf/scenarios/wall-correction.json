@@ -1,0 +1,19 @@
+{
+  "description": "Smoke scene with the Wall correction master at 1: its cost in the final pass (one read of the small blurred reflectance per output pixel, compare with smoke). The photo loads lazily on the first frame after the master goes up, inside the warm-up.",
+  "scene": "../../examples/phase3_smoke.scene.json",
+  "warmup_frames": 120,
+  "frames": 900,
+  "timeline": [
+    {
+      "at_frame": 0,
+      "method": "master.set",
+      "params": {
+        "name": "wallCorrection",
+        "value": 1.0
+      }
+    }
+  ],
+  "gate": {
+    "steady": true
+  }
+}

@@ -105,14 +105,14 @@ agents.
   style — measuring from it lands the image one title bar too high) and
   forwards physical size + `PreviewParams` to the render thread, which
   caps the drawable at composite resolution (the layer's resize gravity
-  scales it). Rooms differ only in `PreviewParams` (`core.rs`): Live =
-  the deck-toggle leg, each with its own leg's brightness/saturation masters (DESIGN was un-mastered until 2026-10-25, so Master/Sat looked dead while authoring);
+  scales it). Rooms differ only in `PreviewParams` (`core/preview.rs`): Live =
+  the deck-toggle leg, each with its own leg's brightness/saturation masters;
   Design = design + the pack's surface photo; any view may set
   `surface` (0..1), which replaces the legacy additive `photo_weight` /
   `light_weight` with the wall model, `shaders/wall_model.wgsl` (the one definition,
   shared with `--still` and `--simulate`; [wall-model.md](wall-model.md)):
   `min(light, 1) × mix(1, reflectance ÷ wall luma, surface) + room × surface`, then
-  a hue-keeping roll-off, with the show's dials (`<show>/wall_model.json`, read at attach). **Why each piece:** the projector clips overdrive before it
+  a hue-keeping roll-off, with the show's dials (`<show>/wall_model.json`, read at attach). The light it starts from has already been through the Wall correction master in `shade()`, so the preview shows the corrected wall. **Why each piece:** the projector clips overdrive before it
   reaches the wall. Reflectance is always the bright crop, because the darkened
   surface is histogram-processed, not a measurement; it is normalised by the crop's
   luma *under the region masks* (`LoadedPack::coverage`, `Gpu::wall_luma`), because a
@@ -141,7 +141,7 @@ agents.
   soaked through a gig, then it is deleted
   ([native-preview-underlay.md](../TODO/native-preview-underlay.md) U7).
   HTML rules for the hole: [operator-ui.md](operator-ui.md) trap list.
-- **Studio file preview (studio plan P1, 2026-10-15).** A third kind of
+- **Studio file preview.** A third kind of
   view on the same underlay: `PreviewParams.file` (set by the shell for a
   slot with **id `"studio"`** — rooms are exclusive, so it shares the one
   `NSView`) shows the file opened by `preview.file {path|null}` instead of
@@ -159,27 +159,27 @@ agents.
   hidden non-file config: those arrive transiently (React StrictMode's dev
   double-mount, a page reload) on the preview-cfg channel, which the render
   thread drains *after* the command queue — dropping there closed a file
-  `preview.file` had just opened (found 2026-10-15). Open cost lands on the render
+  `preview.file` had just opened. Open cost lands on the render
   thread (first-frame decode + staging alloc, ≈ 3–8 ms once per pick —
   one frame, inside budget). Cost is charged to `Stage::PreviewPresent` /
   `GpuPass::Preview`; bench: `studio-preview` (§2.10), which attaches an
   **offscreen preview target** (`GpuContext::attach_preview_offscreen`) so
-  a windowless run pays the same upload + blit. Code: `core.rs`
-  (`FilePreview`, `cmd_preview_file`, `present_file_preview`), `gpu.rs`
+  a windowless run pays the same upload + blit. Code: `core/preview.rs`
+  (`FilePreview`, `cmd_preview_file`, `present_file_preview`), `gpu/preview.rs`
   (`PreviewOut`, `PreviewDraw`, `render_preview_file`,
   `FilePreviewUniforms::contain`).
-- **Crash containment (spike b):** the render loop runs under
+- **Crash containment:** the render loop runs under
   `catch_unwind`; a render-thread panic (incl. wgpu's fatal-by-default
   validation panic after device loss) kills the engine but not the
   webview; `engine:status {running:false, last_error}` is emitted. Session
   sidecar + scene file stay byte-identical (atomic writes). Measured
   relaunch-to-first-presented-frame: **~160–290 ms** (dev build) — the
   ≤20 s contract has ~two orders of magnitude of margin.
-- **Clean teardown (spike a):** every exit path funnels through
+- **Clean teardown:** every exit path funnels through
   `RunEvent::ExitRequested` → `EngineHandle::shutdown()` → stop flag →
   join render thread (Core saves the session and drops the GPU context on
   that thread, *before* tauri destroys windows) → audio child killed.
-- **Re-rooting (gig A1, 2026-10-10):** the engine window + preview host live
+- **Re-rooting:** the engine window + preview host live
   in `EngineWindows` (created once, event handlers registered once); an
   `EngineHandle` is one engine on one scene path. A project switch or
   "Restart engine" is `shutdown()` (the teardown above) + a fresh
@@ -190,7 +190,7 @@ agents.
   engine). The shell's tee logger follows the current engine's bus itself
   (`telemetry::global_bus` is set-once). Project list, settings and the UI
   side: [operator-ui.md](operator-ui.md) "Projects + engine restart".
-- **Output window is a manual switch** (2026-10-15): created hidden,
+- **Output window is a manual switch:** created hidden,
   pre-sized to the first pack, shown/placed by `output.rs` from the TopBar
   OUTPUT pill — see [operator-ui.md](operator-ui.md) "Projector output".
   Hidden = occluded = offscreen frames, so nothing here changed.
@@ -207,12 +207,11 @@ agents.
   on the caller.
 
 - **The two GPU-feature exceptions, both capability-gated.**
-  (1) Gig plan D2/E1b: `TEXTURE_COMPRESSION_BC` is requested **iff the
+  (1) `TEXTURE_COMPRESSION_BC` is requested **iff the
   adapter offers it** (`gpu::GpuContext::bc_supported`) — HAP and DXV clips upload
   as BC1/BC3. Apple Silicon and desktop NVIDIA/AMD/Intel all offer it;
   without it the engine runs unchanged and every clip fails to open
-  with a named per-layer warning (stills still work). (2) Perf-monitor
-  PM2: `TIMESTAMP_QUERY` (`gpu_timing::GpuTimer::FEATURES`) iff the perf
+  with a named per-layer warning (stills still work). (2) `TIMESTAMP_QUERY` (`gpu_timing::GpuTimer::FEATURES`) iff the perf
   monitor wants GPU timing (`--perf on` and `--gpu-timing` ≠ 0) **and** the
   adapter offers it (`GpuContext::timestamps_supported`); without it
   `perf.gpu` is `null` and nothing else changes. `_INSIDE_ENCODERS` /
@@ -240,7 +239,7 @@ Still committed, condensed (historical rationale in the retired v1 plan):
 | D13 | `scene.json` is canonical on disk and on the wire. No TS DSL on any critical path. |
 | D14 | Python stays Python (offline segmentation, content generation via `wzrd_mcp`). |
 | D15 | Effects are user-authored WGSL (inline or `effects/<name>/`), naga-validated, swap-on-success hot-reload. Built-ins are reference implementations, not a ceiling. |
-| P4 | **Superseded 2026-07-12 by the single-process collapse.** The Tauri shell now hosts the engine **in-process** (Core on a render thread; §1b): Tauri commands call `rpc::dispatch` directly, the WS server on `127.0.0.1:9123` serves the identical §3.11 surface to external MCP / remote clients, and the headless `render-core` binary (winit-hosted) is unchanged. The subprocess split served Phases 4.1–4.2 and was retired after both runtime spikes passed (clean teardown; crash containment + relaunch-with-restore ≪ 20 s). Decision history: the retired plan in `docs/finished/`. |
+| P4 | The Tauri shell hosts the engine **in-process** (Core on a render thread; §1b): Tauri commands call `rpc::dispatch` directly, the WS server on `127.0.0.1:9123` serves the identical §3.11 surface to external MCP / remote clients, and the headless `render-core` binary (winit-hosted) is unchanged. It replaced a subprocess split once crash containment and relaunch-with-restore measured ≪ 20 s. |
 
 Additive blending (`One + One` into an `Rgba16Float` composite, premultiplied
 RGBA out of every effect) is the pixel-level embodiment of the thesis — do
@@ -254,40 +253,51 @@ not "fix" it to alpha blending.
 |---|---|
 | `lib.rs` | `Cli` + `run()` — shared entry for the binary and any embedder. |
 | `main.rs` | CLI parse + **tee logger** (stderr + `log` telemetry channel via `telemetry::global_bus`). |
-| `core.rs` | **Host-agnostic `Core`** (app-collapse Step 1, 2026-07-10): owns GPU context, pass plan, driver bus, OSC, effect registry, watcher, telemetry, WS server, session persistence (§5.3 restore-at-boot, debounced write, SIGTERM/SIGINT snapshot → `exit_requested()`), plus the policies every host must share — the §3.1 occlusion invariant and frame pacing. Two-stage init: `Core::new(&cli)` pre-window, `Core::init_gpu(impl Into<wgpu::SurfaceTarget>, w, h)` when the host has a window. Per-frame host contract: `poll_inbound()` → `pace_frame()` → `redraw()` \| `render_offscreen_frame()`. Step-2/3 additions: `control_channel()` (hands an embedding host the WS server's `RpcContext` + command sender — one dispatch path for every consumer), `attach_preview_surface`/`resize_preview_surface`/`set_preview_visible`/`set_preview_params` (native preview; host owns §3.1 for it; `PreviewParams` = what the slot shows, see §1b; the surface photo loads on attach), `cmd_preview_snapshot` (`preview.snapshot`), `spike_force_device_loss()` (crash-spike test hook). The command channel + `RpcContext` now always exist (headless just never sends). |
+| `core.rs` | **Host-agnostic `Core`**: owns GPU context, pass plan, driver bus, OSC, effect registry, watcher, telemetry, WS server, session persistence (§5.3, incl. the SIGTERM snapshot), plus the policies every host must share: the §3.1 occlusion invariant and frame pacing. Init in two stages (`Core::new` pre-window, `init_gpu` once the host has a window); per frame the host calls `poll_inbound()` → `pace_frame()` → `redraw()` \| `render_offscreen_frame()` (both through `encode_leg`). `control_channel()` hands an embedding host the `RpcContext` + command sender: one dispatch path for every consumer. |
+| `core/design_apply.rs` | §2.6 probe-gated design apply (every refusal goes through `refuse_design_apply`) and the background warm-up (`EffectWarm`, `step_warm`). |
+| `core/legs.rs` | Promote / pull, `live.*`, the per-leg runtime verbs (`layer.clearMemory`, `clip.transport`, `transport.set`), the `deck` channel. |
+| `core/preview.rs` | Native preview (§1b): `PreviewParams` (what a slot shows), the attach/resize/visible/params setters (the host owns §3.1 for the preview), leg demand, present, Studio file preview, JPEG capture, `preview.snapshot`. |
 | `app.rs` | Thin `WinitHost` — window creation/fullscreen/display selection, winit event delegation into `Core`, exit decisions. The only winit-aware file besides `lib.rs`. |
-| `gpu.rs` | wgpu device + output target — a window surface (takes any `SurfaceTarget` + explicit size — no windowing-crate dependency) or the §2.10 bench's offscreen texture (`Output`, `acquire_output`/`present`), mask atlas upload, per-leg composite targets (§2.6: live always, design in two-leg mode), pipeline cache, WGSL composer (`prelude + body + main`), final-pass pipeline (`encode_final`: live×design lerp by the promote mix → masters → §2.8 warp) and `WarpTarget` (the alignment LUT + its bake pipeline). Keeps `instance`/`adapter` so `PreviewTarget` (second swapchain) can attach at runtime: it runs `final_pass.wgsl`'s `fs_preview` entry — the projector math plus a preview-only group 1 (surface photo + dim/photo/light weights) — with a bind group per leg (dummy 1×1 LUT, warp off) and a **program** group on the real LUT (rebuilt in `resize_warp`); `render_preview()` self-heals `Lost`/`Outdated`; `encode_preview_snapshot` renders the same view offscreen. `Downscaler` (`downscale.wgsl`, 3×3 bilinear-tap box filter → `Rgba8UnormSrgb`) makes the JPEG thumbnail on the GPU. Its test module holds the GPU-backed guards worth knowing about: `baked_lut_matches_the_cpu_model`, `final_pass_samples_through_the_warp` and `program_preview_samples_through_the_warp_at_another_size` (all skip cleanly with no adapter), plus a naga parse+validate of the output shaders so a WGSL typo fails on the desk rather than at device creation. |
-| `alignment.rs` | §2.8 alignment layer: `AlignmentDoc` (the `alignment.json` schema), `homography_from_corners` (Heckbert) + analytic 3×3 inverse, the Wendland C² kernel and its LU solve, `AlignmentState` (solved doc + dirty stamps, shared with the render thread and the RPC surface), `TestPattern`, bake-uniform packing, and the boot migration from the legacy calibration matrix. Talks to no GPU. |
-| `perf.rs` | §2.9 always-on frame profiler (perf-monitor PM1): the fixed `Stage` enum, `Perf` recorder (span/lap/enter tokens into a `[u32; Stage::COUNT]`, 300-frame ring, spike capture, 2 Hz aggregate), the cross-thread `Shared` half in `RpcContext` (knob stamps, trigger, latest snapshot), and the process-global lock-free side probes: `ThreadCpu`, `ClipStats`, `count_telemetry`, plus `wgpu_resources` / `texture_bytes`. Also the PM2 `GpuPass` taxonomy, the `GpuFrame` ring + `gpu` aggregate, and `gpu_pass_recent` (E2's per-leg accessor). |
+| `gpu.rs` | wgpu device + output target (a window surface from any `SurfaceTarget`, no windowing-crate dependency, or the §2.10 bench's offscreen texture), mask atlas, per-leg composite targets (§2.6), pipeline cache, final pass (`encode_final`: live×design lerp by the promote mix → masters → Wall correction → §2.8 warp) and `WarpTarget` (the alignment LUT + its bake). **Shared wgpu builders** (`fullscreen_pipeline`, `clear_pass`, `texture_entry`/`sampler_entry`/`uniform_entry`, `uniform_buffer`): new GPU code uses them rather than hand-writing descriptors. |
+| `gpu/preview.rs` | `PreviewTarget` (second swapchain, attached at runtime, or the bench's offscreen stand-in): `fs_preview` (projector math + a preview-only photo group; a bind group per leg with the warp off, plus a **program** group on the real LUT), `fs_file` (Studio file preview), the surface photos + cached dark↔lit blend, `preview.snapshot`'s offscreen render, `Downscaler` (the JPEG thumbnail on the GPU). |
+| `gpu/effect_shader.rs` | The WGSL composer (`compose_shader`), the one naga parse per body (`parse_effect` → `EffectSource`), effect pipelines. |
+| `gpu/tests.rs` | GPU-backed guards (skipped with no adapter): warp bake = CPU model, final pass + program preview sample through the warp, §2.8 flip/fit, naga validation of the output shaders (a WGSL typo fails on the desk, not at device creation), `cookbook_blocks_compile`. |
+| `alignment.rs` | §2.8 alignment layer: `AlignmentDoc` (the `alignment.json` schema), the corner homography + the Wendland C² warp solve, `AlignmentState` (solved doc + dirty stamps, shared with the render thread and the RPC surface), `TestPattern`, bake-uniform packing, the boot migration from the legacy calibration matrix. Talks to no GPU. |
+| `perf.rs` | §2.9 always-on frame profiler: the fixed `Stage` enum, the `Perf` recorder (300-frame ring, spike capture, 2 Hz aggregate), its cross-thread `Shared` half in `RpcContext`, the process-global lock-free side probes (`ThreadCpu`, `ClipStats`, …), and PM2's `GpuPass` taxonomy + `gpu` aggregate. |
 | `bench.rs` | §2.10 PM3 windowless bench host (`render-core --bench`): `BenchArgs`, the scenario format, scene staging, the timeline RPC worker + rate threads, OSC audio pin, telemetry subscribers, the report + machine info. |
 | `still.rs` | §2.12 `render-core --still`: a scene's moments → JPEGs + `still.json`, its own windowless process. |
-| `wall_model.rs`, `simulate.rs` | The wall model's dials + `<show>/wall_model.json`; `render-core --simulate`: the wall model over frames from stdin, its own windowless process ([wall-model.md](wall-model.md)). |
+| `wall_model.rs`, `simulate.rs` | The wall model's dials + `<show>/wall_model.json`, and `correction_photo` (the blurred photo the Wall correction divides by); `render-core --simulate`: the wall model over frames from stdin, its own windowless process ([wall-model.md](wall-model.md)). |
 | `overlay.rs` | §2.13 `overlay.set`: settings, patching, image decode, the rect (`final_pass.wgsl` `over_overlay` draws it). |
-| `gpu_timing.rs` | §2.9 PM2 `GpuTimer`: per-slot timestamp query sets, the 4-slot resolve/readback ring (resolve in the *next* frame's main encoder, `map_async`, collect when the callback fired), sampling stride, per-submit span + pass-charging math (`collect_frame`). Its tests include a real-device round trip and the `Rig` the `perf_overhead` measurement drives. |
+| `gpu_timing.rs` | §2.9 PM2 `GpuTimer`: per-slot timestamp query sets, a 4-slot resolve/readback ring (resolved in the *next* frame's encoder, collected once `map_async` fired), sampling stride, pass-charging math (`collect_frame`). `MapFlag` is the non-blocking map flag it shares with `prepare.rs`'s tile timer. Tests: a real-device round trip and the `Rig` that `perf_overhead` drives. |
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |
 | `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames, overhead-calibrated full-res p95 prediction, pessimistic driver values), three-band verdict + JPEG thumbnail. |
-| `memory.rs` | A layer's memory (§2.4 "Memory"): the `Rgba16Float` ping-pong pair, its clear pass, and the rect math (layer box → texture at a scale, region box → update scissor); also a layer's slots (`Slots`, §2.4 "Slots"). Who owns, carries and clears them is `PassPlan`'s. |
+| `memory.rs` | A layer's memory (§2.4 "Memory"): the `Rgba16Float` ping-pong pair (`texture_pair` / `clear_pair`), and the rect math (layer box → texture at a scale, region box → update scissor); also a layer's slots (`Slots`, §2.4 "Slots"). `color_pass` is the crate's one-target stored render-pass helper. Who owns, carries and clears them is `PassPlan`'s. |
 | `prepare.rs` | Bakes (§2.4 "Bakes"): the engine-wide cache of `fn prepare` results (`Bakes`, weak refs keyed by `BakeKey`), one GPU-timed tile per frame, the mip chain, and the purity check on naga's call graph (`impurities`). |
-| `compositor.rs` | `PassPlan` — scene → ordered layer passes, a layer's `stages` first (`encode_stages`, §2.1); per-frame `tick(&mut)` (driver eval → uniforms, §5.2 pick re-rolls via `active` flags); `record_and_submit()` (present path), `render_offscreen()` (occluded path), `driver_rows()` (telemetry snapshot). Owns the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
-| `clip_envelope.rs` | `clip.energy`'s per-file brightness + warmth curves: scanned once on a background thread from the frames' BC blocks' endpoint colours (a 600-frame 1080p clip took 0.3 s), cached for the process, read as a table lookup at the source layer's playhead (`PassPlan::tick`, which leaves the value in the driver's cell because playheads are per plan). So it can't drift from the layer it follows, and it keeps moving while that layer is muted. A clip with no curve yet, or nothing on the target, reads 0. Level is normalized to the clip's own 97th-percentile peak. Trap: a full-clip loop's playhead is raw and keeps counting past the clip's end, so anything reading it must wrap. |
-| `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset/feature`, `ui.slider`, `clip.energy`; `SliderBank` (live knob values, written by `param.set`); `Masters` (§5.4 operator globals: brightness/speed/saturation/audioListen, atomics written inline by `master.set`); `Crossfade` (§5.4 engine-wide crossfade-time master — default promote fade in seconds, 0–30 s); `RateGate` (the native preview's rate, §2.5); `ParamOverrides` (§5.5 per-layer scalar override table); `Transport` (BPM clock — integrates `time += dt·speed` per frame so the speed master bends time instead of jumping it); `PickRate` (§5.2 transport-locked pick cadence). |
-| `session.rs` | §5.3 session sidecar: `SessionFile` load/save (atomic temp+rename), `session_path` (`session.json` next to the scene), the shared dirty stamp the debounced write keys off. |
+| `compositor/mod.rs` | `PassPlan`, scene → ordered layer passes: the types, per-frame `tick` (driver eval → uniforms, §5.2 pick re-rolls), `PlanUniforms` (the one uniform buffer and the only stage/canvas/atlas bind-group branch), the layer flags (`@opacity`/`@mute`/`@solo`/`@wall`), `driver_rows()`, and the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
+| `compositor/build.rs` | Scene → passes, `ensure_pipeline`. |
+| `compositor/images.rs` | C5 image inputs (`layer_image`), playheads, uploads, `clip.energy` follows, `clip_transport`, `drawn_feeds`. |
+| `compositor/fades.rs` | Clip fades, retiring layers, the feed swap (`take_over`). |
+| `compositor/shader_memory.rs` | Integrated dials (`Integrator`), memory, slots, bakes, TAKE seeding, readbacks. |
+| `compositor/encode.rs` | Stages (`encode_stages`, §2.1), ticks, updates, `encode_composite`, thumbnail. |
+| `compositor/placement.rs` | Scissors, canvas / merged surface, image fit. |
+| `clip_envelope.rs` | `clip.energy`'s per-file brightness + warmth curves, scanned once off-thread from the BC blocks' endpoint colours (0.3 s for 600 frames at 1080p), cached per process, normalized to the clip's own 97th-percentile peak. Read as a lookup at the source layer's playhead inside `PassPlan::tick` (playheads are per plan), so it can't drift from the layer it follows and keeps moving while that layer is muted; no curve yet or nothing on the target reads 0. Trap: a full-clip loop's playhead keeps counting past the clip's end, so anything reading it must wrap. |
+| `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset/feature`, `ui.slider`, `clip.energy`; `SliderBank` (knob values); `Masters` (§5.4 operator globals, atomics written inline); `Crossfade` (promote fade) and `ClipFade` sharing one clamp (`FadeSeconds`, 0–30 s); `WallCorrection` (the Wall correction master, 0–1, [wall-model.md](wall-model.md)); `RateGate` (native preview rate, §2.5); `ParamOverrides` (§5.5); `Transport` (BPM clock: integrates `time += dt·speed` so the speed master bends time instead of jumping it); `PickRate` (§5.2 pick cadence). |
+| `session.rs` | §5.3 session sidecar: `SessionFile` load/save, `session_path` (`session.json` next to the scene), the shared dirty stamp the debounced write keys off. `write_atomic` is the shared temp+rename writer (session, design autosave, agent mirror, effect thumbnail). |
 | `effects.rs` | Effect registry: built-ins (`tint`, `hueCycle`, `flash`, `wobble`, `videoClip`), project-local + inline WGSL, mtime-based rescan; the `image` input slot + the C5 `ImageParam` parse (§2.4). |
 | `dxv.rs` | DXV3 DXT1 frame → raw BC1 blocks (no new crates). A port of FFmpeg's `dxv.c`, so this one file stays LGPL 2.1+ with its attribution: if WZRD ever goes closed-source, rewrite this file alone against its tests. Layout rule and traps: §2.4. |
-| `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`), a chain stage's output (§2.1) or a clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), `decode_frame` routing HAP / DXV, per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
+| `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`), a chain stage's output (§2.1) or a clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), `decode_frame` routing HAP / DXV, per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. `read_frame` + `check_decoded` are the one frame path (open, decode thread, tests). Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
 | `scene.rs` | `scene.json` parser + selector resolution. |
 | `feeds.rs` | Feeds (§2.11): named pictures rendered outside either leg, `feed.cue` / `feed.go` / `feed.get`, the `feeds` channel. The target table is on `GpuContext` (`feed_target`); the swap is `PassPlan::take_over`. |
-| `feather.rs` | Edge fade (§2.2): atlas slice layout, the fade ramp, the background bake. |
+| `feather.rs` | Edge fade (§2.2): atlas slice layout, the fade ramp, the background bake; `closed_depth` (seam closing) also feeds `surface.rs`'s region distance. |
 | `pack.rs` | Pack loader; per-slice uv geometry (`RegionGeom`) from the manifest or the mask bytes (§5.2); §2.2 identity sidecar (`IdentityFile` lenient load/merge, strict `apply_identity_delta`, atomic `save_identity`). |
 | `osc.rs` | UDP OSC sink for `/audio/lmh` + `/audio/onset/*` → lock-free `AudioFeatures` atomics, plus the table of every feature heard on the wire (`audio.feature`, `audio_features`, §2.1). `OscListener` drop stops + joins the thread, so the port is free on return (an in-process re-root rebinds it, §1b). |
-| `rpc.rs` | JSON-RPC dispatch: inline read-only + live-tuning methods (`param.set` both forms, `master.set`, `hello`, `changes.list`) + queued `EngineCommand`s for mutations — an envelope `{cmd: Command, queued_at}` so the render thread can time `rpc.queue` (`scene.load` incl. `base_rev` CAS, `effect.*`, `identity.setGroups`, `session.save`); `wgsl.validate` with user-source line remapping; §2.7 `Actor` (per-connection identity) + `PackInfoCell` (swappable `pack.info` snapshot). |
+| `rpc.rs` | JSON-RPC dispatch: inline read-only + live-tuning methods (`param.set`, `master.set`, …) + queued `EngineCommand`s for mutations, in an envelope `{cmd, queued_at}` so the render thread can time `rpc.queue`. A queued method is `params`/`params_or_default` + `queue(…)`, legs parse through `parse_leg`, so error shapes live in one place. Also `wgsl.validate` (user-source line remapping), §2.7 `Actor` (per-connection identity), `PackInfoCell` (swappable `pack.info`). |
 | `ws.rs` | tungstenite server, thread-per-connection, telemetry fan-out. `ServerHandle` drop joins the accept loop and closes every connection — port free on return, clients reconnect to the next engine (§1b re-rooting). |
-| `telemetry.rs` | `Bus` (bounded per-subscriber channels + sticky replay + `subscriber_count`), `FpsAccumulator` (honest fps + percentiles), `PreviewSampler` (the `preview` channel + `preview.snapshot` readbacks: GPU downscale to a 320-px sRGB thumbnail, ~230 KB non-blocking map, then a `preview-encode` worker thread JPEG-encodes — busy worker drops the frame; demand-gated on ≥1 `preview` subscriber; render-thread cost ≈ a memcpy, 0.2 ms p95 in dev), §2.7 `ChangeLog` (design rev + boot epoch + change ring), payload types. |
+| `telemetry.rs` | `Bus` (bounded per-subscriber channels + sticky replay + `subscriber_count`), `FpsAccumulator` (honest fps + percentiles), `PreviewSampler` (the `preview` channel + `preview.snapshot` readbacks: GPU downscale to a 320-px thumbnail, non-blocking map, JPEG-encoded on a `preview-encode` worker that drops frames when busy; demand-gated on a `preview` subscriber, so the render thread pays ≈ a memcpy), §2.7 `ChangeLog` (design rev + boot epoch + change ring), payload types. |
 | `watch.rs` | notify-based watcher over the scene file + effects dir. |
 
-**`wzrd-app/`** — `src-tauri/src/{lib,engine,rpc}.rs` (in-process TauriHost —
-see §1b: engine window + render thread + telemetry fan-in + preview child
-window; `rpc.rs` command wrappers are unchanged from the subprocess era) and
+**`wzrd-app/`** — `src-tauri/src/{lib,engine,rpc}.rs` (in-process TauriHost,
+§1b: engine window + render thread + telemetry fan-in + native preview) and
 `src/` (React + Zustand; `state/sceneCommit.ts` debounced commit path,
 `state/actions.ts` every operator action, `WarpCanvas` + `state/alignment.ts`
 (§2.8 — its own commit path, deliberately not `sceneCommit`) +
@@ -321,8 +331,7 @@ agent-authored scenes to `scene.json`.
         "color":    "#ffffff"                    // hex string or [r,g,b(,a)] floats
       }
     }
-  ],
-  "post": []                                     // parsed, not yet consumed
+  ]
 }
 ```
 
@@ -616,7 +625,7 @@ Rules an edit must keep:
 - **Why a blurred distance ramp:** a plain distance ramp spikes at corners and
   shows every bump of a segmented edge. Real neighbouring masks also leave
   hairline cracks that a union would fade into dark blobs, so a group's union is
-  closed first (`SEAM_CLOSE_PX`). Pinned by `feather::tests` and
+  closed first (`feather::closed_depth`). Pinned by `feather::tests` and
   `compositor::tests::edge_fades_reach_running_plans`.
 - **Off the render thread:** decoding + distance transforms take tens of ms per
   slice, so edits bake on a worker (`spawn_bake`) that coalesces and lands in
@@ -661,7 +670,7 @@ Rules an edit must keep:
 | `layer.clearMemory {layer, leg?}` | queued | §2.4 "Memory": the layer's memory (and its stages') on one leg (`leg` omitted = live) goes to 0 the next frame it draws, `feedback_age()` restarts. Runtime only: no scene write, no rev. Errors when the layer keeps no memory there. The app's Clear button (operator-ui.md). No MCP verb. |
 | `clip.transport {layer, leg?, pause?, seek?}` | queued | Pause / resume / seek the clip one layer plays on one leg (`leg` omitted = live), then report `{position_s, duration_s, fps, frames, rate, paused, in, out, bounce}`; no `pause`/`seek` = just read (the panel polls it at ~12 Hz while showing a clip). `pause` applies before `seek` (clip seconds, clamped into the trim). Runtime only, never in scene.json: `LayerImage::paused` freezes the raw playhead, and a rebuild or TAKE carries it with the position; binding another file drops it. A seek sets `LayerImage::seeking`, which keeps the old frame bound until the decoder lands, so a scrub never blinks the clip transparent. Errors when the layer plays no clip there (a still, a feed, missing). |
 | `transport.set {bpm?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
-| `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `crossfade` (engine-wide crossfade-time master in seconds, 0–30) and `clipFade` / `clipFadeMode` (engine-wide clip-fade master, seconds 0–30 / mode index 0 alpha, 1 add, 2 luma, 3 black = dip: out over the first 40 %, black 20 %, in over the last 40 %; §2.4) — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
+| `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `crossfade` (engine-wide crossfade-time master in seconds, 0–30) and `clipFade` / `clipFadeMode` (engine-wide clip-fade master, seconds 0–30 / mode index 0 alpha, 1 add, 2 luma, 3 black = dip: out over the first 40 %, black 20 %, in over the last 40 %; §2.4) and `wallCorrection` (engine-wide, 0–1: [wall-model.md](wall-model.md) "The inverse") — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
 | `master.list` | inline | Both legs' masters: `{ live: {...}, design: {...} }`. |
 | `session.save` | queued | §5.3 — write the session sidecar now (also happens debounced after master/knob changes and on SIGTERM/SIGINT/window close). |
 | `overlay.set {on?, image?, x?, y?, size?, opacity?}` | queued | §2.13 — an image over everything in the final pass, replacing pixels. Partial; a refused call changes nothing. Runtime-only, engine-wide. No MCP verb. |
@@ -687,7 +696,7 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 | `hot_reload` | on event | target, ok, elapsed, message, **`probe`** (§2.6 — `{compiled, predicted_p95_ms, band, thumbnail_b64, verdicts[]}` when a pre-flight probe ran; sticky), plus the §2.7 correlation stamp `{epoch, rev, actor}` (for push consumers — author verdicts arrive in the RPC reply, never via sticky replay). |
 | `changes` | on design mutation | §2.7 — one `ChangeEntry` `{epoch, rev, ts_ms, actor, facet, summary}` per design mutation (sticky; ring depth 32, backfill via `changes.list`). Facet map is static in the emit sites: scene applies → `layers`, effect upserts/removes → `effects`, `identity.setGroups` → `regions`. The webview re-pulls the affected facet on any entry with `actor != "ui"`. |
 | `log` | on event | Info+ engine log lines (via the tee logger). |
-| `masters` | on `master.set`, promote/pull control copies + startup | §5.4/§2.6 — both legs plus the engine-wide fade masters: `{live: {brightness, speed, saturation, audioListen}, design: {...}, crossfade, clipFade, clipFadeMode}` (sticky). |
+| `masters` | on `master.set`, promote/pull control copies + startup | §5.4/§2.6 — both legs plus the engine-wide fade masters: `{live: {brightness, speed, saturation, audioListen}, design: {...}, crossfade, clipFade, clipFadeMode, wallCorrection}` (sticky). |
 | `deck` | on promote/pull/preview transitions + ~10 Hz while ramping | §2.6 snapshot `{promote: idle\|pending\|ramping, mix, fade_ms, quantize, preview_source, two_leg}` (sticky). |
 | `perf` | 2 Hz | §2.9 — the frame-profiler aggregate (headroom, per-stage p50/p95/max, per-pass GPU p50/p95 (`gpu`, null when GPU timing is off/unsupported), threads, clips, latency, process, telemetry bytes/s). Not sticky. |
 | `perf_spike` | on a frame over the trigger (≤ 1 per 2 s) | §2.9 — that frame ± 5 neighbours with per-stage ms and what ran in each (sticky). |
@@ -713,7 +722,7 @@ prelude) were tuned once on two real shows and are never per effect; retune them
 with stills from `scripts/fx_still.py … --show projects/<show> --wall 1`.
 **Integrated dials:** a float input with `"integrate": true` or `{"clock":
 "seconds" | "bars", "wrap": p}` also gets `i_param(N)` = ∫ value · d(clock),
-accumulated in f64 per layer and dial on the CPU (`compositor.rs::Integrator`)
+accumulated in f64 per layer and dial on the CPU (`compositor::Integrator`)
 from the final per-frame value (drivers + pins), every tick whether drawn or not,
 sent modulo `wrap` (`LayerParams.params_i`). The first tick starts it at the
 closed form value × clock, so offscreen paths (`--still`, `--bench`, `fx_still`)
@@ -728,9 +737,9 @@ naming the dial (`effects.rs::check_i_params`). Pinned by
 prices cost, which the phase doesn't change. The engine composes
 the catalog's `MAP_*` constants + `shaders/effect_prelude.wgsl` +
 `shaders/wall_model.wgsl` + body + `shaders/effect_main.wgsl`
-(`gpu.rs::compose_shader`), plus each optional entry the body defines
+(`gpu/effect_shader.rs::compose_shader`), plus each optional entry the body defines
 (`fs_update`, `fs_tick`, `fs_prepare`), and naga-validates before pipeline creation;
-a bad save never blanks the projector. **One parse per body** (`gpu.rs::parse_effect`
+a bad save never blanks the projector. **One parse per body** (`parse_effect`
 → `ParsedEffect`, held by `EffectSource` in `EffectKind::User`): validation, bounds
 inference, entry detection, the `prepare` purity check and wgpu itself
 (`ShaderSource::Naga`, wgpu feature `naga-ir`) all read it; `effect.upsert` hands its
@@ -939,7 +948,7 @@ re-segmentation because ids do, D7), `region_index()` / `region_count()`
 (position within the layer's resolved selection, ascending slice order),
 `region_centroid()` (vec2, uv) and `region_bbox()` (vec4 `(min_x, min_y,
 max_x, max_y)`, uv, max-exclusive). `phase += region_seed()` desynchronizes
-N copies of any cycle (the old `layer_*` names stay as prelude aliases: shows' shaders call them, compiled in `gpu.rs::builtin_effect_shader_parses_and_validates`); centroid/bbox anchor radial blooms and per-region uv
+N copies of any cycle (the old `layer_*` names stay as prelude aliases: shows' shaders call them, compiled in `gpu/tests.rs::builtin_effect_shader_parses_and_validates`); centroid/bbox anchor radial blooms and per-region uv
 normalization. Geometry comes from the pack manifest's pixel-space
 `bbox`/`centroid` (converted to uv at load) or is computed from the mask
 bytes when the manifest omits them (`pack::geom_from_mask`, mirroring
@@ -1084,7 +1093,7 @@ touching it:
   unmute or TAKE shows the clip one frame sooner, never a stale one.
 - **Built-in `videoClip`** = `sample_image(uv) × mask × gain` (gain 0–2).
 - **Descriptor `"default": "surface"`** binds the pack's photo with nothing in the scene
-  (`compositor.rs::layer_image`; [effects-library.md](effects-library.md)).
+  (`compositor/images.rs::layer_image`; [effects-library.md](effects-library.md)).
 - **Decode — the staging-ring invariant (canonical here since §5.9 landed):** one
   decode thread per (plan, layer) stream does all disk I/O + snappy +
   row padding straight into a mapped slot of a 4-slot `MAP_WRITE` ring; the
@@ -1121,6 +1130,7 @@ and every scene played from that directory shares the physical setup):
   "projectorCalibration": null,      // 3×3 row-major or null — moved out of scene.json
   "masters": { "brightness": 1.0, "speed": 1.0, "saturation": 1.0, "audioListen": 1.0 },
   "crossfade": 0.5,                  // §5.4 crossfade-time master (seconds) — engine-wide default promote fade
+  "wallCorrection": 0.0,             // the Wall correction master (0..1), engine-wide; Python reads it as the show's default
   "params": { "flash_base": 0.35 },  // SliderBank snapshot, by slider name
   "overrides": { "wobble_demo": { "amp": 0.05 } },  // §5.5 per-layer scalar overrides
   "probeThresholds": { "a_ms": 8.0, "b_ms": 14.0 }  // §2.6 probe bands — venue state
@@ -1163,11 +1173,10 @@ and every scene played from that directory shares the physical setup):
   via `master.set {name:"crossfade"}` (the `leg` arg is ignored), persisted
   in the sidecar, carried on the `masters` channel's top-level `crossfade`.
   The deck panel's FADE fader (logarithmic, CUT at the bottom) drives it.
-  The clip-fade master (§2.4) follows the same rules: engine-wide, in the sidecar.
+  The clip-fade master (§2.4) and the Wall correction master follow the same rules: engine-wide, in the sidecar.
 - **Layer mixer (2026-10-09):** the reserved override params `@opacity`
   (0–1), `@mute` and `@solo` (> 0.5 = on) on a layer are folded by
-  `PassPlan::tick` into one per-pass `opacity` (`compositor.rs
-  ::layer_opacity`; any soloed layer silences the un-soloed ones) and
+  `PassPlan::tick` into one per-pass `opacity` (`compositor::layer_opacity`; any soloed layer silences the un-soloed ones) and
   written into `LayerParams.opacity` (the old `_pad0` slot); 0 skips the
   draw. Riding the override table makes them per leg, zero-rebuild,
   sidecar-persisted and promote/pull-copied with no new RPC. The `@` prefix
@@ -1513,7 +1522,7 @@ frame encoder as step 0, no extra submit. Consequences:
 **The Y-flip trap.** `warp_bake.wgsl` and `final_pass.wgsl` share
 `fullscreen_vs.wgsl` verbatim *including the Y flip*, because a mismatch
 renders as a vertically mirrored warp — plausible enough on a wall to cost
-an evening. Two GPU-backed tests in `gpu.rs` pin both halves: the bake
+an evening. Two GPU-backed tests in `gpu/tests.rs` pin both halves: the bake
 matches the CPU model at every pixel, and the final pass samples through it
 in the right direction with the right row.
 
@@ -1568,7 +1577,7 @@ in `fs_main`, per output pixel:
 
 Align's **program view** (`fs_preview`) applies fit but **not** flip — it
 shows wall space, like the canvas drawn over it. The leg previews pass the
-identity transform. Pinned by GPU tests in `gpu.rs` (`flip_h` before the
+identity transform. Pinned by GPU tests in `gpu/tests.rs` (`flip_h` before the
 warp puts a translated image's background on the opposite side; letterbox
 bars; program view fit-not-flip).
 
@@ -1879,7 +1888,7 @@ thread, exactly like a WS connection, so they exercise the real `promote` /
 `param.set` / `scene.load` paths. Param directives: `{"$alt": [a, b]}`
 (by repetition), `{"$scene": file}` (staged scene JSON string for
 `scene.load`), `{"$file": file}` (text, e.g. WGSL), `{"$json": file}`,
-`{"$path": file}` (absolute path string, e.g. for `preview.file`).
+`{"$path": file}` (absolute path string, e.g. for `preview.file`). Any other one-key `$` object is an error, not data.
 `--ws-addr` also serves the real WebSocket surface, so a raw client can drive a
 windowless engine (`scripts/feed_ws_check.py`).
 `audio` feeds the engine's own OSC listener on a free port (the real ingest
@@ -1901,6 +1910,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `ui-rate` | smoke + a DESIGN preview at 30 Hz: live 60/s, design 30/s (`gate.composite_hz`) | paced |
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |
 | `overlay` | smoke + `overlay.set` on: the §2.13 image's read in the final pass | uncapped |
+| `wall-correction` | smoke + the Wall correction master at 1: one read of the small blurred reflectance per output pixel | uncapped |
 | `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe | paced |
 | `edit-churn` | 300 × `effect.upsert` + 300 × `scene.load`, single leg: resource counts flat, rebuild ms | uncapped |
 | `preview-remote` | a `preview` subscriber as design's only consumer (JPEG readback; design renders on capture frames only) | uncapped |
@@ -2022,7 +2032,7 @@ moving texture, so a TAKE crossfades two composites holding the same picture. It
 nothing about who cues or why (the audience queue on top: [crowd-live-gigs.md](../TODO/crowd-live-gigs.md)).
 
 **Where the code lives:** `feeds.rs` (state, cue, go, per-frame work), `PassPlan::take_over`
-and `drawn_feeds` (`compositor.rs`), `GpuContext::feed_target` (`gpu.rs`), `ImageSource::spawn_open_many`
+(`compositor/fades.rs`) and `drawn_feeds` (`compositor/images.rs`), `GpuContext::feed_target` (`gpu.rs`), `ImageSource::spawn_open_many`
 (`video.rs`). `Core` only forwards. Tests: `feeds::tests`. End to end over a raw WebSocket,
 judged on rendered pixels: `uv run scripts/perf_lock.py run --label "feed ws" -- uv run scripts/feed_ws_check.py`.
 
@@ -2117,6 +2127,7 @@ channel is on-change. A pin stops the driver, as on a leg.
   "errors": [{ "layer": "dormer_eyes", "line": 12, "col": 4, "message": "..." }],
   "gpu_ms": { "total": 6.2, "passes": { "composite.live": 5.9, "final": 0.3 } },
   "layers": 3, "clips": 2,
+  "wall_correction": 0.0,                              // the Wall correction master the stills used (`--wall-correction`, else the scene folder's session.json)
   "warmup_frames": 600,                                // a memory scene: frames simulated from 0, else 0
   "memory_stats": { "<layer or stage id>": { "box": [0.1, 0.2, 0.6, 0.9],   // canvas uv: crop a still to it
       "samples": [{ "t": 0.5, "mean": [r, g, b, a], "max": [r, g, b, a] }],   // every 0.5 s simulated
@@ -2321,7 +2332,7 @@ declared defaults (same-named params carry over), add-param offers only
 declared-but-unset inputs, param type dropdowns are bounded by the
 declared input type, and `select.pick` survives kind changes. Keep any
 future structured editor on this rule; grep `catalog` in
-`components/LayerInspector.tsx` (`switchLayerEffect`, `defaultsFor`).
+`state/actions.ts` (`switchLayerEffect`, `defaultsFor`).
 
 Second invariant, in `sceneCommit.ts`: **disk only ever receives
 engine-accepted scenes.** A rejected push stays optimistic in webview
@@ -2372,8 +2383,8 @@ Ranked; none currently show-stopping at 5–20 regions.
    2026-07-11** by the session sidecar (§2.5): knobs, masters, and §5.5
    overrides persist across restarts. "Write knobs back into scene.json"
    remains a separate explicit authoring action, never implicit.
-6. **`post` layers and `layerRef` (D5 slow path) are parsed but not
-   implemented** (a layer's own `stages` are, §2.1). Deferred until a real scene needs cross-layer sampling.
+6. **`post` layers and `layerRef` (D5 slow path) are not implemented**
+   (a scene's `post` key is ignored) (a layer's own `stages` are, §2.1). Deferred until a real scene needs cross-layer sampling.
    When it lands (v1 §3.6): a consuming layer samples an earlier layer's
    slow-path FBO as a `sampler2D`; forward references in z-order are rejected
    at load. v1 collapses *pass order* (produce-before-consume) and *blend

@@ -97,8 +97,15 @@ class Conductor:
         """Fire and forget, with a reference kept so the task isn't collected and `stop` can cancel it."""
         task = asyncio.create_task(coro)
         self._background.add(task)
-        task.add_done_callback(self._background.discard)
+        task.add_done_callback(self._settled)
         return task
+
+    def _settled(self, task: asyncio.Task) -> None:
+        """A spawned task's error would otherwise vanish (an archive, a loop measure, a job cancel): log it."""
+        self._background.discard(task)
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            log.error("background task failed: %r", exc, exc_info=exc)
+            self.events.emit("background_error", error=repr(exc))
 
     def night_started(self) -> float:
         return float(self.store.get("night_started"))
@@ -434,8 +441,9 @@ class Conductor:
             elif blocked == "the gig is closed" or blocked.startswith("the night's budget"):
                 notices.append(blocked)
             elif float(store.get("infra_until", 0.0)) > self.clock.now():
-                red.append({"why": f"Makers are stopped: {blocked}", "until": store.get("infra_until"),
-                            "fix": "Ideas keep their place and the wall replays. Nothing to press."})
+                red.append({"why": f"Makers are stopped: {blocked}", "until": store.get("infra_until"), "resume": True,
+                            "fix": "Ideas keep their place and the wall replays. If Claude works again, resume; "
+                                   "under a real limit the next Maker stops again on its own."})
             elif blocked == "waiting for the hub":
                 red.append({"why": "Makers are stopped: the hub isn't answering.",
                             "fix": "Start the hub: its lamp in the app."})

@@ -9,5 +9,5 @@ CROWD_TOKEN = $$(grep '^CROWD_CONDUCTOR_TOKEN=' ../web/.env.local | cut -d= -f2-
 help:
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
 
-crowd: ## Crowd Conductor for crowd/gigs/$(GIG)/gig.yaml (make crowd GIG=<slug>); Console at http://127.0.0.1:8790
-	cd crowd/conductor && CROWD_WEB_URL=$(CROWD_WEB_URL) CROWD_CONDUCTOR_TOKEN="$(CROWD_TOKEN)" uv run crowd conduct $(GIG)
+crowd: ## Crowd Conductor for crowd/gigs/$(GIG)/gig.yaml (make crowd GIG=<slug>); opens the Console at http://127.0.0.1:8790
+	cd crowd/conductor && CROWD_WEB_URL=$(CROWD_WEB_URL) CROWD_CONDUCTOR_TOKEN="$(CROWD_TOKEN)" uv run crowd conduct $(GIG) --open

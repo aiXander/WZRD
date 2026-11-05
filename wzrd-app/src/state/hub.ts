@@ -98,23 +98,19 @@ export function useHubWire() {
   }, []);
 }
 
-export async function ensureHub() {
-  useHub.getState().setStatus({ ...(useHub.getState().status ?? emptyStatus()), state: 'starting', error: null });
+/** Start the hub if it isn't up (`hubEnsure`) or restart it; the lamp reads "starting" meanwhile. */
+async function bootHub(boot: () => Promise<HubStatus>) {
+  const { setStatus, status } = useHub.getState();
+  setStatus({ ...(status ?? emptyStatus()), state: 'starting', error: null });
   try {
-    useHub.getState().setStatus(await hubEnsure());
+    setStatus(await boot());
   } catch (e) {
-    useHub.getState().setStatus({ ...emptyStatus(), state: 'down', error: String(e) });
+    setStatus({ ...emptyStatus(), state: 'down', error: String(e) });
   }
 }
 
-export async function restartHub() {
-  useHub.getState().setStatus({ ...(useHub.getState().status ?? emptyStatus()), state: 'starting', error: null });
-  try {
-    useHub.getState().setStatus(await hubRestart());
-  } catch (e) {
-    useHub.getState().setStatus({ ...emptyStatus(), state: 'down', error: String(e) });
-  }
-}
+export const ensureHub = () => bootHub(hubEnsure);
+export const restartHub = () => bootHub(hubRestart);
 
 function emptyStatus(): HubStatus {
   return { state: 'down', pid: null, version: null, media_root: '', error: null };

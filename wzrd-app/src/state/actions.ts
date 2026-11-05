@@ -17,6 +17,7 @@
 
 import {
   clearMemory,
+  clipTransport,
   feedParamSet,
   identitySet,
   packInfo,
@@ -28,6 +29,7 @@ import {
   paramList,
   liveSetParam,
   paramOverride,
+  paramSet,
   previewSetSource,
   promote,
   pull,
@@ -39,27 +41,41 @@ import {
   projectDelete,
   projectSaveAs,
   sessionSave,
+  type ClipTransportState,
   type LegName,
+  type ProjectInfo,
 } from '../api/ipc';
 import { demandChannel } from '../api/telemetryDemand';
-import { renameDeckRow, retireDeckRow } from './decks';
+import { addGenerator, renameDeckRow, retireDeckRow } from './decks';
 import { effectLabel } from './effectLibrary';
 import { newestEntryId, recordPin, recordSceneChange, resetHistory, setPinWriter, undo } from './history';
-import { commitDraftMutation, commitSceneMutation, commitSceneNow, commitSceneText, editsTheWall, settleCommits } from './sceneCommit';
+import { commitDraftMutation, commitSceneMutation, commitSceneMutationNow, commitSceneMutationPerFrame, commitSceneNow, commitSceneText, editsTheWall, refreshLiveScene, settleCommits } from './sceneCommit';
 import {
+  PLAIN_CLIP,
   canonical,
   groupTarget,
   isDriver,
   layerTitle,
+  layersAndStages,
   layersOnGroup,
   findLayerOrStage,
+  needsClip,
   parseScene,
   prettify,
   regionName,
+  rowOfLayer,
+  rowOfSelect,
+  selectForTarget,
+  stageAsLayer,
+  targetGroup,
+  targetName,
+  toHex,
   type Layer,
   targetOfSelect,
+  uniqueId,
 } from './scene';
-import { useStore, type AudioFeature, type Masters, type OverrideTable } from './store';
+import { isGeneratorLayer } from './clips';
+import { useStore, type AudioFeature, type EffectInput, type Masters, type OverrideTable } from './store';
 
 // ---------- throttle ----------
 
@@ -92,83 +108,56 @@ export function resetActionState() {
     window.clearTimeout(trailing[k]);
     delete trailing[k];
   }
-  preBlackout = preFlash = preFreeze = null;
+  beforeOff = {};
+  preFlash = null;
   resetHistory();
 }
 
 // ---------- projects (A1) ----------
 
-/** Switch projects: settle in-flight scene edits into the old project, then
- *  re-root the engine. Hydrate follows from the engine coming back (App). */
-export async function openProject(scenePath: string): Promise<boolean> {
+/** A whole-show act (open, save as, delete, restart, restore): settle in-flight
+ *  scene edits into the current show first (`settle`), toast the outcome, true on success. */
+async function showAct<T>(run: () => Promise<T>, ok: (r: T) => string, settle = true): Promise<boolean> {
   const st = useStore.getState();
-  await settleCommits();
+  if (settle) await settleCommits();
   try {
-    const info = await projectOpen(scenePath);
-    st.toast(`Opened ${info.name} · ${info.elapsed_ms ?? '?'} ms`, 'ok');
+    st.toast(ok(await run()), 'ok');
     return true;
   } catch (e) {
     st.toast(String(e), 'bad');
     return false;
   }
 }
+
+const took = (info: ProjectInfo) => `${info.elapsed_ms ?? '?'} ms`;
+
+/** Switch projects: settle in-flight scene edits into the old project, then
+ *  re-root the engine. Hydrate follows from the engine coming back (App). */
+export const openProject = (scenePath: string) =>
+  showAct(() => projectOpen(scenePath), (info) => `Opened ${info.name} · ${took(info)}`);
 
 /** "Save as…" (studio D2): settle the scene, save the session, fork the
  *  show into a sibling folder and open the fork. True on success. */
-export async function saveProjectAs(name: string): Promise<boolean> {
-  const st = useStore.getState();
-  await settleCommits();
-  try {
-    await sessionSave().catch(() => {}); // no engine → the file on disk is current
-    const info = await projectSaveAs(name);
-    st.toast(`Saved as ${info.name} — now editing the copy · ${info.elapsed_ms ?? '?'} ms`, 'ok');
-    return true;
-  } catch (e) {
-    st.toast(String(e), 'bad');
-    return false;
-  }
-}
+export const saveProjectAs = (name: string) =>
+  showAct(
+    async () => {
+      await sessionSave().catch(() => {}); // no engine → the file on disk is current
+      return projectSaveAs(name);
+    },
+    (info) => `Saved as ${info.name} — now editing the copy · ${took(info)}`
+  );
 
 /** Move a closed show's folder to the Trash. True on success. */
-export async function deleteProject(p: { name: string; scene_path: string }): Promise<boolean> {
-  const st = useStore.getState();
-  try {
-    await projectDelete(p.scene_path);
-    st.toast(`Moved ${p.name} to the Trash`, 'ok');
-    return true;
-  } catch (e) {
-    st.toast(String(e), 'bad');
-    return false;
-  }
-}
+export const deleteProject = (p: { name: string; scene_path: string }) =>
+  showAct(() => projectDelete(p.scene_path), () => `Moved ${p.name} to the Trash`, false);
 
 /** Re-boot the engine on the current project — the crash recovery button. */
-export async function restartEngine() {
-  const st = useStore.getState();
-  await settleCommits();
-  try {
-    const info = await engineRestart();
-    st.toast(`Engine restarted · ${info.elapsed_ms ?? '?'} ms`, 'ok');
-  } catch (e) {
-    st.toast(String(e), 'bad');
-  }
-}
+export const restartEngine = () => showAct(engineRestart, (info) => `Engine restarted · ${took(info)}`);
 
 /** Roll the show back to its auto-save snapshot and reboot the engine on it.
  *  In-flight edits settle first, so what gets replaced is kept whole beside it
  *  (`.wzrd/autosave.before-restore.json`). */
-export async function restoreAutosave(): Promise<boolean> {
-  const st = useStore.getState();
-  await settleCommits();
-  try {
-    const info = await autosaveRestore();
-    st.toast(`Restored the auto-save · ${info.elapsed_ms ?? '?'} ms`, 'ok');
-    return true;
-  } catch (e) {
-    st.toast(String(e), 'bad');
-    return false;
-  }
-}
+export const restoreAutosave = () => showAct(autosaveRestore, (info) => `Restored the auto-save · ${took(info)}`);
 
 export function controlLeg(): LegName {
   return useStore.getState().route === 'live' ? 'live' : 'design';
@@ -283,15 +272,6 @@ async function resyncDesign() {
   hydrateOverrides('live');
 }
 
-export async function refreshLiveScene() {
-  try {
-    const l = await sceneGetState('live');
-    if (l?.json) useStore.getState().setLiveSceneJson(l.json);
-  } catch (e) {
-    console.warn('live scene', e);
-  }
-}
-
 export function hydrateOverrides(leg: LegName) {
   paramList(leg)
     .then((r) => useStore.getState().setOverrides(leg, r?.overrides ?? {}))
@@ -319,7 +299,13 @@ export function designDiffers(
   };
   if (strip(designJson) !== strip(liveJson)) return true;
   if (!designOverrides || !liveOverrides) return false;
-  return overridesKey(designOverrides) !== overridesKey(liveOverrides);
+  return overridesDiffer(designOverrides, liveOverrides);
+}
+
+/** The pins half of `designDiffers`, for a caller that memoises the scene half
+ *  (a fader drag changes only the pins). */
+export function overridesDiffer(design: OverrideTable, live: OverrideTable): boolean {
+  return overridesKey(design) !== overridesKey(live);
 }
 
 /** An override table as a comparable string: no-op mixer entries (`@mute` 0,
@@ -352,42 +338,39 @@ export function setMaster(name: keyof Masters, value: number) {
   });
 }
 
-export function setCrossfade(seconds: number) {
+/** An engine-wide master (not per leg): the store at once, the engine throttled. */
+function setEngineMaster(name: 'crossfade' | 'clipFade' | 'clipFadeMode' | 'wallCorrection', value: number) {
   const st = useStore.getState();
-  if (st.masters) st.setMasters({ ...st.masters, crossfade: seconds });
-  throttled('master:crossfade', 25, () => {
-    masterSet('crossfade', seconds).catch(warn('master.set crossfade'));
+  if (st.masters) st.setMasters({ ...st.masters, [name]: value });
+  throttled(`master:${name}`, 25, () => {
+    masterSet(name, value).catch(warn(`master.set ${name}`));
   });
 }
 
+/** The TAKE fade, in seconds. */
+export const setCrossfade = (seconds: number) => setEngineMaster('crossfade', seconds);
 /** The clip-fade master: seconds a layer's clip takes to change (0 = cut). */
-export function setClipFade(seconds: number) {
-  const st = useStore.getState();
-  if (st.masters) st.setMasters({ ...st.masters, clipFade: seconds });
-  throttled('master:clipFade', 25, () => {
-    masterSet('clipFade', seconds).catch(warn('master.set clipFade'));
-  });
-}
+export const setClipFade = (seconds: number) => setEngineMaster('clipFade', seconds);
+export const setClipFadeMode = (mode: number) => setEngineMaster('clipFadeMode', mode);
+/** Wall correction, 0..1: full brightness (0) traded for the wall's true colours (1). */
+export const setWallCorrection = (strength: number) => setEngineMaster('wallCorrection', strength);
 
-export function setClipFadeMode(mode: number) {
-  const st = useStore.getState();
-  if (st.masters) st.setMasters({ ...st.masters, clipFadeMode: mode });
-  masterSet('clipFadeMode', mode).catch(warn('master.set clipFadeMode'));
-}
-
-/** BLACKOUT: brightness to 0 on the live leg, remembering where it was. */
-let preBlackout: number | null = null;
-export function toggleBlackout() {
+/** BLACKOUT (brightness) and FREEZE (speed: stop time): a master to 0, remembering
+ *  where it was; press again to bring it back. */
+let beforeOff: Partial<Record<'brightness' | 'speed', number>> = {};
+function toggleOff(name: 'brightness' | 'speed') {
   const m = useStore.getState().masters?.live;
   if (!m) return;
-  if (m.brightness > 0.001) {
-    preBlackout = m.brightness;
-    setMaster('brightness', 0);
+  if (m[name] > 0.001) {
+    beforeOff[name] = m[name];
+    setMaster(name, 0);
   } else {
-    setMaster('brightness', preBlackout ?? 1);
-    preBlackout = null;
+    setMaster(name, beforeOff[name] ?? 1);
+    delete beforeOff[name];
   }
 }
+export const toggleBlackout = () => toggleOff('brightness');
+export const toggleFreeze = () => toggleOff('speed');
 
 /** FLASH (momentary): master to full-blast while held. */
 let preFlash: number | null = null;
@@ -400,20 +383,6 @@ export function flash(on: boolean) {
   } else if (!on && preFlash != null) {
     setMaster('brightness', preFlash);
     preFlash = null;
-  }
-}
-
-/** FREEZE: stop time (speed master 0) — press again to thaw. */
-let preFreeze: number | null = null;
-export function toggleFreeze() {
-  const m = useStore.getState().masters?.live;
-  if (!m) return;
-  if (m.speed > 0.0001) {
-    preFreeze = m.speed;
-    setMaster('speed', 0);
-  } else {
-    setMaster('speed', preFreeze ?? 1);
-    preFreeze = null;
   }
 }
 
@@ -442,6 +411,14 @@ function writePin(layer: string, param: string, value: number | null, leg: LegNa
   useStore.getState().patchOverride(leg, layer, param, value);
   throttled(`pin:${leg}:${layer}:${param}`, 25, () => {
     paramOverride(layer, param, value, leg).catch(warn('param.set override'));
+  });
+}
+
+/** A shared knob (a `ui.slider` driver: one value every layer bound to it reads)
+ *  on a leg. Not scene content and not a layer pin: the engine keeps it per leg. */
+export function setSharedKnob(name: string, value: number, leg = controlLeg()) {
+  throttled(`knob:${leg}:${name}`, 25, () => {
+    paramSet(name, value, leg).catch(warn('param.set knob'));
   });
 }
 
@@ -508,11 +485,56 @@ export function clearLayerMemory(layer: string) {
   clearMemory(layer, controlLeg()).catch((e) => useStore.getState().toast(`Clear memory: ${e}`, 'bad'));
 }
 
+/** A layer's clip transport on one leg (`clip.transport`): runtime like the memory
+ *  wipe above, the engine holds the pause and the scene never does. Writes go out
+ *  one at a time, in order, per layer + leg; queued seeks collapse into the newest.
+ *  `onState` gets the engine's answer to each write that went out. */
+type ClipOp = { pause?: boolean; seek?: number; onState?: (s: ClipTransportState) => void };
+const clipQueues = new Map<string, ClipOp[]>();
+
+/** A transport write is still going out for this layer + leg: a position poll
+ *  would show a cursor from before it. */
+export const clipTransportBusy = (layer: string, leg: LegName) => clipQueues.has(`${leg}\0${layer}`);
+
+export function clipPause(layer: string, leg: LegName, paused: boolean, onState?: ClipOp['onState']) {
+  sendClipOp(layer, leg, { pause: paused, onState });
+}
+
+/** Seek to `seconds`; `pause` also pauses (or plays) in the same write. */
+export function clipSeek(layer: string, leg: LegName, seconds: number, opts: { pause?: boolean; onState?: ClipOp['onState'] } = {}) {
+  sendClipOp(layer, leg, { seek: seconds, ...opts });
+}
+
+function sendClipOp(layer: string, leg: LegName, op: ClipOp) {
+  const key = `${leg}\0${layer}`;
+  const queued = clipQueues.get(key);
+  if (queued) {
+    const last = queued.at(-1);
+    if (op.pause == null && op.seek != null && last && last.pause == null && last.seek != null) Object.assign(last, op);
+    else queued.push(op);
+    return;
+  }
+  const queue = [op];
+  clipQueues.set(key, queue);
+  void (async () => {
+    while (queue.length) {
+      const { onState, ...write } = queue.shift()!;
+      try {
+        onState?.(await clipTransport(layer, leg, write));
+      } catch {
+        /* the poll reports a clip that went away */
+      }
+    }
+    clipQueues.delete(key);
+  })();
+}
+
 // ---------- structure (design scene edits) ----------
 
-/** One layer's scene edit; `draftOnly` when its wall half went another way. */
+/** One layer's dial edit; `draftOnly` when its wall half went another way. A
+ *  drag moves these on every pointer event: at most one write per frame. */
 function mutateLayer(id: string, fn: (b: Layer) => Layer | void, draftOnly = false) {
-  (draftOnly ? commitDraftMutation : commitSceneMutation)((scene) => {
+  (draftOnly ? commitDraftMutation : commitSceneMutationPerFrame)((scene) => {
     const i = (scene.layers ?? []).findIndex((b: Layer) => b.id === id);
     if (i >= 0) {
       scene.layers[i] = fn(scene.layers[i]) ?? scene.layers[i];
@@ -529,6 +551,226 @@ export function setSceneParam(layer: string, param: string, value: any) {
   mutateLayer(layer, (b) => {
     b.params = { ...(b.params ?? {}), [param]: value };
   });
+}
+
+// ---------- layer edits (Design: a row's +, an effect card, the inspector header) ----------
+
+const draftLayers = (): Layer[] => parseScene(useStore.getState().sceneJson)?.layers ?? [];
+
+/** Scene params for an effect's inputs, keeping values `prev` already has. */
+function defaultsFor(inputs: EffectInput[], prev: Record<string, any> = {}): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const i of inputs) {
+    if (prev[i.name] !== undefined) out[i.name] = prev[i.name];
+    // An `image` input has no default: a clip arrives from the clip grid.
+    else if (i.type === 'image') continue;
+    else if (i.type === 'color') out[i.name] = toHex(i.default);
+    else out[i.name] = Number(i.default) || 0;
+  }
+  return out;
+}
+
+/** `params` minus the dials still at `inputs`' defaults: only what the operator
+ *  moved carries over an effect switch; the rest starts at the new effect's defaults. */
+function movedDials(params: Record<string, any>, inputs: EffectInput[]): Record<string, any> {
+  const out = { ...params };
+  for (const i of inputs) {
+    const v = params[i.name];
+    const untouched =
+      i.type === 'color'
+        ? (typeof v === 'string' || Array.isArray(v)) && toHex(v) === toHex(i.default)
+        // Tolerance: the engine reports defaults as f32 (0.82 → 0.81999…).
+        : typeof v === 'number' && Math.abs(v - (Number(i.default) || 0)) < 1e-4;
+    if (untouched) delete out[i.name];
+  }
+  return out;
+}
+
+/** The effect a new layer starts with: the first user effect by name, else `tint`. */
+function defaultEffect(): string {
+  const { catalog } = useStore.getState();
+  const users = Object.entries(catalog).filter(([, e]) => e.kind === 'user').map(([n]) => n);
+  return users.sort()[0] ?? 'tint';
+}
+
+/** Aim the room at layer `id` on `target` (a region or `group:<id>`). */
+function selectLayerOn(target: string, id: string) {
+  const st = useStore.getState();
+  const group = targetGroup(target);
+  st.setSelectedLayerId(id);
+  st.setSelectedRegionId(group != null ? null : target);
+  st.setSelectedGroupId(group);
+  st.setRegionSet([]);
+}
+
+/** A new layer on a region or a group, selected. A group row means the group as one
+ *  surface, the only way its clips can play (the inspector's Members switch
+ *  lights them separately instead). */
+export function createLayer(target: string, effect: string = defaultEffect()) {
+  const { pack, catalog } = useStore.getState();
+  const id = uniqueId(targetName(pack, target), new Set(draftLayers().map((b) => b.id)));
+  commitSceneMutation((s) => {
+    s.layers = [
+      ...(s.layers ?? []),
+      {
+        id,
+        select: selectForTarget(target),
+        effect,
+        params: defaultsFor(catalog[effect]?.inputs ?? []),
+      },
+    ];
+    return s;
+  });
+  selectLayerOn(target, id);
+}
+
+/** An effect card dropped on a deck row: what clicking the row, then the card,
+ *  does. Except that the card already there stays on (a click would toggle it off).
+ *  A generator card files a slot, like a clip dropped there: it doesn't start. */
+export function dropEffectOnRow(target: string, effect: string, at?: number) {
+  const { catalog, pack, selectedLayerId } = useStore.getState();
+  if (!needsClip(catalog[effect])) return void addGenerator(effect, target, at);
+  const on = draftLayers().filter((b) => rowOfLayer(b, pack) === target);
+  const layer = on.find((b) => b.id === selectedLayerId) ?? on[0];
+  if (!layer) return createLayer(target, effect);
+  selectLayerOn(target, layer.effect !== effect ? switchLayerEffect(layer.id, effect) : layer.id);
+}
+
+/** Put another effect on a layer: what the operator moved carries over, the rest
+ *  starts at the new effect's defaults. Returns the layer now showing it: a playing
+ *  generator takes a clip effect as a new layer that reads it, and turning that effect
+ *  off gives the generator back its own. */
+export function switchLayerEffect(id: string, name: string): string {
+  const { catalog } = useStore.getState();
+  let shown = id;
+  commitSceneMutationNow((s) => {
+    const i = (s.layers ?? []).findIndex((x: Layer) => x.id === id);
+    const b: Layer | undefined = s.layers?.[i];
+    if (!b) return s;
+    const reads = (catalog[name]?.inputs ?? []).some((input) => input.type === 'image' && input.default == null);
+    if (isGeneratorLayer(b.id) && reads && name !== PLAIN_CLIP) {
+      const { select, ...stage } = b;
+      const taken = new Set<string>(layersAndStages(s.layers).map((x) => x.id));
+      shown = uniqueId(`fx_${rowOfSelect(select) ?? b.id}`, taken);
+      s.layers[i] = { id: shown, select, stages: [stage], effect: name, params: defaultsFor(catalog[name]?.inputs ?? [], {}) };
+      return s;
+    }
+    if (b.stages?.length && (!reads || name === PLAIN_CLIP)) {
+      const freed: Layer[] = b.stages.map((st) => stageAsLayer(b, st));
+      delete b.stages;
+      if (name === PLAIN_CLIP) {
+        s.layers.splice(i, 1, ...freed);
+        shown = freed[freed.length - 1].id;
+        return s;
+      }
+      s.layers.splice(i, 0, ...freed);
+    }
+    const was = b.params ?? {};
+    const kept = name === PLAIN_CLIP ? was : movedDials(was, catalog[b.effect]?.inputs ?? []);
+    const inputs = catalog[name]?.inputs ?? [];
+    // An effect that reads the surface by itself isn't a clip player: a clip kept
+    // from the old effect would replace its photo.
+    if (inputs.some((i) => i.type === 'image' && i.default != null)) delete kept.image;
+    b.effect = name;
+    b.params = defaultsFor(inputs, kept);
+    // Drop params the new effect doesn't declare — the engine rejects them.
+    const declared = new Set(inputs.map((i) => i.name));
+    for (const k of Object.keys(b.params)) if (!declared.has(k)) delete b.params[k];
+    return s;
+  });
+  return shown;
+}
+
+/** One layer's scene edit (the layer itself, not a stage). */
+function editLayer(id: string, fn: (b: Layer) => void) {
+  commitSceneMutation((s) => {
+    const i = (s.layers ?? []).findIndex((b: Layer) => b.id === id);
+    if (i >= 0) fn(s.layers[i]);
+    return s;
+  });
+}
+
+/** What a layer lights: a region, a group or all of them. How members light
+ *  carries over, except onto a single region. */
+export function setLayerTarget(id: string, kind: 'region' | 'group' | 'all', value?: string) {
+  const { pack } = useStore.getState();
+  const groups = pack?.groups.map((g) => g.id) ?? [];
+  const ids = pack?.regions.map((r) => r.id) ?? [];
+  editLayer(id, (b) => {
+    const sel = b.select ?? {};
+    const next: any =
+      kind === 'all' ? { all: true } : kind === 'region' ? { region: value ?? ids[0] ?? '' } : { group: value ?? sel.group ?? groups[0] ?? '' };
+    if (kind !== 'region') {
+      if (sel.pick) next.pick = sel.pick;
+      if (sel.merge) next.merge = true;
+    }
+    b.select = next;
+  });
+  // The layer moved: an earlier region or group pick no longer describes it.
+  const st = useStore.getState();
+  st.setSelectedRegionId(null);
+  st.setSelectedGroupId(null);
+}
+
+export type MembersMode = 'each' | 'merge' | 'random_each' | 'random_static';
+
+/** How a group layer lights its members. `merge` and `pick` exclude each other
+ *  (the engine errors on both). */
+export function setLayerMembers(id: string, mode: MembersMode) {
+  editLayer(id, (b) => {
+    const { merge: _merge, pick: _pick, ...s } = b.select;
+    if (mode === 'merge') s.merge = true;
+    else if (mode === 'random_each') s.pick = { mode, rate: { driver: 'clock.bars', n: 4 } };
+    else if (mode === 'random_static') s.pick = { mode };
+    b.select = s;
+  });
+}
+
+/** Rename a layer: its id, so everything keyed by the id moves with it. Its draft
+ *  pins (opacity, mute, solo, dials) follow in the same undo step; the wall keeps
+ *  the old id and its own pins until TAKE, which adopts the draft's. A generator's
+ *  layer is named by its deck slot and stays put. */
+export function renameLayer(id: string, name: string) {
+  const st = useStore.getState();
+  if (isGeneratorLayer(id)) {
+    st.toast('A generator’s layer is named by its deck slot', 'info');
+    return;
+  }
+  // Stages share the layer ids: a clash with one is an engine error.
+  const taken = new Set(layersAndStages(draftLayers()).map((b) => b.id));
+  taken.delete(id);
+  const next = uniqueId(name, taken);
+  if (next === id) return;
+  editLayer(id, (b) => {
+    b.id = next;
+  });
+  for (const [param, value] of Object.entries(st.overrides.design[id] ?? {})) {
+    pin(next, param, value, 'design');
+    pin(id, param, null, 'design');
+  }
+  st.setSelectedLayerId(next);
+}
+
+/** A copy of the layer right after it, selected; its stages get fresh ids. */
+export function duplicateLayer(id: string) {
+  const layers = draftLayers();
+  const layer = layers.find((b) => b.id === id);
+  if (!layer) return;
+  const copyId = uniqueId(id + '_copy', new Set(layers.map((b) => b.id)));
+  commitSceneMutation((s) => {
+    const i = s.layers.findIndex((b: Layer) => b.id === id);
+    const taken = new Set<string>(layersAndStages(s.layers).map((x) => x.id));
+    const copy: Layer = { ...structuredClone(s.layers[i]), id: copyId };
+    if (copy.stages)
+      copy.stages = copy.stages.map((st) => {
+        const stageId = uniqueId(`${st.id}_copy`, taken);
+        taken.add(stageId);
+        return { ...st, id: stageId };
+      });
+    s.layers.splice(i + 1, 0, copy);
+    return s;
+  });
+  useStore.getState().setSelectedLayerId(copyId);
 }
 
 /** Clear every selection (layer, region, group, ⇧-click set) — Esc in
@@ -940,7 +1182,8 @@ export function setModTarget(layer: string, param: string, target: string) {
   patchMod(layer, param, (prev) => ({ ...prev, target }));
 }
 
-const legSceneJson = (leg: LegName) => {
+/** One leg's scene text as the store mirrors it (the wall's, before its first read, is the draft's). */
+export const legSceneJson = (leg: LegName) => {
   const st = useStore.getState();
   return leg === 'live' ? st.liveSceneJson || st.sceneJson : st.sceneJson;
 };

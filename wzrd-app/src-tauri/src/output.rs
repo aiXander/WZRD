@@ -169,22 +169,16 @@ pub fn set_target(app: &AppHandle, target: &str, display: Option<&str>) -> Resul
     let out = app.state::<Output>();
     let windows = app.state::<AppState>().windows.clone();
     let window = windows.output_window();
-    match target {
+    let (next, on) = match target {
         "off" => {
             window.hide().map_err(|e| e.to_string())?;
-            let mut s = out.state.lock().expect("output lock");
-            s.target = Target::Off;
-            s.display = None;
-            s.lost = None;
+            (Target::Off, None)
         }
         "window" => {
             let (cw, ch) = windows.canvas_size();
             let near = displays(app).into_iter().find(|d| d.operator);
             place_window(window, cw, ch, near.as_ref())?;
-            let mut s = out.state.lock().expect("output lock");
-            s.target = Target::Window;
-            s.display = None;
-            s.lost = None;
+            (Target::Window, None)
         }
         "display" => {
             let name = display.ok_or("output_set: target \"display\" needs a display name")?;
@@ -193,13 +187,18 @@ pub fn set_target(app: &AppHandle, target: &str, display: Option<&str>) -> Resul
                 .find(|d| d.name == name)
                 .ok_or_else(|| format!("no display named {name:?} is attached"))?;
             place_fullscreen(window, &d)?;
-            let mut s = out.state.lock().expect("output lock");
-            s.target = Target::Display;
-            s.display = Some(d.name.clone());
-            s.last_display = Some(d.name.clone());
-            s.lost = None;
+            (Target::Display, Some(d.name))
         }
         other => return Err(format!("output_set: unknown target {other:?} (off | window | display)")),
+    };
+    {
+        let mut s = out.state.lock().expect("output lock");
+        s.target = next;
+        if on.is_some() {
+            s.last_display.clone_from(&on);
+        }
+        s.display = on;
+        s.lost = None;
     }
     apply_side_effects(app);
     persist(app);
@@ -335,6 +334,17 @@ pub fn apply_env(app: &AppHandle) {
     }
 }
 
+/// `displays`, from a thread that isn't the main one (it reads window state).
+fn displays_from_any_thread(app: &AppHandle) -> Result<Vec<DisplayInfo>, String> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let a = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(displays(&a));
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())
+}
+
 /// Re-list displays every 2 s: tell the webview when the set changes, and
 /// turn a live output off when its display vanishes.
 pub fn spawn_watcher(app: AppHandle) {
@@ -349,12 +359,8 @@ pub fn spawn_watcher(app: AppHandle) {
             let mut last = Vec::new();
             loop {
                 thread::sleep(Duration::from_secs(2));
-                let (tx, rx) = crossbeam_channel::bounded(1);
-                let a = app.clone();
-                if app.run_on_main_thread(move || { let _ = tx.send(displays(&a)); }).is_err() {
-                    break;
-                }
-                let Ok(list) = rx.recv_timeout(Duration::from_secs(5)) else { continue };
+                // Fails only while the app is quitting, or the main thread is busy.
+                let Ok(list) = displays_from_any_thread(&app) else { continue };
                 let k = key(&list);
                 if k == last {
                     continue;
@@ -380,11 +386,7 @@ pub fn spawn_watcher(app: AppHandle) {
 /// Flash each display's number + name on it for ~2.5 s, so "Display 2" maps
 /// to a physical screen before you send light to it.
 pub async fn identify(app: AppHandle) -> Result<(), String> {
-    let (tx, rx) = crossbeam_channel::bounded(1);
-    let a = app.clone();
-    app.run_on_main_thread(move || { let _ = tx.send(displays(&a)); })
-        .map_err(|e| e.to_string())?;
-    let list = rx.recv_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    let list = displays_from_any_thread(&app)?;
     let mut opened = Vec::new();
     for d in list {
         let (w, h) = (420.0, 240.0);
@@ -541,6 +543,13 @@ mod mac {
     const ABOVE_MENU_BAR: isize = 25;
     const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
     const STATIONARY: usize = 1 << 4;
+    /// `NSWindowCollectionBehaviorFullScreenNone`: the green button zooms
+    /// instead of entering native fullscreen. Native fullscreen claims a
+    /// Space, and with "Displays have separate Spaces" off (one Space
+    /// spanning every display) macOS blanks every *other* display — the
+    /// operator's laptop goes black while the projector plays. The display
+    /// target (a borderless window covering the screen) is the fullscreen.
+    const FULL_SCREEN_NONE: usize = 1 << 9;
 
     pub fn displays() -> Vec<DisplayInfo> {
         let mut ids = [0u32; 16];
@@ -656,7 +665,7 @@ mod mac {
         let ns = ns.cast::<AnyObject>();
         unsafe {
             let level: isize = if on { ABOVE_MENU_BAR } else { 0 };
-            let behavior: usize = if on { CAN_JOIN_ALL_SPACES | STATIONARY } else { 0 };
+            let behavior: usize = FULL_SCREEN_NONE | if on { CAN_JOIN_ALL_SPACES | STATIONARY } else { 0 };
             let _: () = msg_send![ns, setLevel: level];
             let _: () = msg_send![ns, setCollectionBehavior: behavior];
         }

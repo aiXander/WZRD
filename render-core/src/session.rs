@@ -42,6 +42,8 @@ pub struct SessionFile {
     /// `None` = never set, boot at its defaults.
     pub clip_fade: Option<f32>,
     pub clip_fade_mode: Option<u32>,
+    /// The Wall correction master (0..1). `None` = never set: off.
+    pub wall_correction: Option<f32>,
     /// `ui.slider` values by slider name (the SliderBank snapshot).
     pub params: BTreeMap<String, f32>,
     /// §5.5 per-layer scalar overrides: layer id → param name → value.
@@ -61,6 +63,7 @@ impl Default for SessionFile {
             crossfade: None,
             clip_fade: None,
             clip_fade_mode: None,
+            wall_correction: None,
             params: BTreeMap::new(),
             overrides: BTreeMap::new(),
             cost_thresholds: None,
@@ -101,10 +104,20 @@ pub fn load(path: &Path) -> Result<Option<SessionFile>> {
 /// mid-write can't leave a torn file — the previous snapshot survives.
 pub fn save(path: &Path, file: &SessionFile) -> Result<()> {
     let raw = serde_json::to_vec_pretty(file).context("serializing session")?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, &raw).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path)
-        .with_context(|| format!("renaming into {}", path.display()))?;
+    write_atomic(path, &raw)
+}
+
+/// Write `bytes` to `path` through a sibling temp file + rename, creating the
+/// parent directory, so a reader (or a power blink) never sees a torn file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("renaming into {}", path.display()))?;
     Ok(())
 }
 

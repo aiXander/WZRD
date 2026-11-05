@@ -76,6 +76,39 @@ export function Slider({
   );
 }
 
+/** A checkbox with a bold label and a line saying what it does. */
+export function Check({
+  label,
+  hint,
+  checked,
+  onChange,
+  disabled,
+  className = '',
+}: {
+  label: React.ReactNode;
+  hint: React.ReactNode;
+  checked: boolean;
+  onChange: (on: boolean) => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <label className={'flex items-start gap-2 cursor-pointer ' + className}>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+        className="mt-[2px] accent-[rgb(var(--deck))]"
+      />
+      <span className="text-[11px] leading-snug">
+        <span className="block font-medium">{label}</span>
+        <span className="block text-fg3">{hint}</span>
+      </span>
+    </label>
+  );
+}
+
 /** A step's body: what you judge left, what you change right. With `retry` the
  *  right panel is the step's "Tweak & retry" panel, the button pinned at its bottom. */
 export function StepBody({

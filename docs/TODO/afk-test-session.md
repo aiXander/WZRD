@@ -79,6 +79,8 @@ point is one sitting.
 | B16 | shader memory Phase 4 | ≈ 12 min | `reactionDiffusion`, `orbiters`, `stoneCells` hold 60 fps under the flash cap; a bake landing and an `effect()` edit's re-bake never blink the output; Clear / TAKE keep or restart their state |
 | B17 | surface-map trio | ≈ 6 min | the map picker's thumbnails load in the real Tauri webview; riding `map_amount` 0→1 on seven layers holds 60 fps on the output window with no flash |
 | B18 | ISF shader ports | ≈ 15 min | the 11 ported effects hold 60 fps on the real output and stay under the flash cap; `noiseResolve`'s kick ring stays partial on real decaying onsets |
+| B19 | `surfaceFluid` | ≈ 6 min | the kick-blown wall fluid holds 60 fps on the real output with real kicks, and stays under the flash cap |
+| B20 | Wall correction master | ≈ 6 min | the Masters panel's Wall fader fits the bank, moves the Design room's wall preview and the output window live, never touches the alignment patterns, and is back after a show switch |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -372,6 +374,46 @@ Then, with music playing into the audio server: `render-core --scene` on a scrat
 **Results:** _(filled by the runner)_
 
 **After the run:** record the numbers in the effects' rows in effects-library.md; a fail on fps → cut that effect's default cost dials; a whole-region scramble → shorten `noiseResolve`'s ring wake; delete this block and its row.
+
+### B19 — `surfaceFluid`: fps + flash under real kicks
+
+**Owner:** `surfaceFluid` ([effects-library.md](../reference/effects-library.md) "Surface"). **Duration:** ≈ 6 min.
+
+**Why here:** measured windowless only (`render-core --still` on `fey`: ≈ 0.8 ms memory + 1.2–2.1 ms draw, full canvas: green), and with `trigger` Beat because `--still` pins onsets at 8 Hz. Not reached: the probe band, frame pacing on a real swapchain, and whether the kick's brightness swing (~1.56× mean in the stills at `background` 0.3) stays under the flash cap with real onsets.
+
+**Preconditions:** `projects/fey`, a release build of `render-core`, the audio server (`cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server`) playing music with a clear kick at ~125 bpm.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    uv run python scripts/fx_gate.py probe --bench projects/fey surfaceFluid
+
+Then `render-core --scene` on a scratch copy of `fey` whose only layer is `{"id": "fluid", "select": {"all": true, "merge": true}, "effect": "surfaceFluid", "params": {}}` (`--effects library/effects`), record the window at 60 fps for 10 s into `test_results/fx_gate_fluid/surfaceFluid_kick.mp4`.
+
+**Pass criteria:** the probe band is green or yellow; the recording's `wzrd.check_frames` flashes/s ≤ 2.5; the contact sheet shows the wall resting dim and lifting softly on each kick, not strobing.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** put the band and fps in `surfaceFluid`'s paragraph in effects-library.md; flashes over the cap → raise the default `background`; delete this block and its row.
+
+### B20 — Wall correction master: the Wall fader in the real shell
+
+**Owner:** v1 wall compensation ([wall-model.md](../reference/wall-model.md) "The inverse: Wall correction"). **Duration:** ≈ 6 min.
+
+**Why here:** the engine, `--still` and `--simulate` are tested windowless (`test.py wall_model`), and the perf gate measured the projector pass; not reached: the six-fader Masters bank in the real webview, the native preview and the output window reacting live, and the restore on a show switch.
+
+**Preconditions:** a project with a lit photo (`projects/fey`), `pnpm install` done, a release build.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    cd wzrd-app && WZRD_OUTPUT=window WZRD_SCENE=../projects/fey/scene.json pnpm tauri dev
+
+In the Design room, open the Masters tab (side panel), surface slider on the wall model. Screenshot the app and the output window (`screencapture -l<window id>`, ids from `scripts/fx_gate.py`'s `winbounds_bin`) with Wall at 0 %, then drag Wall to 100 % and screenshot again. Turn on the grid test pattern in Align at 100 % and screenshot. Switch to another project and back (project switcher), open Masters.
+
+**Pass criteria:** the six faders (Master, Sat, Speed, Audio, Clip, Wall) line up with no clipped labels; at 100 % the pale stone is visibly dimmer and coloured patches more neutral on both the native preview and the output window, black stays black; the grid pattern is identical at 0 % and 100 %; after the switch back Wall reads 100 % and `projects/fey/session.json` holds `"wallCorrection": 1.0`.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a layout problem → fix `components/MastersPanel.tsx`; set Wall back to 0 % on `fey`; delete this block and its row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

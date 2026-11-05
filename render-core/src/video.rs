@@ -759,6 +759,25 @@ pub fn decode_frame(info: &ClipInfo, frame: &[u8], out: &mut Vec<u8>) -> Result<
     decode_hap(frame, out)
 }
 
+/// Read frame `index` of `info`'s clip from `file` and [`decode_frame`] it.
+/// `raw` takes the packet; both buffers are reused frame to frame.
+pub fn read_frame(info: &ClipInfo, file: &File, index: u32, raw: &mut Vec<u8>, blocks: &mut Vec<u8>) -> Result<BlockFormat> {
+    let s = info.samples[index as usize];
+    raw.resize(s.size as usize, 0);
+    read_at(file, s.offset, raw)?;
+    decode_frame(info, raw, blocks)
+}
+
+/// A decoded frame fits the clip it came from: the track's format, and the
+/// bytes its size stores. A file that lies about either fails by name.
+fn check_decoded(got: BlockFormat, format: BlockFormat, bytes: usize, layout: Layout) -> Result<()> {
+    let expected = layout.source_bytes();
+    if got != format || bytes != expected {
+        bail!("decodes to {got:?} / {bytes} bytes, the track declares {format:?} / {expected}");
+    }
+    Ok(())
+}
+
 fn decode_hap(frame: &[u8], out: &mut Vec<u8>) -> Result<BlockFormat> {
     let (start, size, kind) = section(frame)?;
     let payload = &frame[start..start + size];
@@ -769,22 +788,15 @@ fn decode_hap(frame: &[u8], out: &mut Vec<u8>) -> Result<BlockFormat> {
             out.clear();
             out.extend_from_slice(payload);
         }
-        0xB => snappy_into(payload, out, 0)?,
+        0xB => {
+            let n = snap::raw::decompress_len(payload).context("snappy header")?;
+            out.resize(n, 0);
+            snap::raw::Decoder::new().decompress(payload, out).context("snappy decompress")?;
+        }
         0xC => decode_chunked(payload, out)?,
         c => bail!("unsupported HAP compressor 0x{c:X}"),
     }
     Ok(format)
-}
-
-/// Snappy-decompress `src`, appending at `out[at..]` (resizing `out`).
-fn snappy_into(src: &[u8], out: &mut Vec<u8>, at: usize) -> Result<()> {
-    let n = snap::raw::decompress_len(src).context("snappy header")?;
-    out.resize(at + n, 0);
-    snap::raw::Decoder::new()
-        .decompress(src, &mut out[at..])
-        .context("snappy decompress")?;
-    out.truncate(at + n);
-    Ok(())
 }
 
 /// The "complex" HAP layout: a decode-instructions container (chunk
@@ -831,31 +843,38 @@ fn decode_chunked(payload: &[u8], out: &mut Vec<u8>) -> Result<()> {
             sizes.len()
         );
     }
+    if offsets.as_ref().is_some_and(|o| o.len() != sizes.len()) {
+        bail!("HAP chunked frame: an offset table that doesn't match its {} chunks", sizes.len());
+    }
+    // Each chunk's bytes: at its offset when the frame has a table, else right
+    // after the previous chunk.
+    let (sizes, offsets) = (&sizes, &offsets);
+    let chunks = || {
+        let mut cursor = 0usize;
+        (0..sizes.len()).map(move |i| {
+            let off = offsets.as_ref().map_or(cursor, |o| o[i]);
+            cursor = off + sizes[i];
+            data.get(off..cursor).ok_or_else(|| anyhow!("HAP chunk {i} overruns the frame"))
+        })
+    };
     // Size `out` once for the whole frame, then decompress every chunk in
     // place: `out` keeps the previous frame's length, so a same-size frame
     // resizes for free — clearing and growing it chunk by chunk would
     // zero-fill the whole frame before each decode.
-    let chunk = |i: usize, cursor: usize| -> Result<&[u8]> {
-        let off = offsets.as_ref().map_or(cursor, |o| o[i]);
-        data.get(off..off + sizes[i])
-            .ok_or_else(|| anyhow!("HAP chunk {i} overruns the frame"))
-    };
     let mut total = 0usize;
-    let mut cursor = 0usize;
-    for (i, &comp) in compressors.iter().enumerate() {
-        let c = chunk(i, cursor)?;
+    for (c, &comp) in chunks().zip(compressors) {
+        let c = c?;
         total += match comp {
             0x0A => c.len(),
             0x0B => snap::raw::decompress_len(c).context("snappy header")?,
             c => bail!("unsupported HAP chunk compressor 0x{c:02X}"),
         };
-        cursor = offsets.as_ref().map_or(cursor, |o| o[i]) + sizes[i];
     }
     out.resize(total, 0);
-    let (mut at, mut cursor) = (0usize, 0usize);
+    let mut at = 0usize;
     let mut snappy = snap::raw::Decoder::new();
-    for (i, &comp) in compressors.iter().enumerate() {
-        let c = chunk(i, cursor)?;
+    for (c, &comp) in chunks().zip(compressors) {
+        let c = c?;
         let n = match comp {
             0x0A => {
                 out[at..at + c.len()].copy_from_slice(c);
@@ -869,7 +888,6 @@ fn decode_chunked(payload: &[u8], out: &mut Vec<u8>) -> Result<()> {
             }
         };
         at += n;
-        cursor = offsets.as_ref().map_or(cursor, |o| o[i]) + sizes[i];
     }
     out.truncate(at);
     Ok(())
@@ -1000,25 +1018,10 @@ fn open_clip(gpu: OpenGpu<'_>, path: &Path, playhead_sec: f64, window: ClipWindo
     // of playing black forever, and the texture starts on the right frame —
     // no black first frame, no flash of frame 0 before the decoder lands.
     let start = info.frame_at(window.map(playhead_sec, info.duration_sec()));
-    let first = info.samples[start as usize];
-    let mut raw = vec![0u8; first.size as usize];
-    read_at(&file, first.offset, &mut raw)
-        .with_context(|| format!("reading frame {start} of {}", path.display()))?;
-    let mut blocks = Vec::new();
-    let got = decode_frame(&info, &raw, &mut blocks)
-        .with_context(|| format!("decoding frame {start} of {}", path.display()))?;
-    if got != format {
-        bail!("frame {start} is {got:?} but the track declares {format:?}");
-    }
-    if blocks.len() != layout.source_bytes() {
-        bail!(
-            "frame {start} decodes to {} bytes, expected {} for {}×{} {format:?}",
-            blocks.len(),
-            layout.source_bytes(),
-            info.width,
-            info.height
-        );
-    }
+    let (mut raw, mut blocks) = (Vec::new(), Vec::new());
+    read_frame(&info, &file, start, &mut raw, &mut blocks)
+        .and_then(|got| check_decoded(got, format, blocks.len(), layout))
+        .with_context(|| format!("frame {start} of {}", path.display()))?;
 
     let label = path
         .file_name()
@@ -1464,18 +1467,8 @@ impl Decoder {
     }
 
     fn decode_into(&mut self, frame: u32, slot: usize) -> Result<()> {
-        let s = self.info.samples[frame as usize];
-        self.raw.resize(s.size as usize, 0);
-        read_at(&self.file, s.offset, &mut self.raw)?;
-        let got = decode_frame(&self.info, &self.raw, &mut self.blocks)?;
-        let expected = self.layout.source_bytes();
-        if got != self.format || self.blocks.len() != expected {
-            bail!(
-                "decodes to {got:?} / {} bytes, clip is {:?} / {expected}",
-                self.blocks.len(),
-                self.format
-            );
-        }
+        let got = read_frame(&self.info, &self.file, frame, &mut self.raw, &mut self.blocks)?;
+        check_decoded(got, self.format, self.blocks.len(), self.layout)?;
         let buf = &self.slots[slot];
         write_slot(buf, &self.blocks, self.layout);
         buf.unmap();
@@ -1509,12 +1502,9 @@ mod tests {
             assert_eq!(info.samples.len(), 8, "{name}");
             assert!((info.duration_sec() - 2.0).abs() < 1e-6, "{name}");
             assert!((info.fps() - 4.0).abs() < 1e-6, "{name}");
-            let mut blocks = Vec::new();
-            for s in &info.samples {
-                let mut raw = vec![0u8; s.size as usize];
-                f.seek(SeekFrom::Start(s.offset)).unwrap();
-                f.read_exact(&mut raw).unwrap();
-                let got = decode_frame(&info, &raw, &mut blocks).unwrap();
+            let (mut raw, mut blocks) = (Vec::new(), Vec::new());
+            for i in 0..info.samples.len() as u32 {
+                let got = read_frame(&info, &f, i, &mut raw, &mut blocks).unwrap();
                 assert_eq!(got, format, "{name}");
                 assert_eq!(blocks.len(), (16 * 8 * format.block_bytes()) as usize, "{name}");
             }
@@ -1526,20 +1516,41 @@ mod tests {
         let decode_all = |name: &str| {
             let mut f = File::open(fixture(name)).unwrap();
             let info = read_clip_info(&mut f).unwrap();
-            let mut out = Vec::new();
-            for s in &info.samples {
-                let mut raw = vec![0u8; s.size as usize];
-                f.seek(SeekFrom::Start(s.offset)).unwrap();
-                f.read_exact(&mut raw).unwrap();
-                let mut blocks = Vec::new();
-                decode_frame(&info, &raw, &mut blocks).unwrap();
-                out.extend(blocks);
+            let (mut out, mut raw, mut blocks) = (Vec::new(), Vec::new(), Vec::new());
+            for i in 0..info.samples.len() as u32 {
+                read_frame(&info, &f, i, &mut raw, &mut blocks).unwrap();
+                out.extend_from_slice(&blocks);
             }
             out
         };
         let plain = decode_all("hap.mov");
         assert_eq!(plain, decode_all("hap_chunks.mov"));
         assert_eq!(plain, decode_all("hap_raw.mov"));
+    }
+
+    /// A chunked frame whose offset table is shorter than its chunk table is a
+    /// corrupt file: an error, not a panic on whichever thread opened it.
+    #[test]
+    fn a_short_chunk_offset_table_is_an_error() {
+        let section = |kind: u8, body: &[u8]| {
+            let mut s = (body.len() as u32).to_le_bytes()[..3].to_vec();
+            s.push(kind);
+            s.extend_from_slice(body);
+            s
+        };
+        let frame = |offsets: &[u32]| {
+            let words = |v: &[u32]| v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+            let mut instructions = section(0x02, &[0x0A, 0x0A]);
+            instructions.extend(section(0x03, &words(&[4, 4])));
+            instructions.extend(section(0x04, &words(offsets)));
+            let mut payload = section(0x01, &instructions);
+            payload.extend(1..=8u8);
+            payload
+        };
+        let mut out = Vec::new();
+        decode_chunked(&frame(&[0, 4]), &mut out).unwrap();
+        assert_eq!(out, (1..=8u8).collect::<Vec<_>>());
+        assert!(decode_chunked(&frame(&[0]), &mut out).is_err());
     }
 
     #[test]
@@ -1562,11 +1573,9 @@ mod tests {
             assert_eq!((info.width, info.height), (w, h), "{name}");
             assert_eq!(info.samples.len(), 8, "{name}");
             assert_eq!(BlockFormat::from_fourcc(&info.fourcc).unwrap(), BlockFormat::Bc1);
-            let mut blocks = Vec::new();
-            for s in &info.samples {
-                let mut raw = vec![0u8; s.size as usize];
-                read_at(&f, s.offset, &mut raw).unwrap();
-                assert_eq!(decode_frame(&info, &raw, &mut blocks).unwrap(), BlockFormat::Bc1, "{name}");
+            let (mut raw, mut blocks) = (Vec::new(), Vec::new());
+            for i in 0..info.samples.len() as u32 {
+                assert_eq!(read_frame(&info, &f, i, &mut raw, &mut blocks).unwrap(), BlockFormat::Bc1, "{name}");
                 assert_eq!(blocks.len(), stored_w * stored_h * 8, "{name}");
                 assert!(blocks.iter().any(|&b| b != 0), "{name}: not vacuous");
             }
@@ -1631,22 +1640,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stateless_playhead_loops_and_reverses() {
-        let info = ClipInfo {
+    /// A 4 s, 30 fps clip's sample table (no bytes behind it).
+    fn four_seconds_at_30() -> ClipInfo {
+        ClipInfo {
             fourcc: *b"Hap1",
             width: 4,
             height: 4,
             timescale: 30,
-            duration: 30 * 4, // 4 s, 30 fps
-            samples: (0..120)
-                .map(|i| Sample {
-                    offset: 0,
-                    size: 0,
-                    start: i,
-                })
-                .collect(),
-        };
+            duration: 30 * 4,
+            samples: (0..120).map(|i| Sample { offset: 0, size: 0, start: i }).collect(),
+        }
+    }
+
+    #[test]
+    fn stateless_playhead_loops_and_reverses() {
+        let info = four_seconds_at_30();
         assert_eq!(info.frame_at(0.0), 0);
         assert_eq!(info.frame_at(1.0), 30);
         assert_eq!(info.frame_at(3.999), 119);
@@ -1657,14 +1665,7 @@ mod tests {
 
     #[test]
     fn a_window_trims_and_bounces_the_playhead() {
-        let info = ClipInfo {
-            fourcc: *b"Hap1",
-            width: 4,
-            height: 4,
-            timescale: 30,
-            duration: 30 * 4,
-            samples: (0..120).map(|i| Sample { offset: 0, size: 0, start: i }).collect(),
-        };
+        let info = four_seconds_at_30();
         let d = info.duration_sec();
         // The whole clip is untouched, so its playhead stays stateless.
         assert_eq!(ClipWindow::FULL.map(9.5, d), 9.5);
@@ -1697,14 +1698,7 @@ mod tests {
     /// blinks unbound for the frames the decoder needs to land on the in point.
     #[test]
     fn a_window_seam_does_not_read_as_stale() {
-        let info = ClipInfo {
-            fourcc: *b"Hap1",
-            width: 4,
-            height: 4,
-            timescale: 30,
-            duration: 30 * 4,
-            samples: (0..120).map(|i| Sample { offset: 0, size: 0, start: i }).collect(),
-        };
+        let info = four_seconds_at_30();
         let (lo, hi) = ClipWindow { start: 0.25, end: 0.75, bounce: false }.frames(&info);
         assert!(near_playhead(89, 30, hi - lo, 0.5));
         assert!(!near_playhead(89, 30, 120, 0.5), "against the whole clip it would blink every loop");

@@ -54,6 +54,24 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
+/** One small choice button of a row (a speed preset, a bar count, a smoothing factor). */
+function Chip({
+  on = false,
+  className,
+  ...props
+}: { on?: boolean } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className={
+        'h-[18px] px-1.5 rounded text-[10px] border ' +
+        (className ?? (on ? 'border-line2 bg-raised text-fg' : 'border-line text-fg3 hover:text-fg'))
+      }
+    />
+  );
+}
+
 const clock = (s: number) => {
   const m = Math.floor(s / 60);
   return `${m}:${(s - m * 60).toFixed(2).padStart(5, '0')}`;
@@ -182,36 +200,26 @@ export function ClipSettingsPanel({
           )}
           <div className="flex items-center gap-1">
             {SPEEDS.map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => set({ rate: signed(v) })}
-                className={
-                  'h-[18px] px-1.5 rounded text-[10px] border ' +
-                  (speed === v ? 'border-line2 bg-raised text-fg' : 'border-line text-fg3 hover:text-fg')
-                }
-              >
+              <Chip key={v} on={speed === v} onClick={() => set({ rate: signed(v) })}>
                 {label}
-              </button>
+              </Chip>
             ))}
           </div>
           {span != null && bpm != null && (
             <Row label="Loop in">
               <div className="flex items-center gap-1">
                 {BARS.map((n) => (
-                  <button
+                  <Chip
                     key={n}
-                    type="button"
                     title={`Set the speed so one loop lasts ${n} bar${n === 1 ? '' : 's'} at the current ${bpm.toFixed(0)} BPM. It doesn't follow later tempo changes.`}
                     onClick={() => {
                       const target = (n * BEATS_PER_BAR * 60) / bpm;
                       const v = (span * (bounce ? 2 : 1)) / target;
                       set({ rate: signed(Math.round(v * 1000) / 1000) });
                     }}
-                    className="h-[18px] px-1.5 rounded text-[10px] border border-line text-fg3 hover:text-fg"
                   >
                     {n}
-                  </button>
+                  </Chip>
                 ))}
                 <span className="text-[10px] text-fg4 ml-0.5">bars</span>
               </div>
@@ -220,32 +228,21 @@ export function ClipSettingsPanel({
           {canSmooth && (
             <Row label="Smooth">
               <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  disabled={!!smoothing}
-                  title="The clip as it was made"
-                  onClick={() => void unsmoothClip(slot)}
-                  className={
-                    'h-[18px] px-1.5 rounded text-[10px] border ' +
-                    (smoothed == null ? 'border-line2 bg-raised text-fg' : 'border-line text-fg3 hover:text-fg')
-                  }
-                >
+                <Chip on={smoothed == null} disabled={!!smoothing} title="The clip as it was made" onClick={() => void unsmoothClip(slot)}>
                   Off
-                </button>
+                </Chip>
                 {SMOOTH_FACTORS.map((n) => (
-                  <button
+                  <Chip
                     key={n}
-                    type="button"
+                    on={smoothed === n}
                     disabled={!!smoothing}
                     title={smoothTitle(n)}
                     onClick={() => void smoothClip(slot, n)}
-                    className={
-                      'h-[18px] px-1.5 rounded text-[10px] border ' +
-                      (smoothing === n ? 'border-deck text-fg animate-pulse' : smoothed === n ? 'border-line2 bg-raised text-fg' : 'border-line text-fg3 hover:text-fg')
-                    }
+                    // The factor being baked right now pulses.
+                    className={smoothing === n ? 'border-deck text-fg animate-pulse' : undefined}
                   >
                     {n}×
-                  </button>
+                  </Chip>
                 ))}
                 {smoothing != null && <span className="text-[10px] text-fg3 ml-0.5">working…</span>}
               </div>

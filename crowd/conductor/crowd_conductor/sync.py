@@ -169,8 +169,13 @@ class Sync:
             if idea["inbox"] is None:
                 self.c.spawn(self.download(idea))
         while True:
+            # Apart, so a show whose pack breaks the kit build can't also cut the phones off.
             try:
                 await self.c.check_hub()
+            except Exception as exc:  # noqa: BLE001 - the loop outlives anything
+                log.exception("hub check failed")
+                self.c.events.emit("hub_check_error", error=repr(exc))
+            try:
                 await self.once()
             except Exception as exc:  # noqa: BLE001 - the loop outlives anything
                 log.exception("sync failed")

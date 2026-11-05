@@ -19,17 +19,11 @@ pub struct SceneFile {
     pub version: u32,
     /// Path to the pack directory. Resolved relative to the scene file.
     pub pack: String,
-    /// Transport state. Used by `clock.*` drivers in Phase 3 (currently parsed
-    /// but not consumed).
+    /// Transport state: the tempo both legs' clocks boot at.
     #[serde(default)]
-    #[allow(dead_code)]
     pub transport: TransportSpec,
     #[serde(default, alias = "bindings")]
     pub layers: Vec<LayerSpec>,
-    /// Post-fx stack. Parsed for forward compatibility; ignored in Phase 2.
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub post: Vec<LayerSpec>,
     /// 3×3 homography stored row-major; `None` = identity.
     #[serde(default, rename = "projectorCalibration")]
     pub projector_calibration: Option<[[f32; 3]; 3]>,
@@ -38,7 +32,6 @@ pub struct SceneFile {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TransportSpec {
     #[serde(default = "default_bpm")]
-    #[allow(dead_code)]
     pub bpm: f32,
 }
 

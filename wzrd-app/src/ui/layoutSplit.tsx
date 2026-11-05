@@ -39,6 +39,7 @@ import {
   type ReactNode,
 } from 'react';
 import { notifyLayout, setPaneOrder, setPaneSize, useLayout } from './layoutStore';
+import { trackPointer } from './trackPointer';
 
 type PaneProps = {
   id: string;
@@ -116,27 +117,21 @@ export function Split({
     const tMin = byId.get(tId)!.min ?? 40;
     const max = start + Math.max(0, along(fEl) - (byId.get(order[fillIdx])!.min ?? 80));
     const p0 = row ? e.clientX : e.clientY;
-    const handle = e.currentTarget;
-    handle.setPointerCapture(e.pointerId);
-    document.body.style.cursor = row ? 'col-resize' : 'row-resize';
     document.body.style.userSelect = 'none';
     let size = start;
-    const move = (ev: PointerEvent) => {
-      size = Math.min(max, Math.max(tMin, start + ((row ? ev.clientX : ev.clientY) - p0) * grow));
-      tEl.style.flexBasis = `${size}px`;
-      notifyLayout();
-    };
-    const up = () => {
-      handle.removeEventListener('pointermove', move);
-      handle.removeEventListener('pointerup', up);
-      handle.removeEventListener('pointercancel', up);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      if (Math.abs(size - start) >= 1) setPaneSize(`${id}/${tId}`, size);
-    };
-    handle.addEventListener('pointermove', move);
-    handle.addEventListener('pointerup', up);
-    handle.addEventListener('pointercancel', up);
+    capturePointer(
+      e,
+      row ? 'col-resize' : 'row-resize',
+      (ev) => {
+        size = Math.min(max, Math.max(tMin, start + ((row ? ev.clientX : ev.clientY) - p0) * grow));
+        tEl.style.flexBasis = `${size}px`;
+        notifyLayout();
+      },
+      () => {
+        document.body.style.userSelect = '';
+        if (Math.abs(size - start) >= 1) setPaneSize(`${id}/${tId}`, size);
+      }
+    );
   }
 
   function resetEdge(i: number) {
@@ -148,36 +143,30 @@ export function Split({
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    const grip = e.currentTarget;
-    grip.setPointerCapture(e.pointerId);
-    document.body.style.cursor = 'grabbing';
     let over: string | null = null;
     setDrag({ from, over: null });
     const sel = `[data-split="${CSS.escape(id)}"]`;
-    const move = (ev: PointerEvent) => {
-      const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>(sel);
-      const next = hit?.dataset.pane && hit.dataset.pane !== from ? hit.dataset.pane : null;
-      if (next !== over) {
-        over = next;
-        setDrag({ from, over });
+    capturePointer(
+      e,
+      'grabbing',
+      (ev) => {
+        const hit = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>(sel);
+        const next = hit?.dataset.pane && hit.dataset.pane !== from ? hit.dataset.pane : null;
+        if (next !== over) {
+          over = next;
+          setDrag({ from, over });
+        }
+      },
+      () => {
+        setDrag(null);
+        if (!over) return;
+        const next = [...order];
+        const a = next.indexOf(from);
+        const b = next.indexOf(over);
+        [next[a], next[b]] = [next[b], next[a]];
+        setPaneOrder(id, next);
       }
-    };
-    const up = () => {
-      grip.removeEventListener('pointermove', move);
-      grip.removeEventListener('pointerup', up);
-      grip.removeEventListener('pointercancel', up);
-      document.body.style.cursor = '';
-      setDrag(null);
-      if (!over) return;
-      const next = [...order];
-      const a = next.indexOf(from);
-      const b = next.indexOf(over);
-      [next[a], next[b]] = [next[b], next[a]];
-      setPaneOrder(id, next);
-    };
-    grip.addEventListener('pointermove', move);
-    grip.addEventListener('pointerup', up);
-    grip.addEventListener('pointercancel', up);
+    );
   }
 
   const out: ReactNode[] = [];
@@ -260,4 +249,12 @@ export function Split({
       <div className={'flex min-w-0 min-h-0 ' + (row ? 'flex-row ' : 'flex-col ') + className}>{out}</div>
     </Depth.Provider>
   );
+}
+
+/** Capture the pressed element's pointer, show `cursor` on the whole page and
+ *  follow the gesture to its end. */
+function capturePointer(e: React.PointerEvent<HTMLElement>, cursor: string, move: (ev: PointerEvent) => void, done: () => void) {
+  e.currentTarget.setPointerCapture(e.pointerId);
+  document.body.style.cursor = cursor;
+  trackPointer(move, done);
 }

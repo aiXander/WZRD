@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 from pathlib import Path
 from typing import Tuple, Optional, Union, List
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 DEFAULT_TEMPLATE_SCALES = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
 
@@ -47,46 +47,6 @@ def _to_grayscale(img: np.ndarray) -> np.ndarray:
     if len(img.shape) == 3:
         return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     return img
-
-
-def _apply_clahe(gray: np.ndarray, clip_limit: float = 3.0, grid_size: int = 8) -> np.ndarray:
-    """Apply CLAHE (Contrast Limited Adaptive Histogram Equalization)."""
-    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(grid_size, grid_size))
-    return clahe.apply(gray)
-
-
-def _compute_gradient_magnitude(gray: np.ndarray) -> np.ndarray:
-    """Compute gradient magnitude using Sobel operators."""
-    grad_x = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
-    grad_y = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
-    magnitude = np.sqrt(grad_x**2 + grad_y**2)
-    magnitude = cv2.normalize(magnitude, None, 0, 255, cv2.NORM_MINMAX)
-    return magnitude.astype(np.uint8)
-
-
-def _preprocess_for_matching(
-    img: np.ndarray,
-    use_clahe: bool = True,
-    clahe_clip_limit: float = 3.0,
-    clahe_grid_size: int = 8,
-    use_edge_enhancement: bool = True,
-    edge_weight: float = 0.5,
-    gaussian_blur_size: int = 3,
-) -> np.ndarray:
-    """Preprocess image for robust feature matching."""
-    gray = _to_grayscale(img)
-
-    if use_clahe:
-        gray = _apply_clahe(gray, clip_limit=clahe_clip_limit, grid_size=clahe_grid_size)
-
-    if use_edge_enhancement:
-        gradient = _compute_gradient_magnitude(gray)
-        gray = cv2.addWeighted(gray, 1.0 - edge_weight, gradient, edge_weight, 0)
-
-    if gaussian_blur_size > 1:
-        gray = cv2.GaussianBlur(gray, (gaussian_blur_size, gaussian_blur_size), 0)
-
-    return gray
 
 
 def _extract_edges(gray: np.ndarray, low_threshold: int = 30, high_threshold: int = 100) -> np.ndarray:
@@ -229,7 +189,7 @@ def _find_homography_feature_based(
         (source_gray, target_gray),
     ]
 
-    for det_name, detector, norm_type, ratio_thresh in detectors_to_try:
+    for _det_name, detector, norm_type, ratio_thresh in detectors_to_try:
         for proc_source, proc_target in preprocessing_options:
             kp1, desc1 = detector.detectAndCompute(proc_source, None)
             kp2, desc2 = detector.detectAndCompute(proc_target, None)
@@ -584,7 +544,7 @@ def _main():
             verbose=args.verbose,
         )
 
-        print(f"Alignment complete!")
+        print("Alignment complete!")
         print(f"  Method: {info['method']}")
         print(f"  Confidence: {info['confidence']:.2%}")
         if info['num_matches'] > 0:

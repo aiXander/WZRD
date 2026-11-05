@@ -51,6 +51,7 @@ export function Btn({
   disabled,
   className = '',
   square,
+  ariaLabel,
 }: {
   children: React.ReactNode;
   onClick?: (e: React.MouseEvent) => void;
@@ -61,6 +62,8 @@ export function Btn({
   disabled?: boolean;
   className?: string;
   square?: boolean;
+  /** For a symbol button (✕ − +); defaults to `title`, which a screen reader skips. */
+  ariaLabel?: string;
 }) {
   const sz =
     size === 'xs'
@@ -81,6 +84,7 @@ export function Btn({
     <button
       type="button"
       title={title}
+      aria-label={ariaLabel ?? (square ? title : undefined)}
       disabled={disabled}
       onClick={onClick}
       className={
@@ -241,5 +245,78 @@ export function InlineEdit({
         onDone?.();
       }}
     />
+  );
+}
+
+/** An autofocused one-shot name field, for a rename the caller swaps in and out:
+ *  Enter or blur commits, Esc cancels. `onDone` runs exactly once, with the trimmed
+ *  new name, or null when cancelled, emptied or unchanged (an unmount can blur it
+ *  after Enter already committed). */
+export function RenameField({ value, onDone, className = '' }: { value: string; onDone: (v: string | null) => void; className?: string }) {
+  // A ref, not state: the blur can land before a re-render would show `done`.
+  const done = useRef(false);
+  const finish = (v: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onDone(v && v.trim() && v.trim() !== value ? v.trim() : null);
+  };
+  return (
+    <input
+      autoFocus
+      defaultValue={value}
+      spellCheck={false}
+      onFocus={(e) => e.currentTarget.select()}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') finish(e.currentTarget.value);
+        if (e.key === 'Escape') finish(null);
+      }}
+      onBlur={(e) => finish(e.currentTarget.value)}
+      className={'min-w-0 bg-panel border border-line2 rounded px-1 outline-none ' + className}
+    />
+  );
+}
+
+/** One choice in a popover menu: a title, a line under it, and an optional mark
+ *  before (`lead`) and after (`trail`) them. */
+export function MenuRow({
+  title,
+  sub,
+  active = false,
+  disabled,
+  onClick,
+  lead,
+  trail,
+  className = '',
+}: {
+  title: React.ReactNode;
+  sub: React.ReactNode;
+  active?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  lead?: React.ReactNode;
+  trail?: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={
+        'flex items-center gap-2 px-2 py-1.5 rounded-md text-left border ' +
+        (active ? 'bg-panel2 border-line2' : 'border-transparent hover:bg-panel2') +
+        (disabled ? ' opacity-45 pointer-events-none ' : ' ') +
+        className
+      }
+    >
+      {lead}
+      <div className="min-w-0 flex-1">
+        <div className="text-[12px] font-medium truncate">{title}</div>
+        <div className="text-[10px] text-fg3 truncate">{sub}</div>
+      </div>
+      {trail}
+    </button>
   );
 }

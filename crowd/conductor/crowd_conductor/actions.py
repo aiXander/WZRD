@@ -204,8 +204,11 @@ class Actions:
         return {"ok": True}
 
     async def resume(self) -> dict:
-        """Clears a Dispatcher pause (not logged in, a bad `system/init`) once the operator fixed the cause."""
+        """Clears a Dispatcher pause (not logged in, a bad `system/init`) once the operator fixed the cause, and the
+        wait after a usage limit: that signal has never been seen for real, so the operator can overrule it. Under a
+        real limit the next run hits it again and sets the wait anew; its idea keeps its place, no attempt charged."""
         self.c.store.delete("dispatcher_paused")
+        self.c.store.delete("infra_until")
         self.c.alerts.pop("maker", None)
         self.c.events.emit("dispatcher_resumed")
         return {"ok": True}

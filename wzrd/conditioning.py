@@ -322,7 +322,7 @@ def regions_color(s: Surface) -> Optional[np.ndarray]:
     if not s.regions:
         return None
     out = np.zeros((s.size[1], s.size[0], 3), np.uint8)
-    for m, c in zip(s.regions, _palette(len(s.regions))):
+    for m, c in zip(s.regions, _palette(len(s.regions)), strict=True):
         out[m] = c
     return out
 

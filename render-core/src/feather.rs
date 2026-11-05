@@ -139,8 +139,8 @@ pub fn bake_slots(
     let mut out = Vec::with_capacity(slots.len());
     for slot in slots {
         for &s in slot.shape.iter().chain([&slot.member]) {
-            if !masks.contains_key(&s) {
-                masks.insert(s, mask(s)?);
+            if let std::collections::hash_map::Entry::Vacant(e) = masks.entry(s) {
+                e.insert(mask(s)?);
             }
         }
         if slot.px == 0 {
@@ -219,18 +219,7 @@ pub fn spawn_bake(
 /// `close_seams` closes hairline gaps first (see [`SEAM_CLOSE_PX`]).
 fn fade_ramp(shape: &[u8], w: usize, h: usize, px: u32, close_seams: bool) -> Vec<u8> {
     let inside: Vec<bool> = shape.iter().map(|&v| v >= 128).collect();
-    let mut dist = if close_seams {
-        let outside: Vec<bool> = inside.iter().map(|&v| !v).collect();
-        let grown: Vec<bool> = distance_to_false(&outside, w, h)
-            .iter()
-            .map(|&d| d <= SEAM_CLOSE_PX)
-            .collect();
-        let mut d = distance_to_false(&grown, w, h);
-        d.iter_mut().for_each(|v| *v = (*v - SEAM_CLOSE_PX).max(0.0));
-        d
-    } else {
-        distance_to_false(&inside, w, h)
-    };
+    let mut dist = if close_seams { closed_depth(&inside, w, h) } else { distance_to_false(&inside, w, h) };
     let r = px as f32;
     for (i, d) in dist.iter_mut().enumerate() {
         let (x, y) = (i % w, i / w);
@@ -253,6 +242,17 @@ fn fade_ramp(shape: &[u8], w: usize, h: usize, px: u32, close_seams: bool) -> Ve
             (t * t * (3.0 - 2.0 * t) * 255.0).round() as u8
         })
         .collect()
+}
+
+/// How deep each texel sits inside `inside` once its hairline seams are closed
+/// (grown by [`SEAM_CLOSE_PX`], then shrunk back), in texels; 0 outside. A merged
+/// shape's joins are not edges, here and in its region distance (`surface.rs`).
+pub(crate) fn closed_depth(inside: &[bool], w: usize, h: usize) -> Vec<f32> {
+    let outside: Vec<bool> = inside.iter().map(|&v| !v).collect();
+    let grown: Vec<bool> = distance_to_false(&outside, w, h).iter().map(|&d| d <= SEAM_CLOSE_PX).collect();
+    let mut d = distance_to_false(&grown, w, h);
+    d.iter_mut().for_each(|v| *v = (*v - SEAM_CLOSE_PX).max(0.0));
+    d
 }
 
 /// Euclidean distance from each texel to the nearest `false` one, in texels
@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn a_fade_climbs_inward_and_never_adds_light() {
         let raw = rect(50, 20, 150, 80);
-        let baked = bake_one(&[raw.clone()], Slot { out: 0, member: 0, shape: vec![0], px: 20 });
+        let baked = bake_one(std::slice::from_ref(&raw), Slot { out: 0, member: 0, shape: vec![0], px: 20 });
         assert!(baked.iter().zip(&raw).all(|(b, r)| b <= r), "a fade only takes light away");
         assert!(at(&baked, 50, 50) < FAINT, "nothing right at the edge");
         assert_eq!(at(&baked, 100, 50), 255, "deep inside is untouched");

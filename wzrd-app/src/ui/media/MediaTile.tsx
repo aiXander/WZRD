@@ -4,7 +4,7 @@
 // delete — each shown only when its handler is given), asset-name chips
 // (`pins`) along the bottom of the picture, a ring when selected.
 
-import { memo, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { mediaUrl } from '../../api/hub';
 import { baseName, kindOf, thumbOf, type MediaRef } from './types';
 
@@ -39,6 +39,8 @@ export const MediaTile = memo(function MediaTile({
 }) {
   const [broken, setBroken] = useState(false);
   const thumb = thumbOf(media);
+  // A new thumbnail for the same tile gets its own chance to load.
+  useEffect(() => setBroken(false), [thumb]);
   const kind = kindOf(media);
   const name = media.name ?? baseName(media.path);
   return (

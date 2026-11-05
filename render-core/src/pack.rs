@@ -74,6 +74,13 @@ pub struct RegionEntry {
     pub z: i32,
 }
 
+impl RegionEntry {
+    /// `source_box` when it has area; an empty or inverted one is no box.
+    fn valid_source_box(&self) -> Option<[i32; 4]> {
+        self.source_box.filter(|b| b[2] > b[0] && b[3] > b[1])
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct GroupEntry {
     pub id: String,
@@ -350,7 +357,9 @@ impl LoadedPack {
                 );
             }
             let offset = idx * slice_pixels;
-            atlas[offset..offset + slice_pixels].copy_from_slice(img.as_raw());
+            let slice = &mut atlas[offset..offset + slice_pixels];
+            slice.copy_from_slice(img.as_raw());
+            let slice = &*slice;
 
             let mut geom = match (region.bbox, region.centroid) {
                 (Some(b), Some(c)) => RegionGeom {
@@ -359,24 +368,16 @@ impl LoadedPack {
                     source_box_uv: None,
                     support_uv: FULL_UV,
                 },
-                _ => geom_from_mask(&atlas[offset..offset + slice_pixels], pw, ph),
+                _ => geom_from_mask(slice, pw, ph),
             };
-            geom.support_uv = support_uv(&atlas[offset..offset + slice_pixels], pw, ph);
-            geom.source_box_uv = match region.source_box {
-                Some(b) if b[2] > b[0] && b[3] > b[1] => Some(box_uv(b, pw, ph)),
+            geom.support_uv = support_uv(slice, pw, ph);
+            geom.source_box_uv = region.valid_source_box().map(|b| box_uv(b, pw, ph));
+            if let (Some(b), None) = (region.source_box, geom.source_box_uv) {
                 // Lenient: a malformed box is an authoring bug, but not one
                 // worth refusing a show over — region clips fall back to bbox.
-                Some(b) => {
-                    log::warn!(
-                        "region {:?}: source_box {b:?} is empty or inverted — region clips use its bbox",
-                        region.id
-                    );
-                    None
-                }
-                None => None,
-            };
+                log::warn!("region {:?}: source_box {b:?} is empty or inverted — region clips use its bbox", region.id);
+            }
             geoms.push(geom);
-            let slice = &atlas[offset..offset + slice_pixels];
             mask_weights.push(slice.iter().map(|&v| v as u64).sum::<u64>() as f64);
             add_coverage(&mut coverage, slice, pw as usize, ph as usize);
 
@@ -596,14 +597,11 @@ impl LoadedPack {
     /// Where `slice`'s clips are placed, in pack pixels: its valid `source_box`,
     /// else the bbox placement falls back to.
     fn placement_box_px(&self, slice: usize) -> [i32; 4] {
-        match self.manifest.regions[slice].source_box {
-            Some(b) if b[2] > b[0] && b[3] > b[1] => b,
-            _ => {
-                let [x0, y0, x1, y1] = self.geoms[slice].bbox_uv;
-                let (w, h) = (self.atlas_width as f32, self.atlas_height as f32);
-                [x0 * w, y0 * h, x1 * w, y1 * h].map(|v| v.round() as i32)
-            }
-        }
+        self.manifest.regions[slice].valid_source_box().unwrap_or_else(|| {
+            let [x0, y0, x1, y1] = self.geoms[slice].bbox_uv;
+            let (w, h) = (self.atlas_width as f32, self.atlas_height as f32);
+            [x0 * w, y0 * h, x1 * w, y1 * h].map(|v| v.round() as i32)
+        })
     }
 
     /// A set of slices' shared clip box, in pack pixels: the union of their

@@ -16,26 +16,19 @@ export type SurfaceView = 'design' | 'live';
 
 // Design keeps the storage key from when that room was called Prepare.
 const STORE_ID: Record<SurfaceView, string> = { design: 'prepare', live: 'live' };
-const KEY = (view: SurfaceView) => `wzrd.surface.${STORE_ID[view]}`;
 const DEFAULT: Record<SurfaceView, number> = { design: 0.5, live: 0 };
+// Design defaults to a wall you can see to author on, Live to a dark room.
+const LIT_DEFAULT: Record<SurfaceView, number> = { design: 1, live: 0 };
 
-function read(view: SurfaceView): number {
-  try {
-    const v = Number(localStorage.getItem(KEY(view)));
-    return localStorage.getItem(KEY(view)) != null && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : DEFAULT[view];
-  } catch {
-    return DEFAULT[view];
-  }
-}
-
-/** The view's amount + its setter (persisted, try/catch: storage can be blocked). */
-export function useSurfaceAmount(view: SurfaceView): [number, (v: number) => void] {
+/** A 0–1 value per view, remembered per machine (try/catch: storage can be blocked). */
+function useStoredUnit(view: SurfaceView, suffix: string, defaults: Record<SurfaceView, number>): [number, (v: number) => void] {
+  const key = `wzrd.surface.${STORE_ID[view]}${suffix}`;
   const [values, setValues] = useState<Partial<Record<SurfaceView, number>>>({});
-  const value = values[view] ?? read(view);
+  const value = values[view] ?? readUnit(key, defaults[view]);
   const set = (v: number) => {
     setValues((s) => ({ ...s, [view]: v }));
     try {
-      localStorage.setItem(KEY(view), String(v));
+      localStorage.setItem(key, String(v));
     } catch {
       /* storage blocked — the slider still works this session */
     }
@@ -43,34 +36,25 @@ export function useSurfaceAmount(view: SurfaceView): [number, (v: number) => voi
   return [value, set];
 }
 
-const LIT_KEY = (view: SurfaceView) => `wzrd.surface.${STORE_ID[view]}.lit`;
-// Design defaults to a wall you can see to author on, Live to a dark room.
-const LIT_DEFAULT: Record<SurfaceView, number> = { design: 1, live: 0 };
-
-function readLit(view: SurfaceView): number {
+function readUnit(key: string, fallback: number): number {
   try {
-    const raw = localStorage.getItem(LIT_KEY(view));
+    const raw = localStorage.getItem(key);
     const v = Number(raw);
-    return raw != null && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : LIT_DEFAULT[view];
+    return raw != null && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback;
   } catch {
-    return LIT_DEFAULT[view];
+    return fallback;
   }
+}
+
+/** The view's surface amount + its setter. */
+export function useSurfaceAmount(view: SurfaceView): [number, (v: number) => void] {
+  return useStoredUnit(view, '', DEFAULT);
 }
 
 /** The view's dark ↔ lit value + its setter: 0 = the darkened surface (what a dark
  *  room looks like), 1 = the bright crop (you can see the wall to author on it). */
 export function useSurfaceLit(view: SurfaceView): [number, (v: number) => void] {
-  const [values, setValues] = useState<Partial<Record<SurfaceView, number>>>({});
-  const value = values[view] ?? readLit(view);
-  const set = (v: number) => {
-    setValues((s) => ({ ...s, [view]: v }));
-    try {
-      localStorage.setItem(LIT_KEY(view), String(v));
-    } catch {
-      /* storage blocked — the slider still works this session */
-    }
-  };
-  return [value, set];
+  return useStoredUnit(view, '.lit', LIT_DEFAULT);
 }
 
 /** The dark ↔ lit photo fader. The engine bakes the mix once per value into a

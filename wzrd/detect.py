@@ -29,12 +29,7 @@ from typing import Optional, Sequence, Tuple, Union
 from pathlib import Path
 
 from .utils import parse_aspect_ratio, compute_target_dimensions, DebugContext
-from .throw import find_throw, order_quad
-
-def order_points(pts: np.ndarray) -> np.ndarray:
-    """Any 4 points -> TL, TR, BR, BL (angle sort: safe at any roll)."""
-    return order_quad(pts)
-
+from .throw import find_throw
 
 
 def manual_corners_to_pixels(

@@ -136,7 +136,7 @@ export const snapToLight = (args: { lit_photo: string; corners?: [number, number
 
 /** `estimate_tilt`: degrees to rotate the photo counter-clockwise to level it,
  *  from its straight lines. `confidence` 0 = no estimate, < 0.25 a weak hint. */
-export type TiltEstimate = { angle: number; confidence: number; lines: number };
+type TiltEstimate = { angle: number; confidence: number; lines: number };
 export const estimateTilt = (photo: string) => runTool<TiltEstimate>('estimate_tilt', { photo });
 
 export type ExtractedRegion = {

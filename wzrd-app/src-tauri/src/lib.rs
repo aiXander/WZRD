@@ -19,6 +19,7 @@ mod effects_home;
 #[cfg(debug_assertions)]
 mod devport;
 mod engine;
+mod files;
 mod fork;
 mod hub;
 mod layout;
@@ -111,7 +112,8 @@ pub struct AppState {
 pub struct Session {
     pub engine: Option<Arc<EngineHandle>>,
     pub scene_path: PathBuf,
-    pub effects_dir: Option<PathBuf>,
+    /// Where this show's effects live (`effects_home::dir_for`).
+    pub effects_dir: PathBuf,
     /// Lazily-resolved pack directory (from `pack.info`), cached so mask
     /// loads don't pay an RPC round trip each.
     pub pack_dir: OnceLock<PathBuf>,
@@ -121,7 +123,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(scene_path: PathBuf, engine: Result<EngineHandle, String>) -> Self {
-        let effects_dir = Some(effects_home::dir_for(&scene_path));
+        let effects_dir = effects_home::dir_for(&scene_path);
         let (engine, boot_error) = match engine {
             Ok(e) => (Some(Arc::new(e)), None),
             Err(e) => (None, Some(e)),
@@ -161,6 +163,25 @@ impl AppState {
                 .unwrap_or_else(|| "engine not running".to_string())
         })
     }
+
+    /// One §3.11 request to the running engine, its error as the webview's
+    /// string.
+    pub fn request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        timeout: std::time::Duration,
+    ) -> Result<serde_json::Value, String> {
+        self.engine()?.request(method, params, timeout).map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// Run blocking work (disk, SQLite, a child process, the hub) off the main
+/// thread and the async runtime: the body of every async command that does I/O.
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
 /// Resolve `--scene` from process args, env var `WZRD_SCENE`, or fall back
@@ -332,7 +353,6 @@ pub fn run() {
             rpc::identity_set,
             rpc::scene_get_state,
             rpc::scene_load,
-            rpc::scene_reload,
             rpc::param_set,
             rpc::param_override,
             rpc::live_set_param,
@@ -353,7 +373,6 @@ pub fn run() {
             rpc::wgsl_validate,
             rpc::effect_upsert,
             rpc::effect_remove,
-            rpc::effect_rename,
             rpc::effect_thumbnail,
             rpc::effect_thumbs,
             rpc::effect_library_read,

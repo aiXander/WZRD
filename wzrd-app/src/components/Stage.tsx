@@ -15,6 +15,7 @@
 // child window covers Live's monitor, so nothing draws over it there.
 
 import { useState } from 'react';
+import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
 import { nativeUnderlay, previewMode } from '../api/previewMode';
 import type { Layer } from '../state/scene';
 import { useStore } from '../state/store';
@@ -28,16 +29,7 @@ type Room = 'design' | 'live';
 
 // The Design room keeps the key from when it was called Prepare.
 const REGIONS_KEY: Record<Room, string> = { design: 'wzrd.prepare.regions', live: 'wzrd.live.regions' };
-const REGIONS_DEFAULT: Record<Room, boolean> = { design: true, live: false };
-
-function readRegions(room: Room): boolean {
-  try {
-    const v = localStorage.getItem(REGIONS_KEY[room]);
-    return v == null ? REGIONS_DEFAULT[room] : v !== '0';
-  } catch {
-    return REGIONS_DEFAULT[room];
-  }
-}
+const onOff = oneOf('0', '1');
 
 const COPY: Record<Room, { tag: string; line: string }> = {
   design: { tag: 'DESIGN', line: 'Draft: the crowd can’t see this' },
@@ -66,16 +58,13 @@ export function Stage({
   const [surface, setSurface] = useSurfaceAmount(room);
   const [surfaceLit, setSurfaceLit] = useSurfaceLit(room);
   const litAmount = pack?.has_surface_lit ? surfaceLit : 0;
-  const [regions, setRegionsState] = useState<Record<Room, boolean>>(() => ({ design: readRegions('design'), live: readRegions('live') }));
-  const overlays = regions[room];
-  const setOverlays = (on: boolean) => {
-    setRegionsState((r) => ({ ...r, [room]: on }));
-    try {
-      localStorage.setItem(REGIONS_KEY[room], on ? '1' : '0');
-    } catch {
-      /* storage blocked — the switch still works this session */
-    }
+  // Regions tinted, per room: on by default in Design, off in Live.
+  const regions = {
+    design: useStoredChoice(REGIONS_KEY.design, '1', onOff),
+    live: useStoredChoice(REGIONS_KEY.live, '0', onOff),
   };
+  const overlays = regions[room][0] === '1';
+  const setOverlays = (on: boolean) => regions[room][1](on ? '1' : '0');
   const native = room === 'live' ? previewMode() !== 'none' : nativeUnderlay();
   // A click on the surface only means something where it can aim something.
   const interactive = room === 'design' || overlays;

@@ -7,8 +7,8 @@
 //
 // Nothing modal mid-set: errors surface inline or as a toast.
 
-import { useEffect, useRef } from 'react';
-import { useStore, type FeedState, type MastersState } from './state/store';
+import { useEffect } from 'react';
+import { useStore } from './state/store';
 import { loadCatalog } from './state/effectLibrary';
 import {
   engineStatus,
@@ -23,15 +23,11 @@ import {
   projectCurrent,
   readSceneFile,
   sceneGetState,
-  type AlignmentDoc,
-  type ChangeEntry,
-  type DeckPayload,
-  type PerfSpike,
 } from './api/ipc';
-import { ingestAlignment } from './state/alignment';
-import { recordSceneChange, setHistoryBaseline } from './state/history';
-import { hydrateOverrides, loadLooks, refreshLiveScene, resetActionState, syncPreviewSource } from './state/actions';
-import { dropPendingCommits } from './state/sceneCommit';
+import { setHistoryBaseline } from './state/history';
+import { hydrateOverrides, loadLooks, resetActionState, syncPreviewSource } from './state/actions';
+import { dropPendingCommits, refreshLiveScene } from './state/sceneCommit';
+import { ingestTelemetry } from './state/telemetry';
 import { useAutopilot } from './state/autopilot';
 import { useDecksLoader, usePlayedSignals } from './state/decks';
 import { useHubWire } from './state/hub';
@@ -47,6 +43,9 @@ import { Studio } from './routes/Studio';
 import { Show } from './routes/Show';
 import { Align } from './routes/Align';
 import { DebugRoute } from './routes/Debug';
+
+/** Sticky channels a fresh webview reads back at hydrate (`last_payload`). */
+const STICKY_AT_BOOT = ['masters', 'deck', 'feeds', 'perf_spike', 'alignment'];
 
 /** Run `hydrate` now, or once more after the in-flight one — a re-root
  *  fires both the status edge and `engine:project`. */
@@ -119,40 +118,25 @@ async function hydrate() {
   }
   loadCatalog();
   loadLooks();
-  // Sticky channels emitted before the webview mounted.
-  try {
-    const m = await lastPayload<MastersState>('masters');
-    if (m) st.setMasters(m);
-  } catch (e) {
-    console.warn('last_payload(masters):', e);
-  }
-  try {
-    const d = await lastPayload<DeckPayload>('deck');
-    if (d) st.setDeck(d);
-  } catch (e) {
-    console.warn('last_payload(deck):', e);
-  }
-  try {
-    const f = await lastPayload<Record<string, FeedState>>('feeds');
-    if (f) st.setFeeds(f);
-  } catch (e) {
-    console.warn('last_payload(feeds):', e);
-  }
-  try {
-    const s = await lastPayload<PerfSpike>('perf_spike');
-    if (s) st.setPerfSpike(s);
-  } catch (e) {
-    console.warn('last_payload(perf_spike):', e);
-  }
-  try {
-    const a = await lastPayload<AlignmentDoc>('alignment');
-    if (a) st.setAlignment(a);
-  } catch (e) {
-    console.warn('last_payload(alignment):', e);
-  }
+  await replaySticky();
   hydrateOverrides('design');
   hydrateOverrides('live');
   lockLegs();
+}
+
+/** Sticky channels emitted before the webview mounted, replayed as one batch. */
+async function replaySticky() {
+  const frames = await Promise.all(
+    STICKY_AT_BOOT.map((channel) =>
+      lastPayload<unknown>(channel)
+        .then((payload) => (payload ? [{ channel, payload }] : []))
+        .catch((e) => {
+          console.warn(`last_payload(${channel}):`, e);
+          return [];
+        })
+    )
+  );
+  ingestTelemetry(frames.flat());
 }
 
 /** Masters are the room, not a leg (actions.setMaster writes both). Older
@@ -174,7 +158,6 @@ export default function App() {
   const route = useStore((s) => s.route);
   const previewSource = useStore((s) => s.deck?.preview_source);
   const pack = useStore((s) => s.pack);
-  const lastPromote = useRef<string>('idle');
   useShortcuts();
   useAutopilotDriver();
   useDecksLoader();
@@ -211,101 +194,7 @@ export default function App() {
     let unlistenP: (() => void) | undefined;
     (async () => {
       rehydrate();
-      unlistenT = await onTelemetry((frame) => {
-        const st = useStore.getState();
-        switch (frame.channel) {
-          case 'fps':
-            st.setFps(frame.payload);
-            break;
-          case 'audio_freshness':
-            st.setAudioFresh(frame.payload);
-            break;
-          case 'hot_reload':
-            st.setHotReload(frame.payload);
-            st.appendHotReload(frame.payload);
-            break;
-          case 'audio_features':
-            st.setAudioFeatures(frame.payload?.features ?? []);
-            break;
-          case 'transport':
-            st.setTransport(frame.payload);
-            break;
-          case 'frame_stats':
-            st.setFrameStats(frame.payload);
-            break;
-          case 'perf':
-            st.setPerf(frame.payload);
-            break;
-          case 'perf_spike':
-            st.setPerfSpike(frame.payload);
-            break;
-          case 'drivers':
-            st.setDrivers(frame.payload?.drivers ?? []);
-            break;
-          case 'connectivity':
-            st.setConnectivity(frame.payload);
-            break;
-          case 'masters':
-            st.setMasters(frame.payload);
-            break;
-          case 'feeds':
-            st.setFeeds(frame.payload);
-            break;
-          case 'deck': {
-            const d = frame.payload as DeckPayload;
-            st.setDeck(d);
-            // A take just landed: live now holds design's scene + controls.
-            if (lastPromote.current !== 'idle' && d.promote === 'idle') {
-              refreshLiveScene();
-              hydrateOverrides('live');
-            }
-            lastPromote.current = d.promote;
-            break;
-          }
-          case 'alignment':
-            // The engine is the authority; `ingestAlignment` keeps facets
-            // with an unacknowledged local drag.
-            ingestAlignment(frame.payload);
-            break;
-          case 'preview':
-            st.setPreview(frame.payload);
-            break;
-          case 'log':
-            st.appendLog(frame.payload);
-            break;
-          case 'changes': {
-            // §5.10 reverse-sync: re-pull the facet any non-UI writer touched.
-            // Store only — persisting an agent-authored scene is the
-            // operator's explicit "Adopt".
-            const entry = frame.payload as ChangeEntry;
-            if (entry.actor === 'ui') break;
-            if (entry.facet === 'regions') {
-              packInfo()
-                .then((p) => useStore.getState().setPack(p))
-                .catch((e) => console.warn('changes re-sync pack_info:', e));
-            } else {
-              // An agent's edit is an undo step of its own (history.ts).
-              sceneGetState()
-                .then((r) => {
-                  const now = useStore.getState();
-                  recordSceneChange(now.sceneJson, r.json, entry.actor === 'agent' ? 'agent' : 'disk');
-                  now.setSceneJson(r.json);
-                })
-                .catch((e) => console.warn('changes re-sync scene:', e));
-              if (entry.facet === 'effects') {
-                listEffects()
-                  .then((eff) => useStore.getState().setEffects(eff))
-                  .catch((e) => console.warn('changes re-sync effects:', e));
-                loadCatalog();
-              }
-            }
-            if (entry.actor === 'agent') st.setAgentEdit(entry);
-            break;
-          }
-          default:
-            break;
-        }
-      });
+      unlistenT = await onTelemetry(ingestTelemetry);
       unlistenS = await onEngineStatus((s: { running: boolean; last_error?: string | null }) => {
         const st = useStore.getState();
         const was = st.engineRunning;

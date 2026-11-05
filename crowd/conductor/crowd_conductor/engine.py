@@ -59,18 +59,23 @@ class EngineClient:
                 # No pings: on localhost a dead engine closes the socket, and a stalled one must not read as dead.
                 async with connect(self.url, open_timeout=3, ping_interval=None, max_size=None) as ws:
                     self._ws = ws
-                    opener = asyncio.create_task(self._open())
+                    opener = asyncio.create_task(self._open(ws))
                     try:
                         async for raw in ws:
-                            self._receive(raw)
+                            try:
+                                self._receive(raw)
+                            except Exception:  # noqa: BLE001 - one odd message must not end the client
+                                log.exception("engine: couldn't handle a message")
                     finally:
                         opener.cancel()
                         self._drop()
             except (OSError, TimeoutError, WebSocketException) as exc:
                 log.debug("engine: %s", exc)
+            except Exception:  # noqa: BLE001 - the client reconnects forever, whatever broke
+                log.exception("engine client failed; reconnecting")
             await self.clock.sleep(1.0)
 
-    async def _open(self) -> None:
+    async def _open(self, ws: Any) -> None:
         try:
             await self.call("hello", {"actor": "system"})
             await self.call("telemetry.subscribe", {"channels": ["feeds", "audio_freshness"]})
@@ -81,7 +86,10 @@ class EngineClient:
                 log.warning("engine has no feeds: %s", exc)
                 feed, self.feeds_ok = None, False
         except (EngineDown, EngineError) as exc:
+            # Close, so `run` connects again: an open socket that never finished its handshake would read as
+            # "engine down" until the engine itself closed it.
             log.warning("engine handshake failed: %s", exc)
+            await ws.close()
             return
         self.connected = True
         await self.on_open(feed)

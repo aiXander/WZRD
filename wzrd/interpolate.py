@@ -15,7 +15,6 @@ Usage:
 
 import argparse
 import hashlib
-import json
 import platform
 import shutil
 import subprocess
@@ -24,7 +23,7 @@ import threading
 from pathlib import Path
 from typing import Dict, Optional, Tuple, Union
 
-from .clips import clip_codec_for, encoder_args, has_alpha
+from .clips import clip_codec_for, encoder_args, has_alpha, probe_video
 
 PathLike = Union[str, Path]
 
@@ -69,13 +68,8 @@ def _helper() -> Path:
 
 
 def _stream(path: PathLike) -> Dict:
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "V:0", "-count_packets", "-show_entries",
-         "stream=codec_name,codec_tag_string,width,height,avg_frame_rate,nb_read_packets", "-of", "json", str(path)],
-        capture_output=True, text=True,
-    ).stdout
-    streams = json.loads(out or "{}").get("streams") or []
-    return streams[0] if streams else {}
+    return probe_video(path, "codec_name,codec_tag_string,width,height,avg_frame_rate,nb_read_packets",
+                       count_packets=True)
 
 
 def _rate(stream: Dict) -> Tuple[int, int]:

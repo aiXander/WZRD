@@ -176,7 +176,19 @@ export function LayerStack() {
     return [...rows.filter((b) => layerFeed(b) != null), ...rows.filter((b) => layerFeed(b) == null)];
   }, [layers, pack]);
 
-  const liveById = useMemo(() => new Map((live?.layers ?? []).map((b) => [b.id, canonical(JSON.stringify(b))])), [live]);
+  // Design's NEW / EDITED tags against the wall. Per scene, not per render: a fader
+  // drag re-renders the stack on every pin, and this canonicalises every layer.
+  const tags = useMemo(() => {
+    const out = new Map<string, 'NEW' | 'EDITED'>();
+    if (leg !== 'design' || !live) return out;
+    const liveById = new Map((live.layers ?? []).map((b) => [b.id, canonical(JSON.stringify(b))]));
+    for (const b of layers) {
+      const l = liveById.get(b.id);
+      if (!l) out.set(b.id, 'NEW');
+      else if (l !== canonical(JSON.stringify(b))) out.set(b.id, 'EDITED');
+    }
+    return out;
+  }, [leg, live, layers]);
   const anySolo = layers.some((b) => (table[b.id]?.[MIX.solo] ?? 0) > 0.5);
 
   if (!scene) return <div className="p-3 text-[11px] text-fg3">scene.json doesn’t parse — fix it in Design › Code.</div>;
@@ -199,11 +211,7 @@ export function LayerStack() {
         const feed = layerFeed(b);
         const modded = Object.values(b.params ?? {}).some(isDriver);
         const memory = typeof b.effect === 'string' && catalog[b.effect]?.memory === true;
-        let tag: string | null = null;
-        if (leg === 'design' && live) {
-          const l = liveById.get(b.id);
-          tag = !l ? 'NEW' : l !== canonical(JSON.stringify(b)) ? 'EDITED' : null;
-        }
+        const tag = tags.get(b.id) ?? null;
         return (
           <div
             key={b.id}

@@ -4,6 +4,8 @@ import asyncio
 
 from conftest import until
 
+from crowd_conductor.engine import EngineClient
+
 
 async def test_cues_at_lead_and_goes_at_turn_end(rig):
     await rig.started_with("a", "b")
@@ -230,3 +232,39 @@ async def test_skip_goes_now_and_says_so_when_nothing_differs(rig):
     assert (await rig.c.actions.dispatch("skip"))["ok"]
     assert rig.gos() == ["a", "b"]
     assert rig.c.store.turns()[0]["ended_by"] == "skip"
+
+
+async def test_a_failed_handshake_connects_again(rig, monkeypatch):
+    """An engine that refuses the first `hello` (busy at boot) must not leave the client on a socket it never uses."""
+    real_call = rig.engine._call
+    refusals = [1]
+
+    def busy_once(ws, method, params):
+        if method == "hello" and refusals:
+            refusals.pop()
+            raise ValueError("busy")
+        return real_call(ws, method, params)
+
+    monkeypatch.setattr(rig.engine, "_call", busy_once)
+    opened = []
+
+    async def on_open(feed):
+        opened.append(feed)
+
+    client = EngineClient(rig.engine.url, rig.clock, on_open, lambda feed: None, lambda: None)
+    task = asyncio.create_task(client.run())
+    try:
+        await until(lambda: client.connected, 5)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert not refusals and opened
+
+
+async def test_a_message_the_client_cant_read_doesnt_end_it(rig):
+    for ws in list(rig.engine._clients):
+        await ws.send("not json")
+    rig.ready_piece("a")
+    await rig.reader_on_wall()
+    assert (await rig.c.actions.dispatch("start"))["ok"]
+    assert rig.c.engine.connected

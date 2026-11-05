@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type { CrowdState } from "./contract";
 
 const POLL_MS = 3000;
+// A request on venue Wi-Fi can hang far longer than a poll: give up and ask again rather than go quiet.
+const POLL_TIMEOUT_MS = 10_000;
 
 /**
  * Polls the cached state, pausing while the page is hidden. `serverNow()` is the phone's clock
@@ -20,12 +22,16 @@ export function useCrowdState(slug: string, initial: CrowdState) {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
+    let inFlight = false; // one chain of polls: a tab shown again mid-request must not start a second
 
     async function poll() {
-      if (document.hidden) return;
+      if (document.hidden || inFlight) return;
+      inFlight = true;
+      const abort = new AbortController();
+      const giveUp = setTimeout(() => abort.abort(), POLL_TIMEOUT_MS);
       try {
         // no-store only skips the browser cache: the CDN ignores it, and keeps serving every phone from one copy.
-        const res = await fetch(`/api/g/${slug}/state`, { cache: "no-store" });
+        const res = await fetch(`/api/g/${slug}/state`, { cache: "no-store", signal: abort.signal });
         if (res.ok) {
           const age = Number(res.headers.get("age") ?? 0);
           const next = (await res.json()) as CrowdState;
@@ -33,14 +39,17 @@ export function useCrowdState(slug: string, initial: CrowdState) {
           if (!stopped) setState(next);
         }
       } catch {
-        // No network: keep showing the last state; the stale-sync banner covers it.
+        // No network, or it timed out: keep showing the last state; the stale-sync banner covers it.
+      } finally {
+        clearTimeout(giveUp);
+        inFlight = false;
       }
       if (!stopped) timer = setTimeout(poll, POLL_MS);
     }
 
     function onVisibility() {
       clearTimeout(timer);
-      if (!document.hidden) poll();
+      if (!document.hidden) void poll();
     }
 
     timer = setTimeout(poll, POLL_MS);

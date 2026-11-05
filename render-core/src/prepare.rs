@@ -23,15 +23,15 @@
 //!   over "the plans" can miss one, and the last plan to let go frees the texture. A
 //!   shader edit makes a new key (live coding makes a bake per edit), and the plan that
 //!   replaces the old one holds the old bake only until the new one has landed
-//!   (`compositor.rs`, swap on completion).
+//!   (`compositor/shader_memory.rs`, swap on completion).
 //!
 //! The cache lives beside the surface bundle, on the `GpuContext`, not in a leg.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use crate::gpu_timing::{MapFlag, Mapped};
 use crate::gpu::{FrameStateGpu, GpuContext, LayerParamsGpu, PassTextures, RegionIdentity, PREPARED_FORMAT};
 
 /// What one tile aims at, in GPU ms: under the cap by a margin for a cost that varies
@@ -631,11 +631,6 @@ impl Mips {
     }
 }
 
-const MAP_IDLE: u8 = 0;
-const MAP_PENDING: u8 = 1;
-const MAP_OK: u8 = 2;
-const MAP_ERR: u8 = 3;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SlotState {
     Free,
@@ -648,7 +643,7 @@ struct TimingSlot {
     set: wgpu::QuerySet,
     readback: wgpu::Buffer,
     state: SlotState,
-    map: Arc<AtomicU8>,
+    map: MapFlag,
     /// The tile it timed.
     bake: Weak<Bake>,
     px: u64,
@@ -683,13 +678,16 @@ pub(crate) fn timed_pass_blocking(
     gpu.queue.submit([encoder.finish()]);
     readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-    let ticks = {
-        let data = readback.slice(..).get_mapped_range().ok()?;
-        let t = |k: usize| u64::from_le_bytes(data[k * 8..k * 8 + 8].try_into().expect("8 bytes"));
-        t(1).saturating_sub(t(0))
-    };
+    let ms = pair_ms(&readback.slice(..).get_mapped_range().ok()?, gpu.queue.get_timestamp_period() as f64);
     readback.unmap();
-    let ms = ticks as f64 * gpu.queue.get_timestamp_period() as f64 / 1e6;
+    ms
+}
+
+/// A resolved begin/end timestamp pair (16 bytes) in ms; `None` for an unwritten
+/// or wrapped pair, which isn't a measurement.
+fn pair_ms(pair: &[u8], period_ns: f64) -> Option<f64> {
+    let t = |k: usize| u64::from_le_bytes(pair[k * 8..k * 8 + 8].try_into().expect("8 bytes"));
+    let ms = t(1).saturating_sub(t(0)) as f64 * period_ns / 1e6;
     (ms > 0.0 && ms < 10_000.0).then_some(ms)
 }
 
@@ -718,7 +716,7 @@ impl TileTimer {
                     mapped_at_creation: false,
                 }),
                 state: SlotState::Free,
-                map: Arc::new(AtomicU8::new(MAP_IDLE)),
+                map: MapFlag::default(),
                 bake: Weak::new(),
                 px: 0,
             })
@@ -738,25 +736,17 @@ impl TileTimer {
             if slot.state != SlotState::Mapping {
                 continue;
             }
-            match slot.map.load(Ordering::Acquire) {
-                MAP_OK => {
-                    let ticks = {
-                        let data = slot.readback.slice(..).get_mapped_range().expect("buffer is mapped");
-                        let t = |k: usize| u64::from_le_bytes(data[k * 8..k * 8 + 8].try_into().expect("8 bytes"));
-                        t(1).saturating_sub(t(0))
-                    };
+            match slot.map.poll() {
+                Mapped::Ready => {
+                    let ms = pair_ms(&slot.readback.slice(..).get_mapped_range().expect("buffer is mapped"), self.period_ns);
                     slot.readback.unmap();
-                    let ms = ticks as f64 * self.period_ns / 1e6;
-                    // An unwritten or wrapped pair isn't a measurement.
-                    if ms > 0.0 && ms < 10_000.0 {
-                        if let Some(bake) = slot.bake.upgrade() {
-                            bake.note_tile(slot.px, ms);
-                        }
+                    if let (Some(ms), Some(bake)) = (ms, slot.bake.upgrade()) {
+                        bake.note_tile(slot.px, ms);
                     }
                     slot.state = SlotState::Free;
                 }
-                MAP_ERR => slot.state = SlotState::Free,
-                _ => {}
+                Mapped::Failed => slot.state = SlotState::Free,
+                Mapped::Pending => {}
             }
         }
     }
@@ -772,11 +762,7 @@ impl TileTimer {
                 continue;
             }
             slot.state = SlotState::Mapping;
-            slot.map.store(MAP_PENDING, Ordering::Relaxed);
-            let cb = Arc::clone(&slot.map);
-            slot.readback.slice(..).map_async(wgpu::MapMode::Read, move |res| {
-                cb.store(if res.is_ok() { MAP_OK } else { MAP_ERR }, Ordering::Release);
-            });
+            slot.map.request(&slot.readback);
         }
     }
 }

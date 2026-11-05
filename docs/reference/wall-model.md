@@ -44,6 +44,23 @@ All in `Calibration`, documented there: gain, room level, exposure, albedo cap, 
 
 Not a dial yet: lens blur. It needs a neighbourhood of pixels, and this function sees one.
 
+## The inverse: Wall correction
+
+One project-wide master trades the projector's full brightness against the wall's colours: the projector's final pass sends `light / albedo^s` per channel (`wall_compensate` in `wall_model.wgsl`, beside the physics it inverts), `s` the operator's **Wall** fader (0 = off, the default; 1 = full). Pale stone dims, dark and coloured patches are boosted, red brick gets more blue; a pixel pushed past 1 scales all three channels down (hue kept, brightness lost), and where the albedo is ~0 (glass, sky, `region_gain` 0) the light goes out as sent.
+
+- **Where it lives:** `drivers::WallCorrection` (the master, engine-wide like the crossfade master, `master.set {name:"wallCorrection"}`), saved in the show's `session.json` as `wallCorrection`. `final_pass.wgsl` `shade()` applies it after the output masters and before the edge fade and the `overlay.set` image, skipped for every test pattern, so the projector (`fs_main`) and the Design room's wall preview (`fs_preview`) both show it. `--still --wall-correction`, `--simulate`'s manifest `correction`, `WallModel(correction=)`, and the tools' `wall_correction` arg (`simulate_projection`, `view_media(on_wall=True)`, default the show's saved value via `light_tools._saved_wall_correction`).
+- **What it divides by:** `wall_model::correction_photo`, the reflectance photo (lit crop, else the dark one; region gains baked in) blurred by `CORRECTION_BLUR` (the effects' `_WALL_BLUR`) in linear light, **weighted by the regions' union**, and stored smaller than the canvas (sampled bilinearly by uv). Engine and `--simulate` both build it there.
+- **Why aimed at the neutral wall:** the target is "this light on a perfect neutral wall", what `delta_e` measures against, so the room, gain and exposure cancel and black stays black. Rejected: subtracting the room light to hit an absolute target (it pushes light into dark areas, breaking the additive rule).
+- **Why blurred and coverage-weighted:** a sharp albedo 2–3 px off the wall draws a bright ghost of every crack. An unweighted blur mixes the sky into each region's edge: a dark night sky made a bright rim, a daylit sky a dim one.
+- **Why `session.json`, not `wall_model.json`:** it is an operator setting, live-tuned like a master, and the engine is that file's only writer, so Python's `_save_calibration` (which rewrites `wall_model.json` whole) can't drop it. Python only reads it.
+- **Double correction:** `surfaceWarp`'s (and the in-progress `surfaceFluid`'s) own `compensate` dial divides by the *sharp* lit photo to cancel the wall's fine texture under a warped copy of it. With both up, materials are divided twice. Decision: the effects keep their dial (texture vs material are different jobs); with the Wall fader up, lower `compensate` on those layers.
+- **v1 skips** the projector curve (`wall_sent`) and the roll-off; a global headroom mode and a perceptual solve wait for a real wall ([wall-compensation](../TODO/wall-compensation.md)).
+
+Traps:
+- **Shader looks are uncorrected light.** `view_media` renders `layer:`/`design` through `--still` in a staged folder without `session.json`, so the stills are the effect's own light and the on-wall step applies the correction once. Staging `session.json` there would correct it twice.
+- **Headless runs load the photos lazily** (`Core::load_wall_photos_on_demand`, the first frame the master is above 0): without a preview attached they never load otherwise, and the master would silently do nothing. No photo at all leaves it inert (`GpuContext::wall_correction_inputs` is None).
+- `test.py wall_model` pins it: 0 is pixel-identical (tool and engine), 1 drops `delta_e` (both materials to ~0 when the light has headroom), and `--still` agrees with `--simulate` at 0.7 read from `session.json`.
+
 ## The report
 
 `efficiency` (returned vs sent), `delta_e` (lit pixels, against the same light on a perfect neutral wall, so it isolates what the wall changes), and per region `light_share`, `returned_share`, `transfer`, `rgb` (per-channel transfer: the wall's tint), `over_room`. Warnings fire on hand-picked thresholds in `wall_model.py` (`LOW_TRANSFER`, `LOSS_WARN`). A video's report samples 16 frames.

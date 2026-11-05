@@ -15,11 +15,13 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::{anyhow, Result};
 use crossbeam_channel::Sender;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::core::Core;
 use crate::drivers::{Masters, ParamOverrides, SliderBank};
+use crate::gpu::Leg;
 use crate::pack::LoadedPack;
 use crate::session;
 use crate::telemetry::{Bus, ChangeLog};
@@ -190,7 +192,7 @@ pub enum Command {
     },
     /// §5.6 — select which leg's composite the native preview samples.
     PreviewSource {
-        source: crate::gpu::Leg,
+        source: Leg,
         reply: Sender<Result<Value, String>>,
     },
     /// `preview.snapshot` — one-shot image of exactly what the native preview
@@ -230,12 +232,12 @@ pub enum Command {
         bpm: Option<f32>,
         resync: bool,
         sync: bool,
-        leg: Option<crate::gpu::Leg>,
+        leg: Option<Leg>,
         reply: Sender<Result<Value, String>>,
     },
     /// `clip.transport` — pause / resume / seek one layer's clip (runtime only).
     ClipTransport {
-        leg: Option<crate::gpu::Leg>,
+        leg: Leg,
         layer: String,
         pause: Option<bool>,
         seek: Option<f64>,
@@ -243,7 +245,7 @@ pub enum Command {
     },
     /// `layer.clearMemory` — wipe one layer's memory on a leg (shader-memory M1c).
     ClearMemory {
-        leg: Option<crate::gpu::Leg>,
+        leg: Leg,
         layer: String,
         reply: Sender<Result<Value, String>>,
     },
@@ -345,6 +347,8 @@ pub struct RpcContext {
     pub crossfade: Arc<crate::drivers::Crossfade>,
     /// The clip-fade master. Engine-wide: `master.set {name:"clipFade"|"clipFadeMode"}` ignores `leg`.
     pub clip_fade: Arc<crate::drivers::ClipFade>,
+    /// The Wall correction master. Engine-wide: `master.set {name:"wallCorrection"}` ignores `leg`.
+    pub wall_correction: Arc<crate::drivers::WallCorrection>,
     /// §5.3 dirty stamp (epoch ms of last operator-state change; 0 = clean).
     /// The render thread debounces session sidecar writes on it.
     pub session_dirty: Arc<AtomicU64>,
@@ -444,33 +448,59 @@ impl PackInfo {
     }
 }
 
-/// §5.6 — the leg a control-surface write targets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LegSel {
-    Live,
-    Design,
-}
-
-impl LegSel {
-    fn as_str(&self) -> &'static str {
-        match self {
-            LegSel::Live => "live",
-            LegSel::Design => "design",
-        }
-    }
-}
-
-/// Default is design (blanket leg rule — agents/authoring never touch the
-/// crowd by accident); the UI passes the deck toggle's leg explicitly.
-/// Single-leg runs alias both legs to the same state, so this is a no-op
-/// there.
-fn parse_leg(leg: Option<&str>) -> Result<LegSel, RpcError> {
+/// §5.6 — the leg a control-surface call names. Default is design (blanket leg
+/// rule — agents/authoring never touch the crowd by accident); the UI passes
+/// the deck toggle's leg explicitly. Single-leg runs alias both legs to the
+/// same state, so this is a no-op there.
+fn parse_leg(leg: Option<&str>, default: Leg) -> Result<Leg, RpcError> {
     match leg {
-        None | Some("design") => Ok(LegSel::Design),
-        Some("live") => Ok(LegSel::Live),
+        None => Ok(default),
+        Some("design") => Ok(Leg::Design),
+        Some("live") => Ok(Leg::Live),
         Some(other) => Err(RpcError::message(format!(
             "unknown leg {other:?} (\"design\" | \"live\")"
         ))),
+    }
+}
+
+/// A method's params, strictly: every required field present.
+fn params<T: DeserializeOwned>(params: &Value) -> Result<T, RpcError> {
+    T::deserialize(params).map_err(|e| RpcError::message(format!("params: {e}")))
+}
+
+/// [`params`] for a method whose params are all optional: absent (`null`)
+/// params read as the defaults.
+fn params_or_default<T: DeserializeOwned + Default>(raw: &Value) -> Result<T, RpcError> {
+    if raw.is_null() {
+        Ok(T::default())
+    } else {
+        params(raw)
+    }
+}
+
+/// Queue a mutation for the render thread and block on its reply (the
+/// caller's WS / Tauri thread blocks, the render thread never does).
+fn queue(
+    cmd_tx: &Sender<EngineCommand>,
+    command: impl FnOnce(Sender<Result<Value, String>>) -> Command,
+) -> Result<Value, RpcError> {
+    let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
+    cmd_tx
+        .send(EngineCommand::new(command(reply_tx)))
+        .map_err(|_| RpcError::message("engine command channel closed"))?;
+    reply_rx
+        .recv()
+        .map_err(|_| RpcError::message("engine reply channel closed"))?
+        .map_err(RpcError::message)
+}
+
+impl RpcContext {
+    /// One leg's knob bank, override table and masters (§5.6 full-control-switch).
+    fn leg_controls(&self, leg: Leg) -> (&Arc<SliderBank>, &Arc<ParamOverrides>, &Arc<Masters>) {
+        match leg {
+            Leg::Live => (&self.sliders, &self.overrides, &self.masters),
+            Leg::Design => (&self.design_sliders, &self.design_overrides, &self.design_masters),
+        }
     }
 }
 
@@ -482,6 +512,7 @@ pub fn masters_state(ctx: &RpcContext) -> crate::telemetry::MastersState {
         crossfade: ctx.crossfade.seconds(),
         clip_fade: ctx.clip_fade.seconds(),
         clip_fade_mode: ctx.clip_fade.mode(),
+        wall_correction: ctx.wall_correction.get(),
     }
 }
 
@@ -509,6 +540,7 @@ pub fn dispatch(
     req: &JsonRpcRequest,
     actor: &mut Actor,
 ) -> Result<Value, RpcError> {
+    let raw = &req.params;
     match req.method.as_str() {
         "pack.info" => {
             Ok(serde_json::to_value(ctx.pack.get().as_ref()).expect("pack info"))
@@ -522,8 +554,7 @@ pub fn dispatch(
             struct Params {
                 actor: String,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let p: Params = params(raw)?;
             *actor = Actor::parse(&p.actor)?;
             Ok(json!({
                 "ok": true,
@@ -544,12 +575,7 @@ pub fn dispatch(
                 since_rev: Option<u64>,
                 epoch: Option<u64>,
             }
-            let p: Params = if req.params.is_null() {
-                Params::default()
-            } else {
-                serde_json::from_value(req.params.clone())
-                    .map_err(|e| RpcError::message(format!("params: {e}")))?
-            };
+            let p: Params = params_or_default(raw)?;
             Ok(ctx.changes.list_json(p.since_rev, p.epoch))
         }
 
@@ -564,8 +590,7 @@ pub fn dispatch(
                 edge_fade: Option<BTreeMap<String, Option<f32>>>,
                 group_edge_fade: Option<BTreeMap<String, Option<f32>>>,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let p: Params = params(raw)?;
             if p.groups.is_none() && p.labels.is_none() && p.edge_fade.is_none() && p.group_edge_fade.is_none() {
                 return Err(RpcError::message(
                     "identity.setGroups takes { groups?: { id: [regionIds] | null }, \
@@ -573,21 +598,15 @@ pub fn dispatch(
                      group_edge_fade?: { groupId: fraction | null } } — provide at least one",
                 ));
             }
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::IdentitySet {
-                    groups: p.groups,
-                    labels: p.labels,
-                    edge_fade: p.edge_fade,
-                    group_edge_fade: p.group_edge_fade,
-                    actor: *actor,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let actor = *actor;
+            queue(cmd_tx, |reply| Command::IdentitySet {
+                groups: p.groups,
+                labels: p.labels,
+                edge_fade: p.edge_fade,
+                group_edge_fade: p.group_edge_fade,
+                actor,
+                reply,
+            })
         }
 
         "scene.getState" => {
@@ -598,29 +617,20 @@ pub fn dispatch(
             struct Params {
                 leg: Option<String>,
             }
-            let p: Params = if req.params.is_null() {
-                Params::default()
-            } else {
-                serde_json::from_value(req.params.clone())
-                    .map_err(|e| RpcError::message(format!("params: {e}")))?
+            let p: Params = params_or_default(raw)?;
+            let leg = parse_leg(p.leg.as_deref(), Leg::Design)?;
+            let state = match leg {
+                Leg::Design => &ctx.scene_state,
+                Leg::Live => &ctx.live_scene_state,
             };
-            let state = match p.leg.as_deref() {
-                None | Some("design") => &ctx.scene_state,
-                Some("live") => &ctx.live_scene_state,
-                Some(other) => {
-                    return Err(RpcError::message(format!(
-                        "unknown leg {other:?} (\"design\" | \"live\")"
-                    )))
-                }
-            };
-            let raw = state
+            let json = state
                 .get()
                 .ok_or_else(|| RpcError::message("no scene loaded"))?;
             // §5.10 — the read carries the design rev so a read-modify-write
             // caller can pass it back as `scene.load`'s `base_rev` CAS guard.
             Ok(json!({
-                "json": raw,
-                "leg": p.leg.unwrap_or_else(|| "design".into()),
+                "json": json,
+                "leg": leg.as_str(),
                 "scene_dir": ctx.scene_dir.display().to_string(),
                 "epoch": ctx.changes.epoch(),
                 "rev": ctx.changes.rev(),
@@ -640,8 +650,7 @@ pub fn dispatch(
                 b_ms: f32,
                 limit_ms: Option<f32>,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let p: Params = params(raw)?;
             ctx.probe_thresholds
                 .set(p.a_ms, p.b_ms, p.limit_ms.unwrap_or(ctx.probe_thresholds.limit_ms()))
                 .map_err(|e| RpcError::message(format!("{e:#}")))?;
@@ -659,12 +668,7 @@ pub fn dispatch(
                 fade_ms: Option<f32>,
                 quantize: Option<String>,
             }
-            let p: Params = if req.params.is_null() {
-                Params::default()
-            } else {
-                serde_json::from_value(req.params.clone())
-                    .map_err(|e| RpcError::message(format!("params: {e}")))?
-            };
+            let p: Params = params_or_default(raw)?;
             // Default to the §5.4 crossfade-time master when the caller omits
             // an explicit fade (headless/MCP promotes, and the UI once it
             // hands the slider off to the master).
@@ -681,32 +685,12 @@ pub fn dispatch(
                     )))
                 }
             };
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::Promote {
-                    fade_ms,
-                    quantize,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            queue(cmd_tx, |reply| Command::Promote { fade_ms, quantize, reply })
         }
 
         "pull" => {
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::Pull {
-                    actor: *actor,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let actor = *actor;
+            queue(cmd_tx, |reply| Command::Pull { actor, reply })
         }
 
         "transport.set" => {
@@ -718,39 +702,29 @@ pub fn dispatch(
                 sync: bool,
                 leg: Option<String>,
             }
-            let p: Params = if req.params.is_null() {
-                Params::default()
-            } else {
-                serde_json::from_value(req.params.clone())
-                    .map_err(|e| RpcError::message(format!("params: {e}")))?
-            };
+            let p: Params = params_or_default(raw)?;
+            // One room, one tempo: no `leg` (or "both") hits both legs.
             let leg = match p.leg.as_deref() {
                 None | Some("both") => None,
-                Some("live") => Some(crate::gpu::Leg::Live),
-                Some("design") => Some(crate::gpu::Leg::Design),
+                Some("live") => Some(Leg::Live),
+                Some("design") => Some(Leg::Design),
                 Some(other) => {
                     return Err(RpcError::message(format!(
                         "unknown leg {other:?} (\"live\" | \"design\" | \"both\")"
                     )))
                 }
             };
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::Transport {
-                    bpm: p.bpm,
-                    resync: p.resync,
-                    sync: p.sync,
-                    leg,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            queue(cmd_tx, |reply| Command::Transport {
+                bpm: p.bpm,
+                resync: p.resync,
+                sync: p.sync,
+                leg,
+                reply,
+            })
         }
 
         // shader-memory M1c: the operator's Clear, runtime only (no scene write, no rev).
+        // Like `clip.transport`, it defaults to the live leg: both act on what plays.
         "layer.clearMemory" => {
             #[derive(Deserialize)]
             struct Params {
@@ -758,21 +732,9 @@ pub fn dispatch(
                 #[serde(default)]
                 leg: Option<String>,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            let leg = match p.leg.as_deref() {
-                None | Some("live") => None,
-                Some("design") => Some(crate::gpu::Leg::Design),
-                Some(other) => return Err(RpcError::message(format!("unknown leg {other:?} (\"live\" | \"design\")"))),
-            };
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::ClearMemory { leg, layer: p.layer, reply: reply_tx }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params(raw)?;
+            let leg = parse_leg(p.leg.as_deref(), Leg::Live)?;
+            queue(cmd_tx, |reply| Command::ClearMemory { leg, layer: p.layer, reply })
         }
 
         // Runtime clip pause / seek: the playheads live on the leg plans.
@@ -787,53 +749,28 @@ pub fn dispatch(
                 #[serde(default)]
                 seek: Option<f64>,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            let leg = match p.leg.as_deref() {
-                None | Some("live") => None,
-                Some("design") => Some(crate::gpu::Leg::Design),
-                Some(other) => return Err(RpcError::message(format!("unknown leg {other:?} (\"live\" | \"design\")"))),
-            };
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::ClipTransport {
-                    leg,
-                    layer: p.layer,
-                    pause: p.pause,
-                    seek: p.seek,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params(raw)?;
+            let leg = parse_leg(p.leg.as_deref(), Leg::Live)?;
+            queue(cmd_tx, |reply| Command::ClipTransport {
+                leg,
+                layer: p.layer,
+                pause: p.pause,
+                seek: p.seek,
+                reply,
+            })
         }
 
         // Feeds (`feeds.rs`): queued, since both plans and the swap belong to the
         // render thread.
-        "feed.cue" | "feed.go" | "feed.get" => {
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            let parse = |e: serde_json::Error| RpcError::message(format!("params: {e}"));
-            let cmd = match req.method.as_str() {
-                "feed.cue" => Command::FeedCue {
-                    cue: serde_json::from_value(req.params.clone()).map_err(parse)?,
-                    reply: reply_tx,
-                },
-                "feed.go" => Command::FeedGo {
-                    go: serde_json::from_value(req.params.clone()).map_err(parse)?,
-                    reply: reply_tx,
-                },
-                _ => Command::FeedGet { reply: reply_tx },
-            };
-            cmd_tx
-                .send(EngineCommand::new(cmd))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+        "feed.cue" => {
+            let cue = params(raw)?;
+            queue(cmd_tx, |reply| Command::FeedCue { cue, reply })
         }
+        "feed.go" => {
+            let go = params(raw)?;
+            queue(cmd_tx, |reply| Command::FeedGo { go, reply })
+        }
+        "feed.get" => queue(cmd_tx, |reply| Command::FeedGet { reply }),
 
         "live.setParam" => {
             #[derive(Deserialize)]
@@ -842,24 +779,16 @@ pub fn dispatch(
                 param: String,
                 value: Value,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let p: Params = params(raw)?;
             if p.value.is_null() {
                 return Err(RpcError::message("live.setParam: value is a number or a driver object"));
             }
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::LiveSetParam {
-                    layer: p.layer,
-                    param: p.param,
-                    value: p.value,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            queue(cmd_tx, |reply| Command::LiveSetParam {
+                layer: p.layer,
+                param: p.param,
+                value: p.value,
+                reply,
+            })
         }
 
         "live.load" => {
@@ -867,16 +796,8 @@ pub fn dispatch(
             struct Params {
                 json: String,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::LiveLoad { json: p.json, reply: reply_tx }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params(raw)?;
+            queue(cmd_tx, |reply| Command::LiveLoad { json: p.json, reply })
         }
 
         "preview.setSource" => {
@@ -884,28 +805,14 @@ pub fn dispatch(
             struct Params {
                 source: String,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            let source = match p.source.as_str() {
-                "live" => crate::gpu::Leg::Live,
-                "design" => crate::gpu::Leg::Design,
-                other => {
-                    return Err(RpcError::message(format!(
-                        "unknown preview source {other:?} (\"live\" | \"design\")"
-                    )))
-                }
-            };
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::PreviewSource {
-                    source,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params(raw)?;
+            let source = Leg::parse(&p.source).ok_or_else(|| {
+                RpcError::message(format!(
+                    "unknown preview source {:?} (\"live\" | \"design\")",
+                    p.source
+                ))
+            })?;
+            queue(cmd_tx, |reply| Command::PreviewSource { source, reply })
         }
 
         // What the native preview slot shows right now, as an image — the
@@ -917,23 +824,8 @@ pub fn dispatch(
             struct Params {
                 width: Option<u32>,
             }
-            let p: Params = if req.params.is_null() {
-                Params::default()
-            } else {
-                serde_json::from_value(req.params.clone())
-                    .map_err(|e| RpcError::message(format!("params: {e}")))?
-            };
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::PreviewSnapshot {
-                    width: p.width,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params_or_default(raw)?;
+            queue(cmd_tx, |reply| Command::PreviewSnapshot { width: p.width, reply })
         }
 
         // Studio monitor (studio plan P1): one HAP clip / still outside any
@@ -944,40 +836,21 @@ pub fn dispatch(
             struct Params {
                 path: Option<String>,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::PreviewFile {
-                    path: p.path,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params(raw)?;
+            queue(cmd_tx, |reply| Command::PreviewFile { path: p.path, reply })
         }
 
         // An image over everything in the final pass. Runtime-only and engine-wide:
         // no scene load or TAKE touches it.
         "overlay.set" => {
-            let patch: crate::overlay::OverlayPatch = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let patch: crate::overlay::OverlayPatch = params(raw)?;
             let image = patch
                 .image
                 .as_deref()
                 .map(|path| crate::overlay::load_image(path, &ctx.scene_dir))
                 .transpose()
                 .map_err(RpcError::message)?;
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::OverlaySet { patch, image, reply: reply_tx }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            queue(cmd_tx, |reply| Command::OverlaySet { patch, image, reply })
         }
 
         // §5.14 alignment layer — all inline: a corner drag must not queue
@@ -987,25 +860,16 @@ pub fn dispatch(
         "alignment.get" => Ok(ctx.alignment.to_json()),
 
         "alignment.set" => {
-            let patch: crate::alignment::AlignmentPatch = if req.params.is_null() {
-                Default::default()
-            } else {
-                serde_json::from_value(req.params.clone())
-                    .map_err(|e| RpcError::message(format!("params: {e}")))?
-            };
+            let patch: crate::alignment::AlignmentPatch = params_or_default(raw)?;
             // Rejections are prescriptive and the previous alignment keeps
             // rendering — swap-on-success, like every other mutation here.
             let _ = ctx.alignment.apply_patch(patch).map_err(RpcError::message)?;
-            let payload = ctx.alignment.to_json();
-            ctx.bus.emit_alignment(payload.clone());
-            Ok(payload)
+            Ok(emit_alignment(ctx))
         }
 
         "alignment.reset" => {
             ctx.alignment.reset();
-            let payload = ctx.alignment.to_json();
-            ctx.bus.emit_alignment(payload.clone());
-            Ok(payload)
+            Ok(emit_alignment(ctx))
         }
 
         // §3.6 — swap the composite for a generated pattern *in source space*,
@@ -1017,8 +881,7 @@ pub fn dispatch(
             struct Params {
                 pattern: String,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let p: Params = params(raw)?;
             let pattern = crate::alignment::TestPattern::parse(&p.pattern).ok_or_else(|| {
                 RpcError::message(format!(
                     "unknown test pattern {:?} (\"none\" | \"grid\" | \"border\" | \"corners\" | \"white\")",
@@ -1028,9 +891,7 @@ pub fn dispatch(
             ctx.alignment.set_test_pattern(pattern);
             // The pattern lives in the final-pass uniform, which is rewritten
             // every presented frame — no rebake needed.
-            let payload = ctx.alignment.to_json();
-            ctx.bus.emit_alignment(payload.clone());
-            Ok(payload)
+            Ok(emit_alignment(ctx))
         }
 
         "wgsl.validate" => {
@@ -1038,8 +899,7 @@ pub fn dispatch(
             struct Params {
                 source: String,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let p: Params = params(raw)?;
             let diagnostics = validate_wgsl(&p.source);
             Ok(serde_json::to_value(diagnostics).expect("diagnostics"))
         }
@@ -1054,8 +914,7 @@ pub fn dispatch(
             struct Params {
                 ms: f32,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let p: Params = params(raw)?;
             let ms = ctx.perf.set_trigger_ms(p.ms).map_err(RpcError::message)?;
             Ok(json!({ "ok": true, "trigger_ms": ms }))
         }
@@ -1091,8 +950,7 @@ pub fn dispatch(
                 #[serde(default)]
                 feed: Option<String>,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let p: Params = params(raw)?;
             if let Some(v) = p.value {
                 if !v.is_finite() {
                     return Err(RpcError::message("value must be finite"));
@@ -1108,20 +966,15 @@ pub fn dispatch(
                 ctx.perf.knob_written();
                 return Ok(json!({ "ok": true, "feed": feed, "layer": layer, "param": param, "value": p.value }));
             }
-            let leg = parse_leg(p.leg.as_deref())?;
-            let (sliders, overrides) = match leg {
-                LegSel::Live => (&ctx.sliders, &ctx.overrides),
-                LegSel::Design => (&ctx.design_sliders, &ctx.design_overrides),
-            };
-            match (p.name, p.layer, p.param) {
+            let leg = parse_leg(p.leg.as_deref(), Leg::Design)?;
+            let (sliders, overrides, _) = ctx.leg_controls(leg);
+            let reply = match (p.name, p.layer, p.param) {
                 (Some(name), None, None) => {
                     let value = p.value.ok_or_else(|| {
                         RpcError::message("slider form requires `value`")
                     })?;
                     sliders.set(&name, value);
-                    ctx.perf.knob_written();
-                    session::touch(&ctx.session_dirty);
-                    Ok(json!({ "ok": true, "name": name, "value": value, "leg": leg.as_str() }))
+                    json!({ "ok": true, "name": name, "value": value, "leg": leg.as_str() })
                 }
                 (None, Some(layer), Some(param)) => {
                     match p.value {
@@ -1130,22 +983,25 @@ pub fn dispatch(
                             overrides.clear(&layer, &param);
                         }
                     }
-                    ctx.perf.knob_written();
-                    session::touch(&ctx.session_dirty);
-                    Ok(json!({
+                    json!({
                         "ok": true,
                         "layer": layer,
                         "param": param,
                         "value": p.value,
                         "leg": leg.as_str(),
-                    }))
+                    })
                 }
-                _ => Err(RpcError::message(
-                    "param.set takes either { name, value } or { layer, param, value } \
-                     (value: null clears an override; optional leg: \"design\" | \"live\"), \
-                     or { feed, layer, param, value } for a layer inside a playing piece",
-                )),
-            }
+                _ => {
+                    return Err(RpcError::message(
+                        "param.set takes either { name, value } or { layer, param, value } \
+                         (value: null clears an override; optional leg: \"design\" | \"live\"), \
+                         or { feed, layer, param, value } for a layer inside a playing piece",
+                    ))
+                }
+            };
+            ctx.perf.knob_written();
+            session::touch(&ctx.session_dirty);
+            Ok(reply)
         }
 
         "param.list" => {
@@ -1154,17 +1010,9 @@ pub fn dispatch(
             struct Params {
                 leg: Option<String>,
             }
-            let p: Params = if req.params.is_null() {
-                Params::default()
-            } else {
-                serde_json::from_value(req.params.clone())
-                    .map_err(|e| RpcError::message(format!("params: {e}")))?
-            };
-            let leg = parse_leg(p.leg.as_deref())?;
-            let (bank, table) = match leg {
-                LegSel::Live => (&ctx.sliders, &ctx.overrides),
-                LegSel::Design => (&ctx.design_sliders, &ctx.design_overrides),
-            };
+            let p: Params = params_or_default(raw)?;
+            let leg = parse_leg(p.leg.as_deref(), Leg::Design)?;
+            let (bank, table, _) = ctx.leg_controls(leg);
             let sliders: serde_json::Map<String, Value> = bank
                 .snapshot()
                 .into_iter()
@@ -1195,35 +1043,30 @@ pub fn dispatch(
                 #[serde(default)]
                 leg: Option<String>,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
+            let p: Params = params(raw)?;
             if !p.value.is_finite() {
                 return Err(RpcError::message("value must be finite"));
             }
-            // §5.4 crossfade-time master is engine-wide, not per leg — a
-            // promote is one global action. `leg` is ignored for it.
-            if p.name == "crossfade" {
-                let stored = ctx.crossfade.set(p.value);
-                session::touch(&ctx.session_dirty);
-                ctx.bus.emit_masters(masters_state(ctx));
-                return Ok(json!({ "ok": true, "name": p.name, "value": stored }));
-            }
-            // The clip-fade master is engine-wide too.
-            if p.name == "clipFade" || p.name == "clipFadeMode" {
-                let stored = if p.name == "clipFade" {
-                    ctx.clip_fade.set_seconds(p.value)
-                } else {
-                    ctx.clip_fade.set_mode(p.value as u32) as f32
-                };
-                session::touch(&ctx.session_dirty);
-                ctx.bus.emit_masters(masters_state(ctx));
-                return Ok(json!({ "ok": true, "name": p.name, "value": stored }));
-            }
-            let leg = parse_leg(p.leg.as_deref())?;
-            let masters = match leg {
-                LegSel::Live => &ctx.masters,
-                LegSel::Design => &ctx.design_masters,
+            // The crossfade-time (§5.4) and clip-fade masters are engine-wide,
+            // not per leg: a promote / a clip change is one global action.
+            // `leg` is ignored for them.
+            let engine_wide = match p.name.as_str() {
+                "crossfade" => Some(ctx.crossfade.set(p.value)),
+                "clipFade" => Some(ctx.clip_fade.set_seconds(p.value)),
+                "clipFadeMode" => Some(ctx.clip_fade.set_mode(p.value as u32) as f32),
+                "wallCorrection" => {
+                    ctx.perf.knob_written();
+                    Some(ctx.wall_correction.set(p.value))
+                }
+                _ => None,
             };
+            if let Some(stored) = engine_wide {
+                session::touch(&ctx.session_dirty);
+                ctx.bus.emit_masters(masters_state(ctx));
+                return Ok(json!({ "ok": true, "name": p.name, "value": stored }));
+            }
+            let leg = parse_leg(p.leg.as_deref(), Leg::Design)?;
+            let (_, _, masters) = ctx.leg_controls(leg);
             let stored = masters
                 .set(&p.name, p.value)
                 .map_err(|e| RpcError::message(format!("{e:#}")))?;
@@ -1244,35 +1087,19 @@ pub fn dispatch(
                 #[serde(default)]
                 base_rev: Option<u64>,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::SceneLoad {
-                    json: p.json,
-                    base_rev: p.base_rev,
-                    actor: *actor,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params(raw)?;
+            let actor = *actor;
+            queue(cmd_tx, |reply| Command::SceneLoad {
+                json: p.json,
+                base_rev: p.base_rev,
+                actor,
+                reply,
+            })
         }
 
         "scene.reload" => {
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::SceneReload {
-                    actor: *actor,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let actor = *actor;
+            queue(cmd_tx, |reply| Command::SceneReload { actor, reply })
         }
 
         "effect.upsert" => {
@@ -1283,22 +1110,15 @@ pub fn dispatch(
                 #[serde(default)]
                 descriptor: Option<Value>,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::EffectUpsert {
-                    name: p.name,
-                    wgsl: p.wgsl,
-                    descriptor: p.descriptor,
-                    actor: *actor,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params(raw)?;
+            let actor = *actor;
+            queue(cmd_tx, |reply| Command::EffectUpsert {
+                name: p.name,
+                wgsl: p.wgsl,
+                descriptor: p.descriptor,
+                actor,
+                reply,
+            })
         }
 
         "effect.describe" => {
@@ -1307,55 +1127,20 @@ pub fn dispatch(
             struct Params {
                 name: Option<String>,
             }
-            let p: Params = if req.params.is_null() {
-                Params::default()
-            } else {
-                serde_json::from_value(req.params.clone())
-                    .map_err(|e| RpcError::message(format!("params: {e}")))?
-            };
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::EffectDescribe {
-                    name: p.name,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params_or_default(raw)?;
+            queue(cmd_tx, |reply| Command::EffectDescribe { name: p.name, reply })
         }
 
-        "session.save" => {
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::SessionSave { reply: reply_tx }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
-        }
+        "session.save" => queue(cmd_tx, |reply| Command::SessionSave { reply }),
 
         "effect.remove" => {
             #[derive(Deserialize)]
             struct Params {
                 name: String,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::EffectRemove {
-                    name: p.name,
-                    actor: *actor,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params(raw)?;
+            let actor = *actor;
+            queue(cmd_tx, |reply| Command::EffectRemove { name: p.name, actor, reply })
         }
 
         "effect.rename" => {
@@ -1364,21 +1149,9 @@ pub fn dispatch(
                 from: String,
                 to: String,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::EffectRename {
-                    from: p.from,
-                    to: p.to,
-                    actor: *actor,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params(raw)?;
+            let actor = *actor;
+            queue(cmd_tx, |reply| Command::EffectRename { from: p.from, to: p.to, actor, reply })
         }
 
         "effect.thumbnail" => {
@@ -1388,20 +1161,8 @@ pub fn dispatch(
                 #[serde(default)]
                 width: Option<u32>,
             }
-            let p: Params = serde_json::from_value(req.params.clone())
-                .map_err(|e| RpcError::message(format!("params: {e}")))?;
-            let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
-            cmd_tx
-                .send(EngineCommand::new(Command::EffectThumbnail {
-                    layer: p.layer,
-                    width: p.width,
-                    reply: reply_tx,
-                }))
-                .map_err(|_| RpcError::message("engine command channel closed"))?;
-            reply_rx
-                .recv()
-                .map_err(|_| RpcError::message("engine reply channel closed"))?
-                .map_err(RpcError::message)
+            let p: Params = params(raw)?;
+            queue(cmd_tx, |reply| Command::EffectThumbnail { layer: p.layer, width: p.width, reply })
         }
 
         other => Err(RpcError {
@@ -1410,6 +1171,14 @@ pub fn dispatch(
             data: None,
         }),
     }
+}
+
+/// Broadcast the alignment document on its sticky channel and return it as
+/// the reply.
+fn emit_alignment(ctx: &RpcContext) -> Value {
+    let payload = ctx.alignment.to_json();
+    ctx.bus.emit_alignment(payload.clone());
+    payload
 }
 
 /// Process an [`EngineCommand`] on the render thread. Sends the reply via

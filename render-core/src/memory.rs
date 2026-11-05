@@ -36,26 +36,8 @@ pub struct Memory {
 impl Memory {
     /// A fresh pair, zeroed (wgpu zero-initialises new textures).
     pub fn new(gpu: &GpuContext, (w, h): (u32, u32), label: &str) -> Self {
-        let make = |k: usize| {
-            gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(&format!("memory [{label}] {k}")),
-                size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: MEMORY_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC
-                    | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
-        };
-        let textures = [make(0), make(1)];
-        let views = [
-            textures[0].create_view(&wgpu::TextureViewDescriptor::default()),
-            textures[1].create_view(&wgpu::TextureViewDescriptor::default()),
-        ];
+        let size = wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 };
+        let (textures, views) = texture_pair(gpu, &format!("memory [{label}]"), size, MEMORY_FORMAT);
         Self { textures, views, front: 0, age: 0, pending_clear: false }
     }
 
@@ -81,22 +63,14 @@ impl Memory {
     /// Zero both textures now, in `encoder` (a clear is two tiny passes, only on the
     /// frame it lands).
     pub fn encode_clear(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        for view in &self.views {
-            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("memory clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-                timestamp_writes: None,
-            }));
-        }
+        clear_pair(encoder, "memory clear", &self.views);
         self.pending_clear = false;
+    }
+
+    /// The operator's Clear, a TAKE's fresh start: zero on the next draw, age 0 now.
+    pub fn request_clear(&mut self) {
+        self.pending_clear = true;
+        self.age = 0;
     }
 }
 
@@ -133,29 +107,18 @@ pub struct SlotsState {
     pub pending_clear: bool,
 }
 
+impl SlotsState {
+    /// As [`Memory::request_clear`].
+    pub fn request_clear(&mut self) {
+        self.pending_clear = true;
+        self.age = 0;
+    }
+}
+
 impl Slots {
     /// A fresh pair, zeroed (wgpu zero-initialises new textures).
     pub fn new(gpu: &GpuContext, label: &str) -> Self {
-        let make = |k: usize| {
-            gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(&format!("slots [{label}] {k}")),
-                size: SLOTS_EXTENT,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: SLOTS_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC
-                    | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
-        };
-        let textures = [make(0), make(1)];
-        let views = [
-            textures[0].create_view(&wgpu::TextureViewDescriptor::default()),
-            textures[1].create_view(&wgpu::TextureViewDescriptor::default()),
-        ];
+        let (textures, views) = texture_pair(gpu, &format!("slots [{label}]"), SLOTS_EXTENT, SLOTS_FORMAT);
         Self { textures, views, state: Mutex::new(SlotsState::default()) }
     }
 
@@ -175,21 +138,7 @@ impl Slots {
     /// Zero both textures now, in `encoder` (two tiny passes, only on the frame a
     /// clear lands).
     pub fn encode_clear(&self, encoder: &mut wgpu::CommandEncoder) {
-        for view in &self.views {
-            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("slots clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-                timestamp_writes: None,
-            }));
-        }
+        clear_pair(encoder, "slots clear", &self.views);
         self.state().pending_clear = false;
     }
 
@@ -204,20 +153,9 @@ impl Slots {
         bind_group: &wgpu::BindGroup,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("slots tick"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.views[target],
-                depth_slice: None,
-                resolve_target: None,
-                // Every texel is drawn: nothing to load.
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-            timestamp_writes,
-        });
+        // Every texel is drawn: nothing to load.
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let mut pass = color_pass(encoder, "slots tick", &self.views[target], clear, timestamp_writes);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
@@ -266,6 +204,64 @@ impl Slots {
 }
 
 const SLOTS_EXTENT: wgpu::Extent3d = wgpu::Extent3d { width: SLOT_COUNT, height: 1, depth_or_array_layers: 1 };
+
+/// Two zeroed textures of one size and format (`<label> 0`, `<label> 1`) and their
+/// views: a memory's or slots' ping-pong pair.
+fn texture_pair(
+    gpu: &GpuContext,
+    label: &str,
+    size: wgpu::Extent3d,
+    format: wgpu::TextureFormat,
+) -> ([wgpu::Texture; 2], [wgpu::TextureView; 2]) {
+    let textures = [0, 1].map(|k| {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(&format!("{label} {k}")),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    });
+    let views = [0, 1].map(|k| textures[k].create_view(&wgpu::TextureViewDescriptor::default()));
+    (textures, views)
+}
+
+/// Both textures of a pair to 0, two empty passes.
+fn clear_pair(encoder: &mut wgpu::CommandEncoder, label: &str, views: &[wgpu::TextureView; 2]) {
+    for view in views {
+        drop(color_pass(encoder, label, view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), None));
+    }
+}
+
+/// A render pass into one colour target, stored: what every engine pass on a memory,
+/// slots, stage output or composite is.
+pub(crate) fn color_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+        timestamp_writes,
+    })
+}
 
 /// How plans share a [`Slots`] (a same-leg rebuild hands it on, K9).
 pub type SharedSlots = Arc<Slots>;

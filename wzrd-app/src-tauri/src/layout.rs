@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::files;
+
 const LAYOUT_FILE: &str = "ui_layout.json";
 
 /// `<dir of scene_path>/ui_layout.json`; the scene file must exist, so a
@@ -34,12 +36,7 @@ fn layout_path(scene_path: &str) -> Result<PathBuf, String> {
 /// unreadable — the webview falls back to the default layout).
 #[tauri::command]
 pub fn ui_layout_read(scene_path: String) -> Result<Value, String> {
-    let p = layout_path(&scene_path)?;
-    Ok(std::fs::read_to_string(&p)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(Value::is_object)
-        .unwrap_or(Value::Null))
+    Ok(files::read_json_object(&layout_path(&scene_path)?).unwrap_or(Value::Null))
 }
 
 /// Replace the project's layout document (atomic: tmp + rename).
@@ -48,9 +45,5 @@ pub fn ui_layout_write(scene_path: String, layout: Value) -> Result<(), String> 
     if !layout.is_object() {
         return Err("layout must be a JSON object".into());
     }
-    let target = layout_path(&scene_path)?;
-    let tmp = target.with_extension("json.tmp");
-    let text = serde_json::to_string_pretty(&layout).map_err(|e| format!("{e}"))?;
-    std::fs::write(&tmp, text).map_err(|e| format!("{e}"))?;
-    std::fs::rename(&tmp, &target).map_err(|e| format!("{e}"))
+    files::write_json_atomic(&layout_path(&scene_path)?, &layout)
 }

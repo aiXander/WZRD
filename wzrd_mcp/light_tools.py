@@ -134,6 +134,27 @@ def _saved_calibration() -> dict:
         return {}
 
 
+def _saved_wall_correction() -> float:
+    """The show's Wall correction master (the app's slider, 0..1), from the engine's
+    `session.json`; 0 without a show or a value. The engine is that file's only writer."""
+    if not project.active_show():
+        return 0.0
+    try:
+        value = json.loads((project.project_dir() / "session.json").read_text()).get("wallCorrection")
+        return min(max(float(value), 0.0), 1.0) if value is not None else 0.0
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def _wall_correction(value: Optional[float]) -> float:
+    """A call's `wall_correction`, else the show's."""
+    if value is None:
+        return _saved_wall_correction()
+    if not 0.0 <= value <= 1.0:
+        raise ToolError(f"wall_correction={value}: it runs 0 (off) to 1 (full)")
+    return float(value)
+
+
 def _save_calibration(values: dict) -> str:
     path = project.project_dir() / CALIBRATION_FILE
     tmp = path.with_name(f".{CALIBRATION_FILE}.tmp")
@@ -196,7 +217,7 @@ def _target(region: str) -> tuple[list[int], list[str]]:
     return box, [m["id"] for m in members]
 
 
-def _build_model(surfaces: dict[str, str], calibration: dict, target: Optional[list[str]]):
+def _build_model(surfaces: dict[str, str], calibration: dict, target: Optional[list[str]], correction: float = 0.0):
     from wzrd.wall_model import WallModel
 
     with Image.open(next(iter(surfaces.values()))) as im:
@@ -206,7 +227,8 @@ def _build_model(surfaces: dict[str, str], calibration: dict, target: Optional[l
         size = tuple(canvas)
     regions, labels = _load_regions(size)
     return WallModel(lit=surfaces.get("lit"), dark=surfaces.get("dark"), ambient=surfaces.get("ambient"),
-                     regions=regions, labels=labels, calibration=calibration, size=size, target=target)
+                     regions=regions, labels=labels, calibration=calibration, size=size, target=target,
+                     correction=correction)
 
 
 class Wall(NamedTuple):
@@ -215,24 +237,27 @@ class Wall(NamedTuple):
     surfaces: dict[str, str]
     saved: dict                # the show's saved dials
     calibration: dict          # what this wall runs: saved + the call's
+    correction: float          # the Wall correction master it runs at: the call's, else the show's
 
 
 async def show_wall(region: Optional[str] = None, lit: Optional[str] = None, dark: Optional[str] = None,
-                    ambient: Optional[str] = None, calibration: Optional[dict] = None) -> Wall:
-    """The show's wall (its surface photos, regions and saved dials, any of them
-    overridden by the call), gated to `region`'s light when given. ToolError when
-    there is nothing to build it from."""
+                    ambient: Optional[str] = None, calibration: Optional[dict] = None,
+                    wall_correction: Optional[float] = None) -> Wall:
+    """The show's wall (its surface photos, regions, saved dials and Wall correction,
+    any of them overridden by the call), gated to `region`'s light when given.
+    ToolError when there is nothing to build it from."""
     surfaces = _show_surfaces(lit, dark, ambient)
     if not surfaces:
         raise ToolError("no surface photos: the show has no surface_lit or surface asset, and none was passed (lit=, dark=, ambient=)")
     saved = await asyncio.to_thread(_saved_calibration)
     merged = {**saved, **(calibration or {})}
+    correction = await asyncio.to_thread(_wall_correction, wall_correction)
     box, target = await asyncio.to_thread(_target, region) if region else (None, None)
     try:
-        model = await asyncio.to_thread(_build_model, surfaces, merged, target)
+        model = await asyncio.to_thread(_build_model, surfaces, merged, target, correction)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
-    return Wall(model, box, surfaces, saved, merged)
+    return Wall(model, box, surfaces, saved, merged, correction)
 
 
 # ---------------------------------------------------------------------------
@@ -296,16 +321,14 @@ async def check_keyframes(
     items = await _local(_media_list(keyframes))
     if len(items) > _MAX_KEYFRAMES:
         raise ToolError(f"at most {_MAX_KEYFRAMES} keyframes per call (got {len(items)}); split the call")
-    surfaces = _show_surfaces(None, None, None) or ({"dark": background} if background else {})
+    surfaces = _show_surfaces(None, None, None)
     surface = background or surfaces.get("dark")
     if not surface:
         raise ToolError("no surface: the show has no surface asset, and no background= was passed")
     surface = await resolve_input_async(surface, suffix=".png")
-    box, target = await asyncio.to_thread(_target, region) if region else (None, None)
-    try:
-        model = await asyncio.to_thread(_build_model, surfaces, await asyncio.to_thread(_saved_calibration), target)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from exc
+    # The wall is the show's own photos; `background` stands in only when it has none.
+    wall = await show_wall(region, dark=None if surfaces else background)
+    model, box = wall.model, wall.box
 
     reply: list = []
     try:
@@ -332,6 +355,7 @@ async def simulate_projection(
     ambient: Optional[str] = None,
     calibration: Annotated[Optional[dict[str, Any]], Field(json_schema_extra=_CALIBRATION_ARG)] = None,
     save_calibration: bool = False,
+    wall_correction: Optional[float] = None,
     codec: str = "libx264",
     crf: int = 18,
     ctx: Optional[Context] = None,
@@ -360,6 +384,7 @@ async def simulate_projection(
         ambient: An undarkened photo (default asset surface_ambient): the albedo if there is no lit photo.
         calibration: Dials for this call, over the show's saved ones.
         save_calibration: Save the resulting dials as the show's (`wall_model.json`), for every later call.
+        wall_correction: The Wall correction master, 0 (off) to 1 (full): the projector divides its light by the wall's colours, so `delta_e` drops and brightness goes. Default the show's (the operator's slider).
         codec: Video only: ffmpeg codec (libx264 everywhere; h264_videotoolbox on a Mac is faster).
         crf: Video only: quality, lower is better (0-51).
     """
@@ -367,8 +392,8 @@ async def simulate_projection(
     from wzrd.utils import is_video
     from wzrd.wall_model import simulate
 
-    wall = await show_wall(region, lit, dark, ambient, calibration)
-    model, box, surfaces, saved, merged = wall
+    wall = await show_wall(region, lit, dark, ambient, calibration, wall_correction)
+    model, box, surfaces, saved, merged = wall.model, wall.box, wall.surfaces, wall.saved, wall.calibration
 
     try:
         items = await _local(_media_list(media))
@@ -399,6 +424,7 @@ async def simulate_projection(
         "room_from": model.room_from,
         "calibrated": bool(saved) or bool(save_calibration and merged),
         "calibration": merged,
+        "wall_correction": wall.correction,
     }
     if model.notes:
         reply["notes"] = model.notes

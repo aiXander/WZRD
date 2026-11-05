@@ -21,7 +21,7 @@ import { useStore } from '../state/store';
 import type { OutputFit } from '../api/ipc';
 import { EDGE_FADE_MAX, fmtEdgeFade } from './EdgeFade';
 import { Fader } from '../ui/Fader';
-import { Btn, Dot, Seg } from '../ui/primitives';
+import { Btn, Dot, MenuRow, Seg } from '../ui/primitives';
 import { Popover } from '../ui/Popover';
 
 let synced = false;
@@ -221,41 +221,20 @@ export function OutputPill() {
   );
 }
 
-function Row({
-  active,
-  disabled,
-  onClick,
-  title,
-  sub,
-  warn,
-}: {
-  active: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-  title: string;
-  sub: string;
-  warn?: boolean;
-}) {
+/** An output choice: a lit dot on the one in use. */
+function Row({ active, title, warn, ...rest }: { active: boolean; disabled?: boolean; onClick: () => void; title: string; sub: string; warn?: boolean }) {
   return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      className={
-        'flex items-center gap-2 px-2 py-1.5 rounded-md text-left border ' +
-        (active ? 'bg-panel2 border-line2' : 'border-transparent hover:bg-panel2') +
-        (disabled ? ' opacity-45 pointer-events-none' : '')
-      }
-    >
-      <Dot tone={active ? 'ok' : 'off'} />
-      <div className="min-w-0 flex-1">
-        <div className="text-[12px] font-medium truncate">
+    <MenuRow
+      {...rest}
+      active={active}
+      lead={<Dot tone={active ? 'ok' : 'off'} />}
+      title={
+        <>
           {title}
           {warn && <span className="ml-1.5 text-amber" title="Not the display's native mode">●</span>}
-        </div>
-        <div className="text-[10px] text-fg3 truncate">{sub}</div>
-      </div>
-    </button>
+        </>
+      }
+    />
   );
 }
 

@@ -15,13 +15,13 @@
 //! lands there later).
 
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::engine::EngineHandle;
-use crate::{AppState, Session};
+use crate::{files, AppState, Session};
 
 const RECENT_MAX: usize = 12;
 
@@ -35,9 +35,7 @@ pub(crate) fn settings_path(app: &AppHandle) -> Option<PathBuf> {
 /// The settings document; `{}` when missing or unreadable.
 pub fn read_settings(app: &AppHandle) -> Value {
     settings_path(app)
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(Value::is_object)
+        .and_then(|p| files::read_json_object(&p))
         .unwrap_or_else(|| json!({}))
 }
 
@@ -47,10 +45,7 @@ pub(crate) fn write_settings(app: &AppHandle, doc: &Value) -> Result<(), String>
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{e}"))?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let text = serde_json::to_string_pretty(doc).map_err(|e| format!("{e}"))?;
-    std::fs::write(&tmp, text).map_err(|e| format!("{e}"))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("{e}"))
+    files::write_json_atomic(&path, doc)
 }
 
 pub fn projects_root(app: &AppHandle) -> PathBuf {
@@ -89,15 +84,16 @@ pub fn last_opened(app: &AppHandle) -> Option<PathBuf> {
     recent(app).into_iter().map(|(p, _)| p).find(|p| p.is_file())
 }
 
+/// One `settings.json` `recent` entry.
+fn recent_entry(scene: &Path, opened_ms: u64) -> Value {
+    json!({ "scene": scene.to_string_lossy(), "opened_ms": opened_ms })
+}
+
 fn record_recent(app: &AppHandle, scene: &Path) {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let mut list: Vec<Value> = vec![json!({ "scene": scene.to_string_lossy(), "opened_ms": now })];
+    let mut list: Vec<Value> = vec![recent_entry(scene, files::now_ms())];
     for (p, t) in recent(app) {
         if p != scene && list.len() < RECENT_MAX {
-            list.push(json!({ "scene": p.to_string_lossy(), "opened_ms": t }));
+            list.push(recent_entry(&p, t));
         }
     }
     let mut doc = read_settings(app);
@@ -143,7 +139,7 @@ fn session_info(s: &Session) -> Value {
         "name": display_name(&s.scene_path),
         "scene_path": s.scene_path.to_string_lossy(),
         "dir": s.scene_dir().to_string_lossy(),
-        "running": s.engine.as_ref().map_or(false, |e| e.status().running),
+        "running": s.engine.as_ref().is_some_and(|e| e.status().running),
         "error": s.boot_error.clone()
             .or_else(|| s.engine.as_ref().and_then(|e| e.status().last_error)),
     })
@@ -283,7 +279,7 @@ pub fn project_delete(
     let kept: Vec<Value> = recent(&app)
         .into_iter()
         .filter(|(p, _)| !p.starts_with(&dir))
-        .map(|(p, t)| json!({ "scene": p.to_string_lossy(), "opened_ms": t }))
+        .map(|(p, t)| recent_entry(&p, t))
         .collect();
     let mut doc = read_settings(&app);
     doc["recent"] = Value::Array(kept);

@@ -123,7 +123,7 @@ async function loadDoc() {
   useEffectLibrary.setState({ doc, docFor: scenePath });
 }
 
-export async function refreshThumbs() {
+async function refreshThumbs() {
   try {
     useEffectLibrary.setState({ thumbs: await effectThumbs() });
   } catch (e) {
@@ -168,9 +168,9 @@ function newId(): string {
   return 'g' + Math.random().toString(36).slice(2, 8);
 }
 
-// ---------- groups ----------
+// ---------- effect groups (the picker's folders; not the pack's region groups in actions.ts) ----------
 
-export function createGroup(name = 'New group'): string {
+export function createEffectGroup(name = 'New group'): string {
   const id = newId();
   edit((d) => {
     // On top, where its name field opens — not below a long list.
@@ -179,7 +179,7 @@ export function createGroup(name = 'New group'): string {
   return id;
 }
 
-export function renameGroup(id: string, name: string) {
+export function renameEffectGroup(id: string, name: string) {
   edit((d) => {
     const g = d.groups.find((x) => x.id === id);
     if (g) g.name = name;
@@ -187,14 +187,14 @@ export function renameGroup(id: string, name: string) {
 }
 
 /** Drop a group; its effects go back to "New". */
-export function deleteGroup(id: string) {
+export function deleteEffectGroup(id: string) {
   edit((d) => {
     d.groups = d.groups.filter((g) => g.id !== id);
   });
 }
 
 /** Fold a group, or one of the fixed sections (`new` / `builtin`, `gen-…` on the Generators tab). */
-export function toggleGroup(id: string) {
+export function toggleEffectGroup(id: string) {
   edit((d) => {
     if (id === 'new') d.newCollapsed = !d.newCollapsed;
     else if (id === 'builtin') d.builtinCollapsed = !d.builtinCollapsed;
@@ -221,7 +221,7 @@ export function moveEffect(name: string, to: string | null, before: string | nul
 }
 
 /** Put group `id` in front of group `before` (null = last). */
-export function moveGroup(id: string, before: string | null) {
+export function moveEffectGroup(id: string, before: string | null) {
   if (id === before) return;
   edit((d) => {
     const g = d.groups.find((x) => x.id === id);
@@ -402,7 +402,7 @@ const autoTried = new Set<string>();
 /** Give every project effect a design layer shows, and that has no
  *  thumbnail yet, one — once it has had a moment to animate. Called on
  *  scene/catalog changes while Prepare is open. */
-export function scheduleAutoThumbs() {
+function scheduleAutoThumbs() {
   const st = useStore.getState();
   const { thumbs, docFor } = useEffectLibrary.getState();
   if (!docFor) return;

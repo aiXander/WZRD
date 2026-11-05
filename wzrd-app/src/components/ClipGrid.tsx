@@ -32,7 +32,7 @@
 // targets and layers (`TargetHeader.tsx`, plus `after`, its row for layers with
 // no target); Live's name the row and aim the dials.
 
-import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
 import type { PackInfo } from '../api/ipc';
 import { clipsByTarget, generatorEffect, isGeneratorPath, playSlot, stopSlot } from '../state/clips';
@@ -68,6 +68,7 @@ import { useStore } from '../state/store';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { useFileDrop, type DropPoint } from '../ui/media/useFileDrop';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
+import { RenameField } from '../ui/primitives';
 import { ClipSettingsPanel } from './ClipSettingsPanel';
 import { GroupChip } from './LayerStack';
 
@@ -77,9 +78,12 @@ const DECK_DRAG = 'deck:';
 /** The Design room's handler for an effect card dropped on a row. Elsewhere rows take no effects. */
 const EffectDrop = createContext<((target: string, effect: string, at?: number) => void) | null>(null);
 
+/** A row (or one slot of it) as a drop target: `hovering` is true under a dragged
+ *  tile or effect card, and under Finder files headed there. */
 function useSlotDrop(row: string, at?: number) {
   const onEffect = useContext(EffectDrop);
-  return usePathDrop(
+  const fileHere = useDecks((s) => s.fileOver?.row === row && (at == null || s.fileOver?.at === at));
+  const drop = usePathDrop(
     (paths) => {
       if (paths[0].startsWith(EFFECT_DRAG)) onEffect?.(row, paths[0].slice(EFFECT_DRAG.length), at);
       else moveSlots(paths, row, at);
@@ -87,6 +91,7 @@ function useSlotDrop(row: string, at?: number) {
     (paths) =>
       paths.filter((p) => (p.startsWith(EFFECT_DRAG) ? onEffect != null && row !== UNASSIGNED : !p.startsWith(DECK_DRAG) && !p.startsWith(EFFECT_GROUP_DRAG)))
   );
+  return { dropProps: drop.dropProps, hovering: drop.hovering || fileHere };
 }
 
 export type Row = { id: string; label: string; hue: number | null; members?: string[] };
@@ -125,6 +130,25 @@ function useDeckFileDrop() {
       if (next?.row !== cur?.row || next?.at !== cur?.at) useDecks.setState({ fileOver: next });
     }
   );
+}
+
+const NO_SLOTS: Slot[] = [];
+const NO_CLIPS: string[] = [];
+
+/** What each row plays in one leg's scene, a row's list kept (same array) while it
+ *  doesn't change: a dial drag rewrites the scene on every move, and the rows are
+ *  memoised on these. */
+function useClipsByTarget(json: string): Record<string, string[]> {
+  const prev = useRef<Record<string, string[]>>({});
+  return useMemo(() => {
+    const next = clipsByTarget(json);
+    for (const [row, clips] of Object.entries(next)) {
+      const was = prev.current[row];
+      if (was && was.length === clips.length && was.every((p, i) => p === clips[i])) next[row] = was;
+    }
+    prev.current = next;
+    return next;
+  }, [json]);
 }
 
 /** The newest conversion writing each file, for its slot's "converting" state. */
@@ -170,8 +194,8 @@ export function ClipGrid({
   const fileOverGrid = useDecks((s) => s.fileOver != null);
   const fileOffRow = useDecks((s) => s.fileOver != null && s.fileOver.row == null);
 
-  const design = useMemo(() => clipsByTarget(designJson), [designJson]);
-  const live = useMemo(() => clipsByTarget(liveJson), [liveJson]);
+  const design = useClipsByTarget(designJson);
+  const live = useClipsByTarget(liveJson);
 
   const rows: Row[] = useMemo(
     () => [
@@ -204,7 +228,7 @@ export function ClipGrid({
           </div>
         )}
         {rows.map((row, i) => {
-          const slots = deck.rows[row.id] ?? [];
+          const slots = deck.rows[row.id] ?? NO_SLOTS;
           if (row.id === UNASSIGNED && !slots.some(Boolean)) return null;
           // Regions list flat under the groups, so no region looks nested in the
           // group above it. Without groups there's nothing to tell apart.
@@ -223,8 +247,8 @@ export function ClipGrid({
                 missing={missing}
                 conversions={conversions}
                 header={header}
-                designClips={design[row.id] ?? []}
-                liveClips={live[row.id] ?? []}
+                designClips={design[row.id] ?? NO_CLIPS}
+                liveClips={live[row.id] ?? NO_CLIPS}
               />
             </Fragment>
           );
@@ -281,23 +305,14 @@ function DeckTabs({ canDelete }: { canDelete: boolean }) {
       {doc.decks.map((d, i) => {
         const active = d.name === doc.active;
         return editing === d.name ? (
-          <input
+          <RenameField
             key={d.name}
-            autoFocus
-            defaultValue={d.name}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === 'Enter') {
-                renameDeck(d.name, (e.target as HTMLInputElement).value);
-                setEditing(null);
-              }
-              if (e.key === 'Escape') setEditing(null);
-            }}
-            onBlur={(e) => {
-              renameDeck(d.name, e.target.value);
+            value={d.name}
+            onDone={(v) => {
+              if (v) renameDeck(d.name, v);
               setEditing(null);
             }}
-            className="h-6 w-24 px-1.5 text-[11px] rounded bg-bg border border-line2 outline-none"
+            className="h-6 w-24 px-1.5 text-[11px] bg-bg"
           />
         ) : (
           <DeckTab
@@ -365,7 +380,9 @@ function DeckTab({ name, index, className, children }: { name: string; index: nu
   );
 }
 
-function TargetRow({
+/** One target's row. Memoised: its props hold still while a dial drags (`header`
+ *  from Show is stable, the clip lists are `useClipsByTarget`'s). */
+const TargetRow = memo(function TargetRow({
   row,
   slots,
   info,
@@ -386,7 +403,6 @@ function TargetRow({
 }) {
   const playable = row.id !== UNASSIGNED;
   const { dropProps, hovering } = useSlotDrop(row.id);
-  const fileHere = useDecks((s) => s.fileOver?.row === row.id);
   // Live plays the wall: the draft's clips don't show, and a click toggles the wall's.
   const wall = useStore((s) => s.route === 'live');
   const draftShown = wall ? [] : designClips;
@@ -398,7 +414,7 @@ function TargetRow({
       data-deck-row={row.id}
       className={
         'flex items-stretch gap-2 px-2 py-1 border-b border-line/60 hover:bg-panel2/40 [&:has([data-row-selected])]:bg-design/5' +
-        (hovering || fileHere ? ' ring-1 ring-inset ring-deck bg-deck/5' : '')
+        (hovering ? ' ring-1 ring-inset ring-deck bg-deck/5' : '')
       }
     >
       {header.render(row, slots.filter(Boolean).length)}
@@ -406,10 +422,10 @@ function TargetRow({
         {playable && (slots.some(Boolean) || designClips.length > 0 || liveClips.length > 0) ? (
           <StopSlot target={row.id} wall={wall} playing={mine.length > 0} liveOnly={!wall && designClips.length === 0 && liveClips.length > 0} />
         ) : (
-          <div className={'shrink-0  w-[44px]'} />
+          <div className="shrink-0 w-[44px]" />
         )}
         {!slots.some(Boolean) && (
-          <div className={'flex items-center text-[10px] text-fg4  h-[64px]'}>no clips in this deck — drop one here</div>
+          <div className="flex items-center text-[10px] text-fg4 h-[64px]">no clips in this deck — drop one here</div>
         )}
         {slots.map((s, i) =>
           s ? (
@@ -439,7 +455,7 @@ function TargetRow({
       </div>
     </div>
   );
-}
+});
 
 /** A row's silhouette: a group's members stacked, or the region's mask in its colour. */
 export function TargetGlyph({ row, pack, big }: { row: Row; pack: PackInfo | null; big?: boolean }) {
@@ -478,7 +494,7 @@ function AddGenerator({ row }: { row: string }) {
       <button
         onClick={(e) => setMenu({ x: e.clientX, y: e.clientY })}
         title="Add a generator: a shader that makes its own picture, played like a clip"
-        className={'shrink-0 rounded-md border border-dashed border-line text-fg4 hover:text-fg hover:border-line2  w-[30px] h-[64px] text-[13px]'}
+        className="shrink-0 rounded-md border border-dashed border-line text-fg4 hover:text-fg hover:border-line2 w-[30px] h-[64px] text-[13px]"
       >
         ✦
       </button>
@@ -489,19 +505,18 @@ function AddGenerator({ row }: { row: string }) {
 
 function EmptySlot({ row, at }: { row: string; at: number }) {
   const { dropProps, hovering } = useSlotDrop(row, at);
-  const fileHere = useDecks((s) => s.fileOver?.row === row && s.fileOver?.at === at);
   return (
     <div
       {...dropProps}
       onClick={() => anchorAt(row, at)}
       title="⌘V pastes copied clips here"
       data-deck-slot={at}
-      className={'shrink-0 rounded-md border border-dashed ' + (hovering || fileHere ? 'border-deck ' : 'border-line ') + 'w-[114px] h-[64px]'}
+      className={'shrink-0 rounded-md border border-dashed ' + (hovering ? 'border-deck ' : 'border-line ') + 'w-[114px] h-[64px]'}
     />
   );
 }
 
-function SlotTile({
+const SlotTile = memo(function SlotTile({
   slot,
   info,
   sourceInfo,
@@ -531,7 +546,6 @@ function SlotTile({
   onLive: boolean;
 }) {
   const { dropProps, hovering } = useSlotDrop(row, at);
-  const fileHere = useDecks((s) => s.fileOver?.row === row && s.fileOver?.at === at);
   const smoothing = useDecks((s) => s.smoothing[slot.path]);
   const selected = useDecks((s) => s.selected.includes(slot.path));
   const pack = useStore((s) => s.pack);
@@ -540,47 +554,16 @@ function SlotTile({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const generator = slot.generator ?? null;
-  useEffectNames();
-  const generatorThumb = useEffectLibrary((s) => (generator ? s.thumbs[generator] : undefined));
   const effectGone = useStore((s) => generator != null && !s.catalog[generator]);
-  const name = generator ? displayName(generator) : info?.name ?? slot.path.split('/').pop();
-  // A job that just finished counts until the deck poll (2 s) sees its file.
-  const justDone = conversion?.status === 'done' && Date.now() / 1000 - (conversion.ended ?? 0) < 5;
-  const converting = missing && (conversion?.status === 'running' || conversion?.status === 'queued' || justDone);
+  const { file, justDone } = fileState(missing, conversion, !!slot.source);
   // The job feed knows first, and keeps running while the page is hidden.
   useEffect(() => {
     if (missing && justDone) void loadDecks();
   }, [missing, justDone]);
-  const failed = missing && !converting && !!conversion && conversion.status !== 'done' && !!slot.source;
-  const thumb = !missing ? info?.thumb : converting || failed ? sourceInfo?.thumb : null;
-  const thumbUrl = generator ? generatorThumb : thumb ? mediaUrl(thumb) : null;
+  // Mid-conversion (or after it failed) the source's thumbnail stands in.
+  const { name, thumbUrl } = useTileFace(slot.path, generator, info, file === 'ok' ? info : file === 'missing' ? undefined : sourceInfo);
   const speed = slot.settings?.rate;
-  const title = [
-    name,
-    generator ? (effectGone ? 'THIS SHADER IS NO LONGER IN THE LIBRARY' : 'Generator: a live shader, so the agent can rework its code') : null,
-    [info?.tool, info?.created?.replace('T', ' ').slice(0, 16), info?.score != null ? `score ${info.score}` : null]
-      .filter(Boolean)
-      .join(' · ') || null,
-    info?.region ? `made for ${targetName(pack, info.region)}` : null,
-    converting
-      ? 'Converting — it lights up when the file lands'
-      : failed
-      ? `CONVERSION FAILED: ${conversion?.error ?? conversion?.status} — click to try again`
-      : missing
-      ? 'FILE MISSING — click to Relink (searches the library for where it went)'
-      : null,
-    onDesign ? 'Playing on DESIGN — TAKE sends it to the wall' : onLive ? 'On the wall (LIVE)' : null,
-    !target
-      ? 'drag onto a region or group row to play it'
-      : playing
-      ? `click: stop ${wall ? 'on the wall' : 'on DESIGN'} · drag: move`
-      : `click: play on this ${noun(target)} ${wall ? 'on the wall, now' : 'in DESIGN'} · drag: move`,
-    generator ? 'right-click: duplicate' : 'right-click: clip settings',
-    '⇧-click: select more · ⌘C/⌘X/⌘V copy, cut, paste · ⌘⌫ remove',
-  ]
-    .filter(Boolean)
-    .join('\n');
-  const tag = 'px-1 rounded-sm text-[8px] font-bold tracking-wider leading-[12px]';
+  const title = tileTitle({ name, generator, effectGone, info, pack, file, conversion, onDesign, onLive, target, playing, wall });
   return (
     <>
     <div
@@ -599,9 +582,9 @@ function SlotTile({
         if (e.shiftKey || e.metaKey) return selectSlot(slot.path, row, at, true);
         selectSlot(slot.path, row, at, false);
         if (effectGone) return toast(`${displayName(generator!)} is no longer in the library`, 'warn');
-        if (converting) return toast('Still converting', 'info');
-        if (failed) return void retryConversion(slot.source!);
-        if (missing) return void relinkMissing();
+        if (file === 'converting') return toast('Still converting', 'info');
+        if (file === 'failed') return void retryConversion(slot.source!);
+        if (file === 'missing') return void relinkMissing();
         if (!target) return toast(`Drag this ${generator ? 'generator' : 'clip'} onto a region or group row first`, 'warn');
         if (playing) stopSlot(target, slot.path);
         else playSlot(slot, target);
@@ -614,17 +597,11 @@ function SlotTile({
       title={title}
       aria-pressed={playing}
       className={
-        'group relative shrink-0 rounded-md overflow-hidden border-2 bg-black cursor-pointer ' +
-        'w-[114px] h-[64px]' +
-        ' ' +
-        (hovering || fileHere
+        'group relative shrink-0 rounded-md overflow-hidden border-2 bg-black cursor-pointer w-[114px] h-[64px] ' +
+        (hovering
           ? 'border-deck'
-          : failed
-          ? 'border-bad/70 border-dashed'
-          : converting
-          ? 'border-deck/60 border-dashed'
-          : missing
-          ? 'border-amber/70 border-dashed'
+          : file !== 'ok'
+          ? FILE_BORDER[file]
           : onDesign
           ? 'border-design shadow-[0_0_10px_rgb(var(--design)/0.45)]'
           : generator
@@ -641,12 +618,12 @@ function SlotTile({
         />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center text-[9px] text-fg4 bg-panel2 px-1 text-center">
-          {effectGone ? '⚠ shader gone' : missing && !converting && !failed ? '⚠ missing' : converting || failed ? '' : 'no preview'}
+          {effectGone ? '⚠ shader gone' : file === 'missing' ? '⚠ missing' : file === 'ok' ? 'no preview' : ''}
         </div>
       )}
-      {(converting || failed) && (
-        <div className={'absolute inset-0 flex items-center justify-center bg-black/55 text-[9px] font-medium ' + (failed ? 'text-bad' : 'text-fg2 animate-pulse')}>
-          {failed ? '⚠ failed' : 'converting…'}
+      {(file === 'converting' || file === 'failed') && (
+        <div className={'absolute inset-0 flex items-center justify-center bg-black/55 text-[9px] font-medium ' + (file === 'failed' ? 'text-bad' : 'text-fg2 animate-pulse')}>
+          {file === 'failed' ? '⚠ failed' : 'converting…'}
         </div>
       )}
       {selected && <span className="absolute inset-0 rounded-[4px] ring-[3px] ring-inset ring-white bg-white/20 pointer-events-none" />}
@@ -658,13 +635,7 @@ function SlotTile({
           {speed < 0 ? '◀' : ''}×{Math.abs(speed).toFixed(Math.abs(speed) % 1 ? 2 : 0)}
         </span>
       )}
-      {onLive && <span className="absolute inset-x-0 top-0 h-[3px] bg-live" />}
-      {(onDesign || onLive) && (
-        <span className="absolute top-[4px] left-[3px] flex gap-[2px]">
-          {onDesign && <span className={tag + ' bg-design text-black'}>DESIGN</span>}
-          {onLive && <span className={tag + ' bg-live text-white'}>LIVE</span>}
-        </span>
-      )}
+      <LegMarks onDesign={onDesign} onLive={onLive} />
       {info?.score != null && (
         <span className="absolute top-[3px] right-[16px] num text-[9px] font-bold px-1 rounded-sm bg-black/70 text-amber">{info.score}</span>
       )}
@@ -681,10 +652,7 @@ function SlotTile({
       >
         ✕
       </button>
-      <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate">
-        {generator && <span className="text-accent-violet">✦ </span>}
-        {name}
-      </span>
+      <TileCaption name={name} generator={generator != null} />
     </div>
     {menu && generator && (
       <ContextMenu x={menu.x} y={menu.y} items={[{ label: 'Duplicate', title: 'Another slot with the same dials, to tune as a second look', onClick: () => void duplicateGenerator(slot.path) }]} onClose={() => setMenu(null)} />
@@ -694,9 +662,107 @@ function SlotTile({
     )}
     </>
   );
-}
+});
 
 const noun = (target: string) => (targetGroup(target) != null ? 'group' : 'region');
+
+/** A slot's file: there, being converted (its job runs, or just finished and the
+ *  deck poll hasn't seen the file yet), failed to convert (with a source to retry
+ *  from), or missing. */
+type FileState = 'ok' | 'converting' | 'failed' | 'missing';
+
+function fileState(missing: boolean, conversion: Job | undefined, hasSource: boolean): { file: FileState; justDone: boolean } {
+  // A job that just finished counts until the deck poll (2 s) sees its file.
+  const justDone = conversion?.status === 'done' && Date.now() / 1000 - (conversion.ended ?? 0) < 5;
+  if (!missing) return { file: 'ok', justDone };
+  if (conversion?.status === 'running' || conversion?.status === 'queued' || justDone) return { file: 'converting', justDone };
+  if (conversion && conversion.status !== 'done' && hasSource) return { file: 'failed', justDone };
+  return { file: 'missing', justDone };
+}
+
+const FILE_BORDER: Record<Exclude<FileState, 'ok'>, string> = {
+  failed: 'border-bad/70 border-dashed',
+  converting: 'border-deck/60 border-dashed',
+  missing: 'border-amber/70 border-dashed',
+};
+
+/** A slot tile's tooltip: what it is, where it plays, what a click does. */
+function tileTitle(t: {
+  name: string | undefined;
+  generator: string | null;
+  effectGone: boolean;
+  info: SlotInfo | undefined;
+  pack: PackInfo | null;
+  file: FileState;
+  conversion: Job | undefined;
+  onDesign: boolean;
+  onLive: boolean;
+  target: string | null;
+  playing: boolean;
+  wall: boolean;
+}): string {
+  const { info } = t;
+  const fileLine: Record<FileState, string | null> = {
+    ok: null,
+    converting: 'Converting — it lights up when the file lands',
+    failed: `CONVERSION FAILED: ${t.conversion?.error ?? t.conversion?.status} — click to try again`,
+    missing: 'FILE MISSING — click to Relink (searches the library for where it went)',
+  };
+  return [
+    t.name,
+    t.generator ? (t.effectGone ? 'THIS SHADER IS NO LONGER IN THE LIBRARY' : 'Generator: a live shader, so the agent can rework its code') : null,
+    [info?.tool, info?.created?.replace('T', ' ').slice(0, 16), info?.score != null ? `score ${info.score}` : null]
+      .filter(Boolean)
+      .join(' · ') || null,
+    info?.region ? `made for ${targetName(t.pack, info.region)}` : null,
+    fileLine[t.file],
+    t.onDesign ? 'Playing on DESIGN — TAKE sends it to the wall' : t.onLive ? 'On the wall (LIVE)' : null,
+    !t.target
+      ? 'drag onto a region or group row to play it'
+      : t.playing
+      ? `click: stop ${t.wall ? 'on the wall' : 'on DESIGN'} · drag: move`
+      : `click: play on this ${noun(t.target)} ${t.wall ? 'on the wall, now' : 'in DESIGN'} · drag: move`,
+    t.generator ? 'right-click: duplicate' : 'right-click: clip settings',
+    '⇧-click: select more · ⌘C/⌘X/⌘V copy, cut, paste · ⌘⌫ remove',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** A tile's name and picture: a generator's are its shader's, a clip's come from its
+ *  library record (`thumbFrom`: whose thumbnail stands in, e.g. the source mid-conversion). */
+function useTileFace(path: string, generator: string | null, info: SlotInfo | undefined, thumbFrom: SlotInfo | undefined) {
+  useEffectNames();
+  const generatorThumb = useEffectLibrary((s) => (generator ? s.thumbs[generator] : undefined));
+  return {
+    name: generator ? displayName(generator) : info?.name ?? path.split('/').pop(),
+    thumbUrl: generator ? generatorThumb : thumbFrom?.thumb ? mediaUrl(thumbFrom.thumb) : null,
+  };
+}
+
+/** Where a tile plays: the LIVE bar along its top, DESIGN / LIVE (/ OFF DECK) tags. */
+function LegMarks({ onDesign, onLive, offDeck }: { onDesign: boolean; onLive: boolean; offDeck?: boolean }) {
+  if (!onDesign && !onLive && !offDeck) return null;
+  return (
+    <>
+      {onLive && <span className="absolute inset-x-0 top-0 h-[3px] bg-live" />}
+      <span className="absolute top-[4px] left-[3px] flex gap-[2px] text-[8px] font-bold tracking-wider leading-[12px] whitespace-nowrap">
+        {onDesign && <span className="px-1 rounded-sm bg-design text-black">DESIGN</span>}
+        {onLive && <span className="px-1 rounded-sm bg-live text-white">LIVE</span>}
+        {offDeck && <span className="px-1 rounded-sm bg-black/70 text-fg2">OFF DECK</span>}
+      </span>
+    </>
+  );
+}
+
+function TileCaption({ name, generator }: { name: React.ReactNode; generator: boolean }) {
+  return (
+    <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate text-left">
+      {generator && <span className="text-accent-violet">✦ </span>}
+      {name}
+    </span>
+  );
+}
 
 /** Something this row plays that no tile of this deck shows: its layer moved here
  *  with its clip, the deck tab changed under it, or its slot was removed while it was
@@ -723,10 +789,7 @@ function OffDeckTile({
   const design = useStore((s) => s.sceneJson);
   const live = useStore((s) => s.liveSceneJson);
   const generator = useMemo(() => (isGeneratorPath(path) ? generatorEffect(design, path) ?? generatorEffect(live, path) : null), [path, design, live]);
-  useEffectNames();
-  const generatorThumb = useEffectLibrary((s) => (generator ? s.thumbs[generator] : undefined));
-  const thumbUrl = generator ? generatorThumb : info?.thumb ? mediaUrl(info.thumb) : null;
-  const name = generator ? displayName(generator) : info?.name ?? path.split('/').pop();
+  const { name, thumbUrl } = useTileFace(path, generator, info, info);
   return (
     <button
       data-deck-offdeck={path}
@@ -745,16 +808,8 @@ function OffDeckTile({
       }
     >
       {thumbUrl && <img src={thumbUrl} alt="" draggable={false} className="absolute inset-0 w-full h-full object-cover" />}
-      {onLive && <span className="absolute inset-x-0 top-0 h-[3px] bg-live" />}
-      <span className="absolute top-[4px] left-[3px] flex gap-[2px] text-[8px] font-bold tracking-wider leading-[12px] whitespace-nowrap">
-        {onDesign && <span className="px-1 rounded-sm bg-design text-black">DESIGN</span>}
-        {onLive && <span className="px-1 rounded-sm bg-live text-white">LIVE</span>}
-        <span className="px-1 rounded-sm bg-black/70 text-fg2">OFF DECK</span>
-      </span>
-      <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate text-left">
-        {generator && <span className="text-accent-violet">✦ </span>}
-        {name}
-      </span>
+      <LegMarks onDesign={onDesign} onLive={onLive} offDeck />
+      <TileCaption name={name} generator={generator != null} />
     </button>
   );
 }

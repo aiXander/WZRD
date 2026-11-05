@@ -20,6 +20,18 @@ def archived(rig) -> list[Path]:
     return sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
 
 
+def written(rig) -> bool:
+    """One idea archived, all the way: the folder appears before `archive_piece` (in its thread) writes `idea.json`, last."""
+    found = archived(rig)
+    if len(found) != 1:
+        return False
+    try:  # written last, but not in one step
+        json.loads((found[0] / "idea.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 async def test_a_handed_in_piece_lands_in_the_show_with_its_media_log_and_shaders(rig):
     await making(rig)
     job = rig.maker.jobs[-1]
@@ -61,7 +73,7 @@ async def test_failed_ideas_are_kept_withdrawn_ones_and_ideas_in_progress_are_no
     assert rig.c.store.idea("a")["state"] == "making", "a retry is coming: not archived yet"
     rig.maker.end("a", MakerResult(MAKER_FAILURE, error="no piece again"))
     await settle(rig)
-    await until(lambda: len(archived(rig)) == 1)
+    await until(lambda: written(rig))
     idea = json.loads((archived(rig)[0] / "idea.json").read_text())
     assert (idea["id"], idea["state"], len(idea["runs"])) == ("a", "failed", 2)
 
@@ -69,5 +81,5 @@ async def test_failed_ideas_are_kept_withdrawn_ones_and_ideas_in_progress_are_no
 async def test_a_restart_archives_what_a_crash_left_out(rig):
     rig.ready_piece("a")
     await rig.restart()
-    await until(lambda: len(archived(rig)) == 1)
+    await until(lambda: written(rig))
     assert json.loads((archived(rig)[0] / "idea.json").read_text())["title"] == "Title a"

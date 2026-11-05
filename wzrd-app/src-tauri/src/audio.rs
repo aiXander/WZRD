@@ -390,9 +390,7 @@ pub async fn audio_server_start(
     audio: State<'_, Arc<AudioServer>>,
 ) -> Result<AudioServerStatus, String> {
     let audio = Arc::clone(&audio);
-    tauri::async_runtime::spawn_blocking(move || audio.ensure(&app, true))
-        .await
-        .map_err(|e| e.to_string())
+    crate::blocking(move || Ok(audio.ensure(&app, true))).await
 }
 
 #[cfg(test)]

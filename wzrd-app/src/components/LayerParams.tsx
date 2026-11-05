@@ -16,9 +16,9 @@
 // over from the wall shows amber there too; moving the dial turns it into the scene value.
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { paramSet, type LegName, type PackInfo } from '../api/ipc';
+import type { LegName, PackInfo } from '../api/ipc';
 import { useTelemetryDemand } from '../api/telemetryDemand';
-import { editInDesign, pin, setModRange, setSceneParam } from '../state/actions';
+import { editInDesign, pin, setModRange, setSceneParam, setSharedKnob } from '../state/actions';
 import {
   MAP_CATALOG,
   ensureMapThumb,
@@ -37,6 +37,7 @@ import {
   parseScene,
   prettify,
   stageAsLayer,
+  toHex,
   type Layer,
 } from '../state/scene';
 import { useControlLeg, useStore, type EffectInput } from '../state/store';
@@ -405,14 +406,14 @@ function SurfaceBaseRow({ layer, editable }: { layer: Layer; editable: boolean }
   );
 }
 
-/** A clip input (C5): shows what plays; clips are picked in the clip grid. Read-only,
- *  so it can't put a key beside a reader's `feed`, which must stand alone. */
 /** The clip file of a layer that plays one as-is (`videoClip`), else null. */
 function plainClipName(layer: Layer): string | null {
   const clip = layer.effect === 'videoClip' ? layer.params?.image?.clip : null;
   return typeof clip === 'string' && clip ? clip.split('/').pop()! : null;
 }
 
+/** A clip input (C5): shows what plays; clips are picked in the clip decks. Read-only,
+ *  so it can't put a key beside a reader's `feed`, which must stand alone. */
 function ImageRow({
   value,
   source,
@@ -459,6 +460,11 @@ function ImageRow({
       <ClipTransport layerId={layerId} leg={leg} clip={clip} />
     </div>
   );
+}
+
+/** After a dial's label: its value is pinned on the leg, not the scene's. */
+export function PinnedTag() {
+  return <span className="ml-1.5 text-amber text-[9px] font-semibold tracking-wider">PINNED</span>;
 }
 
 export function rangeFor(input: EffectInput, v: number): [number, number] {
@@ -519,7 +525,7 @@ function ScalarRow({
         min={min}
         max={hi}
         color="rgb(var(--deck))"
-        onChange={(v) => paramSet(slider.name, v, leg).catch(() => {})}
+        onChange={(v) => setSharedKnob(slider.name, v, leg)}
         title={`Shared knob “${slider.name}”`}
       />
     );
@@ -543,7 +549,7 @@ function ScalarRow({
         label={
           <>
             {label}
-            {pinned != null && <span className="ml-1.5 text-amber text-[9px] font-semibold tracking-wider">PINNED</span>}
+            {pinned != null && <PinnedTag />}
           </>
         }
         value={pinned ?? sceneVal}
@@ -573,7 +579,7 @@ function ScalarRow({
         label={
           <>
             {label}
-            {pinned != null && <span className="ml-1.5 text-amber text-[9px] font-semibold tracking-wider">PINNED</span>}
+            {pinned != null && <PinnedTag />}
           </>
         }
         value={value}
@@ -648,20 +654,4 @@ function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: Effe
       <div />
     </div>
   );
-}
-
-export function toHex(v: any): string {
-  if (typeof v === 'string') {
-    const raw = v.startsWith('#') ? v.slice(1) : v;
-    if (raw.length === 3) return '#' + raw.split('').map((c) => c + c).join('');
-    return '#' + raw.slice(0, 6).padEnd(6, '0');
-  }
-  if (Array.isArray(v)) {
-    const c = (x: number) =>
-      Math.round(Math.min(1, Math.max(0, x ?? 0)) * 255)
-        .toString(16)
-        .padStart(2, '0');
-    return `#${c(v[0])}${c(v[1])}${c(v[2])}`;
-  }
-  return '#ffffff';
 }

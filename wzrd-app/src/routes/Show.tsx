@@ -22,7 +22,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ClipGrid, TargetGlyph, memberNames, type RowHeader } from '../components/ClipGrid';
 import { DeckPanel } from '../components/DeckPanel';
-import { GroupHeader, LayerInspector, RegionHeader, defaultsFor, switchLayerEffect } from '../components/LayerInspector';
+import { GroupHeader, LayerInspector, RegionHeader } from '../components/LayerInspector';
 import { LayerParams } from '../components/LayerParams';
 import { FeedPieces } from '../components/FeedPieces';
 import { LayerStack } from '../components/LayerStack';
@@ -32,14 +32,13 @@ import { MastersPanel } from '../components/MastersPanel';
 import { Stage } from '../components/Stage';
 import { GroupButton, GroupPicksOverlay, StrayLayersRow, TARGET_HEADER_W, TargetHeader } from '../components/TargetHeader';
 import { useAutoThumbs } from '../state/effectLibrary';
-import { clearSelection, shiftPickRegion } from '../state/actions';
+import { clearSelection, createLayer, dropEffectOnRow, shiftPickRegion } from '../state/actions';
 import { HistoryButton } from '../components/HistoryButton';
-import { commitSceneMutation } from '../state/sceneCommit';
-import { groupTarget, needsClip, parseScene, prettify, regionName, rowOfLayer, selectForTarget, selectorCovers, targetGroup, targetName, uniqueId, useScene } from '../state/scene';
-import { addGenerator } from '../state/decks';
+import { groupTarget, layerStructure, prettify, regionName, rowOfLayer, selectorCovers, targetGroup } from '../state/scene';
 import { useStore } from '../state/store';
 import { Btn, Panel, Seg } from '../ui/primitives';
 import { Pane, Split } from '../ui/layoutSplit';
+import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
 import { Modal } from '../ui/media/Modal';
 
 const MonacoPanel = lazy(() => import('../components/MonacoPanel').then((m) => ({ default: m.MonacoPanel })));
@@ -52,33 +51,13 @@ function AutoThumbs() {
   return null;
 }
 
-/** A per-machine switch of the frame, the same in both rooms. */
-function useStoredFlag<T extends string>(key: string, fallback: T, ok: (v: string) => v is T): [T, (v: T) => void] {
-  const [value, setValue] = useState<T>(() => {
-    try {
-      const v = localStorage.getItem(key);
-      return v != null && ok(v) ? v : fallback;
-    } catch {
-      return fallback;
-    }
-  });
-  const set = (v: T) => {
-    setValue(v);
-    try {
-      localStorage.setItem(key, v);
-    } catch {
-      /* storage blocked — it still works this session */
-    }
-  };
-  return [value, set];
-}
-
+// Per-machine switches of the frame, the same in both rooms.
 type PanelTab = 'clips' | 'layers';
-const isPanelTab = (v: string): v is PanelTab => v === 'clips' || v === 'layers';
+const isPanelTab = oneOf<PanelTab>('clips', 'layers');
 type StageSize = 'normal' | 'big';
-const isStageSize = (v: string): v is StageSize => v === 'normal' || v === 'big';
+const isStageSize = oneOf<StageSize>('normal', 'big');
 type DesignSide = 'effects' | 'generators' | 'masters';
-const isDesignSide = (v: string): v is DesignSide => v === 'effects' || v === 'generators' || v === 'masters';
+const isDesignSide = oneOf<DesignSide>('effects', 'generators', 'masters');
 
 function DesignSideTabs({ value, onChange }: { value: DesignSide; onChange: (v: DesignSide) => void }) {
   return (
@@ -95,9 +74,14 @@ function DesignSideTabs({ value, onChange }: { value: DesignSide; onChange: (v: 
   );
 }
 
+// What each leg's layers light (ids, targets, effects, bound clips), not their
+// dial values: a dial drag writes the scene on every move and must not re-render
+// the room (the dials subscribe on their own, LayerParams).
+const designStructure = layerStructure();
+const liveStructure = layerStructure();
+
 export function Show({ room }: { room: Room }) {
   const pack = useStore((s) => s.pack);
-  const catalog = useStore((s) => s.catalog);
   const selected = useStore((s) => s.selectedLayerId);
   const selectedRegion = useStore((s) => s.selectedRegionId);
   const setSelected = useStore((s) => s.setSelectedLayerId);
@@ -108,18 +92,15 @@ export function Show({ room }: { room: Room }) {
   // A group the agent removed under us reads as no selection.
   const selectedGroup = useStore((s) => (pack?.groups.some((g) => g.id === s.selectedGroupId) ? s.selectedGroupId : null));
   const setHovered = useStore((s) => s.setHoveredLayerId);
-  const scene = useScene();
-  const layers = scene?.layers ?? [];
-  const liveJson = useStore((s) => s.liveSceneJson);
-  const sceneJson = useStore((s) => s.sceneJson);
-  const liveLayers = useMemo(() => parseScene(liveJson || sceneJson)?.layers ?? [], [liveJson, sceneJson]);
+  const layers = useStore((s) => designStructure(s.sceneJson));
+  const liveLayers = useStore((s) => liveStructure(s.liveSceneJson || s.sceneJson));
   const [codeOpen, setCodeOpen] = useState(false);
-  const [panelTab, setPanelTab] = useStoredFlag<PanelTab>('wzrd.show.panelTab', 'clips', isPanelTab);
+  const [panelTab, setPanelTab] = useStoredChoice<PanelTab>('wzrd.show.panelTab', 'clips', isPanelTab);
   // One setting for both rooms, or the image would jump when you switch.
-  const [stageSize, setStageSize] = useStoredFlag<StageSize>('wzrd.show.stageSize', 'normal', isStageSize);
+  const [stageSize, setStageSize] = useStoredChoice<StageSize>('wzrd.show.stageSize', 'normal', isStageSize);
   const big = stageSize === 'big';
   // Tuning an audio-reactive layer on the draft needs the meters and masters in view.
-  const [designSide, setDesignSide] = useStoredFlag<DesignSide>('wzrd.show.designSide', 'effects', isDesignSide);
+  const [designSide, setDesignSide] = useStoredChoice<DesignSide>('wzrd.show.designSide', 'effects', isDesignSide);
   const showMasters = room === 'live' || designSide === 'masters';
 
   useEffect(() => () => setHovered(null), [setHovered]);
@@ -143,51 +124,6 @@ export function Show({ room }: { room: Room }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room]);
 
-  const defaultEffect = useMemo(() => {
-    const users = Object.entries(catalog).filter(([, e]) => e.kind === 'user').map(([n]) => n);
-    return users.sort()[0] ?? 'tint';
-  }, [catalog]);
-
-  /** A new layer on a region or a group. A group row means the group as one
-   *  surface, the only way its clips can play (the inspector's Members switch
-   *  lights them separately instead). */
-  function createLayer(target: string, effect: string = defaultEffect) {
-    const label = targetName(pack, target);
-    const id = uniqueId(label, new Set(layers.map((b) => b.id)));
-    commitSceneMutation((s) => {
-      s.layers = [
-        ...(s.layers ?? []),
-        {
-          id,
-          select: selectForTarget(target),
-          effect,
-          params: defaultsFor(catalog[effect]?.inputs ?? []),
-        },
-      ];
-      return s;
-    });
-    selectLayerOn(target, id);
-  }
-
-  function selectLayerOn(target: string, id: string) {
-    const group = targetGroup(target);
-    setSelected(id);
-    setRegion(group != null ? null : target);
-    setGroup(group);
-    setRegionSet([]);
-  }
-
-  /** An effect card dropped on a deck row: what clicking the row, then the card,
-   *  does. Except that the card already there stays on (a click would toggle it off).
-   *  A generator card files a slot, like a clip dropped there: it doesn't start. */
-  function dropEffect(target: string, effect: string, at?: number) {
-    if (!needsClip(catalog[effect])) return void addGenerator(effect, target, at);
-    const on = layers.filter((b) => rowOfLayer(b, pack) === target);
-    const layer = on.find((b) => b.id === selected) ?? on[0];
-    if (!layer) return createLayer(target, effect);
-    selectLayerOn(target, layer.effect !== effect ? switchLayerEffect(layer.id, effect) : layer.id);
-  }
-
   // Map clicks. Empty map / the margin around it (null) clears both selections.
   // A new region selects it and the first layer lighting it (or keeps the
   // current layer if that one covers it too); re-clicking the selected region
@@ -202,12 +138,19 @@ export function Show({ room }: { room: Room }) {
     setRegionSet([]);
     const region = pack.regions.find((r) => r.id === regionId)!;
     const covering = layers.filter((b) => selectorCovers(b.select, pack, region));
-    const i = covering.findIndex((b) => b.id === selected);
-    if (regionId !== selectedRegion) {
-      setRegion(regionId);
-      setSelected(i >= 0 ? selected : covering[0]?.id ?? null);
-    } else if (i + 1 < covering.length) {
-      setSelected(covering[i + 1].id);
+    stepThrough(covering, regionId !== selectedRegion, () => setRegion(regionId));
+  }
+
+  // A new target is aimed with the selected layer kept if it's among `on`,
+  // else its first; the same target again steps to its next layer and, past
+  // the last, clears the selection.
+  function stepThrough(on: typeof layers, isNew: boolean, aim: () => void) {
+    const i = on.findIndex((b) => b.id === selected);
+    if (isNew) {
+      aim();
+      setSelected(i >= 0 ? selected : on[0]?.id ?? null);
+    } else if (i + 1 < on.length) {
+      setSelected(on[i + 1].id);
     } else {
       clearSelection();
     }
@@ -219,17 +162,11 @@ export function Show({ room }: { room: Room }) {
     const group = targetGroup(target);
     if (shift && group == null) return shiftPickRegion(target);
     const on = layers.filter((b) => rowOfLayer(b, pack) === target);
-    const i = on.findIndex((b) => b.id === selected);
-    if (group != null ? group !== selectedGroup : target !== selectedRegion) {
+    stepThrough(on, group != null ? group !== selectedGroup : target !== selectedRegion, () => {
       setGroup(group);
       setRegion(group != null ? null : target);
       setRegionSet([]);
-      setSelected(i >= 0 ? selected : on[0]?.id ?? null);
-    } else if (i + 1 < on.length) {
-      setSelected(on[i + 1].id);
-    } else {
-      clearSelection();
-    }
+    });
   }
 
   /** Live's map, with the regions on: a click aims the dials at a layer lighting
@@ -243,12 +180,19 @@ export function Show({ room }: { room: Room }) {
     setSelected(covering[(i + 1) % covering.length].id);
   }
 
-  const designHeader: RowHeader = {
-    width: TARGET_HEADER_W,
-    render: (row) => <TargetHeader row={row} layers={layers} onPick={onRowClick} onCreate={createLayer} />,
-  };
+  // Stable while the layers' structure holds, so the deck rows (memo) skip a
+  // re-render of the room; the row click reads the selection of its moment.
+  const rowClick = useRef(onRowClick);
+  rowClick.current = onRowClick;
+  const designHeader: RowHeader = useMemo(
+    () => ({
+      width: TARGET_HEADER_W,
+      render: (row) => <TargetHeader row={row} layers={layers} onPick={(t, shift) => rowClick.current(t, shift)} onCreate={createLayer} />,
+    }),
+    [layers]
+  );
   // Same width and glyph as Design's labels, so the clips hold their place.
-  const liveHeader: RowHeader = {
+  const liveHeader: RowHeader = useMemo(() => ({
     width: TARGET_HEADER_W,
     render: (row, clips) => {
       const on = liveLayers.filter((b) => rowOfLayer(b, pack) === row.id);
@@ -273,7 +217,7 @@ export function Show({ room }: { room: Room }) {
         </button>
       );
     },
-  };
+  }), [liveLayers, selected, pack, setSelected]);
 
   const current = layers.find((b) => b.id === selected) ?? null;
   const pickedRegion = !current && pack ? pack.regions.find((r) => r.id === selectedRegion) ?? null : null;
@@ -352,7 +296,7 @@ export function Show({ room }: { room: Room }) {
                 ) : room === 'live' ? (
                   <ClipGrid header={liveHeader} />
                 ) : (
-                  <ClipGrid header={designHeader} after={<StrayLayersRow layers={layers} />} onEffectDrop={dropEffect} canDeleteDecks />
+                  <ClipGrid header={designHeader} after={<StrayLayersRow layers={layers} />} onEffectDrop={dropEffectOnRow} canDeleteDecks />
                 )}
               </Panel>
             </Pane>
@@ -387,7 +331,6 @@ export function Show({ room }: { room: Room }) {
                   <LayerInspector
                     tabs={sideTabs}
                     layer={current}
-                    layers={layers}
                     empty={
                       selectedGroup ? (
                         <GroupHeader tabs={sideTabs} groupId={selectedGroup} />

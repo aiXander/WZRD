@@ -21,7 +21,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-use crate::hub;
+use crate::{blocking, hub};
 
 /// Extensions Studio lists as items (anything else in a folder is ignored).
 const MEDIA_EXT: &[&str] = &["mp4", "mov", "m4v", "webm", "png", "jpg", "jpeg", "webp", "gif"];
@@ -335,7 +335,6 @@ pub fn tags() -> Result<Value, String> {
     Ok(Value::Object(v.into_iter().map(|(k, n)| (k, json!(n))).collect()))
 }
 
-/// Files by render id or fingerprint — D3's Relink search, steps 1 and 2.
 /// Items for many paths at once (deck slots' thumbnails + labels): the
 /// indexed row when there is one, else a bare item; a legacy
 /// `<stem>.thumb.jpg` beside the file stands in for a missing thumbnail.
@@ -362,7 +361,7 @@ pub fn items_for(paths: &[String]) -> Result<Vec<Value>, String> {
                     "indexed": false,
                 })
             });
-            if v.get("thumb").map_or(true, Value::is_null) {
+            if v.get("thumb").is_none_or(Value::is_null) {
                 let legacy = path.with_extension("thumb.jpg");
                 if legacy.is_file() {
                     v["thumb"] = json!(legacy.to_string_lossy());
@@ -376,9 +375,7 @@ pub fn items_for(paths: &[String]) -> Result<Vec<Value>, String> {
 
 #[tauri::command]
 pub async fn library_items(paths: Vec<String>) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || items_for(&paths).map(Value::Array))
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(move || items_for(&paths).map(Value::Array)).await
 }
 
 /// `(render_id, fp)` of an indexed, present file at `path`.
@@ -392,23 +389,6 @@ pub fn file_row(path: &str) -> Result<Option<(String, String)>, String> {
         Some(r) => Ok(Some((r.get(0).map_err(|e| e.to_string())?, r.get(1).map_err(|e| e.to_string())?))),
         None => Ok(None),
     }
-}
-
-#[allow(dead_code)] // D3 Relink
-pub fn find_files(id: Option<&str>, fp: Option<&str>) -> Result<Vec<Value>, String> {
-    let Some(conn) = open_db()? else { return Ok(Vec::new()) };
-    let (sql, key) = match (id, fp) {
-        (Some(id), _) => (format!("{ITEM_SELECT} WHERE f.render_id = ?1 AND f.missing = 0"), id),
-        (None, Some(fp)) => (format!("{ITEM_SELECT} WHERE f.fp = ?1 AND f.missing = 0"), fp),
-        (None, None) => return Ok(Vec::new()),
-    };
-    let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-    let rows: Vec<Value> = stmt
-        .query_map([key], item_from_row)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .collect();
-    Ok(rows)
 }
 
 /// The newest playable renders made for `project` (D1's incoming strip).
@@ -535,47 +515,36 @@ pub fn content_type(path: &Path) -> &'static str {
 
 #[tauri::command]
 pub async fn library_dir(dir: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || list_dir(&dir))
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(move || list_dir(&dir)).await
 }
 
 #[tauri::command]
 pub async fn library_names() -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(names)
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(names).await
 }
 
 #[tauri::command]
 pub async fn library_roots(app: AppHandle) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    blocking(move || {
         allow_scope(&app);
         roots_for_ui(&app)
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn library_record(id: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || record(&id))
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(move || record(&id)).await
 }
 
 #[tauri::command]
 pub async fn library_tags() -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(tags)
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(tags).await
 }
 
 #[tauri::command]
 pub async fn library_open(app: AppHandle, path: String, reveal: bool) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || open_in_os(&app, &path, reveal))
-        .await
-        .map_err(|e| e.to_string())?
+    blocking(move || open_in_os(&app, &path, reveal)).await
 }
 
 /// Mirror of `library_dir`'s args for the devport (sync, main thread).

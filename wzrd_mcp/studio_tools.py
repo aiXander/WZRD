@@ -8,6 +8,7 @@ delete) and deck curation are the operator's, in the app only.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Optional
 
@@ -39,11 +40,14 @@ async def jobs(
         status: Only jobs with this status (running, done, failed, cancelled, lost).
         limit: How many of the newest jobs (1-50).
     """
-    if job:
-        return _jobs.get(job)
-    rows = _jobs.recent(max(1, min(limit, 50)), status)
-    return {"jobs": [{k: j.get(k) for k in _COMPACT if j.get(k) not in (None, [])} for j in rows],
-            "spend": _jobs.spend()}
+    def read() -> dict:  # agents poll this: the database reads stay off the hub's event loop
+        if job:
+            return _jobs.get(job)
+        rows = _jobs.recent(max(1, min(limit, 50)), status)
+        return {"jobs": [{k: j.get(k) for k in _COMPACT if j.get(k) not in (None, [])} for j in rows],
+                "spend": _jobs.spend()}
+
+    return await asyncio.to_thread(read)
 
 
 # ---------------------------------------------------------------------------
@@ -58,18 +62,19 @@ async def studio_selection(ctx: Optional[Context] = None) -> dict:
     image_urls=); renders land in `target` by default (no dest= needed);
     `show` is the show your other tools work on (null: none open).
     """
-    sel = library.selection()
-    target = library.target_dir()
-
     def describe(path: str) -> dict:
         row = library.query_one("SELECT render_id FROM files WHERE path=?", (path,))
         return {"path": path, "exists": Path(path).is_file(),
                 **({"id": row["render_id"]} if row else {})}
 
-    return {
-        "styles": [describe(p) for p in sel.get("styles") or []],
-        "items": [describe(p) for p in sel.get("items") or []],
-        "target": str(target),
-        "target_is_inbox": target == library.inbox(),
-        "show": project.active_show(),
-    }
+    def read() -> dict:  # database reads + a stat per file: off the hub's event loop
+        sel, target = library.selection(), library.target_dir()
+        return {
+            "styles": [describe(p) for p in sel.get("styles") or []],
+            "items": [describe(p) for p in sel.get("items") or []],
+            "target": str(target),
+            "target_is_inbox": target == library.inbox(),
+            "show": project.active_show(),
+        }
+
+    return await asyncio.to_thread(read)

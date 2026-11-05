@@ -22,12 +22,11 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use tauri::{AppHandle, State};
 
+use crate::files::{map_clips, DESIGN_DRAFT as DRAFT};
 use crate::{projects, AppState};
 
 /// Folders copied whole (relative `clip`s inside their JSON rewritten).
 const DIRS: &[&str] = &["effects", "packs", "looks"];
-/// The engine's design-leg draft (render-engine.md §2.6).
-const DRAFT: &str = ".wzrd/design.scene.json";
 
 /// A folder name: non-empty, no path separators, not hidden.
 fn check_name(name: &str) -> Result<&str, String> {
@@ -40,26 +39,9 @@ fn check_name(name: &str) -> Result<&str, String> {
 
 /// Rewrite every relative string under a `"clip"` key to `src_dir/<it>`.
 fn absolutize_clips(v: &mut Value, src_dir: &Path) -> usize {
-    match v {
-        Value::Object(m) => {
-            let mut n = 0;
-            for (k, x) in m.iter_mut() {
-                if k == "clip" {
-                    if let Value::String(s) = x {
-                        if !s.is_empty() && !Path::new(s.as_str()).is_absolute() {
-                            *s = src_dir.join(s.as_str()).to_string_lossy().into_owned();
-                            n += 1;
-                        }
-                        continue;
-                    }
-                }
-                n += absolutize_clips(x, src_dir);
-            }
-            n
-        }
-        Value::Array(a) => a.iter_mut().map(|x| absolutize_clips(x, src_dir)).sum(),
-        _ => 0,
-    }
+    map_clips(v, &mut |s| {
+        (!s.is_empty() && !Path::new(s).is_absolute()).then(|| src_dir.join(s).to_string_lossy().into_owned())
+    })
 }
 
 /// Copy one file; JSON goes through the clip rewrite (a file that doesn't

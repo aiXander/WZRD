@@ -156,7 +156,7 @@ found that constrains PM3/PM4:
 ### 2.4 Tier B — `perf.profile {frames?, leg?}` (per-binding cost)
 
 The composite is **one render pass with one draw per binding**
-(`compositor.rs::encode_composite`), and the M2 can't time draws. So the
+(`compositor/encode.rs::encode_composite`), and the M2 can't time draws. So the
 profile mode, for ~120 frames, **splits the composite into one pass per
 binding** (`LoadOp::Load`, same additive blend → pixel-identical output) and
 puts timestamps on each, plus CPU `tick` cost per binding. Reply: bindings

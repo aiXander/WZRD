@@ -6,7 +6,7 @@
 """Render library clip effects on still frames, offscreen: no engine, no window, no screen.
 
 Composes `MAP_* constants + effect_prelude + wall_model + shader.wgsl + effect_main`
-exactly as the engine does (`gpu.rs::compose_shader`) and draws one full-canvas region
+exactly as the engine does (`gpu/effect_shader.rs::compose_shader`) and draws one full-canvas region
 into a linear float target, so what comes out is what the projector gets (minus the
 warp and masters). wgpu-py's naga isn't the engine's: a pass here doesn't prove the
 engine compiles it, the `region_scissor_is_bit_identical_for_every_shipped_effect`
@@ -145,7 +145,7 @@ def defines_prepare(body: str) -> bool:
 
 
 def compose_shader(body: str) -> str:
-    """The engine's composition (`gpu.rs::full_prelude` + `parse_effect`): the
+    """The engine's composition (`gpu/effect_shader.rs::full_prelude` + `parse_effect`): the
     catalog's `MAP_*` constants, the prelude, the wall model, then the body and main, plus
     `effect_update.wgsl` (the `fs_update` entry) when the body defines `fn update`, and
     `effect_tick.wgsl` (`fs_tick`) when it defines `fn tick`, and `effect_prepare.wgsl`
@@ -727,14 +727,21 @@ class Renderer:
                                     name=name, draw=k == n - 1)
         return out
 
+    def texture(self, rgba: np.ndarray, tex=None):
+        """An h×w×4 uint8 frame as the clip (`rgba8unorm-srgb`), written into `tex` when
+        given (same size), else a new texture."""
+        h, w = rgba.shape[:2]
+        if tex is None:
+            tex = self.device.create_texture(
+                size=(w, h, 1), format="rgba8unorm-srgb",
+                usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+        self.device.queue.write_texture({"texture": tex}, np.ascontiguousarray(rgba).tobytes(),
+                                        {"bytes_per_row": w * 4}, (w, h, 1))
+        return tex
+
     def image(self, path: Path):
-        im = Image.open(path).convert("RGBA")
-        tex = self.device.create_texture(
-            size=(im.width, im.height, 1), format="rgba8unorm-srgb",
-            usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
-        self.device.queue.write_texture({"texture": tex}, im.tobytes(), {"bytes_per_row": im.width * 4},
-                                        (im.width, im.height, 1))
-        return tex, im.width, im.height
+        im = np.asarray(Image.open(path).convert("RGBA"))
+        return self.texture(im), im.shape[1], im.shape[0]
 
     def render(self, name: str, frame: Path, overrides: dict | None = None, time: float = 3.2, bpm: float = 120.0,
                flip: bool = False, audio: tuple = (0.0,) * 6) -> np.ndarray:
@@ -821,6 +828,15 @@ def check(r: Renderer, names, pairs, overrides=None):
               f"{np.mean(h_out):5.2f} ({np.mean(h_in):4.2f})  {bad or ''}", flush=True)
 
 
+def parse_sets(items: list[str]) -> dict:
+    """`--set dial=value` overrides: a `#rrggbb` colour stays a string, anything else is a float."""
+    ov = {}
+    for kv in items:
+        k, v = kv.split("=", 1)
+        ov[k] = v if v.startswith("#") else float(v)
+    return ov
+
+
 def add_surface_args(ap: argparse.ArgumentParser):
     ap.add_argument("--show", type=Path, help="projects/<show>: bake its pack + conditioning maps for the surface reads")
     ap.add_argument("--pack", type=Path, help="a pack dir to bake instead of the show's (maps need --show)")
@@ -841,10 +857,7 @@ def main():
     add_surface_args(ap)
     a = ap.parse_args()
     names = a.effects or sorted(p.name for p in LIB.iterdir() if (p / "shader.wgsl").exists())
-    ov: dict = {}
-    for kv in a.set:
-        k, v = kv.split("=", 1)
-        ov[k] = v if v.startswith("#") else float(v)
+    ov = parse_sets(a.set)
     r = Renderer()
     r.surface_from_args(a.show, a.pack)
     r.layer_wall = a.wall

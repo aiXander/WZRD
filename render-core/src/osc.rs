@@ -30,13 +30,10 @@ pub struct AudioFeatures {
     /// From `/audio/meta`; diagnostic only (not used in render math today).
     sample_rate: AtomicU32,
     /// `/audio/lmh` args — already auto-scaled by the server into ~[0, 1].
-    band_low: AtomicU32,
-    band_mid: AtomicU32,
-    band_high: AtomicU32,
+    /// Indexed by [`AudioBand`], like `onsets_ms`.
+    bands: [AtomicU32; 3],
     /// Engine-local millisecond timestamps stamped on `/audio/onset/<band>`.
-    onset_low_ms: AtomicU64,
-    onset_mid_ms: AtomicU64,
-    onset_high_ms: AtomicU64,
+    onsets_ms: [AtomicU64; 3],
     /// Engine-local ms of the most-recently-dispatched OSC packet. Powers
     /// the fresh ↔ stale watchdog in the recv loop. `0` until the first
     /// packet arrives.
@@ -135,12 +132,8 @@ impl AudioFeatures {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             sample_rate: AtomicU32::new(0),
-            band_low: AtomicU32::new(0),
-            band_mid: AtomicU32::new(0),
-            band_high: AtomicU32::new(0),
-            onset_low_ms: AtomicU64::new(0),
-            onset_mid_ms: AtomicU64::new(0),
-            onset_high_ms: AtomicU64::new(0),
+            bands: Default::default(),
+            onsets_ms: Default::default(),
             last_packet_ms: AtomicU64::new(0),
             features: RwLock::new(HashMap::new()),
             features_rev: AtomicU64::new(0),
@@ -149,24 +142,14 @@ impl AudioFeatures {
     }
 
     pub fn band(&self, band: AudioBand) -> f32 {
-        let raw = match band {
-            AudioBand::Low => self.band_low.load(Ordering::Relaxed),
-            AudioBand::Mid => self.band_mid.load(Ordering::Relaxed),
-            AudioBand::High => self.band_high.load(Ordering::Relaxed),
-        };
-        f32::from_bits(raw)
+        f32::from_bits(self.bands[band as usize].load(Ordering::Relaxed))
     }
 
     /// Returns a decaying onset envelope in [0,1]. 1.0 right after the
     /// trigger fires, exponentially decays with the given time constant.
     /// Matches the prior cpal-driven shape so shaders need no changes.
     pub fn onset_envelope(&self, band: AudioBand, decay_seconds: f32) -> f32 {
-        let stamp = match band {
-            AudioBand::Low => self.onset_low_ms.load(Ordering::Relaxed),
-            AudioBand::Mid => self.onset_mid_ms.load(Ordering::Relaxed),
-            AudioBand::High => self.onset_high_ms.load(Ordering::Relaxed),
-        };
-        decay_envelope(stamp, self.now_ms(), decay_seconds)
+        decay_envelope(self.onsets_ms[band as usize].load(Ordering::Relaxed), self.now_ms(), decay_seconds)
     }
 
     /// An `audio.feature` driver's raw reading. 0 until the address has been
@@ -425,16 +408,16 @@ fn dispatch(state: &AudioFeatures, msg: &rosc::OscMessage) {
                 msg.args.get(1).and_then(arg_f32),
                 msg.args.get(2).and_then(arg_f32),
             ) {
-                state.store_f32(&state.band_low, low);
-                state.store_f32(&state.band_mid, mid);
-                state.store_f32(&state.band_high, high);
+                for (slot, v) in state.bands.iter().zip([low, mid, high]) {
+                    state.store_f32(slot, v);
+                }
             } else {
                 log::trace!("/audio/lmh: expected 3 floats, got {:?}", msg.args);
             }
         }
-        "/audio/onset/low" => state.stamp_onset_ms(&state.onset_low_ms),
-        "/audio/onset/mid" => state.stamp_onset_ms(&state.onset_mid_ms),
-        "/audio/onset/high" => state.stamp_onset_ms(&state.onset_high_ms),
+        "/audio/onset/low" => state.stamp_onset_ms(&state.onsets_ms[AudioBand::Low as usize]),
+        "/audio/onset/mid" => state.stamp_onset_ms(&state.onsets_ms[AudioBand::Mid as usize]),
+        "/audio/onset/high" => state.stamp_onset_ms(&state.onsets_ms[AudioBand::High as usize]),
         "/audio/meta" => {
             if let Some(sr) = msg.args.first().and_then(arg_i32) {
                 let prev = state.sample_rate.swap(sr as u32, Ordering::Relaxed);

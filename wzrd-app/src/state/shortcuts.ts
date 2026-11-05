@@ -9,6 +9,7 @@ import {
   controlLeg,
   deleteLayerOnHands,
   flash,
+  legSceneJson,
   toggleFreeze,
   mixOf,
   pullLive,
@@ -37,9 +38,7 @@ function typing(e: KeyboardEvent): boolean {
 }
 
 function legLayers(): string[] {
-  const st = useStore.getState();
-  const json = controlLeg() === 'live' ? st.liveSceneJson || st.sceneJson : st.sceneJson;
-  return layersInRowOrder(parseScene(json)?.layers ?? [], st.pack).map((b) => b.id);
+  return layersInRowOrder(parseScene(legSceneJson(controlLeg()))?.layers ?? [], useStore.getState().pack).map((b) => b.id);
 }
 
 // ⌘0 Studio · ⌘1 Design · ⌘2 Live = the tab bar (Studio got ⌘0 so the

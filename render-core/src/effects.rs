@@ -613,9 +613,8 @@ pub enum EffectKind {
         /// (shader-memory P0), shared by every clone of this def and by the
         /// compiles. Derefs to the body text.
         wgsl: Arc<EffectSource>,
-        /// Original file path, when applicable. Kept for diagnostics / future
-        /// per-file watcher targeting; the registry already handles reloads.
-        #[allow(dead_code)]
+        /// The effect's `shader.wgsl`, for a project-local one: how a rescan
+        /// tells an effect whose folder left disk (`EffectRegistry::gone`).
         source_path: Option<PathBuf>,
     },
 }
@@ -625,7 +624,6 @@ pub enum EffectKind {
 /// N-th scalar input lands in `params_f[N]`, etc.
 #[derive(Debug, Clone)]
 pub struct LayerEffect {
-    #[allow(dead_code)]
     pub def: EffectDef,
     pub scalars: Vec<ScalarValue>,
     pub colors: Vec<[f32; 4]>,
@@ -721,9 +719,9 @@ impl LayerEffect {
     }
 }
 
-/// Project-local descriptor (`effects/<name>/descriptor.json`) — minimal
-/// Phase 3 shape. We don't model `category` or `spatial` yet; the compositor
-/// treats every effect as a single-pass color-only `effect()` function.
+/// Project-local descriptor (`effects/<name>/descriptor.json`): inputs, the
+/// catalog notes, `bounds` and the `memory` block. What else the effect does
+/// (`update`, `tick`, `prepare`) its WGSL body says.
 #[derive(Debug, Clone, Deserialize)]
 struct DescriptorFile {
     #[allow(dead_code)]
@@ -1155,12 +1153,7 @@ pub(crate) fn check_memory(wgsl: &str) -> Result<bool> {
         }
         return Ok(false);
     };
-    let flat: String = signature.chars().filter(|c| !c.is_whitespace()).collect();
-    let shaped = flat.strip_prefix("update(").and_then(|r| r.split_once(':')).is_some_and(|(arg, rest)| {
-        !arg.is_empty()
-            && matches!(rest, "vec2<f32>)->vec4<f32>" | "vec2f)->vec4f" | "vec2<f32>)->vec4f" | "vec2f)->vec4<f32>")
-    });
-    if !shaped {
+    if !shaped(signature, "update", &UV_TO_VEC4) {
         bail!(
             "`fn update` is the memory's writer and must be `fn update(uv: vec2<f32>) -> vec4<f32>` \
              (canvas uv in, the picture to keep out), found `fn {}`",
@@ -1187,12 +1180,7 @@ pub(crate) fn check_slots(wgsl: &str) -> Result<bool> {
         }
         return Ok(false);
     };
-    let flat: String = signature.chars().filter(|c| !c.is_whitespace()).collect();
-    let shaped = flat
-        .strip_prefix("tick(")
-        .and_then(|r| r.split_once(':'))
-        .is_some_and(|(arg, rest)| !arg.is_empty() && matches!(rest, "u32)->vec4<f32>" | "u32)->vec4f"));
-    if !shaped {
+    if !shaped(signature, "tick", &["u32)->vec4<f32>", "u32)->vec4f"]) {
         bail!(
             "`fn tick` is the slots' writer and must be `fn tick(i: u32) -> vec4<f32>` \
              (the slot index in, its new value out), found `fn {}`",
@@ -1225,12 +1213,7 @@ pub(crate) fn check_prepare(wgsl: &EffectSource) -> Result<bool> {
         }
         return Ok(false);
     };
-    let flat: String = signature.chars().filter(|c| !c.is_whitespace()).collect();
-    let shaped = flat.strip_prefix("prepare(").and_then(|r| r.split_once(':')).is_some_and(|(arg, rest)| {
-        !arg.is_empty()
-            && matches!(rest, "vec2<f32>)->vec4<f32>" | "vec2f)->vec4f" | "vec2<f32>)->vec4f" | "vec2f)->vec4<f32>")
-    });
-    if !shaped {
+    if !shaped(signature, "prepare", &UV_TO_VEC4) {
         bail!(
             "`fn prepare` is the bake's writer and must be `fn prepare(uv: vec2<f32>) -> vec4<f32>` \
              (canvas uv in, the value to bake out), found `fn {}`",
@@ -1251,6 +1234,18 @@ pub(crate) fn check_prepare(wgsl: &EffectSource) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// `(uv: vec2<f32>) -> vec4<f32>` in every spelling WGSL allows, after the argument's `:`.
+const UV_TO_VEC4: [&str; 4] = ["vec2<f32>)->vec4<f32>", "vec2f)->vec4f", "vec2<f32>)->vec4f", "vec2f)->vec4<f32>"];
+
+/// `signature` ([`fn_signature`]) is `name(<one named arg>: <one of tails>`, whitespace aside.
+fn shaped(signature: &str, name: &str, tails: &[&str]) -> bool {
+    let flat: String = signature.chars().filter(|c| !c.is_whitespace()).collect();
+    flat.strip_prefix(name)
+        .and_then(|r| r.strip_prefix('('))
+        .and_then(|r| r.split_once(':'))
+        .is_some_and(|(arg, rest)| !arg.is_empty() && tails.contains(&rest))
 }
 
 /// `fn <name>( … ) -> …` up to its `{`, when the (comment-free) code defines it.
@@ -1358,136 +1353,93 @@ fn built_in_defs() -> Vec<EffectDef> {
         ui: None,
     };
     vec![
-        EffectDef {
-            name: "tint".into(),
-            description: None,
-            brief: None,
-            audio: None,
-            kind: EffectKind::BuiltIn { effect_id: TINT },
-            bounds: Bounds::Region,
-            memory: false,
-            memory_shape: MemoryShape::ONE,
-            slots: false,
-            prepare: false,
-            inputs: vec![color("color", [1.0, 1.0, 1.0, 1.0])],
-        },
-        EffectDef {
-            name: "hueCycle".into(),
-            description: None,
-            brief: None,
-            audio: None,
-            kind: EffectKind::BuiltIn { effect_id: HUE_CYCLE },
-            bounds: Bounds::Region,
-            memory: false,
-            memory_shape: MemoryShape::ONE,
-            slots: false,
-            prepare: false,
-            // params_f[0] = phase (driver-supplied, typically clock.bars / clock.phase),
-            // params_c[0..3] = palette stops (4-stop palette).
-            inputs: vec![
-                InputSlot::Scalar {
-                    name: "phase".into(),
-                    default: 0.0,
-                    meta: ScalarMeta::range(0.0, 1.0, 0.001),
+        built_in("tint", TINT, Bounds::Region, vec![color("color", [1.0, 1.0, 1.0, 1.0])]),
+        // params_f[0] = phase (driver-supplied, typically clock.bars / clock.phase),
+        // params_c[0..3] = palette stops (4-stop palette).
+        built_in("hueCycle", HUE_CYCLE, Bounds::Region, vec![
+            InputSlot::Scalar {
+                name: "phase".into(),
+                default: 0.0,
+                meta: ScalarMeta::range(0.0, 1.0, 0.001),
+            },
+            color("color0", [0.1, 0.7, 0.3, 1.0]),
+            color("color1", [0.3, 0.9, 0.4, 1.0]),
+            color("color2", [0.9, 0.7, 0.2, 1.0]),
+            color("color3", [0.6, 0.2, 0.5, 1.0]),
+        ]),
+        // params_f[0] = envelope (typically audio.onset),
+        // params_f[1] = base intensity (low-level always-on tint),
+        // params_c[0] = flash color.
+        built_in("flash", FLASH, Bounds::Region, vec![
+            InputSlot::Scalar {
+                name: "envelope".into(),
+                default: 0.0,
+                meta: ScalarMeta::range(0.0, 1.0, 0.005),
+            },
+            InputSlot::Scalar {
+                name: "base".into(),
+                default: 0.0,
+                meta: ScalarMeta::range(0.0, 1.0, 0.005),
+            },
+            color("color", [1.0, 1.0, 1.0, 1.0]),
+        ]),
+        // Reads the mask at a displaced uv: its edge leaves the region.
+        // params_f[0] = amplitude (uv displacement, in normalized units),
+        // params_f[1] = frequency,
+        // params_f[2] = time (driver),
+        // params_c[0] = ink color.
+        built_in("wobble", WOBBLE, Bounds::Canvas, vec![
+            InputSlot::Scalar {
+                name: "amp".into(),
+                default: 0.02,
+                meta: ScalarMeta::range(0.0, 0.2, 0.001),
+            },
+            InputSlot::Scalar {
+                name: "freq".into(),
+                default: 8.0,
+                meta: ScalarMeta::range(0.0, 64.0, 0.1),
+            },
+            InputSlot::Scalar {
+                name: "time".into(),
+                default: 0.0,
+                meta: ScalarMeta {
+                    unit: Some("s".into()),
+                    ..Default::default()
                 },
-                color("color0", [0.1, 0.7, 0.3, 1.0]),
-                color("color1", [0.3, 0.9, 0.4, 1.0]),
-                color("color2", [0.9, 0.7, 0.2, 1.0]),
-                color("color3", [0.6, 0.2, 0.5, 1.0]),
-            ],
-        },
-        EffectDef {
-            name: "flash".into(),
-            description: None,
-            brief: None,
-            audio: None,
-            kind: EffectKind::BuiltIn { effect_id: FLASH },
-            bounds: Bounds::Region,
-            memory: false,
-            memory_shape: MemoryShape::ONE,
-            slots: false,
-            prepare: false,
-            // params_f[0] = envelope (typically audio.onset),
-            // params_f[1] = base intensity (low-level always-on tint),
-            // params_c[0] = flash color.
-            inputs: vec![
-                InputSlot::Scalar {
-                    name: "envelope".into(),
-                    default: 0.0,
-                    meta: ScalarMeta::range(0.0, 1.0, 0.005),
-                },
-                InputSlot::Scalar {
-                    name: "base".into(),
-                    default: 0.0,
-                    meta: ScalarMeta::range(0.0, 1.0, 0.005),
-                },
-                color("color", [1.0, 1.0, 1.0, 1.0]),
-            ],
-        },
-        EffectDef {
-            name: "wobble".into(),
-            description: None,
-            brief: None,
-            audio: None,
-            kind: EffectKind::BuiltIn { effect_id: WOBBLE },
-            // Reads the mask at a displaced uv: its edge leaves the region.
-            bounds: Bounds::Canvas,
-            memory: false,
-            memory_shape: MemoryShape::ONE,
-            slots: false,
-            prepare: false,
-            // params_f[0] = amplitude (uv displacement, in normalized units),
-            // params_f[1] = frequency,
-            // params_f[2] = time (driver),
-            // params_c[0] = ink color.
-            inputs: vec![
-                InputSlot::Scalar {
-                    name: "amp".into(),
-                    default: 0.02,
-                    meta: ScalarMeta::range(0.0, 0.2, 0.001),
-                },
-                InputSlot::Scalar {
-                    name: "freq".into(),
-                    default: 8.0,
-                    meta: ScalarMeta::range(0.0, 64.0, 0.1),
-                },
-                InputSlot::Scalar {
-                    name: "time".into(),
-                    default: 0.0,
-                    meta: ScalarMeta {
-                        unit: Some("s".into()),
-                        ..Default::default()
-                    },
-                },
-                color("color", [0.8, 0.4, 0.9, 1.0]),
-            ],
-        },
-        EffectDef {
-            name: "videoClip".into(),
-            description: None,
-            brief: None,
-            audio: None,
-            kind: EffectKind::BuiltIn { effect_id: VIDEO_CLIP },
-            bounds: Bounds::Region,
-            memory: false,
-            memory_shape: MemoryShape::ONE,
-            slots: false,
-            prepare: false,
-            // C5 reference clip player: the `image` input (HAP clip or still)
-            // cut by the mask, params_f[0] = gain.
-            inputs: vec![
-                InputSlot::Image {
-                    name: "image".into(),
-                    default: None,
-                },
-                InputSlot::Scalar {
-                    name: "gain".into(),
-                    default: 1.0,
-                    meta: ScalarMeta::range(0.0, 2.0, 0.01),
-                },
-            ],
-        },
+            },
+            color("color", [0.8, 0.4, 0.9, 1.0]),
+        ]),
+        // C5 reference clip player: the `image` input (HAP clip or still)
+        // cut by the mask, params_f[0] = gain.
+        built_in("videoClip", VIDEO_CLIP, Bounds::Region, vec![
+            InputSlot::Image {
+                name: "image".into(),
+                default: None,
+            },
+            InputSlot::Scalar {
+                name: "gain".into(),
+                default: 1.0,
+                meta: ScalarMeta::range(0.0, 2.0, 0.01),
+            },
+        ]),
     ]
+}
+
+/// A built-in's def: no memory, slots or bake, no descriptor notes.
+fn built_in(name: &str, effect_id: u32, bounds: Bounds, inputs: Vec<InputSlot>) -> EffectDef {
+    EffectDef {
+        name: name.into(),
+        description: None,
+        brief: None,
+        audio: None,
+        kind: EffectKind::BuiltIn { effect_id },
+        inputs,
+        bounds,
+        memory: false,
+        memory_shape: MemoryShape::ONE,
+        slots: false,
+        prepare: false,
+    }
 }
 
 /// 64-bit FNV-1a — good enough to key the pipeline cache off WGSL source.

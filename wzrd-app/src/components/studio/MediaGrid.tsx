@@ -220,6 +220,8 @@ const Tile = memo(function Tile({
   const [broken, setBroken] = useState(false);
   const still = item.kind === 'image';
   const thumb = item.thumb ?? (still ? item.path : null);
+  // A new thumbnail for the same tile gets its own chance to load.
+  useEffect(() => setBroken(false), [thumb]);
   const tags = [...item.tags, ...item.agent_tags.map((t) => `✦${t}`)];
   return (
     <div

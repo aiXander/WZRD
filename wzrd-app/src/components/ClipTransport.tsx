@@ -9,11 +9,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { clipTransport, type ClipTransportState, type LegName } from '../api/ipc';
+import { clipPause, clipSeek, clipTransportBusy } from '../state/actions';
 
 /** Position poll while the inspector shows the clip (a queued engine read, < 1 frame). */
 const POLL_MS = 80;
-
-type Op = { pause?: boolean; seek?: number };
 
 function clock(sec: number): string {
   const s = Math.max(0, sec);
@@ -26,9 +25,6 @@ export function ClipTransport({ layerId, leg, clip }: { layerId: string; leg: Le
   const [missing, setMissing] = useState(false);
   const [drag, setDrag] = useState<number | null>(null);
   const bar = useRef<HTMLDivElement | null>(null);
-  // Writes go out one at a time, in order; queued seeks collapse into the newest.
-  const ops = useRef<Op[]>([]);
-  const busy = useRef(false);
   const scrub = useRef<{ resume: boolean } | null>(null);
   const alive = useRef(true);
   // Bumped per layer / room: a write still in flight from the last one is ignored.
@@ -46,18 +42,16 @@ export function ClipTransport({ layerId, leg, clip }: { layerId: string; leg: Le
     // or room must stop, or two loops take turns moving the cursor.
     let on = true;
     gen.current += 1;
-    // Writes queued for the previous layer or room never land on this one.
-    ops.current = [];
     scrub.current = null;
     setDrag(null);
     setSt(null);
     setMissing(false);
     let timer = 0;
     const poll = async () => {
-      if (!document.hidden && !busy.current && !scrub.current) {
+      if (!document.hidden && !clipTransportBusy(layerId, leg) && !scrub.current) {
         try {
           const s = await clipTransport(layerId, leg);
-          if (on && !busy.current && !scrub.current) {
+          if (on && !clipTransportBusy(layerId, leg) && !scrub.current) {
             setSt(s);
             setMissing(false);
           }
@@ -76,28 +70,13 @@ export function ClipTransport({ layerId, leg, clip }: { layerId: string; leg: Le
     };
   }, [layerId, leg, clip]);
 
-  async function pump() {
-    if (busy.current) return;
-    busy.current = true;
+  /** The engine's answer to a write, unless the inspector moved to another layer or room since. */
+  const answer = () => {
     const g = gen.current;
-    while (ops.current.length && g === gen.current) {
-      const op = ops.current.shift()!;
-      try {
-        const s = await clipTransport(layerId, leg, op);
-        if (alive.current && g === gen.current) setSt(s);
-      } catch {
-        /* the poll reports a clip that went away */
-      }
-    }
-    busy.current = false;
-  }
-
-  function send(op: Op) {
-    const last = ops.current[ops.current.length - 1];
-    if (op.pause == null && op.seek != null && last && last.pause == null && last.seek != null) last.seek = op.seek;
-    else ops.current.push(op);
-    void pump();
-  }
+    return (s: ClipTransportState) => {
+      if (alive.current && g === gen.current) setSt(s);
+    };
+  };
 
   const duration = st?.duration_s ?? 0;
   const pos = drag ?? st?.position_s ?? 0;
@@ -114,14 +93,14 @@ export function ClipTransport({ layerId, leg, clip }: { layerId: string; leg: Le
   function togglePause() {
     if (!st) return;
     setSt({ ...st, paused: !paused });
-    send({ pause: !paused });
+    clipPause(layerId, leg, !paused, answer());
   }
 
   function step(dir: number) {
     if (!st) return;
     const t = Math.min(duration, Math.max(0, st.position_s + dir / (st.fps || 30)));
     setSt({ ...st, paused: true, position_s: t });
-    send({ pause: true, seek: t });
+    clipSeek(layerId, leg, t, { pause: true, onState: answer() });
   }
 
   return (
@@ -160,13 +139,13 @@ export function ClipTransport({ layerId, leg, clip }: { layerId: string; leg: Le
           scrub.current = { resume: !paused };
           const t = timeAt(e);
           setDrag(t);
-          send({ pause: true, seek: t });
+          clipSeek(layerId, leg, t, { pause: true, onState: answer() });
         }}
         onPointerMove={(e) => {
           if (!scrub.current) return;
           const t = timeAt(e);
           setDrag(t);
-          send({ seek: t });
+          clipSeek(layerId, leg, t, { onState: answer() });
         }}
         onPointerUp={() => {
           const s = scrub.current;
@@ -174,13 +153,13 @@ export function ClipTransport({ layerId, leg, clip }: { layerId: string; leg: Le
           scrub.current = null;
           if (st && drag != null) setSt({ ...st, position_s: drag, paused: !s.resume });
           setDrag(null);
-          if (s.resume) send({ pause: false });
+          if (s.resume) clipPause(layerId, leg, false, answer());
         }}
         onPointerCancel={() => {
           const s = scrub.current;
           scrub.current = null;
           setDrag(null);
-          if (s?.resume) send({ pause: false });
+          if (s?.resume) clipPause(layerId, leg, false, answer());
         }}
         onKeyDown={(e) => {
           if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;

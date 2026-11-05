@@ -47,7 +47,6 @@ from PIL import Image, ImageDraw
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 import fx_still  # noqa: E402
-import wgpu  # noqa: E402
 
 
 def find(name: str, root: Path | None) -> Path:
@@ -75,12 +74,10 @@ class VidRenderer(fx_still.Renderer):
         return self.pipe.keeps_state
 
     def upload(self, rgba: np.ndarray):
-        h, w = rgba.shape[:2]
-        if self.tex is None or self.tex_size != (w, h):
-            self.tex = self.device.create_texture(size=(w, h, 1), format="rgba8unorm-srgb",
-                                                  usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
-            self.tex_size = (w, h)
-        self.device.queue.write_texture({"texture": self.tex}, rgba.tobytes(), {"bytes_per_row": w * 4}, (w, h, 1))
+        size = (rgba.shape[1], rgba.shape[0])
+        if self.tex is None or self.tex_size != size:
+            self.tex, self.tex_size = None, size
+        self.tex = self.texture(rgba, self.tex)
 
     def frame(self, overrides, t, bpm=120.0, audio=(0.0,) * 6):
         """One engine frame: for a memory effect its update, then the effect."""
@@ -127,12 +124,11 @@ def main():
     ap.add_argument("--nosrc", action="store_true", help="mp4 shows the effect only")
     ap.add_argument("--audio", default="0,0,0,0,0,0")
     ap.add_argument("--depth", type=Path, help="only a depth map for sample_depth (a pack's depth.png)")
+    ap.add_argument("--codec", default="h264_videotoolbox" if sys.platform == "darwin" else "libx264",
+                    help="ffmpeg encoder for the mp4 (default: the platform's hardware/stock H.264)")
     fx_still.add_surface_args(ap)
     a = ap.parse_args()
-    ov = {}
-    for kv in a.set:
-        k, v = kv.split("=", 1)
-        ov[k] = v if v.startswith("#") else float(v)
+    ov = fx_still.parse_sets(a.set)
     audio = tuple(float(x) for x in a.audio.split(","))
     a.out.mkdir(parents=True, exist_ok=True)
     frames = read_frames(a.clip, a.ss, a.dur, a.fps)
@@ -150,7 +146,7 @@ def main():
     W, H = r.w, r.h
     ow = W if a.nosrc else W * 2
     enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{ow}x{H}",
-                            "-r", str(a.fps), "-i", "-", "-c:v", "h264_videotoolbox", "-b:v", "12M", "-pix_fmt", "yuv420p",
+                            "-r", str(a.fps), "-i", "-", "-c:v", a.codec, "-b:v", "12M", "-pix_fmt", "yuv420p",
                             str(a.out / f"{stem}.mp4")], stdin=subprocess.PIPE)
     lits, ms = [], []
     picks = set(np.linspace(0, len(frames) - 1, 6).round().astype(int).tolist())

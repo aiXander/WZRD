@@ -15,7 +15,6 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   identity_set: (a) => ['identity.setGroups', { groups: a.groups, labels: a.labels, edge_fade: a.edgeFade, group_edge_fade: a.groupEdgeFade }],
   scene_get_state: (a) => ['scene.getState', { leg: a.leg ?? null }],
   scene_load: (a) => ['scene.load', { json: a.jsonText }],
-  scene_reload: () => ['scene.reload', {}],
   param_set: (a) => ['param.set', { name: a.name, value: a.value, leg: a.leg }],
   param_override: (a) => [
     'param.set',

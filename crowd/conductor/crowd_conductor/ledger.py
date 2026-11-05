@@ -42,6 +42,10 @@ class Ledger:
                 await self.poll_once(wait=25.0)
             except HubDown:
                 await self.c.clock.sleep(2.0)
+            except Exception as exc:  # noqa: BLE001 - a dead Ledger would stop every budget for the night
+                log.exception("ledger poll failed")
+                self.c.events.emit("ledger_error", error=repr(exc))
+                await self.c.clock.sleep(2.0)
 
     async def poll_once(self, wait: float = 0.0) -> None:
         reply = await self.c.hub.jobs(self.version if wait else None, wait=wait, since=self.c.night_started())

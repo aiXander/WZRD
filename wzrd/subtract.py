@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from multiprocessing import cpu_count
 from pathlib import Path
 from queue import Queue
@@ -516,36 +517,29 @@ def subtract_background_video(
     Thread(target=read_frames, daemon=True).start()
 
     frame_num, coverage, level = 0, 0.0, None
-    writers = [VideoWriter(output_path, *output_size, fps, crf=crf, codec=codec)]
-    if preview:
-        writers.append(VideoWriter(preview_path, *output_size, fps, crf=crf, codec=codec))
-    for w in writers:
-        w.__enter__()
-    try:
-        with ThreadPoolExecutor(max_workers=num_workers) as executor:
-            while (batch := frame_queue.get()) is not None:
-                results = sorted(executor.map(compute, batch), key=lambda r: r[0])
-                if separator:
-                    # the figure level is smoothed in frame order; composing is per frame again
-                    levels = []
-                    for _, _, _, (_, _, _, frame_level) in results:
-                        if frame_level is not None:   # no figure this frame: hold the last level
-                            level = frame_level if level is None else (
-                                FIGURE_LEVEL_SMOOTHING * level + (1 - FIGURE_LEVEL_SMOOTHING) * frame_level)
-                        levels.append(level)
-                    lights = list(executor.map(lambda r, lv: separator.compose(*r[3][:3], lv), results, levels))
-                    results = [(fn, lt, mask, None) for (fn, _, mask, _), lt in zip(results, lights)]
-                for fn, light, mask, _ in results:
-                    frame_num = fn
-                    coverage += float(np.mean(mask > 0.5))
-                    if progress_callback:
-                        progress_callback(frame_num, frame_count or 0)
-                    writers[0].write(light)
-                    if preview:
-                        writers[1].write(np.clip(bg_arr + light.astype(np.float32), 0, 255).astype(np.uint8))
-    finally:
-        for w in writers:
-            w.__exit__(None, None, None)
+    with ExitStack() as stack, ThreadPoolExecutor(max_workers=num_workers) as executor:
+        writers = [stack.enter_context(VideoWriter(path, *output_size, fps, crf=crf, codec=codec))
+                   for path in (output_path, preview_path) if path is not None]
+        while (batch := frame_queue.get()) is not None:
+            results = sorted(executor.map(compute, batch), key=lambda r: r[0])
+            if separator:
+                # the figure level is smoothed in frame order; composing is per frame again
+                levels = []
+                for _, _, _, (_, _, _, frame_level) in results:
+                    if frame_level is not None:   # no figure this frame: hold the last level
+                        level = frame_level if level is None else (
+                            FIGURE_LEVEL_SMOOTHING * level + (1 - FIGURE_LEVEL_SMOOTHING) * frame_level)
+                    levels.append(level)
+                lights = list(executor.map(lambda r, lv: separator.compose(*r[3][:3], lv), results, levels))
+                results = [(fn, lt, mask, None) for (fn, _, mask, _), lt in zip(results, lights, strict=True)]
+            for fn, light, mask, _ in results:
+                frame_num = fn
+                coverage += float(np.mean(mask > 0.5))
+                if progress_callback:
+                    progress_callback(frame_num, frame_count or 0)
+                writers[0].write(light)
+                if preview:
+                    writers[1].write(np.clip(bg_arr + light.astype(np.float32), 0, 255).astype(np.uint8))
 
     info["frames_processed"] = frame_num
     info["mask_coverage"] = round(coverage / max(frame_num, 1) * 100, 2)

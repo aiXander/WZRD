@@ -90,7 +90,10 @@ anything changing beyond the subject and its pool of light.
 3. `simulate_projection(media=<projector file>)` → the same clip on the wall. Show the
    user both (paths + `view_media` sheets), with any `warnings` from the report. For the
    engine's own view, bind it on design (skill `live-engine`) and
-   `view_media(["layer:<id>"], on_wall=True)`.
+   `view_media(["layer:<id>"], on_wall=True)`. If brick, roof or tinted stone pulls the
+   colours off (`delta_e` high, `rgb` far from even), rerun with `wall_correction=1` and
+   show the operator what the **Wall** fader would buy and what it costs in brightness:
+   the fader is theirs to set.
 
 4. `check_frames(media=<projector file>)` for flashes and the loop seam, then
    `make_playable(video=<projector file>)` for the playable `.mov`.

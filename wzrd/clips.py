@@ -131,11 +131,13 @@ def _duration(path: PathLike) -> float:
     return float(out or 0.0)
 
 
-def _probe_video(path: PathLike) -> Dict:
-    """The first video stream's codec, tag, size and ``pix_fmt``; empty if there is none to read."""
+def probe_video(path: PathLike, entries: str = "codec_name,codec_tag_string,width,height,pix_fmt",
+                *, count_packets: bool = False) -> Dict:
+    """The first video stream's ffprobe *entries* (default codec, tag, size and ``pix_fmt``;
+    *count_packets* reads the file through for ``nb_read_packets``); empty if there is none to read."""
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries",
-         "stream=codec_name,codec_tag_string,width,height,pix_fmt", "-of", "json", str(path)],
+        ["ffprobe", "-v", "error", "-select_streams", "V:0", *(["-count_packets"] if count_packets else []),
+         "-show_entries", f"stream={entries}", "-of", "json", str(path)],
         capture_output=True, text=True,
     ).stdout
     streams = json.loads(out or "{}").get("streams") or []
@@ -144,7 +146,7 @@ def _probe_video(path: PathLike) -> Dict:
 
 def is_video(path: PathLike) -> bool:
     """Does ffmpeg find a video stream in it? (Not a damaged file, not audio with a video extension.)"""
-    return bool(_probe_video(path))
+    return bool(probe_video(path))
 
 
 def dxv_tag(path: PathLike) -> Optional[str]:
@@ -160,7 +162,7 @@ def dxv_tag(path: PathLike) -> Optional[str]:
 def _colour(path: PathLike) -> str:
     """What a conversion of this video must keep: "alpha", "q" (HAP Q colour) or "plain".
     A DXV decodes as rgba whatever it holds, so it goes by its tag; an old header might hold alpha."""
-    info = _probe_video(path)
+    info = probe_video(path)
     if info.get("codec_name") == "dxv":
         return {"DXT1": "plain", "YCG6": "q"}.get(dxv_tag(path), "alpha")
     if info.get("codec_tag_string") == "HapY":
@@ -210,7 +212,7 @@ def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[s
         tmp.replace(dst)
     finally:
         tmp.unlink(missing_ok=True)
-    out = _probe_video(dst)
+    out = probe_video(dst)
     pw, ph = int(out.get("width") or 0), int(out.get("height") or 0)
     return {
         "path": str(dst), "codec": codec, "size": [pw, ph], "padded": codec != "dxv" and _padded(src, pw, ph),
@@ -220,7 +222,7 @@ def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[s
 
 def _padded(src: PathLike, w: int, h: int) -> bool:
     """Did the transcode have to grow the frame? Either way round: a rotated source reports its stored size."""
-    info = _probe_video(src)
+    info = probe_video(src)
     size = {int(info.get("width") or 0), int(info.get("height") or 0)}
     return size != {w, h}
 

@@ -557,7 +557,7 @@ def packs_from_crop(packs_root: PathLike, crop: PathLike) -> list[Path]:
     if want is None:
         return []
     hits = []
-    for lit in sorted(Path(packs_root).glob(f"*/surface_lit.png")):
+    for lit in sorted(Path(packs_root).glob("*/surface_lit.png")):
         have = cv2.imread(str(lit), cv2.IMREAD_COLOR)
         if have is not None and have.shape == want.shape and np.array_equal(have, want):
             hits.append(lit.parent)

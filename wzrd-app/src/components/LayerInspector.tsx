@@ -9,106 +9,26 @@
 // the layer. One component either way, so the picker stays mounted across that
 // click and keeps its scroll position and search.
 
-import { useState } from 'react';
-import { clearSelection, deleteLayer } from '../state/actions';
-import { commitSceneMutation, commitSceneMutationNow } from '../state/sceneCommit';
+import {
+  clearSelection,
+  deleteLayer,
+  duplicateLayer,
+  renameLayer,
+  setLayerMembers,
+  setLayerTarget,
+  switchLayerEffect,
+  type MembersMode,
+} from '../state/actions';
 import { displayName, useEffectNames } from '../state/effectLibrary';
-import { imageIsBound, layersAndStages, prettify, regionName, rowOfSelect, stageAsLayer, uniqueId, type Layer } from '../state/scene';
-import { useStore, type EffectInput } from '../state/store';
+import { PLAIN_CLIP, imageIsBound, prettify, regionName, type Layer } from '../state/scene';
+import { useStore } from '../state/store';
 import { Btn, InlineEdit, Seg } from '../ui/primitives';
+import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
 import { EdgeFade } from './EdgeFade';
 import { EffectPicker } from './EffectPicker';
 import { isGeneratorLayer } from '../state/clips';
-import { toHex } from './LayerParams';
-
-/** Scene params for an effect's inputs, keeping values `prev` already has. */
-export function defaultsFor(inputs: EffectInput[], prev: Record<string, any> = {}): Record<string, any> {
-  const out: Record<string, any> = {};
-  for (const i of inputs) {
-    if (prev[i.name] !== undefined) out[i.name] = prev[i.name];
-    // An `image` input has no default: a clip arrives from the clip grid.
-    else if (i.type === 'image') continue;
-    else if (i.type === 'color') out[i.name] = toHex(i.default);
-    else out[i.name] = Number(i.default) || 0;
-  }
-  return out;
-}
-
-/** `params` minus the dials still at `inputs`' defaults: only what the operator
- *  moved carries over an effect switch; the rest starts at the new effect's defaults. */
-function movedDials(params: Record<string, any>, inputs: EffectInput[]): Record<string, any> {
-  const out = { ...params };
-  for (const i of inputs) {
-    const v = params[i.name];
-    const untouched =
-      i.type === 'color'
-        ? (typeof v === 'string' || Array.isArray(v)) && toHex(v) === toHex(i.default)
-        // Tolerance: the engine reports defaults as f32 (0.82 → 0.81999…).
-        : typeof v === 'number' && Math.abs(v - (Number(i.default) || 0)) < 1e-4;
-    if (untouched) delete out[i.name];
-  }
-  return out;
-}
-
-type MembersMode = 'each' | 'merge' | 'random_each' | 'random_static';
-
-/** A layer always has an effect; this built-in is "no effect": the clip as is. */
-const PLAIN_CLIP = 'videoClip';
-
-/** Put another effect on a layer: what the operator moved carries over, the rest
- *  starts at the new effect's defaults. Returns the layer now showing it: a playing
- *  generator takes a clip effect as a new layer that reads it, and turning that effect
- *  off gives the generator back its own. */
-export function switchLayerEffect(id: string, name: string): string {
-  const { catalog } = useStore.getState();
-  let shown = id;
-  commitSceneMutationNow((s) => {
-    const i = (s.layers ?? []).findIndex((x: Layer) => x.id === id);
-    const b: Layer | undefined = s.layers?.[i];
-    if (!b) return s;
-    const reads = (catalog[name]?.inputs ?? []).some((input) => input.type === 'image' && input.default == null);
-    if (isGeneratorLayer(b.id) && reads && name !== PLAIN_CLIP) {
-      const { select, ...stage } = b;
-      const taken = new Set<string>(layersAndStages(s.layers).map((x) => x.id));
-      shown = uniqueId(`fx_${rowOfSelect(select) ?? b.id}`, taken);
-      s.layers[i] = { id: shown, select, stages: [stage], effect: name, params: defaultsFor(catalog[name]?.inputs ?? [], {}) };
-      return s;
-    }
-    if (b.stages?.length && (!reads || name === PLAIN_CLIP)) {
-      const freed: Layer[] = b.stages.map((st) => stageAsLayer(b, st));
-      delete b.stages;
-      if (name === PLAIN_CLIP) {
-        s.layers.splice(i, 1, ...freed);
-        shown = freed[freed.length - 1].id;
-        return s;
-      }
-      s.layers.splice(i, 0, ...freed);
-    }
-    const was = b.params ?? {};
-    const kept = name === PLAIN_CLIP ? was : movedDials(was, catalog[b.effect]?.inputs ?? []);
-    const inputs = catalog[name]?.inputs ?? [];
-    // An effect that reads the surface by itself isn't a clip player: a clip kept
-    // from the old effect would replace its photo.
-    if (inputs.some((i) => i.type === 'image' && i.default != null)) delete kept.image;
-    b.effect = name;
-    b.params = defaultsFor(inputs, kept);
-    // Drop params the new effect doesn't declare — the engine rejects them.
-    const declared = new Set(inputs.map((i) => i.name));
-    for (const k of Object.keys(b.params)) if (!declared.has(k)) delete b.params[k];
-    return s;
-  });
-  return shown;
-}
 
 const DETAILS_KEY = 'wzrd.inspector.details';
-
-function readDetailsOpen(): boolean {
-  try {
-    return localStorage.getItem(DETAILS_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
 
 /** The inspector's one header row, with `details` folded under it. The fold is one
  *  per-machine setting, so it stays put from target to target. */
@@ -124,15 +44,9 @@ function HeaderBar({
   summary: string;
   details: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(readDetailsOpen);
-  const toggle = () => {
-    setOpen(!open);
-    try {
-      localStorage.setItem(DETAILS_KEY, open ? '0' : '1');
-    } catch {
-      /* storage blocked — it still works this session */
-    }
-  };
+  const [fold, setFold] = useStoredChoice(DETAILS_KEY, '0', oneOf('0', '1'));
+  const open = fold === '1';
+  const toggle = () => setFold(open ? '0' : '1');
   return (
     <div className={'shrink-0 border-b border-line ' + (open ? 'pb-2' : '')}>
       <div className="h-8 pl-3 pr-2 flex items-center gap-2">
@@ -153,14 +67,12 @@ function HeaderBar({
 export function LayerInspector({
   tabs,
   layer,
-  layers,
   empty,
   onCreate,
 }: {
   /** The room's side switch, which shares the header row. */
   tabs: React.ReactNode;
   layer: Layer | null;
-  layers: Layer[];
   /** The header while the target has no layer. */
   empty: React.ReactNode;
   /** The target has no layer: this effect creates it. */
@@ -188,7 +100,7 @@ export function LayerInspector({
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {layer ? <LayerHeader tabs={tabs} layer={layer} layers={layers} /> : empty}
+      {layer ? <LayerHeader tabs={tabs} layer={layer} /> : empty}
 
       <div data-drag-scroll className="flex-1 min-h-[96px] overflow-auto px-3 py-2">
         {layer && isGeneratorLayer(layer.id) ? (
@@ -221,75 +133,14 @@ export function LayerInspector({
 }
 
 /** Name and deselect; folded under them, what the layer lights up, Duplicate / Delete. */
-function LayerHeader({ tabs, layer, layers }: { tabs: React.ReactNode; layer: Layer; layers: Layer[] }) {
+function LayerHeader({ tabs, layer }: { tabs: React.ReactNode; layer: Layer }) {
   const pack = useStore((s) => s.pack);
-  const setSelected = useStore((s) => s.setSelectedLayerId);
   const sel = layer.select ?? {};
   const group: string | null = sel.group ?? null;
   const kind: 'region' | 'group' | 'all' = 'region' in sel ? 'region' : group != null ? 'group' : 'all';
   const groups = pack?.groups.map((g) => g.id) ?? [];
   const ids = pack?.regions.map((r) => r.id) ?? [];
-
-  function update(fn: (b: Layer) => void) {
-    commitSceneMutation((s) => {
-      const i = (s.layers ?? []).findIndex((b: Layer) => b.id === layer.id);
-      if (i >= 0) fn(s.layers[i]);
-      return s;
-    });
-  }
-
-  function setSelect(k: typeof kind, value?: string) {
-    const next: any =
-      k === 'all' ? { all: true } : k === 'region' ? { region: value ?? ids[0] ?? '' } : { group: value ?? group ?? groups[0] ?? '' };
-    // How members light carries over, except onto a single region.
-    if (k !== 'region') {
-      if (sel.pick) next.pick = sel.pick;
-      if (sel.merge) next.merge = true;
-    }
-    update((b) => {
-      b.select = next;
-    });
-    // The layer moved: an earlier region or group pick no longer describes it.
-    const st = useStore.getState();
-    st.setSelectedRegionId(null);
-    st.setSelectedGroupId(null);
-  }
-
-  /** `merge` and `pick` exclude each other (the engine errors on both). */
-  function setMembers(mode: MembersMode) {
-    update((b) => {
-      const { merge: _merge, pick: _pick, ...s } = b.select;
-      if (mode === 'merge') s.merge = true;
-      else if (mode === 'random_each') s.pick = { mode, rate: { driver: 'clock.bars', n: 4 } };
-      else if (mode === 'random_static') s.pick = { mode };
-      b.select = s;
-    });
-  }
-
-  function rename(next: string) {
-    const id = uniqueId(next, new Set(layers.filter((b) => b.id !== layer.id).map((b) => b.id)));
-    update((b) => {
-      b.id = id;
-    });
-    setSelected(id);
-  }
-
-  function duplicate() {
-    const id = uniqueId(layer.id + '_copy', new Set(layers.map((b) => b.id)));
-    commitSceneMutation((s) => {
-      const i = s.layers.findIndex((b: Layer) => b.id === layer.id);
-      const taken = new Set<string>(layersAndStages(s.layers).map((x) => x.id));
-      const copy: Layer = { ...structuredClone(layer), id };
-      if (copy.stages) copy.stages = copy.stages.map((st) => {
-        const stageId = uniqueId(`${st.id}_copy`, taken);
-        taken.add(stageId);
-        return { ...st, id: stageId };
-      });
-      s.layers.splice(i + 1, 0, copy);
-      return s;
-    });
-    setSelected(id);
-  }
+  const setSelect = (k: typeof kind, value?: string) => setLayerTarget(layer.id, k, value);
 
   const members: MembersMode = sel.merge ? 'merge' : sel.pick?.mode ?? 'each';
 
@@ -298,7 +149,7 @@ function LayerHeader({ tabs, layer, layers }: { tabs: React.ReactNode; layer: La
   return (
     <HeaderBar
       tabs={tabs}
-      name={<InlineEdit value={layer.id} onCommit={rename} className="text-[12px] font-semibold flex-1 min-w-0" />}
+      name={<InlineEdit value={layer.id} onCommit={(name) => renameLayer(layer.id, name)} className="text-[12px] font-semibold flex-1 min-w-0" />}
       summary={`what this layer lights (${lights}), edge fade, duplicate, delete`}
       details={
         <>
@@ -341,7 +192,7 @@ function LayerHeader({ tabs, layer, layers }: { tabs: React.ReactNode; layer: La
           <Seg
             size="xs"
             value={members}
-            onChange={setMembers}
+            onChange={(mode) => setLayerMembers(layer.id, mode)}
             options={[
               { id: 'each', label: 'Each separately', title: 'The effect runs once per member, each with its own box, position and seed' },
               { id: 'merge', label: 'As one', title: 'One surface: a single clip or shader spans all the members' },
@@ -354,7 +205,7 @@ function LayerHeader({ tabs, layer, layers }: { tabs: React.ReactNode; layer: La
       {kind === 'region' && typeof sel.region === 'string' && <EdgeFade target={{ region: sel.region }} />}
       {kind === 'group' && group != null && <EdgeFade target={{ group }} />}
       <div className="flex items-center justify-end gap-1.5">
-        <Btn size="xs" onClick={duplicate} title="Duplicate this layer">
+        <Btn size="xs" onClick={() => duplicateLayer(layer.id)} title="Duplicate this layer">
           Duplicate
         </Btn>
         <Btn size="xs" tone="danger" onClick={() => deleteLayer(layer.id)} title="Delete layer (Delete / ⌫) — ⌘Z restores it">

@@ -231,3 +231,18 @@ def test_snapshot_before_the_first_piece_has_no_times():
     assert snapshot["wall"]["now"] is None
     assert snapshot["tickets"]["r"]["starts_at"] is None and snapshot["tickets"]["w"]["eta_at"] is None
     assert snapshot["tickets"]["w"]["place"] == 2
+
+
+async def test_a_broken_hub_check_doesnt_cut_the_phones_off(rig, monkeypatch):
+    """A show whose pack breaks the kit build in a way `build_surface` doesn't expect must not stop the cloud sync."""
+    async def broken():
+        raise TypeError("odd identity.json")
+
+    monkeypatch.setattr(rig.c, "check_hub", broken)
+    before = rig.cloud.syncs
+    task = asyncio.create_task(rig.c.sync.run())
+    try:
+        await until(lambda: rig.cloud.syncs > before)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

@@ -88,6 +88,7 @@ The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
 - **The state route never sets or reads a cookie.** A `Set-Cookie` stops CDN caching and every phone's poll reaches the database. Pinned by `scripts/check-guards.mjs`.
 - **Turn clock runs only while `reading`**, and nothing different to play means no `go`. Pinned in the `wall` tests.
 - **An engine without `feed.*` burns nothing:** `feeds_ok` stays false and no piece is spent. Pinned by a Conductor test.
+- **No loop dies quietly.** The five loops (engine, scheduler, dispatcher, sync, ledger) log an unexpected error and carry on: a dead Ledger would end every budget for the night, a dead engine client the wall's turns. Sync checks the hub and calls the cloud in separate tries, so a pack that breaks the kit build can't cut the phones off. A `spawn`ed task's error is logged as a `background_error` event. A Maker run that raises anything mid-stream stops its `claude` before the error goes on (`maker.py`), so no orphan keeps rendering next to the retry. Pinned by tests in `test_ledger.py`, `test_scheduler.py`, `test_sync.py`, `test_real_maker.py`.
 - **Restart path:** a `making` row with no live run gets a fresh one and no attempt charged, after its jobs are cancelled (`test_restart.py`). A live orphan `claude -p` may still finish after a Conductor restart. `Conductor.stop()` deliberately leaves the store as a crash would.
 - **Root `.gitignore` ignores `lib/`.** `crowd/web/.gitignore` re-includes `src/lib/`; lose that and the Vercel build fails.
 - **`arm` refuses until regions are labelled,** because preflight checks labels. Unlabelled packs need the explicit override.
@@ -100,7 +101,7 @@ The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
 - **`wgsl.validate` only parses.** `--still` is what catches a missing return, so the Gate relies on it. `gpu_ms` can be null; gate on `total`.
 - **Region ids are `region_N`; the real names are labels.** A preflight `claude` check is a real run, about $0.25 estimated, so a pass is kept 30 minutes.
 - **Tests can't spend.** An autouse fixture in `tests/conftest.py` (`_no_real_spend`) points `CROWD_CLAUDE` at a binary that exits 97, and the hub and engine URLs at a port nothing listens on. A test that forgets its fake fails instead of falling through to the real `~/.local/bin/claude` and the hub's paid generators.
-- **A paused Dispatcher needs `resume`,** and its alert stays until then.
+- **A paused Dispatcher needs `resume`,** and its alert stays until then. `resume` also ends a usage-limit wait (`infra_until`), because the real limit stream has never been seen and a misread one could stop Makers for days: its red line has the Resume button. Under a real limit the next run hits it at once and sets the wait again (one short run per Maker slot per press, the idea keeps its place, no attempt charged). An unrecognised `is_error` counts as infrastructure only once per signature, so a second one after a Resume charges an attempt.
 - **The Console has no Origin check,** so a web page open in the same browser could POST to `/api/action/*`.
 - **QR images need many pixels per module:** the overlay samples with a linear filter and no mipmaps, and the Live and Design monitors don't show it, only the projector and program view.
 
@@ -112,7 +113,7 @@ The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
 | Conductor crash | Engine holds the last piece. Restart resumes from `gig.sqlite`. |
 | Engine restart | Feeds are runtime-only: the Conductor re-cues and re-sends the overlay on reconnect. |
 | Hub down | Dispatcher waits for `/api/hello`. A running hub keeps old code until restarted from its lamp. |
-| Claude down or Max limit hit | Ideas wait and keep their place; the wall replays. |
+| Claude down or Max limit hit | Ideas wait and keep their place; the wall replays. Resume on the red line tries again now. |
 | Hub's daily cap hit | Renders refused mid-show: raise it before a gig (default $20, global). |
 | TAKE of a look with no reader, or a generator or `surfaceWarp` picked on the reader | The feed stops being read and the turn clock waits. Console shows it; "Add Crowd layer to draft" puts it back. |
 | Operator opens another show | Dispatcher pauses, Console turns red. Feeds resume when the right show returns. |

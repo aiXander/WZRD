@@ -16,7 +16,7 @@
 // the app or coming back later doesn't lose edits, ids or labels.
 
 import { useEffect, useRef, useState } from 'react';
-import { runTool, type ExtractedRegion, type FillPreview, type FillSettings, type PackRegions, type ProjectInfo, type RegionsEdit, type RegionsResult } from '../../api/project';
+import { runTool, type FillSettings, type PackRegions, type ProjectInfo, type RegionsEdit, type RegionsResult } from '../../api/project';
 import { openProject } from '../../state/actions';
 import { showName } from '../../state/hub';
 import { refreshProjectInfo } from '../../state/projectAssets';
@@ -31,35 +31,14 @@ import {
   type RegionsSettings,
 } from '../../state/setup';
 import { useStore } from '../../state/store';
-import { Popover } from '../../ui/Popover';
 import { Btn } from '../../ui/primitives';
 import { AssetPicker } from '../../ui/media/AssetPicker';
-import { Field, Img, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, Spinner, StepBody, StepCommit, baseName, tweakKey, useStaleSegmentation } from './common';
+import { Check, Field, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, Spinner, StepBody, StepCommit, baseName, tweakKey, useStaleSegmentation } from './common';
+import { RegionCard, freshColor, regionColors } from './RegionCard';
 import { RegionMap, type PickTarget } from './RegionMap';
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-const FALLBACK = ['#ff4a52', '#3cc8ff', '#3ee08f', '#ffb02e', '#b48cff', '#ff7ad9', '#7af0ff', '#d4ff4a'];
-// A new region's colour: the one of these furthest from every colour in use.
-const NEW_COLORS = [...FALLBACK, '#ff8a3c', '#4a7dff', '#a8ff7a', '#ff4ab4', '#ffe14a', '#4affc8', '#c84aff', '#8cf0a0'];
-function freshColor(used: string[]): string {
-  const rgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-  const usedRgb = used.filter((c) => /^#[0-9a-f]{6}$/i.test(c)).map(rgb);
-  let best = NEW_COLORS[0];
-  let bestD = -1;
-  for (const c of NEW_COLORS) {
-    const [r, g, b] = rgb(c);
-    const d = Math.min(Infinity, ...usedRgb.map(([r2, g2, b2]) => (r - r2) ** 2 + (g - g2) ** 2 + (b - b2) ** 2));
-    if (d > bestD) {
-      bestD = d;
-      best = c;
-    }
-  }
-  return best;
-}
-// "Largest hole" slider: 0..MAX on a log scale from 0.001 % to 10 % of the canvas; MAX = no limit.
-const HOLE_CAP_MAX = 100;
-const holeCapFraction = (t: number) => (t >= HOLE_CAP_MAX ? null : 1e-5 * 10 ** ((t / HOLE_CAP_MAX) * 4));
-
+const setAt = (xs: string[], i: number, v: string) => Object.assign([...xs], { [i]: v });
 export function RegionsStep({ info }: { info: ProjectInfo }) {
   const project = info.project;
   const d = useSetup((s) => regionsDraft(s, project));
@@ -79,7 +58,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
   const capture = info.assets.photo_lit ?? info.assets.photo_ambient;
   const staleMap = useStaleSegmentation(info) && seg === info.assets.segmentation?.path;
   const regions = d.result?.regions ?? [];
-  const colors = regions.map((r, i) => r.color ?? FALLBACK[i % FALLBACK.length]);
+  const colors = regionColors(regions);
   const newColor = freshColor(colors);
   // Any new result (an edit, undo, extract) ends a pick: its target may have moved.
   useEffect(() => setPick(null), [d.result]);
@@ -191,7 +170,7 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
       if (!r.changed) {
         useStore
           .getState()
-          .toast(op === 'split' ? 'This region is already one piece' : op === 'assign' ? 'Those pieces are already there' : 'No holes to fill in this region', 'info');
+          .toast(op === 'split' ? 'This region is already one piece' : op === 'assign' ? 'Those pieces are already there' : op === 'paint' ? 'That paint is already in this region' : 'No holes to fill in this region', 'info');
         return;
       }
       const { changed: _, ...result } = r;
@@ -233,9 +212,10 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
   // Pieces move into a region, or a new one at the end. Each region keeps its
   // id and label through the region it was rewritten from (`was`); a new one
   // gets the next free region_<n>.
-  const assignPieces = (points: [number, number][], target: PickTarget) =>
+  // A brush stroke (`paint`) follows the same way.
+  const moveInto = (op: 'assign' | 'paint', target: PickTarget, extra: Record<string, unknown>) =>
     editRegions(
-      'assign',
+      op,
       target === 'new' ? [] : [regions[target].region_mask],
       (_, next) => {
         const at = new Map(regions.map((r, i) => [r.region_mask, i]));
@@ -259,8 +239,10 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
         }
         return { ids, labels };
       },
-      { points, ...(target === 'new' ? { color: newColor } : {}) }
+      { ...extra, ...(target === 'new' ? { color: newColor } : {}) }
     );
+  const assignPieces = (points: [number, number][], target: PickTarget) => moveInto('assign', target, { points });
+  const paintStroke = (stroke: string, target: PickTarget) => moveInto('paint', target, { stroke });
 
   const undo = async () => {
     const prev = d.undo[d.undo.length - 1];
@@ -496,13 +478,14 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                 newColor={newColor}
                 onPickEnd={() => setPick(null)}
                 onAssign={assignPieces}
+                onPaint={paintStroke}
                 disabled={!!busy}
               />
               <SectionTitle
                 right={
                   <>
                     <span className="text-[10px] text-fg3">ids are what scenes and clips target — keep them stable</span>
-                    <Btn size="xs" disabled={!d.undo.length || !!busy} onClick={undo} title="Undo the last merge, fill, split, remove or moved pieces">
+                    <Btn size="xs" disabled={!d.undo.length || !!busy} onClick={undo} title="Undo the last merge, fill, split, remove, moved pieces or paint">
                       ↶ Undo{d.undo.length ? ` (${d.undo.length})` : ''}
                     </Btn>
                   </>
@@ -511,89 +494,31 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
                 Name and fix the regions
               </SectionTitle>
               <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
-                {regions.map((r, i) => {
-                  const color = colors[i];
-                  return (
-                    <div
-                      key={r.region_mask}
-                      onMouseEnter={() => setHover(i)}
-                      onMouseLeave={() => setHover((h) => (h === i ? null : h))}
-                      className={'flex flex-col gap-1.5 p-2 rounded-md border bg-panel2/50 ' + (hover === i ? 'border-line2' : 'border-line')}
-                      style={pick === i ? { borderColor: color, boxShadow: `0 0 0 1px ${color}` } : undefined}
-                    >
-                      <div className="flex gap-2">
-                      {/* The region's shape in its colour: colour fill × the (white-on-black) crop mask. */}
-                      <div
-                        className="relative w-[72px] h-[72px] shrink-0 rounded overflow-hidden border border-line isolate"
-                        style={{ background: color }}
-                        title={r.region_surface_image ?? r.region_mask}
-                      >
-                        <Img path={r.region_crop_mask ?? r.region_mask} className="w-full h-full object-contain bg-black mix-blend-multiply" />
-                      </div>
-                      <div className="flex flex-col gap-1 min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="w-3 h-3 rounded-sm border border-line2 shrink-0" style={{ background: color }} />
-                          <span className="num text-[10px] text-fg3">
-                            {r.area_fraction != null ? `${(r.area_fraction * 100).toFixed(1)} %` : ''}
-                          </span>
-                          <div className="flex-1" />
-                          <Btn
-                            size="xs"
-                            square
-                            tone="ghost"
-                            disabled={!!busy || regions.length < 2}
-                            onClick={() => removeRegion(i)}
-                            title="Remove this region (that part of the surface stays dark)"
-                          >
-                            ✕
-                          </Btn>
-                        </div>
-                        <input
-                          value={d.ids[i] ?? ''}
-                          spellCheck={false}
-                          onChange={(e) => {
-                            const ids = [...d.ids];
-                            ids[i] = e.target.value.toLowerCase().replace(/\s+/g, '_');
-                            set({ ids, built: null });
-                          }}
-                          title={idProblems[i] ?? 'Region id'}
-                          className={
-                            'h-6 px-1.5 rounded bg-bg border text-[11px] font-mono outline-none ' +
-                            (idProblems[i] ? 'border-bad' : 'border-line focus:border-line2')
-                          }
-                        />
-                        <input
-                          value={d.labels[i] ?? ''}
-                          placeholder="label (optional)"
-                          onChange={(e) => {
-                            const labels = [...d.labels];
-                            labels[i] = e.target.value;
-                            set({ labels, built: null });
-                          }}
-                          className="h-6 px-1.5 rounded bg-bg border border-line text-[11px] outline-none focus:border-line2"
-                        />
-                        {idProblems[i] && <span className="text-[9px] text-bad">{idProblems[i]}</span>}
-                      </div>
-                      </div>
-                      <RegionActions
-                        index={i}
-                        regions={regions}
-                        ids={d.ids}
-                        labels={d.labels}
-                        disabled={!!busy}
-                        onHover={setHover}
-                        onMerge={(target) => mergeInto(i, target)}
-                        project={project}
-                        regionsDir={d.result!.regions_dir}
-                        surface={surface}
-                        onFill={(settings) => fillHoles(i, settings)}
-                        onSplit={() => splitRegion(i)}
-                        picking={pick === i}
-                        onPick={() => setPick((p) => (p === i ? null : i))}
-                      />
-                    </div>
-                  );
-                })}
+                {regions.map((r, i) => (
+                  <RegionCard
+                    key={r.region_mask}
+                    index={i}
+                    regions={regions}
+                    colors={colors}
+                    ids={d.ids}
+                    labels={d.labels}
+                    idProblem={idProblems[i]}
+                    hovered={hover === i}
+                    picking={pick === i}
+                    disabled={!!busy}
+                    project={project}
+                    regionsDir={d.result!.regions_dir}
+                    surface={surface}
+                    onHover={setHover}
+                    onId={(id) => set({ ids: setAt(d.ids, i, id), built: null })}
+                    onLabel={(label) => set({ labels: setAt(d.labels, i, label), built: null })}
+                    onRemove={() => removeRegion(i)}
+                    onMerge={(target) => mergeInto(i, target)}
+                    onFill={(settings) => fillHoles(i, settings)}
+                    onSplit={() => splitRegion(i)}
+                    onPick={() => setPick((p) => (p === i ? null : i))}
+                  />
+                ))}
                 <button
                   disabled={!!busy}
                   onClick={() => setPick((p) => (p === 'new' ? null : 'new'))}
@@ -694,237 +619,14 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
             onChange={(v) => setS({ background_threshold: v })}
             hint="Pixels this close to the background (black) count as background"
           />
-          <label className="flex items-start gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={d.settings.merge_same_color}
-              onChange={(e) => setS({ merge_same_color: e.target.checked })}
-              className="mt-[2px] accent-[rgb(var(--deck))]"
-            />
-            <span className="text-[11px] leading-snug">
-              <span className="block font-medium">Merge same colour</span>
-              <span className="block text-fg3">Disconnected blobs of one colour become one region.</span>
-            </span>
-          </label>
+          <Check
+            label="Merge same colour"
+            hint="Disconnected blobs of one colour become one region."
+            checked={d.settings.merge_same_color}
+            onChange={(on) => setS({ merge_same_color: on })}
+          />
         </>
       }
     />
-  );
-}
-
-/** A region card's fixes. "Merge into" lists the other regions; hovering one
- *  singles it out on the overview, so you can see where this one is going. */
-function RegionActions({
-  index,
-  regions,
-  ids,
-  labels,
-  disabled,
-  onHover,
-  onMerge,
-  project,
-  regionsDir,
-  surface,
-  onFill,
-  onSplit,
-  picking,
-  onPick,
-}: {
-  index: number;
-  regions: ExtractedRegion[];
-  ids: string[];
-  labels: string[];
-  disabled: boolean;
-  onHover: (i: number | null) => void;
-  onMerge: (target: number) => void;
-  project: string;
-  regionsDir: string;
-  surface: string | null;
-  onFill: (settings: FillSettings) => void;
-  onSplit: () => void;
-  picking: boolean;
-  onPick: () => void;
-}) {
-  const [menu, setMenu] = useState(false);
-  const [fillOpen, setFillOpen] = useState(false);
-  const anchor = useRef<HTMLSpanElement | null>(null);
-  const fillAnchor = useRef<HTMLSpanElement | null>(null);
-  return (
-    <div className="flex flex-wrap items-center gap-1">
-      <span ref={anchor} className="inline-flex">
-        <Btn size="xs" disabled={disabled || regions.length < 2} onClick={() => setMenu((m) => !m)} title="Add this region to another one: this card goes, that region grows">
-          Merge into ▾
-        </Btn>
-      </span>
-      <span ref={fillAnchor} className="inline-flex">
-        <Btn size="xs" disabled={disabled} onClick={() => setFillOpen((o) => !o)} title="Fill the gaps this region surrounds, with a preview first. Never takes pixels from another region">
-          Fill holes
-        </Btn>
-      </span>
-      <Btn size="xs" disabled={disabled} onClick={onSplit} title="Make each disconnected piece of this region its own region">
-        Split
-      </Btn>
-      <Btn size="xs" active={picking} disabled={disabled} onClick={onPick} title="Click pieces on the map to add them to this region (from any region, or grey ones in none)">
-        {picking ? 'Picking…' : '+ Pieces'}
-      </Btn>
-      {fillOpen && (
-        <FillPopover
-          anchor={fillAnchor.current}
-          mask={regions[index].region_mask}
-          project={project}
-          regionsDir={regionsDir}
-          surface={surface}
-          onClose={() => setFillOpen(false)}
-          onFill={(settings) => {
-            setFillOpen(false);
-            onFill(settings);
-          }}
-        />
-      )}
-      {menu && (
-        <Popover
-          anchor={anchor.current}
-          width={220}
-          onClose={() => {
-            setMenu(false);
-            onHover(null);
-          }}
-        >
-          <div className="label px-1 pb-1.5">Add {ids[index]} to</div>
-          <div className="flex flex-col gap-0.5 max-h-[40vh] overflow-auto">
-            {regions.map((r, j) =>
-              j === index ? null : (
-                <button
-                  key={r.region_mask}
-                  onMouseEnter={() => onHover(j)}
-                  onClick={() => {
-                    setMenu(false);
-                    onMerge(j);
-                  }}
-                  className="flex items-center gap-2 px-1.5 py-1 rounded text-left text-[11px] hover:bg-panel2"
-                >
-                  <span className="w-3 h-3 rounded-sm border border-line2 shrink-0" style={{ background: r.color ?? FALLBACK[j % FALLBACK.length] }} />
-                  <span className="font-mono truncate">{ids[j]}</span>
-                  {labels[j] && <span className="text-fg3 truncate">{labels[j]}</span>}
-                </button>
-              )
-            )}
-          </div>
-        </Popover>
-      )}
-    </div>
-  );
-}
-
-/** Fill holes, previewed: two dials and what they would add, in white, before
- *  anything changes. The hole a default fill misses usually leaks out through a
- *  crack; Seal gaps closes it. Largest hole keeps a window's panes open. */
-function FillPopover({
-  anchor,
-  mask,
-  project,
-  regionsDir,
-  surface,
-  onClose,
-  onFill,
-}: {
-  anchor: HTMLElement | null;
-  mask: string;
-  project: string;
-  regionsDir: string;
-  surface: string | null;
-  onClose: () => void;
-  onFill: (settings: FillSettings) => void;
-}) {
-  const [sealGap, setSealGap] = useState(0);
-  const [cap, setCap] = useState(HOLE_CAP_MAX);
-  const [preview, setPreview] = useState<FillPreview | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
-  const settings: FillSettings = { seal_gap: sealGap, max_hole_fraction: holeCapFraction(cap) };
-
-  useEffect(() => {
-    let dead = false;
-    setLoading(true);
-    const timer = window.setTimeout(async () => {
-      try {
-        const r = await runTool<FillPreview>('preview_fill_holes', {
-          regions_dir: regionsDir,
-          mask,
-          ...(surface ? { surface_image: surface } : {}),
-          ...settings,
-          project,
-        });
-        if (dead) return;
-        setPreview(r);
-        setErr(null);
-      } catch (e) {
-        if (!dead) setErr(String(e));
-      } finally {
-        if (!dead) setLoading(false);
-      }
-    }, 120);
-    return () => {
-      dead = true;
-      window.clearTimeout(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [regionsDir, mask, surface, project, sealGap, cap]);
-
-  const added = preview?.added_fraction ?? 0;
-  return (
-    <Popover anchor={anchor} width={340} onClose={onClose}>
-      <div className="flex flex-col gap-2">
-        <div className="h-[260px] rounded border border-line bg-black flex items-center justify-center overflow-hidden">
-          {preview && <img src={preview.image} alt="" className={'max-w-full max-h-full object-contain ' + (loading ? 'opacity-60' : '')} />}
-        </div>
-        <Slider
-          label="Seal gaps"
-          value={sealGap}
-          min={0}
-          max={60}
-          step={2}
-          def={0}
-          format={(v) => (v ? `${v} px` : 'off')}
-          onChange={setSealGap}
-          hint="First close cracks up to this wide. A hole joined to the outside by a crack doesn't count as a hole until it's sealed"
-        />
-        <Slider
-          label="Largest hole"
-          value={cap}
-          min={0}
-          max={HOLE_CAP_MAX}
-          step={1}
-          def={HOLE_CAP_MAX}
-          format={(t) => {
-            const f = holeCapFraction(t);
-            return f == null ? 'no limit' : `${(f * 100).toPrecision(2)} %`;
-          }}
-          onChange={setCap}
-          hint="Leave holes bigger than this share of the canvas open, like a window's panes when only the specks should go"
-        />
-        {err ? (
-          <span className="text-[11px] text-bad break-words">{err}</span>
-        ) : (
-          <span className="text-[11px] text-fg3">
-            {!preview
-              ? 'Looking for holes…'
-              : added > 0
-              ? `Adds ${added * 100 < 0.01 ? '< 0.01' : (added * 100).toFixed(2)} % of the canvas, in white.`
-              : sealGap
-              ? 'Nothing to fill at these settings.'
-              : 'Nothing to fill. If a hole leaks out through a crack, raise Seal gaps.'}
-          </span>
-        )}
-        <div className="flex justify-end gap-1">
-          <Btn size="xs" tone="ghost" onClick={onClose}>
-            Cancel
-          </Btn>
-          <Btn size="xs" disabled={loading || !!err || added <= 0} onClick={() => onFill(settings)}>
-            Fill
-          </Btn>
-        </div>
-      </div>
-    </Popover>
   );
 }

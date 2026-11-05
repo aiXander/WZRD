@@ -7,9 +7,7 @@
 // Click a result to choose it; "Lock in this map" pins it as `segmentation`.
 
 import { useEffect, useMemo, useState } from 'react';
-import { estimateRender, startRender, type Estimate } from '../../api/hub';
 import { fillPrompt, listPrompts, pinAsset, savePrompt, tidySetup, type Prompt, type ProjectInfo } from '../../api/project';
-import { refreshJobs } from '../../state/hub';
 import { refreshProjectInfo } from '../../state/projectAssets';
 import { nextSetupStep, patchRegions, patchSeg, segDraft, useSetup } from '../../state/setup';
 import { useStore } from '../../state/store';
@@ -18,7 +16,7 @@ import { AssetPicker } from '../../ui/media/AssetPicker';
 import { MediaGallery } from '../../ui/media/MediaGallery';
 import { NamePrompt } from '../../ui/media/NamePrompt';
 import { Field, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, StepBody, StepCommit, baseName, useStaleSegmentation } from './common';
-import { SpendLine, wouldExceedCap } from '../studio/SpendLine';
+import { SpendLine, useCappedRender } from '../studio/SpendLine';
 
 const KIND = 'segmentation';
 const keyOf = (p: Prompt) => `${p.scope}:${p.name}`;
@@ -29,10 +27,6 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
   const [prompts, setPrompts] = useState<Prompt[] | null>(null);
   const [promptErr, setPromptErr] = useState<string | null>(null);
   const [saveScope, setSaveScope] = useState<{ scope: 'project' | 'wzrd'; anchor: HTMLElement } | null>(null);
-  const [est, setEst] = useState<Estimate | null>(null);
-  const [estErr, setEstErr] = useState<string | null>(null);
-  const [overCap, setOverCap] = useState(false);
-  const [busy, setBusy] = useState(false);
   const set = (p: Parameters<typeof patchSeg>[1]) => patchSeg(project, p);
 
   const input = d.input ?? info.assets.surface_lit?.path ?? null;
@@ -74,36 +68,10 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
     };
   }, [input, filled, dest, d.resolution, d.thinking]);
 
-  const argsKey = JSON.stringify([args, d.count]);
-  useEffect(() => {
-    setEst(null);
-    setEstErr(null);
-    setOverCap(false);
-    if (!args) return;
-    const t = setTimeout(() => {
-      estimateRender('nano_banana', args, d.count)
-        .then(setEst)
-        .catch((e) => setEstErr(String(e)));
-    }, 350);
-    return () => clearTimeout(t);
-  }, [argsKey]);
-
-  const wouldExceed = wouldExceedCap(est);
-
-  const go = async (allowOverCap: boolean) => {
-    if (!args) return;
-    setBusy(true);
-    try {
-      const r = await startRender('nano_banana', allowOverCap ? { ...args, allow_over_cap: true } : args, d.count, project);
-      useStore.getState().toast(`Started ${r.jobs.length} segmentation render${r.jobs.length === 1 ? '' : 's'}`, 'ok');
-      setOverCap(false);
-      refreshJobs();
-    } catch (e) {
-      useStore.getState().toast(`Render refused: ${e}`, 'bad');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const render = useCappedRender('nano_banana', args, d.count, {
+    project,
+    started: (r) => `Started ${r.jobs.length} segmentation render${r.jobs.length === 1 ? '' : 's'}`,
+  });
 
   const lockIn = async () => {
     if (!map) return;
@@ -188,20 +156,20 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
       retry={
         <>
           <div className="text-[11px] leading-tight">
-            <SpendLine missing={missing} estErr={estErr} est={est} />
+            <SpendLine missing={missing} estErr={render.estErr} est={render.est} />
           </div>
-          {overCap ? (
-            <Btn tone="danger" size="lg" className="w-full" disabled={busy} onClick={() => go(true)} title="Render even though it takes today past the daily cap">
+          {render.overCap ? (
+            <Btn tone="danger" size="lg" className="w-full" disabled={render.busy} onClick={render.confirm} title="Render even though it takes today past the daily cap">
               Past the cap — render anyway
             </Btn>
           ) : (
             <RetryBtn
               label={`Generate ${d.count}`}
-              busy={busy}
+              busy={render.busy}
               busyLabel="Starting…"
               highlight={!map}
               disabled={!args || !!missing}
-              onClick={() => (wouldExceed ? setOverCap(true) : go(false))}
+              onClick={render.submit}
             />
           )}
         </>
@@ -257,11 +225,11 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
           </div>
           <span className="label pt-2 border-t border-line">Regions</span>
           <div className="flex items-center gap-2">
-            <Btn size="sm" square onClick={() => set({ nRegions: Math.max(1, d.nRegions - 1) })}>
+            <Btn size="sm" square title="One region fewer" onClick={() => set({ nRegions: Math.max(1, d.nRegions - 1) })}>
               −
             </Btn>
             <span className="num text-[16px] font-semibold w-8 text-center">{d.nRegions}</span>
-            <Btn size="sm" square onClick={() => set({ nRegions: Math.min(24, d.nRegions + 1) })}>
+            <Btn size="sm" square title="One region more" onClick={() => set({ nRegions: Math.min(24, d.nRegions + 1) })}>
               +
             </Btn>
             <span className="text-[10px] text-fg3 leading-snug">how many colour regions to ask for</span>

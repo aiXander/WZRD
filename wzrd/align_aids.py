@@ -239,7 +239,7 @@ def _cli() -> None:
     if a.stills:
         out = Path(a.output)
         out.mkdir(parents=True, exist_ok=True)
-        for m, img in zip([m for m in MAPS if m in set(a.maps)], render_maps(bgr, a.maps)):
+        for m, img in zip([m for m in MAPS if m in set(a.maps)], render_maps(bgr, a.maps), strict=True):
             cv2.imwrite(str(out / f"{m}.png"), img)
         print(out)
     else:

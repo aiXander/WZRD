@@ -28,9 +28,9 @@ export type DisplayInfo = {
   operator: boolean;
 };
 
-export type OutputTarget = 'off' | 'window' | 'display';
+type OutputTarget = 'off' | 'window' | 'display';
 
-export type OutputState = {
+type OutputState = {
   target: OutputTarget;
   display: string | null;
   last_display: string | null;

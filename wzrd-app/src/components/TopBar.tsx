@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { resyncBeat, setBpm, tapTempo } from '../state/actions';
 import { adoptAgentScene } from '../state/sceneCommit';
 import { useStore, type Route } from '../state/store';
-import { Btn, Dot, Kbd } from '../ui/primitives';
+import { Btn, Dot, Kbd, MenuRow } from '../ui/primitives';
 import { Popover } from '../ui/Popover';
 import { resetLayout, setLayoutLocked, useLayout } from '../ui/layoutStore';
 import { useTelemetryDemand } from '../api/telemetryDemand';
@@ -164,34 +164,17 @@ function SetupMenu() {
           <div className="label px-1 pb-1.5">Setup</div>
           <div className="flex flex-col gap-0.5">
             {MENU_ROUTES.map((r) => (
-              <button
-                key={r.id}
-                onClick={() => go(r.id)}
-                className={
-                  'flex items-center gap-2 px-2 py-1.5 rounded-md text-left border ' +
-                  (route === r.id ? 'bg-panel2 border-line2' : 'border-transparent hover:bg-panel2')
-                }
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-[12px] font-medium">{r.label}</div>
-                  <div className="text-[10px] text-fg3 truncate">{r.hint}</div>
-                </div>
-                <Kbd>{r.key}</Kbd>
-              </button>
+              <MenuRow key={r.id} active={route === r.id} onClick={() => go(r.id)} title={r.label} sub={r.hint} trail={<Kbd>{r.key}</Kbd>} />
             ))}
+            <MenuRow
+              onClick={() => {
+                openSetup();
+                setOpen(false);
+              }}
+              title="Show setup"
+              sub="Photos, surface, segmentation, regions — once per show"
+            />
           </div>
-          <button
-            onClick={() => {
-              openSetup();
-              setOpen(false);
-            }}
-            className="flex items-center gap-2 w-full px-2 py-1.5 mt-0.5 rounded-md text-left border border-transparent hover:bg-panel2"
-          >
-            <div className="min-w-0 flex-1">
-              <div className="text-[12px] font-medium">Show setup</div>
-              <div className="text-[10px] text-fg3 truncate">Photos, surface, segmentation, regions — once per show</div>
-            </div>
-          </button>
           <div className="label px-1 pt-3 pb-1.5 mt-2 border-t border-line">Panel layout</div>
           <label className="flex items-start gap-2 px-2 py-1 cursor-pointer">
             <input

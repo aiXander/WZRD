@@ -62,7 +62,7 @@ one source (`skill_catalog.py` scans, `skill_tools.py` serves):
   Claude Code lists them as `/mcp__wzrd__<name>`. They only tell the agent
   to load the skill and start.
 
-Current skills: `shader-craft` (guide: what makes a WGSL effect slow here, what makes projected light look rich; API stays in `live-engine`; + `references/cookbook.md` and `references/state.md` (memory, sims, slots, bakes), whose WGSL blocks must compile on the engine's naga: `gpu.rs::cookbook_blocks_compile` checks both, so re-run it when wgpu moves); workflows `run-sheet` (gig S1, from a show the operator set
+Current skills: `shader-craft` (guide: what makes a WGSL effect slow here, what makes projected light look rich; API stays in `live-engine`; + `references/cookbook.md` and `references/state.md` (memory, sims, slots, bakes), whose WGSL blocks must compile on the engine's naga: `gpu/tests.rs::cookbook_blocks_compile` checks both, so re-run it when wgpu moves); workflows `run-sheet` (gig S1, from a show the operator set
 up in the app's wizard: `show_info` → clip library from recipes per region →
 show checklist; the entry point for a venue day, delegating to the others),
 `projection-story` (the old Mastra agent's keyframe → video → loop flow),
@@ -144,7 +144,7 @@ URLs, `asset:` / `map:` refs, and the shader refs `layer:<id>`, `effect:<id>` (a
 its own; a clip effect is refused because it needs a clip) and `design`. It returns one contact
 sheet per moving item at the moments in `at`; uneven spacing is the point, e.g. close moments
 for flicker and far ones for a memory that builds. With `on_wall` the same frames go on the show's
-wall. The other tools each produce something different: `check_*` give verdicts with numbers,
+wall, at the show's Wall correction (`wall_correction=` overrides; read from `session.json`). The other tools each produce something different: `check_*` give verdicts with numbers,
 and `simulate_projection` writes the wall file and saves calibration.
 
 - **Shaders render as the projector signal** (`--still --surface 0`, ½ res, `--no-cost`), and the
@@ -356,7 +356,7 @@ record then has no `project`.
   another's output) doesn't apply: only a human switching shows changes it. Accepted: an agent
   can't prepare a show that isn't open, and two agents share the one show.
 - **The app keeps explicit shows.** The wizard works on its own show while the engine plays
-  another: `/api/render` and `/api/tool` take a top-level `project` (`hub._on_show`, set on the
+  another: `/api/render` and `/api/tool` take a top-level `project` (`hub._as_app`, set on the
   call's scope), and app-only tools keep their `project=`. Only the `/mcp` schema lost it.
 - **Pinned once, at call start** (`logged_tool`, for `uses_show` tools): a `wait=false` job's task
   copies the pin, so it records and resolves against the show it started on across a switch. Without
@@ -438,8 +438,10 @@ and locks its canvas for that call only.
   region keeps the pack's `source_box`, or its clips stop fitting (`test.py
   region_edits`). The pack holds no colours, so they're read from the segmentation map.
 - **`edit_regions`** fixes a run by hand (`merge`, `fill_holes`, `split`,
-  `remove`, `restore`, `assign`). `assign` moves *pieces* (seed points) into a
-  region or a new one; a piece is a connected blob of a region or of
+  `remove`, `restore`, `assign`, `paint`). `assign` moves *pieces* (seed points) into a
+  region or a new one; `paint` moves every pixel of a `stroke` mask (the app's
+  brush, a PNG data URL, scaled to the canvas if it isn't), black included, through
+  the same write path (`islands.py::_painted` → `_assign`). A piece is a connected blob of a region or of
   *unclaimed* colour (`quantized.webp` minus every region, opened 5 px so the
   slivers the extraction's own opening left along every edge don't chain into one
   giant piece; runs from a saved pack have no `quantized.webp`, so no unclaimed
@@ -517,7 +519,12 @@ its JSON back — refuses `render`-tagged tools ("use /api/render") and
 `destructiveHint` ones, so the app never needs a route per setup tool),
 `prompts` (GET/POST), `trash`, `trash/restore`, `trash/flush`. The exact
 shapes are the route functions — read `hub.py`; the webview's typed client
-for the show-setup routes is `wzrd-app/src/api/project.ts`.
+for the show-setup routes is `wzrd-app/src/api/project.ts`. A route that
+starts a job goes through `_start_job` (`wait=false`, `by: "app"`) and joins
+a running one for the same `out` (`_running_job`). **Routes and agent tools
+run on the hub's one event loop**, so a database read, file scan or image
+encode in a handler or tool body goes through `asyncio.to_thread` (`_thread`
+in `hub.py`): inline it stalls every other call, `/api/jobs` long-polls included.
 Destructive operations (delete) exist **only** here, never as MCP tools: an
 agent can't delete by construction.
 
@@ -794,7 +801,7 @@ returning issue shows up as a regression.
 |---|---|
 | `server.py` | FastMCP instance, `tool()` stack, config gate, module imports, instructions (preamble + `_JOB_MAP`) |
 | `skill_catalog.py` / `skill_tools.py` | skills scan + index / `load_skill`, resources provider, prompts |
-| `light_tools.py` | `check_keyframes` (one call: subtraction, misalignment and the wall view, with a `do` line per keyframe), `subtract_background`, `simulate_projection` (runs `render-core --simulate`, so it needs a built engine, not the app), `<show>/wall_model.json` — [wall-model.md](wall-model.md) |
+| `light_tools.py` | `check_keyframes` (one call: subtraction, misalignment and the wall view, with a `do` line per keyframe), `subtract_background`, `simulate_projection` (runs `render-core --simulate`, so it needs a built engine, not the app), `<show>/wall_model.json`, the show's Wall correction (`_saved_wall_correction`, read-only from the engine's `session.json`) — [wall-model.md](wall-model.md) |
 | `tools.py` | wzrd wrappers: the app-only setup steps (`rectify_surface`, `extract_color_regions`, `build_pack`), `texture_flow` |
 | `media_tools.py` | `view_media` (the one look tool, below), `concat_videos` (→ `wzrd/concat.py`), `make_playable` / `extract_frames` + the C3 clip helpers (→ `wzrd/clips.py`), `check_frames` (→ `wzrd/check_frames.py`: numeric clip QC — flash rate, loop seam, haze, lit share, still-vs-surface shift; thresholds and their reasons in the module docstring) |
 | `google_tools.py`, `fal_tools.py` | hosted models — [hosted-models.md](hosted-models.md) |

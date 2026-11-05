@@ -51,7 +51,7 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (63)
+## Catalog (64)
 
 Every effect has a `gain` dial (0–2) and ends with the surface-map trio (`map`, `map_mode`,
 `map_amount`; "Authoring conventions"): which modes each offers is in its descriptor's
@@ -183,6 +183,51 @@ patch (`regions_color`), so they break along cornices and courses; `effect()` on
 which cells light. Its cell size is fixed by the bake (a dial in `prepare` is refused by
 design). Same rule as `grainLight`: judge it on a show, and in `fx_still` pair `--show`
 with that show's own photo, or the cuts follow a wall the frame doesn't show.
+`surfaceFluid` (a generator, memory): kicks tear the wall's own picture off as smoke. The
+wall's picture rests dim at `background`; each hit (`trigger`: Kick by default, also Snare,
+Hats, Bass level, Beat, Bar, Manual `gust`; no driver needed) lifts it bright over `fade_in`
+by stamping it into a fluid (`tear`; `lines` leans the stamp toward the line-art map), then a
+gust (`blow`: Wind at `angle`, Burst, Implode, Swirl, Along lines) blows it off; the smoke
+cools from white to `glow` (`tint`), curls and fades (`dissolve`) before the next hit.
+`sweep` (off by default) makes the hit cross the wall as a front instead. ≈ 0.8 ms memory +
+1.2–2.1 ms draw for the full `fey` canvas (M2, load-dependent): green. How it works and why:
+- **`background` is the flash dial.** Smoke is its own light (`smoke` 1 = the wall's picture at
+  full) and covers the dim wall behind it, so a hit swings from `background` up to `smoke`. Mean
+  preview brightness swing per beat on `fey`: background 0 → 12.5× (a strobe), 0.15 → 2.0×,
+  0.3 (default) → 1.56×, 0.45 → 1.37×. Rejected the other end (2026-11-05): smoke lit at the
+  background's own level gives back exactly the wall in place (1.15×, no flash), but the smoke
+  then read as a flat tinted overlay.
+- **Memory = (velocity, smoke, heat)** on a half-scale grid, 2 steps a frame. The smoke is
+  light: projected white, the real wall colours it; `compensate` divides by the wall under it.
+- **Rejected first version: advecting an offset and redrawing the whole photo through it.**
+  To go dark between kicks the flow had to be damped so hard that no eddy formed, and the
+  moved copy over the real wall read as a wobbling double image. Now the fluid is lightly
+  damped (`calm` 1) and keeps rolling between hits; only the smoke fades.
+- **The smoke is back-traced through a 5-tap Catmull-Rom**, not bilinear: bilinear re-blurred
+  it to flat fog in ~20 steps.
+- **Stamp, then blow.** The gust starts only once the picture is fully stamped (`fade_in`
+  after the hit), and stamping stops ~0.05 s later. Stamping while the gust pushed smeared the
+  fresh picture downwind into a flat white band at the front of a `sweep`.
+- **Cost was a register cliff, not a sum.** `soft`, `billow` and `grain` each cost ~0.1 ms
+  alone and 2 ms together (draw 0.9 → 2.9 ms): billow + grain now share one flow-noise pass
+  of four value-only noise calls, and every noise hashes once per lattice point (a 32-bit
+  mix, not `pcg2d`). Measure a combination, never one dial at a time.
+- **What makes it read as soft smoke is all in the draw** (`soft`, `billow`, `grain`, `shading`):
+  smoke blurs as it cools (fresh smoke is still the wall's picture and stays crisp); cloudy
+  lumps and fine specks come from noise carried by the local velocity (flow-map: two copies
+  dragged over a 0.6 s cycle, crossfaded), so detail rolls with the smoke instead of sliding
+  over it; one tap toward a light up-left darkens thick cores (`shading`). Light builds as 1 − e^−kd, not
+  through a hard threshold (that cut torn-paper edges); the black floor rises with age
+  (0.02 → 0.12 density) so old haze is gone before the next hit.
+- **No pressure solve.** A one-step ∇(∇·v) damping stand-in blew up into texel noise within
+  0.3 s; divergence-free curl-noise forcing + vorticity confinement give the eddies.
+- **The hit's timeline needs no state:** onset envelopes are exp(−t/0.18), so time since the
+  hit is −0.18·ln(env); Beat and Bar are shaped the same way so every trigger hits alike. Bass
+  level and Manual have no timeline: they stamp while the push is strong.
+- Judge it with `trigger` Beat: `--still` pins onsets at 8 Hz, which never lets it settle.
+  30 s films read `steady` on every trigger and with every fluid dial at max (velocity sits
+  at its 3 canvas-heights/s clamp there).
+
 `surfaceWarp`: the wall's own photo warped and projected
 back, so the wall seems to move. It needs no clip (below). Eight warps (Wobble, Wave,
 Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
@@ -230,6 +275,10 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
   cancels the real detail wherever the projector has headroom, so at rest the light is
   a flat flood (see the moiré note above).
   On a clip set it to 0; the ratio only means something against a photo of the wall.
+  It overlaps the **Wall correction** master (the projector divides by the *blurred*
+  wall's materials, [wall-model.md](wall-model.md)): with both up, materials divide
+  twice, so lower `compensate` when the Wall fader is up. Kept as a dial on purpose:
+  it cancels fine texture, the master corrects materials.
 - **`wall_colour` keeps the light the wall's colour** (default 1: the operator found the
   neutral flood looked nothing like the wall). Per-channel division also
   cancels colour, so the flood is white with complementary fringes. Dividing by the photo's largest channel instead cancels the
@@ -512,7 +561,7 @@ anything that moves (particles, flicker, boil); stills hide all three. `--show p
 (`fx_still.Renderer.set_surface`, a numpy port of `surface.rs::bake_bundle` — keep the two
 in step), `--depth <png>` a depth map alone; without either every surface read is zero.
 An effect with `fn update` runs its memory frame by frame at dt = 1/fps (`--feedback` is a
-no-op kept for old command lines).
+no-op kept for old command lines). `--codec` picks the mp4's ffmpeg encoder (VideoToolbox H.264 on macOS, `libx264` elsewhere).
 
 **`scripts/fx_still.py`** needs no engine, window or screen, so use it while
 writing an effect: it composes prelude + shader + main and renders one region
@@ -521,7 +570,7 @@ offscreen. `sheet` shows source over result, `preview` writes `preview.jpg`,
 sensitivity. A memory effect is warmed up first: the engine's frames at 1/60 s for
 `--warmup` seconds (default 2) before the still. Its compiler is newer than the engine's; what proves the engine
 accepts every shipped effect is `region_scissor_is_bit_identical_for_every_shipped_effect`
-in `compositor.rs`. For GPU cost without a window, a one-layer scenario through
+in `compositor/tests.rs`. For GPU cost without a window, a one-layer scenario through
 `render-core --bench` under `scripts/perf_lock.py` reads `perf.gpu.passes`.
 
 `scripts/fx_gate.py` (+ `scripts/winbounds.swift`, compiled on first use)

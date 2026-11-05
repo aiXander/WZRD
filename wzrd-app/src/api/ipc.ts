@@ -39,7 +39,7 @@ export type PackInfo = {
   has_surface_lit?: boolean;
 };
 
-export type WgslDiagnostic = {
+type WgslDiagnostic = {
   severity: 'error' | 'warning';
   line: number;
   column: number;
@@ -48,12 +48,12 @@ export type WgslDiagnostic = {
   message: string;
 };
 
-export type WgslValidateResult = {
+type WgslValidateResult = {
   ok: boolean;
   diagnostics: WgslDiagnostic[];
 };
 
-export type EngineStatus = {
+type EngineStatus = {
   running: boolean;
   ws_addr: string | null;
   last_error: string | null;
@@ -87,7 +87,7 @@ export type DeckPayload = {
   two_leg: boolean;
 };
 
-export type ProbeThresholds = { a_ms: number; b_ms: number; limit_ms: number };
+type ProbeThresholds = { a_ms: number; b_ms: number; limit_ms: number };
 
 /** Perf-monitor PM1 — p50/p95/max in ms over the engine's last ~300 frames. */
 export type PerfPct = { p50: number; p95: number; max: number };
@@ -379,7 +379,6 @@ export const alignmentSetTestPattern = (
 
 export const sceneLoad = (jsonText: string) =>
   invoke<unknown>('scene_load', { jsonText });
-export const sceneReload = () => invoke<unknown>('scene_reload');
 export const wgslValidate = (source: string) =>
   invoke<WgslValidateResult>('wgsl_validate', { source });
 /** §5.6 — which leg a control write targets (the deck toggle's position). */
@@ -427,7 +426,6 @@ export const effectUpsert = (name: string, wgsl: string, descriptor: unknown | n
   invoke<unknown>('effect_upsert', { name, wgsl, descriptor });
 export const effectRemove = (name: string) =>
   invoke<unknown>('effect_remove', { name });
-/** Rename a project effect's folder; layers naming `from` are the caller's to rewrite. */
 /** Render one design layer alone and save it as its effect's `preview.jpg`. */
 export const effectThumbnail = (layer: string) =>
   invoke<{ ok: boolean; effect: string; path: string }>('effect_thumbnail', { layer });
@@ -569,13 +567,11 @@ export type TelemetryFrame = {
 };
 
 /** `engine:telemetry` carries a batch (the shell flushes at most every
- *  ~33 ms — one webview eval per batch); `handler` sees one frame at a time,
- *  in order. Streaming channels arrive only while demanded
- *  (`api/telemetryDemand.ts`). */
-export function onTelemetry(handler: (frame: TelemetryFrame) => void): Promise<UnlistenFn> {
-  return listenEvent<TelemetryFrame[]>('engine:telemetry', (batch) => {
-    for (const frame of batch) handler(frame);
-  });
+ *  ~33 ms — one webview eval per batch), frames in order; `state/telemetry.ts`
+ *  turns it into one store write. Streaming channels arrive only while
+ *  demanded (`api/telemetryDemand.ts`). */
+export function onTelemetry(handler: (batch: TelemetryFrame[]) => void): Promise<UnlistenFn> {
+  return listenEvent<TelemetryFrame[]>('engine:telemetry', handler);
 }
 
 export function onEngineStatus(

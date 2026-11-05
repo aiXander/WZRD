@@ -12,7 +12,7 @@ import { effectLabel, useEffectNames } from '../state/effectLibrary';
 import { isDriver, layerHow, layerHue, layerTitle, prettify } from '../state/scene';
 import { useStore, type EffectInput, type FeedLayer, type FeedState } from '../state/store';
 import { Fader } from '../ui/Fader';
-import { dialVisible, OptionPicker, rangeFor, sceneNumber } from './LayerParams';
+import { dialVisible, OptionPicker, PinnedTag, rangeFor, sceneNumber } from './LayerParams';
 import { MuteButton, RegionGlyph, WALL_TITLE, WallFader } from './LayerStack';
 
 export function FeedPieces() {
@@ -163,7 +163,7 @@ function FeedDials({
               <>
                 {prettify(input.name) + (input.unit ? ` (${input.unit})` : '')}
                 {driven && pinned == null && <span className="ml-1.5 text-mod text-[9px] font-semibold">∿</span>}
-                {pinned != null && <span className="ml-1.5 text-amber text-[9px] font-semibold tracking-wider">PINNED</span>}
+                {pinned != null && <PinnedTag />}
               </>
             }
             value={pinned ?? rest}

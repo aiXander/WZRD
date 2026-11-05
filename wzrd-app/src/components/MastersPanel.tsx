@@ -5,7 +5,7 @@
 // Next to it: what the room hears. Band meters, onset lamps (kick / snare /
 // hats), and the AUDIO master that scales how hard the surface listens.
 
-import { flash, setClipFade, setClipFadeMode, setMaster, toggleBlackout, toggleFreeze } from '../state/actions';
+import { flash, setClipFade, setClipFadeMode, setMaster, setWallCorrection, toggleBlackout, toggleFreeze } from '../state/actions';
 import { useStore, type Masters } from '../state/store';
 import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
 import { MasterFader } from '../ui/MasterFader';
@@ -73,11 +73,12 @@ export function MastersPanel() {
   const m = useStore((s) => s.masters?.live);
   const clipFade = useStore((s) => s.masters?.clipFade ?? 0.5);
   const clipFadeMode = useStore((s) => s.masters?.clipFadeMode ?? 0);
+  const wallCorrection = useStore((s) => s.masters?.wallCorrection ?? 0);
   const dark = (m?.brightness ?? 1) < 0.001;
   const frozen = (m?.speed ?? 1) < 0.0001;
   return (
     <div className="flex flex-col h-full min-h-0 p-3 gap-2.5">
-      <div className="flex-1 min-h-[120px] grid grid-cols-5 gap-2">
+      <div className="flex-1 min-h-[120px] grid grid-cols-6 gap-2">
         {MASTERS.map((d) => (
           <MasterFader
             key={d.key}
@@ -109,6 +110,18 @@ export function MastersPanel() {
             onChange: setClipFadeMode,
             title: 'How the clip fade looks',
           }}
+        />
+        <MasterFader
+          reserveMode
+          label="Wall"
+          value={wallCorrection}
+          min={0}
+          max={1}
+          defaultValue={0}
+          color="rgb(var(--ok))"
+          format={pct}
+          title="Wall correction: 0 = the projector's full brightness everywhere; up = the wall's own colours corrected (pale stone dimmed, dark and red patches boosted toward neutral), at the cost of brightness. Never on test patterns or the overlay. Saved with the show. Double-click: 0%."
+          onChange={setWallCorrection}
         />
       </div>
       <div className="grid grid-cols-3 gap-1.5">

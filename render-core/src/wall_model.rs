@@ -181,6 +181,92 @@ impl Default for WallDials {
     }
 }
 
+/// How blurred the photo `wall_compensate` divides by is, in canvas heights: the
+/// effects' `_WALL_BLUR`. Corrects materials (brick vs stone, a dark roof), not cracks:
+/// a sharp photo 2–3 px off the wall would draw a bright ghost of every crack and edge.
+pub const CORRECTION_BLUR: f32 = 0.01;
+
+/// The photo the Wall correction master divides by (`wall_compensate`): the
+/// reflectance photo (tightly packed sRGB RGBA8, region gains baked in) blurred by
+/// [`CORRECTION_BLUR`] in linear light. Weighted by where light can land (`coverage`,
+/// one byte per pixel, the regions' union; None = everywhere), so a region's edge
+/// reads its own material, not the sky beside it; far from every region it is black,
+/// which `wall_compensate` leaves alone. A blurred field needs few texels, so it comes
+/// back smaller (sampled bilinearly, by uv): `(rgba, width, height)`. The engine and
+/// `--simulate` both build it here, so they divide by the same picture.
+pub fn correction_photo(rgba: &[u8], width: u32, height: u32, coverage: Option<&[u8]>) -> (Vec<u8>, u32, u32) {
+    let (w, h) = (width as usize, height as usize);
+    let coverage = coverage.filter(|c| c.len() == w * h);
+    let sigma = (CORRECTION_BLUR * height as f32).max(0.5);
+    let step = ((sigma / 2.0) as usize).max(1);
+    let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
+    // Linear rgb × weight, and the weight, averaged into step × step cells.
+    let linear: [f32; 256] = std::array::from_fn(|c| srgb_decode(c as u8));
+    let mut cells = vec![[0.0f32; 4]; sw * sh];
+    let mut counts = vec![0u32; sw * sh];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y / step) * sw + x / step;
+            let weight = coverage.map_or(1.0, |c| c[y * w + x] as f32 / 255.0);
+            let p = &rgba[(y * w + x) * 4..][..3];
+            let cell = &mut cells[i];
+            for c in 0..3 {
+                cell[c] += linear[p[c] as usize] * weight;
+            }
+            cell[3] += weight;
+            counts[i] += 1;
+        }
+    }
+    for (cell, &n) in cells.iter_mut().zip(&counts) {
+        cell.iter_mut().for_each(|v| *v /= n.max(1) as f32);
+    }
+    // Three box passes ≈ a gaussian: each adds r(r+1)/3 to the variance.
+    let s = sigma / step as f32;
+    let radius = (((4.0 * s * s + 1.0).sqrt() - 1.0) * 0.5).round() as usize;
+    for _ in 0..3 {
+        box_blur(&mut cells, sw, sh, radius, 1, sw);
+        box_blur(&mut cells, sh, sw, radius, sw, 1);
+    }
+    let out = cells
+        .iter()
+        .flat_map(|c| {
+            let rgb = if c[3] > 1e-3 { [c[0] / c[3], c[1] / c[3], c[2] / c[3]] } else { [0.0; 3] };
+            [srgb_encode(rgb[0]), srgb_encode(rgb[1]), srgb_encode(rgb[2]), 255]
+        })
+        .collect();
+    (out, sw as u32, sh as u32)
+}
+
+/// A running-sum box blur of `radius` along one axis of a grid: `len` texels a line,
+/// `lines` lines, `along` the stride between texels, `across` between lines. Outside
+/// the grid counts as zero (no coverage), which the weight channel normalises away.
+fn box_blur(grid: &mut [[f32; 4]], len: usize, lines: usize, radius: usize, along: usize, across: usize) {
+    if radius == 0 {
+        return;
+    }
+    let norm = 1.0 / (2 * radius + 1) as f32;
+    let mut line = vec![[0.0f32; 4]; len];
+    for l in 0..lines {
+        for (i, v) in line.iter_mut().enumerate() {
+            *v = grid[l * across + i * along];
+        }
+        let mut sum = [0.0f32; 4];
+        for v in line.iter().take(radius.min(len)) {
+            (0..4).for_each(|c| sum[c] += v[c]);
+        }
+        for i in 0..len {
+            if let Some(v) = line.get(i + radius) {
+                (0..4).for_each(|c| sum[c] += v[c]);
+            }
+            if i > radius {
+                let v = line[i - radius - 1];
+                (0..4).for_each(|c| sum[c] -= v[c]);
+            }
+            grid[l * across + i * along] = sum.map(|s| s * norm);
+        }
+    }
+}
+
 fn srgb_decode(c: u8) -> f32 {
     let c = c as f32 / 255.0;
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -209,6 +295,33 @@ mod tests {
         }
         let cal = Calibration::from_value(json!({ "region_gain": { "roof": 0.5, "glass": [0, 0, 0.1] } })).unwrap();
         assert_eq!(cal.region_gain["roof"], RegionGain::All(0.5));
+    }
+
+    #[test]
+    fn the_correction_photo_reads_each_regions_own_material() {
+        // 800 px tall (an 8 px blur): stone on the left half, a blazing sky on the right,
+        // outside every region.
+        let (w, h) = (200u32, 800u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let mut coverage = vec![0u8; (w * h) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let stone = x < 100;
+                rgba[(y * w as usize + x) * 4..][..4].copy_from_slice(&if stone { [120, 120, 120, 255] } else { [255; 4] });
+                coverage[y * w as usize + x] = if stone { 255 } else { 0 };
+            }
+        }
+        let (out, ow, oh) = correction_photo(&rgba, w, h, Some(&coverage));
+        assert!(ow < w && oh < h, "a blurred field needs fewer texels: {ow}x{oh}");
+        let at = |x: u32, y: u32| out[((y * ow + x) * 4) as usize];
+        // The stone's edge texel reads stone, not the sky beside it.
+        let edge = (99 * ow / w).min(ow - 1);
+        assert!((at(edge, oh / 2) as i32 - 120).abs() <= 2, "edge reads {}", at(edge, oh / 2));
+        // Far from every region: black, which `wall_compensate` leaves as sent.
+        assert_eq!(at(ow - 1, oh / 2), 0);
+        // Without coverage the sky bleeds in.
+        let (open, ..) = correction_photo(&rgba, w, h, None);
+        assert!(open[((oh / 2 * ow + edge) * 4) as usize] > 130);
     }
 
     #[test]

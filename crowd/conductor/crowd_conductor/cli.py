@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
+import socket
 import sys
 import tempfile
+import threading
+import time
+import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 
@@ -38,6 +43,18 @@ def _maker_factory(args: argparse.Namespace) -> Callable[[Conductor], Maker]:
     return build_maker
 
 
+def _open_when_up(port: int) -> None:
+    """Opens the Console in the default browser once uvicorn accepts connections (gives up after 30 s)."""
+    def wait() -> None:
+        for _ in range(300):
+            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                webbrowser.open(f"http://127.0.0.1:{port}/")
+                return
+            time.sleep(0.1)
+
+    threading.Thread(target=wait, daemon=True).start()
+
+
 def conduct(args: argparse.Namespace) -> int:
     from . import console, preflight
     from .app import build_app
@@ -45,6 +62,8 @@ def conduct(args: argparse.Namespace) -> int:
     gig = load_gig(args.slug)
     conductor = from_env(gig, GigPaths.for_slug(args.slug), _maker_factory(args), port=args.port)
     preflight.register(conductor, real_claude=not args.fake_maker)
+    if args.open:
+        _open_when_up(args.port)
     uvicorn.run(build_app(conductor, console.routes(conductor)), host="127.0.0.1", port=args.port, log_level="warning")
     return 0
 
@@ -111,6 +130,7 @@ def main() -> None:
     p.add_argument("--port", type=int, default=PORT)
     p.add_argument("--fake-maker", action="store_true", help="hand in fixture pieces instead of running agents")
     p.add_argument("--fake-make-s", type=float, default=150.0)
+    p.add_argument("--open", action="store_true", help="open the Console in the browser once it is up")
     p.set_defaults(fn=conduct)
 
     gig = sub.add_parser("gig", help="the gig's row in the cloud").add_subparsers(dest="gig_command", required=True)

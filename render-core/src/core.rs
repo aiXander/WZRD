@@ -30,7 +30,7 @@ use anyhow::{Context, Result};
 
 use crate::alignment::{self, AlignmentDoc, AlignmentState};
 use crate::compositor::{resolve_effect_def, Carry, PassPlan};
-use crate::drivers::{ClipFade, Crossfade, Masters, ParamOverrides, RateGate, SliderBank, Transport};
+use crate::drivers::{ClipFade, Crossfade, Masters, ParamOverrides, RateGate, SliderBank, Transport, WallCorrection};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot};
 use crate::feeds::{self, Feeds};
 use crate::gpu::{
@@ -51,7 +51,7 @@ use crate::perf::{self, GpuPass, Perf, Stage};
 use crate::session::{self, SessionFile};
 use crate::telemetry::{
     AudioSnapshot, Bus, ChangeLog, Connectivity, ConnectivityCell, DeckSnapshot, DriverSnapshot,
-    FpsAccumulator, FrameCounts, HotReloadEvent, MastersState, PreviewSampler, ProbeReport,
+    FpsAccumulator, FrameCounts, HotReloadEvent, PreviewSampler, ProbeReport,
 };
 use crate::watch::{ChangeKind, SceneWatcher};
 use crate::video::ImageSource;
@@ -59,120 +59,16 @@ use crate::warm::{Precompiler, VerdictStore};
 use crate::Cli;
 use crate::ws;
 
-/// §5.6 — when a bar-quantized promote starts its fade.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Quantize {
-    /// Fade starts on the next transport bar boundary (default) so the
-    /// visual change lands on a downbeat.
-    Bar,
-    /// Fade starts immediately.
-    Now,
-}
+mod design_apply;
+mod legs;
+mod preview;
 
-/// §5.6 promote state machine. Re-entrancy contract (part of the RPC
-/// surface, not UI polish — the auto-pilot playlist hits these paths
-/// programmatically): a *pending* quantized promote is replaced by a newer
-/// `promote`; while `Ramping`, both `promote` and `pull` are rejected.
-enum PromotePhase {
-    Idle,
-    /// Waiting for the bar boundary after `armed_bar`.
-    Pending {
-        fade_ms: f32,
-        armed_bar: u64,
-    },
-    /// Fade in flight — `mix` ramps 0→1 over `fade_ms` of wall time.
-    /// While `gated`, the fade holds at 0 until every clip the design leg
-    /// draws shows its playhead frame (`start` = when the TAKE armed).
-    Ramping {
-        start: Instant,
-        fade_ms: f32,
-        gated: bool,
-    },
-}
-
-/// Longest a TAKE waits for the design leg's clips to show their playhead
-/// frame — normally one or two frames after an idle design leg wakes; the
-/// bound keeps a stuck decoder from ever blocking a TAKE.
-const PROMOTE_CLIP_GATE: Duration = Duration::from_millis(250);
-
-/// Which composite a preview view samples. Wire form of [`Leg`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PreviewSource {
-    Live,
-    Design,
-}
-
-impl From<PreviewSource> for Leg {
-    fn from(s: PreviewSource) -> Self {
-        match s {
-            PreviewSource::Live => Leg::Live,
-            PreviewSource::Design => Leg::Design,
-        }
-    }
-}
-
-/// What the native preview view shows (docs/TODO/native-preview-underlay.md
-/// D3). One parameter block for every room — Perform, Prepare and Align
-/// differ only in values. Set by the host alongside the slot rect.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct PreviewParams {
-    /// Which composite; `None` follows the deck toggle (`preview.setSource`).
-    /// Ignored when `program` is set.
-    pub source: Option<PreviewSource>,
-    /// The exact projector final pass: promote mix, live masters, the §2.8
-    /// warp (LUT indexed by uv) and the §3.6 test pattern.
-    pub program: bool,
-    /// Final multiply, 1.0 = off.
-    pub dim: f32,
-    /// Surface photo (`pack.json` `surface`) added under the light; 0 = off.
-    pub photo_weight: f32,
-    /// The composite itself; 0 = photo only.
-    pub light_weight: f32,
-    /// Surface shine-through, 0..1: when set, replaces `photo_weight` /
-    /// `light_weight` with the physical approximation in `final_pass.wgsl`
-    /// (`shaders/wall_model.wgsl`): 0 = pure light on a black wall, 1 = the
-    /// light reflected off the photographed wall plus the wall under room
-    /// light. Each UI view keeps its own value.
-    pub surface: Option<f32>,
-    /// How bright the room is, 0..1: from the darkened surface (0) to the pack's
-    /// bright crop (`surface_lit`, 1, shown in full at `surface` 1), without
-    /// changing how the light reflects. The mix is baked once per value into a
-    /// cached texture. No such photo = dark.
-    pub surface_lit: f32,
-    /// Studio file preview (studio plan P1): show the file opened with
-    /// `preview.file` instead of any leg — the shell's `"studio"` slot sets
-    /// it. Every other field is ignored, and neither leg renders for it.
-    pub file: bool,
-}
-
-impl Default for PreviewParams {
-    /// Perform's monitor: the deck-toggle leg, no warp, no photo.
-    fn default() -> Self {
-        Self {
-            source: None,
-            program: false,
-            dim: 1.0,
-            photo_weight: 0.0,
-            light_weight: 1.0,
-            surface: None,
-            surface_lit: 0.0,
-            file: false,
-        }
-    }
-}
-
-/// Studio file preview (P1): one media file opened outside any scene and
-/// played into the native preview while `PreviewParams::file` is set. Its
-/// own decode thread (a clip) and playhead (wall clock since open, looping);
-/// it never touches either leg. Dropping it ends the decode thread.
-struct FilePreview {
-    path: PathBuf,
-    source: ImageSource,
-    bind_group: wgpu::BindGroup,
-    opened: Instant,
-}
+pub use design_apply::EffectWarm;
+pub use legs::Quantize;
+pub use preview::{PreviewParams, PreviewSource};
+use design_apply::{ApplyStage, PendingDesignApply, WarmState, WARM_HOLD_PREFIX};
+use legs::PromotePhase;
+use preview::FilePreview;
 
 /// §5.6 design leg — the AI/operator scratchpad. `None` on single-leg
 /// (headless) runs, where the engine collapses to exactly its pre-two-deck
@@ -185,92 +81,6 @@ struct DesignLeg {
     /// Set on every applied design edit; the autosave debounces on it.
     autosave_dirty_at: Option<Instant>,
 }
-
-/// A design-scene apply that is waiting on its probe verdict. Carries the
-/// parsed scene + raw JSON forward so the swap happens only after the probe
-/// clears, plus the (optional) RPC reply channel to unblock.
-struct PendingDesignApply {
-    scene: SceneFile,
-    raw: String,
-    target_label: String,
-    /// §5.10 — who caused this apply; carried into the change ring and the
-    /// hot_reload correlation stamp when the probe resolves.
-    actor: Actor,
-    reply: Option<crossbeam_channel::Sender<Result<serde_json::Value, String>>>,
-    started: Instant,
-    stage: ApplyStage,
-}
-
-/// A pipeline the design leg doesn't have yet (see `analyze_new_pipelines`).
-struct NewPipeline {
-    key: String,
-    wgsl: std::sync::Arc<crate::gpu::EffectSource>,
-    label: String,
-    params: LayerParamsGpu,
-    /// shader-memory K13: what the probe runs per draw.
-    memory: crate::effects::MemoryShape,
-}
-
-/// Where a design apply with new pipelines stands. Neither stage blocks the
-/// render thread: the compile runs on the shadow device (`warm.rs`), the probe
-/// a few ms per frame.
-enum ApplyStage {
-    Compiling {
-        new: Vec<NewPipeline>,
-        waiting: std::collections::HashSet<String>,
-        error: Option<String>,
-    },
-    Probing(ProbeSession),
-}
-
-impl PendingDesignApply {
-    /// Would this apply's in-flight work clear all of `keys`?
-    fn covers(&self, keys: &[&str]) -> bool {
-        keys.iter().all(|k| match &self.stage {
-            ApplyStage::Compiling { new, .. } => new.iter().any(|n| n.key == *k),
-            ApplyStage::Probing(s) => s.probed().any(|(key, _)| key == *k),
-        })
-    }
-}
-
-/// When the background warm-up may run its test frames.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EffectWarm {
-    Off,
-    /// Only while the projector output isn't visible (the default): a test
-    /// frame must never cost the audience a frame.
-    WhileOutputOff,
-    /// Regardless of the output, for the bench (which has no window).
-    Always,
-}
-
-/// An effect being prepared before anyone clicks it.
-struct WarmItem {
-    key: String,
-    label: String,
-    wgsl: std::sync::Arc<crate::gpu::EffectSource>,
-    params: LayerParamsGpu,
-    memory: crate::effects::MemoryShape,
-}
-
-/// Background warm-up state (`Core::step_warm`), one effect at a time.
-#[derive(Default)]
-struct WarmState {
-    queue: std::collections::VecDeque<WarmItem>,
-    compiling: Option<WarmItem>,
-    /// Compiled under a holding key, waiting for a test.
-    untested: std::collections::VecDeque<WarmItem>,
-    session: Option<ProbeSession>,
-}
-
-/// Cache keys for pipelines still under test. A pipeline under its real key
-/// means "cleared to enter design", so a test subject must not sit there.
-const APPLY_HOLD_PREFIX: &str = "probing:";
-const WARM_HOLD_PREFIX: &str = "warm:";
-
-/// A compile on the real device taking this long means the shadow device's
-/// work didn't reach the OS shader cache (it normally takes ~0.5 ms).
-const COLD_COMPILE_WARN: Duration = Duration::from_millis(5);
 
 pub struct Core {
     pack: LoadedPack,
@@ -390,6 +200,10 @@ pub struct Core {
     crossfade: Arc<Crossfade>,
     /// The clip-fade master, read when a plan replaces another.
     clip_fade: Arc<ClipFade>,
+    /// The Wall correction master, read into the final pass every frame.
+    wall_correction: Arc<WallCorrection>,
+    /// The surface photos (and the correction's) are on the GPU: `load_preview_photos`.
+    wall_photos_loaded: bool,
     /// Native preview rate (host-set, `set_preview_max_hz`; the app's UI
     /// rate) + this frame's verdict. Off in the bench and headless by default.
     preview_gate: RateGate,
@@ -576,6 +390,7 @@ impl Core {
         // §5.4 crossfade-time master — engine-wide (not per leg).
         let crossfade = Crossfade::new();
         let clip_fade = ClipFade::new();
+        let wall_correction = WallCorrection::new();
         let probe_thresholds = ProbeThresholds::new();
         let session_dirty = Arc::new(AtomicU64::new(0));
 
@@ -597,6 +412,9 @@ impl Core {
                 }
                 if let Some(mode) = s.clip_fade_mode {
                     clip_fade.set_mode(mode);
+                }
+                if let Some(strength) = s.wall_correction {
+                    wall_correction.set(strength);
                 }
                 for (name, value) in &s.params {
                     sliders.set(name, *value);
@@ -635,16 +453,6 @@ impl Core {
                 session_path.display()
             ),
         }
-        // Seed the sticky masters channel so late subscribers see the
-        // restored values, not defaults.
-        bus.emit_masters(MastersState {
-            live: masters.snapshot(),
-            design: design_masters.snapshot(),
-            crossfade: crossfade.seconds(),
-            clip_fade: clip_fade.seconds(),
-            clip_fade_mode: clip_fade.mode(),
-        });
-
         // §5.14 — the alignment document. Its own file, not `session.json`:
         // distinct writer (a camera script owns this content in a way it
         // never owns knob state), distinct size class (a dense field lands
@@ -692,6 +500,7 @@ impl Core {
             masters: Arc::clone(&masters),
             crossfade: Arc::clone(&crossfade),
             clip_fade: Arc::clone(&clip_fade),
+            wall_correction: Arc::clone(&wall_correction),
             overrides: Arc::clone(&overrides),
             design_sliders: Arc::clone(&design_sliders),
             design_masters: Arc::clone(&design_masters),
@@ -702,6 +511,9 @@ impl Core {
             alignment: Arc::clone(&alignment),
             perf: Arc::clone(perf.shared()),
         };
+        // Seed the sticky masters channel so late subscribers see the
+        // restored values, not defaults.
+        bus.emit_masters(rpc::masters_state(&rpc_ctx));
         let ws_handle = match cli.ws_addr {
             Some(addr) => Some(
                 ws::serve(addr, cmd_tx.clone(), rpc_ctx.clone())
@@ -776,6 +588,8 @@ impl Core {
             masters,
             crossfade,
             clip_fade,
+            wall_correction,
+            wall_photos_loaded: false,
             preview_gate: RateGate::default(),
             preview_due: false,
             composites_live: 0,
@@ -1117,17 +931,18 @@ impl Core {
         log::info!("effects changed on disk: {:?}", changed);
         if self.two_leg {
             self.warm_enqueue();
-            let raw = self
-                .design
-                .as_ref()
-                .map(|d| d.raw.clone())
-                .or_else(|| self.scene_state.get());
+            let raw = self.design_raw();
             if let Some(raw) = raw {
                 self.apply_design_scene(raw, "effects", Actor::System, None);
             }
         } else {
             let _ = self.rebuild_plan();
         }
+    }
+
+    /// The design leg's scene JSON (the served design state before the leg exists).
+    fn design_raw(&self) -> Option<String> {
+        self.design.as_ref().map(|d| d.raw.clone()).or_else(|| self.scene_state.get())
     }
 
     /// Apply a scene from raw JSON straight onto the **live** leg. This is
@@ -1186,830 +1001,6 @@ impl Core {
         }
     }
 
-    /// §5.6 — apply a scene to the **design** leg, gating any pipelines new
-    /// to the cache behind the pre-flight probe (whatever the entry path:
-    /// `scene.load`, watcher reloads, the autosave restore). On red the
-    /// previous design plan stays; on green/yellow the plan swaps in
-    /// ([`Core::finish_design_apply`]).
-    fn apply_design_scene(
-        &mut self,
-        raw: String,
-        target_label: &str,
-        actor: Actor,
-        reply: Option<crossbeam_channel::Sender<Result<serde_json::Value, String>>>,
-    ) {
-        let started = Instant::now();
-        if self.gpu.is_none() || self.design.is_none() {
-            let msg = "engine not ready (no GPU/design leg yet)".to_string();
-            self.fail_design_apply(target_label, actor, started, msg, reply);
-            return;
-        }
-        let scene = match SceneFile::parse(&raw) {
-            Ok(s) => s,
-            Err(e) => {
-                self.fail_design_apply(target_label, actor, started, format!("{e:#}"), reply);
-                return;
-            }
-        };
-
-        // Pre-analysis: which pipelines would this scene pull in that the
-        // cache hasn't cleared? Those are the ones the probe must clear first.
-        let new = match self.analyze_new_pipelines(&scene) {
-            Ok(s) => s,
-            Err(e) => {
-                self.fail_design_apply(target_label, actor, started, format!("{e:#}"), reply);
-                return;
-            }
-        };
-
-        // This edit only needs what an in-flight apply is already clearing
-        // (a dial turned during the probe): keep that work, retarget it, or
-        // every dial tick would restart the probe.
-        let keys: Vec<&str> = new.iter().map(|n| n.key.as_str()).collect();
-        if !new.is_empty() {
-            if let Some(pending) = self.pending_apply.as_mut().filter(|p| p.covers(&keys)) {
-                if let Some(r) = std::mem::replace(&mut pending.reply, reply) {
-                    let _ = r.send(Err("superseded by a newer design apply".into()));
-                }
-                pending.scene = scene;
-                pending.raw = raw;
-                pending.target_label = target_label.to_string();
-                pending.actor = actor;
-                pending.started = started;
-                return;
-            }
-        }
-
-        // A newer apply supersedes one in flight (latest wins, matching the
-        // pending-promote rule). Without this, a scene with nothing new would
-        // swap in now and the older one land on top of it later.
-        if let Some(old) = self.pending_apply.take() {
-            log::info!("design apply superseded in flight ({})", old.target_label);
-            if let Some(r) = old.reply {
-                let _ = r.send(Err("superseded by a newer design apply".into()));
-            }
-        }
-
-        if new.is_empty() {
-            let report = self.known_verdict_report(&scene);
-            self.finish_design_apply(scene, raw, target_label, actor, reply, report, started);
-            return;
-        }
-
-        log::info!(
-            "preparing {} new pipeline(s) before they enter the design leg",
-            new.len()
-        );
-        let mut waiting: std::collections::HashSet<String> =
-            new.iter().map(|n| n.key.clone()).collect();
-        let needs_test = new.iter().any(|n| self.passing_verdict(&n.key).is_none());
-        let precompiler = self.precompiler();
-        for n in &new {
-            precompiler.submit(&n.key, &n.wgsl);
-        }
-        // The calibration shader, submitted when the precompiler started.
-        let null_ready = self
-            .gpu
-            .as_ref()
-            .is_some_and(|g| g.pipeline_cache.contains_key(PROBE_NULL_KEY));
-        if needs_test && self.probe_overhead_ms.is_none() && !null_ready {
-            waiting.insert(PROBE_NULL_KEY.to_string());
-        }
-        self.pending_apply = Some(PendingDesignApply {
-            scene,
-            raw,
-            target_label: target_label.to_string(),
-            actor,
-            reply,
-            started,
-            stage: ApplyStage::Compiling { new, waiting, error: None },
-        });
-    }
-
-    fn fail_design_apply(
-        &self,
-        target_label: &str,
-        actor: Actor,
-        started: Instant,
-        msg: String,
-        reply: Option<crossbeam_channel::Sender<Result<serde_json::Value, String>>>,
-    ) {
-        log::error!("rejecting design update ({target_label}): {msg}");
-        self.bus.emit_hot_reload(HotReloadEvent {
-            target: target_label.into(),
-            ok: false,
-            elapsed_ms: started.elapsed().as_secs_f32() * 1000.0,
-            message: Some(msg.clone()),
-            probe: None,
-            epoch: self.changes.epoch(),
-            rev: self.changes.rev(),
-            actor: actor.as_str().into(),
-        });
-        if let Some(r) = reply {
-            let _ = r.send(Err(msg));
-        }
-    }
-
-    fn precompiler(&mut self) -> &Precompiler {
-        self.precompiler.get_or_insert_with(|| {
-            let p = Precompiler::spawn();
-            p.submit(PROBE_NULL_KEY, &probe::probe_null_source());
-            p
-        })
-    }
-
-    /// The saved prediction for a pipeline, if it still passes the operator's
-    /// thresholds. A failing one is re-measured, never refused from memory.
-    fn passing_verdict(&self, key: &str) -> Option<f32> {
-        let predicted = self.verdicts.as_ref()?.predicted_ms(key)?;
-        (self.probe_thresholds.band(predicted) != Band::Red).then_some(predicted)
-    }
-
-    /// Saved verdicts for the pipelines `scene` brings into the design leg, so
-    /// a yellow shader is still flagged and an agent still hears the number
-    /// when no probe ran. No thumbnail: nothing rendered.
-    fn known_verdict_report(&self, scene: &SceneFile) -> Option<ProbeReport> {
-        let bound: std::collections::HashSet<&str> = self
-            .design
-            .as_ref()
-            .and_then(|d| d.plan.as_ref())
-            .map(|p| p.pipeline_keys().collect())
-            .unwrap_or_default();
-        let mut verdicts: Vec<probe::KeyVerdict> = Vec::new();
-        for layer in scene.layers_and_stages() {
-            let Ok(def) = resolve_effect_def(&layer, &self.registry) else {
-                continue;
-            };
-            let EffectKind::User { pipeline_key, .. } = &def.kind else {
-                continue;
-            };
-            if bound.contains(pipeline_key.as_str()) || verdicts.iter().any(|v| v.key == *pipeline_key) {
-                continue;
-            }
-            if let Some(predicted) = self.passing_verdict(pipeline_key) {
-                verdicts.push(probe::KeyVerdict {
-                    key: pipeline_key.clone(),
-                    label: def.name.clone(),
-                    predicted_p95_ms: predicted,
-                    band: self.probe_thresholds.band(predicted).as_str().to_string(),
-                    thumbnail_b64: None,
-                    prepare_ms: None,
-                    prepare_tiles: None,
-                    prepare_ns_per_px: None,
-                });
-            }
-        }
-        let worst = verdicts
-            .iter()
-            .max_by(|x, y| x.predicted_p95_ms.total_cmp(&y.predicted_p95_ms))?;
-        Some(ProbeReport {
-            compiled: true,
-            predicted_p95_ms: worst.predicted_p95_ms,
-            band: self.probe_thresholds.band(worst.predicted_p95_ms).as_str().to_string(),
-            thumbnail_b64: None,
-            verdicts: verdicts.clone(),
-        })
-    }
-
-    /// Compile on the real device a shader the shadow device has prepared.
-    /// Stored under `cache_key`.
-    fn compile_prepared(&mut self, cache_key: &str, key: &str, wgsl: &crate::gpu::EffectSource) -> Result<()> {
-        let gpu = self.gpu.as_mut().context("no GPU")?;
-        let t0 = Instant::now();
-        let pipeline = gpu.compile_user_pipeline(key, wgsl)?;
-        gpu.pipeline_cache.insert(cache_key.to_string(), pipeline);
-        if t0.elapsed() > COLD_COMPILE_WARN {
-            log::warn!(
-                "pipeline {key} took {:.1} ms on the render thread: the precompile missed the shader cache",
-                t0.elapsed().as_secs_f32() * 1000.0
-            );
-        }
-        Ok(())
-    }
-
-    /// Move a pipeline that passed its test to its real key: now it's cleared.
-    fn clear_pipeline(&mut self, cache_key: &str, key: &str) {
-        if let Some(gpu) = self.gpu.as_mut() {
-            if let Some(pipeline) = gpu.pipeline_cache.remove(cache_key) {
-                gpu.pipeline_cache.insert(key.to_string(), pipeline);
-            }
-        }
-    }
-
-    /// Which user pipelines would `scene` need that the cache doesn't hold,
-    /// plus a pessimistic probe payload for each.
-    fn analyze_new_pipelines(&self, scene: &SceneFile) -> Result<Vec<NewPipeline>> {
-        let Some(gpu) = self.gpu.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let mut out: Vec<NewPipeline> = Vec::new();
-        for layer in scene.layers_and_stages() {
-            let def = resolve_effect_def(&layer, &self.registry)?;
-            let EffectKind::User { pipeline_key, wgsl, .. } = &def.kind else {
-                continue;
-            };
-            if gpu.pipeline_cache.contains_key(pipeline_key)
-                || out.iter().any(|n| n.key == *pipeline_key)
-            {
-                continue;
-            }
-            // Probe with the layer's first resolved region — cost scales
-            // with pixel count, not with which mask gates the fragments.
-            let slices = resolve_selector(&layer.select, &self.pack)?;
-            let params = self
-                .pessimistic_params(&def, &layer.params, Some(&layer.id), &slices)
-                .map_err(|e| anyhow::anyhow!("layer {:?}: {e:#}", layer.id))?;
-            out.push(NewPipeline {
-                key: pipeline_key.clone(),
-                wgsl: wgsl.clone(),
-                label: def.name.clone(),
-                params,
-                memory: def.memory_shape,
-            });
-        }
-        Ok(out)
-    }
-
-    /// §5.6 probe amendments: audio pinned to 1.0, scalars at descriptor max
-    /// where declared, a layer's own overrides otherwise.
-    fn pessimistic_params(
-        &self,
-        def: &crate::effects::EffectDef,
-        params: &serde_json::Value,
-        layer_id: Option<&str>,
-        slices: &[u32],
-    ) -> Result<LayerParamsGpu> {
-        let resolved = crate::effects::LayerEffect::from_params(def.clone(), params)?;
-        // In declaration order (parallel to the shader's params_f slots).
-        let scalar_inputs: Vec<(&str, Option<f32>)> = def
-            .inputs
-            .iter()
-            .filter_map(|i| match i {
-                InputSlot::Scalar { name, meta, .. } => Some((name.as_str(), meta.max)),
-                _ => None,
-            })
-            .collect();
-        let scalars: Vec<f32> = resolved
-            .scalars
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let input = scalar_inputs.get(i);
-                probe::pessimistic_scalar(
-                    s,
-                    input.and_then(|(_, max)| *max),
-                    layer_id
-                        .zip(input)
-                        .and_then(|(id, (name, _))| self.design_overrides.get(id, name)),
-                    // Probing gates the *design* leg — its knobs apply.
-                    &self.design_sliders,
-                )
-            })
-            .collect();
-        let slice = slices.first().copied().unwrap_or(0);
-        let geom = self
-            .pack
-            .geoms
-            .get(slice as usize)
-            .copied()
-            .unwrap_or(crate::pack::RegionGeom {
-                centroid_uv: [0.5, 0.5],
-                bbox_uv: [0.0, 0.0, 1.0, 1.0],
-                source_box_uv: None,
-                support_uv: crate::pack::FULL_UV,
-            });
-        let identity = RegionIdentity {
-            region_seed: 0.5,
-            region_index: 0,
-            region_count: slices.len().max(1) as u32,
-            centroid_uv: geom.centroid_uv,
-            bbox_uv: geom.bbox_uv,
-        };
-        let params = LayerParamsGpu::build(slice, 0, &identity, &scalars, &resolved.colors);
-        // Price the clip reads: unbound, `sample_image` returns before its
-        // texture read and a clip effect's cue would read falsely cheap.
-        let takes_clip = def.inputs.iter().any(|i| matches!(i, InputSlot::Image { .. }));
-        Ok(if takes_clip { params.with_image([0.0, 0.0, 1.0, 1.0], ImageEncoding::Rgba) } else { params })
-    }
-
-    /// Finished background compiles: hand them to whoever waits on them.
-    fn drain_precompiler(&mut self) {
-        let Some(done) = self.precompiler.as_ref().map(Precompiler::poll) else {
-            return;
-        };
-        for compiled in done {
-            self.feeds.shader_compiled(&compiled.key, compiled.error.as_deref());
-            if compiled.key == PROBE_NULL_KEY {
-                if let Err(e) = self.compile_prepared(PROBE_NULL_KEY, PROBE_NULL_KEY, &probe::probe_null_source()) {
-                    log::warn!("probe calibration shader failed to compile: {e:#}");
-                }
-            }
-            if let Some(PendingDesignApply {
-                stage: ApplyStage::Compiling { waiting, error, .. },
-                ..
-            }) = self.pending_apply.as_mut()
-            {
-                waiting.remove(&compiled.key);
-                if error.is_none() {
-                    error.clone_from(&compiled.error);
-                }
-            }
-            if self.warm.compiling.as_ref().is_some_and(|i| i.key == compiled.key) {
-                let item = self.warm.compiling.take().expect("checked");
-                self.warm_compiled(item, compiled.error);
-            }
-        }
-    }
-
-    /// A pending apply's compile finished: compile on the real device (now
-    /// about 0.5 ms each), then test what has no saved verdict.
-    fn start_design_probe(&mut self, mut pending: PendingDesignApply, new: Vec<NewPipeline>) {
-        let mut items: Vec<ProbeItemSpec> = Vec::new();
-        for n in new {
-            let known = self.passing_verdict(&n.key).is_some();
-            let cache_key = if known {
-                n.key.clone()
-            } else {
-                format!("{APPLY_HOLD_PREFIX}{}", n.key)
-            };
-            if let Err(e) = self.compile_prepared(&cache_key, &n.key, &n.wgsl) {
-                self.gc_pipelines();
-                self.fail_design_apply(&pending.target_label, pending.actor, pending.started, format!("{e:#}"), pending.reply);
-                return;
-            }
-            if !known {
-                items.push(ProbeItemSpec {
-                    key: n.key,
-                    cache_key,
-                    label: n.label,
-                    layer_params: n.params,
-                    thumbnail: true,
-                    memory: n.memory,
-                });
-            }
-        }
-        if items.is_empty() {
-            let report = self.known_verdict_report(&pending.scene);
-            self.finish_design_apply(
-                pending.scene,
-                pending.raw,
-                &pending.target_label,
-                pending.actor,
-                pending.reply,
-                report,
-                pending.started,
-            );
-            return;
-        }
-        let gpu = self.gpu.as_ref().expect("two-leg apply has a GPU");
-        let calibrate =
-            self.probe_overhead_ms.is_none() && gpu.pipeline_cache.contains_key(PROBE_NULL_KEY);
-        log::info!(
-            "probing {} new pipeline(s) before they enter the design leg{}",
-            items.len(),
-            if calibrate { " (with overhead calibration)" } else { "" }
-        );
-        pending.stage = ApplyStage::Probing(ProbeSession::new(
-            gpu,
-            gpu.composite_width,
-            gpu.composite_height,
-            items,
-            calibrate,
-            self.probe_overhead_ms.unwrap_or(0.0),
-        ));
-        self.pending_apply = Some(pending);
-    }
-
-    /// Drive the in-flight probe a few ms forward (called once per frame
-    /// from [`Core::poll_inbound`], sequencing probe frames between live
-    /// frames). On completion: red refuses the apply, green/yellow swaps
-    /// the plan into design with the verdict attached to `hot_reload`.
-    fn step_probe(&mut self) {
-        self.drain_precompiler();
-        let Some(mut pending) = self.pending_apply.take() else {
-            self.step_warm();
-            return;
-        };
-        let session = match &mut pending.stage {
-            ApplyStage::Compiling { waiting, error, .. } => {
-                if let Some(msg) = error.take() {
-                    self.fail_design_apply(&pending.target_label, pending.actor, pending.started, msg, pending.reply);
-                    return;
-                }
-                if !waiting.is_empty() {
-                    self.pending_apply = Some(pending);
-                    return;
-                }
-                let new = match &mut pending.stage {
-                    ApplyStage::Compiling { new, .. } => std::mem::take(new),
-                    ApplyStage::Probing(_) => unreachable!("matched above"),
-                };
-                self.start_design_probe(pending, new);
-                return;
-            }
-            ApplyStage::Probing(session) => session,
-        };
-        let Some(gpu) = self.gpu.as_ref() else {
-            self.pending_apply = Some(pending);
-            return;
-        };
-        if !session.step(gpu, self.gpu_timer.as_mut(), probe::STEP_BUDGET) {
-            self.pending_apply = Some(pending);
-            return;
-        }
-        let ApplyStage::Probing(session) = pending.stage else {
-            unreachable!("matched above");
-        };
-        let held: Vec<(String, String)> = session
-            .probed()
-            .map(|(key, hold)| (key.to_string(), hold.to_string()))
-            .collect();
-
-        let result = session.finalize(self.probe_overhead_ms, &self.probe_thresholds);
-        if let Some(overhead) = result.measured_overhead_ms {
-            log::info!("probe overhead calibrated: {:.3} ms fixed floor per frame", overhead);
-            self.probe_overhead_ms = Some(overhead);
-        }
-        let worst = result
-            .verdicts
-            .iter()
-            .max_by(|a, b| {
-                a.predicted_p95_ms
-                    .partial_cmp(&b.predicted_p95_ms)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        let report = ProbeReport {
-            compiled: true,
-            predicted_p95_ms: result.worst_predicted_ms,
-            band: result.worst_band.as_str().to_string(),
-            thumbnail_b64: worst.and_then(|v| v.thumbnail_b64.clone()),
-            verdicts: result.verdicts.clone(),
-        };
-
-        self.note_prepare_costs(&result);
-        // shader-memory P2: a bake over 1 s of GPU is refused like a red effect.
-        let heavy_bake = result
-            .verdicts
-            .iter()
-            .find(|v| v.prepare_ms.is_some_and(|ms| ms as f64 > crate::prepare::REFUSE_MS));
-        if let Some(v) = heavy_bake {
-            let msg = format!(
-                "too heavy to load: {}'s `fn prepare` would take ≈ {:.0} ms of GPU over the canvas, past the {:.0} ms \
-                 limit: a bake this heavy belongs offline (bake it into a conditioning map, or make prepare cheaper)",
-                v.label,
-                v.prepare_ms.unwrap_or(0.0),
-                crate::prepare::REFUSE_MS
-            );
-            log::error!("{msg}");
-            self.emit_hot(
-                &pending.target_label,
-                false,
-                pending.started.elapsed().as_secs_f32() * 1000.0,
-                Some(msg.clone()),
-                Some(report),
-                pending.actor,
-            );
-            if let Some(r) = pending.reply {
-                let _ = r.send(Err(msg));
-            }
-            self.gc_pipelines();
-            return;
-        }
-        if result.worst_band == Band::Red {
-            let msg = format!(
-                "too heavy to load: predicted {:.1} ms per frame alone, over the {:.1} ms limit",
-                result.worst_predicted_ms,
-                self.probe_thresholds.limit_ms()
-            );
-            log::error!("{msg}");
-            self.emit_hot(
-                &pending.target_label,
-                false,
-                pending.started.elapsed().as_secs_f32() * 1000.0,
-                Some(msg.clone()),
-                Some(report),
-                pending.actor,
-            );
-            if let Some(r) = pending.reply {
-                let _ = r.send(Err(msg));
-            }
-            // Drop the refused pipelines (nothing references them).
-            self.gc_pipelines();
-            return;
-        }
-
-        if result.worst_band == Band::Orange {
-            log::warn!(
-                "probe: heavy ({:.1} ms predicted) — swapping into design, flagged",
-                result.worst_predicted_ms
-            );
-        }
-        for (key, hold) in &held {
-            self.clear_pipeline(hold, key);
-        }
-        self.record_verdicts(&result);
-        self.finish_design_apply(
-            pending.scene,
-            pending.raw,
-            &pending.target_label,
-            pending.actor,
-            pending.reply,
-            Some(report),
-            pending.started,
-        );
-    }
-
-    /// Queue every effect in the catalog that isn't cleared yet, so a click on
-    /// it swaps in the next frame instead of waiting on a compile and a probe.
-    fn warm_enqueue(&mut self) {
-        if !self.two_leg || self.effect_warm == EffectWarm::Off {
-            return;
-        }
-        self.warm.queue.clear();
-        self.warm.untested.clear();
-        self.warm.session = None;
-        let mut defs: Vec<_> = self.registry.user_effects().cloned().collect();
-        defs.sort_by(|a, b| a.name.cmp(&b.name));
-        let Some(gpu) = self.gpu.as_ref() else { return };
-        let mut queue = std::collections::VecDeque::new();
-        for def in defs {
-            let EffectKind::User { pipeline_key, wgsl, .. } = &def.kind else {
-                continue;
-            };
-            if gpu.pipeline_cache.contains_key(pipeline_key) {
-                continue;
-            }
-            match self.pessimistic_params(&def, &serde_json::Value::Null, None, &[0]) {
-                Ok(params) => queue.push_back(WarmItem {
-                    key: pipeline_key.clone(),
-                    label: def.name.clone(),
-                    wgsl: wgsl.clone(),
-                    params,
-                    memory: def.memory_shape,
-                }),
-                Err(e) => log::warn!("not preparing effect {:?}: {e:#}", def.name),
-            }
-        }
-        self.warm.queue = queue;
-        self.gc_pipelines();
-    }
-
-    /// One slice of warm-up, when no apply is in flight. Compiles run in the
-    /// background whatever the output is doing; test frames only run per
-    /// [`EffectWarm`].
-    fn step_warm(&mut self) {
-        if self.warm.compiling.is_none() {
-            let next = self.warm.queue.pop_front();
-            if let Some(item) = next {
-                self.precompiler().submit(&item.key, &item.wgsl);
-                self.warm.compiling = Some(item);
-            }
-        }
-        let may_test = match self.effect_warm {
-            EffectWarm::Off => false,
-            EffectWarm::WhileOutputOff => self.occluded,
-            EffectWarm::Always => true,
-        };
-        if !may_test {
-            return;
-        }
-        if self.warm.session.is_none() {
-            // Every test gets a fresh floor: this result is saved for good, so
-            // it must be measured against the machine's load right now.
-            let Some(gpu) = self.gpu.as_ref() else { return };
-            if !gpu.pipeline_cache.contains_key(PROBE_NULL_KEY) {
-                return;
-            }
-            let Some(item) = self.warm.untested.pop_front() else { return };
-            let spec = ProbeItemSpec {
-                cache_key: format!("{WARM_HOLD_PREFIX}{}", item.key),
-                key: item.key,
-                label: item.label,
-                layer_params: item.params,
-                thumbnail: false,
-                memory: item.memory,
-            };
-            self.warm.session = Some(ProbeSession::new(
-                gpu,
-                gpu.composite_width,
-                gpu.composite_height,
-                vec![spec],
-                true,
-                0.0,
-            ));
-        }
-        self.perf.note_probe_step();
-        let Some(gpu) = self.gpu.as_ref() else { return };
-        let session = self.warm.session.as_mut().expect("just set");
-        if !session.step(gpu, self.gpu_timer.as_mut(), probe::WARM_STEP_BUDGET) {
-            return;
-        }
-        let session = self.warm.session.take().expect("just stepped");
-        let held: Vec<(String, String)> = session
-            .probed()
-            .map(|(key, hold)| (key.to_string(), hold.to_string()))
-            .collect();
-        let result = session.finalize(self.probe_overhead_ms, &self.probe_thresholds);
-        if let Some(overhead) = result.measured_overhead_ms {
-            let quietest = self.probe_overhead_ms.map_or(overhead, |o| o.min(overhead));
-            self.probe_overhead_ms = Some(quietest);
-        }
-        self.note_prepare_costs(&result);
-        if result.worst_band == Band::Red {
-            // Stays uncleared: a click re-measures and refuses with the reason.
-            log::warn!("effect prepared but too heavy ({:.1} ms predicted)", result.worst_predicted_ms);
-            self.gc_pipelines();
-            return;
-        }
-        for (key, hold) in &held {
-            self.clear_pipeline(hold, key);
-        }
-        self.record_verdicts(&result);
-    }
-
-    /// shader-memory P2: what the probe measured of each `fn prepare` sizes that
-    /// shader's bake tiles (and refuses a too-heavy bake before its first tile).
-    fn note_prepare_costs(&self, result: &probe::SessionResult) {
-        let Some(gpu) = self.gpu.as_ref() else { return };
-        for v in &result.verdicts {
-            if let Some(ns) = v.prepare_ns_per_px {
-                gpu.bakes.note_cost(&v.key, ns);
-            }
-        }
-    }
-
-    /// Save a passed session's results, each shader's cost apart from the
-    /// floor it was measured against (see [`VerdictStore`]).
-    fn record_verdicts(&mut self, result: &probe::SessionResult) {
-        let Some(floor) = result.measured_overhead_ms.or(self.probe_overhead_ms) else {
-            return;
-        };
-        if let Some(store) = self.verdicts.as_mut() {
-            store.record(
-                floor,
-                // Catalog effects only: inline shaders change with every edit,
-                // so their rows would pile up and never be read again.
-                result
-                    .verdicts
-                    .iter()
-                    .filter(|v| v.key.starts_with("file:"))
-                    .map(|v| (v.key.clone(), (v.predicted_p95_ms - floor).max(0.0))),
-            );
-        }
-    }
-
-    /// A warm-up compile finished on the shadow device.
-    fn warm_compiled(&mut self, item: WarmItem, error: Option<String>) {
-        if let Some(msg) = error {
-            log::warn!("effect {:?} doesn't compile: {msg}", item.label);
-            return;
-        }
-        let known = self.passing_verdict(&item.key).is_some();
-        let cache_key = if known {
-            item.key.clone()
-        } else {
-            format!("{WARM_HOLD_PREFIX}{}", item.key)
-        };
-        if let Err(e) = self.compile_prepared(&cache_key, &item.key, &item.wgsl) {
-            log::warn!("effect {:?} doesn't compile: {e:#}", item.label);
-            return;
-        }
-        if !known {
-            self.warm.untested.push_back(item);
-        }
-    }
-
-    /// Build + swap a probe-cleared (or pipeline-neutral) scene into the
-    /// design leg. Live is untouched by construction. §5.10: records the
-    /// mutation in the change ring, mirrors agent-authored scenes to
-    /// `.wzrd/scene_agent_latest.json`, and stamps reply + hot_reload with
-    /// `{epoch, rev, actor}`.
-    #[allow(clippy::too_many_arguments)]
-    fn finish_design_apply(
-        &mut self,
-        scene: SceneFile,
-        raw: String,
-        target_label: &str,
-        actor: Actor,
-        reply: Option<crossbeam_channel::Sender<Result<serde_json::Value, String>>>,
-        probe_report: Option<ProbeReport>,
-        started: Instant,
-    ) {
-        let build = {
-            let Self {
-                gpu,
-                pack,
-                registry,
-                scene_path,
-                design,
-                clip_fade,
-                ..
-            } = self;
-            let gpu = gpu.as_mut().expect("apply_design_scene checked gpu");
-            // Same leg: clips the old design plan plays carry straight over
-            // — an edit never reopens, blanks or jumps them — and a clip it
-            // changes fades over the clip-fade master.
-            let carry = design.as_ref().and_then(|d| d.plan.as_ref()).map_or(Carry::Fresh, Carry::Replace);
-            let dir = scene_dir(scene_path);
-            PassPlan::build(gpu, pack, &scene, registry, dir, carry).map(|mut plan| {
-                if let Some(prev) = design.as_mut().and_then(|d| d.plan.as_mut()) {
-                    plan.begin_clip_fades(gpu, pack, registry, dir, prev, clip_fade.spec());
-                }
-                plan
-            })
-        };
-        match build {
-            Ok(plan) => {
-                log::info!(
-                    "design plan built ({} layer passes)",
-                    plan.layer_passes.len()
-                );
-                let warnings = plan.warnings.clone();
-                for w in &warnings {
-                    log::warn!("{w}");
-                }
-                let n_layers = scene.layers.len();
-                let design = self.design.as_mut().expect("two-leg checked");
-                design.scene = scene;
-                design.plan = Some(plan);
-                design.raw = raw.clone();
-                design.autosave_dirty_at = Some(Instant::now());
-                // The design leg's clock follows the design scene's tempo
-                // (§5.6 full-control-switch: live tempo is untouched until
-                // promote).
-                self.design_transport
-                    .set_bpm(design.scene.transport.bpm);
-                self.scene_state.set(raw.clone());
-                self.gc_pipelines();
-
-                // §5.10 change ring — method→facet is static: effect-target
-                // applies land as `effects`, everything else as `layers`.
-                let facet = if target_label.starts_with("effect") {
-                    "effects"
-                } else {
-                    "layers"
-                };
-                let summary = format!("{target_label} applied ({n_layers} layers)");
-                let rev = self
-                    .changes
-                    .record(&self.bus, actor.as_str(), facet, summary);
-
-                // §5.10 persistence — the agent never decides when to save:
-                // every successful agent-actor design apply mirrors to
-                // `.wzrd/scene_agent_latest.json`; promotion to scene.json
-                // stays a manual operator act.
-                if actor == Actor::Agent {
-                    if let Err(e) = write_agent_mirror(&self.scene_path, &raw) {
-                        log::warn!("agent scene mirror write failed: {e:#}");
-                    }
-                }
-
-                let probe_json = probe_report
-                    .as_ref()
-                    .map(|p| serde_json::to_value(p).expect("probe report"));
-                self.emit_hot(
-                    target_label,
-                    true,
-                    started.elapsed().as_secs_f32() * 1000.0,
-                    (!warnings.is_empty()).then(|| warnings.join("; ")),
-                    probe_report,
-                    actor,
-                );
-                if let Some(r) = reply {
-                    let mut body = serde_json::json!({
-                        "ok": true,
-                        "leg": "design",
-                        "probe": probe_json,
-                        "epoch": self.changes.epoch(),
-                        "rev": rev,
-                    });
-                    // C5 — a clip that failed to open doesn't fail the apply
-                    // (that layer draws nothing); the caller still hears.
-                    if !warnings.is_empty() {
-                        body["warnings"] = serde_json::json!(warnings);
-                    }
-                    let _ = r.send(Ok(body));
-                }
-            }
-            Err(e) => {
-                let msg = format!("{e:#}");
-                log::error!("rejecting design update ({target_label}): {msg}");
-                self.gc_pipelines();
-                self.emit_hot(
-                    target_label,
-                    false,
-                    started.elapsed().as_secs_f32() * 1000.0,
-                    Some(msg.clone()),
-                    probe_report,
-                    actor,
-                );
-                if let Some(r) = reply {
-                    let _ = r.send(Err(msg));
-                }
-            }
-        }
-    }
-
     /// shader-memory P0: an upserted body's parse, for the rescan that loads it.
     pub fn prime_effect_source(&mut self, wgsl: std::sync::Arc<crate::gpu::EffectSource>) {
         self.registry.prime(wgsl);
@@ -2029,11 +1020,7 @@ impl Core {
         let changed = self.registry.rescan_disk();
         log::info!("effect {name:?} upserted via RPC ({} pipeline(s) new)", changed.len());
         if self.two_leg {
-            let raw = self
-                .design
-                .as_ref()
-                .map(|d| d.raw.clone())
-                .or_else(|| self.scene_state.get());
+            let raw = self.design_raw();
             match raw {
                 Some(raw) => {
                     self.apply_design_scene(raw, &format!("effect:{name}"), actor, Some(reply))
@@ -2147,9 +1134,7 @@ impl Core {
         let (jpeg, w, h) = crate::probe::read_jpeg(gpu, &texture, rect, width.unwrap_or(320).clamp(32, 1024))
             .context("thumbnail readback failed")?;
         let path = dir.join("preview.jpg");
-        let tmp = dir.join("preview.jpg.tmp");
-        std::fs::write(&tmp, &jpeg)?;
-        std::fs::rename(&tmp, &path)?;
+        session::write_atomic(&path, &jpeg)?;
         Ok(serde_json::json!({
             "ok": true,
             "effect": name,
@@ -2179,7 +1164,7 @@ impl Core {
         if let Some(delta) = &groups {
             let design = self.design.as_ref().map(|d| d.raw.clone());
             let live = self.live_scene_state.get();
-            for (gid, _) in delta.iter().filter(|(_, m)| m.as_ref().map_or(true, |m| m.is_empty())) {
+            for (gid, _) in delta.iter().filter(|(_, m)| m.as_ref().is_none_or(|m| m.is_empty())) {
                 let users: Vec<String> = [design.as_deref(), live.as_deref()]
                     .into_iter()
                     .flatten()
@@ -2435,570 +1420,6 @@ impl Core {
         }
     }
 
-    // ---------- §5.6 promote / pull / preview source ----------
-
-    /// Current **live** transport bar time (4 beats/bar, matching
-    /// `FrameContext`) — promote quantizes to the crowd's musical time.
-    fn bar_time(&self) -> f32 {
-        (self.transport.beats() / 4.0) as f32
-    }
-
-    /// `promote {fade_ms, quantize}` — crossfade the projector to the design
-    /// composite, then adopt design's plan into the live slot (pointer swap
-    /// on ramp completion; design rebuilds in the background).
-    pub fn cmd_promote(&mut self, fade_ms: f32, quantize: Quantize) -> Result<serde_json::Value, String> {
-        if !self.two_leg {
-            return Err("promote requires two-deck mode (engine started with a control surface)".into());
-        }
-        if self.design.as_ref().and_then(|d| d.plan.as_ref()).is_none() {
-            return Err("design leg has no built plan to promote".into());
-        }
-        if matches!(self.promote, PromotePhase::Ramping { .. }) {
-            return Err("a promote fade is already ramping — wait for it to complete".into());
-        }
-        // A pending (bar-quantized) promote is *replaced* by a newer one.
-        let state = match quantize {
-            Quantize::Now => {
-                self.promote = PromotePhase::Ramping {
-                    start: Instant::now(),
-                    fade_ms,
-                    gated: true,
-                };
-                "ramping"
-            }
-            Quantize::Bar => {
-                self.promote = PromotePhase::Pending {
-                    fade_ms,
-                    armed_bar: self.bar_time().floor().max(0.0) as u64,
-                };
-                "pending"
-            }
-        };
-        log::info!(
-            "promote accepted: fade {} ms, quantize {:?} → {state}",
-            fade_ms,
-            quantize
-        );
-        self.emit_deck();
-        Ok(serde_json::json!({ "ok": true, "state": state, "fade_ms": fade_ms }))
-    }
-
-    /// `pull` — hard-copy live's scene back into design (the explicit
-    /// reverse). Cancels a pending promote and any in-flight probe apply
-    /// (pull is the newest operator intent).
-    pub fn cmd_pull(&mut self, actor: Actor) -> Result<serde_json::Value, String> {
-        if !self.two_leg {
-            return Err("pull requires two-deck mode".into());
-        }
-        if matches!(self.promote, PromotePhase::Ramping { .. }) {
-            return Err("a promote fade is ramping — wait for it to complete".into());
-        }
-        self.promote = PromotePhase::Idle;
-        if let Some(old) = self.pending_apply.take() {
-            if let Some(r) = old.reply {
-                let _ = r.send(Err("superseded by pull".into()));
-            }
-        }
-        let raw = self
-            .live_scene_state
-            .get()
-            .ok_or_else(|| "no live scene state".to_string())?;
-        let live_scene = self.scene.clone();
-        let plan = {
-            let Self {
-                gpu,
-                pack,
-                registry,
-                scene_path,
-                plan: live,
-                ..
-            } = self;
-            let gpu = gpu.as_mut().ok_or_else(|| "engine not ready".to_string())?;
-            let carry = live.as_ref().map_or(Carry::Fresh, Carry::Mirror);
-            PassPlan::build(gpu, pack, &live_scene, registry, scene_dir(scene_path), carry)
-                .map_err(|e| format!("{e:#}"))?
-        };
-        let design = self
-            .design
-            .as_mut()
-            .ok_or_else(|| "design leg missing".to_string())?;
-        design.scene = live_scene;
-        design.plan = Some(plan);
-        design.raw = raw.clone();
-        design.autosave_dirty_at = Some(Instant::now());
-        self.scene_state.set(raw);
-        // §5.6 full-control-switch: pull copies the whole live control
-        // state back too — design becomes an exact replica of the show.
-        self.design_masters.copy_from(&self.masters);
-        self.design_sliders.copy_from(&self.sliders);
-        self.design_overrides.copy_from(&self.overrides);
-        self.design_transport.sync_from(&self.transport);
-        self.bus.emit_masters(MastersState {
-            live: self.masters.snapshot(),
-            design: self.design_masters.snapshot(),
-            crossfade: self.crossfade.seconds(),
-            clip_fade: self.clip_fade.seconds(),
-            clip_fade_mode: self.clip_fade.mode(),
-        });
-        self.gc_pipelines();
-        let rev = self.changes.record(
-            &self.bus,
-            actor.as_str(),
-            "layers",
-            "pull: design reset to the live scene",
-        );
-        log::info!("pull: design leg reset to the live scene (content + controls)");
-        self.emit_deck();
-        Ok(serde_json::json!({ "ok": true, "epoch": self.changes.epoch(), "rev": rev }))
-    }
-
-    /// `transport.set {bpm?, resync?, leg?}` — live tempo + downbeat. Tempo
-    /// changes keep the beat grid continuous; `resync` puts a bar line at
-    /// "now". `leg: None` hits both legs (the default — one room, one tempo),
-    /// so a later promote doesn't snap the crowd's grid to a stale design
-    /// clock. Not persisted: scene.json's `transport.bpm` stays the truth a
-    /// cold boot reads, so the UI also writes the tapped tempo there.
-    ///
-    /// `sync` snaps the design clock onto live's (tempo + position). With
-    /// both legs on the same speed master their clocks then stay identical,
-    /// so a promote's clock adoption no longer jumps the wall's bar grid.
-    /// `live.setParam`: rewire one scalar on the wall (the Live room's modulation
-    /// editor). Unlike a pin this changes what the live scene *is*, so it shows in
-    /// `scene.getState {leg: live}` and a PULL carries it; unlike `scene.load` it
-    /// rebuilds nothing, so clips, picks and the frame rate don't notice.
-    pub fn cmd_live_set_param(
-        &mut self,
-        layer: &str,
-        param: &str,
-        value: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        if !self.two_leg {
-            return Err("live.setParam requires two-deck mode".into());
-        }
-        let scalar = crate::drivers::ScalarValue::parse(&value).map_err(|e| format!("{e:#}"))?;
-        let raw = self.live_scene_state.get().ok_or("no live scene state")?;
-        let mut doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        let key = if doc.get("layers").is_some() { "layers" } else { "bindings" };
-        let is_it = |b: &serde_json::Value| b.get("id").and_then(|i| i.as_str()) == Some(layer);
-        let entry = doc
-            .get_mut(key)
-            .and_then(|l| l.as_array_mut())
-            .and_then(|l| {
-                l.iter_mut().find_map(|b| {
-                    if is_it(b) {
-                        return Some(b);
-                    }
-                    b.get_mut("stages")?.as_array_mut()?.iter_mut().find(|s| is_it(s))
-                })
-            })
-            .ok_or_else(|| format!("no layer {layer:?} on the wall"))?;
-        let plan = self.plan.as_mut().ok_or("no live plan")?;
-        let mut warnings = Vec::new();
-        if !plan.set_scalar(layer, param, &scalar, &self.pack, &mut warnings) {
-            return Err(format!("layer {layer:?} has no scalar param {param:?}"));
-        }
-        set_param(entry, param, &value);
-        let spec_params = self.scene.layers.iter_mut().find_map(|b| {
-            if b.id == layer {
-                return Some(&mut b.params);
-            }
-            b.stages.iter_mut().find(|s| s.id == layer).map(|s| &mut s.params)
-        });
-        if let Some(spec) = spec_params {
-            if spec.is_null() {
-                *spec = serde_json::json!({});
-            }
-            if let Some(params) = spec.as_object_mut() {
-                params.insert(param.to_string(), value);
-            }
-        }
-        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-        self.live_scene_state.set(text);
-        Ok(serde_json::json!({ "ok": true, "warnings": warnings }))
-    }
-
-    /// `live.load {json}` — the Live room's scene edit (a clip click, a stop):
-    /// rebuild the **live** plan from this scene now, no TAKE. Same carry as a
-    /// design edit (clips it keeps don't blink, a changed clip fades over the
-    /// clip-fade master). Never compiles: a shader the cache hasn't cleared is
-    /// refused with `needs_probe`, and the caller puts the same edit through the
-    /// design leg's probe first, then retries. The wall's tempo is kept (the
-    /// caller's copy of the live scene can trail a TAP). No MCP verb: the agent
-    /// never touches live.
-    pub fn cmd_live_load(&mut self, raw: String) -> Result<serde_json::Value, String> {
-        if !self.two_leg {
-            return Err("live.load requires two-deck mode".into());
-        }
-        if matches!(self.promote, PromotePhase::Ramping { .. }) {
-            return Err("a TAKE fade is ramping — wait for it to complete".into());
-        }
-        let scene = SceneFile::parse(&raw).map_err(|e| format!("{e:#}"))?;
-        let new = self.analyze_new_pipelines(&scene).map_err(|e| format!("{e:#}"))?;
-        if !new.is_empty() {
-            let names: Vec<&str> = new.iter().map(|n| n.label.as_str()).collect();
-            return Err(format!("needs_probe: {} hasn't been tested yet", names.join(", ")));
-        }
-        let bpm = self.transport.bpm();
-        let old = std::mem::replace(&mut self.scene, scene);
-        if let Err(e) = self.rebuild_plan() {
-            self.scene = old;
-            self.transport.set_bpm(bpm);
-            return Err(format!("{e:#}"));
-        }
-        self.transport.set_bpm(bpm);
-        self.scene.transport.bpm = bpm;
-        self.live_scene_state.set(raw);
-        Ok(serde_json::json!({ "ok": true, "warnings": self.plan.as_ref().map(|p| p.warnings.clone()).unwrap_or_default() }))
-    }
-
-    /// `layer.clearMemory` (shader-memory M1c) — the layer's memory on one leg (`None`
-    /// = live) goes to 0 the next frame it draws, and regrows; its slots too (K12). Runtime only: no scene
-    /// write, no rev. An error when the layer keeps no memory there.
-    pub fn cmd_clear_memory(&mut self, leg: Option<Leg>, layer: &str) -> Result<serde_json::Value, String> {
-        let plan = match leg {
-            Some(Leg::Design) => self
-                .design
-                .as_mut()
-                .ok_or("no design leg on a single-leg (headless) run")?
-                .plan
-                .as_mut(),
-            _ => self.plan.as_mut(),
-        }
-        .ok_or("no plan on that leg")?;
-        if !plan.clear_memory(layer) {
-            return Err(format!("layer {layer:?} keeps no memory on that leg (its effect defines neither `fn update` nor `fn tick`)"));
-        }
-        Ok(serde_json::json!({
-            "ok": true,
-            "layer": layer,
-            "leg": match leg { Some(Leg::Design) => "design", _ => "live" },
-        }))
-    }
-
-    /// `clip.transport` — pause / resume / seek one layer's clip on one leg
-    /// (`None` = live; a single-leg run has only live), and report where it is.
-    /// Runtime only, like a pin: never written into the scene.
-    pub fn cmd_clip_transport(
-        &mut self,
-        leg: Option<Leg>,
-        layer: &str,
-        pause: Option<bool>,
-        seek_sec: Option<f64>,
-    ) -> Result<serde_json::Value, String> {
-        let plan = match leg {
-            Some(Leg::Design) => self
-                .design
-                .as_mut()
-                .ok_or("no design leg on a single-leg (headless) run")?
-                .plan
-                .as_mut(),
-            _ => self.plan.as_mut(),
-        }
-        .ok_or("no plan on that leg")?;
-        let t = plan
-            .clip_transport(layer, pause, seek_sec)
-            .ok_or_else(|| format!("layer {layer:?} plays no clip on that leg"))?;
-        let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
-        Ok(serde_json::json!({
-            "ok": true,
-            "position_s": r3(t.position_sec),
-            "duration_s": r3(t.duration_sec),
-            "fps": r3(t.fps),
-            "frames": t.frames,
-            "rate": t.rate,
-            "paused": t.paused,
-            "in": t.window.start,
-            "out": t.window.end,
-            "bounce": t.window.bounce,
-        }))
-    }
-
-    pub fn cmd_transport(
-        &mut self,
-        bpm: Option<f32>,
-        resync: bool,
-        sync: bool,
-        leg: Option<Leg>,
-    ) -> Result<serde_json::Value, String> {
-        if let Some(b) = bpm {
-            if !b.is_finite() || !(20.0..=400.0).contains(&b) {
-                return Err(format!("bpm must be within 20..400, got {b}"));
-            }
-        }
-        let live = leg != Some(Leg::Design);
-        let design = leg != Some(Leg::Live) && self.two_leg;
-        for (on, t) in [(live, &mut self.transport), (design, &mut self.design_transport)] {
-            if !on {
-                continue;
-            }
-            if let Some(b) = bpm {
-                t.set_bpm(b);
-            }
-            if resync {
-                t.resync();
-            }
-        }
-        if sync && self.two_leg {
-            self.design_transport.sync_from(&self.transport);
-        }
-        Ok(serde_json::json!({
-            "ok": true,
-            "live": { "bpm": self.transport.bpm(), "beats": self.transport.beats() },
-            "design": { "bpm": self.design_transport.bpm(), "beats": self.design_transport.beats() },
-        }))
-    }
-
-    /// `preview.setSource` — flip which composite the native preview blits.
-    pub fn cmd_preview_source(&mut self, source: Leg) -> Result<serde_json::Value, String> {
-        if !self.two_leg && source == Leg::Design {
-            return Err("no design leg on a single-leg (headless) run".into());
-        }
-        self.preview_source = source;
-        self.emit_deck();
-        Ok(serde_json::json!({
-            "ok": true,
-            "source": match source { Leg::Live => "live", Leg::Design => "design" },
-        }))
-    }
-
-    /// Advance the promote state machine (once per frame, after the
-    /// transport steps). Bar-quantized fades start when the bar index
-    /// crosses the armed boundary; ramp completion runs the pointer swap.
-    fn update_promote(&mut self) {
-        match self.promote {
-            PromotePhase::Idle => {}
-            PromotePhase::Pending { fade_ms, armed_bar } => {
-                let bar = self.bar_time().floor().max(0.0) as u64;
-                if bar != armed_bar {
-                    log::info!("promote: bar boundary reached — fade starting ({fade_ms} ms)");
-                    self.promote = PromotePhase::Ramping {
-                        start: Instant::now(),
-                        fade_ms,
-                        gated: true,
-                    };
-                    self.mix = 0.0;
-                    self.emit_deck();
-                }
-            }
-            PromotePhase::Ramping {
-                start,
-                fade_ms,
-                gated,
-            } => {
-                // Clip gate: a design leg that sat unrendered holds stale
-                // clip frames (or none bound yet). Hold the fade at 0 for
-                // the frame or two its decoders need, so neither a cut nor
-                // a fade ever puts an old or blank clip frame on the
-                // projector.
-                let start = if gated {
-                    let ready = self
-                        .design
-                        .as_ref()
-                        .and_then(|d| d.plan.as_ref())
-                        .is_none_or(PassPlan::clips_ready);
-                    if !ready && start.elapsed() < PROMOTE_CLIP_GATE {
-                        return;
-                    }
-                    if !ready {
-                        log::warn!(
-                            "promote: design clips not caught up after {} ms — taking anyway",
-                            PROMOTE_CLIP_GATE.as_millis()
-                        );
-                    }
-                    // shader-memory K10: the plan going live starts from live's memories
-                    // (0 for a new layer or effect), now, so the fade already shows them.
-                    if let (Some(gpu), Some(live), Some(design)) =
-                        (self.gpu.as_ref(), self.plan.as_ref(), self.design.as_mut().and_then(|d| d.plan.as_mut()))
-                    {
-                        design.seed_memory_from(gpu, live);
-                    }
-                    let now = Instant::now();
-                    self.promote = PromotePhase::Ramping {
-                        start: now,
-                        fade_ms,
-                        gated: false,
-                    };
-                    now
-                } else {
-                    start
-                };
-                self.mix = if fade_ms <= 0.0 {
-                    1.0
-                } else {
-                    (start.elapsed().as_secs_f32() * 1000.0 / fade_ms).min(1.0)
-                };
-                if self.mix >= 1.0 {
-                    self.complete_promote();
-                }
-            }
-        }
-    }
-
-    /// Ramp completion: live adopts design's already-built plan (zero
-    /// rebuild, zero hitch on the projector leg — safe because picks are
-    /// stateless and pipelines cache-hit), then design rebuilds from the
-    /// same scene JSON on the leg nobody is projecting. Promote is
-    /// semantically a **copy**: design keeps its content, so "promote, push
-    /// further, promote again" needs no manual pull between rounds.
-    fn complete_promote(&mut self) {
-        let Some(design) = self.design.as_mut() else {
-            self.promote = PromotePhase::Idle;
-            self.mix = 0.0;
-            return;
-        };
-        let Some(design_plan) = design.plan.take() else {
-            log::error!("promote completion with no design plan — aborting");
-            self.promote = PromotePhase::Idle;
-            self.mix = 0.0;
-            self.emit_deck();
-            return;
-        };
-        // Pointer swap: the projector leg adopts the built plan.
-        self.plan = Some(design_plan);
-        self.scene = design.scene.clone();
-        let raw = design.raw.clone();
-        self.live_scene_state.set(raw);
-        // §5.6 full-control-switch: live adopts design's *entire* control
-        // state — masters (incl. speed), knobs, overrides, and the design
-        // clock itself — so the promoted content continues exactly as it
-        // looked in the design preview. Design keeps its copies (promote is
-        // a copy, not an exchange).
-        self.masters.copy_from(&self.design_masters);
-        self.sliders.copy_from(&self.design_sliders);
-        self.overrides.copy_from(&self.design_overrides);
-        self.transport.sync_from(&self.design_transport);
-        session::touch(&self.session_dirty);
-        self.bus.emit_masters(MastersState {
-            live: self.masters.snapshot(),
-            design: self.design_masters.snapshot(),
-            crossfade: self.crossfade.seconds(),
-            clip_fade: self.clip_fade.seconds(),
-            clip_fade_mode: self.clip_fade.mode(),
-        });
-        // Both composites hold identical content at this instant (the fade
-        // just finished at mix=1), so snapping mix back to 0 is invisible.
-        self.mix = 0.0;
-        self.promote = PromotePhase::Idle;
-
-        // Rebuild design's plan from the same scene in the "background" —
-        // pipelines cache-hit, so this is buffer/bind-group creation only.
-        let rebuilt = {
-            let Self {
-                gpu,
-                pack,
-                registry,
-                design,
-                scene_path,
-                plan: live,
-                ..
-            } = self;
-            let design = design.as_mut().expect("checked above");
-            // Design reopens its own streams (never shared across legs) at
-            // the playheads live just adopted, so the next TAKE is seamless.
-            let carry = live.as_ref().map_or(Carry::Fresh, Carry::Mirror);
-            gpu.as_mut().and_then(
-                |g| match PassPlan::build(g, pack, &design.scene, registry, scene_dir(scene_path), carry) {
-                    Ok(p) => Some(p),
-                    Err(e) => {
-                        log::error!("design rebuild after promote failed: {e:#}");
-                        None
-                    }
-                },
-            )
-        };
-        if let Some(d) = self.design.as_mut() {
-            d.plan = rebuilt;
-        }
-        self.gc_pipelines();
-        log::info!("promote complete — design content is now live");
-        self.emit_deck();
-    }
-
-    /// §5.6 — is anything consuming the design composite this frame? Both
-    /// legs tick every frame (cheap; keeps transport/pick state coherent),
-    /// but design's render passes only run on demand: every frame while the
-    /// native preview shows DESIGN or a promote is pending/ramping (both
-    /// composites must be current while the final pass lerps); and on
-    /// `jpeg_wants` frames only when the JPEG `preview` stream (~15 Hz) is
-    /// the sole consumer — rendering it every frame for a thumbnail sampled
-    /// every ~66 ms was most of a design-leg GPU frame wasted.
-    fn design_demand(&self, jpeg_subscribed: bool) -> bool {
-        if !self.two_leg {
-            return false;
-        }
-        let Some(plan) = self.design.as_ref().and_then(|d| d.plan.as_ref()) else {
-            return false;
-        };
-        matches!(
-            self.promote,
-            PromotePhase::Pending { .. } | PromotePhase::Ramping { .. }
-        ) || (self.preview_visible
-            && !self.preview_params.program
-            && !self.preview_params.file
-            && self.preview_leg() == Leg::Design
-            // Only the preview consumes it, so it renders at the preview's
-            // rate; a clip leg stays per-frame for its decoders' prefetch.
-            && (self.preview_due || plan.draws_clips()))
-            || self.jpeg_wants(jpeg_subscribed, plan)
-    }
-
-    /// Occluded path only — is anything consuming the **live** composite?
-    /// While the projector window is buried nothing presents it, so it
-    /// renders only for the native preview (LIVE, or the program view,
-    /// which samples it through the final pass) or the single-leg JPEG
-    /// stream (headless samples live). The first visible `redraw`
-    /// re-renders it from scratch, so skipping leaves nothing stale behind.
-    fn live_demand_occluded(&self, jpeg_subscribed: bool) -> bool {
-        (self.preview_visible
-            && !self.preview_params.file
-            && (self.preview_params.program || self.preview_leg() == Leg::Live))
-            || (!self.two_leg
-                && self.plan.as_ref().is_some_and(|p| self.jpeg_wants(jpeg_subscribed, p)))
-    }
-
-    /// Does the JPEG `preview` stream need `plan` (the leg it samples)
-    /// rendered this frame? Only on capture frames (subscriber, interval up,
-    /// nothing in flight) — except a plan drawing clips renders every frame
-    /// while subscribed, since its decoders need a per-frame playhead.
-    fn jpeg_wants(&self, subscribed: bool, plan: &PassPlan) -> bool {
-        subscribed && (plan.draws_clips() || self.preview.capture_due())
-    }
-
-    /// The leg the native preview samples when it isn't the program view:
-    /// the slot's explicit source (Prepare pins design), else the deck
-    /// toggle. Always live on a single-leg run.
-    fn preview_leg(&self) -> Leg {
-        if !self.two_leg {
-            return Leg::Live;
-        }
-        self.preview_params
-            .source
-            .map(Leg::from)
-            .unwrap_or(self.preview_source)
-    }
-
-    fn emit_deck(&self) {
-        let (state, fade_ms) = match self.promote {
-            PromotePhase::Idle => ("idle", None),
-            PromotePhase::Pending { fade_ms, .. } => ("pending", Some(fade_ms)),
-            PromotePhase::Ramping { fade_ms, .. } => ("ramping", Some(fade_ms)),
-        };
-        self.bus.emit_deck(DeckSnapshot {
-            promote: state.into(),
-            mix: self.mix,
-            fade_ms,
-            quantize: match self.promote {
-                PromotePhase::Pending { .. } => Some("bar".into()),
-                _ => None,
-            },
-            preview_source: match self.preview_source {
-                Leg::Live => "live".into(),
-                Leg::Design => "design".into(),
-            },
-            two_leg: self.two_leg,
-        });
-    }
-
     pub fn scene(&self) -> &SceneFile {
         &self.scene
     }
@@ -3057,362 +1478,15 @@ impl Core {
         }
     }
 
-    /// App-collapse Step 3 — attach the native operator-preview surface.
-    /// Call after `init_gpu`; `target` is any rwh-0.6 window handle.
-    pub fn attach_preview_surface(
-        &mut self,
-        target: impl Into<wgpu::SurfaceTarget<'static>>,
-        width: u32,
-        height: u32,
-    ) -> Result<()> {
-        let gpu = self
-            .gpu
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("attach_preview_surface before init_gpu"))?;
-        gpu.attach_preview(target, width, height)?;
-        self.last_preview_uniforms = None;
-        self.load_preview_photos();
-        Ok(())
-    }
-
-    /// The surface photos only ever feed the preview, so they load on attach,
-    /// not on headless runs. Missing or unreadable → the 1×1 black default,
-    /// i.e. photo weight is moot.
-    fn load_preview_photos(&mut self) {
-        let calibration = crate::wall_model::Calibration::load_for_show(scene_dir(&self.scene_path)).unwrap_or_else(|e| {
-            log::warn!("wall model: {e:#}; using the default dials");
-            Default::default()
-        });
-        let Some(gpu) = self.gpu.as_mut() else { return };
-        gpu.set_wall_calibration(&calibration);
-        if let Some(rel) = self.pack.manifest.surface.as_deref() {
-            let path = self.pack.pack_dir.join(rel);
-            match image::open(&path) {
-                Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    gpu.set_surface_photo(rgba.as_raw(), rgba.width(), rgba.height(), &self.pack.coverage);
-                    log::info!(
-                        "preview surface photo loaded ({}x{})",
-                        rgba.width(),
-                        rgba.height()
-                    );
-                }
-                Err(e) => log::warn!("surface photo {} unreadable: {e}", path.display()),
-            }
-        }
-        if let Some(rel) = self.pack.manifest.surface_lit.as_deref() {
-            let path = self.pack.pack_dir.join(rel);
-            match image::open(&path) {
-                Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
-                    let reflectance = wall_reflectance(&self.pack, &calibration, rgba.as_raw(), w, h);
-                    gpu.set_surface_photo_lit(rgba.as_raw(), reflectance.as_deref().unwrap_or(rgba.as_raw()), w, h, &self.pack.coverage);
-                }
-                Err(e) => log::warn!("lit surface photo {} unreadable: {e}", path.display()),
-            }
-        }
-        gpu.set_preview_lit(self.preview_params.surface_lit);
-    }
-
     /// The composite's pixel size (the pack's atlas) — what a preview
     /// drawable never needs to exceed.
     pub fn composite_size(&self) -> (u32, u32) {
         (self.pack.atlas_width, self.pack.atlas_height)
     }
 
-    pub fn resize_preview_surface(&mut self, width: u32, height: u32) {
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.resize_preview(width, height);
-        }
-    }
-
-    /// Cap the native preview's rate (`0` = every frame). Also paces a design
-    /// leg only the preview consumes.
-    pub fn set_preview_max_hz(&mut self, hz: u32) {
-        self.preview_gate.set_hz(hz);
-    }
-
     /// Composites rendered so far, `(live, design)`.
     pub fn composites_rendered(&self) -> (u64, u64) {
         (self.composites_live, self.composites_design)
-    }
-
-    /// Host-reported: present the preview surface each frame while true.
-    /// The host owns the §3.1 responsibility — set false whenever the
-    /// preview window is hidden or occluded.
-    pub fn set_preview_visible(&mut self, visible: bool) {
-        // Another room's slot (a leg / program view) actually showing
-        // releases the Studio file and its decode thread, even if the
-        // webview never sent `preview.file null`. Only a *visible* slot
-        // counts: a hidden non-file config also arrives transiently (a
-        // React remount, a page reload), on a different channel than
-        // `preview.file`, and must not close a file that is about to show.
-        if visible && !self.preview_params.file && self.file_preview.take().is_some() {
-            log::info!("file preview closed (a leg view took the slot)");
-        }
-        if self.preview_visible != visible {
-            log::info!(
-                "native preview {}",
-                if visible { "presenting" } else { "paused (slot hidden or window occluded)" }
-            );
-        }
-        self.preview_visible = visible;
-    }
-
-    /// Host-set preview view parameters (D3) — which composite, program
-    /// view, dim, photo/light weights. Takes effect next frame.
-    pub fn set_preview_params(&mut self, params: PreviewParams) {
-        self.preview_params = params;
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.set_preview_lit(params.surface_lit);
-        }
-    }
-
-    /// §2.10 bench: a windowless preview target, so a scenario can hold a
-    /// slot visible (e.g. the Studio file preview) and pay its real cost.
-    pub fn attach_preview_offscreen(&mut self, width: u32, height: u32) -> Result<()> {
-        let gpu = self
-            .gpu
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("attach_preview_offscreen before init_gpu"))?;
-        gpu.attach_preview_offscreen(width, height);
-        self.last_preview_uniforms = None;
-        self.last_file_uniforms = None;
-        self.load_preview_photos();
-        Ok(())
-    }
-
-    /// `preview.file {path | null}` (studio plan P1): open one HAP clip (or
-    /// a PNG/JPEG still) outside any scene for the Studio monitor, or close
-    /// it. Relative paths resolve against the scene dir. Shown only while
-    /// the slot's `PreviewParams::file` is set; never touches a leg.
-    pub fn cmd_preview_file(&mut self, path: Option<String>) -> Result<serde_json::Value, String> {
-        let Some(raw) = path else {
-            if let Some(old) = self.file_preview.take() {
-                log::info!("file preview closed ({})", old.path.display());
-            }
-            return Ok(serde_json::json!({ "path": null }));
-        };
-        let gpu = self.gpu.as_ref().ok_or("no GPU context")?;
-        let path = scene_dir(&self.scene_path).join(&raw);
-        // Drop the previous stream first: its thread ends on disconnect.
-        self.file_preview = None;
-        let started = Instant::now();
-        let source = ImageSource::open(gpu, &path, 0.0, crate::video::ClipWindow::FULL).map_err(|e| format!("{e:#}"))?;
-        let bind_group = gpu
-            .file_preview_bind_group(source.view())
-            .ok_or("no native preview attached")?;
-        let (w, h) = source.size();
-        let mut reply = serde_json::json!({
-            "path": path.to_string_lossy(),
-            "kind": if source.is_clip() { "clip" } else { "still" },
-            "width": w,
-            "height": h,
-            "open_ms": (started.elapsed().as_secs_f64() * 1e4).round() / 10.0,
-        });
-        if let Some((fps, frames, duration)) = source.clip_timing() {
-            reply["fps"] = serde_json::json!((fps * 1000.0).round() / 1000.0);
-            reply["frames"] = serde_json::json!(frames);
-            reply["duration_s"] = serde_json::json!((duration * 1000.0).round() / 1000.0);
-        }
-        log::info!("file preview opened: {} ({w}x{h})", path.display());
-        self.last_file_uniforms = None;
-        self.file_preview = Some(FilePreview {
-            path,
-            source,
-            bind_group,
-            opened: Instant::now(),
-        });
-        Ok(reply)
-    }
-
-    /// The file preview's contain-fit uniform for the current drawable.
-    fn file_uniforms(&self) -> FilePreviewUniforms {
-        let target = self.gpu.as_ref().and_then(|g| g.preview_size()).unwrap_or((1, 1));
-        match &self.file_preview {
-            Some(f) => FilePreviewUniforms::contain(f.source.size(), target, f.source.encoding()),
-            None => FilePreviewUniforms::empty(),
-        }
-    }
-
-    /// Studio file preview present (P1): upload the playhead frame, blit.
-    fn present_file_preview(&mut self) {
-        let uniforms = self.file_uniforms();
-        let write = (self.last_file_uniforms.map(|u| bytemuck::bytes_of(&u).to_vec())
-            != Some(bytemuck::bytes_of(&uniforms).to_vec()))
-        .then_some(uniforms);
-        self.last_file_uniforms = Some(uniforms);
-        let ts = self.gpu_timer.as_mut().and_then(|t| t.writes(GpuPass::Preview));
-        let Some(gpu) = self.gpu.as_ref() else { return };
-        let (file, playhead) = match self.file_preview.as_mut() {
-            Some(f) => (
-                Some((&mut f.source, &f.bind_group)),
-                f.opened.elapsed().as_secs_f64(),
-            ),
-            None => (None, 0.0),
-        };
-        match gpu.render_preview_file(file, playhead, write, ts) {
-            Ok(true) => {
-                if let Some(f) = self.file_preview.as_mut() {
-                    f.source.after_submit();
-                }
-            }
-            Ok(false) => {}
-            Err(e) => log::warn!("file preview present failed: {e:?}"),
-        }
-    }
-
-    pub fn preview_params(&self) -> PreviewParams {
-        self.preview_params
-    }
-
-    /// Blit + present the preview if attached and visible. Errors degrade
-    /// to a log line — the preview must never take the projector down.
-    /// What it shows comes from the host's `PreviewParams` (D3): the program
-    /// view runs the projector's exact uniforms (mix, live masters, warp,
-    /// test pattern); otherwise one leg with that leg's own brightness /
-    /// saturation masters (DESIGN was un-mastered until 2026-10-25 — the
-    /// Master/Sat faders then did nothing visible while authoring) — then
-    /// dim / photo / light weights.
-    fn present_preview(&mut self) {
-        if !self.preview_due {
-            return;
-        }
-        if self.preview_params.file {
-            self.present_file_preview();
-            return;
-        }
-        let (input, uniforms) = self.preview_uniforms();
-        if let Some(gpu) = self.gpu.as_mut().filter(|g| g.photo_blend_needs_bake()) {
-            gpu.bake_photo_blend(timer_writes(&mut self.gpu_timer, GpuPass::PhotoBake));
-        }
-        let Some(gpu) = self.gpu.as_ref() else { return };
-        let p = self.preview_params;
-        let extra = PreviewExtraUniforms::new(p.dim, p.photo_weight, p.light_weight)
-            .with_surface(p.surface, gpu.wall_luma(), gpu.room_gain(), gpu.wall_dials());
-        // Upload only on change (masters, mix, params move rarely).
-        let write = !self.last_preview_uniforms.is_some_and(|(i, u, x)| {
-            i == input
-                && bytemuck::bytes_of(&u) == bytemuck::bytes_of(&uniforms)
-                && bytemuck::bytes_of(&x) == bytemuck::bytes_of(&extra)
-        });
-        self.last_preview_uniforms = Some((input, uniforms, extra));
-        let ts = self.gpu_timer.as_mut().and_then(|t| t.writes(GpuPass::Preview));
-        if let Err(e) = gpu.render_preview(input, uniforms, extra, write, ts) {
-            log::warn!("preview present failed: {e:?}");
-        }
-    }
-
-    fn preview_uniforms(&self) -> (PreviewInput, FinalPassUniforms) {
-        if self.preview_params.program {
-            return (PreviewInput::Program, self.final_pass_uniforms());
-        }
-        let leg = self.preview_leg();
-        let uniforms = match leg {
-            // The promote mix (0 outside a TAKE) so a LIVE monitor shows
-            // the crossfade the projector gets, not the old look until the
-            // swap. Design renders every frame while a promote ramps.
-            Leg::Live => FinalPassUniforms::new(
-                self.masters.brightness(),
-                self.masters.saturation(),
-                self.mix,
-            ),
-            // The design leg's own brightness/saturation (the Masters panel
-            // writes both legs), no mix — so the faders read on the monitor
-            // while authoring, not only on the projector.
-            Leg::Design => FinalPassUniforms::new(
-                self.design_masters.brightness(),
-                self.design_masters.saturation(),
-                0.0,
-            ),
-        };
-        // The edge fade reads here too, sized on the composite (what this view
-        // shows): with the projector off, the monitor is the only way to judge it.
-        let fade = self.alignment.final_pass_inputs().edge_fade;
-        let uniforms = uniforms.with_edge_fade(fade, self.composite_size());
-        (PreviewInput::Leg(leg), uniforms)
-    }
-
-    /// §5.6 blanket leg rule: the JPEG `preview` channel is an authoring
-    /// surface, so it samples the design composite in two-leg mode. Also
-    /// drives in-flight `preview.snapshot` readbacks. `fresh` = the sampled
-    /// composite was rendered this frame; a stream capture only kicks off
-    /// then (demand-gated legs sit frames out).
-    fn capture_preview_jpeg(&mut self, subscribed: bool, fresh: bool) {
-        let stream = subscribed && fresh;
-        if !stream && !self.preview.busy() {
-            return;
-        }
-        let Self { gpu, preview, bus, two_leg, .. } = self;
-        let Some(gpu) = gpu.as_ref() else { return };
-        let texture = if *two_leg {
-            gpu.design_texture.as_ref().unwrap_or(&gpu.composite_texture)
-        } else {
-            &gpu.composite_texture
-        };
-        preview.maybe_capture(gpu, bus, texture, stream);
-    }
-
-    /// `preview.snapshot` — render the native preview's current view
-    /// (same params, same uniforms) offscreen at `width` (default: the
-    /// slot's drawable width, capped at 1024) and reply with a JPEG once
-    /// the readback is encoded. Errors when no slot is visible.
-    pub fn cmd_preview_snapshot(
-        &mut self,
-        width: Option<u32>,
-        reply: crossbeam_channel::Sender<Result<serde_json::Value, String>>,
-    ) {
-        let Some(gpu) = self.gpu.as_ref() else {
-            let _ = reply.send(Err("no GPU context".into()));
-            return;
-        };
-        let Some((sw, sh)) = gpu.preview_size().filter(|_| self.preview_visible) else {
-            let _ = reply.send(Err(
-                "no native preview slot is visible (open a room with a monitor/surface/warp view)".into(),
-            ));
-            return;
-        };
-        let w = width.unwrap_or(sw.min(1024)).clamp(16, 4096);
-        let h = ((w as f64 * sh as f64 / sw.max(1) as f64).round() as u32).max(1);
-        let (input, _) = self.preview_uniforms();
-        let file_mode = self.preview_params.file;
-        let draw = if file_mode {
-            PreviewDraw::File(self.file_preview.as_ref().map(|f| &f.bind_group))
-        } else {
-            PreviewDraw::View(input)
-        };
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("preview snapshot encoder"),
-            });
-        let Some((buffer, bytes_per_row, bgra)) =
-            gpu.encode_preview_snapshot(&mut encoder, draw, w, h)
-        else {
-            let _ = reply.send(Err("no native preview attached".into()));
-            return;
-        };
-        gpu.queue.submit(std::iter::once(encoder.finish()));
-        let meta = serde_json::json!({
-            "params": self.preview_params,
-            "leg": match input {
-                _ if file_mode => "file",
-                PreviewInput::Program => "program",
-                PreviewInput::Leg(Leg::Live) => "live",
-                PreviewInput::Leg(Leg::Design) => "design",
-            },
-            "file": self.file_preview.as_ref().map(|f| f.path.to_string_lossy().into_owned()),
-            "slot_px": [sw, sh],
-        });
-        self.preview.push_snapshot(
-            buffer,
-            bytes_per_row,
-            w,
-            h,
-            bgra,
-            crate::telemetry::SnapshotReply { reply, meta },
-        );
     }
 
     /// The plan whose structure telemetry reports — §5.6 full-control-switch:
@@ -3446,12 +1520,6 @@ impl Core {
         }
     }
 
-    /// §5.14 — the alignment state, shared with the control surface. Handed
-    /// to hosts that want to read it without an RPC round trip.
-    pub fn alignment(&self) -> &Arc<AlignmentState> {
-        &self.alignment
-    }
-
     /// Assemble the final-pass uniform for this frame: §5.4 masters, the
     /// §5.6 promote mix, and the §5.14 warp enable + background + test
     /// pattern. Cheap enough to rebuild per presented frame (48 bytes).
@@ -3482,6 +1550,7 @@ impl Core {
         .with_output_transform(inputs.flip_h, inputs.flip_v, fit)
         .with_edge_fade(inputs.edge_fade, output)
         .with_overlay(self.overlay.uniforms(composite))
+        .with_wall_correction(self.wall_correction.get(), self.gpu.as_ref().and_then(|g| g.wall_correction_inputs()))
     }
 
     /// Tick both legs, each against **its own** control state (§5.6
@@ -3575,12 +1644,6 @@ impl Core {
         self.update_promote();
     }
 
-    /// Does the native preview present this frame? The Studio file monitor is
-    /// exempt from the UI rate: a clip judged there must play at its own.
-    fn preview_is_due(&mut self) -> bool {
-        self.preview_visible && (self.preview_params.file || self.preview_gate.due(Instant::now()))
-    }
-
     /// One presented frame (acquire → tick → record → submit → present).
     /// Must only be called while not occluded. On `AcquireError::Lost`/
     /// `Outdated` the host should query the window's current size and call
@@ -3600,6 +1663,7 @@ impl Core {
             self.perf.end(Stage::TickLive, span);
             return Ok(());
         }
+        self.load_wall_photos_on_demand();
         // `acquire` is vsync backpressure, timed even when it errors so a
         // `AcquireError` frame's wait still lands somewhere.
         let timed = self.gpu_timer.as_ref().is_some_and(GpuTimer::recording);
@@ -3633,23 +1697,13 @@ impl Core {
         //    into this same encoder so it costs no extra submit. The dirty
         //    flags are consumed *after* the swapchain frame is in hand, so a
         //    `AcquireError` bail-out can't swallow a pending rebake.
-        if self.alignment.take_render_dirty() || gpu.warp_needs_bake() {
-            gpu.write_warp_uniforms(&self.alignment.bake_uniforms());
-            gpu.encode_warp_bake(&mut encoder, timer_writes(&mut self.gpu_timer, GpuPass::WarpBake));
-        }
+        encode_warp_bake_if_dirty(gpu, &self.alignment, &mut encoder, &mut self.gpu_timer);
         // shader-memory P2: one bake tile for the whole engine (≤ 2 ms of GPU).
         gpu.bakes.encode_step(gpu, &mut encoder, &mut self.gpu_timer);
         // Feeds first: both legs' readers sample what this draws.
         self.feeds.encode(gpu, &mut encoder, &mut self.gpu_timer);
         // 1) Live leg → live composite (clip uploads first, same encoder).
-        plan.encode_uploads(gpu, &mut encoder);
-        plan.encode_stages(gpu, &mut encoder, &mut self.gpu_timer);
-        plan.encode_composite(
-            gpu,
-            &mut encoder,
-            &gpu.composite_view,
-            timer_writes(&mut self.gpu_timer, GpuPass::CompositeLive),
-        );
+        encode_leg(plan, gpu, &mut encoder, &gpu.composite_view, &mut self.gpu_timer, GpuPass::CompositeLive);
         self.composites_live += 1;
         // 2) Design leg → design composite, only when something consumes it.
         //    An idle design leg asks its clips for nothing, so they decode
@@ -3658,14 +1712,7 @@ impl Core {
         if design_demand {
             if let (Some(d), Some(view)) = (self.design.as_mut(), gpu.design_view.as_ref()) {
                 if let Some(p) = d.plan.as_mut() {
-                    p.encode_uploads(gpu, &mut encoder);
-                    p.encode_stages(gpu, &mut encoder, &mut self.gpu_timer);
-                    p.encode_composite(
-                        gpu,
-                        &mut encoder,
-                        view,
-                        timer_writes(&mut self.gpu_timer, GpuPass::CompositeDesign),
-                    );
+                    encode_leg(p, gpu, &mut encoder, view, &mut self.gpu_timer, GpuPass::CompositeDesign);
                     design_rendered = true;
                     self.composites_design += 1;
                 }
@@ -3722,17 +1769,6 @@ impl Core {
         Ok(())
     }
 
-    /// Did the composite the JPEG stream samples render this frame? Design
-    /// in two-leg mode (a missing design plan leaves nothing to wait for,
-    /// so its texture is captured as is), live headless.
-    fn jpeg_source_fresh(&self, live_rendered: bool, design_rendered: bool) -> bool {
-        if self.two_leg {
-            design_rendered || self.design.as_ref().and_then(|d| d.plan.as_ref()).is_none()
-        } else {
-            live_rendered
-        }
-    }
-
     /// One frame with no swapchain interaction — used while occluded so the
     /// composites (and therefore the operator preview) keep updating without
     /// the render thread blocking on the throttled window. No homography
@@ -3740,11 +1776,7 @@ impl Core {
     /// by design, the preview shows the un-mastered composite.
     pub fn render_offscreen_frame(&mut self) {
         let span = self.perf.enter();
-        self.transport.step(self.masters.speed());
-        if self.two_leg {
-            self.design_transport.step(self.design_masters.speed());
-        }
-        self.update_promote();
+        self.step_clocks();
         self.perf.end(Stage::TickLive, span);
         if self.gpu.is_none() || self.plan.is_none() {
             return;
@@ -3769,12 +1801,8 @@ impl Core {
             }
             // The program-view preview (Align) reads the warp LUT, so alignment
             // edits must rebake it even while the projector is buried.
-            if self.preview_visible
-                && self.preview_params.program
-                && (self.alignment.take_render_dirty() || gpu.warp_needs_bake())
-            {
-                gpu.write_warp_uniforms(&self.alignment.bake_uniforms());
-                gpu.encode_warp_bake(&mut encoder, timer_writes(&mut self.gpu_timer, GpuPass::WarpBake));
+            if self.preview_visible && self.preview_params.program {
+                encode_warp_bake_if_dirty(gpu, &self.alignment, &mut encoder, &mut self.gpu_timer);
             }
             // Bakes move on whatever the output does: a buried projector still has a wall.
             gpu.bakes.encode_step(gpu, &mut encoder, &mut self.gpu_timer);
@@ -3782,26 +1810,12 @@ impl Core {
             // Nothing presents the live composite while buried: it renders
             // only for a preview / JPEG consumer (`live_demand_occluded`).
             if live_demand {
-                plan.encode_uploads(gpu, &mut encoder);
-                plan.encode_stages(gpu, &mut encoder, &mut self.gpu_timer);
-                plan.encode_composite(
-                    gpu,
-                    &mut encoder,
-                    &gpu.composite_view,
-                    timer_writes(&mut self.gpu_timer, GpuPass::CompositeLive),
-                );
+                encode_leg(plan, gpu, &mut encoder, &gpu.composite_view, &mut self.gpu_timer, GpuPass::CompositeLive);
             }
             if design_demand {
                 if let (Some(d), Some(view)) = (self.design.as_mut(), gpu.design_view.as_ref()) {
                     if let Some(p) = d.plan.as_mut() {
-                        p.encode_uploads(gpu, &mut encoder);
-                        p.encode_stages(gpu, &mut encoder, &mut self.gpu_timer);
-                        p.encode_composite(
-                            gpu,
-                            &mut encoder,
-                            view,
-                            timer_writes(&mut self.gpu_timer, GpuPass::CompositeDesign),
-                        );
+                        encode_leg(p, gpu, &mut encoder, view, &mut self.gpu_timer, GpuPass::CompositeDesign);
                         design_rendered = true;
                     }
                 }
@@ -3870,16 +1884,7 @@ impl Core {
             // Musical clock for the UI's beat lamps + BPM readout, both legs
             // (their grids can drift while design speed differs).
             if self.bus.subscriber_count("transport") > 0 {
-                self.bus.emit(
-                    "transport",
-                    serde_json::json!({
-                        "live": { "bpm": self.transport.bpm(), "beats": self.transport.beats() },
-                        "design": {
-                            "bpm": self.design_transport.bpm(),
-                            "beats": self.design_transport.beats(),
-                        },
-                    }),
-                );
+                self.bus.emit("transport", self.transport_json());
             }
             self.last_audio_emit = Instant::now();
         }
@@ -4153,16 +2158,7 @@ impl Core {
         }
         design.autosave_dirty_at = None;
         let path = design_autosave_path(&self.scene_path);
-        let write = (|| -> Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, design.raw.as_bytes())?;
-            std::fs::rename(&tmp, &path)?;
-            Ok(())
-        })();
-        match write {
+        match session::write_atomic(&path, design.raw.as_bytes()) {
             Ok(()) => log::debug!("design draft autosaved to {}", path.display()),
             Err(e) => log::warn!("design autosave failed: {e:#}"),
         }
@@ -4179,6 +2175,7 @@ impl Core {
             crossfade: Some(self.crossfade.seconds()),
             clip_fade: Some(self.clip_fade.seconds()),
             clip_fade_mode: Some(self.clip_fade.mode()),
+            wall_correction: Some(self.wall_correction.get()),
             cost_thresholds: Some(self.probe_thresholds.snapshot()),
             ..Default::default()
         };
@@ -4241,22 +2238,6 @@ impl Core {
             log::warn!("SPIKE: forcing wgpu device destroy (simulated device loss)");
             gpu.device.destroy();
         }
-    }
-
-    /// Frame-pacing cap. macOS Metal disables vsync throttling for
-    /// occluded surfaces, so without this the render thread freewheels at
-    /// 2000+ fps and the preview readback can't keep up. Sleeping here
-    /// keeps CPU + GPU in lockstep and makes "fps drops under heavy
-    /// shaders" actually observable.
-    ///
-    /// While occluded we self-pace at ~30 Hz — enough to feed the 15 fps
-    /// preview with headroom, without burning GPU on frames nobody sees.
-    ///
-    /// Blocks (sleeps) until the frame budget has elapsed since the previous
-    /// call; the host then requests/renders the next frame.
-    /// Test/host hook: is a probe currently holding a design apply?
-    pub fn probe_in_flight(&self) -> bool {
-        self.pending_apply.is_some()
     }
 
     /// Bench host: when the background effect warm-up may run. Set before
@@ -4337,6 +2318,17 @@ impl Core {
         &self.audio_state
     }
 
+    /// Frame-pacing cap. macOS Metal disables vsync throttling for
+    /// occluded surfaces, so without this the render thread freewheels at
+    /// 2000+ fps and the preview readback can't keep up. Sleeping here
+    /// keeps CPU + GPU in lockstep and makes "fps drops under heavy
+    /// shaders" actually observable.
+    ///
+    /// While occluded we self-pace at ~30 Hz — enough to feed the 15 fps
+    /// preview with headroom, without burning GPU on frames nobody sees.
+    ///
+    /// Blocks (sleeps) until the frame budget has elapsed since the previous
+    /// call; the host then requests/renders the next frame.
     pub fn pace_frame(&mut self) {
         let budget = if self.occluded {
             // Nothing reaches the wall, so a leg preview's rate can pace the loop.
@@ -4427,51 +2419,7 @@ fn load_alignment(path: &std::path::Path, legacy: Option<[[f32; 3]; 3]>) -> Alig
     AlignmentState::identity()
 }
 
-/// `params[param] = value` on a scene.json layer object.
-fn set_param(layer: &mut serde_json::Value, param: &str, value: &serde_json::Value) {
-    let params = &mut layer["params"];
-    if !params.is_object() {
-        *params = serde_json::json!({});
-    }
-    params[param] = value.clone();
-}
-
 /// The directory C5 clip paths resolve against (the scene file's own).
-/// The lit photo with the show's region gains baked in; None without any. The masks
-/// come from their files: the pack's atlas is freed once it's on the GPU.
-fn wall_reflectance(
-    pack: &LoadedPack,
-    calibration: &crate::wall_model::Calibration,
-    lit: &[u8],
-    width: u32,
-    height: u32,
-) -> Option<Vec<u8>> {
-    if calibration.region_gain.is_empty() {
-        return None;
-    }
-    let mut masks = Vec::with_capacity(pack.manifest.regions.len());
-    for region in &pack.manifest.regions {
-        let path = pack.pack_dir.join(&region.mask);
-        match image::open(&path) {
-            Ok(img) => masks.push((region, img.into_luma8())),
-            Err(e) => log::warn!("wall model: mask {} unreadable: {e}", path.display()),
-        }
-    }
-    let named: Vec<_> = masks.iter().map(|(region, mask)| crate::wall_model::RegionMask {
-        id: &region.id,
-        label: pack.identity.labels.get(&region.id).map(String::as_str).or(region.label.as_deref()),
-        mask: mask.as_raw(),
-        width: mask.width() as usize,
-        height: mask.height() as usize,
-    }).collect();
-    let mut out = lit.to_vec();
-    let missing = calibration.bake_region_gain(&mut out, width, height, &named);
-    if !missing.is_empty() {
-        log::warn!("{}: region_gain names {missing:?}, not regions of this pack", crate::wall_model::CALIBRATION_FILE);
-    }
-    Some(out)
-}
-
 fn scene_dir(scene_path: &std::path::Path) -> &std::path::Path {
     scene_path.parent().unwrap_or(std::path::Path::new("."))
 }
@@ -4487,11 +2435,7 @@ fn plan_warnings(plan: &PassPlan) -> Option<String> {
 
 /// §5.6 design-leg autosave location: `<scene_dir>/.wzrd/design.scene.json`.
 fn design_autosave_path(scene_path: &std::path::Path) -> PathBuf {
-    scene_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join(".wzrd")
-        .join("design.scene.json")
+    scene_dir(scene_path).join(".wzrd").join("design.scene.json")
 }
 
 /// §5.10 agent mirror: the durable "latest agent-authored scene" artifact.
@@ -4501,18 +2445,37 @@ fn design_autosave_path(scene_path: &std::path::Path) -> PathBuf {
 /// leaves something canonical on disk. Written immediately (not debounced):
 /// agent applies are seconds apart, not slider-drag rates.
 fn write_agent_mirror(scene_path: &std::path::Path, raw: &str) -> Result<()> {
-    let path = scene_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join(".wzrd")
-        .join("scene_agent_latest.json");
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let path = scene_dir(scene_path).join(".wzrd").join("scene_agent_latest.json");
+    session::write_atomic(&path, raw.as_bytes())
+}
+
+/// §5.14 — refill the warp LUT when an alignment edit (or a reallocation)
+/// left it stale. Edit-triggered, never per frame; the dirty flag is consumed
+/// here, after the frame is in hand, so a skipped frame can't swallow it.
+fn encode_warp_bake_if_dirty(
+    gpu: &GpuContext,
+    alignment: &AlignmentState,
+    encoder: &mut wgpu::CommandEncoder,
+    timer: &mut Option<GpuTimer>,
+) {
+    if alignment.take_render_dirty() || gpu.warp_needs_bake() {
+        gpu.write_warp_uniforms(&alignment.bake_uniforms());
+        gpu.encode_warp_bake(encoder, timer_writes(timer, GpuPass::WarpBake));
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, raw.as_bytes())?;
-    std::fs::rename(&tmp, &path)?;
-    Ok(())
+}
+
+/// One leg's frame into `view`: clip uploads, chain stages, then the layer passes.
+fn encode_leg(
+    plan: &mut PassPlan,
+    gpu: &GpuContext,
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    timer: &mut Option<GpuTimer>,
+    pass: GpuPass,
+) {
+    plan.encode_uploads(gpu, encoder);
+    plan.encode_stages(gpu, encoder, timer);
+    plan.encode_composite(gpu, encoder, view, timer_writes(timer, pass));
 }
 
 /// Perf PM2: this frame's `timestamp_writes` for `pass`, if GPU timing is

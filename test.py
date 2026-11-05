@@ -242,6 +242,36 @@ def test_wall_model():
         theirs = cv2.resize(engine_view(calibration).astype(np.uint8), (w, h)).astype(float)
         assert np.abs(ours - theirs).mean() < 3, (calibration, np.abs(ours - theirs).mean())
 
+    # The Wall correction master (render-core `wall_compensate`): 0 changes nothing, 1
+    # pulls the wall towards a neutral one (delta_e drops), and the engine's projector
+    # pass agrees with the tool at a strength read from the show's session.json.
+    grey = np.full((h, w, 3), 60, np.uint8)  # dim enough that brick's blue has the headroom
+    Image.fromarray(grey).save(out_dir / "grey.png")
+    with WallModel(lit=lit, dark=dark, regions=regions, calibration=exact, correction=0.0) as off:
+        assert np.array_equal(off.render(grey, measure=False).view, model.render(grey, measure=False).view), "0 is today"
+    plain = simulate(out_dir / "grey.png", model, out_dir / "grey_wall.png")["report"]
+    with WallModel(lit=lit, dark=dark, regions=regions, calibration=exact, correction=1.0) as full:
+        fixed = simulate(out_dir / "grey.png", full, out_dir / "grey_fixed.png")["report"]
+        corrected = full.render(grey, measure=False)
+    assert fixed["delta_e"] < 0.5 * plain["delta_e"], (plain["delta_e"], fixed["delta_e"])
+    assert all(row["delta_e"] < 2 for row in fixed["regions"]), fixed["regions"]
+    r, g, b = srgb_decode(corrected.view[40:80, 90:150]).mean(axis=(0, 1)) - (srgb_decode(dark) * 0.25)[40:80, 90:150].mean(axis=(0, 1))
+    assert max(r, g, b) < 1.3 * min(r, g, b), f"brick reads neutral once corrected: {r, g, b}"
+    session = show / "session.json"
+    try:
+        session.write_text(json.dumps({"version": 1, "wallCorrection": 0.0}))
+        still_off = engine_view(None)
+        session.unlink()
+        assert np.array_equal(still_off, engine_view(None)), "a saved 0 is today, pixel for pixel"
+        session.write_text(json.dumps({"version": 1, "wallCorrection": 0.7}))
+        with WallModel(lit=lit, dark=dark, regions=regions, labels=labels, correction=0.7) as same:
+            ours = cv2.resize(same.render(flood, measure=False).view, (w, h)).astype(float)
+        theirs = cv2.resize(engine_view(None).astype(np.uint8), (w, h)).astype(float)
+        assert np.abs(ours - theirs).mean() < 3, ("wall correction 0.7", np.abs(ours - theirs).mean())
+        assert json.loads((show / "out/still.json").read_text())["wall_correction"] == 0.7
+    finally:
+        session.unlink(missing_ok=True)
+
     # The wall's own picture sent as "light": the wrong input, and the report says so.
     Image.fromarray(lit).save(out_dir / "wall_as_light.png")
     wrong = simulate(out_dir / "wall_as_light.png", WallModel(lit=lit), out_dir / "wrong.jpg")
@@ -365,6 +395,24 @@ def test_region_edits():
     assert changed and adopted[-1]["color"] == "#abcdef", "a piece in no region becomes a new one"
     islands.edit_regions(run, "restore", start)
 
+    # Paint: a brush stroke moves exactly its pixels, from any region or from black.
+    stroke = np.zeros((100, 200), np.uint8)
+    stroke[:, 95:105] = 255  # a band across the whole canvas
+    painted, changed = islands.edit_regions(run, "paint", [start[1]], stroke=stroke)
+    assert changed and painted[1]["was"] == start[1], painted
+    target = cv2.imread(os.path.join(run, painted[1]["region_mask"]), cv2.IMREAD_GRAYSCALE) > 127
+    assert target[:, 95:105].all(), "the target takes the whole band, black included"
+    for r in painted:
+        if r is not painted[1]:
+            m = cv2.imread(os.path.join(run, r["region_mask"]), cv2.IMREAD_GRAYSCALE) > 127
+            assert not m[:, 95:105].any(), f"{r['region_mask']} keeps painted pixels"
+    _, changed = islands.edit_regions(run, "paint", [painted[1]["region_mask"]], stroke=stroke)
+    assert not changed, "painting a region's own pixels changes nothing"
+    small = stroke[::2, ::2].copy()  # a half-size stroke is scaled to the canvas
+    newbie, changed = islands.edit_regions(run, "paint", [], stroke=small, color="#fedcba")
+    assert changed and newbie[-1]["color"] == "#fedcba" and newbie[-1]["area_pixels"] >= 900, newbie[-1]
+    islands.edit_regions(run, "restore", start)
+
     # A built pack comes back as a run that edits and rebuilds like a fresh one.
     from wzrd.pack import build_pack
 
@@ -378,7 +426,7 @@ def test_region_edits():
     back_dir = os.path.join(out_dir, "saved_run")
     back, ids = islands.regions_from_pack(pack_dir, built["regions"], back_dir, segmentation=map_path)
     assert ids == ["r0", "r1", "r2"], ids
-    for entry, region, mask in zip(back, built["regions"], (wall, neighbour, island)):
+    for entry, region, mask in zip(back, built["regions"], (wall, neighbour, island), strict=True):
         got = cv2.imread(os.path.join(back_dir, entry["region_mask"]), cv2.IMREAD_GRAYSCALE) > 127
         assert (got == (mask > 0)).mean() > 0.999, "the feather a build adds should threshold away"
         x0, y0, x1, y1 = region["source_box"]
@@ -852,7 +900,7 @@ def test_clips():
                         f'else printf "{lines}"; fi\n')
             os.chmod(fake, 0o755)
             problems = ffmpeg_problems()
-            assert len(problems) == len(expected) and all(w in p for w, p in zip(expected, problems)), (version, listed, problems)
+            assert len(problems) == len(expected) and all(w in p for w, p in zip(expected, problems, strict=True)), (version, listed, problems)
             _writes_dxv.cache_clear()
             assert default_clip_codec() == default, (version, listed)
         # A real conversion against an ffmpeg that can't encode HAP.
@@ -2038,6 +2086,10 @@ def test_textureflow():
 
     loaded = tf_spec.current()
     try:
+        # Hermetic: the spec loaded at import came from the real ~/WZRD cache, whose deployed app may
+        # advertise capabilities (progress_dict). The temp media root has no cache → the snapshot.
+        tf_spec._current = tf_spec._load()
+        tools._tf_tool()
         asyncio.run(run())
         tf_spec._current = loaded
         tools._tf_tool()  # back to the loaded spec's tool

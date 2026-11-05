@@ -474,10 +474,6 @@ impl AlignmentState {
         self.render_dirty.swap(false, Ordering::Relaxed)
     }
 
-    pub fn mark_render_dirty(&self) {
-        self.render_dirty.store(true, Ordering::Relaxed);
-    }
-
     pub fn persist_dirty_ms(&self) -> u64 {
         self.persist_dirty.load(Ordering::Relaxed)
     }
