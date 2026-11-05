@@ -1,20 +1,117 @@
 {
-  "brief": "Light crawling along the wall's own grain",
   "audio": "kick (each low-band kick lights every line of the wall for a moment; 0 = none)",
+  "brief": "Light crawling along the wall's own grain",
   "description": "Generator: light that crawls along the wall's own grain. Thin streaks travel along mortar courses, carvings, planks and cracks, following the direction the surface's lines run; blank plaster, sky and glass stay dark. Reads the wall itself (surface reads), no clip. Surface map: mask or reveal by a wall map, trace (crawl along the map's lines: outlines, line art, depth contours), delay (a wave of light travels across the map). Grain, lines, mortar, stone, texture, crawl, flow, architecture.",
   "inputs": [
-    {"name": "scale", "type": "float", "default": 1, "min": 0.3, "max": 3, "step": 0.01},
-    {"name": "speed", "type": "float", "default": 1, "min": 0, "max": 4, "step": 0.01, "unit": "per bar", "integrate": {"clock": "bars"}},
-    {"name": "tail", "type": "float", "default": 0.45, "min": 0.02, "max": 1, "step": 0.01},
-    {"name": "grain", "type": "float", "default": 0.03, "min": 0.003, "max": 0.08, "step": 0.001},
-    {"name": "follow", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
-    {"name": "wall", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01},
-    {"name": "kick", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "tint", "type": "color", "default": "#ffd8a0"},
-    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
-    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Trace", "Delay"]}},
-    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+    {
+      "default": 0.6439160260274851,
+      "max": 3,
+      "min": 0.3,
+      "name": "scale",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.8748046875,
+      "integrate": {
+        "clock": "bars"
+      },
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "unit": "per bar"
+    },
+    {
+      "default": 0.45,
+      "max": 1,
+      "min": 0.02,
+      "name": "tail",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.05049210502689524,
+      "max": 0.08,
+      "min": 0.003,
+      "name": "grain",
+      "step": 0.001,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "follow",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "wall",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#0500bb",
+      "name": "tint",
+      "type": "color"
+    },
+    {
+      "default": 0,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 3,
+      "max": 3,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Trace",
+          "Delay"
+        ]
+      }
+    },
+    {
+      "default": 0.6246907552083333,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
   ],
   "name": "grainLight"
 }

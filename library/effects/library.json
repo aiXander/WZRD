@@ -36,7 +36,7 @@
       "name": "Clip FX"
     },
     {
-      "collapsed": false,
+      "collapsed": true,
       "effects": [
         "lightTrails",
         "echo",
