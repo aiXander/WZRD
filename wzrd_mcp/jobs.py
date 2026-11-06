@@ -106,7 +106,7 @@ def start(tool: str, args: dict, *, by: str = "agent", session: Optional[str] = 
 
 
 def update(job: str, **fields: Any) -> None:
-    allowed = {"est_usd", "remote", "dest", "backend", "lane_rank", "progress"}
+    allowed = {"est_usd", "remote", "dest", "backend", "lane_rank", "progress", "filing"}
     sets = {k: v for k, v in fields.items() if k in allowed}
     if not sets:
         return
@@ -203,6 +203,9 @@ def _job_dict(row: Any) -> dict:
         "outputs": library._loads(row["outputs"], []), "dest": row["dest"], "project": row["project"],
         "session": row["session"],
     }
+    filing = library._loads(_col(row, "filing"), None)
+    if filing:  # add_to_deck(<job id>): where its outputs go when it finishes, or why nothing went
+        out["filing"] = filing
     if st in ("running", "queued"):
         out["elapsed_s"] = round(time.time() - row["started"], 1)
         if row["id"] in _net_waits:

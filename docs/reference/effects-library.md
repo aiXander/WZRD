@@ -51,7 +51,7 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (66)
+## Catalog (71)
 
 Every effect has a `gain` dial (0–2) and ends with the surface-map trio (`map`, `map_mode`,
 `map_amount`; "Authoring conventions"): which modes each offers is in its descriptor's
@@ -188,7 +188,7 @@ wall's picture rests dim at `background`; each hit (`trigger`: Kick by default, 
 Hats, Bass level, Beat, Bar, Manual `gust`; no driver needed) lifts it bright over `fade_in`
 by stamping it into a fluid (`tear`; `lines` leans the stamp toward the line-art map), then a
 gust (`blow`: Wind at `angle`, Burst, Implode, Swirl, Along lines) blows it off; the smoke
-cools from white to `glow` (`tint`), curls and fades (`dissolve`) before the next hit.
+cools from white to `glow` (`tint`), curls and fades (`decay`) before the next hit.
 `sweep` (off by default) makes the hit cross the wall as a front instead. ≈ 0.8 ms memory +
 1.2–2.1 ms draw for the full `fey` canvas (M2, load-dependent): green. How it works and why:
 - **`background` is the flash dial.** Smoke is its own light (`smoke` 1 = the wall's picture at
@@ -432,6 +432,47 @@ as above). All have `frame` Region / Canvas and the trio.
   credit in the shader header); the other Shadertoy-derived ports state none, which Shadertoy
   defaults to the same licence.
 
+**Glitch & 1-bit** (4, own picker group): hard black/white generators for breakcore, glitch and
+techno; mono ink plus one accent colour. Each has `frame` Region / Canvas, `variant` and the trio.
+Every beat-grid event (re-chop, glitch step, snap, slip) halves its rate on the grid until it is
+≤ 5 steps/s (the strobeGate rule, any tempo). GPU ms unmeasured: hashes only, except `bitRot`
+(5 value-noise calls ≈ 0.5 ms by the shader-craft cost table).
+
+| Effect | What it does | Audio dial |
+|---|---|---|
+| `corrupt` | k-d chop of the box into blocks, each a 1-bit texture (static, scanlines, barcode, checker, Bayer ramp, sort smear, data cells, wireframe), re-chopped on the beat; `hold` keeps a block's layout 4 steps; textures scroll/fizz between hits; `tear` slips bands; Drive lights whole blocks by the map at their centre | `tear` (kick tears harder) |
+| `dataStream` | lanes of streaming barcode / ticks / dotted bits / segmented meters (meters ride the low/mid/high bands), fat and 1 px; per-beat lane glitches (invert, jump, stretch, blank), staggered re-layout every 8 beats, a scan hairline per bar with a glowing wake | `speed` / `glitch` |
+| `moire` | two gratings (Lines, Rings, Spiral, Lines × Rings) a hair apart, combined XOR / AND / Split (inside vs perpendicular hatching) / Fringes (interference contours only, ~7 % lit); B snaps angle + phase on the beat; kick = an outward bulge; period in projector px | `angle` (kick bulge built in) |
+| `bitRot` | domain-warped noise crushed to 1 bit on `crush`-px pixels: Fill / Bands / Crust (dither grains on the edge only), Bayer-stippled edges in a rim colour; `stutter` holds motion to n steps per beat, `slip` jumps the field per beat | `threshold` (kick nudges it) |
+
+**Forest glitch** (4 generators, own picker group): neon green + hot pink (two colour dials),
+sharing one `glitch_uv` (row tears + jumped macroblocks re-chopped `rate` times per beat; torn
+pieces swap the two colours) and a built-in `kick`. Mask / Reveal trio only. Not probed (no
+design layer was free); by the cost table all are hashes + ≤ 5 noise calls, expected green.
+
+| Effect | What it does | Audio dial |
+|---|---|---|
+| `forestMycelium` | two gyroid nets through turbulence: green hyphae with nutrient pulses, pink spore nodes where they cross, patches breathing in and out; kick ring from the centroid | `kick` |
+| `forestRings` | tree-ring cross-section following each region's shape (`region_inset` + wobble): panels and arches read as trunks; pink heartwood rings, a heart→bark front per bar; torn rows slip their rings | `kick` |
+| `forestSpores` | stateless rising motes with two ghost taps as a trail; glitched ones snap to square pixels and jump | `kick` (swells them) |
+| `forestScan` | LiDAR sweep: a jittered dot grid lights a procedural forest (trunks, canopy, ferns) in the region's frame as a pink scan line passes, fading to green; regions cascade by `region_index()`; glitch stutters the scanner back | `kick` (widens the line) |
+
+A second set in the same palette and conventions (same `glitch_uv` idea, built-in `kick`,
+Mask / Reveal trio; also unprobed, by the cost table all green except `rootNetwork`, a
+2-pass Voronoi ≈ 1.8 ms). Three read the wall's own lines (`edges_canny` + `lineart_xdog`),
+so they go dark on a show without those maps.
+
+| Effect | What it does | Audio dial |
+|---|---|---|
+| `glitchCanopy` | turbulence vines stretched vertical (trunks + twigs), pink pixel canopy popping in each region's top; torn pieces pixelate and swap colours; chromatic `split` | `kick` |
+| `glitchMoss` | the wall's lines as green circuitry with packets crawling along them; pink rings of pixel moss march outward from them (`reach`, `rings`) | `kick` |
+| `leafRain` | matrix rain of 5×5 dithered leaf glyphs, pink heads; glints on the wall's lines (`edges`); torn columns jump and turn pink | `kick` (flares heads) |
+| `glitchTree` | `count` fractal trees per region (mirror-fold recursion, `depth` levels) grow, sway, blossom pink at the tips, then dissolve pixel by pixel; one cycle per tree per 1/`speed` s | `kick` |
+| `mossBloom` | 1-bit Bayer moss spreading in a growth map's order (`field`, default `growth_wall`) behind a pink front, held, then wiped by a second front | `kick` (fronts) |
+| `pixelDrip` | the wall's lines pixel-sorted downward in 6 taps per column; columns slip long on the beat | `kick` |
+| `canopyScan` | vaporwave: 3 parallax pine treelines as neon rims with scanline fill over a slit pink sun; region frame (one sun per region) | `kick` (sun) |
+| `rootNetwork` | noise-warped Voronoi roots with pulses travelling out from pink nodes; glitched cells flip pink | `kick` |
+
 **Trails & memory** holds the effects that keep a picture between frames (`fn update`,
 render-engine.md §2.4 "Memory"); each row gets the app's Clear button.
 
@@ -588,6 +629,14 @@ Light model, cost table and tested code: skill `shader-craft`
   in a 1 s window, so a 3 Hz square gate reads 3.5 flashes/s (fail). A
   Python port of the gate through `check_flash` passes at every tempo
   20–400 BPM even at the worst dials (max 3.0/s; defaults max 2.5/s).
+  **`check_flash` counts per pixel, not mean brightness** (≥ 10 % of the frame swinging by
+  0.1 within 100 ms), so 1-bit content trips it without any global flash: an inverting band
+  sweeping across fast-scrolling barcodes read 6/s, and re-rolled tear bands over big solid
+  blobs 4.5/s. Steady motion is one long run and counts once; what counts is the changed
+  share hovering around 10 %. So brighten instead of invert, and cap the share of rows a
+  re-roll may touch (`bitRot` 9 %, `corrupt` 16 %). Check a generator over time with
+  `check_flash` on 30 fps frames from `fx_still.Renderer` with a fake beat onset, at 128 and
+  ~175 BPM.
 
 ## Gates and how to re-run them
 

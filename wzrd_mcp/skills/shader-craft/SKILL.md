@@ -28,10 +28,12 @@ Memory, simulations, slots and bakes, with recipes: `references/state.md`.
    bake, memory or slots beside it.
 4. **Write it from the cookbook's helpers**, with a mask early-out and dials with
    honest `max` values.
-5. **Read the verdict:** `upsert_effect`, on a design layer, for the probe band.
-   Its thumbnail is one frame, and always black for a clip effect.
+5. **Read the verdict:** `upsert_effect` for the probe band, on a design layer
+   only when the operator isn't playing: mid-set the draft is their cue space,
+   so stay off it and judge with step 6 alone. Its thumbnail is one frame, and
+   always black for a clip effect.
 6. **Watch it move:** `view_media(["layer:<id>"], at=[…], on_wall="both")` (a
-   generator alone: `effect:<id>`) renders the layer at the moments you pick, as
+   effect alone, off the draft: `effect:<id>`, a clip effect with `clip=` a .mov) renders it at the moments you pick, as
    projector light and on this wall. Choose them for what you're judging: close ones
    (0.1, 0.2, 0.4) for flicker and speed, spread ones (1, 3, 10, 30) for a memory that
    builds. Done when all hold:
@@ -42,6 +44,10 @@ Memory, simulations, slots and bakes, with recipes: `references/state.md`.
    - the band is green, or yellow for a stated reason (one hero layer);
    - with memory, the reply's film reads `steady`; with a bake, `prepare_ms` is
      under ~50 ms, or you said why the operator should wait for it to land.
+7. **Hand it over:** a generator goes into a deck as a NEW tile,
+   `add_to_deck(items=["effect:<id>"], topic="…")` (or `deck=` the one the
+   operator named); a clip effect into your picker group (`file_effects`). Tell
+   the operator where it is.
 
 ## How light works here
 

@@ -1,0 +1,129 @@
+{
+  "audio": "kick (built in: a low onset sends a pink ring through the hyphae and tears more rows)",
+  "brief": "Neon mycelium: green hyphae with pink spore nodes, glitch-torn",
+  "description": "Generator: a glowing fungal network grows over each region. Two gyroid networks sliced through a slow turbulence make thick neon-green hyphae and fine pink threads; hot pink spore nodes sit where they cross, and nutrient pulses run along the hyphae. Patches of the network breathe in and out so the wall is never fully lit. On the beat, rows tear sideways and blocks jump; torn pieces pixelate and swap green and pink. A kick sends a pink ring out from each region's centre through the hyphae. Dials: scale (network size), speed, thickness (line width), spores (pink node brightness), glitch (how much tears), rate (re-chops per beat), kick. Forest, fungus, mushroom, roots, mycelium, network, glitch, neon, pink, green, bioluminescent.",
+  "inputs": [
+    {
+      "default": 1.8,
+      "max": 6,
+      "min": 0.5,
+      "name": "scale",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Network"
+      }
+    },
+    {
+      "default": 0.25,
+      "integrate": true,
+      "max": 2,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.8,
+      "max": 3,
+      "min": 0.5,
+      "name": "thickness",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.7,
+      "max": 1.5,
+      "min": 0,
+      "name": "spores",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "glitch",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Glitch"
+      }
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "per beat"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#3dff6e",
+      "name": "hypha",
+      "type": "color",
+      "ui": {
+        "section": "Colour"
+      }
+    },
+    {
+      "default": "#ff2e9a",
+      "name": "spore",
+      "type": "color"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

@@ -22,6 +22,9 @@
 // clip's own settings (`ClipSettingsPanel.tsx`). A row's ✦ tile adds a generator:
 // a slot running a shader that makes its own picture, played like any clip.
 //
+// Agents file into decks too (`add_to_deck`): their tiles arrive marked NEW
+// (a dot; the deck tab counts them, "agent_moss · 4") until first played.
+//
 // Like files in Finder: ⇧/⌘-click toggles a tile in the selection (without
 // playing it), ⌘A selects the deck, ⌘C/⌘X/⌘V copy, cut and paste (into any
 // deck), ⌘⌫ removes; dragging a selected tile moves the whole selection.
@@ -47,8 +50,10 @@ import {
   importFiles,
   inGridOrder,
   loadDecks,
+  markSeen,
   moveDeck,
   moveSlots,
+  newCount,
   relinkMissing,
   removeSlot,
   restoreToDeck,
@@ -58,6 +63,7 @@ import {
   setActive,
   useDecks,
   useDecksLivePoll,
+  type Deck,
   type Slot,
 } from '../state/decks';
 import { useHub, useJobsFeed } from '../state/hub';
@@ -291,6 +297,16 @@ function useSlotInfo(doc: ReturnType<typeof useDecks.getState>['doc']): Record<s
   return info;
 }
 
+/** "· 4": tiles an agent filed into this deck that haven't been played yet. */
+function NewCount({ deck }: { deck: Deck }) {
+  const n = newCount(deck);
+  return n ? (
+    <span className="ml-1 num font-bold text-amber" title={`${n} new from an agent, not played yet`}>
+      · {n}
+    </span>
+  ) : null;
+}
+
 function DeckTabs({ canDelete }: { canDelete: boolean }) {
   const doc = useDecks((s) => s.doc)!;
   const [editing, setEditing] = useState<string | null>(null);
@@ -331,6 +347,7 @@ function DeckTabs({ canDelete }: { canDelete: boolean }) {
               title={active ? 'Showing this deck — double-click to rename, drag to reorder' : 'Show this deck (what plays does not change)'}
             >
               {d.name}
+              <NewCount deck={d} />
             </button>
             {canDelete && doc.decks.length > 1 && (
               <button
@@ -563,7 +580,7 @@ const SlotTile = memo(function SlotTile({
   // Mid-conversion (or after it failed) the source's thumbnail stands in.
   const { name, thumbUrl } = useTileFace(slot.path, generator, info, file === 'ok' ? info : file === 'missing' ? undefined : sourceInfo);
   const speed = slot.settings?.rate;
-  const title = tileTitle({ name, generator, effectGone, info, pack, file, conversion, onDesign, onLive, target, playing, wall });
+  const title = (slot.new ? 'NEW: an agent filed this, not played yet\n' : '') + tileTitle({ name, generator, effectGone, info, pack, file, conversion, onDesign, onLive, target, playing, wall });
   return (
     <>
     <div
@@ -587,7 +604,10 @@ const SlotTile = memo(function SlotTile({
         if (file === 'missing') return void relinkMissing();
         if (!target) return toast(`Drag this ${generator ? 'generator' : 'clip'} onto a region or group row first`, 'warn');
         if (playing) stopSlot(target, slot.path);
-        else playSlot(slot, target);
+        else {
+          playSlot(slot, target);
+          markSeen(slot.path);
+        }
       }}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -636,6 +656,7 @@ const SlotTile = memo(function SlotTile({
         </span>
       )}
       <LegMarks onDesign={onDesign} onLive={onLive} />
+      {slot.new && <span className="absolute bottom-[17px] right-[3px] w-[7px] h-[7px] rounded-full bg-amber shadow-[0_0_4px_rgb(0_0_0/0.8)] pointer-events-none" />}
       {info?.score != null && (
         <span className="absolute top-[3px] right-[16px] num text-[9px] font-bold px-1 rounded-sm bg-black/70 text-amber">{info.score}</span>
       )}

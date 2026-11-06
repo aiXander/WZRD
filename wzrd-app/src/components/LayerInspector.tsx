@@ -1,13 +1,7 @@
-// The Design room's inspector for a picked target: one header row on top, the
-// grouped effect picker under it (scrolls on its own). What rarely changes (what
-// the layer lights, members, edge fade, duplicate, delete) folds away under the
-// header's ▸, so the cards get the room. The dials live in the shared dock
-// below it (routes/Show.tsx), so they sit where they sit in Live and picking an
-// effect never moves the cards under the cursor.
-//
-// A target with no layer yet shows the same picker: its first card click creates
-// the layer. One component either way, so the picker stays mounted across that
-// click and keeps its scroll position and search.
+// The inspector's headers for a picked target: one row with the side switch and the
+// name; what rarely changes (what the layer lights, members, edge fade, duplicate,
+// delete) folds away under its ▸. The body under a layer's header is the FX stack
+// (`FxStack.tsx`), under a dark target's the same stack's "+ Add effect".
 
 import {
   clearSelection,
@@ -16,18 +10,13 @@ import {
   renameLayer,
   setLayerMembers,
   setLayerTarget,
-  stackLayerEffect,
-  switchLayerEffect,
   type MembersMode,
 } from '../state/actions';
-import { displayName, useEffectNames } from '../state/effectLibrary';
-import { PLAIN_CLIP, imageIsBound, prettify, regionName, type Layer } from '../state/scene';
+import { prettify, regionName, type Layer } from '../state/scene';
 import { useStore } from '../state/store';
 import { Btn, InlineEdit, Seg } from '../ui/primitives';
 import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
 import { EdgeFade } from './EdgeFade';
-import { EffectPicker } from './EffectPicker';
-import { isGeneratorLayer } from '../state/clips';
 
 const DETAILS_KEY = 'wzrd.inspector.details';
 
@@ -65,82 +54,8 @@ function HeaderBar({
   );
 }
 
-export function LayerInspector({
-  tabs,
-  layer,
-  empty,
-  onCreate,
-}: {
-  /** The room's side switch, which shares the header row. */
-  tabs: React.ReactNode;
-  layer: Layer | null;
-  /** The header while the target has no layer. */
-  empty: React.ReactNode;
-  /** The target has no layer: this effect creates it. */
-  onCreate: (effect: string) => void;
-}) {
-  const catalog = useStore((s) => s.catalog);
-  useEffectNames();
-  const current = layer && typeof layer.effect === 'string' ? layer.effect : null;
-
-  /** Clicking the active card turns the effect off: the layer falls back to
-   *  no effect (the built-in `videoClip`), keeping its clip and gain (or dark, with none). */
-  function pick(name: string) {
-    if (!layer) return onCreate(name);
-    const next = name === current ? PLAIN_CLIP : name;
-    if (next !== current) useStore.getState().setSelectedLayerId(switchLayerEffect(layer.id, next));
-  }
-
-  /** ⇧-click: run the effect over what the layer shows (its effect becomes a stage). */
-  function stack(name: string) {
-    if (!layer) return onCreate(name);
-    useStore.getState().setSelectedLayerId(stackLayerEffect(layer.id, name));
-  }
-
-  // An effect with an `image` input samples transparent until a clip is bound,
-  // so the layer is silently dark (C5). Say so wherever the panel is scrolled.
-  const missingClip =
-    !!layer &&
-    !!current &&
-    !layer.stages?.length &&
-    (catalog[current]?.inputs ?? []).some((i) => i.type === 'image' && i.default == null && !imageIsBound(layer.params?.[i.name]));
-
-  return (
-    <div className="flex flex-col h-full min-h-0">
-      {layer ? <LayerHeader tabs={tabs} layer={layer} /> : empty}
-
-      <div data-drag-scroll className="flex-1 min-h-[96px] overflow-auto px-3 py-2">
-        {layer && isGeneratorLayer(layer.id) ? (
-          <>
-            <div className="mb-2 text-[11px] leading-snug text-fg3">
-              <span className="font-semibold text-fg2">{current ? displayName(current) : 'Generator'}</span> is playing from its deck slot. Its dials are below and stay with the slot; click the slot to stop it. Pick an effect to run it through one.
-            </div>
-            <EffectPicker current={null} onPick={pick} />
-          </>
-        ) : (
-          <>
-            {current === PLAIN_CLIP && (
-              <div className="mb-2 text-[11px] leading-snug text-fg3">
-                <span className="font-semibold text-fg2">No effect:</span> the clip plays as-is. Pick an effect to run it through one; click it again to go back.
-              </div>
-            )}
-            <EffectPicker current={current} onPick={pick} onStack={stack} />
-          </>
-        )}
-        {layer && !current && <div className="mt-1.5 text-[11px] text-fg3">Inline WGSL effect — edit it under Code.</div>}
-      </div>
-
-      {missingClip && (
-        <div className="shrink-0 px-3 py-2 border-t border-design/40 bg-panel text-[11px] leading-snug text-fg2">
-          <span className="font-semibold text-design">{current === PLAIN_CLIP ? 'No clip yet.' : `${displayName(current!)} needs a clip.`}</span> Dark until you click one in the deck. Add clips from Studio with “+ Deck”.
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** Name and deselect; folded under them, what the layer lights up, Duplicate / Delete. */
-function LayerHeader({ tabs, layer }: { tabs: React.ReactNode; layer: Layer }) {
+export function LayerHeader({ tabs, layer }: { tabs: React.ReactNode; layer: Layer }) {
   const pack = useStore((s) => s.pack);
   const sel = layer.select ?? {};
   const group: string | null = sel.group ?? null;

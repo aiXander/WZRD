@@ -64,6 +64,11 @@ operator once, then `save_surface_reading`. Use its names in every prompt.
   pass it as a reference image: on the fey chateau (2026-11-04) it moved no
   subject, and it shifted the background's overall brightness, which subtraction
   keeps as a faint wash of light over the stone.
+  **The surface photo (`asset:surface`) is the only reference a surface keyframe needs.** Say the
+  rest in plain words, by the real features ("along the arch's outer edge", "up the
+  left pilaster"); don't pass conditioning maps (`map:edges_canny`, `map:depth_contours`…)
+  as extra references. They add nothing the photo doesn't show, the model traces them
+  loosely, and a second picture of the wall invites it to redraw the wall.
   **A keyframe hides a misplacement:** the model paints the subject
   equally bright on any material and background subtraction keeps it that way,
   so a character on a slate roof looks perfect until it is on the wall.

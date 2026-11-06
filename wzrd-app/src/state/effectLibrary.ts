@@ -20,6 +20,7 @@ import { generatorSlotCount } from './decks';
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import {
+  effectAgentGroupsRead,
   effectDescribe,
   effectLibraryRead,
   effectLibraryWrite,
@@ -46,14 +47,47 @@ export type LibraryDoc = {
   genBuiltinCollapsed?: boolean;
 };
 
+/** An agent's own picker section (`<effects>/agent_groups.json`, written only by the
+ *  hub's `file_effects`). Read-only here: dragging a card into an operator group files
+ *  it there, which takes it out of the agent's section. */
+export type AgentGroup = { name: string; effects: string[] };
+
 type LibState = {
   doc: LibraryDoc | null;
+  agentGroups: AgentGroup[];
   /** Scene path the doc belongs to — a project switch re-reads it. */
   docFor: string | null;
   thumbs: Record<string, string>;
 };
 
-export const useEffectLibrary = create<LibState>(() => ({ doc: null, docFor: null, thumbs: {} }));
+export const useEffectLibrary = create<LibState>(() => ({ doc: null, agentGroups: [], docFor: null, thumbs: {} }));
+
+/** Re-read the agents' groups: they change while the operator plays, so the picker polls. */
+export async function loadAgentGroups() {
+  let groups: AgentGroup[] = [];
+  try {
+    const raw: any = await effectAgentGroupsRead();
+    if (Array.isArray(raw?.groups)) {
+      groups = raw.groups
+        .filter((g: any) => typeof g?.name === 'string' && Array.isArray(g.effects))
+        .map((g: any) => ({ name: g.name, effects: g.effects.filter((e: unknown) => typeof e === 'string') }));
+    }
+  } catch (e) {
+    console.warn('effect_agent_groups_read', e);
+    return;
+  }
+  const cur = useEffectLibrary.getState().agentGroups;
+  if (JSON.stringify(cur) !== JSON.stringify(groups)) useEffectLibrary.setState({ agentGroups: groups });
+}
+
+/** Mount where the picker shows: keeps the agents' sections current (every 2 s). */
+export function useAgentGroupsPoll() {
+  useEffect(() => {
+    void loadAgentGroups();
+    const timer = setInterval(() => void loadAgentGroups(), 2000);
+    return () => clearInterval(timer);
+  }, []);
+}
 
 const toast: Store['toast'] = (...a) => useStore.getState().toast(...a);
 
@@ -79,7 +113,7 @@ export async function loadCatalog() {
     console.warn('effect.describe', e);
     return;
   }
-  await Promise.all([loadDoc(), refreshThumbs()]);
+  await Promise.all([loadDoc(), refreshThumbs(), loadAgentGroups()]);
 }
 
 /** Refresh only the catalog's cost cues: effects get measured in the background. */

@@ -1,6 +1,13 @@
 {
   "groups": [
     {
+      "effects": [
+        "stoneCells"
+      ],
+      "id": "gwbj7ga",
+      "name": "dont-use"
+    },
+    {
       "collapsed": true,
       "effects": [
         "glyphs",
@@ -36,7 +43,7 @@
       "name": "Clip FX"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
         "lightTrails",
         "echo",
@@ -85,7 +92,6 @@
         "surfaceWarp",
         "surfaceFluid",
         "grainLight",
-        "stoneCells",
         "growthBloom",
         "growthReveal"
       ],
@@ -97,7 +103,6 @@
       "effects": [
         "phoenixFire",
         "caustics",
-        "warpStars",
         "noisePath",
         "asciiWorld",
         "jewelVortex",
@@ -122,6 +127,17 @@
       ],
       "id": "patterns",
       "name": "Patterns"
+    },
+    {
+      "collapsed": false,
+      "effects": [
+        "corrupt",
+        "dataStream",
+        "moire",
+        "bitRot"
+      ],
+      "id": "glitch",
+      "name": "Glitch & 1-bit"
     }
   ],
   "labels": {},

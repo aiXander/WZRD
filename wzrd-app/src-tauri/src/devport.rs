@@ -277,6 +277,7 @@ fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
         "read_effect" => ok(rpc::read_effect(st(), s("name")?)),
         "effect_thumbs" => rpc::effect_thumbs(st()),
         "effect_library_read" => rpc::effect_library_read(st()),
+        "effect_agent_groups_read" => rpc::effect_agent_groups_read(st()),
         "effect_library_write" => ok(rpc::effect_library_write(
             st(),
             s("scenePath")?,

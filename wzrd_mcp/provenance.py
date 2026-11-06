@@ -83,8 +83,13 @@ def _inputs(client_args: dict) -> list[str]:
         if s.startswith(("http://", "https://")):
             ref = s
         else:
-            p = Path(s).expanduser()
-            if not (p.is_absolute() or os.sep in s) or not p.is_file():
+            if not (s.startswith(("/", "~")) or os.sep in s):
+                continue
+            try:  # a prompt with a "/" in it reads as a path; a long stretch of it raises ENAMETOOLONG
+                p = Path(s).expanduser()
+                if not p.is_file():
+                    continue
+            except (OSError, ValueError):
                 continue
             ref = str(p.resolve())
         if ref not in seen:

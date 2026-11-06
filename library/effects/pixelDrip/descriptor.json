@@ -1,0 +1,128 @@
+{
+  "audio": "kick (built in: low onsets make more columns slip and light the line heads)",
+  "brief": "The wall's own lines melt downward as pink and green pixel-sort drips",
+  "description": "Generator: every edge and carved line of the wall (edges_canny + lineart_xdog maps) smears downward in thin pixel columns, like a pixel-sort or a melting screen: some columns green, some hot pink, their lengths breathing and flowing; on the beat a few columns slip and run long in pink. Dials: length (how far drips run, canvas heights), speed, column (column width px), threshold (which lines drip), glitch, rate, kick. Pixel sort, melt, drip, glitch, architecture, edges, datamosh, pink, green, forest rain.",
+  "inputs": [
+    {
+      "default": 0.12,
+      "max": 0.5,
+      "min": 0.01,
+      "name": "length",
+      "step": 0.005,
+      "type": "float",
+      "ui": {
+        "section": "Drip"
+      },
+      "unit": "canvas h"
+    },
+    {
+      "default": 0.6,
+      "integrate": true,
+      "max": 3,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 3,
+      "max": 16,
+      "min": 1,
+      "name": "column",
+      "step": 1,
+      "type": "float",
+      "unit": "px"
+    },
+    {
+      "default": 0.25,
+      "max": 0.9,
+      "min": 0,
+      "name": "threshold",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.4,
+      "max": 1,
+      "min": 0,
+      "name": "glitch",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Glitch"
+      }
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "per beat"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#3dff6e",
+      "name": "color_a",
+      "type": "color"
+    },
+    {
+      "default": "#ff2e9a",
+      "name": "color_b",
+      "type": "color"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

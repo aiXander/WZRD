@@ -1,0 +1,17 @@
+{
+  "description": "A middle chain stage's `@bypass` pin toggled at 4 Hz (the FX stack's bypass card): no rebuild, no hitch; the bypassed pass hands its input on (GPU pass `stages`).",
+  "scene": "../scenes/stage-bypass.scene.json",
+  "warmup_frames": 120,
+  "frames": 900,
+  "timeline": [
+    {
+      "at_frame": 0,
+      "hz": 4,
+      "method": "param.set",
+      "params": { "layer": "mid", "param": "@bypass", "value": { "$alt": [1.0, 0.0] }, "leg": "live" }
+    }
+  ],
+  "gate": {
+    "steady": true
+  }
+}

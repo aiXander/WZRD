@@ -108,7 +108,12 @@ export type Selection = {
   items: string[];
   target: string | null;
   project: string | null;
+  /** The operator's pick in the show's deck (D12), mirrored by `decks.ts`: what agents read as "this one". */
+  deck?: DeckPick | null;
 };
+
+type DeckTile = { path: string; row: string | null; generator?: string };
+export type DeckPick = { project: string | null; deck: string; tiles: DeckTile[]; cursor: DeckTile | null };
 
 /** A TextureFlow backend: WZRD's Modal app or Xander's desktop GPU. */
 export type TfBackend = 'modal' | 'local';

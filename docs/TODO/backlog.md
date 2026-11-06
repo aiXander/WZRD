@@ -36,6 +36,27 @@ Promote an item into a real plan if it grows past a few hours.
   `library.json`, validates and thumbnails through `--still` on the open show (its
   errors are already line-mapped), writes `shader.wgsl` + `descriptor.json` into
   the library itself, and says in the reply that no probe band was measured.
+- **GPU cost of a generator without a design layer.** Agent feedback 2026-11-06:
+  `upsert_effect` probes only when a design layer uses the effect, and the operator
+  was using the design leg, so 4 generators shipped unmeasured; `scripts/fx_gate.py
+  probe` needs `generated/*.mov` clips and returns `band: None` for generators.
+  `render-core --still` already measures `gpu_ms` (its cost window); `stills.py`
+  passes `--no-cost`. Sketch: `view_media("effect:<id>")` runs one extra `--still`
+  at scale 1 with the cost window and reports `gpu_ms.total` beside the sheet.
+- **TextureFlow exact length without a control_input (a textureflow-lab change).**
+  Agent feedback 2026-11-06: with no `control_input` the endpoint loops its 4 s
+  `a_black_video.mp4` and rounds `n_seconds` up to whole loops, capped at 1.25×
+  (`tflab/pipeline.py`, "Eden_DetermineFrameCount"): 10 s → 12 s, 9 s → 11.25 s, so
+  a growth `diffusion_mask` restarts mid-clip. WZRD now warns (`growth_mask` reply,
+  `texture_flow` `warnings`, skill textureflow). The real fix is in textureflow-lab:
+  a 1-frame black fallback (then `n_frames = n_target`), which redeploys the endpoint.
+- **Walking characters, next steps (idea, not agreed).** `walk_character` renders
+  a fixed route offline (`wzrd/walker.py`). Open: (1) a live WGSL walker effect,
+  the walk cycle as its clip and the route baked into a small texture, so speed and
+  route are steerable during a show and several walkers can run at once (a crowd
+  fit: an audience member's character wanders the building); (2) smoother walks
+  from a Kling walk-in-place clip instead of a 4-figure sheet; (3) not yet seen on
+  a real wall, only through the wall model.
 
 ## Engine: Wall correction master
 
@@ -86,10 +107,10 @@ bakes; contracts in [render-engine.md](../reference/render-engine.md) §2.4) lef
   pass (`compositor/encode.rs::encode_update`) bound the texture it was writing.
   Suspect: the ping-pong parity of a stage's carried memory vs the bind groups the new
   plan built (`Carry::Replace`), with both legs alive. The UI never builds that chain
-  (`actions.ts::stackLayerEffect` refuses to stack over a memory effect with stages;
+  (`fxChain.ts::memoryInTheMiddle` refuses a memory effect anywhere but first or last in a chain;
   `clips.ts::playGeneratorOn` plays the generator as its own layer instead), but a
   scene file or an agent's `upsert_layer` still can. Repro: the app on a fixture show,
-  a layer running a memory effect, ⇧-click `growthReveal`, then play a deck generator
+  a layer running a memory effect, FX stack + Add effect `growthReveal`, then play a deck generator
   on that row with the UI guard removed. Fix in the engine, then drop both UI guards.
 
 ## Effects: the surface-map trio (2026-11-04 sweep)

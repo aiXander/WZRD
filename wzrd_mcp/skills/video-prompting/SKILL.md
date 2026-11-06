@@ -62,6 +62,15 @@ user explicitly asks for the absolute best quality.** Both are enabled.
 - **To continue from where a segment really ended:** `extract_frames(video,
   at=["last"])` gives the next start frame.
 
+## Handing it over
+
+The finished clip (subtracted, `check_frames` passed) goes to the operator with
+`add_to_deck(items=[<clip>], topic="…")`, or `deck=` the one they named: it
+arrives as a NEW tile they preview and fire. A render still running can be
+filed by its job id (`wait=false`), but a story clip usually needs stitching and
+subtraction first, so file the result. Mid-set, never `upsert_layer` (skill
+`run-sheet`, "During the show").
+
 ## Loops
 
 A seamless loop is one more segment from the last keyframe back to the first,

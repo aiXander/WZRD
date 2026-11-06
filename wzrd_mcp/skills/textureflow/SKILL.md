@@ -29,8 +29,13 @@ The operator browses, scores and labels renders in the app's Studio room.
   cancel it with the ✕ on its job tile.
 - Renders land in the Studio target folder, else the library's `inbox/`;
   `dest=` sends them elsewhere (`"project"` = the show's `generated/`).
-- Scoring, labelling, moving, renaming, deleting and filing clips into
-  decks are the operator's, in Studio.
+- Scoring, labelling, moving, renaming and deleting are the operator's, in Studio.
+- **Hand a batch over as you start it:** `add_to_deck(items=[<job ids>],
+  topic="…")` (or `deck=` the one the operator named) files each render into
+  that deck as a NEW tile when its job finishes; tell the operator the deck
+  name, then `check_frames` each and name any that fails. Never edit
+  `decks.json` by hand, and mid-set never `upsert_layer` (skill `run-sheet`,
+  "During the show").
 
 ## Style recipes (the look library)
 
@@ -76,7 +81,11 @@ with it; black stays black, also through the HD pass. The model draws the mask's
 shapes as dark silhouettes (trunks, hills), so the growth edge becomes part of the
 picture. Rules:
 - `seconds` = `n_seconds`, `fps` 8: TextureFlow resamples every input to 8 fps and loops
-  the mask to the clip, so any other length jumps mid-growth. Both cycles (`wipe`,
+  the mask to the clip, so any other length jumps mid-growth.
+- **A multiple of 4 s** (4, 8, 12, 16) with no `control_input`: the endpoint then loops a
+  built-in 4 s black clip and rounds the length up to whole loops (10 s renders 12 s, 9 s
+  11.25 s), and the mask restarts mid-clip. `growth_mask` and `texture_flow` warn when it
+  happens. Both cycles (`wipe`,
   `pingpong`) start and end empty, so the clip loops without a seam.
 - Keep `grain` coarse (2-6): detail finer than about 1/100 of the frame width vanishes in
   TextureFlow's latent grid.
@@ -167,7 +176,7 @@ remembered.
 - **Without `use_upscale` the output size itself is generated** (half per side
   with `upscale_esrgan`): a big output then means many tiny forms, a slow
   render, or a refusal. Only pair it with a small output size.
-- **Length**: ~3 s per style image (`n_seconds`).
+- **Length**: ~3 s per style image (`n_seconds`). Without a `control_input` only multiples of 4 s come out exact (see Growth); a `control_input` clip sets its own loop length.
 - **Guidance**: `nag_scale` (NAG) replaced the `cfg` args — don't send `cfg`.
   Lower = softer, waxier; raising it past the default barely changes anything.
 - **`prompt`: leave it empty.** Prompts are hit or miss and pull hard on top of

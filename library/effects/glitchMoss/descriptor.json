@@ -1,0 +1,135 @@
+{
+  "audio": "kick (built in: low onsets raise tear probability and widen the colour split)",
+  "brief": "The wall's own lines as green circuitry, pink pixel moss creeping off them",
+  "description": "Generator: the building's edges and line drawing (edges_canny + lineart_xdog maps) traced as neon-green circuit lines with data packets crawling along them, while hot-pink rings of pixel moss march outward from every line, broken into square cells like a corrupted bitmap. Rows tear and macroblocks jump on the beat, swapping pink and green in the torn pieces; split pulls the two colours apart. Dials: glitch, rate (re-chops per beat), split, reach (how far the moss spreads from the lines), rings (how many moss rings), speed, trace (how bright the lines themselves are), kick. Needs a show with edge maps. Glitch, moss, circuit, architecture, edges, neon, pink, green, overgrowth, datamosh.",
+  "inputs": [
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "glitch",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Glitch"
+      }
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "per beat"
+    },
+    {
+      "default": 0.003,
+      "max": 0.02,
+      "min": 0,
+      "name": "split",
+      "step": 0.001,
+      "type": "float"
+    },
+    {
+      "default": 0.02,
+      "max": 0.08,
+      "min": 0.004,
+      "name": "reach",
+      "step": 0.001,
+      "type": "float",
+      "ui": {
+        "section": "Moss"
+      },
+      "unit": "canvas h"
+    },
+    {
+      "default": 7,
+      "max": 20,
+      "min": 2,
+      "name": "rings",
+      "step": 0.5,
+      "type": "float"
+    },
+    {
+      "default": 0.4,
+      "integrate": true,
+      "max": 2,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "trace",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#3dff6e",
+      "name": "line",
+      "type": "color"
+    },
+    {
+      "default": "#ff2e9a",
+      "name": "moss",
+      "type": "color"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

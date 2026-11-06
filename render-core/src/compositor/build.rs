@@ -466,6 +466,7 @@ impl PassPlan {
                     stage: stage_output,
                     opacity: 1.0,
                     wall: 0.0,
+                    bypass: false,
                     image: pass_image,
                     fade: None,
                     sdf_shape,

@@ -223,17 +223,12 @@ async def nano_banana(
     anti-slop formula, templates).
 
     Args:
-        prompt: Text description of the desired image(s). When reference images
-            are provided, use image_1, image_2, … image_N in the prompt to
-            refer to specific input images by their position in the list.
-        image_urls: Optional list of reference images (up to 14, best ≤10 —
-            quality drops with more), each a URL *or a local file path*. Each
-            entry becomes a named reference: the first is image_1, the second
-            is image_2, and so on. The prompt should explicitly mention these
-            references to control how each image influences the output.
+        prompt: The image to make; name references as image_1, image_2, … (see above).
+        image_urls: Reference images in label order, each a URL or local path: up to
+            14, best ≤10 (quality drops with more).
         num_images: Images per call (1-4). For variations, prefer parallel calls with num_images=1 and slightly different prompts.
         resolution: "1K", "2K" or "4K" (billed per output token: ~$0.034 / $0.050 / $0.113 per image). Default: the project canvas's tier, else "1K".
-        aspect_ratio: "auto", "21:9", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16", "4:1", "1:4", "8:1", "1:8". Default: "auto" with references (image_1's aspect: a canvas surface stays the canvas, a region_surface_image stays its region's box), else the project canvas's aspect, else "1:1".
+        aspect_ratio: "auto", "21:9", "16:9", "3:2", "4:3", "5:4", "1:1", "4:5", "3:4", "2:3", "9:16", "4:1", "1:4", "8:1", "1:8". Default: "auto" with references (image_1's aspect: a canvas surface stays the canvas, a region's `shape` stays its box), else the project canvas's aspect, else "1:1".
         enable_web_search: Use Google Search grounding for current events or real-world references.
         seed: Random seed (0-2147483647). It nudges the composition but does not reproduce an image exactly.
         thinking_level: How much the model reasons before drawing. "minimal" (~30% faster, fine for simple edits), "medium" (default), or "high".

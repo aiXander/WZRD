@@ -1,0 +1,28 @@
+{
+  "brief": "Corrupted frame buffer: 1-bit data blocks re-chopped on the beat",
+  "audio": "tear (audio.band high, range ~[0, 0.6]); built in, scaled by kick: each low-band kick tears the bands sideways",
+  "description": "Generator: block corruption, glitch. The region chopped into rectangles like a broken frame buffer, each block filled with its own 1-bit data texture: TV static, scanlines, barcode, checkerboard, dithered ramp, pixel-sort smear, blinking data cells or a wireframe. The chop re-rolls on the beat grid (held blocks keep their layout for 4 steps, a stutter), while every texture keeps scrolling and fizzing between hits; horizontal tears slip bands sideways, harder on a kick. Mono with a few accent blocks. Flash-safe: the step rate halves on the beat grid until it is at most 5 steps a second. Surface map: mask, reveal, or drive which blocks light. Glitch, datamosh, breakcore, techno, noise, static, bitcrush, digital, corruption, blocks, 1-bit, high contrast.",
+  "inputs": [
+    {"name": "chop", "type": "float", "default": 4, "min": 0, "max": 7, "step": 1, "ui": {"section": "Chop"}},
+    {"name": "rate", "type": "float", "default": 1, "min": 0.25, "max": 4, "step": 0.25, "unit": "per beat"},
+    {"name": "hold", "type": "float", "default": 0.4, "min": 0, "max": 1, "step": 0.01},
+    {"name": "density", "type": "float", "default": 0.55, "min": 0, "max": 1, "step": 0.01},
+    {"name": "grain", "type": "float", "default": 3, "min": 1, "max": 24, "step": 1, "unit": "px", "ui": {"section": "Texture", "curve": 2}},
+    {"name": "scroll", "type": "float", "default": 1, "min": 0, "max": 6, "step": 0.01, "integrate": true},
+    {"name": "fizz", "type": "float", "default": 15, "min": 0, "max": 30, "step": 1, "unit": "Hz"},
+    {"name": "tear", "type": "float", "default": 0.15, "min": 0, "max": 1, "step": 0.01},
+    {"name": "gap", "type": "float", "default": 3, "min": 0, "max": 12, "step": 1, "unit": "px"},
+    {"name": "accent", "type": "float", "default": 0.15, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Colour"}},
+    {"name": "invert", "type": "float", "default": 0.15, "min": 0, "max": 1, "step": 0.01},
+    {"name": "ink", "type": "color", "default": "#eef3ff"},
+    {"name": "accent_color", "type": "color", "default": "#ff1e3c", "ui": {"blend": {"dial": "accent", "off": 0}}},
+    {"name": "kick", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01, "ui": {"section": "Audio"}},
+    {"name": "frame", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"section": "Frame", "options": ["Region", "Canvas"]}},
+    {"name": "variant", "type": "float", "default": 0, "min": 0, "max": 63, "step": 1},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 5, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Drive"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ],
+  "name": "corrupt"
+}

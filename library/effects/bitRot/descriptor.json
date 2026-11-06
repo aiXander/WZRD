@@ -1,0 +1,29 @@
+{
+  "brief": "Warped noise crushed to 1 bit: dithered blobs, zebra bands, grain crust",
+  "audio": "threshold (audio.band low, range ~[0.7, 0.5]): the bass swells the blobs; built in, scaled by kick: a kick nudges the threshold down",
+  "description": "Generator: 1-bit noise, bitcrush. Domain-warped noise crushed to one bit on chunky pixels: organic blobs (Fill), zebra contour bands (Bands) or only a crust of grains along the edges (Crust), the soft edges turned into an ordered-dither stipple tinted in a rim colour. Stutter holds the motion to a few steps per beat for choppy low-frame-rate movement; slip jumps the field to a new spot on each beat; tear slides bands sideways. Slime, static, mould, corrupted texture. Flash-safe: slips capped at 5 a second. Surface map: mask, reveal, or drive the threshold (blobs grow where the wall's field is bright). Noise, dither, bitcrush, glitch, breakcore, techno, 1-bit, organic, slime, high contrast, Bayer.",
+  "inputs": [
+    {"name": "scale", "type": "float", "default": 0.3, "min": 0.03, "max": 1.5, "step": 0.01, "unit": "canvas h", "ui": {"section": "Field", "curve": 2}},
+    {"name": "threshold", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01},
+    {"name": "dither", "type": "float", "default": 0.2, "min": 0, "max": 0.8, "step": 0.01},
+    {"name": "crush", "type": "float", "default": 3, "min": 1, "max": 24, "step": 1, "unit": "px", "ui": {"curve": 2}},
+    {"name": "warp", "type": "float", "default": 1.2, "min": 0, "max": 3, "step": 0.01},
+    {"name": "speed", "type": "float", "default": 0.3, "min": 0, "max": 3, "step": 0.01, "integrate": true, "ui": {"section": "Motion"}},
+    {"name": "mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"section": "Look", "options": ["Fill", "Bands", "Crust"]}},
+    {"name": "bands", "type": "float", "default": 4, "min": 1, "max": 12, "step": 1, "ui": {"show_when": {"mode": [1]}}},
+    {"name": "stutter", "type": "float", "default": 0, "min": 0, "max": 8, "step": 1, "unit": "steps/beat", "ui": {"section": "Glitch"}},
+    {"name": "tear", "type": "float", "default": 0.1, "min": 0, "max": 1, "step": 0.01},
+    {"name": "slip", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
+    {"name": "kick", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01, "ui": {"section": "Audio"}},
+    {"name": "rim", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Colour"}},
+    {"name": "ink", "type": "color", "default": "#eef3ff"},
+    {"name": "rim_color", "type": "color", "default": "#00e5ff", "ui": {"blend": {"dial": "rim", "off": 0}}},
+    {"name": "frame", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"section": "Frame", "options": ["Region", "Canvas"]}},
+    {"name": "variant", "type": "float", "default": 0, "min": 0, "max": 63, "step": 1},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 3, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Drive"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ],
+  "name": "bitRot"
+}

@@ -69,8 +69,8 @@ and its region (`region=`), so the app files it for this show.
 Watch the `spend` line in each reply (today's spend, all shows) and stop at
 the 80 % warning to ask.
 
-The operator files clips into the show's decks in Studio (`D` / "+ Deck")
-and takes them live.
+Hand each batch over into a deck as you start it (the loop in "During the
+show"); the operator also files clips in Studio (`D` / "+ Deck") and takes them live.
 
 Check: every region has ≥ 3 clips that passed `check_frames`.
 
@@ -90,6 +90,26 @@ Done when every row is ticked or the operator has waived it.
 
 ## During the show
 
-Top-ups: `texture_flow(recipe=…, region=…)` at draft-or-final settings the
-operator asks for → `check_frames` → it lands in the Studio target folder.
-Putting a clip or an effect on a region follows skill `live-engine`, on design only.
+The operator stays in the app and plays; you deliver into decks.
+
+**The loop.** Render with `wait=false` → straight away
+`add_to_deck(items=[<job ids>], topic="moss")` → tell the operator the deck
+("4 coming into agent_moss"). Each job is filed when it finishes, as a NEW tile
+(a dot, and a count on the deck tab) that never plays by itself; a failed job
+files nothing and `jobs(<id>)` shows its `filing`. Then `check_frames` each
+output and name any tile that fails, so the operator cuts it.
+- **Which deck:** the one the operator named (`deck="Moss"`), else your own
+  `agent_<topic>`; reuse the topic to keep one batch in one deck. `show_info`
+  lists the decks with their NEW counts.
+- **"This one" / "more like this":** `studio_selection()` → `deck.this` (the
+  tiles they picked, else the last one clicked), each with its `job`: its args in
+  `jobs(<job>)` are the starting point. What is on the wall right now:
+  `get_scene_context()`, "on the wall".
+- **Always through `add_to_deck`, never by editing `decks.json`:** a hand edit
+  shows up, but without the NEW mark and with nothing guarding the operator's
+  own write at the same moment.
+- **Mid-set, never `upsert_layer`:** the design leg is the operator's cue space
+  (your layer changes their PREVIEW and rides their next TAKE). Check a shader
+  off-draft with `view_media(["effect:<id>"])` (a clip effect: `clip=` a .mov),
+  then deliver it as `add_to_deck(items=["effect:<id>"], …)`. Design-leg work
+  (skill `live-engine`) is for before doors, or when the operator asks for it.

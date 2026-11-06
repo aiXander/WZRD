@@ -957,6 +957,12 @@ async def _tf_collect(res: dict, call: _TfCall, backend: str, job: Optional[str]
     }
     if source:  # lineage: draft → final (the draft's render id, even if its mp4 is gone)
         response["_provenance"]["parent"] = source["id"]
+    asked, got = res["params"].get("n_seconds"), info.get("n_frames")
+    if asked and got and abs(got / 8 - float(asked)) > 0.01:  # n_frames counts the endpoint's 8 fps frames
+        call.warnings.append(
+            f"rendered {got / 8:g} s, not the n_seconds={float(asked):g} asked: without a control_input the "
+            f"endpoint rounds the length up to whole 4 s loops (at most 1.25x), so only multiples of 4 s are "
+            f"exact. A diffusion_mask or control video of {float(asked):g} s restarts mid-clip in this render.")
     if call.warnings:
         response["warnings"] = call.warnings
     return await attach_clip(response, "output_video", call.playable)

@@ -188,5 +188,9 @@ saved; the decisions behind it (Q1–Q8) and the hub API contract live in
   don't merge to the lab's `main` during one — that ships to production minutes later.
 - **Rollback** of a bad live deploy: either `TEXTUREFLOW_APP=wzrd-textureflow` here (instant, no deploy),
   or `uv run modal app rollback textureflow --env wzrd` from the lab.
+- **Without a `control_input` only multiples of 4 s are exact.** The endpoint then loops its 4 s
+  `a_black_video.mp4` and rounds `n_seconds` up to whole loops, at most 1.25× (10 s → 12 s, 9 s → 11.25 s),
+  so a growth `diffusion_mask` restarts mid-clip. `_tf_collect` adds a `warnings` line when the endpoint's
+  `n_frames` / 8 differs from `n_seconds`; `growth_mask(output="mask")` warns up front.
 - Timings, GPU choice and per-stage costs: the lab's `docs/reference/benchmarks.md` (on RTX PRO 6000 a 15 s
   HD render ≈ 166 s / ≈ $0.14 after the RIFE bump; a small draft ≈ 20–40 s).

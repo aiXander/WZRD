@@ -857,6 +857,55 @@ fn a_stage_feeds_the_layers_effect() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// `@bypass` takes one effect out of a chain with no rebuild: a bypassed stage hands
+/// its input on, a bypassed layer effect shows what its stage made (still masked),
+/// and clearing the pin brings the effect back on the same plan.
+#[test]
+fn a_bypassed_stage_hands_its_input_on() {
+    let (dir, pack) = merge_fixture("stage-bypass");
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let registry = EffectRegistry::new(None);
+    let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+    let ctx = stage_ctx(&audio, &sliders);
+    let gen = inline_fx("return vec4<f32>(1.0, 0.0, 0.0, 1.0);", false);
+    let swap = inline_fx("let c = sample_image(uv); return vec4<f32>(0.0, c.r, 0.0, c.a);", true);
+    let blue = inline_fx("let c = sample_image(uv); return vec4<f32>(0.0, 0.0, c.r + c.g, c.a) * mask;", true);
+    let scene = SceneFile::parse(
+        &serde_json::json!({
+            "version": 1, "pack": "pack",
+            "layers": [{ "id": "fx", "select": { "region": "br" },
+                         "stages": [{ "id": "gen", "effect": gen }, { "id": "swap", "effect": swap }],
+                         "effect": blue }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+    let mut at = |plan: &mut PassPlan| {
+        plan.tick(&gpu, &ctx, &overrides, true);
+        composite_rgb(&render_composite(&gpu, plan), 96, 96)
+    };
+    let on = at(&mut plan);
+    assert!(on[2] > 0.9 && on[0] == 0.0 && on[1] == 0.0, "whole chain: {on:?}");
+
+    overrides.set("swap", LAYER_BYPASS, 1.0);
+    let mid = at(&mut plan);
+    assert!(mid[2] > 0.9, "the layer's effect reads the generator straight through: {mid:?}");
+
+    overrides.set("fx", LAYER_BYPASS, 1.0);
+    let top = at(&mut plan);
+    assert!(top[0] > 0.9 && top[2] == 0.0, "the layer shows its first stage: {top:?}");
+    assert_eq!(composite_rgb(&render_composite(&gpu, &plan), 32, 32), [0.0; 3], "still masked to its region");
+
+    overrides.clear("swap", LAYER_BYPASS);
+    let only_top = at(&mut plan);
+    assert!(only_top[1] > 0.9 && only_top[0] == 0.0, "the stage is back, the layer's effect still out: {only_top:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A muted layer costs nothing upstream, and a layer that leaves its stage keeps
 /// it rendering for the fade (offscreen: the raw generator never shows).
 #[test]

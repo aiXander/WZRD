@@ -1,0 +1,130 @@
+{
+  "audio": "kick (built in: a low onset sends a pink ring from heart to bark and tears more rows)",
+  "bounds": "region",
+  "brief": "Glitched tree rings: each panel becomes a neon cross-section",
+  "description": "Generator: every region is drawn as the growth rings of a tree cut across, following the region's own shape (rings run parallel to its edges, wobbling like real wood), so each door panel or arch reads as its own trunk. Most rings are neon green, a few heartwood rings hot pink. Once a bar a growth front runs from the heart out to the bark, lighting the rings as it passes; a kick sends a pink ring along the same path. Glitch tears rows sideways and slips their rings by a few years, swapping green and pink. Dials: rings (how many), speed (rings drift outward; negative inward), wobble (how irregular the wood is), heart (how many pink rings), glitch, rate (re-chops per beat), kick. Forest, tree, wood, rings, trunk, cross-section, growth, glitch, neon, pink, green.",
+  "inputs": [
+    {
+      "default": 12,
+      "max": 48,
+      "min": 4,
+      "name": "rings",
+      "step": 0.1,
+      "type": "float",
+      "ui": {
+        "section": "Wood"
+      }
+    },
+    {
+      "default": 0.15,
+      "integrate": true,
+      "max": 1,
+      "min": -1,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1.5,
+      "min": 0,
+      "name": "wobble",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "heart",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "glitch",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Glitch"
+      }
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "per beat"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#3dff6e",
+      "name": "wood",
+      "type": "color",
+      "ui": {
+        "section": "Colour"
+      }
+    },
+    {
+      "default": "#ff2e9a",
+      "name": "heartwood",
+      "type": "color"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

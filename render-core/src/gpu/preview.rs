@@ -573,7 +573,7 @@ impl GpuContext {
             .instance
             .create_surface(target)
             .context("creating preview surface")?;
-        let config = window_config(&surface, &self.adapter, width, height);
+        let config = window_config(&surface, &self.adapter, width, height, PREVIEW_FRAME_LATENCY);
         surface.configure(&self.device, &config);
         let format = config.format;
         self.install_preview(PreviewOut::Surface(surface), config);

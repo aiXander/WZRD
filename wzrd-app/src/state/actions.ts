@@ -53,6 +53,7 @@ import { commitDraftMutation, commitSceneMutation, commitSceneMutationNow, commi
 import {
   PLAIN_CLIP,
   canonical,
+  effectName,
   groupTarget,
   isDriver,
   layerTitle,
@@ -75,6 +76,7 @@ import {
   uniqueId,
 } from './scene';
 import { isGeneratorLayer } from './clips';
+import { memoryInTheMiddle, readChain, writeChain, type Chain, type ChainEntry, type ChainWrite } from './fxChain';
 import { useStore, type AudioFeature, type EffectInput, type Masters, type OverrideTable } from './store';
 
 // ---------- throttle ----------
@@ -463,12 +465,12 @@ export function pinFeedLayer(feed: string, layer: string, param: string, value: 
   });
 }
 
-/** Pins arrive at pointer rate: the draft's layer ids are parsed once per scene. */
+/** Pins arrive at pointer rate: the draft's layer (and stage) ids are parsed once per scene. */
 let draftIds: { json: string; ids: Set<string> } = { json: '', ids: new Set() };
 function draftHasLayer(layer: string): boolean {
   const json = useStore.getState().sceneJson;
   if (json !== draftIds.json) {
-    draftIds = { json, ids: new Set((parseScene(json)?.layers ?? []).map((b) => b.id)) };
+    draftIds = { json, ids: new Set(layersAndStages(parseScene(json)?.layers ?? []).map((b) => b.id)) };
   }
   return draftIds.ids.has(layer);
 }
@@ -667,7 +669,7 @@ export function dropEffectOnRow(target: string, effect: string, at?: number) {
  *  starts at the new effect's defaults. Returns the layer now showing it: a playing
  *  generator takes a clip effect as a new layer that reads it, and turning that effect
  *  off gives the generator back its own. */
-export function switchLayerEffect(id: string, name: string): string {
+function switchLayerEffect(id: string, name: string): string {
   const { catalog } = useStore.getState();
   let shown = id;
   commitSceneMutationNow((s) => {
@@ -708,46 +710,131 @@ export function switchLayerEffect(id: string, name: string): string {
   return shown;
 }
 
+// ---------- the FX stack (show-room-redesign D6): edits anywhere in a chain ----------
+
+/** Take one effect out of a chain without a rebuild: a pin on the stage's id (or the
+ *  layer's, for its own effect). The engine hands the pass's input on. */
+export const BYPASS = '@bypass';
+
+/** The mixer's keys stay with the layer; every other pin on an id is its effect's. */
+const MIXER_KEYS = new Set<string>([MIX.opacity, MIX.mute, MIX.solo, MIX.wall]);
+
+/** Carry effect pins along a chain rewrite on one leg: an effect that came off loses
+ *  its pins, one whose id changed takes its own along. Clears first, then writes, so
+ *  two effects trading ids (the layer's top and a stage) don't overwrite each other. */
+function moveChainPins(leg: LegName, w: ChainWrite) {
+  const table = useStore.getState().overrides[leg];
+  const own = (id: string) => Object.entries(table[id] ?? {}).filter(([k]) => !MIXER_KEYS.has(k));
+  const carried = [...w.moves].map(([from, to]) => [to, own(from)] as const);
+  // Design pins go through `pin` (undoable); the wall's are written as they are.
+  const set = (id: string, k: string, v: number | null) => (leg === 'design' ? pin(id, k, v, 'design') : writePin(id, k, v, leg));
+  for (const id of new Set([...w.removed, ...w.moves.keys()])) for (const [k] of own(id)) set(id, k, null);
+  for (const [to, pins] of carried) for (const [k, v] of pins) set(to, k, v);
+}
+
 /**
- * Run a clip effect over whatever layer `id` shows now (Resolume's effect stack:
- * add, don't replace). The layer's current effect, its dials and any clip it plays
- * become its last stage; `name` becomes the layer's effect at its defaults, reading
- * that stage. The layer keeps its id, target, fader and mods; draft pins of the old
- * effect's dials move to the stage. Where nothing would be stacked (no effect, a
- * plain clip, a deck generator, an effect that makes its own picture) it is an
- * ordinary switch. Returns the layer to select.
+ * Rewrite layer `id`'s chain on the room's leg (Live: the wall, mirrored onto the
+ * draft, like every Live inspector edit). `edit` maps the chain it reads to the new
+ * one, or returns why it can't. Returns the layer to keep selected.
  */
-export function stackLayerEffect(id: string, name: string): string {
+function editChain(id: string, edit: (c: Chain) => Chain | string): string {
   const st = useStore.getState();
-  const layer = draftLayers().find((x) => x.id === id);
-  const inputs = st.catalog[name]?.inputs ?? [];
-  const reads = inputs.some((input) => input.type === 'image' && input.default == null);
-  if (!layer || !reads || !layer.effect || layer.effect === PLAIN_CLIP || isGeneratorLayer(id) || name === PLAIN_CLIP) {
-    return switchLayerEffect(id, name);
-  }
-  // Engine trap: a stage that keeps a memory, fed by another stage, crashes the engine
-  // when the design leg rebuilds (wgpu: its memory texture bound and written in one
-  // pass; backlog "memory stage over a stage"). Until that's fixed, a memory effect
-  // only ever reads a clip itself.
-  if (layer.stages?.length && st.catalog[layer.effect]?.memory) {
-    st.toast(`${effectLabel(layer.effect)} keeps a memory, so it can't run over another stage yet: stop the generator under it first`, 'info');
+  const wall = editsTheWall();
+  const room = parseScene(wall ? st.liveSceneJson || st.sceneJson : st.sceneJson);
+  const layer = room?.layers?.find((b) => b.id === id);
+  if (!layer) return id;
+  const planned = edit(readChain(layer, st.catalog));
+  const memory = typeof planned === 'string' ? null : memoryInTheMiddle(planned, st.catalog);
+  if (typeof planned === 'string' || memory) {
+    st.toast(typeof planned === 'string' ? planned : `${effectLabel(memory)} keeps a memory, so it can only run first or last in a chain`, 'info');
     return id;
   }
-  const stageId = uniqueId(`${id}_${layer.effect}`, new Set(layersAndStages(draftLayers()).map((x) => x.id)));
+  // Every id on either leg, so a new stage id is free on both. Each leg's run starts
+  // from the same set, so the same chain gets the same ids on the wall and the draft.
+  const taken = [st.sceneJson, st.liveSceneJson].flatMap((j) => layersAndStages(parseScene(j)?.layers ?? []).map((b) => b.id));
+  const plain = defaultsFor(st.catalog[PLAIN_CLIP]?.inputs ?? []);
+  const writes: (ChainWrite | null)[] = [];
   commitSceneMutationNow((s) => {
-    const b: Layer | undefined = (s.layers ?? []).find((x: Layer) => x.id === id);
-    if (!b) return s;
-    b.stages = [...(b.stages ?? []), { id: stageId, effect: b.effect, params: b.params ?? {} }];
-    b.effect = name;
-    b.params = defaultsFor(inputs, {});
-    delete b.params.image; // fed by the stage; the engine ignores a scene image there
+    const i = (s.layers ?? []).findIndex((b: Layer) => b.id === id);
+    const before = i >= 0 ? readChain(s.layers[i], st.catalog) : null;
+    const next = before && edit(before);
+    if (!before || !next || typeof next === 'string' || memoryInTheMiddle(next, st.catalog)) {
+      writes.push(null);
+      return s;
+    }
+    writes.push(writeChain(s.layers, i, before, next, new Set(taken), plain));
     return s;
   });
-  for (const [param, value] of Object.entries(st.overrides.design[id] ?? {})) {
-    pin(stageId, param, value, 'design');
-    pin(id, param, null, 'design');
-  }
-  return id;
+  // The mutator ran on the draft, then (Live) on the wall.
+  const [draft, live] = writes;
+  if (draft) moveChainPins('design', draft);
+  if (wall && live) moveChainPins('live', live);
+  return (wall ? live : draft)?.replacedBy ?? id;
+}
+
+const fxAt = (c: Chain, entry: string) => c.fx.findIndex((e) => e.id === entry);
+
+/** Append an effect to the end of layer `id`'s chain (the FX stack's "+ Add effect").
+ *  A deck generator keeps its id (it links the slot): it becomes the source stage of a
+ *  new layer, as `switchLayerEffect` does. Returns the layer to select. */
+export function addChainEffect(id: string, name: string): string {
+  if (isGeneratorLayer(id)) return switchLayerEffect(id, name);
+  const inputs = useStore.getState().catalog[name]?.inputs ?? [];
+  return editChain(id, (c) => ({ ...c, plain: null, fx: [...c.fx, { id: '', effect: name, params: defaultsFor(inputs) }] }));
+}
+
+/** Take one effect off the chain, wherever it sits. The last one off leaves the
+ *  clip playing as-is, or gives a deck generator back its own layer. */
+export function removeChainEffect(layer: string, entry: string): string {
+  return editChain(layer, (c) => (fxAt(c, entry) < 0 ? 'That effect is no longer in this chain' : { ...c, fx: c.fx.filter((e) => e.id !== entry) }));
+}
+
+/** One step earlier (-1) or later (+1) in signal order. */
+export function moveChainEffect(layer: string, entry: string, dir: -1 | 1): string {
+  return editChain(layer, (c) => {
+    const i = fxAt(c, entry);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= c.fx.length) return 'It is already at that end of the chain';
+    const fx = [...c.fx];
+    [fx[i], fx[j]] = [fx[j], fx[i]];
+    return { ...c, fx };
+  });
+}
+
+/** A copy right after it, same dials, its own pins (none yet). */
+export function duplicateChainEffect(layer: string, entry: string): string {
+  return editChain(layer, (c) => {
+    const i = fxAt(c, entry);
+    if (i < 0) return 'That effect is no longer in this chain';
+    const { image: _clip, ...params } = c.fx[i].params;
+    const fx: ChainEntry[] = [...c.fx];
+    fx.splice(i + 1, 0, { id: '', effect: c.fx[i].effect, params: structuredClone(params) });
+    return { ...c, fx };
+  });
+}
+
+/** Another effect in the same place: what the operator moved carries over (as an
+ *  effect switch), the rest starts at the new effect's defaults. */
+export function replaceChainEffect(layer: string, entry: string, name: string): string {
+  const { catalog } = useStore.getState();
+  const inputs = catalog[name]?.inputs ?? [];
+  const declared = new Set(inputs.map((i) => i.name));
+  return editChain(layer, (c) => {
+    const i = fxAt(c, entry);
+    if (i < 0) return 'That effect is no longer in this chain';
+    const old = c.fx[i];
+    const params = defaultsFor(inputs, movedDials(old.params, catalog[effectName(old.effect)]?.inputs ?? []));
+    for (const k of Object.keys(params)) if (!declared.has(k)) delete params[k];
+    const fx = [...c.fx];
+    fx[i] = { id: old.id, effect: name, params };
+    return { ...c, fx };
+  });
+}
+
+/** Bypass one effect of a chain on the room's leg (a pin: zero rebuild, playable on the
+ *  wall, and like any wall pin it lands on the draft too). */
+export function setChainBypass(entry: string, on: boolean) {
+  pin(entry, BYPASS, on ? 1 : null);
 }
 
 /** One layer's scene edit (the layer itself, not a stage). */
@@ -803,6 +890,12 @@ export function renameLayer(id: string, name: string) {
   const st = useStore.getState();
   if (isGeneratorLayer(id)) {
     st.toast('A generator’s layer is named by its deck slot', 'info');
+    return;
+  }
+  // In Live the rename would reach the wall with its pins (faders, mutes) still
+  // under the old id, so a faded layer would jump back in front of the crowd.
+  if (editsTheWall()) {
+    st.toast('Rename layers in Design: the wall’s faders are keyed by the name', 'info');
     return;
   }
   // Stages share the layer ids: a clash with one is an engine error.

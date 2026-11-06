@@ -146,7 +146,7 @@ function stopOn(s: Scene, target: string, path?: string) {
 }
 
 /** A stage that filters a clip rather than being the source: a clip effect stacked
- *  under another (`actions.ts::stackLayerEffect`). A clip played on its row goes into
+ *  under another (the FX stack, `state/fxChain.ts`). A clip played on its row goes into
  *  it, and stopping only takes its clip, so the chain survives a clip change. */
 function isFilterStage(st: Stage): boolean {
   return !isGeneratorLayer(st.id) && st.effect !== 'videoClip' && takesClip(st as Layer);
@@ -179,7 +179,7 @@ function takesClip(b: Layer): boolean {
 }
 
 /**
- * A stacked chain on the row (`actions.ts::stackLayerEffect`): the clip feeds its first
+ * A stacked chain on the row (the FX stack, `state/fxChain.ts`): the clip feeds its first
  * stage, so every effect on top keeps running. A generator stacked under (picked on the
  * layer, not a deck slot) is the row's source, so the clip takes its place as a plain
  * clip stage. Returns the chain's layer id, or null when the row has none.
@@ -277,7 +277,7 @@ function playGeneratorOn(s: Scene, slot: Playable, effect: string, target: strin
   const reader = readers.find((b) => targetOfSelect(b.select) === target) ?? readers[0];
   // A stacked chain keeps its filters: the generator goes underneath them. Not under a
   // filter that keeps a memory: a memory stage fed by another stage crashes the engine
-  // (see `actions.ts::stackLayerEffect`), so the generator plays as a layer of its own.
+  // (see `state/fxChain.ts`), so the generator plays as a layer of its own.
   const filters = (reader?.stages ?? []).filter(isFilterStage);
   const { catalog } = useStore.getState();
   if (reader && !filters.some((st) => catalog[st.effect]?.memory)) {

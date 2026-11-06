@@ -15,6 +15,7 @@
   "build_pack": {"enabled": true, "timeout": 120},
   "texture_flow": {"enabled": true, "timeout": 1500},
   "growth_mask": {"enabled": true, "timeout": 120},
+  "walk_character": {"enabled": true, "timeout": 300},
   "kling_v25_image_to_video": {"enabled": true, "timeout": 1500},
   "kling_v3_image_to_video": {"enabled": false, "timeout": 420},
   "pika_h3_image_to_video": {"enabled": true, "timeout": 1500},
@@ -44,5 +45,7 @@
   "estimate_tilt": {"enabled": true, "timeout": 30},
   "snap_to_light": {"enabled": true, "timeout": 60},
   "show_info": {"enabled": true, "timeout": 15},
+  "add_to_deck": {"enabled": true, "timeout": 60},
+  "file_effects": {"enabled": true, "timeout": 15},
   "report_feedback": {"enabled": true, "timeout": 15}
 }

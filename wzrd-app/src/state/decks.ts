@@ -25,12 +25,18 @@
 //   (`generator:<id>`), so moving and removing work as for clips; there is no
 //   file to index, score or relink. While one plays, its layer's params mirror
 //   back here, so the slot keeps how it was last set.
+// - Agents file into any deck (the hub's `add_to_deck`, its own mtime CAS):
+//   appended after a row's last filled slot, marked `new` until the operator
+//   first plays the tile (`markSeen`). Nothing auto-plays a NEW tile.
+// - The operator's pick (selected tiles + the last tile clicked) is mirrored
+//   into the hub's selection as `deck` (`studio_selection`), so "more like
+//   this one" needs no path.
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { call } from '../api/transport';
-import { hubCall, listFolder, type LibraryItem } from '../api/hub';
-import { ensureHub, hubUp, refreshJobs } from './hub';
+import { hubCall, listFolder, putSelection, type LibraryItem } from '../api/hub';
+import { ensureHub, hubUp, refreshJobs, showName } from './hub';
 import {
   applyClipSettings,
   clipsByTarget,
@@ -62,6 +68,8 @@ export type Slot = {
   generator?: string;
   /** …and that effect's dials (a value or a driver), as last set. */
   params?: Record<string, unknown>;
+  /** Filed by an agent and not played yet: a dot on the tile, a count on its deck tab. */
+  new?: boolean;
 } | null;
 export type Deck = { name: string; rows: Record<string, Slot[]> };
 export type DecksDoc = { schema: 1; active: string; decks: Deck[] };
@@ -85,6 +93,8 @@ type DecksState = {
   /** Where ⌘V puts a one-row clipboard: the slot after the last clicked tile
    *  (or the empty slot clicked). */
   anchor: { row: string; at: number } | null;
+  /** The last tile clicked: what an agent reads as "this one" (D12). */
+  cursor: { path: string; row: string } | null;
 };
 
 export const useDecks = create<DecksState>(() => ({
@@ -98,6 +108,7 @@ export const useDecks = create<DecksState>(() => ({
   smoothing: {},
   selected: [],
   anchor: null,
+  cursor: null,
 }));
 
 /** A fresh generator slot identity. */
@@ -181,13 +192,51 @@ export function useDecksLoader() {
     loadDecks();
     return useStore.subscribe((s, prev) => {
       if (s.project?.scene_path !== prev.project?.scene_path) {
-        useDecks.setState({ project: null, doc: null, mtime: null, missing: new Set() });
+        useDecks.setState({ project: null, doc: null, mtime: null, missing: new Set(), selected: [], cursor: null });
         loadDecks();
       } else if (s.sceneJson !== prev.sceneJson) {
         mirrorGenerators(s.sceneJson);
       }
     });
   }, []);
+  useEffect(() => useDecks.subscribe(mirrorPick), []);
+}
+
+let pickTimer = 0;
+/** The operator's deck pick → the hub's selection (`deck`), trailing clicks by 300 ms. */
+function mirrorPick(s: DecksState, prev: DecksState) {
+  if (s.selected === prev.selected && s.cursor === prev.cursor && s.doc?.active === prev.doc?.active) return;
+  window.clearTimeout(pickTimer);
+  pickTimer = window.setTimeout(() => {
+    const { doc, selected, cursor } = useDecks.getState();
+    const deck = activeDeck(doc);
+    if (!deck || !hubUp()) return;
+    const tile = (path: string, row?: string) => {
+      const hit = findSlot(deck, path);
+      return { path, row: row ?? hit?.row ?? null, ...(hit?.slot.generator ? { generator: hit.slot.generator } : {}) };
+    };
+    const pick = {
+      project: showName(),
+      deck: deck.name,
+      tiles: selected.map((p) => tile(p)),
+      cursor: cursor && findSlot(deck, cursor.path) ? tile(cursor.path, cursor.row) : null,
+    };
+    putSelection({ deck: pick }).catch((e) => console.warn('selection.deck:', e));
+  }, 300);
+}
+
+/** How many tiles of `deck` are still NEW (an agent's, not played yet). */
+export const newCount = (deck: Deck) => slotsOf(deck).filter((s) => s.new).length;
+
+/** A tile played (cued or fired): an agent's NEW arrival has been seen. */
+export function markSeen(path: string) {
+  const deck = activeDeck(useDecks.getState().doc);
+  if (!deck || !findSlot(deck, path)?.slot.new) return;
+  void editDecks((d) => {
+    const k = activeDeck(d);
+    const hit = k && findSlot(k, path);
+    if (hit) delete hit.slot.new;
+  });
 }
 
 let mounted = 0;
@@ -260,7 +309,9 @@ export async function addGenerator(effect: string, row: string, at?: number) {
 export async function playGenerator(effect: string, row: string) {
   const held = activeDeck(useDecks.getState().doc)?.rows[row]?.find((s) => s?.generator === effect);
   const slot = held ?? (await addGenerator(effect, row));
-  if (slot) playSlot(slot, row);
+  if (!slot) return;
+  playSlot(slot, row);
+  markSeen(slot.path);
 }
 
 /** How many slots in this show's decks run `effect`. */
@@ -819,6 +870,7 @@ export function selectSlot(path: string, row: string, at: number, add: boolean) 
   useDecks.setState((s) => ({
     selected: !add ? [path] : s.selected.includes(path) ? s.selected.filter((p) => p !== path) : [...s.selected, path],
     anchor: { row, at: at + 1 },
+    cursor: { path, row },
   }));
 }
 

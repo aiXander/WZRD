@@ -77,6 +77,9 @@ struct LayerParams {
     // The `@wall` override (0..1, W1): how far `fs_main` confines the layer's light
     // to `wall_weight`. 0 on stages and by default.
     wall: f32,
+    // The `@bypass` override (0 | 1): `fs_main` hands the pass's `image` on instead
+    // of calling `effect()`. Read only there.
+    bypass: f32,
     // Integrated dials (D1), parallel to `params_f`: ∫ value · d(clock) for a dial
     // whose descriptor declares `integrate`, 0 for any other. Read with `i_param`.
     params_i: array<vec4<f32>, 8>,

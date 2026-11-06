@@ -13,10 +13,11 @@
 // seed re-render it exactly.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { libraryRecord, startRender, type LibraryItem, type RenderRecord, type RenderTool } from '../../api/hub';
+import { libraryRecord, startRender, type LibraryItem, type RenderRecord } from '../../api/hub';
 import { activeDeck, addToDeck, useDecks } from '../../state/decks';
 import { refreshJobs, useHub } from '../../state/hub';
 import { finishDraft, hoursLeft } from '../../state/drafts';
+import { canMoreLike, moreLikeThis } from '../../state/moreLike';
 import { targetName } from '../../state/scene';
 import { useStore } from '../../state/store';
 import { addStyles, removeTag, setScore, short, targets, useStudio } from '../../state/studio';
@@ -126,7 +127,7 @@ export function RecordPanel({ onPrompt }: { onPrompt: (k: PromptKind) => void })
         </Btn>
         {item.kind === 'video' && <AddToDeck />}
         {rec?.tool === 'texture_flow' && rec.record.textureflow?.stage === 'draft' && <FinishDraft rec={rec} />}
-        {rec && MORE_TOOLS.has(rec.tool ?? '') && <MoreLikeThis rec={rec} />}
+        {rec && canMoreLike(rec) && <MoreLikeThis rec={rec} />}
         {item.kind === 'video' && !item.playable && !hasHap && <MakePlayable item={item} />}
       </footer>
     </section>
@@ -200,32 +201,15 @@ function Tags({ item, onAdd }: { item: LibraryItem; onAdd: () => void }) {
 }
 
 
-/** Tools "More like this" can re-run from a record's args. */
-const MORE_TOOLS = new Set(['texture_flow', 'nano_banana', 'kling_v25_image_to_video']);
-
 /** Same args, new seeds (S16) — N more jobs of the tool that made this. */
 function MoreLikeThis({ rec }: { rec: RenderRecord }) {
   const [n, setN] = useState(4);
   const [busy, setBusy] = useState(false);
   const run = async () => {
-    // The job's own args when there is one; else the record's minus its
-    // provenance-only keys. A fresh seed either way.
-    // A TextureFlow finish's job args are only `finish_from`: its record holds
-    // the draft's settings, which a new full render needs.
-    const finish = rec.record.textureflow?.stage === 'finish';
-    const src = ((finish ? rec.record.args : rec.job_args ?? rec.record.args) ?? {}) as Record<string, unknown>;
-    const { seed: _seed, model: _model, finish_from: _finish, ...args } = src;
-    if (rec.tool === 'nano_banana') delete args.num_images;
-    if ('hap' in args) {
-      // A job from before the hap= → playable= rename.
-      args.playable = args.hap;
-      delete args.hap;
-    }
     setBusy(true);
     try {
-      const r = await startRender(rec.tool as RenderTool, args, n);
-      useStore.getState().toast(`${r.jobs.length} more like this started`, 'ok');
-      refreshJobs();
+      const jobs = await moreLikeThis(rec, n);
+      useStore.getState().toast(`${jobs.length} more like this started`, 'ok');
     } catch (e) {
       useStore.getState().toast(`More like this refused: ${e}`, 'bad');
     } finally {

@@ -203,6 +203,10 @@ _MIGRATIONS: list[str] = [
     """
     UPDATE files SET variant='playable' WHERE variant='hap';
     """,
+    # v5 — show-room 1b: a job's outputs filed into a deck when it finishes (`add_to_deck` with job ids)
+    """
+    ALTER TABLE jobs ADD COLUMN filing TEXT;       -- JSON {deck, row, state: waiting|filed|nothing|failed, added?, note?}
+    """,
 ]
 
 _conn: Optional[sqlite3.Connection] = None
@@ -338,7 +342,9 @@ def root_of(path: str | Path) -> Optional[str]:
     return None
 
 
-EMPTY_SELECTION = {"styles": [], "items": [], "target": None, "project": None}
+#: `deck` (show-room D12) is the operator's pick in the show's deck, mirrored by the app:
+#: {project, deck, tiles: [{path, row, generator?}] (the selected tiles), cursor: the last tile clicked | None}.
+EMPTY_SELECTION = {"styles": [], "items": [], "target": None, "project": None, "deck": None}
 
 
 def _exists(p: Any) -> bool:
@@ -356,7 +362,7 @@ def selection() -> dict:
 
 
 def set_selection(patch: dict) -> dict:
-    """Merge *patch* (any of styles/items/target/project) into the selection."""
+    """Merge *patch* (any of styles/items/target/project/deck) into the selection."""
     unknown = set(patch) - set(EMPTY_SELECTION)
     if unknown:
         raise ValueError(f"unknown selection keys {sorted(unknown)}")

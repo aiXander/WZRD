@@ -3,15 +3,16 @@
 // you switch, so nothing moves: only what differs swaps, inside its own panel.
 //
 //   ┌ stage (the big image, Stage.tsx) ──────────┬ deck: TAKE, CUT, PULL, FADE ┐
-//   ├ looks strip ───────────────────────────────┼ Design: target + effects    │
-//   ├ Clips | Layers ────────────────────────────┤ Live:   masters + audio     │
-//   │                                            │ (Design has them on a tab)  │
+//   ├ looks strip ───────────────────────────────┼ Effects | Generators |      │
+//   ├ Clips | Layers ────────────────────────────┤ Masters (one switch per     │
+//   │                                            │ room, both open on Effects) │
 //   │                                            ├ dials of the selected layer ┤
 //   └────────────────────────────────────────────┴─────────────────────────────┘
 //
 // The room decides what your controls touch: Design = the draft (dials change the
-// scene), Live = the wall (faders pin on it at once, clips and looks queue in the
-// draft for TAKE). Changing rooms never changes the wall.
+// scene), Live = the wall (faders pin on it, and a clip click or an inspector edit
+// plays on it at once; only looks queue in the draft for TAKE). Changing rooms
+// never changes the wall.
 //
 // Design: building a layer is two clicks: a target (row or map), then its effect
 // card. Putting a rendered clip on a target is one: its slot. The code editor is
@@ -22,7 +23,8 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ClipGrid, TargetGlyph, memberNames, type RowHeader } from '../components/ClipGrid';
 import { DeckPanel } from '../components/DeckPanel';
-import { GroupHeader, LayerInspector, RegionHeader } from '../components/LayerInspector';
+import { GroupHeader, RegionHeader } from '../components/LayerInspector';
+import { FxStack } from '../components/FxStack';
 import { LayerParams } from '../components/LayerParams';
 import { FeedPieces } from '../components/FeedPieces';
 import { LayerStack } from '../components/LayerStack';
@@ -56,17 +58,17 @@ type PanelTab = 'clips' | 'layers';
 const isPanelTab = oneOf<PanelTab>('clips', 'layers');
 type StageSize = 'normal' | 'big';
 const isStageSize = oneOf<StageSize>('normal', 'big');
-type DesignSide = 'effects' | 'generators' | 'masters';
-const isDesignSide = oneOf<DesignSide>('effects', 'generators', 'masters');
+type SideTab = 'effects' | 'generators' | 'masters';
+const isSideTab = oneOf<SideTab>('effects', 'generators', 'masters');
 
-function DesignSideTabs({ value, onChange }: { value: DesignSide; onChange: (v: DesignSide) => void }) {
+function SideTabs({ value, onChange }: { value: SideTab; onChange: (v: SideTab) => void }) {
   return (
-    <Seg<DesignSide>
+    <Seg<SideTab>
       size="xs"
       value={value}
       onChange={onChange}
       options={[
-        { id: 'effects', label: 'Effects', title: 'What the selected target lights up, and with which effect' },
+        { id: 'effects', label: 'Effects', title: 'What the selected target lights up, and with which effect (in Live: on the wall, now)' },
         { id: 'generators', label: 'Generators', title: 'Shaders that make their own picture: curate them here, play them from the deck like clips' },
         { id: 'masters', label: 'Masters', title: 'The room: masters, blackout, freeze and the audio meters. They act on the wall too' },
       ]}
@@ -99,9 +101,12 @@ export function Show({ room }: { room: Room }) {
   // One setting for both rooms, or the image would jump when you switch.
   const [stageSize, setStageSize] = useStoredChoice<StageSize>('wzrd.show.stageSize', 'normal', isStageSize);
   const big = stageSize === 'big';
-  // Tuning an audio-reactive layer on the draft needs the meters and masters in view.
-  const [designSide, setDesignSide] = useStoredChoice<DesignSide>('wzrd.show.designSide', 'effects', isDesignSide);
-  const showMasters = room === 'live' || designSide === 'masters';
+  // The middle of the side column, one remembered tab per room. Both open on the
+  // effects: mid-set the question is what runs on what's playing.
+  const [designSide, setDesignSide] = useStoredChoice<SideTab>('wzrd.show.designSide', 'effects', isSideTab);
+  const [liveSide, setLiveSide] = useStoredChoice<SideTab>('wzrd.show.liveSide', 'effects', isSideTab);
+  const side = room === 'live' ? liveSide : designSide;
+  const setSide = room === 'live' ? setLiveSide : setDesignSide;
 
   useEffect(() => () => setHovered(null), [setHovered]);
 
@@ -219,9 +224,11 @@ export function Show({ room }: { room: Room }) {
     },
   }), [liveLayers, selected, pack, setSelected]);
 
-  const current = layers.find((b) => b.id === selected) ?? null;
+  // The room's leg: Live's inspector shows (and edits) what the wall plays.
+  const roomLayers = room === 'live' ? liveLayers : layers;
+  const current = roomLayers.find((b) => b.id === selected) ?? null;
   const pickedRegion = !current && pack ? pack.regions.find((r) => r.id === selectedRegion) ?? null : null;
-  const sideTabs = <DesignSideTabs value={designSide} onChange={setDesignSide} />;
+  const sideTabs = <SideTabs value={side} onChange={setSide} />;
 
   return (
     <>
@@ -282,7 +289,7 @@ export function Show({ room }: { room: Room }) {
                     {panelTab === 'layers'
                       ? `M mute · S solo · [ ] fade · on the ${room === 'live' ? 'wall' : 'draft'}`
                       : room === 'live'
-                      ? 'click = queue · T to take'
+                      ? 'click = play on the wall'
                       : 'click = play in the draft'}
                   </span>
                 }
@@ -311,10 +318,10 @@ export function Show({ room }: { room: Room }) {
               <DeckPanel />
             </div>
           </Pane>
-          <Pane id="middle" fill min={120} label={room === 'live' ? 'Masters' : 'Inspector'}>
-            {showMasters ? (
+          <Pane id="middle" fill min={120} label="Inspector">
+            {side === 'masters' ? (
               <Panel
-                title={room === 'live' ? 'Masters' : sideTabs}
+                title={sideTabs}
                 right={<span className="text-[10px] text-fg4">the room</span>}
                 bodyClassName="min-h-0 flex flex-col overflow-auto"
               >
@@ -322,13 +329,13 @@ export function Show({ room }: { room: Room }) {
                   <MastersPanel />
                 </div>
               </Panel>
-            ) : designSide === 'generators' ? (
-              <GeneratorPanel tabs={sideTabs} layers={layers} target={selectedGroup ? groupTarget(selectedGroup) : selectedRegion ?? (current ? rowOfLayer(current, pack) : null)} />
+            ) : side === 'generators' ? (
+              <GeneratorPanel tabs={sideTabs} layers={roomLayers} target={selectedGroup ? groupTarget(selectedGroup) : selectedRegion ?? (current ? rowOfLayer(current, pack) : null)} />
             ) : (
               // With a target picked, the switch shares the inspector's one header row.
               <Panel title={current || selectedGroup || pickedRegion ? undefined : sideTabs} bodyClassName="overflow-hidden">
                 {current || selectedGroup || pickedRegion ? (
-                  <LayerInspector
+                  <FxStack
                     tabs={sideTabs}
                     layer={current}
                     empty={
@@ -338,7 +345,7 @@ export function Show({ room }: { room: Room }) {
                         <RegionHeader
                           tabs={sideTabs}
                           regionId={pickedRegion.id}
-                          litBy={layers.filter((b) => selectorCovers(b.select, pack!, pickedRegion)).map((b) => prettify(b.id))}
+                          litBy={roomLayers.filter((b) => selectorCovers(b.select, pack!, pickedRegion)).map((b) => prettify(b.id))}
                         />
                       ) : null
                     }
@@ -364,11 +371,14 @@ export function Show({ room }: { room: Room }) {
               </Panel>
             )}
           </Pane>
-          <Pane id="dials" size="38%" min={140} label="Dials">
-            <div data-anchor="dials" className="rounded-lg border border-line bg-panel overflow-hidden">
-              <LayerParams />
-            </div>
-          </Pane>
+          {/* The FX stack carries each effect's dials in its cards; the other tabs keep this dock. */}
+          {side !== 'effects' && (
+            <Pane id="dials" size="38%" min={140} label="Dials">
+              <div data-anchor="dials" className="rounded-lg border border-line bg-panel overflow-hidden">
+                <LayerParams />
+              </div>
+            </Pane>
+          )}
         </Split>
       </Pane>
     </Split>

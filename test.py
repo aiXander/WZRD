@@ -842,6 +842,142 @@ def test_growth():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 
+def _walker_sheet(n=4, gap=True):
+    """A synthetic walk-cycle sheet: n coloured figures (body + a sideways arm that
+    moves frame to frame) on black, with or without black gaps between them."""
+    import numpy as np
+    cell = 120 if gap else 80
+    sheet = np.zeros((200, cell * n, 3), np.uint8)
+    for k in range(n):
+        x0 = k * cell + (20 if gap else 0)
+        sheet[40:190, x0 + 20:x0 + 60] = (230, 200, 40)          # body
+        sheet[60:70, x0 + 60:x0 + 70 + 6 * k] = (220, 60, 50)     # an arm that swings
+        sheet[100:110, x0 + 30:x0 + 50] = 0                       # a black outline inside the body
+    return sheet
+
+
+def test_walker():
+    """wzrd.walker: the sheet cutter (count, shared baseline, equal columns for touching
+    figures, a wrong count refused), solid occluders hide while depth blips don't, a walk
+    behind a block hides then reappears with no frame-to-frame flicker on open wall,
+    cling turns the character round an arc, an outline goes the way `via` asks; and the
+    `walk_character` tool on a tiny synthetic show."""
+    import asyncio
+    import json
+    import tempfile
+    from pathlib import Path
+    import cv2
+    import numpy as np
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+    from PIL import Image
+    from wzrd import walker
+    from wzrd_mcp import hub, library
+    from wzrd_mcp.server import mcp
+
+    fr = walker.cut_sheet(_walker_sheet())
+    assert len(fr) == 4 and len({f.shape for f in fr}) == 1, [f.shape for f in fr]
+    assert all(f[-1, :, 3].max() > 0.5 for f in fr), "feet must sit on the bottom row"
+    assert all(f[105, :, 3].max() > 0.5 for f in fr), "a black outline inside the figure is part of it"
+    cx = [float(np.nonzero(f[150, :, 3] > 0.5)[0].mean()) for f in fr]
+    assert max(cx) - min(cx) <= 1.5, f"the body jitters between frames: {cx}"
+    try:
+        walker.cut_sheet(_walker_sheet(), frames=3)
+        raise AssertionError("a wrong frame count was accepted")
+    except ValueError as e:
+        assert "holds 4 figures" in str(e), e
+    assert len(walker.cut_sheet(_walker_sheet(gap=False), frames=4)) == 4
+
+    # A wall at 0.4 with a nearer block (0.5), noise and small blips (+0.05, 3x3 px).
+    W, H = 640, 360
+    rng = np.random.default_rng(0)
+    depth = np.full((H, W), 0.4, np.float32) + rng.normal(0, 0.002, (H, W)).astype(np.float32)
+    depth[:, 300:400] += 0.1
+    blips = [(200, 150), (230, 120), (480, 140), (520, 160)]
+    for x, y in blips:
+        depth[y - 1:y + 2, x - 1:x + 2] += 0.05
+    vis = walker.Occluders(depth).visibility(0.4)
+    assert vis[:, 310:390].max() < 0.05, "the block must hide"
+    assert min(vis[y, x] for x, y in blips) > 0.95, "depth blips must not hide"
+    assert vis[:, :280].min() > 0.99 and vis[:, 420:].min() > 0.99
+
+    st = {}
+    sprite = walker.cut_sheet(_walker_sheet())
+    list(walker.walk_frames(sprite, walker.build_route([[-40, 170], [W + 40, 170]]), depth, height=60,
+                            speed=120, hidden_rush=1.0, stats=st))
+    tr = st["track"]
+    assert tr[0]["visible"] is None, "off the canvas is not hidden"
+    v = {e["t"]: e["visible"] for e in tr}
+    behind = [e for e in tr if 330 < e["x"] < 370]
+    assert behind and max(e["visible"] for e in behind) < 0.01, "walked over the block instead of behind it"
+    open_ = [e["visible"] for e in tr if (60 < e["x"] < 260) or (440 < e["x"] < 600)]
+    assert min(open_) > 0.99 and max(abs(a - b) for a, b in zip(open_, open_[1:])) < 0.01, "flicker on open wall"
+    summ = walker.summarize(tr)
+    assert len(summ["hidden"]) == 1 and summ["timeline"][0]["t"] == 0, summ
+
+    arc = walker.build_route([{"center": [320, 200], "radius": 80, "start_deg": 180, "end_deg": 0}])
+    ang = np.degrees(walker._up_vectors(arc, "cling", sigma=4.0))
+    mid, start = ang[len(ang) // 2], ang[10]
+    assert abs(((mid + 90) + 180) % 360 - 180) < 8, f"top of the arc: head should point up, got {mid}"
+    assert abs(((start - 180) + 180) % 360 - 180) < 25, f"left foot of the arc: head should point left, got {start}"
+    box = np.zeros((H, W), bool)
+    box[100:300, 200:440] = True
+    over = walker.build_route([{"outline": "b", "from": [200, 300], "to": [440, 300], "via": [320, 90]}], lambda n: box)
+    under = walker.build_route([{"outline": "b", "from": [200, 300], "to": [440, 300]}], lambda n: box)
+    assert over.xy[:, 1].min() < 110 and under.xy[:, 1].min() > 280, (over.xy[:, 1].min(), under.xy[:, 1].min())
+
+    # The tool on a synthetic show: a pack with a depth map, one region.
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_walker_"))
+    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
+    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
+    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    show, canvas = "walker-t", (1376, 768)
+    mask = np.zeros((canvas[1], canvas[0]), np.uint8)
+    mask[200:700, 500:900] = 255
+    Image.fromarray(mask).save(tmp / "m.png")
+    Image.new("RGB", canvas, "white").save(tmp / "surface.png")
+    Image.fromarray(_walker_sheet()).save(tmp / "sheet.png")
+
+    async def run():
+        async with Client(mcp) as c:
+            await hub.run_tool("set_project", {"name": show, "canvas": "16:9"})
+            library.set_selection({"project": show})
+            await hub.run_tool("build_pack", {"masks": [str(tmp / "m.png")], "mask_ids": ["block"],
+                                              "surface_image": str(tmp / "surface.png"), "feather_px": 0, "project": show})
+
+            async def call(args):
+                return json.loads((await c.call_tool("walk_character", args)).content[0].text)
+
+            args = {"sprite": str(tmp / "sheet.png"), "route": [[-60, 690], [1436, 690]], "height": 90,
+                    "speed": 300, "playable": False}
+            try:
+                await call(args)
+                raise AssertionError("walked without a depth map")
+            except ToolError as e:
+                assert "no depth map" in str(e), e
+            pack = next((tmp / "projects" / show / "packs").iterdir())
+            d = np.full((canvas[1], canvas[0]), 0.4, np.float32)
+            d[200:700, 500:900] = 0.6  # the region stands out
+            cv2.imwrite(str(pack / "depth.png"), (d * 65535).astype(np.uint16))
+            r = await call(args)
+            assert Path(r["video"]).is_file() and r["sprite_frames"] == 4 and r["hidden"], r
+            assert library.render(r["video"])["record"]["tool"] == "walk_character"
+            cl = await call({**args, "pose": "cling", "route": [
+                {"outline": "block", "from": [500, 700], "to": [900, 700], "via": [700, 190]}]})
+            assert not cl["hidden"], "walking its outline, nothing is nearer than the block"
+            try:
+                await call({**args, "frames": 3})
+                raise AssertionError("a wrong frame count was accepted")
+            except ToolError as e:
+                assert "holds 4 figures" in str(e), e
+
+    try:
+        asyncio.run(run())
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
 def test_detect():
     from wzrd import detect
     _require(TEST_NIGHT_IMAGE)
@@ -1154,7 +1290,8 @@ def test_effect_labels():
 
 def test_engine_reads():
     """One orient read is enough to pick and set any effect: the library at catalog depth (brief + every dial),
-    the effects in use in full; prose on ids, WGSL only on ids + depth=full. set_params patches dials."""
+    the effects in use in full; prose on ids, WGSL only on ids + depth=full; the wall (live leg) read-only beside
+    the design. set_params patches dials."""
     import asyncio
     import json
     import tempfile
@@ -1179,6 +1316,9 @@ def test_engine_reads():
     scene = {"layers": [{"id": "sea", "select": {"all": True}, "effect": "caustics", "params": {"speed": 1}},
                         {"id": "inl", "select": {"all": True}, "effect": {"inline": True, "wgsl": "a\nb\nc",
                                                                           "inputs": [{"name": "gain", "type": "float"}]}}]}
+    wall = {"layers": [{"id": "door", "select": {"region": "door"}, "effect": "videoClip",
+                        "params": {"image": {"clip": "/m/moss.mov"}}}]}
+    legs: dict = {"live": wall}
     loads: list = []
 
     async def connected():
@@ -1186,7 +1326,8 @@ def test_engine_reads():
 
     async def request(method, params=None, timeout=10.0):
         if method == "scene.getState":
-            return {"json": json.dumps(scene), "scene_dir": None, "rev": 7}
+            leg = legs.get((params or {}).get("leg"), scene)
+            return {"json": json.dumps(leg), "scene_dir": None, "rev": 7}
         if method == "changes.list":
             return {"entries": [], "rev": 7}
         if method == "effect.describe":
@@ -1210,6 +1351,11 @@ def test_engine_reads():
                                                             "labels": {"caustics": "Sea light"}}))
             orient = await et.get_scene_context(scope=["layers", "effects"])
             assert "used by" not in await et.get_scene_context(scope=["effects"])  # library only (a Maker's read)
+            # The wall, read-only (show-room D12): the live leg's layers, with the clip each plays.
+            on_wall = orient.split("on the wall (the live leg")[1]
+            assert "door: region=door" in on_wall and "moss.mov" in on_wall and "sea:" not in on_wall, orient
+            legs["live"] = scene
+            assert "the same as the design above" in await et.get_scene_context(scope=["layers"])
             # In use: the spec (prose + audio + every dial), not the shader.
             assert 'effect caustics "Sea light" (user generator): Underwater caustics  [used by sea]' in orient, orient
             assert "about: Long prose." in orient and "audio: ripple (kicks)" in orient and "fn effect" not in orient
@@ -1318,6 +1464,11 @@ def test_mcp():
             assert "unclear — show_info hides X" in text and "**show:** t" in text and "**tools:** show_info" in text, text
             assert "crash · boom — KeyError" in text and "`n=3`" in text and "Traceback" in text, text
             assert feedback.path() == fb
+            # a long prompt with a "/" in it is no input path (it raised ENAMETOOLONG and lost the render record)
+            from wzrd_mcp import project, provenance
+            assert provenance._inputs({"prompt": "pink/green " + "x" * 300}) == []
+            # two jobs finishing in the same second get two names, before either one writes
+            assert project.unique(tmp, "same_stamp", ".mp4") != project.unique(tmp, "same_stamp", ".mp4")
             # snap_to_light: operator-only (hidden from /mcp), a rough quad snaps onto the light
             assert "snap_to_light" in app_only, app_only
             night = str(Path("test_imgs/night.jpg").resolve())
@@ -1334,6 +1485,7 @@ def test_mcp():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     _show_setup()
     _active_show()
+    _agent_shelves()
     _memory_film()
     _view_media()
 
@@ -1446,7 +1598,7 @@ def _view_media():
     """view_media is the one way to look: a video at the moments asked for (uneven, sorted, one sheet),
     a still as itself, and a shader ref rendered by `render-core --still` (a fake binary here) as the
     projector signal, a layer cropped to its target's box, with `lit` per moment and a memory's diagnosis.
-    A clip effect alone and an unknown layer are refused with the way out."""
+    A clip effect alone runs over `clip=`; without one, and an unknown layer, are refused with the way out."""
     import asyncio
     import base64
     import io
@@ -1543,8 +1695,15 @@ for i, t in enumerate(arg("--at").split(",")):
             (one,) = json.loads(log.read_text())["scene"]["layers"]
             assert one["select"] == {"all": True} and one["effect"] == "aurora", one
 
-            for ref, why in (("effect:grade", "clip effect"), ("layer:nope", "no design layer")):
-                r = await c.call_tool("view_media", {"paths": [ref]}, raise_on_error=False)
+            # A clip effect alone runs over clip= (show-room decision 14: shaders checked off the draft).
+            await c.call_tool("view_media", {"paths": ["effect:grade"], "clip": str(still), "at": [1]})
+            (one,) = json.loads(log.read_text())["scene"]["layers"]
+            assert one["effect"] == "grade" and one["params"]["image"]["clip"] == str(still.resolve()), one
+
+            for ref, args, why in (("effect:grade", {}, "Pass clip="), ("layer:nope", {}, "no design layer"),
+                                   ("effect:grade", {"clip": str(clip)}, "make_playable"),
+                                   ("layer:fx", {"clip": str(still)}, "none in paths")):
+                r = await c.call_tool("view_media", {"paths": [ref], **args}, raise_on_error=False)
                 assert r.is_error and why in r.content[0].text, r.content[0].text
             r = await c.call_tool("view_media", {"paths": ["layer:fx"], "at": [90]}, raise_on_error=False)
             assert r.is_error and "60 s" in r.content[0].text, r.content[0].text
@@ -2435,6 +2594,148 @@ def _show_setup():
             else:
                 os.environ[k] = v
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _agent_shelves():
+    """Agents deliver into the show's decks (wzrd_mcp/shelf_tools.py, show-room decision 13): add_to_deck files
+    into a deck the operator named or a new agent_<topic> one, appends after the last filled slot (columns never
+    move), marks each slot NEW, skips what the deck has, never changes `active`; a job id files when its job
+    finishes (a failed one files nothing, `jobs` says so); an app write landing mid-filing is kept (the mtime
+    CAS); show_info counts decks and NEW; studio_selection returns the deck pick. file_effects writes only
+    agent_groups.json (an effect in one agent group at a time)."""
+    import asyncio
+    import json
+    import tempfile
+    from pathlib import Path
+
+    from fastmcp import Client
+    from PIL import Image
+    from wzrd_mcp.server import mcp
+    from wzrd_mcp import jobs, library, project, shelf_tools
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_shelf_"))
+    keys = ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT", "WZRD_PROJECT", "WZRD_EFFECTS_ROOT")
+    saved = {k: os.environ.get(k) for k in keys}
+    os.environ.pop("WZRD_PROJECT", None)
+    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
+    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    os.environ["WZRD_EFFECTS_ROOT"] = str(tmp / "effects")
+    show = project.set_project("shelf")
+    project.call_project.set(None)
+    stills = []
+    for i, colour in enumerate(((250, 200, 40), (40, 200, 250), (200, 40, 250), (90, 250, 90))):
+        stills.append(tmp / f"glow{i}.png")
+        Image.new("RGB", (32, 32), colour).save(stills[-1])
+    glow = str(stills[0].resolve())
+    theirs = {"path": "/abs/operator.mov", "id": None, "fp": None}
+    (show / "decks.json").write_text(json.dumps({"schema": 1, "active": "Main", "decks": [
+        {"name": "Main", "rows": {"_unassigned": [theirs]}},
+        {"name": "Moss", "rows": {"_canvas": [theirs | {"path": "/abs/moss.mov"}, None, None]}}]}))
+    for name, inputs in (("sparks", []), ("tint", [{"name": "image", "type": "image"}])):
+        (tmp / "effects" / name).mkdir(parents=True)
+        (tmp / "effects" / name / "shader.wgsl").write_text("// fx")
+        (tmp / "effects" / name / "descriptor.json").write_text(json.dumps({"inputs": inputs}))
+    (tmp / "effects" / "library.json").write_text(json.dumps({"groups": [{"id": "g1", "name": "Mine", "effects": ["tint"]}]}))
+    shelf_tools._POLL_S = 0.05
+
+    async def tool(c, name, args):
+        return json.loads((await c.call_tool(name, args)).content[0].text)
+
+    def decks() -> tuple[dict, dict]:
+        doc = json.loads((show / "decks.json").read_text())
+        return doc, {d["name"]: d for d in doc["decks"]}
+
+    async def filed(job: str) -> dict:
+        for _ in range(100):
+            f = jobs.get(job).get("filing") or {}
+            if f.get("state") != "waiting":
+                return f
+            await asyncio.sleep(0.05)
+        raise AssertionError(f"{job} never filed")
+
+    async def run():
+        async with Client(mcp) as c:
+            library.set_selection({"project": "shelf"})
+            # The operator named a deck ("put it in moss"): appended after its last filled slot, NEW.
+            r = await tool(c, "add_to_deck", {"items": [str(stills[0]), "effect:sparks", "effect:tint"], "deck": "moss"})
+            assert r["deck"] == "Moss" and not r["created"], r
+            assert [(a["row"], a["slot"]) for a in r["added"]] == [("_canvas", 1), ("_canvas", 2)], r
+            assert "clip effect" in r["skipped"][0]["reason"], r
+            again = await tool(c, "add_to_deck", {"items": [str(stills[0])], "deck": "Moss"})
+            assert not again["added"] and "already in deck" in again["skipped"][0]["reason"], again
+            _, by = decks()
+            moss = by["Moss"]["rows"]["_canvas"]
+            assert moss[0] == theirs | {"path": "/abs/moss.mov"} and moss[1]["path"] == glow and moss[1]["new"], moss
+            assert moss[2]["generator"] == "sparks" and moss[2]["new"] and len(moss) == 3, moss
+
+            # Nothing named: a new agent_<topic> deck at the end of the tabs; the same topic reuses it.
+            r = await tool(c, "add_to_deck", {"items": [str(stills[1])], "topic": "Moss variations!"})
+            assert r["deck"] == "agent_moss_variations" and r["created"], r
+            r = await tool(c, "add_to_deck", {"items": [str(stills[2])], "topic": "moss variations"})
+            assert not r["created"] and r["added"][0]["slot"] == 1, r
+            r = await tool(c, "add_to_deck", {"items": ["effect:sparks"]})
+            assert r["deck"] == "agent_shaders", r
+
+            # Job ids: a running job files when it finishes; one that fails files nothing and jobs says so.
+            ok, bad = jobs.start("texture_flow", {"prompt": "moss"}), jobs.start("texture_flow", {"prompt": "x"})
+            gone = jobs.start("nano_banana", {"prompt": "y"})
+            jobs.finish(gone, ok=False, error="cancelled", cancelled=True)
+            real_write = shelf_tools._write_if_unchanged
+            app_slot = {"path": "/abs/app_drop.mov", "id": None, "fp": None}
+
+            def app_writes_first(path, doc, base_ns):  # the app's own write lands between our read and rename
+                if path.name == "decks.json" and not app_writes_first.done:
+                    app_writes_first.done = True
+                    cur = json.loads(path.read_text())
+                    cur["decks"][0]["rows"]["_unassigned"].append(app_slot)
+                    path.write_text(json.dumps(cur))
+                    os.utime(path, ns=(base_ns + 10**9, base_ns + 10**9))
+                real_write(path, doc, base_ns)
+            app_writes_first.done = False
+            r = await tool(c, "add_to_deck", {"items": [ok, bad, gone], "topic": "night"})
+            assert [w["job"] for w in r["waiting"]] == [ok, bad] and "cancelled" in r["skipped"][0]["reason"], r
+            assert jobs.get(gone)["filing"]["state"] == "nothing", jobs.get(gone)
+            shelf_tools._write_if_unchanged = app_writes_first
+            try:
+                jobs.finish(ok, ok=True, outputs=[str(stills[3]), str(tmp / "gone.png")])
+                jobs.finish(bad, ok=False, error="boom")
+                f_ok, f_bad = await filed(ok), await filed(bad)
+            finally:
+                shelf_tools._write_if_unchanged = real_write
+            assert app_writes_first.done and f_ok["state"] == "filed" and f_ok["deck"] == "agent_night", f_ok
+            assert f_bad["state"] == "nothing" and "failed" in f_bad["note"], f_bad
+            doc, by = decks()
+            assert doc["active"] == "Main" and by["Main"]["rows"]["_unassigned"] == [theirs, app_slot], doc
+            night = by["agent_night"]["rows"]["_canvas"]
+            assert [s["path"] for s in night] == [str(stills[3].resolve())] and night[0]["new"], night
+            assert [d["name"] for d in doc["decks"]] == ["Main", "Moss", "agent_moss_variations", "agent_shaders",
+                                                         "agent_night"], doc
+
+            info = await tool(c, "show_info", {})
+            assert {d["name"]: (d["slots"], d["new"]) for d in info["decks"]}["Moss"] == (3, 2), info["decks"]
+            assert info["decks"][0].get("shown") and not info["decks"][1].get("shown"), info["decks"]
+
+            # The operator's deck pick, as the app mirrors it.
+            library.set_selection({"deck": {"project": "shelf", "deck": "Moss", "tiles": [],
+                                            "cursor": {"path": glow, "row": "_canvas"}}})
+            pick = (await tool(c, "studio_selection", {}))["deck"]
+            assert pick["this"] == [pick["cursor"]] and pick["cursor"]["path"] == glow, pick
+            library.set_selection({"deck": {"project": "other", "deck": "Moss", "tiles": [], "cursor": None}})
+            assert (await tool(c, "studio_selection", {}))["deck"] is None
+
+            await tool(c, "file_effects", {"group": "Forest", "effects": ["sparks"]})
+            r = await tool(c, "file_effects", {"group": "Glitch", "effects": ["sparks", "tint"]})
+            assert r["groups"] == [{"name": "Glitch", "effects": ["sparks", "tint"]}], r  # Forest emptied, gone
+            assert r["with_operator"] == {"tint": "Mine"}, r
+            r = await tool(c, "file_effects", {"group": "Glitch", "effects": ["sparks", "tint"], "remove": True})
+            assert r["groups"] == [] and json.loads((tmp / "effects" / "library.json").read_text())["groups"][0]["effects"] == ["tint"]
+
+    try:
+        asyncio.run(run())
+    finally:
+        library.set_selection({"deck": None})
+        for k, v in saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 
 def _active_show():
@@ -3406,6 +3707,7 @@ TESTS = {    "darken": test_darken,
     "mcp": test_mcp,
     "groups": test_groups,
     "growth": test_growth,
+    "walker": test_walker,
     "netwait": test_netwait,
     "perf_gate": test_perf_gate,
     "textureflow": test_textureflow,

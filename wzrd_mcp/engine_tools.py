@@ -885,6 +885,25 @@ def _show_status(scene_dir: Optional[str]) -> str:
     return line
 
 
+async def _wall_section(design: dict, pack: dict, ids: Optional[list[str]]) -> Optional[str]:
+    """What the audience sees now: the live leg's layers as one-liners (show-room D12). Read-only:
+    the wall is the operator's. None on a one-leg engine (headless: what plays is the design)."""
+    try:
+        live = await _client.request("scene.getState", {"leg": "live"})
+    except ToolError:
+        return None
+    if not live.get("json"):
+        return None
+    head = "on the wall (the live leg; read-only: the operator fires and TAKEs, agents never write it):"
+    if live["json"] == design.get("json"):
+        return f"{head} the same as the design above (nothing cued)"
+    try:
+        scene = json.loads(live["json"])
+    except ValueError:
+        return None
+    return f"{head}\n" + _render_layers(scene, pack, {}, "digest", ids).replace("\n", "\n  ")
+
+
 @_engine_tool("Read engine scene", read_only=True)
 async def get_scene_context(
     scope: Optional[list[Literal["regions", "layers", "effects", "drivers"]]] = None,
@@ -897,7 +916,9 @@ async def get_scene_context(
     engine (reads engine memory, never disk).
 
     Omit everything for the orient call: every region with its labels +
-    groups, every layer as a one-liner with resolved targets, the show's
+    groups, every layer as a one-liner with resolved targets (the design:
+    the draft you write), what is on the wall now (the live leg, read-only;
+    the clip a layer plays is its image.clip), the show's
     clips, live driver values, the full spec of each effect the design
     plays now, and the whole effect library (each effect's brief and every
     dial with range, choices and default, so you can pick and set any of
@@ -976,6 +997,9 @@ async def get_scene_context(
         sections.append(
             _render_layers(scene, pack, params.get("overrides", {}), depth, ids)
         )
+        wall = await _wall_section(state, pack, ids)
+        if wall:
+            sections.append(wall)
         sections.append(_render_clips(state.get("scene_dir"), depth))
 
     if "effects" in scopes:
@@ -1060,7 +1084,7 @@ async def upsert_layer(
     probe verdict in the reply before reporting success; a thumbnail of the
     design composite rides along when shaders were rebuilt.
 
-    Playing a clip on a region (gig plan C5): effect "videoClip" (or any
+    Playing a clip on a region: effect "videoClip" (or any
     effect declaring an `image` input) with
     params {"image": {"clip": "generated/tf_0412.mov", "placement": "region",
     "rate": 1.0}, "gain": 1.0}. `clip` is an absolute path (library
@@ -1230,25 +1254,26 @@ async def upsert_effect(
     Red = refused (can't hold 30 fps even alone) — simplify and retry.
 
     `wgsl` is the body only: implement `fn effect(uv: vec2<f32>, mask: f32)
-    -> vec4<f32>` (premultiplied RGBA, additive). Available: `state.*`
-    (time/bar phase/audio), `f_param(N)`/`c_param(N)` slots, `sample_mask(uv)`,
-    `region_seed()`, `region_index()`, `region_count()`, `region_centroid()`,
-    `region_bbox()`. `descriptor` declares typed inputs and the words other
-    agents and the operator find it by:
+    -> vec4<f32>` (premultiplied RGBA, additive). What the body can call
+    (`state.*`, `f_param`, `sample_image`, region and surface reads): skill
+    live-engine, "Writing a WGSL effect". `descriptor` declares typed inputs
+    and the words other agents and the operator find it by:
     {"brief": "Embers drifting up from the bright parts",
     "description": "…", "audio": "gain (a kick flares the embers)",
     "inputs": [{"name": "rate", "type": "float", "default": 1.0, "min": 0,
     "max": 8}, {"name": "tint", "type": "color", "default": "#ffffff"}]}.
 
-    NOTE: the probe only runs if a design layer uses this effect — add
-    one first (upsert_layer) to get a verdict + thumbnail on iteration.
-    The thumbnail is one frame (black for a clip effect): to watch it move,
-    view_media(["layer:<id>"], at=[…]), on_wall to see it on the surface.
+    The probe, its thumbnail and a memory shader's film run only when a design
+    layer uses this effect. Mid-set the design is the operator's, so look with
+    view_media(["effect:<id>"], at=[…]) instead: frames, `lit` and, for a memory,
+    its diagnosis, all off the draft. Otherwise a design layer on it (upsert_layer)
+    adds the verdict on each iteration; the thumbnail is one frame (black for a
+    clip effect).
 
-    A shader that defines `fn update(uv)` (memory) also gets a film: the first design
-    layer using it is simulated 10 s offscreen, and the reply adds frames at 1, 3 and
-    10 s (cropped to the layer's memory) plus one line `memory: steady | grows | dies |
-    blew up`; anything but steady is a bug to fix before reporting success.
+    A shader that defines `fn update(uv)` (memory) is judged by a film: 10 s
+    simulated offscreen, frames at 1, 3 and 10 s plus one line `memory: steady |
+    grows | dies | blew up`; anything but steady is a bug to fix before reporting
+    success.
     """
     catalog = (await _client.request("effect.describe", {})).get("effects", [])
     if update:
@@ -1289,10 +1314,9 @@ async def upsert_effect(
 
 @_engine_tool("Set region groups", idempotent=True)
 async def set_groups(groups: dict[str, Optional[list[str]]]) -> str:
-    """Create/update/remove named region groups in the pack's identity
-    sidecar (facet: regions). Per-key: a list of region ids sets that group's
-    membership; null (or []) removes the group. Groups are surface-level
-    identity — scene selectors ({"group": "canopy"}) resolve through them,
+    """Create, change or remove named region groups (stored with the show's
+    regions). Per key: a list of region ids sets that group's members; null
+    (or []) removes the group. Scene selectors ({"group": "canopy"}) resolve through them,
     layers targeting a changed group re-resolve immediately, and renders
     can target one with region="group:canopy"."""
     result = await _client.request(
@@ -1307,8 +1331,8 @@ async def set_groups(groups: dict[str, Optional[list[str]]]) -> str:
 
 @_engine_tool("Set region labels", idempotent=True)
 async def set_labels(labels: dict[str, Optional[str]]) -> str:
-    """Set human labels on regions in the identity sidecar (facet:
-    regions). Per-key: a string sets the label, null clears it. Labels are
+    """Set human labels on regions. Per key (region id): a string sets the
+    label, null clears it. Labels are
     how the operator's surface-language ("the trunk") resolves to region ids
     — label regions early so later commands can reference them by name."""
     result = await _client.request(

@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
@@ -343,14 +344,22 @@ def stamp() -> str:
     return datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
+_reserved: set[Path] = set()
+_reserved_lock = threading.Lock()
+
+
 def unique(directory: Path, stem: str, ext: str) -> Path:
-    """First free `<stem><ext>`, `<stem>_2<ext>`, … in *directory*."""
-    candidate = directory / f"{stem}{ext}"
-    n = 2
-    while candidate.exists():
-        candidate = directory / f"{stem}_{n}{ext}"
-        n += 1
-    return candidate
+    """First free `<stem><ext>`, `<stem>_2<ext>`, … in *directory*, reserved for this
+    process: parallel jobs finishing in the same second (one stamp) reserve before
+    either writes, so each gets its own name."""
+    with _reserved_lock:
+        candidate = directory / f"{stem}{ext}"
+        n = 2
+        while candidate in _reserved or candidate.exists():
+            candidate = directory / f"{stem}_{n}{ext}"
+            n += 1
+        _reserved.add(candidate)
+        return candidate
 
 
 def output_path(tool: str, ext: str, kind: str = GENERATED, name: str = "") -> str:

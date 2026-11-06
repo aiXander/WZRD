@@ -359,6 +359,16 @@ a 0..1 driver. The cost of no manifest: an event isn't listed until it first
 fires, which is why the UI always offers its six built-in sources. Pinned by
 `osc::tests::features_are_learned_from_the_wire`.
 
+**Where audio→wall latency lives** (a kick to light, measured 2026-11 at 60 Hz):
+the MacBook's built-in mic reports ~31 ms of CoreAudio stream latency (its own
+DSP; a USB interface on a line feed is ~2 ms, BlackHole 0); the audio server's
+filter + attack smoother + onset detector take ~15 ms to `/audio/onset/low`
+(~10 ms to half of an `/audio/lmh` rise); OSC → `AudioFeatures` is < 0.2 ms; the
+tick samples the latest value ≤ 1 frame later (right after `acquire`, §4 #9);
+the projector swapchain shows it one vsync after that (§4 #9); then the
+projector's own input lag. The engine adds no smoothing (§7), so latency work
+belongs to the input device, the audio server's taus, and the swapchain depth.
+
 **Clock shapes — `"shape"` (2026-10-14).** The three periodic clocks
 (`clock.bars`/`clock.beats`/`clock.phase`) take an optional `"shape"`
 applied to their 0..1 cycle before `range` mapping (`drivers::Shape`):
@@ -531,8 +541,18 @@ runs:
   stage keeps moving for the fade on a `stages_only` `RetiringLayers` plan, which draws
   nothing into the composite. A stage in the middle of a chain changing cuts.
 
-Not built yet: per-stage `@bypass` and the stack UI (roadmap §5.15). `layerRef` stays unbuilt:
-it would use this same texture path.
+- **`@bypass`: one effect out of a chain, no rebuild.** A reserved override (> 0.5 = on)
+  on a stage's id, or the layer's for its own effect. `fs_main` then returns
+  `sample_image(uv) * mask` instead of calling `effect()` (a uniform branch, `LayerParams.bypass`
+  in a lane of the old `@wall` padding), so the pass hands on what it reads: the stage
+  before it, or the layer's clip. Rejected: rebinding the reader to the stage before
+  (a bind group per bypass state). The bypassed pass still runs (a copy, ~free), so its
+  output texture never goes stale; its memory and slots wait like a mute. Like every pin
+  it is per leg and copied by TAKE/PULL; feeds accept it on a layer or stage. Pinned by
+  `a_bypassed_stage_hands_its_input_on`; bench `stage-bypass` (toggled at 4 Hz).
+
+The operator's stack UI over this is the FX stack (operator-ui.md). `layerRef` stays
+unbuilt: it would use this same texture path.
 
 **Timed/authored cues are external in v1 (v1 §3.7).** The driver bus is
 signal-driven (reactive). Repeatable narrative timing — "at bar 128 start the
@@ -665,7 +685,7 @@ Rules an edit must keep:
 | `perf.setTrigger {ms}` | inline | §2.9 — spike-capture threshold in ms of frame interval, (0, 10000]; default 2× budget = 33.3. Runtime-only. Returns `{ok, trigger_ms}`. |
 | `param.set {name, value, leg?}` | **inline** | Writes the target leg's `SliderBank` (§2.6 — `leg` default `"design"`; the UI passes the room's leg); bound `ui.slider` params update next frame. **No rebuild, no disk write — this is the live knob path.** |
 | `param.set {layer, param, value, leg?}` | **inline** | §5.5 override form — pins any *scalar* param on a layer (const or driver output alike) in the target leg's override table; `value: null` clears. Same zero-rebuild property; survives plan rebuilds as long as a scalar param with that name exists (the carry-forward rule). |
-| `param.set {feed, layer, param, value}` | **inline** | §2.11. One layer inside the piece playing on a feed: a scalar (a stage's too, by its id), or `@opacity` / `@mute` / `@wall` on a layer. `value: null` clears. No leg, no sidecar. An unknown feed, layer or dial, or a feed with nothing playing, is an error. |
+| `param.set {feed, layer, param, value}` | **inline** | §2.11. One layer inside the piece playing on a feed: a scalar (a stage's too, by its id), or `@opacity` / `@mute` / `@wall` on a layer (`@bypass` on a layer or stage). `value: null` clears. No leg, no sidecar. An unknown feed, layer or dial, or a feed with nothing playing, is an error. |
 | `param.list {leg?}` | inline | `{ sliders, overrides, leg }` — the target leg's knob values + override table (design default). |
 | `layer.clearMemory {layer, leg?}` | queued | §2.4 "Memory": the layer's memory (and its stages') on one leg (`leg` omitted = live) goes to 0 the next frame it draws, `feedback_age()` restarts. Runtime only: no scene write, no rev. Errors when the layer keeps no memory there. The app's Clear button (operator-ui.md). No MCP verb. |
 | `clip.transport {layer, leg?, pause?, seek?}` | queued | Pause / resume / seek the clip one layer plays on one leg (`leg` omitted = live), then report `{position_s, duration_s, fps, frames, rate, paused, in, out, bounce}`; no `pause`/`seek` = just read (the panel polls it at ~12 Hz while showing a clip). `pause` applies before `seek` (clip seconds, clamped into the trim). Runtime only, never in scene.json: `LayerImage::paused` freezes the raw playhead, and a rebuild or TAKE carries it with the position; binding another file drops it. A seek sets `LayerImage::seeking`, which keeps the old frame bound until the decoder lands, so a scrub never blinks the clip transparent. Errors when the layer plays no clip there (a still, a feed, missing). |
@@ -1162,6 +1182,12 @@ and every scene played from that directory shares the physical setup):
   close (`signal-hook` flag → `Core::poll_inbound` snapshots and requests a
   host exit — the §5.11 power-blink snapshot). Writes are atomic
   (temp + rename). `session.json` is gitignored.
+- **Only a show's own `scene.json` writes back.** The headless runner
+  (`app.rs::WinitHost::new`) calls `Core::set_persist(false)` when `--scene` is
+  any other file name: then no session, alignment, design draft (nor its restore
+  at boot) or agent mirror touches the folder. A scratch scene put beside a
+  show's `scene.json` (so `packs/` resolves) used to replace that show's design
+  draft on exit. The app always persists, whatever its scene file is called.
 - **`projectorCalibration` is dead** as of §2.8: the field survives in
   `SessionFile` purely as a boot-time migration source into
   `alignment.json`, is never written by the engine, and can be deleted from
@@ -1881,7 +1907,7 @@ The regression check every engine change runs (rule in §6). Three parts:
   `redraw` contract; `redraw` goes through `GpuContext::acquire_output` /
   `present`, which on a window are exactly the old swapchain calls.
   Offscreen, **`acquire` is the backpressure** (a wait, not work): ≤ 2
-  submits in flight (a swapchain's frame latency), and `--paced` /
+  submits in flight (the wgpu default swapchain depth; the projector's is 1, §4 #9), and `--paced` /
   `"paced": true` adds a virtual 60 Hz vsync on a fixed grid. Uncapped is
   the default — it measures *cost*; paced is for latency/jitter and stale
   clip frames, which are judged at the show's rate.
@@ -2453,6 +2479,17 @@ Ranked; none currently show-stopping at 5–20 regions.
    unchanged. An `AcquireError` frame now ticks nothing; the next step
    integrates the gap. `OutputFrame` owns its view (an `Arc` offscreen) so
    the acquired frame borrows nothing across the tick.
+   **Submit → glass: the projector swapchain queues 1 frame**
+   (`gpu.rs::PROJECTOR_FRAME_LATENCY`; Metal 2 drawables). At the wgpu
+   default of 2 (3 drawables) a fast GPU keeps one finished frame waiting, so
+   a tick reached the wall two vsyncs later (~33 ms at 60 Hz, not ~17). The
+   cost is no slack: a frame that misses its vsync repeats the last one. The
+   native preview stays at 2 (`PREVIEW_FRAME_LATENCY`): it is acquired on
+   the same render thread against the laptop's vsync, and that acquire must
+   not wait. The bench keeps 2 in flight offscreen (`OFFSCREEN_FRAME_LATENCY`,
+   throughput numbers), so the perf gate cannot see this setting.
+   `WZRD_FRAME_LATENCY=2` restores the old depth (A/B, or a heavy show that
+   stutters).
 10. ~~Dev builds drop frames on the preview JPEG~~ — **resolved 2026-10-12**:
    dependencies build optimized in dev (`[profile.dev.package."*"]` in both
    manifests), the shell subscribes to `preview` only on demand, and the

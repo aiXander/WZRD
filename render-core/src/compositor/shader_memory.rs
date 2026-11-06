@@ -189,7 +189,7 @@ impl PassPlan {
         for m in 0..self.memories.len() {
             let stages_only = self.stages_only;
             let drawn = self.layer_passes.iter().any(|p| {
-                p.memory == Some(m) && p.active && p.opacity > 0.0 && (p.stage.is_some() || !stages_only)
+                p.memory == Some(m) && p.active && p.opacity > 0.0 && !p.bypass && (p.stage.is_some() || !stages_only)
             });
             let lm = &mut self.memories[m];
             lm.drawn = drawn;
@@ -240,7 +240,7 @@ impl PassPlan {
             let tick_pass = (0..self.layer_passes.len())
                 .filter(|&i| {
                     let p = &self.layer_passes[i];
-                    p.slots == Some(k) && p.active && p.opacity > 0.0 && (p.stage.is_some() || !stages_only)
+                    p.slots == Some(k) && p.active && p.opacity > 0.0 && !p.bypass && (p.stage.is_some() || !stages_only)
                 })
                 .min_by_key(|&i| self.layer_passes[i].identity.region_index);
             let ls = &mut self.slot_sets[k];

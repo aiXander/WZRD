@@ -1,0 +1,29 @@
+{
+  "brief": "Op-art moiré: two fine gratings interfering into giant flowing shapes",
+  "audio": "angle (audio.band low, range ~[0.03, 0.12]): the bass bends the big shapes; built in, scaled by kick: each low-band kick sends a bulge rippling out through the lines",
+  "description": "Generator: moiré interference, op art. Two fine gratings (lines, rings, 3-arm spirals, or lines over rings), a hair apart in angle, spacing or centre, combined in hard 1-bit (XOR, AND dots, Split hatching, or only the interference Fringes) so their interference blooms into big slow shapes that flow while the lines themselves barely move. On the beat grid the second grating snaps to a new angle and phase and the giant pattern reshuffles in one cut; a kick ripples a bulge outward. Mono or duo colour from the interference phase. Period is in projector pixels, so it never aliases. Flash-safe: snaps capped at 5 a second. Surface map: mask, reveal, or warp (the wall's shapes bend the interference). Moire, op art, interference, hypnotic, rings, stripes, techno, minimal, Bridget Riley, 1-bit, high contrast.",
+  "inputs": [
+    {"name": "period", "type": "float", "default": 9, "min": 3, "max": 80, "step": 0.5, "unit": "px", "ui": {"section": "Gratings", "curve": 2}},
+    {"name": "thickness", "type": "float", "default": 0.4, "min": 0.05, "max": 0.9, "step": 0.01},
+    {"name": "shape", "type": "float", "default": 1, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Lines", "Rings", "Spiral", "Lines × Rings"]}},
+    {"name": "combine", "type": "float", "default": 1, "min": 0, "max": 3, "step": 1, "ui": {"options": ["XOR", "AND", "Split", "Fringes"]}},
+    {"name": "angle", "type": "float", "default": 0.05, "min": 0, "max": 0.6, "step": 0.001, "unit": "rad", "ui": {"curve": 2}},
+    {"name": "detune", "type": "float", "default": 0.03, "min": 0, "max": 0.3, "step": 0.001, "ui": {"curve": 2}},
+    {"name": "spin", "type": "float", "default": 0.03, "min": -0.5, "max": 0.5, "step": 0.001, "unit": "rad/s", "integrate": true, "ui": {"section": "Motion"}},
+    {"name": "drift", "type": "float", "default": 0.4, "min": 0, "max": 3, "step": 0.01, "integrate": true},
+    {"name": "warp", "type": "float", "default": 0.15, "min": 0, "max": 1, "step": 0.01},
+    {"name": "snap", "type": "float", "default": 0.4, "min": 0, "max": 1, "step": 0.01},
+    {"name": "rate", "type": "float", "default": 0.5, "min": 0.25, "max": 4, "step": 0.25, "unit": "per beat"},
+    {"name": "kick", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01, "ui": {"section": "Audio"}},
+    {"name": "colour", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"section": "Colour", "options": ["Mono", "Duo"]}},
+    {"name": "ink", "type": "color", "default": "#f2f6ff"},
+    {"name": "ink2", "type": "color", "default": "#ff2a6d", "ui": {"show_when": {"colour": [1]}}},
+    {"name": "frame", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"section": "Frame", "options": ["Region", "Canvas"]}},
+    {"name": "variant", "type": "float", "default": 0, "min": 0, "max": 63, "step": 1},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 3, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ],
+  "name": "moire"
+}

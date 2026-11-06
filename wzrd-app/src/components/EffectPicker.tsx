@@ -10,7 +10,7 @@
 // One library for every show. State + disk: state/effectLibrary.ts.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { PLAIN_CLIP, needsClip as effectNeedsClip, prettify } from '../state/scene';
+import { needsClip as effectNeedsClip, prettify } from '../state/scene';
 import { useStore, type CostBand } from '../state/store';
 import {
   createEffectGroup,
@@ -26,6 +26,7 @@ import {
   renameEffectGroup,
   toggleEffectGroup,
   updateThumbnail,
+  useAgentGroupsPoll,
   useEffectLibrary,
   refreshCosts,
 } from '../state/effectLibrary';
@@ -34,23 +35,22 @@ import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { Btn, RenameField } from '../ui/primitives';
 
-type Section = { id: string; name: string; effects: string[]; collapsed: boolean; fixed: boolean; accent?: boolean };
+type Section = { id: string; name: string; effects: string[]; collapsed: boolean; fixed: boolean; accent?: boolean; agent?: boolean };
 type Menu = { x: number; y: number; items: MenuItem[] };
 
 export function EffectPicker({
   current,
   onPick,
-  onStack,
   kind = 'effects',
 }: {
   current: string | null;
   onPick: (name: string) => void;
-  /** Run this clip effect over what the layer shows now instead of replacing its effect (⇧-click, or the card's menu). */
-  onStack?: (name: string) => void;
   kind?: 'effects' | 'generators';
 }) {
   const catalog = useStore((s) => s.catalog);
   const doc = useEffectLibrary((s) => s.doc);
+  const agentGroups = useEffectLibrary((s) => s.agentGroups);
+  useAgentGroupsPoll();
   const thumbs = useEffectLibrary((s) => s.thumbs);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
@@ -73,7 +73,12 @@ export function EffectPicker({
     return () => clearInterval(timer);
   }, [unmeasured]);
 
-  const filed = new Set(doc?.groups.flatMap((g) => g.effects) ?? []);
+  const operatorFiled = new Set(doc?.groups.flatMap((g) => g.effects) ?? []);
+  // The operator's filing wins: an effect they put in one of their groups leaves the agent's section.
+  const agentSections = agentGroups
+    .map((g, i) => ({ id: `agent-${i}`, name: g.name, effects: g.effects.filter((n) => catalog[n] && shown(n) && !operatorFiled.has(n)), collapsed: false, fixed: true, agent: true }))
+    .filter((g) => g.effects.length > 0);
+  const filed = new Set([...operatorFiled, ...agentSections.flatMap((g) => g.effects)]);
   const unfiled = (kind: 'user' | 'builtin') =>
     Object.keys(catalog)
       .filter((n) => catalog[n].kind === kind && !filed.has(n) && shown(n))
@@ -91,6 +96,7 @@ export function EffectPicker({
         hidden: g.effects.length > 0 && !g.effects.some((n) => catalog[n] && shown(n)),
       }))
       .filter((g) => !g.hidden),
+    ...agentSections,
     { id: generators ? 'gen-builtin' : 'builtin', name: 'Built-in', effects: unfiled('builtin'), collapsed: !!(generators ? doc?.genBuiltinCollapsed : doc?.builtinCollapsed), fixed: true },
   ].filter((s) => !s.fixed || s.effects.length > 0);
   // The reference a dropped group is put in front of must be a group of the doc, shown or not.
@@ -128,20 +134,6 @@ export function EffectPicker({
     const user = catalog[name]?.kind === 'user';
     const at = groupOf(doc, name);
     const items: MenuItem[] = [];
-    const stackable = !!onStack && !!current && current !== PLAIN_CLIP && current !== name && needsClip(name);
-    if (onStack && needsClip(name)) {
-      items.push(
-        {
-          label: 'Add on top (⇧-click)',
-          disabled: !stackable,
-          title: stackable
-            ? `Runs ${displayName(name)} over what this layer shows now: ${displayName(current!)} keeps running underneath`
-            : 'Select a layer that already shows an effect: this one then runs over it',
-          onClick: () => onStack(name),
-        },
-        'separator'
-      );
-    }
     if (user) {
       items.push(
         { label: 'Rename', onClick: () => setRenamingEffect(name) },
@@ -210,12 +202,10 @@ export function EffectPicker({
             : 'Click: play on the picked row · drag onto a row to add it there · '
           : current === name
             ? 'Click to turn off · '
-            : onStack && current && current !== PLAIN_CLIP && needsClip(name)
-              ? 'Click: replace the effect · ⇧-click: add on top of it · '
-              : ''
+            : ''
       }
       renaming={renamingEffect === name}
-      onPick={(shift) => (shift && onStack && current && current !== name && needsClip(name) ? onStack(name) : onPick(name))}
+      onPick={() => onPick(name)}
       onMenu={(e) => cardMenu(e, name)}
       onRenamed={(v) => {
         setRenamingEffect(null);
@@ -295,7 +285,10 @@ export function EffectPicker({
                 className="w-full text-[11px] font-semibold"
               />
             ) : (
-              <span className={'text-[11px] font-semibold truncate ' + (s.accent ? 'text-design' : 'text-fg2')}>{s.name}</span>
+              <span className={'text-[11px] font-semibold truncate ' + (s.accent ? 'text-design' : 'text-fg2')}>
+                {s.agent && <span className="mr-1 rounded-sm border border-line2 px-1 text-[9px] font-normal text-fg3" title="Filed by an agent: drag a card into one of your groups to keep it there">agent</span>}
+                {s.name}
+              </span>
             )}
             <span className="text-[10px] text-fg4">{s.effects.length}</span>
             {s.collapsed && current && s.effects.includes(current) && (

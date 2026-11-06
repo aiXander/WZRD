@@ -376,6 +376,7 @@ pub fn run() {
             rpc::effect_thumbnail,
             rpc::effect_thumbs,
             rpc::effect_library_read,
+            rpc::effect_agent_groups_read,
             rpc::effect_library_write,
             rpc::last_payload,
             rpc::preview_set_slot,

@@ -869,7 +869,7 @@ impl Core {
                 // every successful agent-actor design apply mirrors to
                 // `.wzrd/scene_agent_latest.json`; promotion to scene.json
                 // stays a manual operator act.
-                if actor == Actor::Agent {
+                if actor == Actor::Agent && self.persist {
                     if let Err(e) = write_agent_mirror(&self.scene_path, &raw) {
                         log::warn!("agent scene mirror write failed: {e:#}");
                     }

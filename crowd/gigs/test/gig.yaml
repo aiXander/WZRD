@@ -1,0 +1,43 @@
+# A test gig on the "test" show. Seed values: everything under `agent:` is overridden live from the Console.
+# Spec: docs/TODO/crowd-live-gigs.md, D4.
+public:
+  title: "WZRD test"
+  starts_at: "2026-11-06T18:00:00+01:00"
+  ends_at: "2026-11-09T09:00:00+01:00"
+  cooldown_s: 30
+  max_waiting: 5
+  max_images: 4
+  prompt_max: 5000
+
+agent:   # never leaves this machine
+  show: follow                    # the show open in the app; switching shows re-sends the wall + regions to phones
+  turn_s: 60                      # target time per piece: a piece with a clip plays the whole loops nearest it
+  turn_range_s: [30, 120]         # clamps a piece's own turn_s hint
+  fade_s: 3
+  qr: { on: true, x: 0.85, y: 0.8, size: 0.15, opacity: 1.0 }
+  makers: 5                       # Makers running at once
+  horizon: 6                      # pieces ready or being made ahead of the wall (also caps Makers)
+  max_maker_min: 15
+  cue_lead_s: 15                  # cue the next piece this long before its turn
+  caps: { layers: 12, clips: 8, gpu_ms: 8 }   # the Gate's limits; starting values, tune on the wall
+  tools:
+    - show_info
+    - load_skill
+    - view_media
+    - check_frames
+    - check_keyframes
+    - simulate_projection
+    - get_scene_context
+    - nano_banana
+    - pika_h3_image_to_video
+    - extract_frames
+    - concat_videos
+    - subtract_background
+    - make_playable
+    - texture_flow
+    - list_recipes
+    - jobs
+  renders: { keyframes: 5, videos: 4, keyframe_rerolls: 1, video_rerolls: 0 }   # per piece, on the Maker's LIMITS line
+  budget: { gig_usd: 20, piece_usd: 5 }   # real money only: Pika and Google renders, from the hub's jobs
+  model: claude-sonnet-5-5           # the Makers' Claude model
+  effort: high                      # low | medium | high | xhigh | max; leave out for the CLI's default

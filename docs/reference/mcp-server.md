@@ -72,7 +72,8 @@ region's `shape` crop with `aspect_ratio="auto"`, `region=` on every call,
 `make_playable(region=)` after stitching), `live-engine` (+ C5 clip layers and
 the effects library); guides `image-prompting` (+ `references/anti-slop.md`),
 `video-prompting`, `textureflow` (+ style recipes, `region=`,
-`check_frames`). Skills name tools directly, so **renaming or
+`check_frames`), `character-walk` (workflow: a photo → a cartoon walk-cycle
+sheet in one `nano_banana` call → `walk_character` route → check on the wall). Skills name tools directly, so **renaming or
 swapping a tool means grepping `skills/` too** — except video models: only
 the "Video models" section of `video-prompting` names them
 ([hosted-models.md](hosted-models.md)).
@@ -141,7 +142,8 @@ never carries them. The parked Modal image mounts `tools_config.json` and
 
 An agent decides only *what* to look at, never *which* look tool to use. `view_media` takes files,
 URLs, `asset:` / `map:` refs, and the shader refs `layer:<id>`, `effect:<id>` (a generator on
-its own; a clip effect is refused because it needs a clip) and `design`. It returns one contact
+its own; a clip effect runs over `clip=`, a HAP/DXV .mov or PNG/JPEG filling the frame, so a
+shader is checked without a design layer) and `design`. It returns one contact
 sheet per moving item at the moments in `at`; uneven spacing is the point, e.g. close moments
 for flicker and far ones for a memory that builds. With `on_wall` the same frames go on the show's
 wall, at the show's Wall correction (`wall_correction=` overrides; read from `session.json`). The other tools each produce something different: `check_*` give verdicts with numbers,
@@ -175,7 +177,7 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   disable: that removes the tool and would break the wizard.
 - **Removed outright** (the app does it through its own `/api` route):
   `pin_asset`, `list_prompts`/`save_prompt`, `move_render`/`rename_render`,
-  `add_to_deck`, `cancel_job`, `remove_effect`, `set_scene` (escape hatch),
+  `cancel_job`, `remove_effect`, `set_scene` (escape hatch),
   `validate_wgsl` (`upsert_effect` validates first anyway), `get_preview`
   (one live frame: `view_media(["design"])` renders the moments asked for). Not needed now:
   `find_renders` (score-aware search of past renders), `label_render`
@@ -184,6 +186,41 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   `rectify_surface`), `reproject_video` (the engine places region clips),
   and the disabled `detect_projection_surface` /
   `align_images` / `darken_surface` wrappers.
+- **Agent shelves: how agents hand work over** (`shelf_tools.py`). `add_to_deck`
+  files clips, generators (`effect:<id>`) and **job ids** into any deck of the
+  show's `decks.json`: the one the operator named (matched ignoring case, made if
+  missing), else `agent_<topic>`, else `agent_<tool of the first item>`, made at
+  the end of the tabs. **Delivery, not curation** (show-room decision 13): each
+  slot goes after its row's last filled slot (columns never move) and is marked
+  `new: true`; a path already in that deck, or a second card of one generator on a
+  row, is skipped; nothing is removed, reordered, renamed, played, and `active`
+  never changes. A job id that is still running gets a hub task polling `jobs`
+  until it ends, then files the job's videos (else its stills); a failed or
+  cancelled job files nothing. The `jobs.filing` column (migration v5) records
+  `{deck, row, state: waiting|filed|nothing|failed}` so `jobs(<id>)` tells the
+  agent; the task lives in the hub process, as the job itself does. The
+  `decks.json` write is the app's own CAS (temp file, rename only if the mtime is
+  still the one read; `_edit_json` re-reads and re-applies up to 3×), and the app
+  does the same, so either side that loses re-reads. `file_effects` files shaders
+  into `<effects>/agent_groups.json`, which only the hub writes; an effect the
+  operator files in their own group leaves the agent's section (their filing wins).
+  Why not `library.json`: it is read once per show open and rewritten whole, so a
+  second writer's edit gets silently dropped. An mp4 goes through `plan_import` +
+  a `make_playable` job, and the slot points at the clip it will write, like a
+  Finder drop. A show with no `decks.json` but an old clip grid is refused: only
+  the app runs that one-time migration. Invariants (`test.py mcp`,
+  `_agent_shelves`): append position, NEW, skip-duplicates, `active` and operator
+  slots untouched, job filing incl. a failed job, an app write landing between the
+  hub's read and rename kept.
+- **The operator's pick reaches agents** (show-room D12): the app mirrors the
+  deck's selected tiles + the last tile clicked into the hub selection's `deck`
+  field (`decks.ts::mirrorPick`, with the show's name); `studio_selection` returns
+  it as `deck.this` (selected, else the last clicked), each tile with its render
+  `id`, `job` and `tool`, or `generator`. A pick from another show reads null.
+  `get_scene_context` adds a read-only "on the wall" section (`_wall_section`: the
+  live leg's layers as one-liners, from `scene.getState {leg: "live"}`; "same as
+  the design" when nothing is cued). `show_info` lists the decks (slots, NEW,
+  shown).
 - **The agent reads a show with `show_info`**: canvas, regions (id, label,
   `source_box`), groups (each with its box), named assets, conditioning
   maps, folder map;
@@ -595,7 +632,8 @@ new renders in the Studio *target folder* (selection `target`) else
 `inbox/`, extra **roots** indexed in place (never moved). `.wzrd/` holds
 `library.db`, `thumbs/<render id>.jpg` and `intermediates/<job>/`
 (TextureFlow's preview videos — scratch, not library items). Generators
-reserve paths with `library.output_path`; `dest="project"` sends one call's
+reserve paths with `library.output_path` (`project.unique` holds each name in-process, so
+parallel jobs finishing in the same second get `_2`, `_3`); `dest="project"` sends one call's
 outputs to the project's `generated/`, `dest="project/<folder>"` to that
 project folder, an absolute folder sends them there.
 `logged_tool` resolves the folder **once, at call start** and pins it as an
@@ -675,9 +713,9 @@ the folder its outputs land in — `make_playable` records its source's folder.
 
 **The agent's Studio tools** (`studio_tools.py`, S18 permissions): it may
 read the selection (`studio_selection` — "these styles" = its `styles`,
-renders land in its `target`) and watch jobs (`jobs`), nothing else.
-Scores, labels, moving, renaming, deleting, cancelling and filing clips into
-decks are the operator's, on `/api` only (2026-10-26: the agent tools for
+renders land in its `target`, "this one" = its `deck` pick) and watch jobs
+(`jobs`); delivery into decks is `add_to_deck` (above). Scores, labels, moving,
+renaming, deleting, cancelling and curating decks are the operator's, on `/api` only (2026-10-26: the agent tools for
 them — and `find_renders`, the score-aware render search — were removed;
 `agent_tags` keeps what agents wrote before, shown read-only ✦). Skills
 `textureflow` and `run-sheet` teach the loop: selection → `wait=false` +
@@ -869,6 +907,7 @@ returning issue shows up as a regression.
 | `studio_tools.py` | the agent's view of the Studio: `jobs`, `studio_selection` |
 | `provenance.py` | render records for every output (`record_outputs`), legacy sidecar reads, `region=` → region/group box |
 | `growth_tools.py` | `growth_mask`: growth fields (`wzrd/growth.py`) on the open show as mask / territories / front videos for TextureFlow |
+| `walker_tools.py` | `walk_character`: a sprite sheet walks a route over the open show's canvas, hidden by nearer parts of its `packs/<pack>/depth.png`, as projector light + a DXV clip (`wzrd/walker.py`; the how and why are its docstring). Refuses a show with no depth map. The sprite is **one** sheet from one `nano_banana` call, never a call per frame: separate calls drift and the character flickers (skill `character-walk`) |
 | `recipe_tools.py` | style recipe library: `list_recipes`, `save_recipe`, `apply_recipe` (the `texture_flow(recipe=)` merge) |
 | `tf_spec.py`, `textureflow_spec.json` | TextureFlow's published arg spec: cache → committed snapshot, background refresh from the app's `spec()`, the generated `texture_flow` params/docs, unknown-arg checks — [textureflow.md](textureflow.md) |
 | `textureflow_local.py`, `tf_queue.py`, `tf_eta.py`, `tf_eta_3090_samples.json` | TextureFlow's desktop client (wire contract v1 + the additive queue routes), the render queue (Modal lane, local view, moves, SSH start, re-adoption, progress) and the stage-time ETA model + its 3090 priors — [textureflow.md](textureflow.md) |

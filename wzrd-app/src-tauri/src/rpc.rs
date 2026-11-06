@@ -364,6 +364,13 @@ pub fn effect_library_read(state: State<AppState>) -> Result<Value, String> {
     Ok(files::read_json_object(&state.session().effects_dir.join("library.json")).unwrap_or(Value::Null))
 }
 
+/// The agents' own picker groups, `<effects>/agent_groups.json` (written only by the
+/// hub's `file_effects`; `wzrd_mcp/shelf_tools.py`). Null when there are none.
+#[tauri::command]
+pub fn effect_agent_groups_read(state: State<AppState>) -> Result<Value, String> {
+    Ok(files::read_json_object(&state.session().effects_dir.join("agent_groups.json")).unwrap_or(Value::Null))
+}
+
 /// Replace `<effects>/library.json` (atomic: tmp + rename). `scene_path`
 /// names the project it was made in, so a late write after a project switch
 /// is dropped instead of landing in the other show.

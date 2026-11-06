@@ -31,7 +31,14 @@ pub struct WinitHost {
 
 impl WinitHost {
     pub fn new(cli: Cli) -> Result<Self> {
-        let core = Core::new(&cli)?;
+        let mut core = Core::new(&cli)?;
+        // Only a show's own `scene.json` writes back into its folder: a scratch scene
+        // beside it (`projects/fey/test.json`, so `packs/` resolves) must not replace
+        // the show's design draft, agent mirror, session or alignment on exit.
+        if cli.scene.file_name().is_some_and(|n| n != "scene.json") {
+            log::info!("{}: not a show's scene.json — nothing is written back into its folder", cli.scene.display());
+            core.set_persist(false);
+        }
         Ok(Self {
             cli,
             core,

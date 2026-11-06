@@ -58,7 +58,7 @@ const P_RISE: u32 = 12u;
 const P_CALM: u32 = 13u;
 const P_TEAR: u32 = 14u;
 const P_LINES: u32 = 15u;
-const P_DISSOLVE: u32 = 16u;
+const P_DECAY: u32 = 16u;
 const P_WISPS: u32 = 17u;
 const P_SOFT: u32 = 18u;
 const P_BILLOW: u32 = 19u;
@@ -332,11 +332,13 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
     v *= exp(-f_param(P_CALM) * h);
     v *= min(1.0, MAX_SPEED / max(length(v), 1e-6));
 
-    // Fade: `dissolve` 0 → the smoke lasts ~2 s, 1 → gone in ~0.15 s. Heat cools
-    // twice as fast, so fresh smoke is hot and the trail behind it cools.
-    let rate = mix(0.6, 8.0, clamp(f_param(P_DISSOLVE), 0.0, 1.0));
-    smoke *= exp(-rate * h);
-    heat *= exp(-rate * 2.0 * h);
+    // Fade: the library's `decay` (K15): smoke kept per second = decay⁴, so 0 is gone
+    // next step and 1 never fades (0.31 ≈ the old `dissolve` 0.55). Heat cools twice as
+    // fast, so fresh smoke is hot and the trail behind it cools.
+    let decay = clamp(f_param(P_DECAY), 0.0, 1.0);
+    let keep = select(pow(decay, 4.0 * h), 0.0, decay <= 0.0);
+    smoke *= keep;
+    heat *= keep * keep;
 
     // The tear: the wall's picture here enters the smoke (by max, so it stays
     // bounded). Only for the hit's first moments: stamping for the whole envelope kept

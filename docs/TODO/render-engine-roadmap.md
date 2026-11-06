@@ -320,12 +320,8 @@ key on (stage id, param), which is this plan's (binding, stage, param).
 
 Open:
 
-- **Stack UI** (toolbox T2c): reorder, bypass, per-card dials on any layer. *Add* exists
-  (⇧-click / "Add on top", operator-ui.md "Effect picker"), and `LayerParams` already renders
-  a section per stage. The clicked-clip rule for a filter stage is built: the clip feeds the
-  chain's first stage (`clips.ts::isFilterStage`).
-- **Per-stage `@bypass`** with no rebuild: the reader must rebind to the stage before it,
-  so it needs a bind group per bypass state or a blit.
+- **Stack UI + per-stage `@bypass`: done** (operator-ui.md "FX stack", render-engine.md §2.1
+  `@bypass`).
 - **Clip as stage 0:** `{ "effect": "videoClip", "params": { "image": … } }` already runs as a
   stage (a stage opens its own clip). Moving the library's clip effects to read a stage
   rather than their own clip needs no shader change: `sample_image` reads either.

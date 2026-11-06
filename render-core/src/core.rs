@@ -236,6 +236,11 @@ pub struct Core {
     session_path: PathBuf,
     session_calibration: Option<[[f32; 3]; 3]>,
     scene_calib_warned: bool,
+    /// False: nothing operator-side is written back into the scene folder (session
+    /// sidecar, alignment, design draft + its restore, agent mirror). The headless
+    /// runner turns it off for a scratch scene sitting inside a show folder
+    /// (`set_persist`), so a test run can't replace that show's draft.
+    persist: bool,
 
     /// §5.14 alignment layer — engine-wide (not per leg), shared with the WS
     /// surface so a headless camera script drives the same state the Align
@@ -605,6 +610,7 @@ impl Core {
             session_path,
             session_calibration,
             scene_calib_warned: false,
+            persist: true,
             alignment,
             alignment_path,
             overlay: Default::default(),
@@ -757,7 +763,7 @@ impl Core {
             // eat the draft.
             let autosave = design_autosave_path(&self.scene_path);
             match std::fs::read_to_string(&autosave) {
-                Ok(draft) if draft != raw => {
+                Ok(draft) if draft != raw && self.persist => {
                     log::info!(
                         "restoring design draft from {} (differs from scene.json)",
                         autosave.display()
@@ -2144,6 +2150,12 @@ impl Core {
         self.exit_requested
     }
 
+    /// Turn write-back into the scene folder off (or on); see `persist`. Call
+    /// before the GPU comes up: the design-draft restore runs then.
+    pub fn set_persist(&mut self, on: bool) {
+        self.persist = on;
+    }
+
     /// Host-initiated shutdown hook (window close). Persists the session
     /// sidecar so knobs/masters survive to the next run.
     pub fn on_exit(&mut self) {
@@ -2159,6 +2171,10 @@ impl Core {
     /// edit racing the write just re-dirties and gets the next debounce. A
     /// clean document is a no-op, so shutdown hooks can call this blindly.
     pub fn save_alignment(&mut self) -> Result<Option<PathBuf>> {
+        if !self.persist {
+            self.alignment.clear_persist_dirty();
+            return Ok(None);
+        }
         if self.alignment.persist_dirty_ms() == 0 {
             return Ok(None);
         }
@@ -2173,6 +2189,9 @@ impl Core {
     /// `<scene_dir>/.wzrd/design.scene.json` (atomic temp + rename), offered
     /// back into the design leg at next boot.
     fn flush_design_autosave(&mut self) {
+        if !self.persist {
+            return;
+        }
         let Some(design) = self.design.as_mut() else { return };
         let Some(dirty_at) = design.autosave_dirty_at else { return };
         if dirty_at.elapsed() < Duration::from_secs(2) {
@@ -2190,6 +2209,9 @@ impl Core {
     /// a change racing the write just re-dirties and gets the next debounce.
     pub fn save_session(&mut self) -> Result<PathBuf> {
         self.session_dirty.store(0, Ordering::Relaxed);
+        if !self.persist {
+            return Ok(self.session_path.clone());
+        }
         let mut file = SessionFile {
             version: crate::session::SESSION_VERSION,
             projector_calibration: self.session_calibration,

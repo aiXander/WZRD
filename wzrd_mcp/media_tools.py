@@ -107,15 +107,21 @@ def _image_look(path: str) -> _Look:
 
 # -- shaders -------------------------------------------------------------------
 _SHADER_REFS = ("layer:", "effect:")
+_CLIP_EXTS = {".mov", ".png", ".jpg", ".jpeg"}
 
 
 def _is_shader_ref(ref: str) -> bool:
     return ref == "design" or ref.startswith(_SHADER_REFS)
 
 
-async def _shader_look(ref: str, moments: list[float]) -> _Look:
+def _clip_input(inputs: list[dict]) -> Optional[str]:
+    """The image input a clip effect needs a clip on (an `image` with no default)."""
+    return next((i.get("name") for i in inputs if i.get("type") == "image" and i.get("default") is None), None)
+
+
+async def _shader_look(ref: str, moments: list[float], clip: Optional[str] = None) -> _Look:
     """`layer:<id>`, `effect:<id>` or `design`, rendered by `render-core --still` at
-    `moments` as the projector signal (surface 0)."""
+    `moments` as the projector signal (surface 0). *clip* feeds a clip effect's image."""
     import json
 
     from . import stills
@@ -147,11 +153,21 @@ async def _shader_look(ref: str, moments: list[float]) -> _Look:
             described = await _client.request("effect.describe", {"name": name})
         except ToolError as exc:
             raise ToolError(f"{ref}: {exc}") from exc
-        if not _is_generator(described.get("inputs") or []):
-            raise ToolError(f"{ref} is a clip effect: it needs a clip. Bind it on a design layer (upsert_layer) "
-                            f"and view layer:<id>")
-        chosen = [{"id": f"view_{name}", "select": {"all": True}, "effect": name, "params": {}}]
-        what = f"generator '{name}' on every region, default dials"
+        inputs = described.get("inputs") or []
+        if _is_generator(inputs):  # it makes its own picture: a clip= is for the clip effects in the call
+            chosen = [{"id": f"view_{name}", "select": {"all": True}, "effect": name, "params": {}}]
+            what = f"generator '{name}' on every region, default dials"
+        else:
+            if not clip:
+                raise ToolError(f"{ref} is a clip effect: it needs a clip. Pass clip= (a HAP/DXV .mov or a PNG/JPEG "
+                                f"still) to see it run over one")
+            source = str(Path(await resolve_input_async(clip)).resolve())
+            if Path(source).suffix.lower() not in _CLIP_EXTS:
+                raise ToolError(f"clip= {clip}: the engine plays HAP/DXV .mov clips and PNG/JPEG stills; "
+                                f"make_playable converts a video first")
+            chosen = [{"id": f"view_{name}", "select": {"all": True}, "effect": name,
+                       "params": {_clip_input(inputs) or "image": {"clip": source, "placement": "canvas", "fit": "fill"}}}]
+            what = f"clip effect '{name}' over {Path(source).name} (whole frame), default dials"
     try:
         report = await stills.render(
             stills.piece(scene, chosen, scene_dir, drop=drop, post=post), scene_dir, moments,
@@ -227,6 +243,7 @@ async def view_media(
     frames: int = 6,
     max_side: int = 768,
     wall_correction: Optional[float] = None,
+    clip: Optional[str] = None,
     ctx: Optional[Context] = None,
 ) -> list:
     """Look at images, videos and shaders: one downscaled image per still, one contact sheet (each frame stamped with its time) per video or shader. No spend.
@@ -241,8 +258,9 @@ async def view_media(
     its peak; a memory shader simulated from 0 s):
     - "layer:<id>": a design layer as it is (target, dials, stages, clip),
       cropped to its target's box. Faders (mute/solo/opacity) are ignored.
-    - "effect:<id>": a generator on its own, on every region, default dials.
-      A clip effect needs a clip: put it on a design layer and use layer:.
+    - "effect:<id>": an effect on its own, on every region, default dials: a
+      generator as it is, a clip effect over `clip`. Mid-set, check a shader
+      this way rather than with a design layer (the draft is the operator's).
     - "design": the whole design scene.
     Shaders reply with `lit` per moment and, for a memory, its diagnosis.
 
@@ -254,6 +272,7 @@ async def view_media(
         frames: How many evenly spaced frames when `at` is not given (1-12).
         max_side: Long side in pixels per image (sheets get up to 2x this). Smaller = fewer tokens.
         wall_correction: With on_wall: the Wall correction master, 0 (off) to 1 (full correction of the wall's colours, at the cost of brightness). Default the show's (the operator's slider).
+        clip: For an "effect:<id>" that is a clip effect: the clip it runs over (a HAP/DXV .mov or a PNG/JPEG still, asset: too), filling the frame.
     """
     from PIL import Image as PILImage
 
@@ -266,6 +285,8 @@ async def view_media(
         raise ToolError("paths is empty")
     if len(paths) > _MAX_ITEMS:
         raise ToolError(f"at most {_MAX_ITEMS} items per call (got {len(paths)}); split the call")
+    if clip and not any(p.startswith("effect:") for p in paths):
+        raise ToolError("clip= feeds an effect:<id> clip effect: none in paths")
     if at is not None and (not at or min(at) < 0):
         raise ToolError("at takes seconds from 0 up, e.g. [0.5, 2, 5]")
     max_side = max(128, min(max_side, 1568))
@@ -274,7 +295,7 @@ async def view_media(
     async def look(ref: str) -> _Look:
         if _is_shader_ref(ref):
             async with gpu:
-                return await _shader_look(ref, _moments(at, frames, _SHADER_SPAN))
+                return await _shader_look(ref, _moments(at, frames, _SHADER_SPAN), clip if ref.startswith("effect:") else None)
         local = await resolve_input_async(ref)
         if Path(local).suffix.lower() in _VIDEO_EXTS:
             return await asyncio.to_thread(_video_look, local, at, frames)
@@ -601,8 +622,8 @@ async def make_playable(video: str, codec: Optional[str] = None, region: Optiona
                  ctx: Optional[Context] = None) -> dict:
     """Make a video playable by the engine: a DXV .mov beside the source (same stem, same render id — labels are shared).
 
-    texture_flow and kling_* already do this for their own renders
-    (playable=True); use this for any other video. A DXV3 DXT1 or HAP file already
+    Generators with `playable` (texture_flow, kling, pika, walk_character)
+    already do this for their own renders; add_to_deck converts on its own; use this for any other video. A DXV3 DXT1 or HAP file already
     plays as it is. With neither `codec` nor `out`, a .mov beside the source
     showing the same picture is used as it is (`reused: true`) and nothing is
     encoded. Frame size and fps are kept. A clip is 5-10x bigger than H.264:

@@ -1,0 +1,126 @@
+{
+  "audio": "kick (built in: low onsets flip more cells and flare the nodes)",
+  "brief": "Mycelium root network: green roots, light pulses, pink nodes, glitch cells",
+  "description": "Generator: an organic root / mycelium network (noise-warped Voronoi edges) in neon green, with pulses of light travelling out from each pink node along its roots; on the beat a few cells glitch, flipping hot pink. Dials: scale (cell count), speed, wobble (how organic the roots bend), pulses (pulse speed), glitch, rate, kick. Mycelium, roots, network, veins, cells, neural, forest floor, glitch, pink, green.",
+  "inputs": [
+    {
+      "default": 6,
+      "max": 20,
+      "min": 2,
+      "name": "scale",
+      "step": 0.1,
+      "type": "float",
+      "ui": {
+        "section": "Roots"
+      }
+    },
+    {
+      "default": 0.6,
+      "integrate": true,
+      "max": 3,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.8,
+      "max": 2,
+      "min": 0,
+      "name": "wobble",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 3,
+      "min": 0,
+      "name": "pulses",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.3,
+      "max": 1,
+      "min": 0,
+      "name": "glitch",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Glitch"
+      }
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "per beat"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#3dff6e",
+      "name": "root",
+      "type": "color"
+    },
+    {
+      "default": "#ff2e9a",
+      "name": "node",
+      "type": "color"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

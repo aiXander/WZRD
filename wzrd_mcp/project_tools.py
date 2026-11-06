@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 from typing import Optional
@@ -106,9 +107,23 @@ async def import_photos(
     return result
 
 
+def _decks() -> list[dict]:
+    """The show's deck tabs, in order: name, filled slots, NEW slots (filed by an agent, not played yet), shown."""
+    try:
+        doc = json.loads((project.project_dir(project.active_project()) / "decks.json").read_text())
+    except (OSError, ValueError):
+        return []
+    out = []
+    for d in doc.get("decks") or []:
+        slots = [x for row in (d.get("rows") or {}).values() for x in row if x]
+        out.append({"name": d.get("name"), "slots": len(slots), "new": sum(1 for x in slots if x.get("new")),
+                    **({"shown": True} if d.get("name") == doc.get("active") else {})})
+    return out
+
+
 @tool(title="Show info", tags={"project"}, read_only=True, idempotent=True, uses_show=True)
 async def show_info(region: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
-    """The show: its canvas, regions (ids for region=, with the box their clips play in), groups (several regions as one surface: region="group:<id>", with members and box), named assets (pass any as "asset:<name>"), conditioning maps (canvas-sized pictures of the surface's shape: edges, regions, depth…; white = the feature; pass any as "map:<id>") and folder map.
+    """The show: its canvas, regions (ids for region=, with the box their clips play in), groups (several regions as one surface: region="group:<id>", with members and box), named assets (pass any as "asset:<name>"), the surface reading (save_surface_reading), conditioning maps (canvas-sized pictures of the surface's shape: edges, regions, depth…; white = the feature; pass any as "map:<id>"), decks (the deck tabs in the app: name, slots, how many are still NEW, the one shown; add_to_deck files into them) and folder map.
 
     The operator sets a show up in the app (photos, surface, regions, pack);
     this is how you read the result.
@@ -122,7 +137,8 @@ async def show_info(region: Optional[str] = None, ctx: Optional[Context] = None)
     out = {**info, "regions": await asyncio.to_thread(provenance.regions),
            "groups": await asyncio.to_thread(provenance.groups), "roles": assets.ROLES,
            "maps": await asyncio.to_thread(assets.list_maps),
-           "surface_reading": await asyncio.to_thread(project.surface_reading)}
+           "surface_reading": await asyncio.to_thread(project.surface_reading),
+           "decks": await asyncio.to_thread(_decks)}
     if region:
         out["region_inputs"] = await asyncio.to_thread(provenance.region_inputs, region)
     return out

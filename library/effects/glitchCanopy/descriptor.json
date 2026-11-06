@@ -1,0 +1,137 @@
+{
+  "audio": "kick (built in: a low onset raises tear probability and widens the colour split)",
+  "brief": "Neon-green vine forest, pink canopy pixels, torn by datamosh glitches",
+  "description": "Generator: a glitch forest. Thin neon-green trunks and vines climb each region (turbulence filaments stretched vertical), turning hot pink toward the top where a canopy of pink pixels pops on and off. Rows tear sideways and macroblocks jump on the beat; torn pieces go pixelated and swap green and pink. Chromatic split pulls the two colours apart, wider on a kick. Dials: scale (forest size), density (how many vines), speed, glitch (how much tears), rate (re-chops per beat), split (pink/green offset), canopy (how much pink at the top), kick. Glitch, datamosh, forest, vines, neon, pink, green, cyberpunk, vaporwave, corruption.",
+  "inputs": [
+    {
+      "default": 1.6,
+      "max": 5,
+      "min": 0.4,
+      "name": "scale",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Forest"
+      }
+    },
+    {
+      "default": 9,
+      "max": 20,
+      "min": 3,
+      "name": "density",
+      "step": 0.1,
+      "type": "float"
+    },
+    {
+      "default": 0.3,
+      "integrate": true,
+      "max": 2,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.45,
+      "max": 1,
+      "min": 0,
+      "name": "glitch",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Glitch"
+      }
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "per beat"
+    },
+    {
+      "default": 0.004,
+      "max": 0.03,
+      "min": 0,
+      "name": "split",
+      "step": 0.001,
+      "type": "float"
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "canopy",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Colour"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#3dff6e",
+      "name": "stem",
+      "type": "color"
+    },
+    {
+      "default": "#ff2e9a",
+      "name": "bloom",
+      "type": "color"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

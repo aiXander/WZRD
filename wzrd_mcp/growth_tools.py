@@ -19,6 +19,9 @@ from fastmcp.exceptions import ToolError
 from . import assets, library, provenance
 from .server import tool
 
+# texture_flow with no control_input loops the endpoint's built-in 4 s black clip and
+# rounds n_seconds up to whole loops (capped at 1.25x): 10 s renders 12 s, 9 s 11.25 s.
+_TF_EXACT_S = 4
 _STARTS = ("deepest", "pale", "bottom", "top", "spread", "random")
 
 
@@ -166,19 +169,20 @@ async def growth_mask(
     Reply: `video`; `mask` (for territories / front: the matching white-on-black growth, pass
     it as diffusion_mask so the unclaimed wall stays black); `arrival` (16-bit PNG, 0 = never
     lit, 1..65535 = first..last); `frames`, `seconds`, `coverage` (share of the domain
-    reached), `seeds` ([u, v] canvas points used; mask and front also seed every island the seeds can't reach: `island_seeds`), `seed` (pass it back to remake a look);
+    reached), `seeds` ([u, v] canvas points used, or just the edge for start bottom/top; mask and front also seed every island the seeds can't reach: `island_seeds`), `seed` (pass it back to remake a look);
+    `size` ([w, h]: texture_flow's output_width/output_height);
     territories add `styles_needed` (seeds + 1) and `style_order`.
 
     Args:
         domain: Where growth may go, white = may grow ("map:<id>", "asset:<name>", a path or URL). Default the show's lit wall; "map:surface_pale" blooms only on pale stone.
         region: A region id or "group:<id>": the domain cut to that target's box, the same box texture_flow(region=) and show_info(region=)'s mask use. Render with output_width/output_height = the box size.
         seeds: How many seeds (1-5 for territories), or a list of [u, v] canvas points (0..1, from the top left).
-        start: Where counted seeds go: deepest (the domain's deepest inside points, spread), pale (the palest stone), bottom / top (every column's lowest / highest point: a climb or a descent; not for territories), spread (evenly over the domain), random.
+        start: Where counted seeds go: deepest (the domain's deepest inside points, spread), pale (the palest stone), bottom / top (every column's lowest / highest point: a climb or a descent; not for territories), spread (farthest-point over the whole domain: the first seed is its deepest inside point, as with deepest, the rest as far from it and the edges as they get), random.
         texture: How organic the front is: 0 = a clean geodesic wave, 1 = fingers and clouds, 2 = wild.
         grain: Size of the fingers, in noise cells per frame height: low = coarse. TextureFlow erases detail below about 1/100 of the frame width, so keep it coarse (2-6).
         follow: A map to steer by ("map:<id>", white = the feature). Default the show's edges (map:edges_canny).
         follow_gain: > 0 the front hugs the feature and creeps around it (10 = strongly); < 0 it races along it first (-1); 0 ignores it.
-        seconds: Loop length. Set it to texture_flow's n_seconds, or the loop jumps mid-growth.
+        seconds: Loop length. Set it to texture_flow's n_seconds, or the loop jumps mid-growth; a multiple of 4 (4, 8, 12, 16), the lengths texture_flow renders exactly without a control_input.
         fps: Frame rate. TextureFlow resamples every input to 8 fps, so 8 (the default) for it.
         cycle: wipe = fill, hold, clear in the same order, rest; pingpong = fill, hold, shrink back, rest.
         hold: Share of the loop held fully grown, and again held empty (0-0.4).
@@ -235,9 +239,15 @@ async def growth_mask(
         "frames": int(round(seconds * fps)), "seconds": seconds, "fps": fps,
         "size": [w - w % 2, h - h % 2],
         "coverage": round(float(np.isfinite(T[dom]).mean()), 4),
-        "seeds": [[round((x + ox) / cw, 4), round((y + oy) / ch, 4)] for y, x in f["seeds"]][:64],
+        "seeds": (f"{start} ({len(f['seeds'])} points, one per column)"
+                  if start in ("bottom", "top") and f["seeds"] and not isinstance(seeds, list) else
+                  [[round((x + ox) / cw, 4), round((y + oy) / ch, 4)] for y, x in f["seeds"]]),
         "seed": rng_seed,
     })
+    if output == "mask" and seconds % _TF_EXACT_S:  # territories / front ride as the control_input: exact
+        reply["warning"] = (f"texture_flow without a control_input renders only multiples of {_TF_EXACT_S} s "
+                            f"exactly: n_seconds={seconds:g} comes out longer and this mask restarts mid-clip. "
+                            f"Use seconds = {_TF_EXACT_S * max(1, round(seconds / _TF_EXACT_S))} (and the same n_seconds).")
     if f["island_seeds"]:
         reply["island_seeds"] = f["island_seeds"]  # islands no seed reached got their own, deepest point
     if region:

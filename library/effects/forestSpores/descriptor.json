@@ -1,0 +1,129 @@
+{
+  "audio": "kick (built in: a low onset swells every mote)",
+  "brief": "Glitch spores: pink and green motes rising, some break into pixels",
+  "description": "Generator: a night forest's spores and fireflies. Neon-green and hot-pink motes rise slowly, curling and twinkling, each with a short fading trail. On the beat some of them glitch: they snap into square pixels, jump sideways and swap colour. A kick swells them all. Sparse, thin light that reads anywhere on the wall. Dials: density (motes per canvas height), speed (rise), fill (share of cells with a mote), trail, glitch (how many break into pixels), rate (re-chops per beat), kick. Forest, fireflies, spores, pollen, particles, motes, glitch, pixel, neon, pink, green.",
+  "inputs": [
+    {
+      "default": 10,
+      "max": 24,
+      "min": 3,
+      "name": "density",
+      "step": 0.1,
+      "type": "float",
+      "ui": {
+        "section": "Spores"
+      }
+    },
+    {
+      "default": 0.35,
+      "integrate": true,
+      "max": 2,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0.05,
+      "name": "fill",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "trail",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.4,
+      "max": 1,
+      "min": 0,
+      "name": "glitch",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Glitch"
+      }
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "per beat"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#3dff6e",
+      "name": "green",
+      "type": "color",
+      "ui": {
+        "section": "Colour"
+      }
+    },
+    {
+      "default": "#ff2e9a",
+      "name": "pink",
+      "type": "color"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

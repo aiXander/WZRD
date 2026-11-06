@@ -1,0 +1,28 @@
+{
+  "brief": "Lanes of streaming binary data: barcodes, ticks, meters, a scan bar",
+  "audio": "speed (audio.band low, range ~[0.6, 2]) or glitch (audio.onset, range ~[0.1, 0.8]); built in, scaled by react: meter lanes ride the low / mid / high bands",
+  "description": "Generator: data stream, barcode lanes, data sonification. The region striped into lanes of streaming binary data, fat and razor-thin, each scrolling its own barcode, clock ticks, dotted bits or a segmented level meter at its own speed and direction. On the beat a share of lanes glitches for one step (invert, jump, stretch, blank), lanes re-lay out on staggered beats, and a scan hairline sweeps each bar, the data it has read glowing in its wake. Horizontal or vertical. Mono with a few accent lanes. Flash-safe: glitch steps capped at 5 a second. Surface map: mask, reveal, or drive where lanes run. Data, barcode, binary, minimal techno, glitch, stripes, scanner, test pattern, 1-bit, high contrast.",
+  "inputs": [
+    {"name": "lanes", "type": "float", "default": 20, "min": 2, "max": 64, "step": 1, "ui": {"section": "Lanes"}},
+    {"name": "split", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01},
+    {"name": "density", "type": "float", "default": 0.65, "min": 0, "max": 1, "step": 0.01},
+    {"name": "speed", "type": "float", "default": 1, "min": 0, "max": 4, "step": 0.01, "integrate": true, "ui": {"section": "Motion"}},
+    {"name": "bit", "type": "float", "default": 3, "min": 1, "max": 32, "step": 1, "unit": "px", "ui": {"curve": 2}},
+    {"name": "glitch", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01},
+    {"name": "rate", "type": "float", "default": 1, "min": 0.25, "max": 4, "step": 0.25, "unit": "per beat"},
+    {"name": "meters", "type": "float", "default": 0.15, "min": 0, "max": 1, "step": 0.01},
+    {"name": "scan", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
+    {"name": "orient", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Horizontal", "Vertical"]}},
+    {"name": "accent", "type": "float", "default": 0.1, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Colour"}},
+    {"name": "ink", "type": "color", "default": "#eef3ff"},
+    {"name": "accent_color", "type": "color", "default": "#ff1e3c", "ui": {"blend": {"dial": "accent", "off": 0}}},
+    {"name": "react", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Audio"}},
+    {"name": "frame", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"section": "Frame", "options": ["Region", "Canvas"]}},
+    {"name": "variant", "type": "float", "default": 0, "min": 0, "max": 63, "step": 1},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 5, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Drive"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ],
+  "name": "dataStream"
+}

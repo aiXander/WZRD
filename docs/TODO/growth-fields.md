@@ -5,7 +5,7 @@ it until Xander lifts the hold.** What shipped and how it works:
 [mcp-server.md](../reference/mcp-server.md) "Growth maps and `growth_mask`",
 [render-engine.md](../reference/render-engine.md) §2.4 (the map decode),
 [effects-library.md](../reference/effects-library.md) (`growthBloom` / `growthReveal`),
-[operator-ui.md](../reference/operator-ui.md) "Effect picker" (⇧-click = add on top).
+[operator-ui.md](../reference/operator-ui.md) "FX stack" (+ Add effect runs it over the chain).
 
 ## Open (phases 1–3)
 

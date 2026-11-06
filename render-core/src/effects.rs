@@ -1494,8 +1494,12 @@ mod tests {
             assert_eq!(picks, Some("map"), "{}: `map` needs \"ui\": {{\"picks\": \"map\"}}", def.name);
             let (_, mode) = dial("map_mode");
             assert!(mode.ui.as_ref().and_then(|u| u.get("options")).is_some(), "{}: `map_mode` needs ui.options", def.name);
+            // The range is the contract; the default is authored as 0 (the effect as it was),
+            // but the operator's "save defaults" writes this same descriptor (`~/WZRD/effects`
+            // is the library) and may keep a map on (ledGrid ships Tint at 1).
             let (amount, meta) = dial("map_amount");
-            assert_eq!((amount, meta.min, meta.max), (0.0, Some(0.0), Some(1.0)), "{}: map_amount is 0..1, default 0", def.name);
+            assert_eq!((meta.min, meta.max), (Some(0.0), Some(1.0)), "{}: map_amount spans 0..1", def.name);
+            assert!((0.0..=1.0).contains(&amount), "{}: map_amount default {amount} outside 0..1", def.name);
             n += 1;
         }
         assert!(n >= 50, "only {n} library effects");

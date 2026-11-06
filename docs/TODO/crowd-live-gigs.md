@@ -183,7 +183,7 @@ sits outside the legs.**
 
 | Later work | Fit | Owed when it lands |
 |---|---|---|
-| Effect stack UI + `@bypass` (§5.15, toolbox T2) | Whole-piece stacks with no feed code. | The stack UI's "add a filter" must move `image` down to stage 0, for a clip as well as a feed. |
+| Effect stack UI + `@bypass` (§5.15, toolbox T2): **built** (operator-ui.md "FX stack") | Whole-piece stacks with no feed code. | Paid: the chain write keeps the clip or feed on the first effect (`fxChain.ts`); feeds take `@bypass` on a layer or stage. |
 | Feedback (§5.16) | `feedback: true` on the reader gives whole-piece trails, with history per leg. Inside a piece it's per plan, cleared by a new piece. | A retiring plan must keep its feedback running through the fade. |
 | Global `post` (§5.16) | Runs over each leg's composite, so it covers the reader too, and its dark-stays-dark clip is the reader's own mask. A piece can't carry `post`: the Conductor writes only `layers`. | To let a piece carry one, apply `post` per plan rather than per leg. |
 | TAKE transitions (§5.17) | Both legs hold the same picture, so a region cascade animates only what really differs. | Nothing. A shader transition **between pieces** is new work: a fade draws both into one target, a wipe needs two. |

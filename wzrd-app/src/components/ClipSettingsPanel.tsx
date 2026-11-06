@@ -3,14 +3,16 @@
 // mode, trim, what a trigger does, a transform, its level. Every change lands
 // in the slot at once and, when the clip plays on DESIGN, in the layer too
 // (`decks.ts::updateClipSettings`); the wall follows at TAKE as usual.
+// "More like this ×N" re-runs the render that made it, filed back into this
+// deck and row as NEW (`state/moreLike.ts`); a paid one shows its cost first.
 
 import { useEffect, useState } from 'react';
-import type { LibraryItem } from '../api/hub';
-import { openInOs } from '../api/hub';
+import { libraryRecord, openInOs, type LibraryItem, type RenderRecord } from '../api/hub';
 import type { ClipSettings } from '../state/clips';
 import {
   DROP_DEFAULTS,
   UNASSIGNED,
+  activeDeck,
   removeSlot,
   smoothAvailable,
   smoothClip,
@@ -20,6 +22,7 @@ import {
   useDecks,
   type Slot,
 } from '../state/decks';
+import { canMoreLike, moreEstimate, moreLikeThis } from '../state/moreLike';
 import { useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
 import { copyPaths } from '../ui/media/copyPath';
@@ -82,6 +85,61 @@ function speedReadout(speed: number, fps: number | null | undefined): string {
   if (speed === 0) return 'held on its in point';
   if (!fps) return `${speed.toFixed(2)}× source speed`;
   return `${(fps * speed).toFixed(1)} fps from a ${fps.toFixed(fps % 1 ? 2 : 0)} fps source`;
+}
+
+/** N more renders like this clip, filed into this deck and row as NEW when they land.
+ *  A paid run asks first: the first click shows the estimate, the second starts it. */
+function MoreLikeThisHere({ id, row }: { id: string | null; row: string }) {
+  const [rec, setRec] = useState<RenderRecord | null>(null);
+  const [n, setN] = useState(3);
+  const [cost, setCost] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (id) libraryRecord(id).then(setRec, () => setRec(null));
+  }, [id]);
+  if (!rec || !canMoreLike(rec)) return null;
+  const toast = useStore.getState().toast;
+  const run = async () => {
+    setBusy(true);
+    try {
+      if (cost == null) {
+        const { usd } = await moreEstimate(rec, n);
+        if (usd > 0) return setCost(usd);
+      }
+      const deck = activeDeck(useDecks.getState().doc)?.name;
+      const jobs = await moreLikeThis(rec, n, deck ? { deck, row } : undefined);
+      toast(`${jobs.length} more like this rendering: they arrive in ${deck ?? 'the deck'} marked NEW`, 'ok');
+      setCost(null);
+    } catch (e) {
+      toast(`More like this refused: ${e}`, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <Btn
+        size="xs"
+        tone={cost != null ? 'deck' : undefined}
+        disabled={busy}
+        onClick={run}
+        title={`Re-run the ${rec.tool} render that made this clip with new seeds; the results land in this row as NEW tiles`}
+      >
+        {cost != null ? `Spend ~$${cost.toFixed(2)}? Start` : `More like this ×${n}`}
+      </Btn>
+      <button
+        type="button"
+        className="text-[10px] text-fg3 hover:text-fg px-0.5"
+        onClick={() => {
+          setN((v) => (v % 8) + 1);
+          setCost(null);
+        }}
+        title="How many (click to cycle 1–8)"
+      >
+        ▾
+      </button>
+    </span>
+  );
 }
 
 export function ClipSettingsPanel({
@@ -349,6 +407,7 @@ export function ClipSettingsPanel({
         </div>
 
         <div className="mt-1 pt-1.5 border-t border-line flex items-center gap-1 flex-wrap">
+          <MoreLikeThisHere id={info?.render_id ?? slot.id} row={row} />
           <Btn size="xs" onClick={() => updateClipSettings(slot.path, { ...defaults }, true)}>
             Reset
           </Btn>

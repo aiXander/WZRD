@@ -83,7 +83,7 @@ export function LayerParams() {
         {!structural && (
           <button
             className="shrink-0 text-[10px] text-design/90 hover:text-design border border-design/30 hover:border-design/60 rounded px-1.5 h-5"
-            title="Effect and colours are edited in the Design room, then TAKE. The wall keeps playing."
+            title="Colours are edited in the Design room, then TAKE (the wall keeps playing). The effect itself switches from the Effects tab above, on the wall at once."
             onClick={() => editInDesign(layer.id)}
           >
             edit →
@@ -109,8 +109,9 @@ function StageHeading({ effect }: { effect: any }) {
   return <div className="mt-1.5 first:mt-0 pb-0.5 border-b border-line text-[11px] font-semibold text-fg2">{effectLabel(effect)}</div>;
 }
 
-/** Every dial one effect declares, for the layer or stage running it. */
-function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structural: boolean }) {
+/** Every dial one effect declares, for the layer or stage running it. `hideImage`:
+ *  the clip it reads shows elsewhere (the FX stack's source card). */
+export function Dials({ layer, leg, structural, hideImage }: { layer: Layer; leg: LegName; structural: boolean; hideImage?: boolean }) {
   const pack = useStore((s) => s.pack);
   const catalog = useStore((s) => s.catalog);
   const pins = useStore((s) => s.overrides[leg][layer.id]);
@@ -123,7 +124,7 @@ function Dials({ layer, leg, structural }: { layer: Layer; leg: LegName; structu
       name,
       type: typeof v === 'string' ? 'color' : v && typeof v === 'object' && ('clip' in v || 'feed' in v) ? 'image' : 'float',
     }));
-  const all = [...inputs, ...extras];
+  const all = [...inputs, ...extras].filter((i) => !(hideImage && i.type === 'image' && i.default == null));
   // The surface-map trio (effects-library.md): map + mode do nothing while the
   // amount sits at 0, so they dim (still playable: set them up, then ride the amount).
   const amount = all.find((i) => i.name === 'map_amount');
@@ -418,7 +419,7 @@ function plainClipName(layer: Layer): string | null {
 
 /** A clip input (C5): shows what plays; clips are picked in the clip decks. Read-only,
  *  so it can't put a key beside a reader's `feed`, which must stand alone. */
-function ImageRow({
+export function ImageRow({
   value,
   source,
   layerId,

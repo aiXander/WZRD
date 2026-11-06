@@ -83,6 +83,9 @@ point is one sitting.
 | B20 | Wall correction master | ≈ 6 min | the Masters panel's Wall fader fits the bank, moves the Design room's wall preview and the output window live, never touches the alignment patterns, and is back after a show switch |
 | B21 | TAKE sends the press | ≈ 5 min | a dial moved and a look cued while a bar-quantized TAKE waits stay on the draft and show on the Design preview at once; the wall gets what design showed at the press; a BLACKOUT pressed during the wait stays black after the landing |
 | B22 | growth effects on the real output | ≈ 8 min | `growthBloom` / `growthReveal` probe green or yellow; 60 fps output recordings of Beat at 2/bar and Hit under a real kick read ≤ 2.5 flashes/s; live p95 ≈ 16.7–17.5 ms |
+| B23 | projector swapchain at 1 frame | ≈ 6 min | at the new 1-frame queue, `videoClip` and `kaleido` on 5 clip regions hold live interval p95 ≤ 17.5 ms with dropped frames no worse than the old 2-frame queue (`WZRD_FRAME_LATENCY=2`) |
+| B24 | agents deliver into decks while the operator fires | ≈ 5 min | `add_to_deck` arrivals (paths, a generator, a job id) appear as NEW tiles + a tab count within ~2 s while a clip plays on the wall, nothing switches or plays, the first click clears NEW; `file_effects` shows an `agent` picker section |
+| B25 | FX stack + per-stage bypass in the real shell | ≈ 5 min | clip → kaleido → lightTrails built from the stack; bypassing the middle card on the wall changes the wall within a frame with no hitch; removing it keeps the clip playing through lightTrails |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -456,6 +459,63 @@ Then `render-core --scene` (`--effects library/effects`) on a scratch copy of `f
 **Results:** _(filled by the runner)_
 
 **After the run:** put the bands in the growth paragraph of effects-library.md; a flash fail → the caps in the shared `growth timing` block of both shaders (keep the copies identical); delete this block and its row.
+
+### B23 — projector swapchain queues 1 frame: no stutter on a real window
+
+**Owner:** `render-core/src/gpu.rs::PROJECTOR_FRAME_LATENCY` ([render-engine.md](../reference/render-engine.md) §4 #9). **Duration:** ≈ 6 min.
+
+**Why here:** the swapchain went from 2 queued frames to 1 to cut ~17 ms of audio→wall latency. The perf gate runs offscreen with its own queue, so it cannot see this; only a real, visible window shows whether frames now miss vsync.
+
+**Preconditions:** `projects/fixture-a` (5 HAP clips in `generated/`; rebuild with `uv run python wzrd-app/scripts/fixture_projects.py` if missing), a release build of `render-core`.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    rm -rf projects/fl-bench && cp -R projects/fixture-a projects/fl-bench
+    WZRD_FRAME_LATENCY=2 uv run python scripts/fx_gate.py run --bench projects/fl-bench --out test_results/frame_latency/q2 videoClip kaleido
+    uv run python scripts/fx_gate.py run --bench projects/fl-bench --out test_results/frame_latency/q1 videoClip kaleido
+    rm -rf projects/fl-bench
+
+Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projector swapchain frame latency 2` for q2 only.
+
+**Pass criteria:** for both effects in `q1/run.json`: `live.interval_p95` ≤ 17.5 ms and `live.dropped` ≤ q2's `live.dropped` + 2 (same for `live+design`). A fail → set `PROJECTOR_FRAME_LATENCY` back to 2 in `gpu.rs`, note the numbers in §4 #9 of render-engine.md, and tell Xander the shorter queue costs frames on this Mac.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row (the decision already sits in render-engine.md §4 #9); a fail → as above.
+
+### B24 — agents deliver into decks while the operator fires (show-room phase 1b)
+
+**Owner:** MCP agent shelves ([mcp-server.md](../reference/mcp-server.md) "Agent shelves") + deck UI ([operator-ui.md](../reference/operator-ui.md) "Clip decks"). **Duration:** ≈ 5 min.
+
+**Preconditions:** the app running a fixture show with HAP clips (`uv run python wzrd-app/scripts/fixture_projects.py`), WZRD_OUTPUT=window, the Live room on its Clips tab with one clip playing on the wall, at least one user generator and one user effect in `~/WZRD/effects`.
+
+**Commands** (from Claude Code, wzrd MCP), screenshot the deck panel ~3 s after each:
+1. `add_to_deck(items=["<fixture .mov A>", "effect:<generator id>"], topic="afk")` while the wall clip plays.
+2. `add_to_deck(items=["<fixture .mov B>"], deck="Main")` (the operator's deck, shown or not).
+3. A free job: `make_playable(video="<any small .mp4>", wait=false)` → `add_to_deck(items=["<its job id>"], topic="afk")`; `jobs(<id>)` after it finishes.
+4. Click the "agent_afk" tab, click tile A once (it plays), then screenshot.
+5. `studio_selection()`: its `deck.this` names tile A.
+6. `file_effects(group="AFK test", effects=["<a user effect id>"])`, screenshot the picker, then `file_effects(…, remove=True)`. Delete the "agent_afk" tab and tile B by hand.
+
+**Pass criteria:** after 1–3, a new tab "agent_afk" at the end of the tabs and "Main" show the arrivals with an amber dot each and "· N" on the tab, after the existing slots (no column moved); the tab shown never changed and the wall clip kept playing untouched; the job's clip arrives when it finishes and `jobs` shows `filing.state: filed`. After 4, A's dot is gone and the tab count dropped by one. 5 names A. The picker shows an `agent`-marked "AFK test" section. No reload at any point.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row; a fail → note what didn't appear in `docs/TODO/backlog.md` (MCP server / deck UI) and tell Xander.
+
+### B25 — FX stack: build a chain, bypass a card on the wall, remove it
+
+**Owner:** show-room redesign phase 2 ([show-room-redesign.md](show-room-redesign.md), D6 + E2). **Duration:** ≈ 5 min.
+
+**Preconditions:** the app running a fixture show with HAP clips (`uv run python wzrd-app/scripts/fixture_projects.py`), output window on (`WZRD_OUTPUT=window`), `kaleido` and `lightTrails` (a memory effect) in `~/WZRD/effects`. A fresh `pnpm tauri dev` after `touch wzrd-app/src-tauri/src/lib.rs` (the engine change is `render-core/`-only).
+
+**Commands** (repo root, wrapped in `caffeinate -dims`): in Design, click a region's row, play a clip on it, then in the side panel's Effects tab: **+ Add effect** → Kaleido, **+ Add effect** → Light Trails. TAKE. Switch to Live (the stack now shows the wall's layer). Click the kaleido card's **◉ on** (→ ○ off) and back, 4 times, recording the output window at 60 fps (`scripts/fx_gate.py` capture helpers) and watching `perf` (`uv run scripts/perf_gate.py --status` idle first). Then kaleido's ⋮ → **Remove**.
+
+**Pass criteria:** the stack reads Source (the clip) · Kaleido · Light Trails (last: lights the wall); each bypass click changes the wall within ~1 frame, no frame over 16.7 ms work and no black frame in the capture; after Remove the clip still plays through Light Trails on the wall (its memory may restart), the stack shows Source · Light Trails, and the draft's stack matches after switching back to Design.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row; a fail → note the step and symptom in `docs/TODO/backlog.md` (operator UI) and tell Xander.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

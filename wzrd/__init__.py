@@ -89,8 +89,9 @@ __all__ = [
     'AlignmentResult',
     # Pack (lazy)
     'build_pack',
-    # Growth fields (lazy module)
+    # Growth fields, walking characters (lazy modules)
     'growth',
+    'walker',
     # Wall model (lazy)
     'WallModel',
     'simulate',
@@ -131,9 +132,9 @@ def __getattr__(name):
     if name in ('detect_projection_area', 'detect_projection_from_array'):
         from . import detect
         return getattr(detect, name)
-    if name == 'growth':  # a module: import_module, since `from . import` would recurse into here
+    if name in ('growth', 'walker'):  # a module: import_module, since `from . import` would recurse into here
         import importlib
-        return importlib.import_module('.growth', __name__)
+        return importlib.import_module(f'.{name}', __name__)
     if name == 'build_pack':
         from .pack import build_pack as _fn
         return _fn

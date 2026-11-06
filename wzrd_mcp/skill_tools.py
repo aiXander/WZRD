@@ -31,7 +31,7 @@ async def load_skill(name: str, file: Optional[str] = None, ctx: Optional[Contex
     you load with `file` only when the body points you there.
 
     Args:
-        name: Skill name, from the index in the server instructions.
+        name: Skill name, from the list above.
         file: A supporting file inside the skill, e.g. "references/anti-slop.md".
     """
     try:

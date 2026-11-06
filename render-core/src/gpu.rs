@@ -204,8 +204,11 @@ pub struct LayerParamsGpu {
     /// The `@wall` override (0..1, shader-memory W1): `fs_main` scales the output by
     /// `mix(1, wall_weight(uv), wall)`, skipping the taps at 0.
     pub wall: f32,
+    /// The `@bypass` override (0 | 1): `fs_main` returns the pass's `image` (times the
+    /// mask) instead of calling `effect()`, so a bypassed stage hands its input on.
+    pub bypass: f32,
     /// WGSL aligns the next field (an array of vec4) to 16 bytes.
-    pub _pad_wall: [f32; 3],
+    pub _pad_wall: [f32; 2],
     /// shader-memory D1: integrated dials, parallel to `params_f` (`i_param`).
     pub params_i: [[f32; 4]; MAX_SCALAR_PARAMS / 4],
     /// shader-memory K4: the uv rect the layer's memory covers (`sample_feedback`).
@@ -270,7 +273,8 @@ impl LayerParamsGpu {
             fade: [0.0; 4],
             sdf: [0.0; 4],
             wall: 0.0,
-            _pad_wall: [0.0; 3],
+            bypass: 0.0,
+            _pad_wall: [0.0; 2],
             params_i: [[0.0; 4]; MAX_SCALAR_PARAMS / 4],
             layer_box: [0.0, 0.0, 1.0, 1.0],
             memory_meta: [0; 4],
@@ -555,6 +559,33 @@ const OFFSCREEN_OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8U
 /// Submits allowed in flight offscreen — the swapchain's
 /// `desired_maximum_frame_latency`.
 const OFFSCREEN_FRAME_LATENCY: usize = 2;
+/// The projector swapchain queues **one** frame ahead of the screen: what a
+/// tick reads (audio, knobs) reaches the wall one vsync after it, not two
+/// (Metal: 2 drawables instead of 3, ~16.7 ms less at 60 Hz). The cost is no
+/// slack — a frame that misses its vsync shows as a repeat instead of being
+/// absorbed by the queue; GPU p95 is 2–5 ms of a 16.7 ms frame. The bench
+/// keeps 2 in flight ([`OFFSCREEN_FRAME_LATENCY`]): its numbers are
+/// throughput, and draining every frame lets the GPU downclock.
+/// `WZRD_FRAME_LATENCY=2` restores the old queue (A/B on the wall, or a
+/// fallback if a heavy show stutters at 1); read once per window configure.
+const PROJECTOR_FRAME_LATENCY: u32 = 1;
+
+fn projector_frame_latency() -> u32 {
+    match std::env::var("WZRD_FRAME_LATENCY").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+        Some(n @ 1..=3) => {
+            log::info!("projector swapchain frame latency {n} (WZRD_FRAME_LATENCY)");
+            n
+        }
+        Some(n) => {
+            log::warn!("WZRD_FRAME_LATENCY={n} outside 1..=3, using {PROJECTOR_FRAME_LATENCY}");
+            PROJECTOR_FRAME_LATENCY
+        }
+        None => PROJECTOR_FRAME_LATENCY,
+    }
+}
+/// The native preview shares the render thread on the laptop's own display
+/// (a different vsync clock): its acquire must never wait, so it keeps 2.
+const PREVIEW_FRAME_LATENCY: u32 = 2;
 
 /// The projector final pass's destination.
 enum Output {
@@ -932,7 +963,7 @@ impl GpuContext {
 
         let (output, surface_config) = match surface {
             Some(surface) => {
-                let surface_config = window_config(&surface, &adapter, width, height);
+                let surface_config = window_config(&surface, &adapter, width, height, projector_frame_latency());
                 surface.configure(&device, &surface_config);
                 (Output::Window(surface), surface_config)
             }
@@ -1220,12 +1251,13 @@ impl GpuContext {
 
     /// Perf-monitor PM1 — bytes of the long-lived textures/buffers this
     /// context owns, sized from their descriptors. Swapchains are estimated
-    /// (format × size × 3 images — the driver owns those allocations).
+    /// (format × size × frame latency + 1 images, Metal's drawable count —
+    /// the driver owns those allocations).
     pub fn owned_bytes(&self) -> u64 {
         use crate::perf::texture_bytes;
         let swapchain = |c: &wgpu::SurfaceConfiguration| {
             let block = c.format.block_copy_size(None).unwrap_or(4) as u64;
-            c.width as u64 * c.height as u64 * block * 3
+            c.width as u64 * c.height as u64 * block * (c.desired_maximum_frame_latency as u64 + 1)
         };
         let mut total = texture_bytes(&self.composite_texture)
             + self.design_texture.as_ref().map_or(0, texture_bytes)
@@ -1621,11 +1653,21 @@ fn output_config(
     }
 }
 
-/// A window surface's configuration: its first sRGB format, its first alpha mode.
-fn window_config(surface: &wgpu::Surface<'_>, adapter: &wgpu::Adapter, width: u32, height: u32) -> wgpu::SurfaceConfiguration {
+/// A window surface's configuration: its first sRGB format, its first alpha
+/// mode, `frame_latency` images queued ahead of the screen
+/// ([`PROJECTOR_FRAME_LATENCY`] / [`PREVIEW_FRAME_LATENCY`]).
+fn window_config(
+    surface: &wgpu::Surface<'_>,
+    adapter: &wgpu::Adapter,
+    width: u32,
+    height: u32,
+    frame_latency: u32,
+) -> wgpu::SurfaceConfiguration {
     let caps = surface.get_capabilities(adapter);
     let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
-    output_config(format, width, height, caps.alpha_modes[0])
+    let mut config = output_config(format, width, height, caps.alpha_modes[0]);
+    config.desired_maximum_frame_latency = frame_latency;
+    config
 }
 
 /// A linear, clamp-to-edge sampler.

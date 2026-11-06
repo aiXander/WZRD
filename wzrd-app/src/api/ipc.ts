@@ -433,6 +433,7 @@ export const effectThumbnail = (layer: string) =>
 export const effectThumbs = () => invoke<Record<string, string>>('effect_thumbs');
 /** The effect picker's groups (`<effects>/library.json`), or null. */
 export const effectLibraryRead = () => invoke<unknown>('effect_library_read');
+export const effectAgentGroupsRead = () => invoke<unknown>('effect_agent_groups_read');
 export const effectLibraryWrite = (scenePath: string, doc: unknown) =>
   invoke<void>('effect_library_write', { scenePath, doc });
 export const lastPayload = <T>(channel: string) =>

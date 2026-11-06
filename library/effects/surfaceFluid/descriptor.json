@@ -1,7 +1,7 @@
 {
   "name": "surfaceFluid",
   "brief": "Kicks tear the wall's own picture off as smoke that curls away and fades",
-  "description": "Generator: the wall's own picture rests dim at a background level; each kick lifts it bright over fade in and blows a gust against the building and tears the picture off (its pale stone, cornices, window bars; lines leans it toward the wall's drawn lines) as smoke. A real 2D fluid carries the smoke away in curling filaments while it turns from white to the glow colour (tint) and fades before the next hit; the fluid keeps rolling between hits, so new smoke is caught in the old eddies. Blow picks the gust's shape (wind along an angle, burst out of / implode into a centre, swirl around it, or along the wall's own lines). On each hit the wall's picture fades in from black over fade in, then the gust blows it away; sweep makes the hit arrive as a front crossing the wall instead of everywhere at once. Turbulence and eddy size break the gust up, swirl keeps the curls alive, rise lifts hot smoke, calm sets how long the flow keeps rolling; tear is how much picture each hit rips off, dissolve how fast the smoke fades, wisps breaks it into fine threads, soft spreads it as it ages, billow gives it cloudy lumps that roll with the flow, grain breaks thin smoke into fine dust, shading lets thick cores shadow themselves so the smoke has volume, idle keeps a breeze going in silence. Background sets the wall's resting level (0: black between hits, a hard flash per kick; near the smoke level: almost no flash), pulse how much it swells on a hit, smoke how bright the torn-off picture and its smoke are. Smoke, fluid, gas, wind, gust, blow, dissolve, disintegrate, Navier-Stokes, kick, bass, explosion. Memory effect: Clear resets the flow.",
+  "description": "Generator: the wall's own picture rests dim at a background level; each kick lifts it bright over fade in and blows a gust against the building and tears the picture off (its pale stone, cornices, window bars; lines leans it toward the wall's drawn lines) as smoke. A real 2D fluid carries the smoke away in curling filaments while it turns from white to the glow colour (tint) and fades before the next hit; the fluid keeps rolling between hits, so new smoke is caught in the old eddies. Blow picks the gust's shape (wind along an angle, burst out of / implode into a centre, swirl around it, or along the wall's own lines). On each hit the wall's picture fades in from black over fade in, then the gust blows it away; sweep makes the hit arrive as a front crossing the wall instead of everywhere at once. Turbulence and eddy size break the gust up, swirl keeps the curls alive, rise lifts hot smoke, calm sets how long the flow keeps rolling; tear is how much picture each hit rips off, decay how long the smoke lasts (1 never fades), wisps breaks it into fine threads, soft spreads it as it ages, billow gives it cloudy lumps that roll with the flow, grain breaks thin smoke into fine dust, shading lets thick cores shadow themselves so the smoke has volume, idle keeps a breeze going in silence. Background sets the wall's resting level (0: black between hits, a hard flash per kick; near the smoke level: almost no flash), pulse how much it swells on a hit, smoke how bright the torn-off picture and its smoke are. Smoke, fluid, gas, wind, gust, blow, dissolve, disintegrate, Navier-Stokes, kick, bass, explosion. Memory effect: Clear resets the flow.",
   "audio": "trigger = Kick (default), Snare, Hats, Bass level, Beat, Bar: no driver needed. Or trigger = Manual with a driver on gust.",
   "inputs": [
     {
@@ -220,9 +220,9 @@
       "step": 0.01
     },
     {
-      "name": "dissolve",
+      "name": "decay",
       "type": "float",
-      "default": 0.55,
+      "default": 0.31,
       "min": 0,
       "max": 1,
       "step": 0.01

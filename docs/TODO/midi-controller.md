@@ -210,7 +210,7 @@ gets re-segmented should map its rows with This item (`deck.target:<id>`).
 
 **Not mappable in v1** (`control={null}`): the ModEditor (source, shape,
 rate, decay, the two-ended range), ClipSettingsPanel (per-slot speed, trim,
-zoom…), LayerInspector target/members/duplicate, the effect picker, the
+zoom…), the inspector header's target/members/duplicate, the effect picker, the
 OutputPill, and Crowd's feed pieces. Crowd's layers inside a piece are not
 mappable, and "Add reader to draft" appends the reader last, so positional
 mixer mappings don't shift. Adding any of these later = a registry entry +

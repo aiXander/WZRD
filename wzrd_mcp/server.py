@@ -133,6 +133,8 @@ from . import tools as _tools  # noqa: E402, F401
 from . import light_tools as _light_tools  # noqa: E402, F401
 from . import recipe_tools as _recipe_tools  # noqa: E402, F401
 from . import growth_tools as _growth_tools  # noqa: E402, F401
+from . import walker_tools as _walker_tools  # noqa: E402, F401
+from . import shelf_tools as _shelf_tools  # noqa: E402, F401
 from . import media_tools as _media_tools  # noqa: E402, F401
 from . import fal_tools as _fal_tools  # noqa: E402, F401
 from . import pika_tools as _pika_tools  # noqa: E402, F401
@@ -220,14 +222,20 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("A story or creature animated on the surface (keyframes → a video model; skill video-prompting "
      "says which)", ("projection-story", "video-prompting"),
      ("pika_h3_image_to_video", "kling_v25_image_to_video", "extract_frames", "concat_videos", "subtract_background")),
-    ("See how light will really look on the wall (materials, colour shifts, what gets lost): look with "
-     "view_media(on_wall=True); write the simulated file, or try and save other dials", (),
+    ("See how light will really look on the wall (materials, colour shifts, what gets lost); "
+     "simulate_projection only to write the simulated file or try and save calibration dials", (),
      ("view_media", "simulate_projection", "subtract_background")),
     ("Abstract looping textures, VJ loops, region fills, style recipes, growth that blooms across the wall", ("textureflow",),
      ("texture_flow", "growth_mask", "list_recipes", "save_recipe")),
+    ("A character (from a photo or a description) that walks the wall: hides behind nearer parts, "
+     "climbs edges and arches", ("character-walk",), ("nano_banana", "walk_character", "view_media")),
     ("Check a clip and make it engine-playable", (), ("view_media", "check_frames", "make_playable")),
-    ("The operator's Studio selection (\"these styles\", \"these clips\") and render jobs", (),
-     ("studio_selection", "jobs")),
+    ("Hand the operator what you made, live while they play (mid-set: deliver to a deck, never a design "
+     "layer): clips, generators and still-running render jobs into a deck (the one they named, else your own "
+     "agent_<topic> deck; arrivals show NEW, nothing plays); new shaders into your own effect-picker groups", (),
+     ("add_to_deck", "file_effects")),
+    ("What the operator picked (\"these styles\", \"these clips\" in Studio; \"this one\" in a deck) and "
+     "render jobs", (), ("studio_selection", "jobs")),
     ("Change what the engine renders now (the design leg; promoting to live is the operator's; "
      "get_scene_context first)",
      ("live-engine",),
@@ -235,14 +243,14 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
       "set_labels", "view_media")),
     ("Write or rework a WGSL shader (an effect on a clip, or a generator that makes its own picture) that holds frame rate and looks rich", ("shader-craft", "live-engine"),
      ("upsert_effect", "view_media")),
-    ("Something went wrong or was unclear, or an idea that would have helped", (), ("report_feedback",)),
 ]
 
 
 def _render_instructions() -> str:
     alive = {t.name for t in _registered_tools() if APP_ONLY not in (t.tags or set())}  # what agents see
     skills = skill_catalog.catalog()
-    lines, mapped = [], {"load_skill"}
+    # Tools the preamble itself introduces need no job line.
+    lines, mapped = [], {"load_skill", *(t for t in alive if t in _PREAMBLE)}
     for job, job_skills, tools in _JOB_MAP:
         unknown = [s for s in job_skills if s not in skills]
         if unknown:
