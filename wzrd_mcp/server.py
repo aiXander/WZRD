@@ -225,7 +225,8 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("Images: keyframes on the surface, masks", ("image-prompting",), ("nano_banana", "check_keyframes")),
     ("A story or creature animated on the surface (keyframes → a video model; skill video-prompting "
      "says which)", ("projection-story", "video-prompting"),
-     ("pika_h3_image_to_video", "kling_v25_image_to_video", "extract_frames", "concat_videos", "subtract_background")),
+     ("check_keyframes", "pika_h3_image_to_video", "kling_v25_image_to_video", "extract_frames", "concat_videos",
+      "check_frames", "subtract_background")),
     ("See how light will really look on the wall (materials, colour shifts, what gets lost); "
      "simulate_projection only to write the simulated file or try and save calibration dials", (),
      ("view_media", "simulate_projection", "subtract_background")),
@@ -236,6 +237,8 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
      "nearer parts, climbs edges and arches; the same figure all the way, free after one sprite sheet",
      ("character-walk",), ("nano_banana", "walk_character", "view_media")),
     ("Check a clip and make it engine-playable", (), ("view_media", "check_frames", "make_playable")),
+    ("Videos people send in → DXV clips fitted to the show's canvas, in its custom-requests deck",
+     ("preprocess-custom-requests",), ("make_playable", "add_to_deck", "view_media")),
     ("Hand the operator what you made, live while they play (mid-set: deliver to a deck, never a design "
      "layer): clips, generators and still-running render jobs into a deck (the one they named, else your own "
      "agent_<topic> deck; arrivals show NEW, nothing plays); new shaders into your own effect-picker groups", (),

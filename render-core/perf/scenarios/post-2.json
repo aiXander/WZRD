@@ -1,0 +1,29 @@
+{
+  "description": "Master effects (the scene's `post`): the clips-7 wall through two full-canvas filters cut to the region union (GPU pass `post`, +1 canvas texture per effect), the first one's `@bypass` toggled at 4 Hz: no rebuild, no hitch.",
+  "scene": "../scenes/post-2.scene.json",
+  "warmup_frames": 180,
+  "frames": 900,
+  "timeline": [
+    {
+      "at_frame": 0,
+      "hz": 4,
+      "method": "param.set",
+      "params": {
+        "layer": "master_grade",
+        "param": "@bypass",
+        "value": {
+          "$alt": [
+            1.0,
+            0.0
+          ]
+        },
+        "leg": "live"
+      }
+    }
+  ],
+  "gate": {
+    "steady": true,
+    "stale": "zero",
+    "media": "clips"
+  }
+}

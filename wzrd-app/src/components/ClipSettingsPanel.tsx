@@ -364,7 +364,7 @@ export function ClipSettingsPanel({
           <Row label="Trigger">
             <Seg
               size="xs"
-              value={s.restart ? 'restart' : 'free'}
+              value={s.restart !== false ? 'restart' : 'free'}
               onChange={(v) => set({ restart: v === 'restart' })}
               options={[
                 { id: 'restart', label: 'Restart', title: 'Start from the in point every time it is triggered' },

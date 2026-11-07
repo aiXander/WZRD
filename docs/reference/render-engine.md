@@ -278,7 +278,7 @@ not "fix" it to alpha blending.
 | `compositor/images.rs` | C5 image inputs (`layer_image`), playheads, uploads, `clip.energy` follows, `clip_transport`, `drawn_feeds`. |
 | `compositor/fades.rs` | Clip fades, retiring layers, the feed swap (`take_over`). |
 | `compositor/shader_memory.rs` | Integrated dials (`Integrator`), memory, slots, bakes, TAKE seeding, readbacks. |
-| `compositor/encode.rs` | Stages (`encode_stages`, §2.1), ticks, updates, `encode_composite`, thumbnail. |
+| `compositor/encode.rs` | Stages (`encode_stages`, §2.1), ticks, updates, `encode_composite`, the master effects (`encode_picture` → `encode_post`, §2.1 `post`), thumbnail. |
 | `compositor/placement.rs` | Scissors, canvas / merged surface, image fit. |
 | `clip_envelope.rs` | `clip.energy`'s per-file brightness + warmth curves, scanned once off-thread from the BC blocks' endpoint colours (0.3 s for 600 frames at 1080p), cached per process, normalized to the clip's own 97th-percentile peak. Read as a lookup at the source layer's playhead inside `PassPlan::tick` (playheads are per plan), so it can't drift from the layer it follows and keeps moving while that layer is muted; no curve yet or nothing on the target reads 0. Trap: a full-clip loop's playhead keeps counting past the clip's end, so anything reading it must wrap. |
 | `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset/feature`, `ui.slider`, `clip.energy`; `SliderBank` (knob values); `Masters` (§5.4 operator globals, atomics written inline); `Crossfade` (promote fade) and `ClipFade` sharing one clamp (`FadeSeconds`, 0–30 s); `WallCorrection` (the Wall correction master, 0–1, [wall-model.md](wall-model.md)); `RateGate` (native preview rate, §2.5); `ParamOverrides` (§5.5); `Transport` (BPM clock: integrates `time += dt·speed` so the speed master bends time instead of jumping it); `PickRate` (§5.2 pick cadence). |
@@ -541,17 +541,50 @@ runs:
   stage keeps moving for the fade on a `stages_only` `RetiringLayers` plan, which draws
   nothing into the composite. A stage in the middle of a chain changing cuts.
 
-- **`@bypass`: one effect out of a chain, no rebuild.** A reserved override (> 0.5 = on)
-  on a stage's id, or the layer's for its own effect. `fs_main` then returns
+- **`@bypass`: one effect out of a chain, no rebuild.** A reserved override, the dry
+  amount 0..1 (the UI's strength slider writes 1 − strength; old 0/1 pins mean the same
+  as before), on a stage's id, or the layer's for its own effect. At 1, `fs_main` returns
   `sample_image(uv) * mask` instead of calling `effect()` (a uniform branch on `LayerParams.bypass`), so the pass hands on what it reads: the stage
   before it, or the layer's clip. Rejected: rebinding the reader to the stage before
   (a bind group per bypass state). The bypassed pass still runs (a copy, ~free), so its
   output texture never goes stale; its memory and slots wait like a mute. Like every pin
   it is per leg and copied by TAKE/PULL; feeds accept it on a layer or stage. Pinned by
-  `a_bypassed_stage_hands_its_input_on`; bench `stage-bypass` (toggled at 4 Hz).
+  `a_bypassed_stage_hands_its_input_on`; bench `stage-bypass` (toggled at 4 Hz). Between
+  0 and 1 the effect runs and `fs_main` mixes `sample_image(uv) * mask` back in by the dry
+  amount (one extra sample; memory runs as normal); a master effect's input is the
+  composite. Pinned by the half-dry case in `master_effects_run_over_the_composite…`.
 
 The operator's stack UI over this is the FX stack (operator-ui.md). `layerRef` stays
 unbuilt: it would use this same texture path.
+
+**`post`: the master effects.** `"post": [{ "id", "effect", "params" }, …]` at the top
+level: filters over the leg's whole composite, first to last, each reading the previous
+one's output as its `image`, before the final pass (so masters, warp and blackout still
+sit on top). Built as stages are, with three differences:
+
+- **Mask = the union of every region** (`gpu.rs::create_region_union`: the raw masks
+  summed into a one-slice R8 array, bound by `post_bind_group`), so a glow or blur a
+  master effect spreads is cut back to the surface: the dark stays dark. It is **white**
+  when the scene has a `canvas` layer (calibration lights the whole frame on purpose). It
+  only cuts effects that multiply by `mask`, as every library filter does; one that
+  ignores it lights the gaps. No `"spill"` opt-out exists yet (the roadmap's idea): add it
+  when an effect needs to light the gaps.
+- **Where it renders:** with any master effect, the layers (and retiring ones) composite
+  into a plan-owned `post:input` texture, each master effect renders the whole canvas into
+  the next one's input, and the last into the leg's own composite view. So the final pass,
+  preview and readback bind nothing new (`PassPlan::encode_picture`, `encode_post`). All
+  bypassed (or one's pipeline gone): no post pass runs and the layers composite straight
+  into the view, bit for bit the bare picture.
+- **Always runs, no fader:** opacity 1, solo ignores it, and a pending bake bypasses it
+  rather than darkening the wall. Post passes sort last in `layer_passes`; `draw_passes`,
+  fades and the layers' own tick/update loops skip them (`encode_post` runs their ticks
+  and updates just before each pass). A retiring plan never carries the post chain.
+- Ids share the layer id space (parse refuses a clash), so `param.set`, `live.setParam`,
+  `@bypass`, `drivers` and the probe (`layers_and_stages` yields them) work unchanged.
+
+Cost: GPU pass `post`, bench `post-2`; +1 canvas `Rgba16Float` texture per master effect.
+Pinned by `master_effects_run_over_the_composite_and_keep_the_gaps_dark`. Feeds' pieces
+don't run `post`. The app writes `post` to both legs at once (operator-ui.md "Master effects").
 
 **Timed/authored cues are external in v1 (v1 §3.7).** The driver bus is
 signal-driven (reactive). Repeatable narrative timing — "at bar 128 start the
@@ -1819,7 +1852,7 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
 - **GPU passes (PM2, `gpu_timing.rs`).** `perf.gpu = {every, frames,
   skipped, total: {p50,p95,max}, passes: {<pass>: {p50,p95,max,n}}}` — passes
   `warp_bake`, `feeds`, `composite.live`, `composite.design`, `final`, `preview`, `photo_bake`,
-  `stages`, `memory`, `slots` (each: first leg running any), `prepare` (one bake tile, both legs'), `probe` (`perf::GpuPass`), listed only if they ran in
+  `stages`, `memory`, `slots`, `post` (each: first leg running any), `prepare` (one bake tile, both legs'), `probe` (`perf::GpuPass`), listed only if they ran in
   the window (~10 s of samples). `collect_frame` charges each main pass from the end of
   the one that ran before it, **by begin stamp**, not by `GpuPass` order (stages and memory
   run before the composite but sit after it; enum order charged them 0,
@@ -2462,8 +2495,8 @@ Ranked; none currently show-stopping at 5–20 regions.
    2026-07-11** by the session sidecar (§2.5): knobs, masters, and §5.5
    overrides persist across restarts. "Write knobs back into scene.json"
    remains a separate explicit authoring action, never implicit.
-6. **`post` layers and `layerRef` (D5 slow path) are not implemented**
-   (a scene's `post` key is ignored) (a layer's own `stages` are, §2.1). Deferred until a real scene needs cross-layer sampling.
+6. **`layerRef` (D5 slow path) is not implemented** (a layer's own `stages` and the
+   scene's `post` chain are, §2.1). Deferred until a real scene needs cross-layer sampling.
    When it lands (v1 §3.6): a consuming layer samples an earlier layer's
    slow-path FBO as a `sampler2D`; forward references in z-order are rejected
    at load. v1 collapses *pass order* (produce-before-consume) and *blend

@@ -4,7 +4,7 @@
   "description": "Generator: chromatic shatter. The wall's region outlines (Source map; any map works) plus a little of its line drawing (detail), as thin light cut into glass shards wherever the outlines run (reach). Shards break loose on their own staggered beat (idle, rate) and on every kick: each flies off by its own vector while the R, G and B copies fly different distances (split), so the architecture shatters into chromatic fragments along its outlines and snaps back; the cracks of loose shards glow. Intact it is a quiet outline drawing. Glitch, shatter, glass, broken screen, RGB split, chromatic aberration, breakcore. Surface map: mask or reveal by a wall map.",
   "inputs": [
     {
-      "default": 0.035,
+      "default": 0.017786340594964083,
       "max": 0.15,
       "min": 0.008,
       "name": "shard",
@@ -17,7 +17,7 @@
       "unit": "canvas h"
     },
     {
-      "default": 0.035,
+      "default": 0.028711353533766512,
       "max": 0.1,
       "min": 0.002,
       "name": "reach",
@@ -26,7 +26,7 @@
       "unit": "canvas h"
     },
     {
-      "default": 0.5,
+      "default": 0.4680989583333333,
       "max": 1,
       "min": 0,
       "name": "spread",
@@ -34,7 +34,7 @@
       "type": "float"
     },
     {
-      "default": 0.6,
+      "default": 0.6046653368794326,
       "max": 1,
       "min": 0,
       "name": "split",
@@ -42,7 +42,7 @@
       "type": "float"
     },
     {
-      "default": 0.35,
+      "default": 0.3621592420212766,
       "max": 1,
       "min": 0,
       "name": "idle",
@@ -65,7 +65,7 @@
       "unit": "per beat"
     },
     {
-      "default": 0.6,
+      "default": 0.5244625443262412,
       "max": 2,
       "min": 0,
       "name": "cracks",

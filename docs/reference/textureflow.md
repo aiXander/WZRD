@@ -85,8 +85,11 @@ a model `summary` and a semver `version`; the deployed `textureflow` serves it f
   shared. Same args, outputs, `params.seed`, timings keys (`queue_s` = real local queue wait,
   `restore_s` null). Local is $0: `_tf_estimate` (and `jobs.ESTIMATORS`, so `/api/estimate`) → 0,
   `paid: False`, `est_usd {}`, no `spend` line, record `args.model = "textureflow-local (TextureFlow, <gpu>)"`.
-  A 400 passes the server's validation text through verbatim; a worker that is `down` accepts the job and
-  fails it on the first poll; `booting` counts as up. Cancel: `jobs.set_remote("local|<job id>")` →
+  A 400 passes the server's validation text through verbatim; a worker that is `down` (it failed its
+  boots; the server would fail the job at once with only "worker down: N boot failures") is refused by
+  `hold_local` before submitting, with health's free VRAM and `gpu_holder` and the hint that another
+  process (ComfyUI, a lab run) usually holds the VRAM (`LocalLane.worker_down`; a job already sent that
+  fails that way gets the same reason appended); `booting` counts as up. Cancel: `jobs.set_remote("local|<job id>")` →
   `POST /v1/jobs/<id>/cancel` (also for lost jobs, `jobs._cancel_remote`). Test: `python test.py textureflow`
   (Modal mocked + a fake aiohttp job server).
 - **No warm-up tool** (removed 2026-10-26: a cold start is ~1 min, not worth an agent tool). The lab's

@@ -41,7 +41,7 @@ use crate::effects::{
     InlineEffectSpec, Integrate, IntegrateClock, MemoryShape, MAX_SCALAR_PARAMS,
 };
 use crate::gpu::{
-    canvas_bind_group, layer_bind_group, stage_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
+    canvas_bind_group, layer_bind_group, post_bind_group, stage_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
     PassTextures,
     BUILTIN_PIPELINE_KEY,
 };
@@ -93,9 +93,12 @@ pub struct LayerPass {
     /// Operator layer fader for this frame, folded from the `@opacity` /
     /// `@mute` / `@solo` overrides in [`PassPlan::tick`]. `0` skips the draw.
     pub opacity: f32,
-    /// The `@bypass` override, folded in [`PassPlan::tick`]: the pass hands its
+    /// The `@bypass` override at 1, folded in [`PassPlan::tick`]: the pass hands its
     /// `image` on instead of running its effect, and its memory waits (like a mute).
     pub bypass: bool,
+    /// The `@bypass` override below 1 (the operator's strength slider: strength =
+    /// 1 − dry): the effect runs and `fs_main` mixes its input back in by this much.
+    pub dry: f32,
     /// C5 image for this pass — index into `PassPlan::images`, placement
     /// rect (uv) and texel encoding — when its layer opened one; `None` =
     /// `sample_image` is transparent.
@@ -109,6 +112,9 @@ pub struct LayerPass {
     /// pass over its layer's whole box, never into the composite. These sort first
     /// in `layer_passes`, upstream first.
     stage: Option<usize>,
+    /// A master effect (the scene's `post`): runs after the composite, over the whole
+    /// canvas, never into it. These sort last in `layer_passes`, first to last.
+    post: Option<PostPass>,
     /// Pixel scissor `[x, y, w, h]` on the composite — the region's mask
     /// support, padded for the linear mask filter ([`region_scissor`]) —
     /// or `None` for a full-canvas pass (a [`Bounds::Canvas`] effect). A
@@ -438,6 +444,18 @@ pub struct PassPlan {
     /// A [`RetiringLayers`] plan kept only for its stages: a layer that stays but
     /// changed its source fades from a picture that must keep moving.
     stages_only: bool,
+    /// With master effects: the picture the layers composite into (an entry of
+    /// `images`), which the first one reads; the last renders into the leg's target.
+    post_input: Option<usize>,
+}
+
+/// Where a master effect renders, and what masks it.
+#[derive(Clone, Copy)]
+struct PostPass {
+    /// The entry of `PassPlan::images` the next one reads; `None` = the leg's target.
+    out: Option<usize>,
+    /// Its mask is white, not the regions' union: a `canvas` layer lights the frame.
+    spill: bool,
 }
 
 /// One entry of a plan's flat run order: a stage or a layer's own effect.
@@ -447,6 +465,8 @@ struct RunLayer {
     feeds: Option<String>,
     /// Its `image` is the previous entry's output, whatever its params say.
     fed: bool,
+    /// A master effect: its `feeds` is the next one (none for the last).
+    post: bool,
 }
 
 /// A `clip.energy` param and the clip on its target (`None` = nothing plays
@@ -534,7 +554,9 @@ impl PlanUniforms {
         let frame = self.binding(0, FRAME_STATE_SIZE);
         let params = self.binding(pass.slot, LAYER_PARAMS_SIZE);
         let id = pass.layer_id;
-        if pass.stage {
+        if let Some(spill) = pass.post {
+            post_bind_group(gpu, &format!("layer bg [{id} post]"), frame, params, image, textures, spill)
+        } else if pass.stage {
             stage_bind_group(gpu, &format!("layer bg [{id} stage]"), frame, params, image, textures)
         } else if pass.canvas {
             canvas_bind_group(gpu, &format!("layer bg [{id} canvas]"), frame, params, image, from, textures)
@@ -553,6 +575,8 @@ struct PassBinding<'a> {
     stage: bool,
     canvas: bool,
     slice: u32,
+    /// A master effect, and its `spill`.
+    post: Option<bool>,
 }
 
 impl LayerPass {
@@ -563,6 +587,7 @@ impl LayerPass {
             stage: self.stage.is_some(),
             canvas: self.canvas,
             slice: self.slice,
+            post: self.post.map(|p| p.spill),
         }
     }
 }
@@ -574,7 +599,7 @@ impl PassPlan {
     pub fn feather_landed(&mut self, gpu: &GpuContext, pack: &LoadedPack, atlas_grew: bool) {
         for k in 0..self.layer_passes.len() {
             let pass = &mut self.layer_passes[k];
-            if pass.stage.is_some() || pass.canvas {
+            if pass.stage.is_some() || pass.canvas || pass.post.is_some() {
                 continue; // its mask isn't the atlas
             }
             pass.slice = pack.feather.draw_slice(pass.group.as_deref(), pass.region_slice);
@@ -693,14 +718,23 @@ impl PassPlan {
         let any_solo = self
             .layer_passes
             .iter()
+            .filter(|p| p.post.is_none())
             .any(|p| layer_flag(overrides, &p.layer_id, LAYER_SOLO));
         for pass in &mut self.layer_passes {
             // A stage feeds its layer, whose own fader is the one the operator has.
-            pass.opacity = if pass.stage.is_some() { 1.0 } else { layer_opacity(overrides, &pass.layer_id, any_solo) };
-            pass.bypass = layer_flag(overrides, &pass.layer_id, LAYER_BYPASS);
-            // P2: no bake to read yet, nothing to draw (nor decode, nor update).
+            // A master effect has no fader: the picture runs through it or past it.
+            let own = pass.stage.is_some() || pass.post.is_some();
+            pass.opacity = if own { 1.0 } else { layer_opacity(overrides, &pass.layer_id, any_solo) };
+            pass.dry = overrides.get(&pass.layer_id, LAYER_BYPASS).map_or(0.0, |v| v.clamp(0.0, 1.0));
+            pass.bypass = pass.dry >= 1.0;
+            // P2: no bake to read yet, nothing to draw (nor decode, nor update). A
+            // master effect hands the picture on meanwhile: the chain never breaks.
             if pass.bake.is_some_and(|b| self.bakes[b].shown.is_none()) {
-                pass.opacity = 0.0;
+                if pass.post.is_some() {
+                    pass.bypass = true;
+                } else {
+                    pass.opacity = 0.0;
+                }
             }
         }
 
@@ -835,7 +869,7 @@ impl PassPlan {
                 &pass.colors,
             );
             params.opacity = pass.opacity;
-            params.bypass = if pass.bypass { 1.0 } else { 0.0 };
+            params.bypass = if pass.bypass { 1.0 } else { pass.dry };
             for &(i, k) in &pass.integrated {
                 params.params_i[i / 4][i % 4] = self.integrators[k].shader_value();
             }

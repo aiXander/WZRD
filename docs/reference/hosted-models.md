@@ -89,9 +89,13 @@ pipeline depends on:
   collapses past ~10 (duplicated/dropped subjects).
 - **`seed` nudges, doesn't reproduce** (same seed → same composition family,
   different image).
-- **Chained edits drift.** Feeding earlier outputs back as references (a
-  frame-by-frame story) loses the scene by frame 3–4. For sequences, pin the
-  scene with the original photo as a reference every time; keep chains short.
+- **Chained edits drift and compound.** An edit of an earlier output keeps its
+  building offset and adds its own (three hops measured 4.05 → 5.54 → 11.74 px
+  against the 2 px shift limit), the video model keeps it, and frame-by-frame
+  affine re-alignment of the video doesn't reduce it: the redraws are local
+  distortions. So the surface photo is `image_1` in every call, earlier outputs
+  ride only as `image_2`+, and `check_keyframes` gates every video keyframe
+  (skills `image-prompting`, `video-prompting`).
 - Payload size costs latency, not failure (30 MB inline: accepted, 34 s).
 
 **Setup:** both keys live in Google Cloud project
@@ -195,8 +199,11 @@ spec, and the live schema at `https://api.dev.pika.art/catalog/apis/<api_id>?exp
 (no key needed). Prices (2026-11-03, `_H3_PER_S`): $0.01/s 480p, $0.02/s 768p
 (default), $0.035/s 1080p, $0.04/s 2k, $0.08/s 4k — 1080p+ is made at 768p then
 upscaled. The spend record uses the job's settled `billing.charge_micro_usd`
-(a daily free i2v allowance makes some jobs $0), else the list estimate.
-Balance: `GET /billing/balance`.
+(a daily free i2v allowance makes the day's first few jobs $0, `info.free_left_today`), else the list
+estimate. **Balance pre-check:** before each submit the tool reads `GET /billing/balance` (free,
+`X-API-Key`, `balance_micro_usd`) and refuses a render the balance can't cover together with this hub's
+unsettled Pika renders (`_inflight_usd`, so a parallel batch doesn't all read one balance); never on an
+unknown balance, nor while today's free renders last. Replies carry `info.balance_left_usd`.
 
 - **`rewrite` defaults off.** Pika's prompt rewriter makes prompts cinematic and
   can add camera moves; a projection clip must stay locked off.

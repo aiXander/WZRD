@@ -49,6 +49,7 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 - **The app runs old engine code after a `render-core/`-only edit** → `pnpm tauri dev` only rebuilds on `src-tauri/` changes; `touch wzrd-app/src-tauri/src/lib.rs`.
 - **Cargo rebuilds the whole shared `target/`** → that's Homebrew cargo. Use rustup's (`export PATH=$HOME/.cargo/bin:$PATH`; `rust-toolchain.toml` pins 1.99.1 for both crates).
 - **The `wzrd` MCP tools are missing in Claude Code** → the hub wasn't up at session start (`.mcp.json` points at `127.0.0.1:8787/mcp`). Start the app or `uv run python -m wzrd_mcp`, then `/mcp` → reconnect.
+- **A layer stays dark and its tile fires never reach the engine (only a restart fixes it)** → open bug, unsolved; capture state *before* restarting. What's known and how to capture: `docs/TODO/backlog.md` "a layer goes dark".
 - **A stdio MCP client chokes** → something printed to stdout, which carries JSON-RPC. Log through `_log._emit` (stderr).
 - **`make_playable` or the perf gate can't encode HAP** → a `brew upgrade` re-linked plain ffmpeg over `ffmpeg-full`: `brew unlink ffmpeg && brew link --overwrite --force ffmpeg-full`.
 - **A clip looks right on screen but wrong on the wall** → run it through `simulate_projection` / `wall-model.md` before touching the clip.

@@ -1,10 +1,10 @@
 {
   "audio": "built in: kicks (burst) fire half the bands, mids (drive) add bands; or ride pattern (audio.band mid, range ~[0.15, 0.6])",
   "brief": "The facade's depth bands fired by a ratcheting step sequencer",
-  "description": "Generator: depth sequencer. The facade is sliced into bands of equal depth (its relief, near to far) and played as a step sequencer: every step (4 per beat) a random pattern of bands fires, each showing its depth contours as crisp lines plus the show's depth-contour map (fill adds a diagonal hatch), decaying fast; steps ratchet ×2 then ×4 at the end of each bar (roll). Each downbeat a sweep climbs the ladder from the nearest band to the farthest. Kicks fire half the bands at once, mids add bands. Warm Oklch hues stepping with depth (hue, spread). Sequencer, strobe, stutter, depth, relief, contour, breakcore, glitch. Needs a depth map (falls back to bottom-up bands). Flash-safe: steps capped at 12/s. Surface map: mask or reveal by a wall map.",
+  "description": "Generator: depth sequencer. The facade is sliced into bands of equal depth (its relief, near to far) and played as a step sequencer: every step (4 per beat) a random pattern of bands fires, each showing its depth contours as crisp lines plus the show's depth-contour map (fill adds a diagonal hatch), decaying fast; steps ratchet ×2 then ×4 at the end of each bar (roll). Each downbeat a sweep climbs the ladder from the nearest band to the farthest. Kicks fire half the bands at once, mids add bands. glitch 1 = hard strobing steps with ratchets; toward 0 the steps slow to one per beat, the ratchets go, kicks soften and the bands crossfade into a calm shimmer. Warm Oklch hues stepping with depth (hue, spread). Sequencer, strobe, stutter, depth, relief, contour, breakcore, glitch. Needs a depth map (falls back to bottom-up bands). Flash-safe: steps capped at 12/s. Surface map: mask or reveal by a wall map.",
   "inputs": [
     {
-      "default": 40,
+      "default": 38,
       "max": 60,
       "min": 3,
       "name": "levels",
@@ -16,7 +16,7 @@
       }
     },
     {
-      "default": 0.3,
+      "default": 0.5269420146942139,
       "max": 1,
       "min": 0,
       "name": "pattern",
@@ -24,19 +24,27 @@
       "type": "float"
     },
     {
-      "default": 4,
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "glitch",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Sequencer"
+      }
+    },
+    {
+      "default": 3.792099475860596,
       "max": 8,
       "min": 0.25,
       "name": "rate",
       "step": 0.25,
       "type": "float",
-      "ui": {
-        "section": "Sequencer"
-      },
       "unit": "steps/beat"
     },
     {
-      "default": 0.7,
+      "default": 0.6045129895210266,
       "max": 1,
       "min": 0,
       "name": "roll",
@@ -44,7 +52,7 @@
       "type": "float"
     },
     {
-      "default": 0.1,
+      "default": 0.02866356261074543,
       "max": 0.5,
       "min": 0.02,
       "name": "decay",
@@ -53,7 +61,7 @@
       "unit": "s"
     },
     {
-      "default": 0,
+      "default": 0.3265458643436432,
       "max": 1.5,
       "min": 0,
       "name": "fill",
@@ -64,7 +72,7 @@
       }
     },
     {
-      "default": 1.1,
+      "default": 0.8397329449653625,
       "max": 2,
       "min": 0,
       "name": "line",
@@ -72,7 +80,7 @@
       "type": "float"
     },
     {
-      "default": 0.8,
+      "default": 0.6125332713127136,
       "max": 1.5,
       "min": 0,
       "name": "sweep",
@@ -80,7 +88,7 @@
       "type": "float"
     },
     {
-      "default": 1,
+      "default": 0,
       "max": 2,
       "min": 0,
       "name": "burst",
@@ -91,7 +99,7 @@
       }
     },
     {
-      "default": 0.5,
+      "default": 0.23443040251731873,
       "max": 2,
       "min": 0,
       "name": "drive",
@@ -99,7 +107,7 @@
       "type": "float"
     },
     {
-      "default": 0.55,
+      "default": 2.0850210189819336,
       "max": 6.283,
       "min": 0,
       "name": "hue",
@@ -110,7 +118,7 @@
       }
     },
     {
-      "default": 0.9,
+      "default": -3,
       "max": 3,
       "min": -3,
       "name": "spread",
@@ -118,7 +126,7 @@
       "type": "float"
     },
     {
-      "default": 1,
+      "default": 0.8755818009376526,
       "max": 2,
       "min": 0,
       "name": "gain",

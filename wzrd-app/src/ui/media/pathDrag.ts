@@ -42,6 +42,8 @@ const THRESHOLD = 5;
 const SCROLL_EDGE = 40;
 const SCROLL_SPEED = 16;
 const SCROLL_OVERSHOOT = 120;
+/** The same sideways for a `[data-drag-scroll-x]` strip (a deck row): near its left / right
+ *  end it scrolls, while the cursor stays within its height (overshooting onto the row header). */
 
 /** A drop zone for library paths. `accept` filters what it takes (nothing left = no hover, no drop).
  *  `onMove` follows the cursor while it hovers here, for a zone that drops at a position. */
@@ -118,6 +120,7 @@ export function startPathDrag(e: React.PointerEvent, payload: () => Payload) {
   let scrollFrame = 0;
   /** The scroll panel the cursor was last inside: it keeps scrolling while the cursor overshoots its edge. */
   let scrollPanel: HTMLElement | null = null;
+  let scrollStrip: HTMLElement | null = null;
   const hover = (t: Target | null) => {
     if (t === over) return;
     over?.setHover(false);
@@ -132,25 +135,41 @@ export function startPathDrag(e: React.PointerEvent, payload: () => Payload) {
     hover(taken);
     taken?.onMove?.(drag.paths, last);
   };
-  const autoScroll = () => {
-    scrollFrame = 0;
-    if (!drag) return;
+  // 0 at the inner edge of the zone, 1 at the panel's edge and beyond.
+  const depth = (d: number) => Math.min(1, Math.max(0, (SCROLL_EDGE - d) / SCROLL_EDGE));
+  const speed = (lo: number, hi: number) => Math.round(SCROLL_SPEED * (lo > 0 ? -Math.max(0.25, lo) : hi > 0 ? Math.max(0.25, hi) : 0));
+  /** Scroll the panel the cursor is in (or just overshot) one step; true when it moved. */
+  const scrollY = (): boolean => {
     const under = document.elementFromPoint(last.x, last.y)?.closest<HTMLElement>('[data-drag-scroll]');
     if (under) scrollPanel = under;
     const panel = scrollPanel;
-    if (!panel?.isConnected) return;
+    if (!panel?.isConnected) return false;
     const box = panel.getBoundingClientRect();
-    if (last.x < box.left || last.x > box.right) return;
-    if (last.y < box.top - SCROLL_OVERSHOOT || last.y > box.bottom + SCROLL_OVERSHOOT) return;
-    // 0 at the inner edge of the zone, 1 at the panel's edge and beyond.
-    const depth = (d: number) => Math.min(1, Math.max(0, (SCROLL_EDGE - d) / SCROLL_EDGE));
-    const up = depth(last.y - box.top);
-    const down = depth(box.bottom - last.y);
-    const dy = Math.round(SCROLL_SPEED * (up > 0 ? -Math.max(0.25, up) : down > 0 ? Math.max(0.25, down) : 0));
-    if (!dy) return;
+    if (last.x < box.left || last.x > box.right) return false;
+    if (last.y < box.top - SCROLL_OVERSHOOT || last.y > box.bottom + SCROLL_OVERSHOOT) return false;
+    const dy = speed(depth(last.y - box.top), depth(box.bottom - last.y));
     const before = panel.scrollTop;
     panel.scrollTop += dy;
-    if (panel.scrollTop === before) return;
+    return panel.scrollTop !== before;
+  };
+  const scrollX = (): boolean => {
+    const under = document.elementFromPoint(last.x, last.y)?.closest<HTMLElement>('[data-drag-scroll-x]');
+    if (under) scrollStrip = under;
+    const strip = scrollStrip;
+    if (!strip?.isConnected) return false;
+    const box = strip.getBoundingClientRect();
+    if (last.y < box.top || last.y > box.bottom) return false;
+    if (last.x < box.left - SCROLL_OVERSHOOT || last.x > box.right + SCROLL_OVERSHOOT) return false;
+    const dx = speed(depth(last.x - box.left), depth(box.right - last.x));
+    const before = strip.scrollLeft;
+    strip.scrollLeft += dx;
+    return strip.scrollLeft !== before;
+  };
+  const autoScroll = () => {
+    scrollFrame = 0;
+    if (!drag) return;
+    const moved = scrollY();
+    if (!(scrollX() || moved)) return;
     track();
     scrollFrame = requestAnimationFrame(autoScroll);
   };

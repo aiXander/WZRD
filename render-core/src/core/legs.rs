@@ -271,10 +271,11 @@ impl Core {
         let mut doc: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
         let key = if doc.get("layers").is_some() { "layers" } else { "bindings" };
         let is_it = |b: &serde_json::Value| b.get("id").and_then(|i| i.as_str()) == Some(layer);
-        let entry = doc
-            .get_mut(key)
-            .and_then(|l| l.as_array_mut())
-            .and_then(|l| {
+        let in_post = doc.get("post").and_then(|p| p.as_array()).is_some_and(|p| p.iter().any(is_it));
+        let entry = if in_post {
+            doc.get_mut("post").and_then(|p| p.as_array_mut()).and_then(|p| p.iter_mut().find(|e| is_it(e)))
+        } else {
+            doc.get_mut(key).and_then(|l| l.as_array_mut()).and_then(|l| {
                 l.iter_mut().find_map(|b| {
                     if is_it(b) {
                         return Some(b);
@@ -282,7 +283,8 @@ impl Core {
                     b.get_mut("stages")?.as_array_mut()?.iter_mut().find(|s| is_it(s))
                 })
             })
-            .ok_or_else(|| format!("no layer {layer:?} on the wall"))?;
+        }
+        .ok_or_else(|| format!("no layer {layer:?} on the wall"))?;
         let plan = self.plan.as_mut().ok_or("no live plan")?;
         let mut warnings = Vec::new();
         if !plan.set_scalar(layer, param, &scalar, &self.pack, &mut warnings) {
@@ -295,6 +297,7 @@ impl Core {
             }
             b.stages.iter_mut().find(|s| s.id == layer).map(|s| &mut s.params)
         });
+        let spec_params = spec_params.or_else(|| self.scene.post.iter_mut().find(|p| p.id == layer).map(|p| &mut p.params));
         if let Some(spec) = spec_params {
             if spec.is_null() {
                 *spec = serde_json::json!({});

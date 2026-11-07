@@ -8,13 +8,13 @@ import type { Slot } from '../state/decks';
 import { rowLayer } from '../state/deckRows';
 import { displayName } from '../state/effectLibrary';
 import { useStore } from '../state/store';
-import { copyText } from './media/copyPath';
+import { copyTextLater } from './media/copyPath';
 
 const q = (s: string) => JSON.stringify(s);
 
 function showLines(): string[] {
   const p = useStore.getState().project;
-  return p ? [`show: ${q(p.project)} (${p.scene_path})`] : [];
+  return p ? [`show: ${q(p.name)} (scene ${p.scene_path}; decks ${p.scene_path.replace(/[^/]*$/, "")}decks.json)`] : [];
 }
 
 /** The effect's id, card name and shader file (built-ins have no file). */
@@ -31,7 +31,8 @@ async function effectLines(effect: string): Promise<string[]> {
   return lines;
 }
 
-const json = (v: unknown) => JSON.stringify(v);
+/** Dials as JSON, numbers to 3 decimals (fader noise is no use to an agent). */
+const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === 'number' ? Math.round(x * 1000) / 1000 : x));
 
 async function slotText(slot: NonNullable<Slot>, row: string, deck: string | null): Promise<string> {
   const layer = rowLayer(row);
@@ -84,10 +85,11 @@ async function effectText(effect: string): Promise<string> {
   return [`WZRD effect ${q(displayName(effect))}`, ...(await effectLines(effect))].join('\n');
 }
 
+/** Runs inside the menu click: the clipboard write must start before any await. */
 async function copy(text: Promise<string>, what: string) {
   const toast = useStore.getState().toast;
   try {
-    await copyText(await text);
+    await copyTextLater(text);
     toast(`Copied ${what} for an agent`, 'ok');
   } catch (e) {
     toast(`Copy failed: ${e}`, 'bad');

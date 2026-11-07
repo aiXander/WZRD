@@ -5,8 +5,11 @@
 // Grown from the crowd piece "Snowfall on the Château" (chateau-2026-11, fey). One
 // cycle: a moment of bare wall, a storm builds (flakes first, then a speckled dusting
 // that thickens into a blanket), stops, and the snow melts from the low edges up (wet,
-// patchy, dripping); the last of it goes right as the cycle wraps. `speed` is integrated (1 = one 45 s cycle; 0 freezes the
+// patchy, dripping); the last of it goes right as the cycle wraps. `speed` is integrated (1 = one 50.5 s cycle; 0 freezes the
 // snow where it is, so the operator can hold a full blanket).
+// The storm gets STORM_EXTRA seconds on top of the original 45 s cycle (the operator
+// wanted the snowfall ~25 % longer); the melt keeps its old length in seconds, so a
+// stored `melt` dial still means what it did.
 //
 // Where snow settles is the wall's call, baked once in `prepare` (it never changes):
 //   R  how far below this pixel the nearest ledge top is (a protrusion: the surface a
@@ -35,10 +38,12 @@
 
 const TAU: f32 = 6.2831853;
 const REACH: f32 = 0.05;      // the deepest cap the bake can see, canvas heights (≈ 38 px at 768)
-const CYCLE: f32 = 45.0;      // seconds per cycle at speed 1 (descriptor wrap)
+const CYCLE: f32 = 50.5;      // seconds per cycle at speed 1 (descriptor wrap)
+const STORM_EXTRA: f32 = 5.5; // seconds added before the melt (snowfall ≈ 22 s → 27.5 s at melt 0.41)
 const LINE_CAP: f32 = 0.4;    // a painted band's cap, as a share of a real ledge's
-const STORM_FULL: f32 = 0.4;  // the snowfall is full at this share of the time before the melt
-const GAP: f32 = 1.0 / CYCLE;  // bare wall before the ramp; with its gentle start, flakes show from ~2 s
+const STORM_FULL: f32 = 0.5;  // the snowfall is full at this share of the time before the melt
+const STORM_ONSET: f32 = 0.08; // the few flakes that show right after the bare wall, of full
+const GAP: f32 = 1.0 / CYCLE;  // bare wall before the ramp (1 s)
 const MELT_SEEN: f32 = 0.84;  // share of the melt math after which no snow is visible
 const PILE_FROM: f32 = 0.3;   // snow starts to settle at this share (before the storm peaks)…
 const PILE_FULL: f32 = 0.95;  // …and is fully piled at this one
@@ -198,7 +203,8 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let flake_size = max(f_param(2u), 0.1);
     let wind = f_param(3u);
     let pile = f_param(4u);
-    let melt_at = clamp(f_param(5u), 0.2, 0.9);
+    // `melt` is a share of the original 45 s cycle; STORM_EXTRA pushes it later in seconds.
+    let melt_at = (clamp(f_param(5u), 0.2, 0.9) * (CYCLE - STORM_EXTRA) + STORM_EXTRA) / CYCLE;
     let sparkle = f_param(6u);
     let gain = f_param(7u);
     let sm_mode = u32(f_param(9u) + 0.5);
@@ -219,14 +225,16 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // math (measured on fey), so the melt span runs past the wrap by that much: the last
     // visible snow goes right as the cycle restarts, not seconds before.
     let melt_end = melt_at + (1.0 - melt_at) / MELT_SEEN;
-    // One clean cycle: GAP of bare wall, a slow ease up to full at STORM_FULL·W; the melt
-    // ends exactly at the wrap.
+    // One clean cycle: GAP of bare wall, then a few flakes at once (STORM_ONSET) that
+    // thicken steadily to full at STORM_FULL·W; the melt ends exactly at the wrap. (The
+    // old smoothstep^1.5 sat near zero, then rushed in: it read as an abrupt start.)
     let su = clamp((ph - GAP) / max(STORM_FULL * W - GAP, 0.01), 0.0, 1.0);
     // It keeps falling on the finished pack into the melt's quiet start (nothing has
     // visibly thawed before ~mp 0.1) and dies away as the thaw shows (the operator found
     // the full-pack-and-no-snow stretch too long).
     let mp0 = clamp((ph - melt_at) / max((1.0 - melt_at) / MELT_SEEN, 0.05), 0.0, 1.0);
-    let storm = pow(su * su * (3.0 - 2.0 * su), 1.5) * (1.0 - smoothstep(0.08, 0.22, mp0));
+    let ramp = STORM_ONSET * smoothstep(0.0, 0.1, su) + (1.0 - STORM_ONSET) * pow(su, 1.7);
+    let storm = ramp * (1.0 - smoothstep(0.08, 0.22, mp0));
     // Snow settles from PILE_FROM·W (before the storm peaks), easing in, then growing
     // steadily to full at fill_end. (A smoothstep here is steepest mid-way: the ledges
     // went from specks to solid in ~2 s.)

@@ -32,6 +32,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from fastmcp.exceptions import ToolError
+
 from . import jobs, tf_eta
 from ._log import _emit
 
@@ -48,7 +50,8 @@ MODAL_WARM_S = 300.0  # deploy.py scaledown_window: a container lingers this lon
 LOCAL_BOOT_S = 45.0  # queue-wait guess when the desktop's worker isn't loaded (idle / starting / held)
 TICK_S = 1.0
 HELD_RANK = 1_000_000  # lane_rank of a held local job (after everything already on the server)
-UP_WORKER = ("ready", "booting", "idle", "waiting_gpu", "down")  # the API answers: submit (down fails it at once)
+UP_WORKER = ("ready", "booting", "idle", "waiting_gpu", "down")  # the API answers (down: `hold_local` refuses)
+WORKER_DOWN = "the render worker is down (the server retries its boot)"
 
 
 class Moved(Exception):
@@ -182,7 +185,7 @@ class LocalLane:
             self.gpu_holder = (holder.get("cmd") if isinstance(holder, dict) else holder) or None
             worker = info.get("worker")
             if worker == "down":
-                self._set("down", "the render worker is down (the server retries its boot)")
+                self._set("down", WORKER_DOWN)
             elif worker == "waiting_gpu":
                 self._set("waiting_gpu", f"another process holds the GPU: {(self.gpu_holder or '?')[:120]}")
             elif worker == "booting":
@@ -205,6 +208,18 @@ class LocalLane:
             self.ctl_t = now
             self.ctl_reply = await ctl("status")
         self.from_ctl(self.ctl_reply)
+
+    def worker_down(self) -> Optional[str]:
+        """Why every local job would fail right now, or None. A server whose worker is `down` (it failed
+        its boots) fails each job at once with only "worker down: N boot failures"; the usual cause is VRAM
+        another process holds, which the health probe can see and the job error can't."""
+        if not (self.reachable and self.state == "down" and self.detail == WORKER_DOWN):
+            return None
+        vram = f"{self.vram_free_gb:.1f} GB VRAM free" if self.vram_free_gb is not None else "VRAM free unknown"
+        held = f", GPU held by: {self.gpu_holder[:120]}" if self.gpu_holder else ""
+        return (f"the desktop's TextureFlow worker is down: it failed to boot ({vram}{held}). Usually another "
+                "process holds the VRAM (a ComfyUI or lab run; `nvidia-smi` on the desktop names it): ask the "
+                'operator to stop it, or render with backend="modal".')
 
     def from_ctl(self, c: Optional[dict]) -> None:
         if c is None:
@@ -439,6 +454,8 @@ async def hold_local(job: str) -> None:
             raise Moved(job)
         await S.local.refresh()
         if S.local.reachable:
+            if why := S.local.worker_down():
+                raise ToolError(why)  # the server would fail it at once, with less to go on
             if job in S.held:
                 S.held.remove(job)
                 _persist_held()

@@ -17,7 +17,7 @@
       "unit": "cycles/s"
     },
     {
-      "default": 13,
+      "default": 15,
       "max": 31,
       "min": 0,
       "name": "field",
@@ -92,12 +92,12 @@
       "type": "float"
     },
     {
-      "default": "#3dff6e",
+      "default": "#6d0000",
       "name": "moss",
       "type": "color"
     },
     {
-      "default": "#ff2e9a",
+      "default": "#2da200",
       "name": "front_color",
       "type": "color"
     }

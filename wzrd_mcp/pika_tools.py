@@ -49,6 +49,38 @@ def _h3_estimate(args: dict) -> float:
 
 jobs.ESTIMATORS["pika_h3_image_to_video"] = _h3_estimate
 
+# The prepaid balance, checked before each submit, so a batch the account can't cover is refused up front
+# instead of failing job by job. `_inflight_usd`: this hub's Pika renders not settled yet (a parallel batch
+# reads one balance). `_free_today`: today's free renders left, as the last submit reported (Pika omits it once
+# they're gone) — while some are left, an empty balance doesn't refuse.
+_inflight_usd = 0.0
+_free_today: tuple[float, int] = (0.0, 0)  # (jobs.today_start(), renders left)
+_BALANCE_TIMEOUT_S = 5.0
+
+
+async def _balance_usd(client: httpx.AsyncClient) -> Optional[float]:
+    """Pika's prepaid + credit balance (`GET /billing/balance`, free), or None when it doesn't answer."""
+    try:
+        r = await client.get(f"{_API}/billing/balance", headers=_headers(), timeout=_BALANCE_TIMEOUT_S)
+        b = r.json() if r.status_code == 200 else {}
+        micro = b.get("balance_micro_usd")
+        return None if micro is None else micro / 1_000_000
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
+def _check_balance(balance: Optional[float], est: float) -> None:
+    """Refuse a render the balance can't cover (with what's in flight). Never refuses on an unknown balance."""
+    if balance is None:
+        return
+    day, left = _free_today
+    if day == jobs.today_start() and left > 0:
+        return
+    if balance < _inflight_usd + est:
+        flight = f" with ~${_inflight_usd:.2f} of Pika renders in flight" if _inflight_usd else ""
+        raise ToolError(f"Pika balance too low: ${balance:.2f} left{flight}, this render costs ~${est:.2f}. "
+                        "Ask Xander to top up at https://dev.pika.art/billing, or use kling_v25_image_to_video.")
+
 
 def _headers() -> dict:
     key = os.getenv("PIKA_API_KEY")
@@ -121,6 +153,8 @@ async def _run_job(client: httpx.AsyncClient, path: str, body: dict, tool_name: 
         jobs.set_remote(f"pika|{path}|{jid}")  # Pika has no cancel: a cancel just stops waiting
         # `remaining_today` is only on the submit response (null when polled): keep it.
         free = job.get("free_generation")
+        global _free_today
+        _free_today = (jobs.today_start(), int((free or {}).get("remaining_today") or 0))
 
         async def poll() -> dict:
             j = job
@@ -181,6 +215,9 @@ async def pika_h3_image_to_video(
 ) -> dict:
     """Animate a start frame, into an end frame, or toward an end frame alone, as a 3-15 s video with Pika H3 Flex via the Pika API.
 
+    Cost is what Pika settles: the day's first few renders are free ($0 in `jobs`, `info.free_left_today` counts
+    them down); one the Pika balance can't cover is refused before it's sent (`info.balance_left_usd`).
+
     The mp4 carries generated audio; the playable clip keeps it (the engine plays no sound yet). Which video
     model to use, and how to prompt one for projection: skill `video-prompting`.
 
@@ -209,16 +246,23 @@ async def pika_h3_image_to_video(
     aspect_ratio = aspect_ratio or _nearest_aspect(image_url or tail_image_url, _H3_ASPECTS)
 
     tool_name, path = "pika_h3_image_to_video", "pika/pika-h3-flex/image-to-video"
+    global _inflight_usd
     async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
-        image, last = await asyncio.gather(_to_pika_url(client, image_url),
-                                           _to_pika_url(client, tail_image_url))
-        body = {"prompt": prompt, "duration": int(duration), "resolution": resolution,
-                "aspect_ratio": aspect_ratio, "seed": int(seed), "rewrite": rewrite}
-        if image:
-            body["image"] = image
-        if last:
-            body["last_frame_image"] = last
-        job = await _run_job(client, path, body, tool_name, ctx)
+        balance = await _balance_usd(client)
+        _check_balance(balance, est)
+        _inflight_usd += est
+        try:
+            image, last = await asyncio.gather(_to_pika_url(client, image_url),
+                                               _to_pika_url(client, tail_image_url))
+            body = {"prompt": prompt, "duration": int(duration), "resolution": resolution,
+                    "aspect_ratio": aspect_ratio, "seed": int(seed), "rewrite": rewrite}
+            if image:
+                body["image"] = image
+            if last:
+                body["last_frame_image"] = last
+            job = await _run_job(client, path, body, tool_name, ctx)
+        finally:
+            _inflight_usd -= est
 
     url = ((job.get("output") or {}).get("video") or {}).get("url")
     if not url:
@@ -234,6 +278,7 @@ async def pika_h3_image_to_video(
         "output_video": video,
         "info": {"duration": int(duration), "resolution": resolution, "aspect_ratio": aspect_ratio,
                  "pika_job": job["id"], "charged_usd": round(usd, 4),
+                 **({"balance_left_usd": round(balance - usd, 2)} if balance is not None else {}),
                  **({"free_left_today": job["free_generation"].get("remaining_today")}
                     if job.get("free_generation") else {})},
         "_provenance": {"paid": True, "est_usd": {video: usd},

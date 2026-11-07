@@ -36,7 +36,7 @@ export type ClipSettings = {
   /** Trim, as fractions of the clip. */
   in?: number;
   out?: number;
-  /** Start at the in point when triggered, instead of joining the free-running playhead. */
+  /** Start at the in point when triggered (unset = true, `imageParam`); false joins the free-running playhead. */
   restart?: boolean;
   zoom?: number;
   /** In units of the placement box. */
@@ -124,10 +124,14 @@ function plays(layer: string, path?: string, json = roomSceneJson()): boolean {
   return path == null ? played.length > 0 : played.includes(path);
 }
 
-/** The `image` param for a clip with these settings. */
+/** The `image` param for a clip with these settings. A deck trigger starts the clip
+ *  at its in point unless the slot says Free-run (`restart: false`): the engine's
+ *  own default is the free-running clock, on which a newly fired clip would show
+ *  whatever frame the clock is at (looking like it took over the previous clip's
+ *  time). On a clip already playing, `restart` changes nothing: its stream carries over. */
 function imageParam(clip: string, s: ClipSettings = {}): Record<string, unknown> {
   const { gain: _gain, ...rest } = s;
-  return { clip, placement: 'region', rate: 1, ...rest };
+  return { clip, placement: 'region', rate: 1, restart: true, ...rest };
 }
 
 const withoutImage = (params: Record<string, any> = {}) => {
@@ -177,12 +181,15 @@ function gainDefault(): Record<string, any> {
 }
 
 /** The layer of row `row` in this scene; brought back (the other leg's copy, else a
- *  plain clip layer on its target) when it isn't there. */
-function rowLayerIn(s: Scene, row: RowRef, template: Layer | null): Layer {
+ *  plain clip layer on its target) when it isn't there. Brought back under `fresh`
+ *  when a stage here already holds the row's id (a generator wrapped under a new
+ *  layer): ids share one space, so the engine would reject it; the row follows. */
+function rowLayerIn(s: Scene, row: RowRef, template: Layer | null, fresh: string): Layer {
   const layers = (s.layers ??= []);
   const b = layers.find((x) => x.id === row.layer);
   if (b) return b;
   const back: Layer = template ? structuredClone(template) : { id: row.layer, select: structuredClone(row.select), effect: PLAIN_CLIP, params: gainDefault() };
+  if (layersAndStages(layers).some((x) => x.id === back.id)) back.id = fresh;
   layers.push(back);
   return back;
 }
@@ -262,7 +269,7 @@ function stopOn(s: Scene, layer: string, path?: string) {
 /** Put a slot on a row, replacing what its layer played. Returns the layer id, or ''
  *  when it can't play there. `fresh`: the id an old-shape generator layer takes. */
 function playOn(s: Scene, slot: Playable, row: RowRef, template: Layer | null, fresh: string): string {
-  const b = rowLayerIn(s, row, template);
+  const b = rowLayerIn(s, row, template, fresh);
   unwrapGeneratorLayer(b, fresh);
   if (slot.generator) return playGeneratorInto(s, b, slot) ? b.id : '';
   playClipInto(b, slot);

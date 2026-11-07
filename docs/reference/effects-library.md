@@ -67,6 +67,7 @@ right with no audio (`--no-osc`).
 | `pixelate` | big pixels anchored on the clip box; `dot` makes LED dots with dark gaps | `size` |
 | `posterize` | a few flat colour bands, perceptually even | `levels` |
 | `edgeGlow` | Sobel outlines lit in the clip's colour (or `tint`), flat areas dark | `boost` |
+| `canny` | edge detection, `method` Canny (thinned, hysteresis) / Sobel (soft bands) / Laplacian (zero crossings) / DoG (line art) / Morph (fat outlines); Luma / Colour edges, colour by Clip / Tint / Direction / Strength (memory) | `threshold` |
 | `noiseDisplace` | displacement by two drifting value-noise fields | `amount` |
 | `strobeGate` | beat-synced soft gate, **hard-capped at 2.5 cycles/s** | `depth` (never `rate`) |
 | `hueShift` | hue rotation (offset + per-bar cycle) + saturation | `shift` |
@@ -76,6 +77,24 @@ right with no audio (`--no-osc`).
 | `dither` | ordered Bayer 8×8 into 2–8 levels (or mono) | `size` |
 | `vignette` | fade toward the clip box edges | `radius` |
 | `transform` | zoom / rotate / spin / pan, mirror-tiled past the edges | `zoom` |
+
+**`canny` uses its memory as a first pass, not as history.** `update` writes, from one 4×4
+grid of bilinear taps `blur` px apart, the blurred gradient (derivative-of-Gaussian weights)
+and the method's scalar (a difference of Gaussians, or Morph's blurred luma); `effect` draws
+the method from it, so neighbours cost one tap each. Hysteresis is local: a weak pixel walks
+the edge up to `link` px each way looking for a strong one (true Canny floods connected
+components, which a per-pixel pass can't). `decay` is a time average: a little (0.1) cuts
+boil, a lot gives edge trails. Clip noise sensitivity 1.1–1.35 per method, Morph 0.59
+(`edgeGlow` 6.36, `inkLines` 3.06); GPU for 1080p clips on all regions ≈ 1.35 ms (Morph
+1.7), `edgeGlow` 1.2.
+- **It shapes its own strength slider** by reading `layer.bypass` (the only effect that
+  does): the engine's strength mixes the input back in linearly, and sparse lines against a
+  full picture read as the picture dimming, then a jump to lines near 100 %. `strength_ramp`
+  returns what makes the engine's mix land on lines + input·(1 − s)², and the threshold eases
+  from 3× while s < 0.5, so edges build in from the strongest. Any thin-lines-on-black effect
+  could copy it; `fx_still` pins bypass at 0, so check the ramp with a patched copy.
+- Off the clip's box it draws nothing and `update` writes 0: taps clamped into the box repeat
+  its border pixels, which streaked across letterbox bars.
 
 **Stylize footage** (`glyphs`, `asciiContour`, `isoLines`, `stainedGlass`, `streak` and `engrave` ship in the
 picker's **Main** group, the operator's picks; the rest in a folded group of this name) exists to take information
@@ -362,7 +381,7 @@ the same windows), "max" with every cost dial at its max.
 | `lavaFlow` † | lava-lamp / marbled filaments: an iterated cosine domain warp read as glowing contours; Contours / Liquid / Marble; 6 palettes; `grain` runs the contours along the wall's lines (`surface_flow`), `relief` makes them topographic (depth) | `amplitude` (low swells the big folds) | 2.8 (max 4.7) |
 | `dawnPortal` | a mirror-symmetric light portal at dawn: log-spaced nested diamonds zooming out of a white-hot core, anamorphic horizon flare with drifting knots, god rays, a cool haze column walled in by 2D-fbm cloud banks with gold-burning rims and mottled lit bodies, chromatic halo arcs, embers, 24 fps film grain; Frame Canvas (default) centres one portal so it can sit on a symmetric facade's axis; `rake` lights relief from the portal, `catch` burns the XDoG line art where its light lands; trio mode **Clouds** turns the map's masses into the banks (rims face the portal; on `lineart_xdog` the building's own drawing burns gold) and **Delay** bends the tunnel's phase | `gain` (built in: kick sends a diamond pulse out + swells the flare) | 3.4 on `fey`, a busy window where `solarFlare` read 2.7; Clouds mode +1 |
 | `noisePath` | port of Kamoshika's "3D Noise-Driven Path" (compute.toys/view/3353): a tangled 3D path per region seen by an orbiting camera with shallow depth of field, white-hot in focus, grainy bokeh tubes out of it; a new path draws in from its tip every `cycle` beats, the beat punches zoom + RGB split | `audio` (kick widens the punch) | 7–10 |
-| `snowfall` | a snow cycle (from the crowd piece "Snowfall on the Château"): flakes in 4 parallax depths slanted by `wind`, easing in from a few flakes after a 1 s bare wall; the storm and the piling are laid out as shares of the time before `melt` (full snowfall at 40 %, piling 30–95 %), so a low `melt` shrinks them proportionally instead of crushing them; flakes keep falling on the finished pack into the melt's quiet start and die away as the thaw shows; the melt ends exactly at the wrap; `sparkle` makes about half of them crystals that flash (hot core, 4-point star on the bigger ones); snow settles from just before the storm peaks: a speckled dusting on every up-facing surface (`surface_normal`; roofs, sills, bush tops) thickening into a blanket, caps on every ledge (`pile` px) and thinner ones on band tops (stone over a brick course); then a wet, patchy melt from the low edges up with drips; `speed` integrated (1 = 45 s cycle, 0 freezes the snow), `melt` = when in the cycle it starts; trio mode **Pile** settles snow on the map's white instead | none (audio moved flakes, which read as jitter) | 1.2–1.9 on `fey` (the crowd original read 7.5) |
+| `snowfall` | a snow cycle (from the crowd piece "Snowfall on the Château"): flakes in 4 parallax depths slanted by `wind`, after a 1 s bare wall a few flakes at once (8 % of full) that thicken steadily (`su^1.7`; a smoothstep^1.5 read as an abrupt rush); the storm and the piling are laid out as shares of the time before `melt` (full snowfall at 50 %, piling 30–95 %), so a low `melt` shrinks them proportionally instead of crushing them; flakes keep falling on the finished pack into the melt's quiet start and die away as the thaw shows; the melt ends exactly at the wrap; `sparkle` makes about half of them crystals that flash (hot core, 4-point star on the bigger ones); snow settles from just before the storm peaks: a speckled dusting on every up-facing surface (`surface_normal`; roofs, sills, bush tops) thickening into a blanket, caps on every ledge (`pile` px) and thinner ones on band tops (stone over a brick course); then a wet, patchy melt from the low edges up with drips; `speed` integrated (1 = 50.5 s cycle, 0 freezes the snow), `melt` = when the melt starts as a share of the original 45 s cycle, with `STORM_EXTRA` = 5.5 s added before it (the storm ~25 % longer, the melt's seconds unchanged, so stored `melt` values keep their meaning); trio mode **Pile** settles snow on the map's white instead | none (audio moved flakes, which read as jitter) | 1.2–1.9 on `fey` (the crowd original read 7.5) |
 
 - **`snowfall` bakes where snow settles** (`fn prepare`: distance down to the nearest ledge
   top, up-facing score, drift noise, drip zone) and decides only how much has fallen/melted
@@ -456,7 +475,7 @@ composite p50 0.3–1.0 ms (p95 ≤ 1.9).
 | `sliceStrobe` | each region (`region_bbox`) cut into slices strobed by a step sequencer with end-of-bar ratchets; slices show the wall photo as scanlines / lines / dither; kicks light one region in turn | surface_lit, lineart | 0.39 |
 | `scanBloom` | a fringed front through a growth map (`field`, default growth_show_6) trailing broken CRT scanlines; kicks burst the grown area; hot wipe | growth_show_* | 0.34 |
 | `outlineShatter` | Voronoi shards near the region outlines (`source`, default regions_outline) fly apart with per-channel offsets, cracks glow | regions_outline, lineart | 1.0 |
-| `depthLadder` | 40 equal-depth bands as a ratcheting step sequencer of constant-width contour lines + the depth-contour map; downbeat near→far sweep | depth, depth_contours | 0.51 |
+| `depthLadder` | 40 equal-depth bands as a ratcheting step sequencer of constant-width contour lines + the depth-contour map; downbeat near→far sweep; `glitch` 1 strobes, 0 = one step per beat, no ratchets, soft kicks, bands crossfading | depth, depth_contours | 0.51 |
 
 Batch 2 (shared helpers `seq_clock` = steps per beat with ×2/×4 end-of-bar ratchets, `finish` = roll-off
 + premultiply). The clip effects keep added light (edges, cracks, rims) on the clip's lit pixels.
@@ -535,7 +554,8 @@ render-engine.md §2.4 "Memory"); each row gets the app's Clear button.
   for all 7 regions of `fey`.
 
 Still not in the library: Delay RGB, datamosh, slit-scan, temporal denoising (memory makes
-them writable now) and the global `post` chain (roadmap §5.16).
+them writable now). Any library filter also runs as a master effect over the whole wall
+(render-engine.md §2.1 `post`): it must multiply by `mask`, which is then the regions' union.
 
 ## Authoring conventions (follow them for new effects)
 

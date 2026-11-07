@@ -190,13 +190,16 @@ pub enum GpuPass {
     /// shader-memory P2: one `fn prepare` bake tile (or its mips), first in the frame
     /// after the warp bake, shared by both legs (`prepare.rs`).
     Prepare,
+    /// The master effects (the scene's `post`), first to last of the first leg that
+    /// runs any (`PassPlan::encode_post`), with their ticks and updates.
+    Post,
     /// §5.6 pre-flight probe frames (their own submits) — must stay last:
     /// its query pairs follow the fixed passes.
     Probe,
 }
 
 impl GpuPass {
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 13;
     pub const ALL: [GpuPass; GpuPass::COUNT] = [
         GpuPass::WarpBake,
         GpuPass::Feeds,
@@ -209,6 +212,7 @@ impl GpuPass {
         GpuPass::Memory,
         GpuPass::Slots,
         GpuPass::Prepare,
+        GpuPass::Post,
         GpuPass::Probe,
     ];
 
@@ -225,6 +229,7 @@ impl GpuPass {
             GpuPass::Memory => "memory",
             GpuPass::Slots => "slots",
             GpuPass::Prepare => "prepare",
+            GpuPass::Post => "post",
             GpuPass::Probe => "probe",
         }
     }

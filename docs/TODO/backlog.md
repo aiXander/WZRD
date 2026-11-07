@@ -50,6 +50,19 @@ Promote an item into a real plan if it grows past a few hours.
   a growth `diffusion_mask` restarts mid-clip. WZRD now warns (`growth_mask` reply,
   `texture_flow` `warnings`, skill textureflow). The real fix is in textureflow-lab:
   a 1-frame black fallback (then `n_frames = n_target`), which redeploys the endpoint.
+- **TextureFlow local worker: name the boot failure (a textureflow-lab change).**
+  Agent feedback 2026-11-07: six local renders failed with "worker down: 3 boot
+  failures in 10 min (exit 1)"; the cause (a 25 h-old ComfyUI holding 17 GB VRAM →
+  `torch.OutOfMemoryError` at boot) was only in the desktop's journal. WZRD now
+  refuses submits while health says `worker: down` and quotes free VRAM + `gpu_holder`.
+  The job server should put the boot error ("OOM at boot: 17.2 GB held by pid …
+  (ComfyUI main.py)") in `/v1/health` and the job error, and report foreign GPU
+  holders in health even when the worker is down.
+- **Pika balance in `jobs().spend` (idea).** Agent feedback 2026-11-07: the
+  pre-submit balance check (`pika_tools._check_balance`) now refuses what the
+  account can't cover, but an agent planning a batch can't see the balance
+  until a reply's `info.balance_left_usd`. A cached (~1 min) Pika balance line in
+  the spend report would show it up front.
 - **Walking characters, next steps (idea, not agreed).** `walk_character` renders
   a fixed route offline (`wzrd/walker.py`). Open: (1) a live WGSL walker effect,
   the walk cycle as its clip and the route baked into a small texture, so speed and
@@ -57,6 +70,13 @@ Promote an item into a real plan if it grows past a few hours.
   fit: an audience member's character wanders the building); (2) smoother walks
   from a Kling walk-in-place clip instead of a 4-figure sheet; (3) not yet seen on
   a real wall, only through the wall model.
+- **Shift check across a whole video (idea).** Agent feedback 2026-11-07 (fey
+  lighthouse: chained keyframe edits ghosted every stone edge after subtraction).
+  `check_frames(surface=)` measures a video's first and last frame only
+  (`wzrd/check_frames.py::check_frames`), so the skills check each raw segment;
+  a joined loop's middle keyframes and any drift inside a segment go unmeasured.
+  Sampling a few frames (or the segment boundaries) would close that. Keyframes
+  themselves are already cheap: `check_keyframes` takes 6 per call, free.
 
 ## Engine: Wall correction master
 
@@ -166,4 +186,30 @@ conventions"). What the sweep left:
   (`mossBloom` has no `map` dial) and `surface_reads_match_their_sources` (albedo 0.539 vs
   0.598).
 - **Clip settings Speed at 0× loses Reverse** (a rate of 0 has no sign).
+
+## Open bug: a layer goes dark and won't take fires until the app restarts
+
+Seen once (show `fey`, LIVE room, two-leg deck). Not reproduced, cause unknown; fixed by
+restarting the app. Next time it happens, **capture before restarting**: screenshot the
+orange card, `get_scene_context(scope=["layers"])` (draft + wall + recent-changes log),
+and `decks.json`'s `active` deck.
+
+What was known:
+- Layer `fx__canvas` ("Main2") on **both** legs: `pixelate` stage → `growthReveal`, with
+  **no source** (no `image.clip`, no generator stage), so the chain had nothing to filter →
+  black. `clips.ts::clearSource` leaves a layer exactly like this when its source is
+  stopped (by design: the layer + filters stay, dark), so stopping its tile may be how it
+  got there.
+- An agent `upsert_layer` reset the draft's Main2 to a plain `videoClip`; the wall kept
+  the old chain (no TAKE). Fine so far.
+- Then the operator clicked Main2 tiles (generators: SliceStrobe, OutlineRelay…) and
+  **none reached the engine**: every UI scene apply in the engine's recent-changes log
+  for minutes changed only layer `gen_0a96a62b` ("Main", the row above). Main fires
+  worked. The operator also saw an **orange card** in the UI at some point (text unknown).
+- Ruled out: missing/unplayable files (the row's clips exist, DXV), the memory-filter
+  refusal in `clips.ts::playGeneratorInto` (neither effect keeps a memory).
+- Suspects: the UI store and the engine disagreeing about Main2 (a stale/rejected push —
+  see the `resyncChange` debounce item above; a restart reloads both from disk, which
+  fits "restart fixes it"), or a fire on that row erroring before `commitEdit` (the
+  orange card). Start from `clips.ts::playSlot` and the scene-apply error path.
 

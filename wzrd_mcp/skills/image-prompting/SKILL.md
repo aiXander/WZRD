@@ -23,9 +23,17 @@ operator once, then `save_surface_reading`. Use its names in every prompt.
 
 ## Keyframes on a surface
 
-- **The surface is always `image_1`.** Put the dark surface photo first in
-  `image_urls`, every call, even late in a sequence — chained edits drift and
-  lose the scene by frame 3-4 when the original isn't re-pinned.
+- **Every keyframe starts from the surface: `asset:surface` is `image_1`, every
+  call.** A good earlier keyframe goes in only as an extra reference (`image_2`
+  onward) for the look or the subject's shape, and the prompt says so: "copy the
+  background from image_1; take only the tower's shape and colours from image_2".
+  An edit of a keyframe inherits its building offset and adds its own: on the fey
+  lighthouse (2026-11-07) three chained edits drifted 4.05 → 5.54 → 11.74 px
+  against a 2 px limit, the video model kept the offset, and after subtraction
+  every stone edge ghosted. Nothing repairs that later, since the redraw is local
+  distortion, not a global shift. "This frame, polished" works the same way:
+  regenerate from the surface with that frame as `image_2`. A frame you did edit
+  directly goes through `check_keyframes` before anything uses it.
 - **Background lock, stated explicitly.** Say that the background from image_1
   must be copied unaltered, at exactly image_1's aspect ratio and framing, and
   that only the subject/scene elements are added on top. Allowed, deliberate
@@ -138,6 +146,11 @@ returns each keyframe on the simulated wall with its numbers, and `do` says what
 do about it, so there is nothing else to run. A region's keyframes add
 `background=<shape>, region=<id>`. The wall dims the subject, so `view_media` the
 keyframe when a pose or likeness matters.
+
+**The shift check is a gate.** A keyframe becomes a video start or end frame only
+once `check_keyframes` says "Fine as it is" (`shift_px` under `limit_px`). A
+"Regenerate" keyframe is regenerated from `asset:surface`, never patched by
+editing it.
 
 Follow `do`, and also regenerate when the wall shows:
 

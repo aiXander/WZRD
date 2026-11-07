@@ -19,7 +19,7 @@
 import { useEffect } from 'react';
 import { clipTransport, type LegName } from '../api/ipc';
 import { clipPlayerOf, clipsByLayer, isGeneratorPath, playSlot } from './clips';
-import { layerRow, rowRef, useDecks, type Slot } from './decks';
+import { followLayer, layerRow, rowRef, useDecks, type Slot } from './decks';
 import { useStore } from './store';
 
 const TICK_MS = 250;
@@ -116,8 +116,9 @@ async function tick() {
       watching.set(layer, { ...w, since: performance.now(), beats: beatsOf(leg) });
       continue;
     }
-    playSlot(next, ref, leg);
-    watching.set(layer, { leg, path: next.path, last: null, since: performance.now(), beats: beatsOf(leg) });
+    const id = playSlot(next, ref, leg);
+    if (id && id !== ref.layer) void followLayer(ref.layer, id);
+    watching.set(id || layer, { leg, path: next.path, last: null, since: performance.now(), beats: beatsOf(leg) });
   }
 }
 

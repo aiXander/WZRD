@@ -24,6 +24,13 @@ pub struct SceneFile {
     pub transport: TransportSpec,
     #[serde(default, alias = "bindings")]
     pub layers: Vec<LayerSpec>,
+    /// The master effects (roadmap §5.16): filters over the leg's whole composite,
+    /// first to last, each reading the previous one's output as its `image`. Their
+    /// mask is the union of every region, so the dark between regions stays dark
+    /// (white when a `canvas` layer lights the whole frame). Ids share the layer id
+    /// space, so dials, pins and `@bypass` key on them like a stage's.
+    #[serde(default)]
+    pub post: Vec<StageSpec>,
     /// 3×3 homography stored row-major; `None` = identity.
     #[serde(default, rename = "projectorCalibration")]
     pub projector_calibration: Option<[[f32; 3]; 3]>,
@@ -75,6 +82,17 @@ impl LayerSpec {
             effect: stage.effect.clone(),
             params: stage.params.clone(),
         }
+    }
+}
+
+/// A master effect in the shape of a layer: one surface, the whole canvas.
+pub fn post_as_layer(post: &StageSpec) -> LayerSpec {
+    LayerSpec {
+        id: post.id.clone(),
+        select: SelectorSpec { canvas: true, all: None, region: None, group: None, pick: None, merge: false },
+        stages: Vec::new(),
+        effect: post.effect.clone(),
+        params: post.params.clone(),
     }
 }
 
@@ -156,12 +174,20 @@ impl SceneFile {
         // Stable layer ids are non-negotiable — they're the diff key for
         // hot-reload (§4.2, open uncertainty #9).
         let mut seen = std::collections::HashSet::new();
+        for p in &scene.post {
+            if p.id.is_empty() {
+                bail!("a master effect (`post`) with an empty id — every entry needs a stable id");
+            }
+            if !seen.insert(p.id.clone()) {
+                bail!("duplicate master effect (`post`) id {:?}", p.id);
+            }
+        }
         for b in &scene.layers {
             if b.id.is_empty() {
                 bail!("layer with empty id — every layer needs a stable id");
             }
             if !seen.insert(b.id.clone()) {
-                bail!("duplicate layer id {:?}", b.id);
+                bail!("duplicate layer id {:?} (layer, stage and master effect ids share one space)", b.id);
             }
             for stage in &b.stages {
                 if stage.id.is_empty() {
@@ -212,15 +238,19 @@ impl SceneFile {
         Ok(scene)
     }
 
-    /// Every effect this scene runs, as layers: each layer's stages, then the layer.
+    /// Every effect this scene runs, as layers: each layer's stages, then the layer,
+    /// then the master effects.
     pub fn layers_and_stages(&self) -> impl Iterator<Item = LayerSpec> + '_ {
-        self.layers.iter().flat_map(|layer| {
-            layer
-                .stages
-                .iter()
-                .map(|stage| layer.stage_as_layer(stage))
-                .chain(std::iter::once(layer.clone()))
-        })
+        self.layers
+            .iter()
+            .flat_map(|layer| {
+                layer
+                    .stages
+                    .iter()
+                    .map(|stage| layer.stage_as_layer(stage))
+                    .chain(std::iter::once(layer.clone()))
+            })
+            .chain(self.post.iter().map(post_as_layer))
     }
 
     pub fn load(scene_path: &Path) -> Result<Self> {

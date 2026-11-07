@@ -45,7 +45,7 @@ import { askConfirm } from '../ui/ConfirmDialog';
 import { addGenerator, dormantClips, followLayer, forgetDormantRow, layerName, markSeen, renameGroupRows, retireGroupRows, rowLayer, rowRef, setLayerLabel } from './decks';
 import { effectLabel } from './effectLibrary';
 import { newestEntryId, recordPin, recordSceneChange, resetHistory, setPinWriter, undo } from './history';
-import { commitDraftMutation, commitSceneMutation, commitSceneMutationNow, commitSceneMutationPerFrame, commitSceneNow, commitSceneText, editsTheWall, refreshLiveScene, settleCommits, settleDraft } from './sceneCommit';
+import { commitDraftMutation, commitOnLeg, commitSceneMutation, commitSceneMutationNow, commitSceneMutationPerFrame, commitSceneNow, commitSceneText, editsTheWall, refreshLiveScene, settleCommits, settleDraft } from './sceneCommit';
 import {
   PLAIN_CLIP,
   canonical,
@@ -62,12 +62,14 @@ import {
   regionName,
   rowOfLayer,
   rowOfSelect,
+  sceneIds,
   selectForTarget,
   stageAsLayer,
   targetGroup,
   targetName,
   toHex,
   type Layer,
+  type Stage,
   targetOfSelect,
   uniqueId,
 } from './scene';
@@ -624,7 +626,7 @@ let draftIds: { json: string; ids: Set<string> } = { json: '', ids: new Set() };
 function draftHasLayer(layer: string): boolean {
   const json = useStore.getState().sceneJson;
   if (json !== draftIds.json) {
-    draftIds = { json, ids: new Set(layersAndStages(parseScene(json)?.layers ?? []).map((b) => b.id)) };
+    draftIds = { json, ids: new Set(sceneIds(parseScene(json))) };
   }
   return draftIds.ids.has(layer);
 }
@@ -720,6 +722,7 @@ function mutateLayer(id: string, fn: (b: Layer) => Layer | void, draftOnly = fal
 }
 
 export function setSceneParam(layer: string, param: string, value: any) {
+  if (isMasterEffect(layer)) return setMasterEffectParam(layer, param, value);
   mutateLayer(layer, (b) => {
     b.params = { ...(b.params ?? {}), [param]: value };
   });
@@ -910,7 +913,7 @@ function editChain(id: string, edit: (c: Chain) => Chain | string): string {
   }
   // Every id on either leg, so a new stage id is free on both. Each leg's run starts
   // from the same set, so the same chain gets the same ids on the wall and the draft.
-  const taken = [st.sceneJson, st.liveSceneJson].flatMap((j) => layersAndStages(parseScene(j)?.layers ?? []).map((b) => b.id));
+  const taken = [st.sceneJson, st.liveSceneJson].flatMap((j) => sceneIds(parseScene(j)));
   const plain = defaultsFor(st.catalog[PLAIN_CLIP]?.inputs ?? []);
   const writes: (ChainWrite | null)[] = [];
   commitSceneMutationNow((s) => {
@@ -937,7 +940,13 @@ const fxAt = (c: Chain, entry: string) => c.fx.findIndex((e) => e.id === entry);
  *  A deck generator keeps its id (it links the slot): it becomes the source stage of a
  *  new layer, as `switchLayerEffect` does. Returns the layer to select. */
 export function addChainEffect(id: string, name: string): string {
-  if (isGeneratorLayer(id)) return switchLayerEffect(id, name);
+  if (isGeneratorLayer(id)) {
+    // Wrapped under a new layer id: its deck row (label, clips) follows, or it would
+    // go dormant and the next play on it would clash with the stage keeping `id`.
+    const shown = switchLayerEffect(id, name);
+    if (shown !== id) void followLayer(id, shown);
+    return shown;
+  }
   const inputs = useStore.getState().catalog[name]?.inputs ?? [];
   return editChain(id, (c) => ({ ...c, plain: null, fx: [...c.fx, { id: '', effect: name, params: defaultsFor(inputs) }] }));
 }
@@ -990,10 +999,136 @@ export function replaceChainEffect(layer: string, entry: string, name: string): 
   });
 }
 
-/** Bypass one effect of a chain on the room's leg (a pin: zero rebuild, playable on the
- *  wall, and like any wall pin it lands on the draft too). */
-export function setChainBypass(entry: string, on: boolean) {
-  pin(entry, BYPASS, on ? 1 : null);
+/** The picker's next card after an append (it stays open to cycle the library):
+ *  swap the effect that went last instead of stacking another. Returns the layer. */
+export function replaceLastChainEffect(layer: string, name: string): string {
+  const st = useStore.getState();
+  const room = parseScene(editsTheWall() ? st.liveSceneJson || st.sceneJson : st.sceneJson);
+  const b = room?.layers?.find((x) => x.id === layer);
+  const last = b ? readChain(b, st.catalog).fx.at(-1) : undefined;
+  if (!last) return addChainEffect(layer, name);
+  return last.effect === name ? layer : replaceChainEffect(layer, last.id, name);
+}
+
+/** An effect's strength (0 = off, 1 = full) as its `@bypass` pin, which is the dry
+ *  amount: 1 − strength, cleared at full. */
+const dryPin = (strength: number): number | null => (strength >= 1 ? null : 1 - Math.max(0, strength));
+
+/** An effect's strength from its leg's `@bypass` pin: 1 − dry, 1 with no pin. */
+export const fxStrength = (pins: Record<string, number> | undefined): number => 1 - Math.min(1, Math.max(0, pins?.[BYPASS] ?? 0));
+
+/** One effect of a chain at a strength on the room's leg, 0 = bypassed (a pin: zero
+ *  rebuild, playable on the wall, and like any wall pin it lands on the draft too). */
+export function setChainStrength(entry: string, strength: number) {
+  pin(entry, BYPASS, dryPin(strength));
+}
+
+// ---------- master effects (the scene's `post`: room-wide, like the masters) ----------
+//
+// Filters over the whole composite, cut to the regions' union (render-engine.md §2.1).
+// They are the room's look, not a cue: every edit lands on both legs at once, so they
+// never arm TAKE and a TAKE never drops them.
+
+let postIds: { json: string; ids: Set<string> } = { json: '', ids: new Set() };
+/** `id` is one of the draft's master effects (dial writes arrive at pointer rate). */
+function isMasterEffect(id: string): boolean {
+  const json = useStore.getState().sceneJson;
+  if (json !== postIds.json) postIds = { json, ids: new Set((parseScene(json)?.post ?? []).map((p) => p.id)) };
+  return postIds.ids.has(id);
+}
+
+const draftPost = (): Stage[] => parseScene(useStore.getState().sceneJson)?.post ?? [];
+
+/** The whole chain onto both legs: the draft's list, so a leg that drifted (an undo
+ *  only rewinds the draft) is brought back in line by the next edit. */
+function setMasterEffects(next: Stage[]) {
+  commitOnLeg((s) => {
+    if (next.length) s.post = structuredClone(next);
+    else delete s.post;
+    return s;
+  }, 'live');
+}
+
+function masterEffectId(name: string): string {
+  const st = useStore.getState();
+  const taken = new Set([st.sceneJson, st.liveSceneJson].flatMap((j) => sceneIds(parseScene(j))));
+  return uniqueId(`master_${name}`, taken);
+}
+
+/** Append a master effect at its defaults. Returns its id. */
+export function addMasterEffect(name: string): string {
+  const id = masterEffectId(name);
+  const inputs = useStore.getState().catalog[name]?.inputs ?? [];
+  setMasterEffects([...draftPost(), { id, effect: name, params: defaultsFor(inputs) }]);
+  return id;
+}
+
+export function removeMasterEffect(id: string) {
+  setMasterEffects(draftPost().filter((p) => p.id !== id));
+  setMasterEffectStrength(id, 1);
+}
+
+/** One step earlier (-1) or later (+1): earlier ones run first. */
+export function moveMasterEffect(id: string, dir: -1 | 1) {
+  const post = draftPost();
+  const i = post.findIndex((p) => p.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= post.length) return;
+  [post[i], post[j]] = [post[j], post[i]];
+  setMasterEffects(post);
+}
+
+/** A copy right after it, same dials. Returns the copy's id. */
+export function duplicateMasterEffect(id: string): string | null {
+  const post = draftPost();
+  const i = post.findIndex((p) => p.id === id);
+  if (i < 0) return null;
+  const copy = { ...structuredClone(post[i]), id: masterEffectId(effectName(post[i].effect)) };
+  post.splice(i + 1, 0, copy);
+  setMasterEffects(post);
+  return copy.id;
+}
+
+/** Another effect in its place; the dials it shares with the old one carry over. */
+export function replaceMasterEffect(id: string, name: string) {
+  const { catalog } = useStore.getState();
+  const post = draftPost();
+  const i = post.findIndex((p) => p.id === id);
+  if (i < 0) return;
+  const inputs = catalog[name]?.inputs ?? [];
+  const declared = new Set(inputs.map((x) => x.name));
+  const params = defaultsFor(inputs, movedDials(post[i].params ?? {}, catalog[effectName(post[i].effect)]?.inputs ?? []));
+  for (const k of Object.keys(params)) if (!declared.has(k)) delete params[k];
+  post[i] = { id, effect: name, params };
+  setMasterEffects(post);
+}
+
+/** Strength without a rebuild (0 = off): a `@bypass` pin on both legs. */
+export function setMasterEffectStrength(id: string, strength: number) {
+  const st = useStore.getState();
+  const legs: LegName[] = st.deck?.two_leg ? ['design', 'live'] : ['design'];
+  const dry = dryPin(strength);
+  for (const leg of legs) {
+    if (dry != null || st.overrides[leg][id]?.[BYPASS] != null) writePin(id, BYPASS, dry, leg);
+  }
+}
+
+/** A master effect's dial. A number (or a modulation) reaches the wall with no
+ *  rebuild (`live.setParam`, mirrored onto the draft); a colour or a map pick is one
+ *  scene edit on both legs. */
+function setMasterEffectParam(id: string, param: string, value: any) {
+  if (useStore.getState().deck?.two_leg && (typeof value === 'number' || isDriver(value))) {
+    writeModParam(id, param, () => value);
+    return;
+  }
+  commitOnLeg((s) => {
+    const e = (s.post ?? []).find((p: Stage) => p.id === id);
+    if (!e) return s;
+    const params = { ...(e.params ?? {}), [param]: value };
+    if (value === undefined) delete params[param];
+    e.params = params;
+    return s;
+  }, 'live');
 }
 
 /** One layer's scene edit (the layer itself, not a stage). */
@@ -1487,7 +1622,9 @@ export const legSceneJson = (leg: LegName) => {
  *  the same effect, so the next TAKE doesn't drop it and the draft doesn't read
  *  as changed. */
 function writeModParam(layer: string, param: string, fn: (prev: any) => any) {
-  if (controlLeg() === 'design') {
+  // A master effect plays on both legs whatever the aim: the wall's write mirrors it.
+  const leg = isMasterEffect(layer) && useStore.getState().deck?.two_leg ? 'live' : controlLeg();
+  if (leg === 'design') {
     mutateLayer(layer, (b) => {
       const next = fn(b.params?.[param]);
       if (next !== undefined) b.params = { ...(b.params ?? {}), [param]: next };

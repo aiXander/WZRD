@@ -4,7 +4,7 @@
   "description": "Generator: a mirror-symmetric cosmic portal at dawn. A tunnel of nested diamonds zooms out of a white-hot core, an anamorphic horizon flare with bright knots crosses it, god rays fan out, and a pale cool column of haze is walled in by billowing cloud banks whose inner edges burn gold; chromatic halo arcs, drifting embers and film grain. Frame Canvas puts one portal on the canvas (cx/cy move it onto a symmetric facade's axis), Region one per region; size zooms the whole composition. Wall: rake lights the relief from the portal, catch makes the wall's own line drawing burn where the light reaches. Surface map modes: Mask, Reveal, Warp (the portal bends along the map), Delay (the diamonds bend around the wall's features), Clouds (the map's bright masses become the cloud banks, rim-lit on the side facing the portal). Portal, stargate, tunnel, diamond, rhombus, kaleidoscope, mirror, symmetry, lens flare, god rays, clouds, sunrise, heaven, cosmic, light beam.",
   "inputs": [
     {
-      "default": 0.4523437662865035,
+      "default": 0.4913326255057759,
       "max": 1.2,
       "min": 0.1,
       "name": "size",
@@ -15,7 +15,7 @@
       }
     },
     {
-      "default": 3.636002604166667,
+      "default": 3.7753767730496457,
       "max": 6,
       "min": 0.5,
       "name": "rings",
@@ -23,7 +23,7 @@
       "type": "float"
     },
     {
-      "default": 1.0880110753593424,
+      "default": 0.9400820119986772,
       "max": 2.5,
       "min": 0.3,
       "name": "diamond_width",
@@ -39,7 +39,7 @@
       "type": "float"
     },
     {
-      "default": 0.5638834635416666,
+      "default": 0.5914921320921985,
       "max": 1,
       "min": 0,
       "name": "haze",

@@ -1,20 +1,20 @@
 {
   "audio": "none (audio never moves the flakes: it read as jitter on the wall)",
   "brief": "Snow falls, piles on the roofs and ledges, then melts and drips",
-  "description": "Generator: a snowstorm on the building. Flakes fall in four depths (tiny far flakes to big soft near ones), slanted by the wind, some crystals flashing as they tumble (sparkle); the storm eases in from a few flakes; snow settles where the wall faces up (roofs, sills, bush tops, from the depth map) and caps every ledge, cornice, pediment and band top, starting as a speckled dusting that thickens into a white blanket. Then it melts from the low edges up, wet and patchy, with drips running down the stone, and the next storm starts. speed 0 freezes the snow where it is. Surface map: mask or reveal by a wall map, or pile (snow settles where the map is white). Snow, winter, christmas, weather, frost, ice, storm, blizzard, flakes, melt, cold.",
+  "description": "Generator: a snowstorm on the building. Flakes fall in four depths (tiny far flakes to big soft near ones), slanted by the wind, some crystals flashing as they tumble (sparkle); the storm starts with a few flakes and thickens steadily to full; snow settles where the wall faces up (roofs, sills, bush tops, from the depth map) and caps every ledge, cornice, pediment and band top, starting as a speckled dusting that thickens into a white blanket. Then it melts from the low edges up, wet and patchy, with drips running down the stone, and the next storm starts. speed 0 freezes the snow where it is. Surface map: mask or reveal by a wall map, or pile (snow settles where the map is white). Snow, winter, christmas, weather, frost, ice, storm, blizzard, flakes, melt, cold.",
   "inputs": [
     {
       "default": 1.6472005208333331,
       "integrate": {
         "clock": "seconds",
-        "wrap": 45
+        "wrap": 50.5
       },
       "max": 4,
       "min": 0,
       "name": "speed",
       "step": 0.01,
       "type": "float",
-      "unit": "× (1 = 45 s cycle)"
+      "unit": "× (1 = 50.5 s cycle)"
     },
     {
       "default": 1.1148274739583333,
@@ -57,7 +57,7 @@
       "name": "melt",
       "step": 0.01,
       "type": "float",
-      "unit": "of the cycle"
+      "unit": "of the original 45 s cycle (the storm runs 5.5 s past it)"
     },
     {
       "default": 0.05406900867819786,

@@ -1,0 +1,31 @@
+{
+  "brief": "Edge detection: Canny, Sobel, Laplacian, DoG or Morph outlines",
+  "name": "canny",
+  "description": "Edge detection of the clip with five algorithms: Canny (crisp one-line outlines, thinned to the ridge, weak edges kept only where they link to strong ones), Sobel (soft gradient bands), Laplacian (Marr-Hildreth zero crossings: closed, loopy contours), DoG (line art: where the picture is darker or brighter than around it), Morph (dilate minus erode: fat hard-sided outlines). Blurred first so noise doesn't draw; Luma or Colour edges (hue boundaries of one brightness count too), line width, a steadying time average against boil (decay; high = edge trails), glow halo and white-hot core. Colour by the clip, a tint, edge direction (rainbow outlines) or strength. The strength slider builds the edges in from the strongest while the picture fades out. Outline, line drawing, contour, sketch, wireframe, edge detect. Memory effect: Clear resets it. Surface map: Mask or Reveal by a wall map, Trace (the wall's own lines light wherever the clip is lit).",
+  "audio": "threshold (audio.high, range ~[0.25, 0.08]) or glow",
+  "inputs": [
+    {"name": "image", "type": "image"},
+    {"name": "method", "type": "float", "default": 0, "min": 0, "max": 4, "step": 1, "ui": {"options": ["Canny", "Sobel", "Laplacian", "DoG", "Morph"], "section": "Detect"}},
+    {"name": "threshold", "type": "float", "default": 0.12, "min": 0.01, "max": 0.6, "step": 0.005, "ui": {"curve": 2}},
+    {"name": "low", "type": "float", "default": 0.4, "min": 0.05, "max": 1, "step": 0.01},
+    {"name": "link", "type": "float", "default": 6, "min": 0, "max": 16, "step": 1, "unit": "px", "ui": {"show_when": {"method": [0, 2]}}},
+    {"name": "blur", "type": "float", "default": 1.5, "min": 0.5, "max": 8, "step": 0.1, "unit": "px", "ui": {"curve": 2}},
+    {"name": "source", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Luma", "Colour"], "show_when": {"method": [0, 1, 2]}}},
+    {"name": "polarity", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Dark", "Bright", "Both"], "show_when": {"method": [3]}}},
+    {"name": "width", "type": "float", "default": 1.2, "min": 0.25, "max": 4, "step": 0.05, "unit": "px", "ui": {"section": "Line", "show_when": {"method": [0, 2, 4]}}},
+    {"name": "thin", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01, "ui": {"show_when": {"method": [0]}}},
+    {"name": "decay", "type": "float", "default": 0.1, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Line"}},
+    {"name": "color", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Clip", "Tint", "Direction", "Strength"], "section": "Colour"}},
+    {"name": "hue", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01, "ui": {"show_when": {"color": [2]}}},
+    {"name": "weight", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01},
+    {"name": "core", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
+    {"name": "glow", "type": "float", "default": 0.15, "min": 0, "max": 1, "step": 0.01},
+    {"name": "fill", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 0, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Trace"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
+    {"name": "tint", "type": "color", "default": "#7fd8ff", "ui": {"section": "Colour", "show_when": {"color": [1, 3]}}},
+    {"name": "weak", "type": "color", "default": "#ff3d8b", "ui": {"section": "Colour", "show_when": {"color": [3]}}}
+  ]
+}

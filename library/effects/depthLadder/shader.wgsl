@@ -5,8 +5,10 @@
 // ×4). On every downbeat a sweep climbs the ladder from the nearest band to the
 // farthest. Kicks fire half the bands at once. Warm hues by depth.
 //
-// Dials (f_param): 0 levels, 1 pattern, 2 rate, 3 roll, 4 decay, 5 fill, 6 line,
-// 7 sweep, 8 burst, 9 drive, 10 hue, 11 spread, 12 gain, 13–15 the surface-map trio.
+// Dials (f_param): 0 levels, 1 pattern, 2 glitch, 3 rate, 4 roll, 5 decay, 6 fill,
+// 7 line, 8 sweep, 9 burst, 10 drive, 11 hue, 12 spread, 13 gain, 14–16 the surface-map trio.
+// glitch 1 = strobing steps + ratchets; 0 = one step per beat, no ratchets, soft kicks,
+// bands crossfading between patterns instead of flashing.
 //
 // Without a depth map it falls back to bottom-up bands (depth_bound()).
 // Flash safety: steps capped at 12/s; a lit band is lines + a sparse hatch.
@@ -46,24 +48,26 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (depth_bound() && z <= 0.0) { return vec4<f32>(0.0); }
 
     let pattern = clamp(f_param(1u), 0.0, 1.0);
-    let rate = max(f_param(2u), 0.25);
-    let roll = clamp(f_param(3u), 0.0, 1.0);
-    let decay = max(f_param(4u), 0.01);
-    let fill = max(f_param(5u), 0.0);
-    let line_k = max(f_param(6u), 0.0);
-    let sweep = max(f_param(7u), 0.0);
-    let burst = max(f_param(8u), 0.0);
-    let drive = max(f_param(9u), 0.0);
-    let hue = f_param(10u);
-    let spread = f_param(11u);
-    let gain = f_param(12u);
-    let sm_mode = u32(f_param(14u) + 0.5);
-    let sm_amt = clamp(f_param(15u), 0.0, 1.0);
+    let g = clamp(f_param(2u), 0.0, 1.0);
+    let rate = max(f_param(3u), 0.25);
+    let roll = clamp(f_param(4u), 0.0, 1.0) * g;
+    let decay = max(f_param(5u), 0.01);
+    let fill = max(f_param(6u), 0.0);
+    let line_k = max(f_param(7u), 0.0);
+    let sweep = max(f_param(8u), 0.0);
+    let burst = max(f_param(9u), 0.0);
+    let drive = max(f_param(10u), 0.0);
+    let hue = f_param(11u);
+    let spread = f_param(12u);
+    let gain = f_param(13u);
+    let sm_mode = u32(f_param(15u) + 0.5);
+    let sm_amt = clamp(f_param(16u), 0.0, 1.0);
 
     let bps = max(state.bpm, 1.0) / 60.0;
     let beats = state.time * bps;
     let bp = fract(beats / 4.0);
-    var r = rate;
+    // Calm end: halve the step rate twice (stays on the beat grid).
+    var r = rate * exp2(-round(2.0 * (1.0 - g)));
     if (roll > 0.0) {
         if (bp > 1.0 - 0.25 * roll) { r *= 2.0; }
         if (bp > 1.0 - 0.125 * roll) { r *= 2.0; }
@@ -77,7 +81,12 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let lev = floor(zl);
     let hl = h3(u32(lev + 64.0), epoch, 13u);
     let dens = clamp(pattern + 0.25 * min(state.audio_mid * drive, 1.0), 0.0, 1.0);
-    var lit = select(0.0, env, hl.x < dens);
+    let strobe = select(0.0, env, hl.x < dens);
+    // Calm: crossfade from the previous step's pattern to this one over the whole step.
+    let hp = h3(u32(lev + 64.0), (epoch + 65535u) % 65536u, 13u);
+    let xf = smoothstep(0.0, 1.0, fract(s));
+    let calm = 0.7 * mix(select(0.0, 1.0, hp.x < dens), select(0.0, 1.0, hl.x < dens), xf);
+    var lit = mix(calm, strobe, g);
 
     // Downbeat sweep: near (top level) → far over the first half of the bar.
     let front = 1.0 - bp * 2.0;
@@ -86,7 +95,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         lit = max(lit, band * sweep);
     }
     // Kick: another half of the bands fires with it.
-    let kick = min(state.onset_low * burst, 1.5);
+    let kick = min(state.onset_low * burst, 1.5) * mix(0.25, 1.0, g);
     lit = max(lit, kick * step(hl.y, 0.5));
     if (lit <= 0.001) { return vec4<f32>(0.0); }
 
@@ -103,7 +112,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     var col = tone * lit * ((line * 1.4 + map_lines) * line_k + hatch * fill) * (1.0 + 0.5 * kick);
 
     if (sm_amt > 0.0) {
-        let fm = conditioning_field(u32(f_param(13u) + 0.5), uv, 0.004);
+        let fm = conditioning_field(u32(f_param(14u) + 0.5), uv, 0.004);
         if (sm_mode == 0u) { col *= mix(1.0, fm, sm_amt); }
         else { col *= smoothstep(sm_amt - 0.1, sm_amt, fm); }
     }

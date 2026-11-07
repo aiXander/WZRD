@@ -1,8 +1,8 @@
 {
-  "brief": "The wall's own photo warped, so the building seems to move",
   "audio": "play = Audio or Hit (band picks low/mid/high), no driver needed. Or play = Manual with a driver on amount.",
   "bounds": "region",
-  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (wave, ripple, liquid, slices, parallax, trip, ...; parallax uses the show's depth map when it has one, else brightness: 'focus' is the depth that stays still, 'near' / 'far' how much nearer / farther things move (0 = still), 'smooth' blurs the depth against moir\u00e9) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines. 'Light at rest' 0 lights only what moved. Surface: pick a wall map and Mask the light by it, set the warp's Amount by it (only the lines, pale stone or region centres move), or Delay the motion by it so it travels across contours (depth order, region edges inward).",
+  "brief": "The wall's own photo warped, so the building seems to move",
+  "description": "The surface's own photo, warped and projected back so the wall itself seems to move. Pick a warp (wave, ripple, liquid, slices, parallax, trip, ...; parallax uses the show's depth map when it has one, else brightness: 'focus' is the depth that stays still, 'near' / 'far' how much nearer / farther things move (0 = still), 'smooth' blurs the depth against moiré) and how it plays (auto, loop, beat, audio level, audio hit, manual). Binds the show's lit surface photo by itself. 'Compensate' cancels the real wall's static detail: keep it high on a photo, 0 on a clip. 'Wall colour' keeps the light in the wall's own colours (0: neutral white flood). 'Lit dark' blends the show's two photos, 'edges' amplifies outlines. 'Light at rest' 0 lights only what moved. Surface: pick a wall map and Mask the light by it, set the warp's Amount by it (only the lines, pale stone or region centres move), or Delay the motion by it so it travels across contours (depth order, region edges inward).",
   "inputs": [
     {
       "default": "surface",
@@ -10,7 +10,7 @@
       "type": "image"
     },
     {
-      "default": 10,
+      "default": 5,
       "max": 12,
       "min": 0,
       "name": "warp",
@@ -36,7 +36,7 @@
       }
     },
     {
-      "default": 0.07318184814334003,
+      "default": 0.026094304466849617,
       "max": 0.1,
       "min": 0,
       "name": "amount",
@@ -44,7 +44,7 @@
       "type": "float"
     },
     {
-      "default": 1,
+      "default": 2.1579981181088996,
       "max": 6,
       "min": 0.2,
       "name": "scale",
@@ -129,7 +129,7 @@
       }
     },
     {
-      "default": 0.18341908028455284,
+      "default": 0.08235677083333333,
       "max": 0.5,
       "min": 0,
       "name": "pin_edges",
@@ -156,7 +156,7 @@
       }
     },
     {
-      "default": 1.0034298780487805,
+      "default": 1.003429889678955,
       "integrate": {
         "clock": "bars"
       },
@@ -254,7 +254,7 @@
       "type": "float"
     },
     {
-      "default": 0.8946741615853658,
+      "default": 0.7139862804878049,
       "max": 3,
       "min": 0,
       "name": "relief",
@@ -262,7 +262,7 @@
       "type": "float"
     },
     {
-      "default": 0.5957825203252033,
+      "default": 1.1802591463414631,
       "max": 4,
       "min": 0,
       "name": "edges",
@@ -276,7 +276,7 @@
       "widget": "hidden"
     },
     {
-      "default": 1.0038109756097562,
+      "default": 0.9486471036585366,
       "max": 2,
       "min": 0,
       "name": "gain",
@@ -372,7 +372,7 @@
       "widget": "hidden"
     },
     {
-      "default": 1.001175045967102,
+      "default": 1.1048653455284554,
       "max": 2,
       "min": 0,
       "name": "saturation",
@@ -381,7 +381,7 @@
       "widget": "hidden"
     },
     {
-      "default": 1.2000000476837158,
+      "default": 0.7920517339939025,
       "max": 4,
       "min": 0.25,
       "name": "contrast",
@@ -390,7 +390,7 @@
       "widget": "hidden"
     },
     {
-      "default": 0,
+      "default": 0.06960588160569106,
       "max": 0.5,
       "min": 0,
       "name": "black",
@@ -399,7 +399,7 @@
       "widget": "hidden"
     },
     {
-      "default": 2,
+      "default": 11,
       "max": 31,
       "min": 0,
       "name": "map",

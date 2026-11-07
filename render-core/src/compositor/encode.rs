@@ -123,7 +123,7 @@ impl PassPlan {
         let layer_ticks: Vec<usize> = (0..self.slot_sets.len())
             .filter(|&s| {
                 let ls = &self.slot_sets[s];
-                ls.run && ls.tick_pass.is_some_and(|i| self.layer_passes[i].stage.is_none())
+                ls.run && ls.tick_pass.is_some_and(|i| self.layer_passes[i].stage.is_none() && self.layer_passes[i].post.is_none())
             })
             .collect();
         if !layer_ticks.is_empty() {
@@ -137,7 +137,8 @@ impl PassPlan {
         // per drawing region (K4). GPU pass `memory`.
         let layer_updates: Vec<usize> = (0..self.memories.len())
             .filter(|&m| {
-                self.memories[m].run && self.layer_passes.iter().any(|p| p.memory == Some(m) && p.stage.is_none())
+                self.memories[m].run
+                    && self.layer_passes.iter().any(|p| p.memory == Some(m) && p.stage.is_none() && p.post.is_none())
             })
             .collect();
         if layer_updates.is_empty() {
@@ -213,11 +214,91 @@ impl PassPlan {
     ) {
         let clear = wgpu::LoadOp::Clear(self.clear_color);
         let mut pass = color_pass(encoder, "composite pass", target_view, clear, timestamp_writes);
-        self.draw_passes(gpu, &mut pass, |p| p.stage.is_none());
+        let layers = |p: &LayerPass| p.stage.is_none() && p.post.is_none();
+        self.draw_passes(gpu, &mut pass, layers);
         for r in self.retiring.iter().filter(|r| !r.plan.stages_only) {
             // `draw_passes` starts from the full-target scissor.
             pass.set_scissor_rect(0, 0, gpu.composite_width, gpu.composite_height);
-            r.plan.draw_passes(gpu, &mut pass, |p| p.stage.is_none());
+            r.plan.draw_passes(gpu, &mut pass, layers);
+        }
+    }
+
+    /// A leg's picture into `target_view`: the composite, then the master effects
+    /// over it when any runs ([`Self::encode_post`]). The composite is timed as
+    /// `pass`, the master effects as `post`.
+    pub fn encode_picture(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        timer: &mut Option<crate::gpu_timing::GpuTimer>,
+        pass: crate::perf::GpuPass,
+    ) {
+        let Some(input) = self.post_input.filter(|_| self.post_runs(gpu)) else {
+            let writes = timer.as_mut().and_then(|t| t.writes(pass));
+            self.encode_composite(gpu, encoder, target_view, writes);
+            return;
+        };
+        {
+            let input = self.images[input].source();
+            let writes = timer.as_mut().and_then(|t| t.writes(pass));
+            self.encode_composite(gpu, encoder, input.view(), writes);
+        }
+        self.encode_post(gpu, encoder, target_view, timer);
+    }
+
+    /// The master effects have work to do: one isn't bypassed, and every one can
+    /// draw (a pipeline that went is a cut to the bare composite until the rebuild).
+    fn post_runs(&self, gpu: &GpuContext) -> bool {
+        let mut post = self.layer_passes.iter().filter(|p| p.post.is_some()).peekable();
+        post.peek().is_some()
+            && self.layer_passes.iter().any(|p| p.post.is_some() && !p.bypass)
+            && post.all(|p| gpu.pipeline_cache.contains_key(&p.pipeline_key))
+    }
+
+    /// The master effects, first to last, after the composite: each renders the
+    /// whole canvas into the picture the next reads, the last into `target_view`. A
+    /// tick or update runs just before its own pass (it may read the one upstream).
+    /// One timed span: GPU pass `post`.
+    fn encode_post(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        timer: &mut Option<crate::gpu_timing::GpuTimer>,
+    ) {
+        let ticks_here = |i: usize| self.slot_sets.iter().position(|s| s.run && s.tick_pass == Some(i));
+        let running: Vec<(usize, &LayerPass)> =
+            self.layer_passes.iter().enumerate().filter(|(_, p)| p.post.is_some()).collect();
+        let updates: usize = running
+            .iter()
+            .filter_map(|(_, p)| p.memory.filter(|&m| self.memories[m].run))
+            .map(|m| self.memories[m].shape.steps.max(1) as usize)
+            .sum();
+        let ticks = running.iter().filter(|(i, _)| ticks_here(*i).is_some()).count();
+        let count = running.len() + updates + ticks;
+        let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Post));
+        let span = |k: usize| span_writes(writes.as_ref(), k, count);
+        let mut k = 0;
+        for (i, lp) in running {
+            if let Some(s) = ticks_here(i) {
+                self.encode_tick(gpu, encoder, s, span(k));
+                k += 1;
+            }
+            if let Some(m) = lp.memory.filter(|&m| self.memories[m].run) {
+                k += self.encode_update(gpu, encoder, m, writes.as_ref(), k, count);
+            }
+            let out = lp.post.and_then(|p| p.out).map(|o| self.images[o].source());
+            let (view, clear) = match &out {
+                Some(o) => (o.view(), wgpu::Color::TRANSPARENT),
+                None => (target_view, self.clear_color),
+            };
+            let mut pass = color_pass(encoder, "master effect pass", view, wgpu::LoadOp::Clear(clear), span(k));
+            k += 1;
+            let Some(pipeline) = gpu.pipeline_cache.get(&lp.pipeline_key) else { continue };
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &lp.bind_group, &[]);
+            pass.draw(0..3, 0..1);
         }
     }
 

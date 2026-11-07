@@ -201,8 +201,9 @@ pub struct LayerParamsGpu {
     /// The pass's shape in the SDF atlas: (slice, 1 / deepest, landed, _) —
     /// `region_sdf` / `region_inset` ([`crate::surface::SurfaceGpu::sdf_params`]).
     pub sdf: [f32; 4],
-    /// The `@bypass` override (0 | 1): `fs_main` returns the pass's `image` (times the
-    /// mask) instead of calling `effect()`, so a bypassed stage hands its input on.
+    /// The `@bypass` override, 0..1 dry: at 1 `fs_main` returns the pass's `image` (times
+    /// the mask) instead of calling `effect()`, so a bypassed stage hands its input on;
+    /// between, it mixes that input back into the effect's output.
     pub bypass: f32,
     /// WGSL aligns the next field (an array of vec4) to 16 bytes.
     pub _pad_bypass: [f32; 3],
@@ -845,6 +846,9 @@ pub struct GpuContext {
     /// generator paints its whole box and only the layer's last effect is cut to
     /// the region. No shader or uniform pays for this.
     white_mask_view: wgpu::TextureView,
+    /// Every region's raw mask, summed into one slice: a master effect's mask, so
+    /// whatever it spreads (a glow, a blur) is cut back to the regions.
+    region_union_view: wgpu::TextureView,
     /// The surface reads' textures (wall bundle, conditioning maps, region
     /// distance), bound in slots 11–13 of every layer pass ([`crate::surface`]).
     pub surface: crate::surface::SurfaceGpu,
@@ -1026,6 +1030,7 @@ impl GpuContext {
         let dummy_image_view = create_dummy_image(&device, &queue);
         let dummy_slots_view = create_dummy_slots(&device);
         let white_mask_view = create_white_mask(&device, &queue);
+        let region_union_view = create_region_union(&device, &queue, pack);
 
         let layer_bind_group_layout = create_layer_bind_group_layout(&device);
         let layer_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1103,6 +1108,7 @@ impl GpuContext {
             dummy_image_view,
             dummy_slots_view,
             white_mask_view,
+            region_union_view,
             bakes,
             surface,
             feed_targets: HashMap::new(),
@@ -1788,6 +1794,21 @@ pub fn canvas_bind_group(
     bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, image_from, state)
 }
 
+/// [`layer_bind_group`] for a master effect: the union of every region as its mask
+/// (slice 0), or the white one when `spill` (a `canvas` layer lights the whole frame).
+pub fn post_bind_group(
+    gpu: &GpuContext,
+    label: &str,
+    frame_state: wgpu::BufferBinding<'_>,
+    layer_params: wgpu::BufferBinding<'_>,
+    image: Option<&wgpu::TextureView>,
+    state: PassTextures<'_>,
+    spill: bool,
+) -> wgpu::BindGroup {
+    let mask = if spill { &gpu.white_mask_view } else { &gpu.region_union_view };
+    bind_group_over(gpu, mask, label, frame_state, layer_params, image, None, state)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bind_group_over(
     gpu: &GpuContext,
@@ -1878,6 +1899,39 @@ fn create_white_mask(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Textur
         },
         wgpu::util::TextureDataOrder::LayerMajor,
         &[255],
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+/// The union of the pack's raw region masks as a one-slice array (summed, not
+/// maxed: two antialiased edges meeting at a seam are together solid). Edge fades
+/// stay the regions' own: the union only stops light leaving the surface.
+fn create_region_union(device: &wgpu::Device, queue: &wgpu::Queue, pack: &LoadedPack) -> wgpu::TextureView {
+    let (w, h) = (pack.atlas_width, pack.atlas_height);
+    let slice = (w * h) as usize;
+    let mut union = vec![0u8; slice];
+    for mask in pack.mask_atlas.chunks_exact(slice).take(pack.region_count as usize) {
+        for (u, &v) in union.iter_mut().zip(mask) {
+            *u = u.saturating_add(v);
+        }
+    }
+    let texture = device.create_texture_with_data(
+        queue,
+        &wgpu::TextureDescriptor {
+            label: Some("region union mask (master effects)"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &union,
     );
     texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),

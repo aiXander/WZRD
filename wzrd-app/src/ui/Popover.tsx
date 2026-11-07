@@ -10,6 +10,7 @@ export function Popover({
   onClose,
   width = 260,
   keepOpenWithin,
+  frame = 'border-line2',
   children,
 }: {
   anchor: HTMLElement | null;
@@ -17,6 +18,8 @@ export function Popover({
   width?: number;
   /** A selector whose clicks don't close it (the stage, while "+ New layer" ticks regions). */
   keepOpenWithin?: string;
+  /** The border's classes (the effect picker frames itself in the aimed leg's colour). */
+  frame?: string;
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -63,7 +66,7 @@ export function Popover({
       // ui/media/modalState.ts: an open popover gets Esc before the modal under it.
       data-popover=""
       style={{ width, left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}
-      className="fixed z-[60] rounded-lg border border-line2 bg-raised shadow-[0_16px_48px_rgba(0,0,0,.6)] p-2.5"
+      className={`fixed z-[60] rounded-lg border ${frame} bg-raised shadow-[0_16px_48px_rgba(0,0,0,.6)] p-2.5`}
     >
       {children}
     </div>,

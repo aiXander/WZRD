@@ -21,6 +21,18 @@ export async function copyText(text: string): Promise<void> {
   if (!ok) throw new Error('clipboard unavailable');
 }
 
+/** Copy text that is still being worked out (a file read, a hub call). WebKit only
+ *  lets a click write the clipboard while the click is on the stack, so the write
+ *  starts now, synchronously, with the text as a promise inside a ClipboardItem;
+ *  call this before any await. Falls back to `copyText` where that is missing. */
+export function copyTextLater(text: Promise<string>): Promise<void> {
+  if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+    const blob = text.then((t) => new Blob([t], { type: 'text/plain' }));
+    return navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+  }
+  return text.then(copyText);
+}
+
 export async function copyPaths(paths: string[]): Promise<void> {
   const toast = useStore.getState().toast;
   try {

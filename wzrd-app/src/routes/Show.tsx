@@ -27,6 +27,7 @@ import { GroupButton, GroupPicksOverlay } from '../components/GroupPicks';
 import { LayerRowHeader, ROW_HEADER_W, UnassignedHeader, lightsLabel, type RowTag } from '../components/LayerRowHeader';
 import { LayerTargetPopover } from '../components/LayerTargetPopover';
 import { MastersPanel } from '../components/MastersPanel';
+import { MasterEffectsButton, MasterEffectsPanel } from '../components/MasterEffects';
 import { Stage } from '../components/Stage';
 import { useAutoThumbs } from '../state/effectLibrary';
 import { aimLayer, clearSelection, createLayer, dropEffectOnRow, shiftPickRegion } from '../state/actions';
@@ -125,6 +126,8 @@ export function Show() {
   const picking = useTargetPicker((s) => s.pick != null);
   const [stageSize, setStageSize] = useStoredChoice<StageSize>('wzrd.show.stageSize', 'normal', isStageSize);
   const [mastersOpen, setMastersOpen] = useStoredChoice('wzrd.show.masters', '1', onOff);
+  // The master effects take the FX stack's slot while open: the stage stays uncovered.
+  const [masterFx, setMasterFx] = useState(false);
   const big = stageSize === 'big';
 
   // The aimed leg's layers: what the rows' chips, the map and the side panel show.
@@ -217,15 +220,7 @@ export function Show() {
           </Pane>
           {!big && (
             <Pane id="bottom" size="40%" min={160} label="Layers + clips">
-              <Panel
-                title={<span className="label">Layers</span>}
-                right={
-                  <span className="text-[10px] text-fg4 truncate">
-                    tile top = fire on the wall · bottom strip or ⌥ = cue · ←→ walk · ⏎ fire · M (■ stop) [ ] on the {leg === 'live' ? 'wall' : 'draft'}
-                  </span>
-                }
-                bodyClassName="min-h-0"
-              >
+              <Panel bodyClassName="min-h-0">
                 <ClipGrid header={header} draftLayers={draftLayers} liveLayers={liveLayers} after={<FeedPieces />} onEffectDrop={dropEffectOnRow} canDeleteDecks />
               </Panel>
             </Pane>
@@ -245,9 +240,12 @@ export function Show() {
               <Panel
                 title={<span className="label">Masters</span>}
                 right={
-                  <Btn size="xs" tone="ghost" square onClick={() => setMastersOpen('0')} title="Fold the masters away">
-                    ▾
-                  </Btn>
+                  <>
+                    <MasterEffectsButton open={masterFx} onClick={() => setMasterFx(!masterFx)} />
+                    <Btn size="xs" tone="ghost" square onClick={() => setMastersOpen('0')} title="Fold the masters away">
+                      ▾
+                    </Btn>
+                  </>
                 }
                 bodyClassName="min-h-0 overflow-hidden"
               >
@@ -256,17 +254,23 @@ export function Show() {
             </Pane>
           ) : (
             <Pane id="mastersFolded" size="32px" min={32} label="Masters (folded)">
-              <button
-                className="w-full h-full flex items-center justify-between px-3 rounded-lg border border-line bg-panel text-fg3 hover:text-fg"
-                onClick={() => setMastersOpen('1')}
-                title="Show the master faders"
-              >
-                <span className="label">Masters</span>
-                <span className="text-[11px]">▸</span>
-              </button>
+              <div className="w-full h-full flex items-center gap-2 pr-2 rounded-lg border border-line bg-panel">
+                <button
+                  className="flex-1 min-w-0 h-full flex items-center justify-between pl-3 pr-1 text-fg3 hover:text-fg"
+                  onClick={() => setMastersOpen('1')}
+                  title="Show the master faders"
+                >
+                  <span className="label">Masters</span>
+                  <span className="text-[11px]">▸</span>
+                </button>
+                <MasterEffectsButton open={masterFx} onClick={() => setMasterFx(!masterFx)} />
+              </div>
             </Pane>
           )}
           <Pane id="middle" fill min={160} label="FX stack">
+            {masterFx ? (
+              <MasterEffectsPanel onClose={() => setMasterFx(false)} />
+            ) : (
             <Panel title={current || selectedGroup || pickedRegion || selected ? undefined : lead} bodyClassName="overflow-hidden">
               {current || selectedGroup || pickedRegion ? (
                 <FxStack
@@ -316,6 +320,7 @@ export function Show() {
                 </div>
               )}
             </Panel>
+            )}
           </Pane>
         </Split>
       </Pane>

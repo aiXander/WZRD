@@ -34,9 +34,11 @@
 // Agents file into decks too (`add_to_deck`): their tiles arrive marked NEW
 // (a dot; the deck tab counts them, "agent_moss · 4") until first played.
 //
-// Like files in Finder: ⇧/⌘-click toggles a tile in the selection (without
-// playing it), ⌘A selects the deck, ⌘C/⌘X/⌘V copy, cut and paste (into any
-// deck), ⌘⌫ removes; dragging a selected tile moves the whole selection.
+// Like files in Finder: ⌘/ctrl-click toggles a tile in the selection, ⇧-click
+// spans from the cursor (neither plays it), ⌘A selects the aimed row (again: the
+// deck), ⌘C/⌘X/⌘V copy, cut and paste (into any deck), ⌘⌫ removes; dragging a
+// selected tile moves the whole selection. Dropped on a tile's middle a tile
+// swaps with it; on its left / right quarter it inserts there (`useTileDrop`).
 // Rules + keys: state/decks.ts "selection + clipboard".
 //
 // Renders in flight show only in Studio, never here. Show passes `header` for the
@@ -46,7 +48,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
 import type { PackInfo } from '../api/ipc';
 import { clipsOfLayers, generatorEffect, isGeneratorPath } from '../state/clips';
-import { aimRow, cueSlot, dropEffectOnRow, fireSlot, setAim, stopRow } from '../state/actions';
+import { aimLayer, aimRow, cueSlot, dropEffectOnRow, fireSlot, replaceLastChainEffect, setAim, stopRow } from '../state/actions';
 import {
   UNASSIGNED,
   activeDeck,
@@ -56,21 +58,27 @@ import {
   deckRows,
   mergeLegs,
   deleteDeck,
+  dropSlots,
   duplicateGenerator,
   importFiles,
   inGridOrder,
+  insertSlots,
   loadDecks,
   moveDeck,
   playGenerator,
   moveSlots,
+  moveToDeck,
   newCount,
+  noteTileDrag,
   relinkMissing,
   removeSlot,
   restoreToDeck,
   renameDeck,
   retryConversion,
+  selectRange,
   selectSlot,
   setActive,
+  tradeSlots,
   useDecks,
   useDecksLivePoll,
   type Deck,
@@ -98,6 +106,10 @@ const DECK_DRAG = 'deck:';
 /** What an effect card dropped on a row does (Show passes `dropEffectOnRow`). */
 const EffectDrop = createContext<((target: string, effect: string, at?: number) => void) | null>(null);
 
+/** What a row or tile takes: tiles and library files, and effect cards where it can apply them. */
+const rowAccepts = (paths: string[], row: string, effects: boolean) =>
+  paths.filter((p) => (p.startsWith(EFFECT_DRAG) ? effects && row !== UNASSIGNED : !p.startsWith(DECK_DRAG) && !p.startsWith(EFFECT_GROUP_DRAG)));
+
 /** A row (or one slot of it) as a drop target: `hovering` is true under a dragged
  *  tile or effect card, and under Finder files headed there. */
 function useSlotDrop(row: string, at?: number) {
@@ -108,10 +120,36 @@ function useSlotDrop(row: string, at?: number) {
       if (paths[0].startsWith(EFFECT_DRAG)) onEffect?.(row, paths[0].slice(EFFECT_DRAG.length), at);
       else moveSlots(paths, row, at);
     },
-    (paths) =>
-      paths.filter((p) => (p.startsWith(EFFECT_DRAG) ? onEffect != null && row !== UNASSIGNED : !p.startsWith(DECK_DRAG) && !p.startsWith(EFFECT_GROUP_DRAG)))
+    (paths) => rowAccepts(paths, row, onEffect != null)
   );
   return { dropProps: drop.dropProps, hovering: drop.hovering || fileHere };
+}
+
+/** Where on a tile a dragged tile lands: its outer quarters insert before / after it
+ *  (the gap closes where the dragged tiles left), the middle trades places with it. */
+type TileZone = 'before' | 'swap' | 'after';
+
+/** A filled slot as a drop target. One tile on the middle swaps; several there insert before it. */
+function useTileDrop(row: string, at: number, path: string, el: React.RefObject<HTMLDivElement | null>) {
+  const onEffect = useContext(EffectDrop);
+  const fileHere = useDecks((s) => s.fileOver?.row === row && s.fileOver?.at === at);
+  const [zone, setZone] = useState<TileZone | null>(null);
+  const zoneAt = (x: number): TileZone => {
+    const b = el.current?.getBoundingClientRect();
+    const f = b ? (x - b.left) / b.width : 0.5;
+    return f < 0.25 ? 'before' : f > 0.75 ? 'after' : 'swap';
+  };
+  const drop = usePathDrop(
+    (paths, pt) => {
+      if (paths[0].startsWith(EFFECT_DRAG)) return onEffect?.(row, paths[0].slice(EFFECT_DRAG.length), at);
+      const z = zoneAt(pt.x);
+      if (z === 'swap' && paths.length === 1) void tradeSlots(paths[0], path);
+      else void insertSlots(paths, row, z === 'after' ? at + 1 : at);
+    },
+    (paths) => rowAccepts(paths, row, onEffect != null),
+    (paths, pt) => setZone(paths[0].startsWith(EFFECT_DRAG) ? null : zoneAt(pt.x))
+  );
+  return { dropProps: drop.dropProps, hovering: drop.hovering || fileHere, zone: drop.hovering ? zone : null };
 }
 
 /** A row's header (the layer's mixer strip), `width` px wide. */
@@ -374,7 +412,7 @@ function DeckTabs({ canDelete }: { canDelete: boolean }) {
               className="px-2 h-full"
               onClick={() => !active && setActive(d.name)}
               onDoubleClick={() => setEditing(d.name)}
-              title={active ? 'Showing this deck — double-click to rename, drag to reorder' : 'Show this deck (what plays does not change)'}
+              title={active ? 'Showing this deck — double-click to rename, drag to reorder' : 'Show this deck (what plays does not change) — drag to reorder'}
             >
               {d.name}
               <NewCount deck={d} />
@@ -410,18 +448,55 @@ function DeckTabs({ canDelete }: { canDelete: boolean }) {
   );
 }
 
-/** A deck tab: drag it onto another to reorder. */
+/** How long a dragged tile rests on a deck's tab before that deck shows. */
+const TAB_SPRING_MS = 450;
+
+/** A deck tab: drag it onto another to reorder (it lands before or after that tab,
+ *  by which half the cursor is over; a bar marks the spot). Dragged tiles resting on
+ *  it show this deck (the drag goes on: drop them anywhere in it); dropped on it, they
+ *  move into it on the rows they had (`decks.ts::moveToDeck`). */
 function DeckTab({ name, index, className, children }: { name: string; index: number; className: string; children: React.ReactNode }) {
+  const tiles = useRef(false);
+  const el = useRef<HTMLDivElement>(null);
+  const [after, setAfter] = useState(false);
+  const pastMiddle = (x: number) => {
+    const r = el.current?.getBoundingClientRect();
+    return !!r && x > r.left + r.width / 2;
+  };
   const { dropProps, hovering } = usePathDrop(
-    (paths) => moveDeck(paths[0].slice(DECK_DRAG.length), index),
-    (paths) => paths.filter((p) => p.startsWith(DECK_DRAG) && p !== DECK_DRAG + name)
+    (paths, at) => {
+      if (!paths[0].startsWith(DECK_DRAG)) return void moveToDeck(paths, name);
+      const dragged = paths[0].slice(DECK_DRAG.length);
+      const from = useDecks.getState().doc?.decks.findIndex((d) => d.name === dragged) ?? -1;
+      if (from < 0) return;
+      const to = index + (pastMiddle(at.x) ? 1 : 0);
+      moveDeck(dragged, from < to ? to - 1 : to); // moveDeck's index counts after the removal
+    },
+    (paths) =>
+      paths.filter((p) => (p.startsWith(DECK_DRAG) ? p !== DECK_DRAG + name : !p.startsWith(EFFECT_DRAG) && !p.startsWith(EFFECT_GROUP_DRAG))),
+    (paths, at) => {
+      tiles.current = !paths[0].startsWith(DECK_DRAG);
+      setAfter(pastMiddle(at.x));
+    }
   );
+  const deckDrop = hovering && !tiles.current;
+  useEffect(() => {
+    if (!hovering || !tiles.current || useDecks.getState().doc?.active === name) return;
+    const t = window.setTimeout(() => void setActive(name), TAB_SPRING_MS);
+    return () => window.clearTimeout(t);
+  }, [hovering, name]);
   return (
     <div
       {...dropProps}
-      onPointerDown={(e) => startPathDrag(e, () => ({ paths: [DECK_DRAG + name], thumb: null }))}
-      className={className + (hovering ? ' ring-1 ring-deck' : '')}
+      ref={el}
+      onPointerDown={(e) => startPathDrag(e, () => ({ paths: [DECK_DRAG + name], thumb: null, label: name }))}
+      className={className + ' relative' + (hovering && !deckDrop ? ' ring-1 ring-deck' : '')}
     >
+      {deckDrop && (
+        <span
+          className={'absolute top-0 bottom-0 w-0.5 rounded-full bg-deck pointer-events-none ' + (after ? '-right-[3px]' : '-left-[3px]')}
+        />
+      )}
       {children}
     </div>
   );
@@ -469,7 +544,7 @@ const LayerRow = memo(function LayerRow({
       {header.render(row)}
       {/* pb-2.5: room under the tiles for macOS's overlay scrollbar, which takes no layout space
           and otherwise sits on the tile labels while you scroll the row */}
-      <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto pt-0.5 pb-2.5">
+      <div data-drag-scroll-x className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto pt-0.5 pb-2.5">
         {!slots.some(Boolean) && (
           <div className="flex items-center text-[10px] text-fg4 h-[64px]">no clips in this deck — drop one here</div>
         )}
@@ -511,11 +586,13 @@ const LayerRow = memo(function LayerRow({
   );
 });
 
-/** A row's ✦: the picker popover. A generator cues on the row through its slot (one
- *  made if the deck has none for it, so repeat picks don't pile up slots); an effect
- *  goes on the row's layer, like dropping its card on the row. */
+/** A row's ✦: the picker popover, open until closed. A generator cues on the row
+ *  through its slot (one made if the deck has none for it); an effect goes on the row's
+ *  layer, like dropping its card on the row. Cycling the open picker swaps: the next
+ *  generator drops the slot the previous one made, the next effect replaces the last. */
 function AddGenerator({ row }: { row: string }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const trial = useRef<string | null>(null);
   return (
     <>
       <button
@@ -530,11 +607,24 @@ function AddGenerator({ row }: { row: string }) {
           anchor={anchor}
           initial="generators"
           hint={{ generators: 'cues it on this row', effects: 'on this row’s layer' }}
-          onClose={() => setAnchor(null)}
-          onPick={(name, kind) => {
-            if (kind === 'effects') return dropEffectOnRow(row, name);
+          leg={{ generators: 'design' }}
+          onClose={() => {
+            trial.current = null; // the last one tried stays in the deck
+            setAnchor(null);
+          }}
+          onPick={(name, kind, again) => {
+            if (kind === 'effects') {
+              const layer = useStore.getState().selectedLayerId;
+              if (again && layer) return aimLayer(replaceLastChainEffect(layer, name));
+              return dropEffectOnRow(row, name);
+            }
             setAim('cue');
-            void playGenerator(name, row);
+            void playGenerator(name, row).then((played) => {
+              const prev = trial.current;
+              if (!played) return;
+              trial.current = played.made ? played.path : null;
+              if (prev && prev !== played.path) void dropSlots([prev]);
+            });
           }}
         />
       )}
@@ -582,14 +672,16 @@ const SlotTile = memo(function SlotTile({
   cued: boolean;
   onLive: boolean;
 }) {
-  const { dropProps, hovering } = useSlotDrop(row, at);
+  const tile = useRef<HTMLDivElement | null>(null);
+  const { dropProps, hovering, zone } = useTileDrop(row, at, slot.path, tile);
+  /** When a ctrl-click last toggled the selection: macOS sends it as a context menu. */
+  const ctrlToggled = useRef(0);
   const smoothing = useDecks((s) => s.smoothing[slot.path]);
   // One selected tile is the cursor itself: the outline says it; a multi-selection tints.
   const selected = useDecks((s) => s.selected.length > 1 && s.selected.includes(slot.path));
   const cursor = useDecks((s) => s.cursor?.path === slot.path);
   const pack = useStore((s) => s.pack);
   const toast = useStore((s) => s.toast);
-  const tile = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -615,12 +707,18 @@ const SlotTile = memo(function SlotTile({
         startPathDrag(e, () => {
           // A selected tile carries the whole selection along.
           const sel = useDecks.getState().selected;
-          return { paths: sel.length > 1 && sel.includes(slot.path) ? inGridOrder(sel) : [slot.path], thumb: info?.thumb ?? null };
+          const paths = sel.length > 1 && sel.includes(slot.path) ? inGridOrder(sel) : [slot.path];
+          noteTileDrag(paths);
+          return { paths, thumb: info?.thumb ?? null };
         })
       }
       onClick={(e) => {
-        // ⇧/⌘-click only selects: building a selection never changes what plays.
-        if (e.shiftKey || e.metaKey) return selectSlot(slot.path, row, at, true);
+        // ⌘/ctrl-click toggles, ⇧-click spans from the cursor: building a selection never changes what plays.
+        if (e.shiftKey) return selectRange(slot.path, row, at);
+        if (e.metaKey || e.ctrlKey) {
+          if (performance.now() - ctrlToggled.current > 500) selectSlot(slot.path, row, at, true);
+          return;
+        }
         selectSlot(slot.path, row, at, false);
         if (effectGone) return toast(`${displayName(generator!)} is no longer in the library`, 'warn');
         if (file === 'converting') return toast('Still converting', 'info');
@@ -633,6 +731,11 @@ const SlotTile = memo(function SlotTile({
       }}
       onContextMenu={(e) => {
         e.preventDefault();
+        // ctrl + left button is macOS's right-click; here it means "select more", like ⌘.
+        if (e.ctrlKey && e.button === 0) {
+          ctrlToggled.current = performance.now();
+          return selectSlot(slot.path, row, at, true);
+        }
         if (generator) setMenu({ x: e.clientX, y: e.clientY });
         else setSettingsOpen(true);
       }}
@@ -642,7 +745,7 @@ const SlotTile = memo(function SlotTile({
       className={
         'group relative shrink-0 rounded-md overflow-hidden border-2 bg-black cursor-pointer w-[114px] h-[64px] ' +
         (cursor ? 'outline outline-2 outline-offset-1 outline-white ' : '') +
-        (hovering
+        (hovering && zone !== 'before' && zone !== 'after'
           ? 'border-deck'
           : file !== 'ok'
           ? FILE_BORDER[file]
@@ -667,6 +770,12 @@ const SlotTile = memo(function SlotTile({
         <div className={'absolute inset-0 flex items-center justify-center bg-black/55 text-[9px] font-medium ' + (file === 'failed' ? 'text-bad' : 'text-fg2 animate-pulse')}>
           {file === 'failed' ? '⚠ failed' : 'converting…'}
         </div>
+      )}
+      {(zone === 'before' || zone === 'after') && (
+        <span className={'absolute z-[3] top-0 bottom-0 w-[3px] bg-deck pointer-events-none ' + (zone === 'before' ? 'left-0' : 'right-0')} />
+      )}
+      {zone === 'swap' && (
+        <span className="absolute z-[3] inset-0 flex items-center justify-center bg-black/50 text-[10px] font-semibold text-deck pointer-events-none">⇄ swap</span>
       )}
       {selected && <span className="absolute inset-0 rounded-[4px] ring-[3px] ring-inset ring-white bg-white/20 pointer-events-none" />}
       {smoothing != null && (
@@ -780,8 +889,9 @@ function tileTitle(t: {
       ? 'drag onto a layer’s row to play it'
       : `top: ${t.onLive ? (t.generator ? 'aim at it on the wall' : 'retrigger it on the wall (from its in point)') : 'fire on this layer, on the wall now'} · bottom strip / ⌥-click: ${t.onDraft ? 'aim the cue at it (edit it on PREVIEW, TAKE sends it)' : 'cue it (the stage previews it, TAKE sends it)'} · drag: move`,
     t.target && (t.onLive || t.onDraft) ? 'stop: the row header’s ■ (M), on the leg you’re aimed at' : null,
-    t.generator ? 'right-click: duplicate' : 'right-click: clip settings',
-    '⇧-click: select more · ⌘C/⌘X/⌘V copy, cut, paste · ⌘⌫ remove',
+    t.generator ? 'right-click: copy for agent, duplicate' : 'right-click: clip settings, copy for agent',
+    '⌘/ctrl-click: select more · ⇧-click: select from the last clicked tile to here · ⌘A: the layer’s clips, again: the whole deck',
+    'drag onto a tile: swap them · onto its left / right edge: insert there · ⌘C/⌘X/⌘V copy, cut, paste · ⌘⌫ remove',
   ]
     .filter(Boolean)
     .join('\n');

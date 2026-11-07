@@ -20,7 +20,7 @@ impl PassPlan {
     /// its output fades where it is read.
     fn fading_layers(&self) -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
-        for pass in self.layer_passes.iter().filter(|p| p.stage.is_none()) {
+        for pass in self.layer_passes.iter().filter(|p| p.stage.is_none() && p.post.is_none()) {
             if !ids.contains(&pass.layer_id) {
                 ids.push(pass.layer_id.clone());
             }
@@ -154,7 +154,9 @@ impl PassPlan {
             if layers.is_empty() {
                 continue;
             }
-            let scene = SceneFile { layers, ..prev.scene.clone() };
+            // The master effects stay on the plan that replaces this one: what plays
+            // out is drawn into its composite, under its post chain.
+            let scene = SceneFile { layers, post: Vec::new(), ..prev.scene.clone() };
             match PassPlan::build(gpu, pack, &scene, registry, scene_dir, Carry::Replace(prev)) {
                 Ok(mut plan) => {
                     plan.stages_only = stages_only;

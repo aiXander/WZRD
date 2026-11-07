@@ -48,7 +48,8 @@ surroundings, target a group or the whole canvas.
    `check_keyframes(keyframes=[…], background=<shape>, region=<id>)`.
 2. **Segments**: the video model (skill `video-prompting` says which) between
    keyframes, `region=<id>` — it renders at the keyframes' nearest aspect, so
-   it still fits the box.
+   it still fits the box. `check_frames(media=<segment>, surface=<shape>)` on
+   each; regenerate any whose `checks.shift` fails.
 3. **Stitch**: `concat_videos(…, seamless_loop=true)` →
    `subtract_background(media=<stitched>, background=<shape>)`
    (only the added light) → `simulate_projection(media=<subtracted>, region=<id>)`

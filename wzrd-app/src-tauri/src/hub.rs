@@ -37,6 +37,10 @@ const HELLO_TIMEOUT: Duration = Duration::from_millis(800);
 /// How long a fresh spawn may take to answer `hello` (uv sync + imports).
 const SPAWN_WAIT: Duration = Duration::from_secs(45);
 const MONITOR_EVERY: Duration = Duration::from_secs(3);
+/// A hub that went away while the app runs (its 1 h idle exit when the app's
+/// polls stalled — macOS throttles a hidden app overnight — or a crash) is
+/// respawned, at most this often so a hub that dies at boot doesn't loop hot.
+const RESPAWN_EVERY: Duration = Duration::from_secs(30);
 /// An agent call this recent means a Claude session is working with the hub:
 /// startup leaves it alone (Claude Code holds no stream open between calls).
 const AGENT_RECENT: Duration = Duration::from_secs(60);
@@ -457,20 +461,28 @@ impl Hub {
     }
 
     /// Start-up (`startup`), then re-check `hello` every few seconds for the
-    /// app's life. Never spawns by itself after that — a hub that died (idle
-    /// exit, crash) shows as down until the next `ensure` (Restart hub, or a
-    /// Studio action that needs it).
+    /// app's life. A hub that died (idle exit, crash) is respawned
+    /// (`RESPAWN_EVERY`): agents talk to it directly, so a down lamp alone
+    /// left them without tools until someone pressed Restart hub. A foreign
+    /// answer on the port is never respawned over.
     pub fn spawn_monitor(self: &Arc<Self>, app: AppHandle) {
         let hub = Arc::clone(self);
         let _ = std::thread::Builder::new().name("hub-monitor".into()).spawn(move || {
             hub.startup(&app);
+            let mut last_respawn = Instant::now();
             loop {
                 std::thread::sleep(MONITOR_EVERY);
                 if hub.spawning.try_lock().is_err() {
                     continue; // a spawn/restart owns the lamp right now
                 }
                 let h = hello();
+                let down = matches!(h, Hello::Nothing(_));
                 hub.set(&app, hub.status_from(&h));
+                if down && last_respawn.elapsed() >= RESPAWN_EVERY {
+                    last_respawn = Instant::now();
+                    log::info!("hub: down while the app runs — respawning");
+                    hub.ensure(&app);
+                }
             }
         });
     }

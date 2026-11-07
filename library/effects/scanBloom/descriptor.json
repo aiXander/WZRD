@@ -22,7 +22,7 @@
         "wrap": 1
       },
       "max": 2,
-      "min": 0.03125,
+      "min": 0,
       "name": "speed",
       "step": 0.03125,
       "type": "float",

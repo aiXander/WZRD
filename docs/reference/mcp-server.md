@@ -75,7 +75,7 @@ region's `shape` crop with `aspect_ratio="auto"`, `region=` on every call,
 the effects library); guides `image-prompting` (+ `references/anti-slop.md`),
 `video-prompting`, `textureflow` (+ style recipes, `region=`,
 `check_frames`), `character-walk` (workflow: a photo → a cartoon walk-cycle
-sheet in one `nano_banana` call → `walk_character` route → check on the wall). Skills name tools directly, so **renaming or
+sheet in one `nano_banana` call → `walk_character` route → check on the wall), `preprocess-custom-requests` (workflow: outside footage → `make_playable(canvas_fit="auto")` into the show's `generated/custom-requests/` → the `custom-requests` deck). Skills name tools directly, so **renaming or
 swapping a tool means grepping `skills/` too** — except video models: only
 the "Video models" section of `video-prompting` names them
 ([hosted-models.md](hosted-models.md)).
@@ -782,6 +782,7 @@ source's clip is `<stem>_hap.mov`, even holding DXV. **Only a file with our
 embedded tag is ever replaced:** a foreign file of that name stays, including
 one linked to this render (below), or `make_playable(codec=)` would overwrite
 Resolume's original.
+**Outside footage** (`make_playable(canvas_fit=)`, `clips.canvas_fit`): never bigger than the show's canvas, since every extra pixel is disk and decode time the wall can't show; fps capped at `MAX_CLIP_FPS` (60). `auto` crops to the canvas aspect only within `CANVAS_CROP_TOLERANCE` (10 %), because a bigger crop cuts off what someone sent (a face, a title); further off it keeps the whole picture and the tile's Fit decides. It skips reuse: a same-stem `.mov` beside the source is its original size.
 **Reuse on drop:** `find_existing_clip` runs first in `plan_import`, and in
 `make_playable` with neither `codec` nor `out` (an explicit codec always encodes:
 asking for `hap_q` mustn't return a DXT1). It looks only in the source's own

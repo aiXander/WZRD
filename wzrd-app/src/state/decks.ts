@@ -95,7 +95,7 @@ type DecksState = {
   fileOver: { row: string | null; at: number | null } | null;
   /** Slot paths with a smoothing job running → its factor. */
   smoothing: Record<string, number>;
-  /** Selected slots of the active deck (paths, in click order): ⇧/⌘-click, ⌘A. */
+  /** Selected slots of the active deck (paths, in click order): ⌘/ctrl-click, ⇧-click, ⌘A. */
   selected: string[];
   /** Where ⌘V puts a one-row clipboard: the slot after the last clicked tile
    *  (or the empty slot clicked). */
@@ -291,6 +291,7 @@ function tidy(d: DecksDoc): boolean {
   let changed = normalizeRows(d, filingLayers(), showTargets());
   const info = (d.layers ??= {});
   const inScene = new Set(layers.map((b) => b.id));
+  changed = healWrappedRows(d, layers, inScene) || changed;
   for (const b of layers) {
     const cur = info[b.id];
     if (cur && JSON.stringify(cur.select) === JSON.stringify(b.select)) continue;
@@ -314,6 +315,36 @@ function tidy(d: DecksDoc): boolean {
     }
   }
   if (!Object.keys(info).length) delete d.layers;
+  return changed;
+}
+
+/** A deck generator wrapped under a new layer (an effect added on it) keeps its id as
+ *  that layer's source stage. Its row was keyed by that id: when nothing in the scene
+ *  is called that any more, the row (label, clips) belongs to the wrapping layer, not
+ *  dormant at the bottom. Heals shows saved before `addChainEffect` followed the row. */
+function healWrappedRows(d: DecksDoc, layers: Layer[], inScene: Set<string>): boolean {
+  const info = (d.layers ??= {});
+  let changed = false;
+  for (const b of layers) {
+    const src = b.stages?.[0]?.id;
+    if (!src || !isGeneratorLayer(src) || inScene.has(src)) continue;
+    const from = layerRow(src);
+    const to = layerRow(b.id);
+    if (!info[src] && !d.decks.some((k) => k.rows[from])) continue;
+    for (const k of d.decks) {
+      const moving = k.rows[from];
+      if (!moving) continue;
+      delete k.rows[from];
+      const into = k.rows[to] ?? [];
+      k.rows[to] = into.some(Boolean) ? [...into, ...moving.filter(Boolean)] : moving;
+    }
+    if (info[src]) {
+      info[b.id] = { ...info[src], ...info[b.id], label: info[b.id]?.label || info[src].label };
+      if (!info[b.id].label) delete info[b.id].label;
+      delete info[src];
+    }
+    changed = true;
+  }
   return changed;
 }
 
@@ -532,8 +563,10 @@ export async function addGenerator(effect: string, row: string, at?: number) {
 }
 
 /** A Generators card clicked: play it on `row` (a row key), from the row's slot for it
- *  if it has one (with that slot's dials), else from a new one. */
-export async function playGenerator(effect: string, row: string) {
+ *  if it has one (with that slot's dials), else from a new one. Resolves to the slot
+ *  played and whether it was made for this pick (the picker drops a made one when the
+ *  next card replaces it, so cycling the library doesn't pile up slots). */
+export async function playGenerator(effect: string, row: string): Promise<{ path: string; made: boolean } | undefined> {
   const ref = rowRef(row);
   if (!ref) return;
   // The leg the pick was made on. Writing a new slot takes a round trip: a fire in
@@ -545,6 +578,7 @@ export async function playGenerator(effect: string, row: string) {
   const id = playSlot(slot, ref, legOf(useStore.getState()) === leg ? undefined : leg);
   if (id && id !== ref.layer) void followLayer(ref.layer, id);
   markSeen(slot.path);
+  return { path: slot.path, made: !held };
 }
 
 /** How many slots in this show's decks run `effect`. */
@@ -984,16 +1018,119 @@ export async function unsmoothClip(slot: NonNullable<Slot>) {
   if (slot.original) await swapSlots(slot.path, slot.original, null);
 }
 
-/** Drag slots to another row / position in the same deck: in grid order,
- *  side by side from `at` (else into the row's first free slots). */
+// ---------- dragging tiles (within a deck, and onto another deck's tab) ----------
+//
+// A tile drag that rests on another deck's tab shows that deck while the drag goes
+// on (`ClipGrid.tsx::DeckTab`), so the drop lands in a deck the tiles aren't in.
+// `noteTileDrag` remembers where they came from; every drop op pulls a tile out of
+// the deck on show, else out of that one. A tile moved to another deck keeps playing
+// where it plays (switching decks never changes what plays).
+
+let tileDrag: { deck: string; paths: string[] } | null = null;
+
+/** A tile drag started (its payload): which deck its tiles leave. */
+export function noteTileDrag(paths: string[]) {
+  const deck = activeDeck(useDecks.getState().doc);
+  tileDrag = deck ? { deck: deck.name, paths } : null;
+}
+
+/** The deck the dropped `paths` came from, when it isn't the one on show. */
+function dragSource(d: DecksDoc, paths: string[]): Deck | null {
+  const from = tileDrag && tileDrag.deck !== activeDeck(d)?.name && paths.every((p) => tileDrag!.paths.includes(p)) ? tileDrag.deck : null;
+  return (from && d.decks.find((k) => k.name === from)) || null;
+}
+
+/** Take `path` out of `deck` (else `source`): its place left empty, or (`close`) spliced out. */
+function pullSlot(deck: Deck, source: Deck | null, path: string, close: boolean): NonNullable<Slot> | null {
+  for (const k of [deck, source]) {
+    for (const ss of Object.values(k?.rows ?? {})) {
+      const i = ss.findIndex((s) => s?.path === path);
+      if (i < 0) continue;
+      const slot = ss[i];
+      if (close) ss.splice(i, 1);
+      else ss[i] = null;
+      return slot;
+    }
+  }
+  return null;
+}
+
+/** Drag slots to another row / position: in grid order, side by side from `at`
+ *  (else into the row's first free slots). */
 export function moveSlots(paths: string[], row: string, at?: number) {
-  const order = inGridOrder(paths);
+  const order = inGridOrder(paths, true);
   return editDecks((d) => {
     const deck = activeDeck(d);
     if (!deck) return;
-    const taken = order.map((p) => takeSlot(deck, p)).filter((s): s is NonNullable<Slot> => s != null);
+    const source = dragSource(d, order);
+    const taken = order.map((p) => pullSlot(deck, source, p, false)).filter((s): s is NonNullable<Slot> => s != null);
     trimRows(deck);
+    if (source) trimRows(source);
     taken.forEach((slot, k) => putSlot(deck.rows, row, slot, at != null ? at + k : undefined));
+  });
+}
+
+/** One tile dropped on another: the two trade places (row and column). A tile from
+ *  another deck inserts before it instead (trading would send this one away). */
+export function tradeSlots(a: string, b: string) {
+  if (a === b) return;
+  const deck = activeDeck(useDecks.getState().doc);
+  const there = deck && findSlot(deck, b);
+  if (!deck || !there) return;
+  if (!findSlot(deck, a)) return insertSlots([a], there.row, (deck.rows[there.row] ?? []).findIndex((s) => s?.path === b));
+  return editDecks((d) => {
+    const k = activeDeck(d);
+    const at = (p: string) => {
+      for (const ss of Object.values(k?.rows ?? {})) {
+        const i = ss.findIndex((s) => s?.path === p);
+        if (i >= 0) return { ss, i };
+      }
+      return null;
+    };
+    const pa = at(a);
+    const pb = at(b);
+    if (!pa || !pb) return;
+    [pa.ss[pa.i], pb.ss[pb.i]] = [pb.ss[pb.i], pa.ss[pa.i]];
+  });
+}
+
+/** Tiles dropped between two others: they leave their places (the gap closes, like
+ *  a list) and land side by side before column `at` of `row`, in grid order. */
+export function insertSlots(paths: string[], row: string, at: number) {
+  const order = inGridOrder(paths, true);
+  if (!order.length) return;
+  return editDecks((d) => {
+    const deck = activeDeck(d);
+    if (!deck) return;
+    const source = dragSource(d, order);
+    const want = new Set(order);
+    // `at` counts the moving tiles that sit before it in this row; they are about to leave.
+    const leaving = (deck.rows[row] ?? []).slice(0, at).filter((s) => s && want.has(s.path)).length;
+    const taken = order.map((p) => pullSlot(deck, source, p, true)).filter((s): s is NonNullable<Slot> => s != null);
+    const slots = (deck.rows[row] ??= []);
+    const to = at - leaving;
+    while (slots.length < to) slots.push(null);
+    slots.splice(to, 0, ...taken);
+    trimRows(deck);
+    if (source) trimRows(source);
+  });
+}
+
+/** Tiles dropped on a deck's tab: into that deck, each on the row it had, in its
+ *  first free slots. A tile that deck holds already stays where it is in both. */
+export function moveToDeck(paths: string[], name: string) {
+  const order = inGridOrder(paths, true);
+  return editDecks((d) => {
+    const to = d.decks.find((k) => k.name === name);
+    const from = dragSource(d, order) ?? activeDeck(d);
+    if (!to || !from || to === from) return;
+    for (const p of order) {
+      const hit = findSlot(from, p);
+      if (!hit || findSlot(to, p)) continue;
+      pullSlot(from, null, p, false);
+      putSlot(to.rows, hit.row, hit.slot);
+    }
+    trimRows(from);
   });
 }
 
@@ -1071,7 +1208,7 @@ function restoreSlots(deckName: string, gone: { row: string; at: number; slot: N
   });
 }
 
-// ---------- selection + clipboard (⇧/⌘-click, ⌘A, ⌘C/⌘X/⌘V, ⌘⌫) ----------
+// ---------- selection + clipboard (⌘/ctrl-click, ⇧-click range, ⌘A row → deck, ⌘C/⌘X/⌘V, ⌘⌫) ----------
 //
 // The keys act only while the deck grid has focus: the last press landed in it
 // (`trackGridFocus`). The clipboard is in-app (slots, not files) and outlives a
@@ -1111,15 +1248,46 @@ function deckClips(paths?: Iterable<string>): { row: string; at: number; slot: N
     .filter((c): c is { row: string; at: number; slot: NonNullable<Slot> } => c.slot != null && (!want || want.has(c.slot.path)));
 }
 
-export const inGridOrder = (paths: string[]) => deckClips(paths).map((c) => c.slot.path);
+/** `paths` in grid order. `dragged`: tiles from another deck (a drag that switched
+ *  decks on the way) keep their order there, after the ones on show. */
+export function inGridOrder(paths: string[], dragged = false): string[] {
+  const here = deckClips(paths).map((c) => c.slot.path);
+  if (!dragged || !tileDrag) return here;
+  const away = paths.filter((p) => !here.includes(p));
+  const order = tileDrag.paths;
+  return [...here, ...away.sort((x, y) => order.indexOf(x) - order.indexOf(y))];
+}
 
-/** A tile clicked: `add` (⇧/⌘) toggles it in the selection, else it becomes the selection. */
+/** A tile clicked: `add` (⌘/ctrl) toggles it in the selection, else it becomes the selection. */
 export function selectSlot(path: string, row: string, at: number, add: boolean) {
   useDecks.setState((s) => ({
     selected: !add ? [path] : s.selected.includes(path) ? s.selected.filter((p) => p !== path) : [...s.selected, path],
     anchor: { row, at: at + 1 },
     cursor: { path, row },
   }));
+}
+
+/** ⇧-click: every tile from the cursor (the last plain or ⌘ click) to this one, in grid
+ *  order (left to right, row after row). The cursor stays put, so the next ⇧-click
+ *  re-spans from it, as in Finder. No cursor yet: this tile alone. */
+export function selectRange(path: string, row: string, at: number) {
+  const from = useDecks.getState().cursor?.path;
+  const all = deckClips().map((c) => c.slot.path);
+  const i = from ? all.indexOf(from) : -1;
+  const j = all.indexOf(path);
+  if (i < 0 || j < 0) return selectSlot(path, row, at, false);
+  useDecks.setState({ selected: all.slice(Math.min(i, j), Math.max(i, j) + 1), anchor: { row, at: at + 1 } });
+}
+
+/** ⌘A: the aimed layer's row; pressed again (that row already selected), the whole deck. */
+function selectAll() {
+  const st = useStore.getState();
+  const row = st.selectedLayerId ? layerRow(st.selectedLayerId) : useDecks.getState().cursor?.row;
+  const all = deckClips().map((c) => c.slot.path);
+  const inRow = row ? deckClips().filter((c) => c.row === row).map((c) => c.slot.path) : [];
+  const sel = new Set(useDecks.getState().selected);
+  const rowDone = inRow.length > 0 && sel.size === inRow.length && inRow.every((p) => sel.has(p));
+  useDecks.setState({ selected: inRow.length && !rowDone ? inRow : all });
 }
 
 /** An empty slot clicked: nothing selected, ⌘V fills that slot. */
@@ -1326,7 +1494,7 @@ export function deckShortcut(e: KeyboardEvent): boolean {
   const has = useDecks.getState().selected.length > 0;
   switch (e.key.toLowerCase()) {
     case 'a':
-      useDecks.setState({ selected: deckClips().map((c) => c.slot.path) });
+      selectAll();
       return true;
     case 'c':
       if (has) copySelected(false);

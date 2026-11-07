@@ -4,8 +4,8 @@
 // last being the layer's own; each effect with a bypass toggle (the `@bypass` pin: zero
 // rebuild, playable on the wall) and a ⋮ menu (move, replace, duplicate, remove); then
 // "+ Add effect / generator", which opens the picker popover (FX | Generators,
-// `PickerPopover.tsx`): an effect appends, a generator becomes the chain's source on
-// the layer's row. Under the list, the dials of the one row picked (default: the last).
+// `PickerPopover.tsx`, open until closed): an effect appends (the next card swaps it),
+// a generator becomes the chain's source on the layer's row. Under the list, the dials of the one row picked (default: the last).
 //
 // Works on the aim's leg, like the rest of the side panel: a cue edits the draft,
 // the wall the wall (structure through `commitToWall`, bypass as a wall pin). The
@@ -19,7 +19,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LegName } from '../api/ipc';
 import {
-  BYPASS,
   addChainEffect,
   aimLayer,
   createLayer,
@@ -28,7 +27,9 @@ import {
   moveChainEffect,
   removeChainEffect,
   replaceChainEffect,
-  setChainBypass,
+  fxStrength,
+  replaceLastChainEffect,
+  setChainStrength,
 } from '../state/actions';
 import { isGeneratorLayer } from '../state/clips';
 import { layerRow, playGenerator } from '../state/decks';
@@ -37,6 +38,7 @@ import { readChain, type Chain, type ChainEntry } from '../state/fxChain';
 import { isDriver, parseScene, selectForTarget, stageAsLayer, type Layer } from '../state/scene';
 import { useControlLeg, useStore } from '../state/store';
 import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyFxRef } from '../ui/agentRef';
+import { Fader } from '../ui/Fader';
 import { Popover } from '../ui/Popover';
 import { LayerHeader } from './LayerInspector';
 import { PickerPopover } from './PickerPopover';
@@ -183,39 +185,47 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
   return (
     <div className="flex flex-col h-full min-h-0">
       <LayerHeader lead={lead} layer={layer} />
-      <div ref={listRef} data-drag-scroll className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col gap-1 border-b border-line">
+      <div ref={listRef} data-drag-scroll className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col border-b border-line">
+        {/* One stack of steps, signal flowing down: every row the same card, joined by a
+            connector, so a source and its effects read as one chain. */}
+        <div className="px-0.5 pb-1 text-[9px] font-semibold uppercase tracking-wider text-fg4">FX chain · runs top to bottom · click a step for its dials</div>
         <SourceRow chain={chain} active={focused === SOURCE} onFocus={() => focus(SOURCE)} onGenerator={onGenerator} />
         {chain.fx.map((e, i) => (
-          <FxRow
-            key={e.id}
-            layer={layer}
-            entry={e}
-            index={i}
-            count={chain.fx.length}
-            leg={leg}
-            active={focused === e.id}
-            onFocus={() => focus(e.id)}
-            onMove={(dir) => move(i, dir)}
-          />
+          <div key={e.id} className="contents">
+            <FlowLink />
+            <FxRow
+              layer={layer}
+              entry={e}
+              index={i}
+              count={chain.fx.length}
+              leg={leg}
+              active={focused === e.id}
+              onFocus={() => focus(e.id)}
+              onMove={(dir) => move(i, dir)}
+            />
+          </div>
         ))}
-        <AddEffect
-          onPick={(name) => {
-            // The new effect goes last: show its dials.
-            focusOf.delete(layer.id);
-            select(addChainEffect(layer.id, name));
-          }}
-          onGenerator={onGenerator}
-        />
+        <div className="mt-1.5 flex flex-col">
+          <AddEffect
+            onPick={(name, again) => {
+              // The new effect goes last: show its dials. The next card of the same open
+              // picker swaps it, so cycling the library doesn't stack a chain.
+              focusOf.delete(layer.id);
+              select(again ? replaceLastChainEffect(layer.id, name) : addChainEffect(layer.id, name));
+            }}
+            onGenerator={onGenerator}
+          />
+        </div>
       </div>
       <div ref={dialsRef} data-drag-scroll className="flex-1 min-h-0 overflow-auto p-2 flex flex-col gap-1.5">
         {entry ? (
           <>
-            <DialsBar layer={layer} entry={entry} leg={leg} />
+            <DialsBar layer={layer} entry={entry} leg={leg} step={`FX ${chain.fx.indexOf(entry) + 1}`} />
             <Dials layer={asLayer(layer, entry)} leg={leg} structural hideImage />
           </>
         ) : (
           <>
-            {chain.source && chain.source.effect !== 'videoClip' && <DialsBar layer={layer} entry={chain.source} leg={leg} source />}
+            {chain.source && chain.source.effect !== 'videoClip' && <DialsBar layer={layer} entry={chain.source} leg={leg} step="Source" source />}
             <SourceDials layer={layer} chain={chain} leg={leg} />
           </>
         )}
@@ -224,16 +234,23 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
   );
 }
 
-/** Over the shown dials: one click saves them as the effect's defaults (every show,
- *  every new layer), and one copies the effect's id + shader path for an agent. */
-function DialsBar({ layer, entry, leg, source = false }: { layer: Layer; entry: ChainEntry; leg: LegName; source?: boolean }) {
+/** The connector between two chain steps: the signal flows down into the next one. */
+const FlowLink = () => <div aria-hidden className="shrink-0 h-2 ml-[19px] w-px bg-line2" />;
+
+/** Over the shown dials, pinned while they scroll: whose dials these are (the step tag
+ *  of the picked row + its name); one click saves them as the effect's defaults (every
+ *  show, every new layer), and one copies the effect's id + shader path for an agent. */
+function DialsBar({ layer, entry, leg, step, source = false }: { layer: Layer; entry: ChainEntry; leg: LegName; step: string; source?: boolean }) {
   const effect = typeof entry.effect === 'string' ? entry.effect : null;
   const user = useStore((s) => effect != null && s.catalog[effect]?.kind === 'user');
   if (!effect) return null;
   const btn = 'shrink-0 h-5 px-1.5 rounded border border-line text-[10px] text-fg2 hover:text-fg disabled:opacity-40 disabled:hover:text-fg2';
   return (
-    <div className="flex items-center gap-1 pb-0.5">
-      <span className="flex-1 min-w-0 truncate text-[10px] uppercase tracking-wide text-fg3">{effectLabel(effect)}</span>
+    <div className="sticky -top-2 z-10 -mx-2 -mt-2 px-2 pt-2 pb-1.5 flex items-center gap-1 bg-panel border-b border-line">
+      <span className="flex-1 min-w-0 truncate text-[12px] font-semibold text-fg">
+        <span className="mr-1.5 text-[9px] uppercase tracking-wider text-fg3">{step} dials</span>
+        {effectLabel(effect)}
+      </span>
       <button
         className={btn}
         disabled={!user}
@@ -272,7 +289,7 @@ function SourceRow({ chain, active, onFocus, onGenerator }: { chain: Chain; acti
   const kind = generator ? (isGeneratorLayer(chain.source!.id) ? 'generator · from its deck slot' : 'generator') : 'clip';
   return (
     <Row
-      label="Source"
+      step="Source"
       name={name}
       sub={kind}
       active={active}
@@ -335,119 +352,189 @@ function FxRow({
   onFocus: () => void;
   onMove: (dir: -1 | 1) => void;
 }) {
-  const bypassed = useStore((s) => (s.overrides[leg][entry.id]?.[BYPASS] ?? 0) > 0.5);
-  const [menu, setMenu] = useState<HTMLElement | null>(null);
-  const [replacing, setReplacing] = useState<HTMLElement | null>(null);
+  const strength = useStore((s) => fxStrength(s.overrides[leg][entry.id]));
   const modulated = Object.values(entry.params).some((v) => isDriver(v));
   const own = entry.id === layer.id;
-  const act = (fn: () => string) => {
-    setMenu(null);
-    select(fn());
-  };
-  const item = 'w-full text-left px-2.5 h-7 text-[11px] rounded hover:bg-panel2 disabled:opacity-40 disabled:hover:bg-transparent';
   return (
     <Row
+      step={`FX ${index + 1}`}
       name={effectLabel(entry.effect)}
       sub={own && count > 1 ? 'last: lights the wall' : undefined}
       active={active}
       onClick={onFocus}
-      dim={bypassed}
+      strength={strength}
       title={`${effectLabel(entry.effect)}: effect ${index + 1} of ${count}, in signal order. Click for its dials`}
       tools={
         <>
           {modulated && <span className="w-1.5 h-1.5 rounded-full bg-design shrink-0" title="A dial here is modulated" />}
-          <button
-            className={
-              'shrink-0 h-5 px-1.5 rounded border text-[10px] ' +
-              (bypassed ? 'border-dashed border-line text-fg4 hover:text-fg2' : 'border-line text-fg2 hover:text-fg')
-            }
-            onClick={() => setChainBypass(entry.id, !bypassed)}
-            title={
-              (bypassed ? 'Bypassed: the picture passes through untouched. Click to run it again' : 'Running. Click to bypass it (the picture passes through, nothing rebuilds)') +
-              (leg === 'live' ? '. On the wall, now' : '')
-            }
-          >
-            {bypassed ? '○ off' : '◉ on'}
-          </button>
-          <button
-            className="shrink-0 w-5 h-5 rounded text-[13px] leading-none text-fg3 hover:text-fg hover:bg-panel2"
-            onClick={(e) => setMenu(menu ? null : e.currentTarget)}
-            title="Move, replace, duplicate, remove"
-          >
-            ⋮
-          </button>
-          {menu && (
-            <Popover anchor={menu} onClose={() => setMenu(null)} width={170}>
-              <div className="p-1 flex flex-col">
-                <button className={item} disabled={index === 0} onClick={() => (setMenu(null), onMove(-1))}>
-                  Move up (earlier)
-                </button>
-                <button className={item} disabled={index === count - 1} onClick={() => (setMenu(null), onMove(1))}>
-                  Move down (later)
-                </button>
-                <button
-                  className={item}
-                  onClick={() => {
-                    setReplacing(menu);
-                    setMenu(null);
-                  }}
-                >
-                  Replace…
-                </button>
-                <button className={item} onClick={() => act(() => duplicateChainEffect(layer.id, entry.id))}>
-                  Duplicate
-                </button>
-                <button className={item + ' text-live'} onClick={() => act(() => removeChainEffect(layer.id, entry.id))}>
-                  Remove
-                </button>
-              </div>
-            </Popover>
-          )}
-          {replacing && (
-            <PickerPopover
-              anchor={replacing}
-              kinds={['effects']}
-              current={entry.effect}
-              onClose={() => setReplacing(null)}
-              onPick={(name) => name !== entry.effect && select(replaceChainEffect(layer.id, entry.id, name))}
-            />
-          )}
+          <EntryTools
+            strength={strength}
+            onStrength={(v) => setChainStrength(entry.id, v)}
+            title={STRENGTH_TITLE + (leg === 'live' ? '. On the wall, now' : '')}
+            index={index}
+            count={count}
+            effect={entry.effect}
+            onMove={onMove}
+            onReplace={(name) => select(replaceChainEffect(layer.id, entry.id, name))}
+            onDuplicate={() => select(duplicateChainEffect(layer.id, entry.id))}
+            onRemove={() => select(removeChainEffect(layer.id, entry.id))}
+          />
         </>
       }
     />
   );
 }
 
-/** One chain entry in the list: click it for its dials underneath. */
-function Row({
-  label,
+export const STRENGTH_TITLE =
+  'Strength: 0 = off (the picture passes through untouched), 100% = the full effect; in between mixes the input back in. Nothing rebuilds. Double-click: off ↔ full';
+
+/** A chain row's tools: its strength slider (the `@bypass` pin, 0 = off), and the ⋮
+ *  menu (move, replace, duplicate, remove) with its replace picker. Also the master
+ *  effects' rows. */
+export function EntryTools({
+  strength,
+  onStrength,
+  title,
+  index,
+  count,
+  effect,
+  onMove,
+  onReplace,
+  onDuplicate,
+  onRemove,
+}: {
+  strength: number;
+  onStrength: (v: number) => void;
+  title: string;
+  index: number;
+  count: number;
+  effect: any;
+  onMove: (dir: -1 | 1) => void;
+  onReplace: (name: string) => void;
+  onDuplicate: () => void;
+  onRemove: () => void;
+}) {
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const [replacing, setReplacing] = useState<HTMLElement | null>(null);
+  const item = 'w-full text-left px-2.5 h-7 text-[11px] rounded hover:bg-panel2 disabled:opacity-40 disabled:hover:bg-transparent';
+  const then = (fn: () => void) => () => {
+    setMenu(null);
+    fn();
+  };
+  return (
+    <>
+      <Fader
+        value={strength}
+        min={0}
+        max={1}
+        onChange={onStrength}
+        // Off ↔ full: the quick kill the old on/off button was.
+        onReset={() => onStrength(strength < 1 ? 1 : 0)}
+        format={(v) => (v <= 0 ? 'off' : `${Math.round(v * 100)}%`)}
+        color={strengthColor(strength)}
+        size="sm"
+        title={title}
+        className="shrink-0 w-[84px]"
+      />
+      <button
+        className="shrink-0 w-5 h-5 rounded text-[13px] leading-none text-fg3 hover:text-fg hover:bg-panel2"
+        onClick={(e) => setMenu(menu ? null : e.currentTarget)}
+        title="Move, replace, duplicate, remove"
+      >
+        ⋮
+      </button>
+      {menu && (
+        <Popover anchor={menu} onClose={() => setMenu(null)} width={170}>
+          <div className="p-1 flex flex-col">
+            <button className={item} disabled={index === 0} onClick={then(() => onMove(-1))}>
+              Move up (earlier)
+            </button>
+            <button className={item} disabled={index === count - 1} onClick={then(() => onMove(1))}>
+              Move down (later)
+            </button>
+            <button
+              className={item}
+              onClick={() => {
+                setReplacing(menu);
+                setMenu(null);
+              }}
+            >
+              Replace…
+            </button>
+            <button className={item} onClick={then(onDuplicate)}>
+              Duplicate
+            </button>
+            <button className={item + ' text-live'} onClick={then(onRemove)}>
+              Remove
+            </button>
+          </div>
+        </Popover>
+      )}
+      {replacing && (
+        <PickerPopover
+          anchor={replacing}
+          kinds={['effects']}
+          current={effect}
+          onClose={() => setReplacing(null)}
+          onPick={(name) => name !== effect && onReplace(name)}
+        />
+      )}
+    </>
+  );
+}
+
+/** One chain entry in the list: click it for its dials underneath. `step` tags its
+ *  place ("Source", "FX 1"…) in a fixed column, so every row reads as a step of the
+ *  same stack; the picked row is lit with a bar on its left edge. Also the master
+ *  effects' row (`MasterEffects.tsx`). */
+/** The strength slider's fill: grey when off, warming into the leg's colour as it rises. */
+function strengthColor(strength: number): string {
+  return `color-mix(in oklab, rgb(var(--deck)) ${Math.round(25 + 75 * strength)}%, rgb(var(--fg) / 0.35))`;
+}
+
+/** A row's wash: the leg's colour from the left edge, as far and as strong as the
+ *  effect runs (none when off). */
+function strengthWash(strength: number): React.CSSProperties | undefined {
+  if (strength <= 0) return undefined;
+  const reach = Math.round(strength * 100);
+  return {
+    backgroundImage: `linear-gradient(90deg, rgb(var(--deck) / ${(0.2 * strength).toFixed(3)}) 0%, rgb(var(--deck) / ${(0.05 * strength).toFixed(3)}) ${reach}%, transparent ${reach}%)`,
+  };
+}
+
+export function Row({
+  step,
   name,
   sub,
   active,
   onClick,
-  dim,
+  strength,
   title,
   tools,
 }: {
-  label?: string;
+  step?: string;
   name: string;
   sub?: string;
   active: boolean;
   onClick: () => void;
-  dim?: boolean;
+  /** An effect row's strength (0 = off: dashed and struck through), shown as a wash. */
+  strength?: number;
   title?: string;
   tools?: React.ReactNode;
 }) {
+  const dim = strength != null && strength <= 0;
   return (
     <div
       data-fx-active={active ? '' : undefined}
+      style={strength != null ? strengthWash(strength) : undefined}
       className={
-        'shrink-0 flex items-center gap-1.5 h-7 pl-2 pr-1 rounded-md border ' +
-        (active ? 'border-fg3 bg-panel2' : 'bg-panel2/30 hover:bg-panel2/70 ' + (dim ? 'border-dashed border-line/70' : 'border-line'))
+        'relative shrink-0 flex items-center gap-1.5 h-8 pl-2.5 pr-1 rounded-md border overflow-hidden ' +
+        (active ? 'border-fg2 bg-raised' : 'bg-panel2/60 hover:bg-panel2 ' + (dim ? 'border-dashed border-line2' : 'border-line2'))
       }
     >
+      {active && <span aria-hidden className="absolute left-0 inset-y-0 w-[3px] bg-fg" />}
       <button className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left" onClick={onClick} title={title}>
-        {label && <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wider text-fg3">{label}</span>}
+        {step && <span className={'shrink-0 w-[44px] text-[9px] font-semibold uppercase tracking-wider ' + (active ? 'text-fg2' : 'text-fg4')}>{step}</span>}
         <span className={'min-w-0 truncate text-[12px] font-semibold ' + (dim ? 'text-fg4 line-through decoration-fg4/60' : 'text-fg')}>{name}</span>
         {sub && <span className="min-w-0 truncate text-[10px] text-fg4">{sub}</span>}
       </button>
@@ -456,7 +543,37 @@ function Row({
   );
 }
 
-function AddEffect({ onPick, onGenerator }: { onPick: (name: string) => void; onGenerator?: (name: string) => void }) {
+function AddEffect({ onPick, onGenerator }: { onPick: (name: string, again: boolean) => void; onGenerator?: (name: string) => void }) {
+  return (
+    <AddPicker
+      label="+ Add effect / generator"
+      title="Run another effect over the chain: it goes last, reading what's above it. Or a generator as its source"
+      kinds={onGenerator ? ['effects', 'generators'] : ['effects']}
+      hint={{ effects: 'goes last in the chain', generators: 'becomes the chain’s source' }}
+      onPick={(name, kind, again) => (kind === 'generators' ? onGenerator?.(name) : onPick(name, again))}
+    />
+  );
+}
+
+/** The dashed "+ Add" button under a chain and the picker it opens (amber dot: an
+ *  agent made a shader the operator hasn't seen). Also the master effects'. */
+export function AddPicker({
+  label,
+  title,
+  kinds,
+  hint,
+  leg,
+  onPick,
+}: {
+  label: string;
+  title: string;
+  kinds: ('effects' | 'generators')[];
+  hint: Partial<Record<'effects' | 'generators', string>>;
+  /** The leg picks land on (the picker's frame colour); default the aim's. */
+  leg?: LegName;
+  /** `again`: swap what the open picker's previous pick of this kind put in. */
+  onPick: (name: string, kind: 'effects' | 'generators', again: boolean) => void;
+}) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const unseen = useUnseenNew();
   return (
@@ -464,23 +581,12 @@ function AddEffect({ onPick, onGenerator }: { onPick: (name: string) => void; on
       <button
         className="relative shrink-0 h-7 rounded-md border border-dashed border-line text-[11px] text-fg2 hover:text-fg hover:border-fg3"
         onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
-        title={
-          'Run another effect over the chain: it goes last, reading what\'s above it. Or a generator as its source' +
-          (unseen ? '\nNEW: an agent made a shader you haven’t seen (the picker’s New group)' : '')
-        }
+        title={title + (unseen ? '\nNEW: an agent made a shader you haven’t seen (the picker’s New group)' : '')}
       >
-        + Add effect / generator
+        {label}
         {unseen && <span className="absolute top-1 right-1.5 w-[7px] h-[7px] rounded-full bg-amber" />}
       </button>
-      {anchor && (
-        <PickerPopover
-          anchor={anchor}
-          kinds={onGenerator ? ['effects', 'generators'] : ['effects']}
-          hint={{ effects: 'goes last in the chain', generators: 'becomes the chain’s source' }}
-          onClose={() => setAnchor(null)}
-          onPick={(name, kind) => (kind === 'generators' ? onGenerator?.(name) : onPick(name))}
-        />
-      )}
+      {anchor && <PickerPopover anchor={anchor} kinds={kinds} hint={hint} leg={leg} onClose={() => setAnchor(null)} onPick={onPick} />}
     </>
   );
 }

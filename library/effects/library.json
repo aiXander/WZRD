@@ -8,7 +8,7 @@
       "name": "dont-use"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
         "glyphs",
         "asciiContour",
@@ -21,10 +21,11 @@
       "name": "Main"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
         "dither",
         "edgeGlow",
+        "canny",
         "heat",
         "hueShift",
         "kaleido",

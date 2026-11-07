@@ -36,7 +36,8 @@ user explicitly asks for the absolute best quality.** Both are enabled.
 
 - **Pass keyframes as arguments**: every video tool takes the start frame as
   `image_url` and the end frame as `tail_image_url`. Both, whenever the
-  segment goes keyframe → keyframe.
+  segment goes keyframe → keyframe. Only keyframes that passed `check_keyframes`
+  ("Fine as it is") go in: the model keeps their building shift.
 - **Static camera, static background.** Say it plainly: "Locked-off static
   camera. The background stays dark and completely unchanged; only the
   character and its light move." Ask for additive, luminous light on the
@@ -60,7 +61,8 @@ user explicitly asks for the absolute best quality.** Both are enabled.
 - **`playable=false` on a segment you will stitch or subtract:** the default also writes
   a playable clip of the unsubtracted video, which lights the whole building.
 - **To continue from where a segment really ended:** `extract_frames(video,
-  at=["last"])` gives the next start frame.
+  at=["last"])` gives the next start frame; `check_keyframes` it like any
+  keyframe.
 
 ## Handing it over
 
@@ -85,3 +87,13 @@ surface (`asset:surface`, never a start frame that already holds the subject or
 its light: that light would cancel out of frame one and ghost afterwards). A clip
 whose result lights up the whole frame has camera drift or flicker and must be
 regenerated, however good it looks raw.
+
+**Shift check before subtraction.** `check_frames(media=<raw clip>,
+surface="asset:surface")` on every raw segment (a region's: `surface=<shape>`)
+measures how far the building moved in its first and last frame. Read
+`checks.shift` (a segment is no loop, so `loop_seam` and the verdict don't apply).
+A shift fail regenerates the segment, from keyframes that passed: a shifted clip
+ghosts every edge once subtracted, and re-aligning it frame by frame doesn't help
+(fey, 2026-11-07: the model's redraws are local distortions, not a global shift).
+Check each segment rather than only the joined video, whose first and last frames
+are just the loop's opening keyframe.

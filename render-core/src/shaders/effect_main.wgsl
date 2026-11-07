@@ -21,14 +21,18 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let mask = sample_mask(in.uv);
-    // The `@bypass` override: the pass hands on what it reads (the previous stage,
-    // or the layer's clip), so a chain plays as if the effect weren't in it, with
-    // no rebuild. Uniform branch: an effect that isn't bypassed pays one compare.
+    // The `@bypass` override (0..1 dry): at 1 the pass hands on what it reads (the
+    // previous stage, or the layer's clip), so a chain plays as if the effect weren't
+    // in it, with no rebuild; between, that input is mixed back in (the operator's
+    // strength slider). Uniform branches: an effect at full strength pays two compares.
     var e: vec4<f32>;
-    if (layer.bypass > 0.5) {
+    if (layer.bypass >= 1.0) {
         e = sample_image(in.uv) * mask;
     } else {
         e = effect(in.uv, mask);
+        if (layer.bypass > 0.0) {
+            e = mix(e, sample_image(in.uv) * mask, layer.bypass);
+        }
     }
     // Premultiplied + additive, so scaling all four lanes is a true fade.
     return _layer_fade(e) * layer.opacity;

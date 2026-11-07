@@ -98,16 +98,16 @@ project in < 1 min, by drag or by the agent.
 **T2a (ENG):** what's left of roadmap **§5.15** chains (the engine's `stages`
 landed: pooled textures, model (a)): per-stage `@bypass` and what a clip click
 replaces under a filter stage. **T2b (ENG):** feedback is done (pulled forward:
-[render-engine.md](../reference/render-engine.md) §2.4 "Memory" / "Slots" / "Bakes"); left is
-roadmap **§5.16**'s consumed `post` chain clipped to
-the region union. **T2c (APP):** the layer
+[render-engine.md](../reference/render-engine.md) §2.4 "Memory" / "Slots" / "Bakes"), and so is
+the `post` chain (render-engine.md §2.1 `post`). **T2c (APP):** the layer
 inspector's effect cards become a vertical **stack** — add from library,
 drag to reorder, bypass per card, dials per card; a post strip in Perform
 for the global chain. The library grows what these unlock: trails, echo,
 smear, glow, blur, slit-scan.
 **Built** in [show-room-redesign.md](show-room-redesign.md)'s phase 2: T2a's `@bypass` and
 T2c's stack (add, move up/down, bypass, dials per card; see operator-ui.md "FX stack").
-Left here: drag to reorder, and the post strip for the global chain.
+The global chain's strip is built too, as the Masters bar's **Master FX** (operator-ui.md
+"FX stack"). Left here: drag to reorder.
 
 **Gate:** the roadmap gates for §5.15/§5.16, plus building "clip → kaleido →
 trails" on a region entirely from the UI.

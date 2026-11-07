@@ -2519,7 +2519,7 @@ fn encode_leg(
 ) {
     plan.encode_uploads(gpu, encoder);
     plan.encode_stages(gpu, encoder, timer);
-    plan.encode_composite(gpu, encoder, view, timer_writes(timer, pass));
+    plan.encode_picture(gpu, encoder, view, timer, pass);
 }
 
 /// Perf PM2: this frame's `timestamp_writes` for `pass`, if GPU timing is

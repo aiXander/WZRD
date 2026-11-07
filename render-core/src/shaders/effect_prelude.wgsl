@@ -74,8 +74,8 @@ struct LayerParams {
     // The pass's shape in `sdf_atlas` (S4): (slice, 1 / its deepest inside distance,
     // landed 0|1, spare). Until it lands `region_sdf` reads deep inside.
     sdf: vec4<f32>,
-    // The `@bypass` override (0 | 1): `fs_main` hands the pass's `image` on instead
-    // of calling `effect()`. Read only there.
+    // The `@bypass` override (0..1 dry): at 1 `fs_main` hands the pass's `image` on
+    // instead of calling `effect()`; between, it mixes it back in. Read only there.
     bypass: f32,
     // Integrated dials (D1), parallel to `params_f`: ∫ value · d(clock) for a dial
     // whose descriptor declares `integrate`, 0 for any other. Read with `i_param`.

@@ -1226,6 +1226,17 @@ def test_clips():
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=red@0.5:s=64x32:r=4:d=1,format=rgba",
                     "-c:v", "png", alpha], check=True)
     assert has_alpha(alpha) and not has_alpha(src) and clip_codec_for(alpha) == "hap_alpha"
+    # Outside footage fitted to a show's canvas: near aspect crops, far keeps the picture, never upscaled.
+    from wzrd.clips import canvas_fit
+    canvas = (1376, 768)
+    assert canvas_fit((2276, 1280), canvas) == {"mode": "crop", "size": [1376, 768],
+                                                "vf": "crop=2276:1270,scale=1376:768:flags=lanczos,setsar=1"}
+    assert canvas_fit((1080, 1920), canvas)["mode"] == "contain" and canvas_fit((1080, 1920), canvas)["size"] == [432, 768]
+    assert canvas_fit((512, 512), canvas) == {"mode": "contain", "size": [512, 512], "vf": None}
+    assert canvas_fit((1376, 768), canvas)["vf"] is None
+    fitted = encode_clip(src, os.path.join(out_dir, "clip_fit.mov"), "hap", vf=canvas_fit((202, 114), (100, 60))["vf"],
+                         max_fps=12)
+    assert fitted["size"] == [100, 60] and not fitted["padded"] and fitted["fps"] == 12 and fitted["frames"] == 12, fitted
 
     # A wrong ffmpeg: the start check says what's wrong, a conversion says what to do.
     from wzrd.clips import ffmpeg_problems
@@ -1491,6 +1502,7 @@ def test_mcp():
     _show_setup()
     _active_show()
     _agent_shelves()
+    _pika_balance()
     _deck_row_vectors()
     _memory_film()
     _view_media()
@@ -2100,12 +2112,20 @@ def test_textureflow():
                 assert srv["cancels"] == [jid] and srv["jobs"][jid]["state"] == "cancelled"
                 assert await jobs._cancel_remote(f"local|{jid}") == "local"  # a lost job's path
 
-                # 7. worker booting = up (the job queues); down = accepted, failed on the first poll.
+                # 7. worker booting = up (the job queues); down = refused before it's sent, with the
+                #    health probe's VRAM in the reason (the server's own error names no cause).
                 srv["worker"] = "booting"
                 await call(c, "texture_flow", {"images": [style], **base["draft"], "backend": "local"})
+                from wzrd_mcp import tf_queue
+
                 srv["worker"] = "down"
-                await refused(c, "texture_flow", {"images": [style], "backend": "local"}, "render worker is down")
+                tf_queue.S.local.health_t = 0
+                n_sub = len(srv["submits"])
+                await refused(c, "texture_flow", {"images": [style], "backend": "local"},
+                              "worker is down", "VRAM", 'backend="modal"')
+                assert len(srv["submits"]) == n_sub, "a down worker's job was sent anyway"
                 srv["worker"] = "ready"
+                tf_queue.S.local.health_t = 0
 
                 # 8. desktop off (refused) / not answering (timeout): fast, clear, nothing sent.
                 n = srv["requests"]
@@ -2625,6 +2645,38 @@ def _deck_row_vectors():
     assert node, "node is needed for the app's half of the deck-row vectors"
     r = subprocess.run([node, "scripts/check_deck_rows.ts"], cwd=app, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr or r.stdout
+
+
+def _pika_balance():
+    """A Pika render the prepaid balance can't cover, with this hub's unsettled Pika renders counted, is
+    refused before it's sent; an unknown balance never refuses, and nor does an empty one while today's free
+    renders last (feedback 2026-11-07: a batch failed one by one on "balance too low")."""
+    from fastmcp.exceptions import ToolError
+
+    from wzrd_mcp import jobs, pika_tools as pk
+
+    saved = pk._inflight_usd, pk._free_today
+    try:
+        pk._inflight_usd, pk._free_today = 0.0, (0.0, 0)
+        pk._check_balance(None, 1.0)  # balance probe failed: never blocks
+        pk._check_balance(0.10, 0.10)
+        pk._inflight_usd = 0.30  # three 5 s renders in flight
+        try:
+            pk._check_balance(0.35, 0.10)
+            raise AssertionError("an uncoverable render was allowed")
+        except ToolError as exc:
+            assert "$0.35 left" in str(exc) and "in flight" in str(exc), exc
+        pk._free_today = (jobs.today_start(), 2)
+        pk._check_balance(0.0, 0.10)  # free renders left today
+        pk._free_today = (jobs.today_start() - 86400, 2)  # yesterday's count doesn't carry over
+        try:
+            pk._check_balance(0.0, 0.10)
+            raise AssertionError("yesterday's free renders were trusted")
+        except ToolError:
+            pass
+    finally:
+        pk._inflight_usd, pk._free_today = saved
+    print("  ✓ pika: balance pre-check (in flight, free renders, unknown balance)")
 
 
 def _agent_shelves():

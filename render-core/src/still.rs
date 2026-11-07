@@ -484,7 +484,7 @@ fn diagnose(samples: &[MemorySample]) -> &'static str {
     "steady"
 }
 
-/// Every layer and stage resolves, and every shader compiles. Collects them all, so
+/// Every layer, stage and master effect resolves, and every shader compiles. Collects them all, so
 /// one reply can name every broken layer.
 fn preflight(scene: &SceneFile, registry: &EffectRegistry, pack: &LoadedPack) -> Vec<StillError> {
     let mut errors = Vec::new();
@@ -497,6 +497,9 @@ fn preflight(scene: &SceneFile, registry: &EffectRegistry, pack: &LoadedPack) ->
         for entry in stages.chain(std::iter::once(layer.clone())) {
             check_effect(&entry, registry, &mut errors, &mut shaders);
         }
+    }
+    for post in &scene.post {
+        check_effect(&crate::scene::post_as_layer(post), registry, &mut errors, &mut shaders);
     }
     if errors.is_empty() {
         errors = shadow_compile(&shaders);

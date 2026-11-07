@@ -175,7 +175,57 @@ def has_alpha(path: PathLike) -> bool:
     return _colour(path) == "alpha"
 
 
-def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[str] = None) -> Dict:
+#: Aspect ratios within this fraction of the canvas's are cropped to it (centred);
+#: further off, the whole picture is kept and only scaled down.
+CANVAS_CROP_TOLERANCE = 0.10
+#: Above this a clip only costs disk and decode time: the engine renders at the display's rate.
+MAX_CLIP_FPS = 60
+
+
+def _block(x: float) -> int:
+    """To a multiple of 4: BC textures work in 4x4 blocks, so HAP needs no pad."""
+    return max(4, int(round(x / 4)) * 4)
+
+
+def canvas_fit(size: tuple, canvas: tuple, mode: str = "auto",
+               tolerance: float = CANVAS_CROP_TOLERANCE) -> Dict:
+    """How a *size* (w, h) video fits a show's *canvas* (w, h), never upscaled.
+
+    ``mode``: ``"crop"`` centre-crops to the canvas aspect, then scales down to it;
+    ``"contain"`` keeps the whole picture, scaled down to fit inside the canvas;
+    ``"auto"`` crops when the aspects are within *tolerance* of each other, else contains.
+
+    Returns ``{"mode", "size": [w, h], "vf": ffmpeg filter or None}`` (None: already fits).
+    """
+    if mode not in ("auto", "crop", "contain"):
+        raise ValueError(f"mode must be auto, crop or contain, got {mode!r}")
+    w, h = int(size[0]), int(size[1])
+    cw, ch = int(canvas[0]), int(canvas[1])
+    a, c = w / h, cw / ch
+    if mode == "auto":
+        mode = "crop" if max(a / c, c / a) - 1 <= tolerance else "contain"
+    filters = []
+    if mode == "crop":
+        kw, kh = min(w, h * c), min(h, w / c)
+        if kw > cw:  # cropped, then scaled down to exactly the canvas
+            w, h = int(kw) // 2 * 2, int(kh) // 2 * 2
+            filters += [f"crop={w}:{h}", f"scale={cw}:{ch}:flags=lanczos"]
+            w, h = cw, ch
+        elif (int(kw) // 4 * 4, int(kh) // 4 * 4) != (w, h):  # smaller than the canvas: cropped only
+            w, h = max(4, int(kw) // 4 * 4), max(4, int(kh) // 4 * 4)
+            filters.append(f"crop={w}:{h}")
+    else:
+        s = min(cw / w, ch / h, 1.0)
+        if s < 1:
+            w, h = _block(w * s), _block(h * s)
+            filters.append(f"scale={w}:{h}:flags=lanczos")
+    if filters:
+        filters.append("setsar=1")
+    return {"mode": mode, "size": [w, h], "vf": ",".join(filters) or None}
+
+
+def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[str] = None,
+                vf: Optional[str] = None, max_fps: Optional[float] = None) -> Dict:
     """Transcode a video to a ``.mov`` the engine can play.
 
     DXV keeps the source size: the encoder pads its own texture. HAP's encoder
@@ -191,6 +241,8 @@ def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[s
         codec: ``"dxv"`` (DXT1, smallest), ``"hap"`` (DXT1), ``"hap_q"``
             (better colour, ~2x size) or ``"hap_alpha"``. Default:
             :func:`clip_codec_for`.
+        vf: An ffmpeg filter run on each frame first (e.g. :func:`canvas_fit`'s ``vf``).
+        max_fps: Drop frames down to this rate when the source runs faster.
 
     Returns:
         ``{"path", "codec", "size": [w, h], "padded": bool, "fps", "frames", "mb"}``.
@@ -200,7 +252,13 @@ def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[s
     encoder = encoder_args(codec)
     dst = Path(dst) if dst else src.with_suffix(".mov")
     _, _, fps, frames = get_video_info(src)
-    vf = [] if codec == "dxv" else ["-vf", "pad=ceil(iw/4)*4:ceil(ih/4)*4:(ow-iw)/2:(oh-ih)/2:black"]
+    chain = [vf] if vf else []
+    if max_fps and fps > max_fps:
+        chain.append(f"fps={max_fps:g}")
+        fps, frames = max_fps, round(frames * max_fps / fps)
+    if codec != "dxv":
+        chain.append("pad=ceil(iw/4)*4:ceil(ih/4)*4:(ow-iw)/2:(oh-ih)/2:black")
+    vf_args = ["-vf", ",".join(chain)] if chain else []
     # Temp file + rename: a reader (the engine playing the old clip) keeps its
     # inode and never sees a half-written file.
     tmp = dst.with_name(f".{dst.stem}.tmp{dst.suffix}")
@@ -211,14 +269,14 @@ def encode_clip(src: PathLike, dst: Optional[PathLike] = None, codec: Optional[s
         # a future clip-sound player reads it without an AAC decoder). The engine reads
         # only the video track (video.rs), so playback is unchanged.
         _run(["nice", "-n", "10", "ffmpeg", "-y", "-v", "error", "-i", str(src), "-map", "0:V:0", "-map", "0:a:0?",
-              *vf, *encoder, "-c:a", "pcm_s16le", str(tmp)])
+              *vf_args, *encoder, "-c:a", "pcm_s16le", str(tmp)])
         tmp.replace(dst)
     finally:
         tmp.unlink(missing_ok=True)
     out = probe_video(dst)
     pw, ph = int(out.get("width") or 0), int(out.get("height") or 0)
     return {
-        "path": str(dst), "codec": codec, "size": [pw, ph], "padded": codec != "dxv" and _padded(src, pw, ph),
+        "path": str(dst), "codec": codec, "size": [pw, ph], "padded": codec != "dxv" and not vf and _padded(src, pw, ph),
         "fps": round(fps, 3), "frames": frames, "mb": round(dst.stat().st_size / 1e6, 1),
     }
 

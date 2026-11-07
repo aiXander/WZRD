@@ -274,7 +274,14 @@ async def collect(job_id: str, ctx: Optional[Context], job: Optional[str] = None
                 raise asyncio.CancelledError  # a cancel is tearing this call down
             raise ToolError(f"local TextureFlow job {job_id} was cancelled on the server")
         if st["state"] == "error":
-            raise ToolError(f"local TextureFlow job {job_id} failed: {st.get('error')}")
+            err = str(st.get("error"))
+            if "worker down" in err:  # the server's text names no cause; the health probe sees VRAM + holder
+                from . import tf_queue
+
+                await tf_queue.S.local.refresh(max_age=0)
+                if why := tf_queue.S.local.worker_down():
+                    err = f"{err} — {why}"
+            raise ToolError(f"local TextureFlow job {job_id} failed: {err}")
 
         hooks.phase("downloading")
         # The desktop keeps a finished job's result: an outage here only delays fetching it.

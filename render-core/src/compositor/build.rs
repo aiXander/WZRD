@@ -11,9 +11,19 @@ pub(super) fn run_order(scene: &SceneFile) -> Vec<RunLayer> {
                 spec: layer.stage_as_layer(stage),
                 feeds: Some(layer.stages.get(k + 1).map_or(&layer.id, |next| &next.id).clone()),
                 fed: k > 0,
+                post: false,
             });
         }
-        out.push(RunLayer { spec: layer.clone(), feeds: None, fed: !layer.stages.is_empty() });
+        out.push(RunLayer { spec: layer.clone(), feeds: None, fed: !layer.stages.is_empty(), post: false });
+    }
+    // The master effects, each fed by the one before (the first by the composite).
+    for (k, post) in scene.post.iter().enumerate() {
+        out.push(RunLayer {
+            spec: crate::scene::post_as_layer(post),
+            feeds: scene.post.get(k + 1).map(|next| next.id.clone()),
+            fed: true,
+            post: true,
+        });
     }
     out
 }
@@ -81,7 +91,7 @@ impl PassPlan {
         let mut pass_count = 0usize;
         for entry in &run {
             let regions = resolve_selector(&entry.spec.select, pack)?.len();
-            pass_count += if entry.feeds.is_some() { regions.min(1) } else { regions };
+            pass_count += if entry.feeds.is_some() || entry.post { regions.min(1) } else { regions };
         }
         let mut uniforms = PlanUniforms::new(gpu, pass_count);
 
@@ -102,6 +112,10 @@ impl PassPlan {
         let canvas = (gpu.composite_width, gpu.composite_height);
         // What the previous run entry rendered into, for the entry it feeds.
         let mut stage_input: Option<usize> = None;
+        // The master effects' input (the layers' composite), and whether their mask
+        // is white: a `canvas` layer lights between the regions on purpose.
+        let mut post_input: Option<usize> = None;
+        let post_spill = scene.layers.iter().any(|l| l.select.canvas);
         for (bi, entry) in run.iter().enumerate() {
             let layer = &entry.spec;
             let def = resolve_effect_def(layer, registry)?;
@@ -142,14 +156,15 @@ impl PassPlan {
             target_shape.dedup();
             // G4: `merge` on one member is a no-op — it keeps its own frame. A stage
             // is always one surface: it renders once, over the layer's whole box.
-            let is_stage = entry.feeds.is_some();
+            let is_post = entry.post;
+            let is_stage = entry.feeds.is_some() && !is_post;
             let merged = ((layer.select.merge || is_stage) && slices.len() > 1).then(|| merged_surface(pack, &slices));
             if is_stage {
                 slices.truncate(1);
             }
             // `canvas`: one surface, the whole frame (its stages render over all of it too).
             let canvas_surface = layer.select.canvas.then(canvas_surface);
-            let is_canvas = layer.select.canvas && !is_stage;
+            let is_canvas = layer.select.canvas && !is_stage && !is_post;
             let sibling_count = slices.len() as u32;
 
             // C5 — open the layer's image once; every resolved region
@@ -157,6 +172,22 @@ impl PassPlan {
             // clip is a warning, never a plan failure. A clip the
             // predecessor already plays keeps its position (and, on the same
             // leg, its very stream — see `Carry`).
+            if is_post && post_input.is_none() {
+                // Where the layers composite when the scene has master effects: handed
+                // on like a stage's output, so an edit reallocates nothing.
+                let path = PathBuf::from("post:input");
+                let prev = match carry {
+                    Carry::Replace(p) => p.post_input.map(|i| &p.images[i]).filter(|i| i.source().size() == canvas),
+                    _ => None,
+                };
+                let source = prev.map_or_else(
+                    || Arc::new(Mutex::new(ImageSource::stage_output(gpu))),
+                    |i| Arc::clone(&i.source),
+                );
+                images.push(LayerImage::fixed(&layer.id, path, source, None));
+                post_input = Some(images.len() - 1);
+                stage_input = post_input;
+            }
             let fed_by = stage_input.take().filter(|_| entry.fed);
             let image_param = if fed_by.is_some() { None } else { layer_image(&resolved, pack, &layer.id) };
             // A feed's target: the `stage:` pattern one level up, shared by every
@@ -402,7 +433,7 @@ impl PassPlan {
                     (identity, geom.region_box_uv())
                 });
                 let scissor = match bounds {
-                    _ if is_canvas => None,
+                    _ if is_canvas || is_post => None,
                     _ if is_stage => Some(box_scissor(region_box, canvas)),
                     Bounds::Region => Some(region_scissor(
                         geom.support_uv,
@@ -416,7 +447,7 @@ impl PassPlan {
                 });
                 let group = layer.select.group.clone();
                 // A stage's mask is the one-slice white one, and so is a canvas layer's.
-                let draw_slice = if is_stage || is_canvas { 0 } else { pack.feather.draw_slice(group.as_deref(), slice) };
+                let draw_slice = if is_stage || is_canvas || is_post { 0 } else { pack.feather.draw_slice(group.as_deref(), slice) };
                 let mut initial = LayerParamsGpu::build(
                     draw_slice,
                     effect_id,
@@ -432,12 +463,20 @@ impl PassPlan {
                 let slot = passes.len() + 1;
                 uniforms.write(slot, bytemuck::bytes_of(&initial));
                 let source = image.map(|(i, ..)| images[i].source());
-                let binding = PassBinding { layer_id: &layer.id, slot, stage: is_stage, canvas: is_canvas, slice: draw_slice };
+                let post = is_post.then_some(PostPass { out: stage_output, spill: post_spill });
+                let binding = PassBinding {
+                    layer_id: &layer.id,
+                    slot,
+                    stage: is_stage,
+                    canvas: is_canvas,
+                    slice: draw_slice,
+                    post: post.map(|p| p.spill),
+                };
                 let bind_group = uniforms.bind_group(gpu, binding, source.as_ref().map(|s| s.view()), None, pass_textures);
                 drop(source);
-                let sdf_shape = if is_stage || is_canvas || merged.is_some() { target_shape.clone() } else { vec![slice] };
+                let sdf_shape = if is_stage || is_canvas || is_post || merged.is_some() { target_shape.clone() } else { vec![slice] };
                 let update_scissor = memory_index.map_or([0; 4], |m| {
-                    let draw = if is_canvas { [0, 0, canvas.0, canvas.1] } else { box_scissor(region_box, canvas) };
+                    let draw = if is_canvas || is_post { [0, 0, canvas.0, canvas.1] } else { box_scissor(region_box, canvas) };
                     memory::scissor_in(memories[m].rect, draw, memories[m].shape.divisor())
                 });
                 if !sdf_shapes.contains(&sdf_shape) {
@@ -453,7 +492,7 @@ impl PassPlan {
                     group,
                     canvas: is_canvas,
                     // Calibration over everything, so it isn't hidden under a region.
-                    z: if is_stage { i32::MIN } else if is_canvas { i32::MAX } else { z },
+                    z: if is_stage { i32::MIN } else if is_canvas || is_post { i32::MAX } else { z },
                     scalars: resolved.scalars.clone(),
                     scalar_names: scalar_names.clone(),
                     integrated: integrated.clone(),
@@ -463,9 +502,11 @@ impl PassPlan {
                     pick_group,
                     // Picked passes start dark until the first tick() picks.
                     active: pick_group.is_none(),
-                    stage: stage_output,
+                    stage: if is_post { None } else { stage_output },
+                    post,
                     opacity: 1.0,
                     bypass: false,
+                    dry: 0.0,
                     image: pass_image,
                     fade: None,
                     sdf_shape,
@@ -482,8 +523,8 @@ impl PassPlan {
             }
         }
 
-        // Stable z-order; layer order breaks ties.
-        passes.sort_by_key(|p| p.z);
+        // Stable z-order; layer order breaks ties. The master effects go last, in order.
+        passes.sort_by_key(|p| (p.post.is_some(), p.z));
 
         // Pick groups address passes by post-sort index. The stable sort
         // keeps member order deterministic, which the pick hash relies on.
@@ -523,6 +564,7 @@ impl PassPlan {
             leaving: None,
             scene: scene.clone(),
             stages_only: false,
+            post_input,
             drawn,
             uniforms,
         };

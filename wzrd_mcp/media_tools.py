@@ -388,7 +388,8 @@ async def check_frames(
     (lifted black floor washes the whole surface), `lit` (share of frame
     lit). Still: haze + lit. With `surface`: the media is a render OF that
     surface (keyframe, keyframe video) and `shift` measures its residual
-    misalignment in px (fails above 0.1 % of the long side). `verdict` is the
+    misalignment in px (a video: its first and last frame; fails above
+    0.15 % of the long side, ~2 px at 1376). `verdict` is the
     worst status (pass < warn < fail). Run it on every new clip; a `flash`
     fail blocks only a piece meant to be calm (drop or soften it then).
 
@@ -513,7 +514,7 @@ def find_existing_clip(src: Path) -> Optional[Path]:
     return None
 
 
-def make_clip(video: str, codec: Optional[str] = None, out: Optional[str] = None) -> dict:
+def make_clip(video: str, codec: Optional[str] = None, out: Optional[str] = None, canvas_fit: Optional[str] = None) -> dict:
     """Transcode *video* to a `.mov` the engine plays (blocking), by default in
     `clips.clip_codec_for`'s codec.
 
@@ -521,13 +522,26 @@ def make_clip(video: str, codec: Optional[str] = None, out: Optional[str] = None
     master, the clip is a disposable cache); a source in a temp folder (a
     downloaded URL) or an unwritable one sends it to the library instead.
     *out* overrides that with an exact path (`plan_import` reserved it).
+    *canvas_fit* ("auto" | "crop" | "contain") first fits the frame to the open
+    show's canvas (`wzrd.clips.canvas_fit`, never upscaled) and caps the rate at
+    `MAX_CLIP_FPS`.
     """
-    from wzrd.clips import encode_clip
+    from wzrd import clips
 
     src = Path(video).resolve()
     mov = Path(out) if out else clip_path(src)
-    info = encode_clip(src, mov, codec)
-    return {"clip": str(mov), "clip_info": {k: info[k] for k in ("codec", "size", "padded", "mb")}}
+    fit = None
+    if canvas_fit:
+        size = project.canvas()
+        if not size:
+            raise ToolError("canvas_fit needs a show with a locked canvas open in the app")
+        info = clips.probe_video(src, "width,height")
+        fit = clips.canvas_fit((info["width"], info["height"]), size, canvas_fit)
+    info = clips.encode_clip(src, mov, codec, vf=fit and fit["vf"], max_fps=fit and clips.MAX_CLIP_FPS)
+    out = {"clip": str(mov), "clip_info": {k: info[k] for k in ("codec", "size", "padded", "mb", "fps")}}
+    if fit:
+        out["clip_info"]["fit"] = fit["mode"]
+    return out
 
 
 async def attach_clip(result: dict, video_key: str, playable: Union[bool, str]) -> dict:
@@ -622,6 +636,7 @@ def _plan_file(p: Path) -> dict:
 
 @tool(title="Make video playable", tags={"content", "engine"}, idempotent=True, render=True)
 async def make_playable(video: str, codec: Optional[str] = None, region: Optional[str] = None, out: Optional[str] = None,
+                 canvas_fit: Optional[Literal["auto", "crop", "contain"]] = None,
                  ctx: Optional[Context] = None) -> dict:
     """Make a video playable by the engine: a DXV .mov beside the source (same stem, same render id — labels are shared).
 
@@ -629,7 +644,7 @@ async def make_playable(video: str, codec: Optional[str] = None, region: Optiona
     already do this for their own renders; add_to_deck converts on its own; use this for any other video. A DXV3 DXT1 or HAP file already
     plays as it is. With neither `codec` nor `out`, a .mov beside the source
     showing the same picture is used as it is (`reused: true`) and nothing is
-    encoded. Frame size and fps are kept. A clip is 5-10x bigger than H.264:
+    encoded. Frame size and fps are kept, unless `canvas_fit`. A clip is 5-10x bigger than H.264:
     the mp4 stays the master, the clip is a disposable cache. A URL source
     lands in the library (dest=).
 
@@ -638,16 +653,19 @@ async def make_playable(video: str, codec: Optional[str] = None, region: Optiona
         codec: "dxv" (DXT1, smallest), "hap" (DXT1), "hap_q" (better colour, ~2x size) or "hap_alpha". Default: dxv, or what the source's alpha or HAP Q colour needs.
         region: Region id or "group:<group id>" the clip is for, when the source records none (a stitched or subtracted video).
         out: Exact output path, instead of beside the source.
+        canvas_fit: Fit footage made elsewhere to the open show's canvas, never upscaled, fps capped at 60: "crop" centre-crops to the canvas aspect then scales down to it; "contain" keeps the whole picture, scaled down to fit inside; "auto" crops when the aspects are within 10%, else contains. Default: off (size kept).
     """
     global _clip_slots
     from .provenance import region_meta
 
     info = region_meta(region) if region else {}  # refuse an unknown id before transcoding
+    if canvas_fit and not project.canvas():
+        raise ToolError("canvas_fit needs a show with a locked canvas open in the app")
     path = await resolve_input_async(video, suffix=".mp4")
     if job := jobs.current_job.get():  # the clip lands beside its source, not in dest
         jobs.update(job, dest=str(Path(out).parent if out else clip_path(Path(path).resolve()).parent))
     jobs.submitted()  # checks passed: a wait=false caller gets its job id now
-    if not codec and not out:
+    if not codec and not out and not canvas_fit:
         found = await asyncio.to_thread(find_existing_clip, Path(path).resolve())
         if found:
             clip = library.item(str(found)) or {}
@@ -657,7 +675,7 @@ async def make_playable(video: str, codec: Optional[str] = None, region: Optiona
                     "_provenance": {"reused": [str(found)]}}
     _clip_slots = _clip_slots or asyncio.Semaphore(CLIP_SLOTS)
     async with _clip_slots:
-        result = await asyncio.to_thread(make_clip, path, codec, out)
+        result = await asyncio.to_thread(make_clip, path, codec, out, canvas_fit)
     result["_provenance"] = {**info, "variant_of": {result["clip"]: path}}
     return {"video": path, **result}
 

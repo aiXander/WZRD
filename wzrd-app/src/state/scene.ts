@@ -26,6 +26,10 @@ export type Scene = {
   pack?: string;
   transport?: { bpm?: number };
   layers?: Layer[];
+  /** The master effects (render-engine.md §2.1 `post`): filters over the whole
+   *  composite, first to last, cut to the regions' union. Room-wide like the masters:
+   *  the app writes them to both legs at once (`actions.ts::setMasterEffects`). */
+  post?: Stage[];
   [k: string]: any;
 };
 
@@ -281,8 +285,15 @@ export function findLayerOrStage(scene: Scene | null | undefined, id: string): L
     const stage = b.stages?.find((st) => st.id === id);
     if (stage) return stage;
   }
-  return null;
+  return scene?.post?.find((p) => p.id === id) ?? null;
 }
+
+/** Every id a scene uses (layers, stages, master effects): one space, so a new id
+ *  must be free of all of them. */
+export const sceneIds = (scene: Scene | null | undefined): string[] => [
+  ...layersAndStages(scene?.layers ?? []).map((b) => b.id),
+  ...(scene?.post ?? []).map((p) => p.id),
+];
 
 /** The deck row a layer belongs to, or null when it has none (`all`, or a target
  *  the pack no longer has). */

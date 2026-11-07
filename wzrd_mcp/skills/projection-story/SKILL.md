@@ -55,13 +55,17 @@ region".
 Load skill `image-prompting` before writing the first prompt. Then per keyframe:
 
 - `nano_banana` with `image_urls = [surface, character refs…]`, `num_images=1`
-  (the default aspect keeps the surface's).
+  (the default aspect keeps the surface's). The surface is `image_1` in every call,
+  including fixes and "polish this one" (skill `image-prompting`, first rule).
 - Make the keyframe showing the subject most fully first, then pass it as a reference
-  after the surface, so the others show the same subject.
+  after the surface (`image_2` onward), so the others show the same subject.
 - At least 2 variations per keyframe: parallel calls with slightly different
   prompts (≤6 calls in flight at once).
 - `check_keyframes(keyframes=[…])` on the results: each one on this wall, for free,
-  before paying for video (`view_media` a keyframe when pose or likeness matters). Check: `issues` empty, subject
+  before paying for video (`view_media` a keyframe when pose or likeness matters).
+  **Gate:** every keyframe that becomes a start or end frame has `do` "Fine as it
+  is"; the video model keeps any building shift, and no later step removes it. Then
+  check: `issues` empty, subject
   bright and sized for the surface, whole body in front of pale material (reject a
   body over a dark roof or foliage, however good it looks), pose varied, nothing
   off-canvas that should be there. With cast light: the same light colour and
@@ -69,7 +73,8 @@ Load skill `image-prompting` before writing the first prompt. Then per keyframe:
   changing, because the video model interpolates whatever differs. A keyframe
   always looks better than the wall will, and the wall numbers are estimates until
   the show is calibrated, so use them to compare options.
-- Let the user pick (unless told to choose yourself). Regenerate what fails.
+- Let the user pick (unless told to choose yourself). Regenerate what fails, from
+  the surface.
 
 Then propose the final ordering as a script: keyframe → what happens → next
 keyframe. Keep the visual delta between consecutive keyframes modest; the video
@@ -82,12 +87,16 @@ consecutive pair (K1→K2, K2→K3, …) call that video tool (`image_url` = sta
 `tail_image_url` = end, 5 s). For a loop, add Kn→K1. Track which
 file is which segment in a small table in your reply — order matters at
 stitching. `view_media` each segment; regenerate any with camera motion, or with
-anything changing beyond the subject and its pool of light.
+anything changing beyond the subject and its pool of light. Then
+`check_frames(media=<segment>, surface="asset:surface")` on each raw segment and
+regenerate any whose `checks.shift` fails (skill `video-prompting`, "Is the clip
+projectable?").
 
 ## 5. Stitch → projector output → preview
 
 1. `concat_videos(segments in order, seamless_loop=<locked>)`.
-2. `subtract_background(media=<stitched>, background=<surface>)` →
+2. Once every segment passed its shift check:
+   `subtract_background(media=<stitched>, background=<surface>)` →
    the projector file: only the added light, black elsewhere. Noisy whole-frame
    output means drift in a segment: find it with `view_media`, regenerate it.
 3. `simulate_projection(media=<projector file>)` → the same clip on the wall. Show the

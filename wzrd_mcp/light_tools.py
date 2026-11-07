@@ -269,7 +269,8 @@ _WALL_VIEW_SIDE = 1024
 
 def _keyframe_advice(shift: dict) -> str:
     """The one thing to do about this keyframe, so the agent needn't interpret the numbers."""
-    again = ("Same prompt and image_1: this is random between calls. If it happens twice, open the prompt with "
+    again = ("Same prompt, with asset:surface as image_1 (never an earlier keyframe: edits compound the shift); "
+             "a single redraw is random between calls. If it happens twice, open the prompt with "
              "the lock sentence from skill image-prompting.")
     if shift["shift_px"] is None:
         return f"Regenerate: too little of it matches the surface, so the model probably redrew the building. {again}"

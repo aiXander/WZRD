@@ -477,7 +477,7 @@ pub(crate) fn render_composite(gpu: &GpuContext, plan: &PassPlan) -> Vec<u8> {
     });
     let mut enc = gpu.device.create_command_encoder(&Default::default());
     plan.encode_stages(gpu, &mut enc, &mut None);
-    plan.encode_composite(gpu, &mut enc, &gpu.composite_view, None);
+    plan.encode_picture(gpu, &mut enc, &gpu.composite_view, &mut None, crate::perf::GpuPass::CompositeLive);
     enc.copy_texture_to_buffer(
         gpu.composite_texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -801,6 +801,79 @@ fn composite_rgb(bytes: &[u8], x: usize, y: usize) -> [f32; 3] {
 
 fn stage_ctx<'a>(audio: &'a AudioFeatures, sliders: &'a SliderBank) -> FrameContext<'a> {
     FrameContext { elapsed_sec: 1.0, bpm: 120.0, beat_offset: 0.0, audio, sliders, audio_listen: 1.0 }
+}
+
+/// The master effects (`post`): they run first to last over the whole composite, each
+/// reading the one before; their mask is the union of the regions, so nothing they
+/// add reaches the dark between regions unless a `canvas` layer lights it anyway; and
+/// bypassing them all draws exactly the bare composite.
+#[test]
+fn master_effects_run_over_the_composite_and_keep_the_gaps_dark() {
+    let (dir, pack) = merge_fixture("post");
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let registry = EffectRegistry::new(None);
+    let (audio, sliders) = (AudioFeatures::new(), SliderBank::new());
+    let ctx = stage_ctx(&audio, &sliders);
+    let red = inline_fx("return vec4<f32>(1.0, 0.0, 0.0, 1.0) * mask;", false);
+    let to_green = inline_fx("let c = sample_image(uv); return vec4<f32>(0.0, c.r, 0.0, c.a) * mask;", true);
+    let to_blue = inline_fx("let c = sample_image(uv); return vec4<f32>(0.0, 0.0, c.g, c.a) * mask;", true);
+    let fill = inline_fx("return vec4<f32>(1.0, 1.0, 1.0, 1.0) * mask;", true);
+    let mut render = |layers: serde_json::Value, post: serde_json::Value, overrides: &ParamOverrides| {
+        let scene = SceneFile::parse(
+            &serde_json::json!({ "version": 1, "pack": "pack", "layers": layers, "post": post }).to_string(),
+        )
+        .unwrap();
+        let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        plan.tick(&gpu, &ctx, overrides, true);
+        render_composite(&gpu, &plan)
+    };
+    let none = ParamOverrides::new();
+    let br = serde_json::json!([{ "id": "lit", "select": { "region": "br" }, "effect": red }]);
+    let (inside, gap) = ((96, 96), (96, 32));
+
+    // In order: red → green → blue. Reversed, the blue one would read no green.
+    let chain = serde_json::json!([{ "id": "g", "effect": to_green }, { "id": "b", "effect": to_blue }]);
+    let out = render(br.clone(), chain.clone(), &none);
+    assert_eq!(composite_rgb(&out, inside.0, inside.1), [0.0, 0.0, 1.0], "first to last over the composite");
+
+    // A master effect that lights everything is cut back to the regions.
+    let filled = render(br.clone(), serde_json::json!([{ "id": "f", "effect": fill }]), &none);
+    assert_eq!(composite_rgb(&filled, inside.0, inside.1), [1.0, 1.0, 1.0]);
+    assert_eq!(composite_rgb(&filled, gap.0, gap.1), [0.0, 0.0, 0.0], "the dark between regions stays dark");
+    let half = composite_rgb(&filled, 32, 32);
+    assert!((half[0] - 0.5).abs() < 0.01, "the union keeps a region's own mask: {half:?}");
+
+    // …unless a canvas layer lights the whole frame anyway.
+    let with_canvas = serde_json::json!([
+        { "id": "lit", "select": { "region": "br" }, "effect": red },
+        { "id": "frame", "select": { "canvas": true }, "effect": inline_fx("return vec4<f32>(0.0);", false) }
+    ]);
+    let spilled = render(with_canvas, serde_json::json!([{ "id": "f", "effect": fill }]), &none);
+    assert_eq!(composite_rgb(&spilled, gap.0, gap.1), [1.0, 1.0, 1.0], "white mask beside a canvas layer");
+
+    // Between 0 and 1, `@bypass` mixes the input back in (the strength slider): half
+    // dry over red → half red, half green.
+    let half_dry = ParamOverrides::new();
+    half_dry.set("g", LAYER_BYPASS, 0.5);
+    let mixed = render(br.clone(), serde_json::json!([{ "id": "g", "effect": to_green }]), &half_dry);
+    let m = composite_rgb(&mixed, inside.0, inside.1);
+    assert!((m[0] - 0.5).abs() < 0.01 && (m[1] - 0.5).abs() < 0.01 && m[2] == 0.0, "half dry: {m:?}");
+
+    // Every master effect bypassed: the bare composite, bit for bit.
+    let bare = render(br.clone(), serde_json::json!([]), &none);
+    let bypassed = ParamOverrides::new();
+    bypassed.set("g", LAYER_BYPASS, 1.0);
+    bypassed.set("b", LAYER_BYPASS, 1.0);
+    assert_eq!(render(br.clone(), chain, &bypassed), bare);
+
+    // Master effect ids share the layer id space.
+    let clash = serde_json::json!({ "version": 1, "pack": "pack", "layers": br, "post": [{ "id": "lit", "effect": fill }] });
+    assert!(SceneFile::parse(&clash.to_string()).is_err());
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A generator through a clip effect: the generator paints its whole box unmasked

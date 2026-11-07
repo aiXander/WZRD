@@ -339,22 +339,14 @@ same scene.
 
 ### 5.16 Feedback texture + the global `post` chain (added 2026-10-10)
 
-Two primitives most classic VJ effects need.
-
-- **Feedback: done** as an effect-defined `update()` memory, with sim steps, slots and
-  per-effect bakes (reference [render-engine.md](../reference/render-engine.md) §2.4
-  "Memory", "Slots", "Bakes"). Only the `post` chain below remains.
-- **`post` chain:** `scene.json`'s `post: []` is parsed but never consumed
-  (reference §4 item 6). Consume it as a chain of filters over each leg's
-  composite, run before the final pass (live×design mix → masters → warp),
-  so masters still sit on top and stay operator-owned. **Dark stays dark:**
-  post output is multiplied by the union of all region masks unless an
-  effect's descriptor opts out (`"spill": true`) — a blur or glow must not
-  light the wall between regions by default. Per leg like everything else;
-  TAKE copies design's post chain live.
-- The probe covers post stages exactly like binding stages.
+**Open:** a descriptor `"spill": true` opt-out from the region-union mask (none built:
+add it when an effect must light the gaps), and the on-wall gate below.
 
 Gate: a global glow post, dark gaps between regions measured black (`check_frames` lit-fraction unchanged within 0.1 %).
+
+Done: feedback (memory, slots, bakes) and the `post` chain, consumed per leg with the
+union mask; the app writes it to both legs at once ("master effects"), so it is room-wide
+rather than a cue — see [render-engine.md](../reference/render-engine.md) §2.1 `post`.
 
 ### 5.17 TAKE transitions (added 2026-10-10)
 
