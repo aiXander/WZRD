@@ -93,9 +93,6 @@ pub struct LayerPass {
     /// Operator layer fader for this frame, folded from the `@opacity` /
     /// `@mute` / `@solo` overrides in [`PassPlan::tick`]. `0` skips the draw.
     pub opacity: f32,
-    /// The `@wall` override (0..1, shader-memory W1), folded in [`PassPlan::tick`];
-    /// always 0 on a stage (a chain gates once, at the layer's own effect).
-    pub wall: f32,
     /// The `@bypass` override, folded in [`PassPlan::tick`]: the pass hands its
     /// `image` on instead of running its effect, and its memory waits (like a mute).
     pub bypass: bool,
@@ -284,12 +281,17 @@ impl<'a> Carry<'a> {
 struct Integrator {
     layer_id: String,
     param: String,
+    /// The effect's name: a change of effect starts the integral over (as memory, K9).
+    effect: String,
     how: Integrate,
     acc: f64,
-    /// The clock at the last tick; `None` until the first, which starts `acc` at the
-    /// closed form value × clock (what a scene file's constant dial integrates to,
-    /// and what `time × speed` showed: switching a shader to `i_param` doesn't jump).
+    /// The clock at the last tick; `None` until the first, which starts `acc` at 0
+    /// when the layer (or its effect) arrived in a running show, so a fired generator
+    /// plays from the top of its cycle; in a cold build ([`Carry::Fresh`]: boot,
+    /// `--still`, `--bench`, `fx_still`) at the closed form value × clock, what a
+    /// scene file's constant dial integrates to.
     last: Option<f64>,
+    from_zero: bool,
 }
 
 /// shader-memory K1–K10: one layer's memory in this plan. The textures are made on
@@ -695,7 +697,6 @@ impl PassPlan {
         for pass in &mut self.layer_passes {
             // A stage feeds its layer, whose own fader is the one the operator has.
             pass.opacity = if pass.stage.is_some() { 1.0 } else { layer_opacity(overrides, &pass.layer_id, any_solo) };
-            pass.wall = if pass.stage.is_some() { 0.0 } else { layer_wall(overrides, &pass.layer_id) };
             pass.bypass = layer_flag(overrides, &pass.layer_id, LAYER_BYPASS);
             // P2: no bake to read yet, nothing to draw (nor decode, nor update).
             if pass.bake.is_some_and(|b| self.bakes[b].shown.is_none()) {
@@ -834,7 +835,6 @@ impl PassPlan {
                 &pass.colors,
             );
             params.opacity = pass.opacity;
-            params.wall = pass.wall;
             params.bypass = if pass.bypass { 1.0 } else { 0.0 };
             for &(i, k) in &pass.integrated {
                 params.params_i[i / 4][i % 4] = self.integrators[k].shader_value();
@@ -948,12 +948,14 @@ impl PassPlan {
 pub const LAYER_OPACITY: &str = "@opacity";
 pub const LAYER_MUTE: &str = "@mute";
 pub const LAYER_SOLO: &str = "@solo";
-/// Confine the layer's light to where the wall returns it (0..1, default 0;
-/// shader-memory W1). Applied by `fs_main` after `effect()`, like the fader.
-pub const LAYER_WALL: &str = "@wall";
 /// Take one effect out of a chain without a rebuild (> 0.5 = on), keyed by the stage's
 /// id (or the layer's, for its own effect): the pass hands on what it reads.
 pub const LAYER_BYPASS: &str = "@bypass";
+/// Layer pins the engine no longer has. Old sidecars and feed writes still carry them
+/// (rule 11: old files load forever), so they are dropped silently, never refused.
+/// `@wall` confined a layer's light to `wall_weight` (removed 2026-11-07: layers do
+/// that natively; the Wall correction master is a different feature).
+pub const RETIRED_LAYER_PINS: &[&str] = &["@wall"];
 
 fn layer_flag(overrides: &ParamOverrides, layer: &str, key: &str) -> bool {
     overrides.get(layer, key).is_some_and(|v| v > 0.5)
@@ -971,11 +973,6 @@ pub(crate) fn layer_opacity(overrides: &ParamOverrides, layer: &str, any_solo: b
         .get(layer, LAYER_OPACITY)
         .map(|v| v.clamp(0.0, 1.0))
         .unwrap_or(1.0)
-}
-
-/// The `@wall` override for one layer: default 0 (off), clamped 0..1.
-pub(crate) fn layer_wall(overrides: &ParamOverrides, layer: &str) -> f32 {
-    overrides.get(layer, LAYER_WALL).map(|v| v.clamp(0.0, 1.0)).unwrap_or(0.0)
 }
 
 /// Shared by plan build and the §5.6 probe pre-analysis (which needs to know

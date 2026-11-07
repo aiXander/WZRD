@@ -97,7 +97,7 @@ export type TransportPayload = {
   design: { bpm: number; beats: number };
 };
 /** layer → param → value: a leg's §5.5 override table, incl. the reserved
- *  layer-mixer keys `@opacity` / `@mute` / `@solo` / `@wall`. */
+ *  layer-mixer keys `@opacity` / `@mute` / `@solo`. */
 export type OverrideTable = Record<string, Record<string, number>>;
 /** `effect.describe` input descriptor. */
 export type EffectInput = {
@@ -229,9 +229,6 @@ export interface Store {
    *  (`decks.ts`). Survives a re-root: it is where the hands are, not show content. */
   aim: Aim;
   setAim: (a: Aim) => void;
-  /** The stage held on one view (its pin button) instead of following the aim; Esc lets go. */
-  stagePin: LegName | null;
-  setStagePin: (leg: LegName | null) => void;
 
   // Live leg's scene text — compared against the design scene to light TAKE
   // when design holds something the crowd hasn't seen.
@@ -430,8 +427,6 @@ export const useStore = create<Store>((set) => ({
 
   aim: 'wall',
   setAim: (a) => set((s) => (s.aim === a ? {} : { aim: a })),
-  stagePin: null,
-  setStagePin: (leg) => set({ stagePin: leg }),
 
   setLiveSceneJson: (s) => set({ liveSceneJson: s }),
   setTransport: (t) => set({ transport: t }),

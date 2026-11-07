@@ -245,12 +245,11 @@ def pack_state(t: float, bpm: float, audio: tuple, depth_bound: float, w: int, h
 
 
 def pack_layer(floats: list, colors: list, box: tuple, seed: float = 0.5, sdf: tuple = (0.0,) * 4,
-               wall: float = 0.0, integ: list | None = None, memory: tuple = NO_MEMORY,
+               integ: list | None = None, memory: tuple = NO_MEMORY,
                layer_box: tuple = FULL_BOX) -> bytes:
     """`LayerParams` (512 bytes) for one full-canvas region with its image bound and no fades.
-    `sdf` zeros = no shape landed, so `region_sdf` reads +1 (deep inside). `wall` = the
-    layer's `@wall` override (W1: `fs_main` confines the light to `wall_weight`); `integ`
-    the integrated dials (`i_param`, D1: `integrals`). `layer_box` is the whole canvas
+    `sdf` zeros = no shape landed, so `region_sdf` reads +1 (deep inside). `integ` = the
+    integrated dials (`i_param`, D1: `integrals`). `layer_box` is the whole canvas
     (the memory covers it, K4; at reduced scale a whole number of texels, so it may pass
     1); `memory` = `memory_meta` (the age the frame's last update sees, 0, flags, scale
     code), zeros when the effect has none."""
@@ -261,7 +260,7 @@ def pack_layer(floats: list, colors: list, box: tuple, seed: float = 0.5, sdf: t
         0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0,  # image_from_box / _meta: unbound
         0.0, 0.0, 0.0, 0.0,  # fade
         *sdf,
-        wall, 0.0, 0.0, 0.0,  # wall + pad
+        0.0, 0.0, 0.0, 0.0,  # bypass (off) + pad
         *(integ or [0.0] * 32),
         *layer_box, *memory)
     assert len(b) == LAYER_BYTES
@@ -425,7 +424,6 @@ class Renderer:
         self.bakes: dict[int, object] = {}  # id(pipe) → its bake on the current surface
         self.memory_clear()
         self.cond_layers = max(m["index"] for m in catalog()) + 1
-        self.layer_wall = 0.0  # the `@wall` override (`--wall`)
         self.clear_surface()
 
     # ── surface textures (bindings 11–13) ────────────────────────────────────
@@ -597,7 +595,7 @@ class Renderer:
         q.write_buffer(self.state, 0, pack_state(t, bpm, audio, self.depth_bound, self.w, self.h, self.flags,
                                                  self.wall, dt))
         q.write_buffer(self.layer, 0, pack_layer(floats, colors, contain_box(iw, ih, self.w, self.h, flip), seed,
-                                                 wall=self.layer_wall, integ=integrals(desc, floats, t, bpm),
+                                                 integ=integrals(desc, floats, t, bpm),
                                                  memory=memory, layer_box=layer_box))
 
     # ── bakes (shader-memory P1) ─────────────────────────────────────────────
@@ -840,8 +838,6 @@ def parse_sets(items: list[str]) -> dict:
 def add_surface_args(ap: argparse.ArgumentParser):
     ap.add_argument("--show", type=Path, help="projects/<show>: bake its pack + conditioning maps for the surface reads")
     ap.add_argument("--pack", type=Path, help="a pack dir to bake instead of the show's (maps need --show)")
-    ap.add_argument("--wall", type=float, default=0.0, metavar="0..1",
-                    help="the layer's @wall override: confine the light to where the wall returns it (needs --show)")
 
 
 def main():
@@ -860,7 +856,6 @@ def main():
     ov = parse_sets(a.set)
     r = Renderer()
     r.surface_from_args(a.show, a.pack)
-    r.layer_wall = a.wall
     r.warmup = a.warmup
     if a.cmd == "sheet":
         sheet(r, names, a.frames, ov, a.out)

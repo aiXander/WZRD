@@ -35,6 +35,7 @@ agent:   # never leaves this machine
     - subtract_background
     - make_playable
     - texture_flow
+    - walk_character                # free: a character from a sprite sheet walks the wall (skill character-walk)
     - list_recipes
     - jobs
   renders: { keyframes: 5, videos: 4, keyframe_rerolls: 1, video_rerolls: 0 }   # per piece, on the Maker's LIMITS line

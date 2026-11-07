@@ -5,8 +5,8 @@
 // The Show room's keys walk the deck with the eyes on the stage (show-room D8,
 // D11): ←/→ step the tile cursor along its row and CUE each tile, Enter FIREs it,
 // ⌫ cuts it from the deck, ↑/↓ change row (aiming its layer: rows are layers), 1–9
-// fire slot N of the row, ⌥1–9 cue it. T = TAKE, ⇧T = CLEAR. M / S / [ ] act on the
-// aimed layer's leg. ⌘N opens "+ New layer".
+// fire slot N of the row, ⌥1–9 cue it. T = TAKE, ⇧T = CLEAR. M (■ stop the row) and [ ]
+// (opacity) act on the aimed layer, on the aimed leg. ⌘N opens "+ New layer".
 
 import { useEffect } from 'react';
 import {
@@ -23,11 +23,10 @@ import {
   mixOf,
   resyncBeat,
   setOpacity,
+  stopLayer,
   take,
   tapTempo,
   toggleBlackout,
-  toggleMute,
-  toggleSolo,
 } from './actions';
 import { clipsByLayer } from './clips';
 import { clearSlotSelection, cursorTile, cutCursorTile, deckShortcut, gridFocused, layerRow, nthTile, rowLayer, stepCursor, stepCursorRow, trackGridFocus, type CursorTile } from './decks';
@@ -59,13 +58,11 @@ function plays(t: CursorTile, leg: 'design' | 'live'): boolean {
   return !!t.slot && !!layer && (clipsByLayer(legSceneJson(leg))[layer] ?? []).includes(t.slot.path);
 }
 
-/** CUE the tile the cursor landed on (in place of the row's last cue); one cued
- *  already just takes the aim. */
+/** CUE the tile the cursor landed on (in place of the row's last cue); one the
+ *  draft plays already just takes the aim (`cueSlot`: a cue never removes). */
 function cueTile(t: CursorTile | null) {
   if (!t?.slot || !rowLayer(t.row)) return;
-  if (!plays(t, 'design')) return cueSlot(t.slot, t.row, false);
-  useStore.getState().setAim('cue');
-  aimRow(t.row);
+  cueSlot(t.slot, t.row, plays(t, 'design'));
 }
 
 /** FIRE it; one on the wall already stays there (Enter never stops a tile). */
@@ -133,10 +130,9 @@ export function useShortcuts() {
         // An open popover takes this Esc alone (its own listener closes it), as in
         // ui/media/modalState.ts; the next one reaches the list below.
         if (document.querySelector('[data-popover]')) return;
-        // Help, then the deck selection, then a held stage, then the aimed layer.
+        // Help, then the deck selection, then the aimed layer.
         if (st.showHelp) st.setShowHelp(false);
         else if (clearSlotSelection()) return;
-        else if (st.stagePin) st.setStagePin(null);
         else if (show) clearSelection();
         return;
       }
@@ -182,11 +178,8 @@ export function useShortcuts() {
           return void (e.shiftKey ? clearCues() : take());
         case 'm':
         case 'M':
-          if (sel) toggleMute(sel);
-          return;
-        case 's':
-        case 'S':
-          if (sel) toggleSolo(sel, !e.shiftKey);
+          // The row header's ■: stop what the aimed row plays, faded over the CLIP master.
+          if (sel) stopLayer(sel);
           return;
         case '[':
         case ']':
@@ -198,7 +191,7 @@ export function useShortcuts() {
           // On the grid: cut the cursor's tile. Elsewhere: delete the aimed layer, only
           // while it's a cue (actions.ts::deleteLayerOnHands).
           if (gridFocused()) void cutCursorTile();
-          else if (sel) deleteLayerOnHands(sel);
+          else if (sel) void deleteLayerOnHands(sel);
           return;
         case 'ArrowLeft':
         case 'ArrowRight':

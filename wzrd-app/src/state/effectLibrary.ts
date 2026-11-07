@@ -16,7 +16,7 @@
 // can use when asking for a change. Delete acts on the folder and refuses while
 // the LIVE leg plays the effect.
 
-import { generatorSlotCount } from './decks';
+import { generatorSlotCount, layerName } from './decks';
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import {
@@ -306,7 +306,7 @@ export async function deleteEffect(name: string) {
   if (liveBlock(name)) return;
   const used = layersUsing(useStore.getState().sceneJson, name);
   if (used.length) {
-    toast(`${displayName(name)} lights ${used.join(', ')} — give ${used.length === 1 ? 'that layer' : 'those layers'} another effect first`, 'warn');
+    toast(`${displayName(name)} lights ${used.map((id) => layerName(id)).join(', ')} — give ${used.length === 1 ? 'that layer' : 'those layers'} another effect first`, 'warn');
     return;
   }
   let saved: { wgsl: string; descriptor: string | null } | null = null;

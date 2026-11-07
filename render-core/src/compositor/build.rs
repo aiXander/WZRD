@@ -131,7 +131,7 @@ impl PassPlan {
                     _ => None,
                 })
                 .map(|(k, name, how)| {
-                    integrators.push(Integrator::new(&layer.id, name, how, carry.plan()));
+                    integrators.push(Integrator::new(&layer.id, &resolved.def.name, name, how, carry.plan()));
                     (k, integrators.len() - 1)
                 })
                 .collect();
@@ -465,7 +465,6 @@ impl PassPlan {
                     active: pick_group.is_none(),
                     stage: stage_output,
                     opacity: 1.0,
-                    wall: 0.0,
                     bypass: false,
                     image: pass_image,
                     fade: None,

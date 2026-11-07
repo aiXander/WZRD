@@ -47,8 +47,9 @@ const designKey = legKeyOf();
 const liveKey = legKeyOf();
 
 /** Whether the draft holds something the wall doesn't: TAKE arms on it. A store
- *  selector that answers a boolean, so its callers (the TAKE button, the Show room's
- *  stage view) re-render only when the answer flips, never on each dial move or pin. */
+ *  selector that answers a boolean, so the TAKE button re-renders only when the
+ *  answer flips, never on each dial move or pin. (The stage view doesn't read it: a
+ *  cue shows PREVIEW even when it equals the wall.) */
 function draftDiffers(s: Store): boolean {
   if (s.groupsPending) return true;
   // No scene on a leg yet reads as nothing to take.
@@ -56,7 +57,7 @@ function draftDiffers(s: Store): boolean {
   return designKey(s.sceneJson, s.overrides.design) !== liveKey(s.liveSceneJson, s.overrides.live);
 }
 
-export const useDraftDiffers = (): boolean => useStore(draftDiffers);
+const useDraftDiffers = (): boolean => useStore(draftDiffers);
 
 /** TAKE's hover: what it will send, row by row. Read when the pointer arrives. */
 function takeTitle(fade: string): string {

@@ -22,7 +22,6 @@ Which scenarios to add to a quick check, by what you changed:
     RPC, hot reload, scene rebuilds     edit-churn effect-clicks
     frame pacing, render-rate caps      knob-latency ui-rate
     surface reads, conditioning maps    surface-reads surface-reads-control surface-bake
-    the @wall layer override (fs_main)  surface-reads-wall
 
 Agents share this machine, so the gate coordinates by itself (state in ~/.cache/wzrd-perf/, see perf_lock.py):
 - Every scenario runs under one machine-wide GPU lock; a full gate yields it between scenarios.

@@ -69,8 +69,7 @@ They render it as `data-control` / `data-control-item`. The primitives are
 unmappable. It is optional on `Btn`, because most buttons (rename, delete,
 open) aren't performance controls. Raw elements that are performance
 controls get the same attributes from a `ctlAttrs(tag)` spread: the TAKE and
-FLASH buttons, the row headers' M/S buttons (`LayerRowHeader.tsx`), deck slots and the ■
-stop tiles. Map mode only sees elements that carry `data-control`.
+FLASH buttons, the row headers' ■ stop buttons (`LayerRowHeader.tsx`) and deck slots. Map mode only sees elements that carry `data-control`.
 
 **One ordering, used twice.** A positional index means the same thing on
 screen and in the resolver because both call the same function:
@@ -191,9 +190,9 @@ today.
 | | `deck.fade` (crossfade time, log) | continuous | `setCrossfade` |
 | | `deck.quantize` (BAR/NOW) | toggle | `setQuantize` |
 | Mixer (positional) | `mixer.<n>.opacity` | continuous | `setOpacity` |
-| | `mixer.<n>.mute` / `.solo` | toggle | `toggleMute` / `toggleSolo` |
+| | `mixer.<n>.stop` | trigger | `stopLayer` (mute/solo buttons are gone, 2026-11-07) |
 | | `mixer.<n>.select` | trigger | a new `selectLayer` action |
-| Selected layer | `selected.dial.<n>` (n-th dial in descriptor order; option dials → select), `selected.next` / `.prev`, `selected.mute` / `.solo` / `.opacity` | — | `pin` (Live) / `setSceneParam` (Design), as the dial does |
+| Selected layer | `selected.dial.<n>` (n-th dial in descriptor order; option dials → select), `selected.next` / `.prev`, `selected.stop` / `.opacity` | — | `pin` (Live) / `setSceneParam` (Design), as the dial does |
 | Looks | `look.<n>.cue`, `look.<n>.go` | trigger | `recallLook(name)`, `recallLook(name, true)` |
 | | `autopilot.toggle` | toggle | `autopilot.ts` |
 | Clips (positional) | `deck.row.<r>.slot.<s>` (play; play again = stop, like a click) | trigger | `clips.ts::playSlot` / `stopSlot` |

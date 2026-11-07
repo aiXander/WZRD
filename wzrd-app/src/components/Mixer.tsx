@@ -1,11 +1,10 @@
 // Mixer pieces the deck's row headers (`LayerRowHeader.tsx`), the feed pieces and the
-// dials share: a layer's silhouette, a group's, the M key and the `@wall` fader. (The
+// dials share: a layer's silhouette, a group's, and the feed pieces' M key. (The
 // separate Layers tab they came from merged into the deck's rows, show-room D4.)
 
 import type { PackInfo } from '../api/ipc';
 import { getMask, useMaskVersion } from '../state/masks';
 import { hueForIndex, regionsOf, type Layer } from '../state/scene';
-import { Fader } from '../ui/Fader';
 
 /** The layer's silhouette, each region in its own colour (as on the Clips rows). */
 export function RegionGlyph({
@@ -90,27 +89,3 @@ export function MuteButton({ on, title, onClick }: { on: boolean; title: string;
     </button>
   );
 }
-
-/** The `@wall` fader: 0 = light everywhere (off), 1 = light only where the wall
- *  returns it. Stone-coloured, not the layer's hue — it's about the wall, not the
- *  layer — and dimmed while off so it doesn't compete with opacity. */
-export function WallFader({ value, title, onChange }: { value: number; title: string; onChange: (v: number) => void }) {
-  return (
-    <Fader
-      value={value}
-      min={0}
-      max={1}
-      defaultValue={0}
-      onChange={onChange}
-      label="wall"
-      format={(v) => `${Math.round(v * 100)}%`}
-      color="hsl(36 16% 70%)"
-      size="xs"
-      className={value > 0.001 ? '' : 'opacity-60 hover:opacity-100'}
-      title={title}
-    />
-  );
-}
-
-export const WALL_TITLE =
-  'Wall only — 0: light everywhere, 100: only where the wall returns light (no sky, glass, dark slate). Double-click: off';

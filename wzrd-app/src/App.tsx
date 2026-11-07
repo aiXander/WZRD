@@ -36,6 +36,7 @@ import { loadLayout } from './ui/layoutStore';
 import { useShortcuts } from './state/shortcuts';
 import { HelpOverlay, Toasts, TopBar } from './components/TopBar';
 import { AppContextMenu } from './ui/AppContextMenu';
+import { ConfirmDialog } from './ui/ConfirmDialog';
 import { EngineDownBanner } from './components/ProjectMenu';
 import { SetupHost } from './components/setup/SetupWizard';
 import { Studio } from './routes/Studio';
@@ -216,6 +217,7 @@ export default function App() {
       <SetupHost />
       <Toasts />
       <AppContextMenu />
+      <ConfirmDialog />
     </div>
   );
 }

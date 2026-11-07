@@ -10,8 +10,8 @@
 // front to back; Twinkle without a depth map), Ripple (rings of cells from the region's
 // centre), Audio bars (columns as a spectrum meter across low → mid → high).
 // Every field is read once per pixel at the cell centre, so a cell is one flat LED.
-// Audio (`react`): a kick launches a ring of lit cells from region_centroid(); high onsets
-// sparkle random cells; Audio bars reads the bands.
+// Audio (`react`): high onsets sparkle random cells; Audio bars reads the bands. (No kick
+// ring: an expanding circle from the centre was removed on purpose; don't bring it back.)
 // Surface (f_param 15–17, the map trio): Mask / Reveal per cell by the map; Warp bends the
 // grid over the map's features; Tint shifts the palette by the map. In Surface source the
 // trio map is the source too (one read serves both).
@@ -209,18 +209,14 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         k = clamp(y, 0.0, 1.0);
     }
 
-    // Kick: a ring of lit cells leaving the centre; high onsets: random cells sparkle.
+    // High onsets: random cells sparkle.
     var hot = 0.0;
     if (react > 0.0) {
-        let d = length((cuv - centre_uv) * sq);
-        let front = (d - state.beat_phase * 0.7) / max(cs * 1.2, 1e-4);
-        let ring = exp(-front * front) * state.onset_low * react;
-        b = max(b, mix(b, 1.0, clamp(ring, 0.0, 1.0)));
         let epoch = floor(state.time * 8.0) % 4096.0;
         let hs = cell_hash(cell + vec2<f32>(epoch * 3.0, 0.0), salt + 31u);
         let spark = step(hs.x, 0.05 * clamp(state.onset_high, 0.0, 1.0) * react);
         b = max(b, spark);
-        hot = max(clamp(ring, 0.0, 1.0) * 0.5, spark);
+        hot = spark;
     }
 
     var tint = 0.0;

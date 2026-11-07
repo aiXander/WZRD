@@ -137,7 +137,6 @@ def main():
     if a.depth:
         r.set_depth(a.depth)
     r.surface_from_args(a.show, a.pack)
-    r.layer_wall = a.wall
     r.load(find(a.effect, a.root))
     if a.feedback and not r.has_memory:
         print(f"{a.effect}: --feedback does nothing: it defines no fn update(uv), so it has no memory",

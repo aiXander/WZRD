@@ -421,7 +421,7 @@ as above). All have `frame` Region / Canvas and the trio.
 | Effect | What it does | Audio dial | ms |
 |---|---|---|---|
 | `matrixRain` | Matrix rain (IMIMOT lsXSDn): 5×5 glyphs (mirrored kana, digits, Latin, kanji, binary) down a fixed grid, heads travel and glyphs never slide (crisp on a projector); 1–4 parallax layers, 4 directions, 5 palettes; `depth_layers` puts the front layer on near relief, `splash` makes trails linger on canny edges | `speed` (integrated, so a mid driver surges it) | 2.8 (max 5.9) |
-| `ledGrid` | LED matrix (IQ 4dBSRK, CC BY-NC-SA): rounded dots with bloom, cells under `threshold` black; `source` Twinkle / Surface (the map at each cell centre against its neighbourhood: the wall as an LED picture) / Depth / Ripple / Audio bars | `react` (kick ring of lit cells) | 1.0 (max 1.8) |
+| `ledGrid` | LED matrix (IQ 4dBSRK, CC BY-NC-SA): rounded dots with bloom, cells under `threshold` black; `source` Twinkle / Surface (the map at each cell centre against its neighbourhood: the wall as an LED picture) / Depth / Ripple / Audio bars | `react` (high-onset sparkles; Audio bars meter); no kick ring by design | 1.0 (max 1.8) |
 | `hexPipes` | hex Truchet pipes (dr2 ltVBDw via mojovideotech, CC BY-NC-SA) as neon tubes on black; arrow comets and dashed rails flow along them, ring swirl + drift; `depth_scale` grows hexes on near relief, `edge_glow` flares pipes on canny edges | `flow` (kick pulse runs through the pipes) | 1.4 (max 2.7) |
 | `blueprintScan` | kd-tree rectangles per region (glslsandbox 21290.5) in crisp lines; a scan front lights them in a staggered cascade: Diagonal / Radial / Depth sweep / Field sweep / Kick / Cell flicker; `edge_snap` brightens split lines on real edges | `gain` (kick ring) | 2.4 (max 5.8) |
 | `easedBars` | bars with one crest each sliding on any of 30 easings (Batty M3fyRs), staggered into a mirrored wave; layouts Columns / Rows / Rings / Spokes / Depth bands / Field bands (map contours: region outlines rippling inward), beat sync | `gain` (kick crest pulse) | 0.8 (max 2.1) |
@@ -597,9 +597,8 @@ Light model, cost table and tested code: skill `shader-craft`
     vs `surface-maps-off`, generators; `surface-maps-clips*`, neon + oilPaint on clips).
   - A map the show lacks reads 0: `Mask` and `Reveal` then go dark. That is the operator's
     cue to pick another map, not a bug.
-- **Don't gate light to the wall in an effect.** The operator's `@wall` fader does it
-  for every layer after `effect()`; call `wall_weight(uv)` only to move light onto the
-  stone.
+- **Don't gate light to the wall in an effect.** The wall already returns light only
+  where it can; call `wall_weight(uv)` only to move light onto the stone.
 - **`"default": "surface"` on the `image` input** reads the pack's lit crop (else its
   dark surface) over the whole canvas with nothing in the scene; a scene `image` param
   overrides it. Such an input isn't a clip slot: deck clips get their own layer

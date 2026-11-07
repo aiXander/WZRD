@@ -240,7 +240,7 @@ def crowd_server(tools: MakerTools) -> FastMCP:
     @mcp.tool
     async def crowd_preview(at: list[float] | None = None):  # text alone, or text + images: so no return type
         """Render the draft on the wall photo at these moments (seconds), and report errors and GPU cost. One call
-        renders every moment asked for, so ask for several at once."""
+        renders every moment asked for (at most 6), so ask for several at once."""
         reply, stills = await tools.preview(_idea(), at)
         return [json.dumps(reply), *(Image(path=path) for path in stills)] if stills else reply
 

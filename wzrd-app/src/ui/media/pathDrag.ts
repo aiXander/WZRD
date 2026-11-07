@@ -16,6 +16,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { mediaUrl } from '../../api/hub';
+import { swallowNextClick } from '../trackPointer';
 
 type Point = { x: number; y: number };
 
@@ -173,10 +174,7 @@ export function startPathDrag(e: React.PointerEvent, payload: () => Payload) {
     const at = last;
     end();
     if (!d) return;
-    // The click a drag ends with must not select / open anything.
-    const swallow = (ev: MouseEvent) => ev.stopPropagation();
-    window.addEventListener('click', swallow, { capture: true, once: true });
-    setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+    swallowNextClick();
     if (t) {
       const took = t.accept(d.paths);
       if (took.length) t.onDrop(took, at);

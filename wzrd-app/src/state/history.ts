@@ -20,7 +20,8 @@
 
 import { useSyncExternalStore } from 'react';
 import { effectLabel } from './effectLibrary';
-import { layerTitle, parseScene, prettify, type Layer, type Scene } from './scene';
+import { layerName } from './decks';
+import { parseScene, prettify, type Layer, type Scene } from './scene';
 import { commitSceneNow, observeCommits } from './sceneCommit';
 import { useStore } from './store';
 
@@ -42,8 +43,6 @@ export type HistoryEntry = {
   at: number;
   /** A layer to select after undo/redo (the one that came back). */
   focus?: string;
-  /** Layer renames in this step: undo / redo move their deck rows back / again. */
-  renames?: { from: string; to: string }[];
 };
 
 const MAX_ENTRIES = 40;
@@ -69,20 +68,6 @@ let openEntry: HistoryEntry | null = null;
 let pinWriter: ((layer: string, param: string, value: number | null) => void) | null = null;
 export function setPinWriter(fn: (layer: string, param: string, value: number | null) => void) {
   pinWriter = fn;
-}
-
-/** How undo moves a renamed layer's deck rows (`decks.ts::followLayer`); `actions.ts`
- *  registers it, like the pin writer. */
-let renameFollower: ((from: string, to: string) => void) | null = null;
-export function setRenameFollower(fn: (from: string, to: string) => void) {
-  renameFollower = fn;
-}
-
-/** A layer was renamed by the edit this task is recording (`actions.ts::renameLayer`):
- *  the scene snapshot brings the old id back on undo, this brings its deck rows. */
-export function recordRename(from: string, to: string) {
-  const e = open('you');
-  if (e) (e.renames ??= []).push({ from, to });
 }
 
 type Snap = { past: HistoryEntry[]; future: HistoryEntry[] };
@@ -227,11 +212,6 @@ async function apply(entries: HistoryEntry[], dir: 'before' | 'after') {
     restoring = false;
   }
   if (text != null) baseline = text;
-  for (const e of entries) {
-    const renames = e.renames ?? [];
-    if (dir === 'before') for (const r of [...renames].reverse()) renameFollower?.(r.to, r.from);
-    else for (const r of renames) renameFollower?.(r.from, r.to);
-  }
   await applied;
   const st = useStore.getState();
   const ids = new Set((parseScene(st.sceneJson)?.layers ?? []).map((b) => b.id));
@@ -305,10 +285,7 @@ export function jumpTo(id: number) {
 
 function pinLabel(pins: Map<string, PinChange>): string {
   const all = [...pins.values()];
-  const title = (layer: string) => {
-    const l = (parseScene(useStore.getState().sceneJson)?.layers ?? []).find((b) => b.id === layer);
-    return l ? layerTitle(l, useStore.getState().pack) : prettify(layer);
-  };
+  const title = (layer: string) => layerName(layer);
   if (all.every((c) => c.param === '@solo')) {
     const on = all.find((c) => c.after != null);
     return on ? `Soloed ${title(on.layer)}` : `Unsoloed ${title(all[0].layer)}`;
@@ -318,7 +295,6 @@ function pinLabel(pins: Map<string, PinChange>): string {
   const t = title(c.layer);
   if (c.param === '@mute') return c.after != null ? `Muted ${t}` : `Unmuted ${t}`;
   if (c.param === '@opacity') return `${t}: opacity → ${Math.round((c.after ?? 1) * 100)}%`;
-  if (c.param === '@wall') return c.after == null ? `${t}: wall off` : `${t}: wall → ${Math.round(c.after * 100)}%`;
   return `${t}: ${prettify(c.param)} ${c.after == null ? 'released' : `→ ${Number(c.after.toFixed(3))}`}`;
 }
 
@@ -331,8 +307,7 @@ function describe(beforeText: string, afterText: string): Described {
   const a = parseScene(beforeText) as Scene | null;
   const b = parseScene(afterText) as Scene | null;
   if (!a || !b) return { label: 'Edited scene.json', key: 'code' };
-  const pack = useStore.getState().pack;
-  const name = (l: Layer) => `${layerTitle(l, pack)} · ${effectLabel(l.effect)}`;
+  const name = (l: Layer) => `${layerName(l.id)} · ${effectLabel(l.effect)}`;
   const la = a.layers ?? [];
   const lb = b.layers ?? [];
   const ma = new Map(la.map((l) => [l.id, l]));
@@ -381,7 +356,7 @@ function describeLayerEdit(a: Layer, b: Layer, name: (l: Layer) => string): Desc
     return { label: `${who}: ${ps.length} dials`, key: `params:${b.id}`, focus: b.id };
   }
   if (keys.length === 1 && keys[0] === 'effect')
-    return { label: `${layerTitle(b, useStore.getState().pack)}: effect → ${effectLabel(b.effect)}`, key: 'other', focus: b.id };
+    return { label: `${layerName(b.id)}: effect → ${effectLabel(b.effect)}`, key: 'other', focus: b.id };
   if (keys.length === 1 && keys[0] === 'select') return { label: `${who}: retargeted`, key: 'other', focus: b.id };
   if (keys.length === 1 && keys[0] === 'stages') return { label: `${who}: stages`, key: `stages:${b.id}`, focus: b.id };
   return { label: `Edited ${who}`, key: `layer:${b.id}:${keys.join(',')}`, focus: b.id };

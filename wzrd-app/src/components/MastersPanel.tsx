@@ -4,7 +4,7 @@
 // top of the Show room's side column (show-room D7), folding to a title bar.
 // Blackout / flash / freeze have no buttons, only their keys (B, hold F, Z).
 
-import { setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';
+import { BRIGHTNESS_MAX, setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';
 import { useStore, type Masters } from '../state/store';
 import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
 import { MasterFader } from '../ui/MasterFader';
@@ -24,11 +24,11 @@ const MASTERS: Def[] = [
   {
     key: 'brightness',
     label: 'Master',
-    max: 2,
+    max: BRIGHTNESS_MAX,
     def: 1,
     color: 'rgb(var(--fg))',
     fmt: pct,
-    title: 'Overall light output (0–200%). Double-click: 100%. B = blackout.',
+    title: 'Overall light output (0–150%). Double-click: 100%. B = blackout, hold F = flash.',
   },
   {
     key: 'saturation',
@@ -78,16 +78,16 @@ export function MastersPanel() {
         {MASTERS.map((d) => (
           <MasterFader
             key={d.key}
-            reserveMode
             label={d.label}
-            value={m?.[d.key] ?? d.def}
+            // A value stored above the range (an older show's 200% master) reads as the top.
+            value={Math.min(m?.[d.key] ?? d.def, d.max)}
             min={0}
             max={d.max}
             defaultValue={d.def}
             color={d.color}
             format={d.fmt}
             title={d.title}
-            onChange={(v) => setMaster(d.key, v)}
+            onChange={(v) => setMaster(d.key, Math.min(v, d.max))}
           />
         ))}
         <MasterFader
@@ -104,11 +104,10 @@ export function MastersPanel() {
             value: clipFadeMode,
             options: CLIP_FADE_MODES,
             onChange: setClipFadeMode,
-            title: 'How the clip fade looks',
+            title: 'Clip fade look',
           }}
         />
         <MasterFader
-          reserveMode
           label="Wall"
           value={wallCorrection}
           min={0}

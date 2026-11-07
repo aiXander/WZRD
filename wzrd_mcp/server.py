@@ -225,10 +225,12 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("See how light will really look on the wall (materials, colour shifts, what gets lost); "
      "simulate_projection only to write the simulated file or try and save calibration dials", (),
      ("view_media", "simulate_projection", "subtract_background")),
-    ("Abstract looping textures, VJ loops, region fills, style recipes, growth that blooms across the wall", ("textureflow",),
+    ("Abstract looping textures, VJ loops, region fills, style recipes, growth that blooms across the wall "
+     "(style images give colour and texture only: never for showing someone's picture or character)", ("textureflow",),
      ("texture_flow", "growth_mask", "list_recipes", "save_recipe")),
-    ("A character (from a photo or a description) that walks the wall: hides behind nearer parts, "
-     "climbs edges and arches", ("character-walk",), ("nano_banana", "walk_character", "view_media")),
+    ("A character (from a photo, a drawing someone sent, or a description) that walks the wall: hides behind "
+     "nearer parts, climbs edges and arches; the same figure all the way, free after one sprite sheet",
+     ("character-walk",), ("nano_banana", "walk_character", "view_media")),
     ("Check a clip and make it engine-playable", (), ("view_media", "check_frames", "make_playable")),
     ("Hand the operator what you made, live while they play (mid-set: deliver to a deck, never a design "
      "layer): clips, generators and still-running render jobs into a deck (the one they named, else your own "

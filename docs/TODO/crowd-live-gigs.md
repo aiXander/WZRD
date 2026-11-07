@@ -17,7 +17,7 @@
 3. ~~Publish the gig~~ **done 2026-11-04:** `gig push` ran, title "GLITCH the Chateau", open 4 Nov 18:00 → 8 Nov 09:00 for testing (tighten to show hours later), `show: follow` (the show open in the app; a switch re-sends the wall and regions to phones on its own). The gig's state is a separate switch: **Open** in the Console, or phones can't send. The phone page got the GLITCH restyle the same day; audience-facing copy calls the agent "WZRD".
 4. **The real surface.** The regions have real labels, but `photo_lit` and `photo_ambient` are still the same daytime photo; the wizard wants a lit one with the projector on white. Decide there whether seven regions are enough: there's no "left tower" to name (see "The first surface"). A redone pack reaches Makers and phones on the next sync by itself (`show: follow`). The labels are now public: a tap on the phone's wall shows and copies them, so `facade_bright` and `facade_dark` need names people would say.
 5. **A real story, Xander's go-ahead (it spends money and Max).** One Pika piece end to end. Never exercised for real: `crowd_wait` on a real job, `make_playable` with `wait=false`, a Pika clip through the Gate's `loop_seam` check, a real usage-limit stream.
-6. **Tuning, on the wall.** `crowd/agent/hand-phase.md`: 5 ideas written by other people, `maker.md` counts as tuned when at least 3 are good enough unedited. Fill `brief.md`: theme, music, voice, every `[confirm]`. Record numbers under "Measurements", then set `makers`, `horizon`, turn length and `model` from them.
+6. **Tuning, on the wall.** `crowd/agent/hand-phase.md`: 5 ideas written by other people, `maker.md` counts as tuned when at least 3 are good enough unedited. `brief.md` is filled (2026-11-07: Room Service, GLITCH's last night, light context only, the idea leads); still open: every `[confirm]` on the wall, and the music once known. Record numbers under "Measurements", then set `makers`, `horizon`, turn length and `model` from them.
 7. **On-screen and on-site checks.**
    - `docs/TODO/afk-test-session.md` blocks B14 (per-layer controls through the real shell) and B15 (a feed and the QR on the real output window). Nothing has run on a real window or projector.
    - The Console on the real screen, in the dark.
@@ -67,7 +67,7 @@ reactivity. **A piece is a scene fragment, not a video.**
 | Safety | Not in v1: no curator, and raw inputs are public immediately. Comes back before any open public gig (below). |
 | The feed | Build the engine primitive in v1, no TAKE-based shortcut. |
 | Quality | Full quality always; no drafts, no quality tiers. |
-| Tools | The Maker picks per story, prompt and theme; no form is the default. Shaders are nice but limited, and the truly impressive animations will likely need a video model: Nano Banana keyframes + Kling start→end frames today, possibly MiniMax H3 too (see "Open decisions"). TextureFlow only where inputs are abstract (shapes, logos as control inputs). |
+| Tools | The Maker picks per story, prompt and theme; no form is the default. Shaders are nice but limited, and the truly impressive animations will likely need a video model: Nano Banana keyframes + Kling start→end frames today, possibly MiniMax H3 too (see "Open decisions"). TextureFlow only for abstract vibes (it keeps a picture's colours and textures, never its content). A character that only needs to roam the building is a character walk (`walk_character`, in the gig's tools since 2026-11-07), not a chain of Pika clips. |
 | The output | Multiple regions, clips and shaders composed into one scene that goes on the wall together. |
 | Ideas per person | More than one allowed. Keen people must not block others; newcomers get priority. |
 | Region names | Shown in the web UI so people can refer to them. Tap-to-place is optional. The agent must have the same names. |
@@ -136,7 +136,7 @@ existing perf baselines pass without an update. Feed costs get their own new sce
 - **A silent audio input** fails preflight, but Makers still get `AUDIO: live`, because only freshness is watched.
 - **`crowd simulate` doesn't load `gig.yaml`,** so a real gig file's parse bug can't show there (one already did: YAML reads `on:` as `True`). Rehearsal must run the real file.
 - **A reader aimed by hand at a region or group** becomes a clip layer on a deck click. The Console's `all` reader is immune.
-- **Makers now load the shared skills** instead of inlining recipes (`maker.md` 1,400 words, plus 3,000-4,000 of skills per form). Not yet run with a real Maker: check on the first one that it loads them and doesn't burn turns on denied calls.
+- **Makers load the shared skills** instead of inlining recipes. The Nov 4 runs showed what that costs: a shader Maker loaded `shader-craft` + `live-engine` twice (~10k tokens), and denied calls to `set_params` and short tool names. `maker.md` now says each skill once, lists `set_params`, `add_to_deck`, `report_feedback` as not theirs, and the preview's 6-moment cap. Check on the next real runs that these stopped.
 - **The `fallow` complexity gate flags `FeedPieces.tsx`** (`FeedLayerRow`, one arrow function), with no unit tests behind it. Other findings in that audit predate it.
 
 ## The first surface

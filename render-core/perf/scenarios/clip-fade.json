@@ -1,5 +1,5 @@
 {
-  "description": "Two legs at 60 Hz (paced): every 2 s the whole clip set changes on design, each of the 7 layers fading for 1 s in luma mode, the costliest. Two decoders and two texture taps per layer at the peak: the worst a clip click can do.",
+  "description": "Two legs at 60 Hz (paced): every 2 s the whole clip set changes on the wall (live.load: the draft cuts, only the wall fades), each of the 7 layers fading for 1 s in luma mode, the costliest. Two decoders and two texture taps per layer at the peak: the worst a clip click can do.",
   "scene": "../scenes/clips7.scene.json",
   "warmup_frames": 60,
   "frames": 480,
@@ -18,7 +18,7 @@
       "at_frame": 30,
       "every_frames": 120,
       "count": 4,
-      "method": "scene.load",
+      "method": "live.load",
       "params": {
         "json": {
           "$alt": [

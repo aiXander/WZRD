@@ -273,7 +273,7 @@ not "fix" it to alpha blending.
 | `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames, overhead-calibrated full-res p95 prediction, pessimistic driver values), three-band verdict + JPEG thumbnail. |
 | `memory.rs` | A layer's memory (§2.4 "Memory"): the `Rgba16Float` ping-pong pair (`texture_pair` / `clear_pair`), and the rect math (layer box → texture at a scale, region box → update scissor); also a layer's slots (`Slots`, §2.4 "Slots"). `color_pass` is the crate's one-target stored render-pass helper. Who owns, carries and clears them is `PassPlan`'s. |
 | `prepare.rs` | Bakes (§2.4 "Bakes"): the engine-wide cache of `fn prepare` results (`Bakes`, weak refs keyed by `BakeKey`), one GPU-timed tile per frame, the mip chain, and the purity check on naga's call graph (`impurities`). |
-| `compositor/mod.rs` | `PassPlan`, scene → ordered layer passes: the types, per-frame `tick` (driver eval → uniforms, §5.2 pick re-rolls), `PlanUniforms` (the one uniform buffer and the only stage/canvas/atlas bind-group branch), the layer flags (`@opacity`/`@mute`/`@solo`/`@wall`), `driver_rows()`, and the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
+| `compositor/mod.rs` | `PassPlan`, scene → ordered layer passes: the types, per-frame `tick` (driver eval → uniforms, §5.2 pick re-rolls), `PlanUniforms` (the one uniform buffer and the only stage/canvas/atlas bind-group branch), the layer flags (`@opacity`/`@mute`/`@solo`/`@bypass`, plus `RETIRED_LAYER_PINS`), `driver_rows()`, and the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
 | `compositor/build.rs` | Scene → passes, `ensure_pipeline`. |
 | `compositor/images.rs` | C5 image inputs (`layer_image`), playheads, uploads, `clip.energy` follows, `clip_transport`, `drawn_feeds`. |
 | `compositor/fades.rs` | Clip fades, retiring layers, the feed swap (`take_over`). |
@@ -543,8 +543,7 @@ runs:
 
 - **`@bypass`: one effect out of a chain, no rebuild.** A reserved override (> 0.5 = on)
   on a stage's id, or the layer's for its own effect. `fs_main` then returns
-  `sample_image(uv) * mask` instead of calling `effect()` (a uniform branch, `LayerParams.bypass`
-  in a lane of the old `@wall` padding), so the pass hands on what it reads: the stage
+  `sample_image(uv) * mask` instead of calling `effect()` (a uniform branch on `LayerParams.bypass`), so the pass hands on what it reads: the stage
   before it, or the layer's clip. Rejected: rebinding the reader to the stage before
   (a bind group per bypass state). The bypassed pass still runs (a copy, ~free), so its
   output texture never goes stale; its memory and slots wait like a mute. Like every pin
@@ -662,7 +661,7 @@ Rules an edit must keep:
 | `scene.getState {leg?}` | inline | Last-good scene JSON. §5.6: `leg: "design"` (default — reads follow design) \| `"live"`. Reply carries `{epoch, rev}` so read-modify-write callers can CAS, plus `scene_dir` (what clip paths resolve against — the MCP lists `<scene_dir>/generated/*.mov` from it). |
 | `scene.load {json, base_rev?}` | queued | Parse + plan rebuild **on the design leg** (§2.6); new pipelines are probe-gated, so the reply can carry a `probe` report. `base_rev` (§2.7): rejected with "design moved to rev N … re-read and retry" when the design rev moved since the caller's read. On error the previous design plan keeps rendering; live is never touched. A clip that fails to open doesn't fail the load: the reply adds `warnings` (§2.1). Headless single-leg: applies to live as before. |
 | `scene.reload` | queued | Re-read from disk (same design-leg routing). |
-| `live.load {json}` | queued | A wall edit (a fired clip, any edit aimed at the wall): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink, a changed one fades over the clip-fade master); the wall's tempo is kept. Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every wall edit onto the draft. Two-leg only. No MCP verb. |
+| `live.load {json}` | queued | A wall edit (a fired clip, any edit aimed at the wall): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink), but a changed one fades over the clip-fade master where design cuts; the wall's tempo is kept. Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every wall edit onto the draft. Two-leg only. No MCP verb. |
 | `live.setParam {layer, param, value}` | queued | The modulation editor aimed at the wall: swap one scalar (a number or driver object) on the live plan in place (`PassPlan::set_scalar`), and in the live scene JSON so `scene.getState` and `pull` see it. No rebuild, so clips and frame time don't notice; the uniform slot is the same whatever drives it. Two-leg only. No MCP verb: the agent never touches live. |
 | `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the §5.4 crossfade-time master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Sends design as it stood at the first press (§2.6: later design edits stay on design). Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
 | `pull` | queued | §2.6 — hard-copy live's scene back into design. Rejected mid-ramp; cancels a pending promote + any in-flight probe apply. |
@@ -685,7 +684,7 @@ Rules an edit must keep:
 | `perf.setTrigger {ms}` | inline | §2.9 — spike-capture threshold in ms of frame interval, (0, 10000]; default 2× budget = 33.3. Runtime-only. Returns `{ok, trigger_ms}`. |
 | `param.set {name, value, leg?}` | **inline** | Writes the target leg's `SliderBank` (§2.6 — `leg` default `"design"`; the UI passes the room's leg); bound `ui.slider` params update next frame. **No rebuild, no disk write — this is the live knob path.** |
 | `param.set {layer, param, value, leg?}` | **inline** | §5.5 override form — pins any *scalar* param on a layer (const or driver output alike) in the target leg's override table; `value: null` clears. Same zero-rebuild property; survives plan rebuilds as long as a scalar param with that name exists (the carry-forward rule). |
-| `param.set {feed, layer, param, value}` | **inline** | §2.11. One layer inside the piece playing on a feed: a scalar (a stage's too, by its id), or `@opacity` / `@mute` / `@wall` on a layer (`@bypass` on a layer or stage). `value: null` clears. No leg, no sidecar. An unknown feed, layer or dial, or a feed with nothing playing, is an error. |
+| `param.set {feed, layer, param, value}` | **inline** | §2.11. One layer inside the piece playing on a feed: a scalar (a stage's too, by its id), or `@opacity` / `@mute` on a layer (`@bypass` on a layer or stage). `value: null` clears. A retired pin (`@wall`) is accepted and ignored. No leg, no sidecar. An unknown feed, layer or dial, or a feed with nothing playing, is an error. |
 | `param.list {leg?}` | inline | `{ sliders, overrides, leg }` — the target leg's knob values + override table (design default). |
 | `layer.clearMemory {layer, leg?}` | queued | §2.4 "Memory": the layer's memory (and its stages') on one leg (`leg` omitted = live) goes to 0 the next frame it draws, `feedback_age()` restarts. Runtime only: no scene write, no rev. Errors when the layer keeps no memory there. The app's Clear button (operator-ui.md). No MCP verb. |
 | `clip.transport {layer, leg?, pause?, seek?}` | queued | Pause / resume / seek the clip one layer plays on one leg (`leg` omitted = live), then report `{position_s, duration_s, fps, frames, rate, paused, in, out, bounce}`; no `pause`/`seek` = just read (the panel polls it at ~12 Hz while showing a clip). `pause` applies before `seek` (clip seconds, clamped into the trim). Runtime only, never in scene.json: `LayerImage::paused` freezes the raw playhead, and a rebuild or TAKE carries it with the position; binding another file drops it. A seek sets `LayerImage::seeking`, which keeps the old frame bound until the decoder lands, so a scrub never blinks the clip transparent. Errors when the layer plays no clip there (a still, a feed, missing). |
@@ -729,26 +728,31 @@ User code implements `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>`
 (premultiplied RGBA, additive) with access to `state.*` (time, bar/beat
 phase, bpm, audio bands/onsets, resolution), `f_param(N)` / `c_param(N)`
 (32 scalar + 4 colour slots), and `sample_mask(uv)`. `fs_main` returns
-`_layer_fade(effect(uv, mask)) × layer.opacity`, then, only when `layer.wall` > 0,
-× `mix(1, wall_weight(uv), layer.wall)` (the operator's fader and `@wall`
-override, §2.5): user code never honours either. **The `@wall` branch is uniform
-and load-bearing:** at 0 no surface tap runs and every shader's output is
-bit-identical to a layer without the override; a bare `mix` would add ~8 taps to
-every pixel of every layer. Stages never get it (a chain gates once, at the
-layer's own effect). `wall_weight` is a soft material gate (coverage ×
-smoothstep on the albedo's luma at one mip level), not albedo itself, because the
-wall already multiplies the light by its albedo. Its constants (`_WALL_*` in the
-prelude) were tuned once on two real shows and are never per effect; retune them
-with stills from `scripts/fx_still.py … --show projects/<show> --wall 1`.
+`_layer_fade(effect(uv, mask)) × layer.opacity` (the operator's fader, §2.5): user
+code never honours it. **There is no per-layer wall gate:** a per-layer `@wall` pin
+(× `mix(1, wall_weight(uv), wall)` after `effect()`) was built and removed, because
+the wall already returns light only where it can; an old `@wall` in a sidecar or a
+feed write is dropped silently (`compositor::RETIRED_LAYER_PINS`, pinned by
+`session::tests::retired_pins_load_and_drop` and the feeds knob test). The Wall
+correction master (`wall-model.md`) is a different feature.
+`wall_weight(uv)` stays a prelude helper for effects that *move* light onto the
+stone: a soft material gate (coverage × smoothstep on the albedo's luma at one mip
+level), not albedo itself, because the wall already multiplies the light by its
+albedo. Its constants (`_WALL_*`) were tuned once on two real shows and are never per
+effect; `_WALL_BLUR` is also the correction photo's blur (`wall_model::CORRECTION_BLUR`).
 **Integrated dials:** a float input with `"integrate": true` or `{"clock":
 "seconds" | "bars", "wrap": p}` also gets `i_param(N)` = ∫ value · d(clock),
 accumulated in f64 per layer and dial on the CPU (`compositor::Integrator`)
 from the final per-frame value (drivers + pins), every tick whether drawn or not,
-sent modulo `wrap` (`LayerParams.params_i`). The first tick starts it at the
-closed form value × clock, so offscreen paths (`--still`, `--bench`, `fx_still`)
-and a shader switched over from `time × speed` agree; a rebuild
-(`Carry::Replace`) and the other leg (`Carry::Mirror`: pull, the rebuild after
-TAKE) carry it; promote hands live the plan itself. `bars` = transport beats ÷ 4,
+sent modulo `wrap` (`LayerParams.params_i`). A rebuild (`Carry::Replace`) and
+the other leg (`Carry::Mirror`: pull, the rebuild after TAKE) carry it for the
+same layer + effect + dial; promote hands live the plan itself. Anything else
+starts over: **at 0 in a running show** (a layer or generator stage that arrives,
+or a change of effect on a layer), so firing a cycle-based generator (`snowfall`)
+plays it from the top of its cycle, not mid-cycle; at the closed form value × clock
+in a cold build (`Carry::Fresh`: boot, `--still`, `--bench`, `fx_still`), so
+offscreen renders keep their moments. Pinned by
+`integrated_dial_starts_over_on_a_new_layer_or_effect`. `bars` = transport beats ÷ 4,
 so `set_bpm` keeps it continuous and a downbeat resync moves it like
 `bar_phase`. `i_param(<literal>)` on a dial without `integrate` is a load error
 naming the dial (`effects.rs::check_i_params`). Pinned by
@@ -797,7 +801,7 @@ to a body defining `update`, so `EffectPipeline` holds `draw` + optional `update
 - **Runs only when it matters (K8, K10):** the layer draws (muted, faded to 0, picked out,
   an unrendered leg: nothing runs, memory waits), and `dt` > 0 (paused = frozen, byte for
   byte: `memory_persists_and_holds_still_when_paused`). Operator dials (opacity, mute,
-  `@wall`, fades, masters) never reach it (`faders_and_mute_leave_memory_waiting`). A
+  bypass, fades, masters) never reach it (`faders_and_mute_leave_memory_waiting`). A
   retiring layer keeps updating while it fades.
 - **Clears and carries (K9):** a same-leg rebuild (`Carry::Replace`) hands the pair on when
   layer id + effect **name** + box + canvas match, so dials, clips and hot-reloads keep it;
@@ -1000,8 +1004,10 @@ touching it:
   `image_meta` (bound flag, encoding, 1/box width, 1/box height — the
   reciprocals spare each `sample_image` tap a divide); the layout is pinned by
   `layer_params_layout_matches_wgsl`.
-- **Clip fades:** what a clip click changes in the scene fades over the
-  `clipFade` master (`drivers::ClipFade`, in `session.json`), set up by
+- **Clip fades:** what a clip click changes **on the wall** (`live.load`, and the
+  single-leg headless path) fades over the `clipFade` master; on the design leg it
+  cuts (the draft is the operator's PREVIEW, `design_apply.rs`), so the master is
+  the wall's (`drivers::ClipFade`, in `session.json`). Set up by
   `PassPlan::begin_clip_fades`, which `Core` calls after a `Carry::Replace`
   build. Three cases, because a shader clip is not an image but its own
   `gen_<id>` layer that enters or leaves the scene:
@@ -1223,10 +1229,10 @@ and every scene played from that directory shares the physical setup):
   draw. Riding the override table makes them per leg, zero-rebuild,
   sidecar-persisted and promote/pull-copied with no new RPC. The `@` prefix
   can't collide with a WGSL input name. This is the runtime half of roadmap
-  §5.7 (scene.json has no per-layer mixer block yet). **`@wall`** (0–1,
-  default 0, `layer_wall`) rides the same table into `LayerParams.wall` and
-  confines the layer's light to where the wall returns it (§2.4); feeds accept
-  it beside `@opacity` / `@mute`.
+  §5.7 (scene.json has no per-layer mixer block yet). A pin the engine retires
+  goes in `compositor::RETIRED_LAYER_PINS` (today `@wall`, §2.4): `session::load`
+  drops it and a feed's `param.set` accepts and ignores it, so old sidecars and
+  clients never error (rule 11).
 - The eventual "show file" (playlist + scenes + session) composes these;
   don't build the umbrella before the §5.6 auto-pilot playlist exists.
 

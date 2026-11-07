@@ -22,9 +22,10 @@ import { restartEngine } from '../state/actions';
 
 // The tab bar holds the rooms you live in. Align (once per load-in) and
 // Debug sit one click down in the ⚙ menu, with the panel-layout lock.
+// The Show room has no tab of its own: its CUE | LIVE toggle (`AimTabs`) enters it
+// and sets the aim, and follows the aim when a clip click moves it.
 const ROUTES: { id: Route; label: string; key: string; hint: string }[] = [
   { id: 'studio', label: 'Studio', key: '⌘0', hint: 'Make, browse and label content' },
-  { id: 'show', label: 'Show', key: '⌘1', hint: 'Play the show: a tile’s top fires it on the wall, its bottom strip (or ⌥-click) cues it for TAKE' },
 ];
 const MENU_ROUTES: { id: Route; label: string; key: string; hint: string }[] = [
   { id: 'align', label: 'Align', key: '⌘3', hint: 'Land the light on the surface — once per load-in' },
@@ -60,15 +61,15 @@ export function TopBar() {
               (route !== r.id ? 'text-fg3 hover:text-fg' : 'bg-raised text-fg shadow-inset')
             }
           >
-            {r.id === 'show' && <span className={'w-1.5 h-1.5 rounded-full ' + (route === 'show' ? 'bg-live' : 'bg-live/70')} />}
             {r.label}
           </button>
         ))}
+        <AimTabs />
         {/* A menu room shows as a tab while you're in it, so you can see where you are. */}
         {MENU_ROUTES.filter((r) => r.id === route).map((r) => (
           <span
             key={r.id}
-            title={`${r.hint} (${r.key}) — leave via Studio / Show`}
+            title={`${r.hint} (${r.key}) — leave via Studio / Cue / Live`}
             className="h-7 px-2.5 xl:px-3 rounded-md text-[12px] font-medium whitespace-nowrap bg-raised text-fg shadow-inset flex items-center"
           >
             {r.label}
@@ -121,6 +122,43 @@ export function TopBar() {
         ?
       </button>
     </header>
+  );
+}
+
+/** The Show room's CUE | LIVE toggle: where your hands and the stage are. A clip
+ *  click moves it (a tile's bottom strip cues, its top fires); clicking it flips the
+ *  view and the controls without touching the wall (`setAim`) and enters the Show
+ *  room from anywhere. Outside it neither half is lit. */
+function AimTabs() {
+  const route = useStore((s) => s.route);
+  const aim = useStore((s) => s.aim);
+  const go = (a: 'cue' | 'wall') => {
+    const st = useStore.getState();
+    st.setAim(a);
+    if (st.route !== 'show') st.setRoute('show');
+  };
+  const tab = (a: 'cue' | 'wall', label: string, title: string) => {
+    const on = route === 'show' && aim === a;
+    return (
+      <button
+        onClick={() => go(a)}
+        title={title}
+        aria-pressed={on}
+        className={
+          'h-7 w-[60px] flex items-center justify-center gap-1.5 rounded-md text-[11px] font-bold tracking-[0.1em] whitespace-nowrap transition-colors ' +
+          (on ? (a === 'wall' ? 'bg-live text-white' : 'bg-design text-black') : 'text-fg3 hover:text-fg')
+        }
+      >
+        {!on && <span className={'w-1.5 h-1.5 rounded-full ' + (a === 'wall' ? 'bg-live/70' : 'bg-design/70')} />}
+        {label}
+      </button>
+    );
+  };
+  return (
+    <>
+      {tab('cue', 'CUE', 'CUE: see and edit the draft (the wall + your cues) on the stage. TAKE sends it. The wall doesn’t change (⌘1: the Show room)')}
+      {tab('wall', 'LIVE', 'LIVE: see and edit what the wall plays now. Edits here reach the crowd at once (⌘1: the Show room)')}
+    </>
   );
 }
 
@@ -408,7 +446,7 @@ export function HelpOverlay() {
     ['↑ ↓', 'Previous / next row (aims its layer)'],
     ['1 – 9', 'Fire slot N of the row'],
     ['⌥1 – ⌥9', 'Cue slot N of the row'],
-    ['M / S', 'Mute / solo the aimed layer, on its leg'],
+    ['M', 'Stop the aimed row on its leg (■: fades out over the CLIP master)'],
     ['[ ]', 'Aimed layer opacity down / up'],
     ['Esc', 'Close help · drop the deck selection · let the stage follow again · deselect'],
     ['⌘0 ⌘1', 'Studio · Show'],

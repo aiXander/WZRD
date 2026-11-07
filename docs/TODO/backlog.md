@@ -91,7 +91,7 @@ bakes; contracts in [render-engine.md](../reference/render-engine.md) §2.4) lef
   `layer.layer_box`, an internal uniform field (skill `shader-craft` shows the idiom).
 - **Not yet run for real:** an `upsert_effect` of a memory effect through the hub (the
   film path was tested against a fake render-core and `--still` by hand).
-- **On a real wall, at the next venue:** `@wall`'s thresholds (tuned on photos);
+- **On a real wall, at the next venue:** `wall_weight`'s thresholds (tuned on photos);
   `inkBleed`'s grain-following (subtle on photos); `reactionDiffusion`, `orbiters`,
   `stoneCells`.
 

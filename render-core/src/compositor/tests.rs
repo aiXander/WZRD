@@ -1705,13 +1705,50 @@ fn integrated_dial_rides_smoothly_and_carries() {
     assert_eq!(read(&c).1, 6.0);
 }
 
+/// D1: in a running show (a plan to follow), a layer that arrives — a fired generator —
+/// starts its integral at 0, from the top of its cycle, and so does a change of effect
+/// on the same layer; the same effect on the same layer carries on.
+#[test]
+fn integrated_dial_starts_over_on_a_new_layer_or_effect() {
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(64, 32, None, &test_pack(), false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let pack = test_pack();
+    let registry = EffectRegistry::new(None);
+    let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+    let ctx = |t: f32| FrameContext { elapsed_sec: t, bpm: 120.0, beat_offset: 0.0, audio: &audio, sliders: &sliders, audio_listen: 1.0 };
+    let scene = |layers: serde_json::Value| {
+        SceneFile::parse(&serde_json::json!({ "version": 1, "pack": "pack", "layers": layers }).to_string()).unwrap()
+    };
+    let layer = |fx: &str| {
+        serde_json::json!({ "id": "w", "select": { "region": "a" }, "params": { "speed": 2.0 }, "effect": {
+            "inline": true, "name": fx,
+            "wgsl": "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(fract(i_param(0u)) * mask); }",
+            "inputs": [{ "name": "speed", "type": "float", "default": 1.0, "integrate": true }] } })
+    };
+    let read = |plan: &PassPlan| plan.uniforms.params(plan.layer_passes[0].slot).params_i[0][0];
+    let empty = PassPlan::build(&mut gpu, &pack, &scene(serde_json::json!([])), &registry, Path::new("/"), Carry::Fresh).unwrap();
+    let mut a = PassPlan::build(&mut gpu, &pack, &scene(serde_json::json!([layer("fx_a")])), &registry, Path::new("/"), Carry::Replace(&empty)).unwrap();
+    a.tick(&gpu, &ctx(100.0), &overrides, true);
+    assert_eq!(read(&a), 0.0, "a layer added to a running show starts at 0, not 2 × 100");
+    a.tick(&gpu, &ctx(101.0), &overrides, true);
+    assert_eq!(read(&a), 2.0);
+    let mut same = PassPlan::build(&mut gpu, &pack, &scene(serde_json::json!([layer("fx_a")])), &registry, Path::new("/"), Carry::Replace(&a)).unwrap();
+    same.tick(&gpu, &ctx(102.0), &overrides, true);
+    assert_eq!(read(&same), 4.0, "the same effect carries on");
+    let mut b = PassPlan::build(&mut gpu, &pack, &scene(serde_json::json!([layer("fx_b")])), &registry, Path::new("/"), Carry::Replace(&same)).unwrap();
+    b.tick(&gpu, &ctx(103.0), &overrides, true);
+    assert_eq!(read(&b), 0.0, "another effect on the layer starts over");
+}
+
 /// D1 bars clock: a tempo change mid-ride leaves the integral continuous (the
 /// transport holds the beat position), and `wrap` folds it.
 #[test]
 fn bars_integral_survives_a_bpm_change() {
     let (audio, sliders) = (AudioFeatures::new(), SliderBank::new());
     let bars = Integrate { clock: IntegrateClock::Bars, wrap: Some(1.0) };
-    let mut it = Integrator::new("l", "speed", bars, None);
+    let mut it = Integrator::new("l", "fx", "speed", bars, None);
     let mut tr = crate::drivers::Transport::new(120.0);
     tr.seek(2.0); // 1 bar in at 120 bpm
     it.step(3.0, it.clock(&tr.frame_context(&audio, &sliders, 1.0)));
@@ -1720,18 +1757,6 @@ fn bars_integral_survives_a_bpm_change() {
     it.step(3.0, it.clock(&tr.frame_context(&audio, &sliders, 1.0)));
     assert!((it.acc - 3.0).abs() < 1e-5, "a bpm change alone moves nothing: {}", it.acc);
     assert!(it.shader_value().abs() < 1e-5, "wrap 1 folds 3 bars to 0");
-}
-
-#[test]
-fn layer_wall_defaults_off_and_clamps() {
-    let o = crate::drivers::ParamOverrides::new();
-    assert_eq!(layer_wall(&o, "a"), 0.0);
-    o.set("a", LAYER_WALL, 0.25);
-    assert!((layer_wall(&o, "a") - 0.25).abs() < 1e-6);
-    o.set("a", LAYER_WALL, 4.0);
-    assert_eq!(layer_wall(&o, "a"), 1.0);
-    o.set("a", LAYER_WALL, -1.0);
-    assert_eq!(layer_wall(&o, "a"), 0.0);
 }
 
 

@@ -9,9 +9,11 @@
 // chain (`state/clips.ts`). A tile has two
 // click zones (show-room D2, Resolume's): the top ~75 % FIRES it on the wall now
 // (mirrored onto the draft), the bottom strip, or ⌥-click anywhere, CUES it in the
-// draft only (TAKE sends it), and the stage shows PREVIEW. Clicking where it plays
-// already stops it there (top: the wall, strip: the cue); the row's ■ has the same
-// two zones. Either click also aims the side panel at that leg
+// draft only (TAKE sends it), and the stage shows PREVIEW. The top on a tile the
+// wall plays stops it there; the strip never removes: on a tile the draft plays
+// already (a cue, or the wall's clip it mirrors) it only aims the cue at that row's
+// layer, to edit it in the draft and TAKE it (a cue goes with the row header's ■ while
+// aimed at the cue, or CLEAR). Either click also aims the side panel at that leg
 // (`actions.ts::fireSlot` / `cueSlot` → state/clips.ts::playSlot → sceneCommit).
 // Rows are independent: two layers on one region are two rows, each playing its own
 // clip at once, and their light adds.
@@ -44,7 +46,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
 import type { PackInfo } from '../api/ipc';
 import { clipsOfLayers, generatorEffect, isGeneratorPath } from '../state/clips';
-import { cueSlot, dropEffectOnRow, fireSlot, setAim, stopRow } from '../state/actions';
+import { aimRow, cueSlot, dropEffectOnRow, fireSlot, setAim, stopRow } from '../state/actions';
 import {
   UNASSIGNED,
   activeDeck,
@@ -457,7 +459,7 @@ const LayerRow = memo(function LayerRow({
       {...dropProps}
       data-deck-row={row.key}
       className={
-        'flex items-stretch gap-2 px-2 py-1 border-b border-line/60 hover:bg-panel2/40 [&:has([data-row-selected])]:bg-design/5' +
+        'flex items-stretch gap-2 px-2 py-1 border-b border-line/60 hover:bg-panel2/40 [&:has([data-row-selected])]:bg-deck/5' +
         (row.dormant ? ' bg-black/20' : '') +
         (hovering ? ' ring-1 ring-inset ring-deck bg-deck/5' : '')
       }
@@ -466,11 +468,6 @@ const LayerRow = memo(function LayerRow({
       {/* pb-2.5: room under the tiles for macOS's overlay scrollbar, which takes no layout space
           and otherwise sits on the tile labels while you scroll the row */}
       <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto pt-0.5 pb-2.5">
-        {playable && (slots.some(Boolean) || designClips.length > 0 || liveClips.length > 0) ? (
-          <StopSlot target={row.key} onWall={liveClips.length > 0} onDraft={designClips.length > 0} />
-        ) : (
-          <div className="shrink-0 w-[44px]" />
-        )}
         {!slots.some(Boolean) && (
           <div className="flex items-center text-[10px] text-fg4 h-[64px]">no clips in this deck — drop one here</div>
         )}
@@ -577,7 +574,7 @@ const SlotTile = memo(function SlotTile({
   at: number;
   target: string | null;
   missing: boolean;
-  /** The draft plays it (a cue, or a fire's mirror): the strip stops it there. */
+  /** The draft plays it (a cue, or a fire's mirror): the strip only aims the cue at it. */
   onDraft: boolean;
   /** The draft plays it and the wall doesn't: TAKE sends it. */
   cued: boolean;
@@ -603,7 +600,7 @@ const SlotTile = memo(function SlotTile({
   // Mid-conversion (or after it failed) the source's thumbnail stands in.
   const { name, thumbUrl } = useTileFace(slot.path, generator, info, file === 'ok' ? info : file === 'missing' ? undefined : sourceInfo);
   const speed = slot.settings?.rate;
-  const title = (slot.new ? 'NEW: an agent filed this, not played yet\n' : '') + tileTitle({ name, generator, effectGone, info, pack, file, conversion, cued, onLive, target });
+  const title = (slot.new ? 'NEW: an agent filed this, not played yet\n' : '') + tileTitle({ name, generator, effectGone, info, pack, file, conversion, cued, onDraft, onLive, target });
   return (
     <>
     <div
@@ -626,8 +623,7 @@ const SlotTile = memo(function SlotTile({
         if (file === 'failed') return void retryConversion(slot.source!);
         if (file === 'missing') return void relinkMissing();
         if (!target) return toast(`Drag this ${generator ? 'generator' : 'clip'} onto a layer’s row first`, 'warn');
-        // The strip on a tile the draft plays stops it there: a cue dropped, or (on a
-        // fired tile) a stop cued for TAKE.
+        // The strip never removes: on a tile the draft plays already it only aims the cue.
         if (cueZone(e)) cueSlot(slot, target, onDraft);
         else fireSlot(slot, target, onLive);
       }}
@@ -680,7 +676,7 @@ const SlotTile = memo(function SlotTile({
         </span>
       )}
       <LegMarks cued={cued} onLive={onLive} />
-      <Zones fireLabel={onLive ? '■ STOP' : 'FIRE'} cueLabel={!onDraft ? 'CUE' : onLive ? 'CUE A STOP' : '■ UNCUE'} />
+      <Zones fireLabel={onLive ? (generator ? '' : '↺ RETRIGGER') : 'FIRE'} cueLabel={onDraft ? 'EDIT CUE' : 'CUE'} />
       {slot.new && <span className="absolute bottom-[17px] right-[3px] w-[7px] h-[7px] rounded-full bg-amber shadow-[0_0_4px_rgb(0_0_0/0.8)] pointer-events-none" />}
       {info?.score != null && (
         <span className="absolute top-[3px] right-[16px] num text-[9px] font-bold px-1 rounded-sm bg-black/70 text-amber">{info.score}</span>
@@ -741,6 +737,7 @@ function tileTitle(t: {
   file: FileState;
   conversion: Job | undefined;
   cued: boolean;
+  onDraft: boolean;
   onLive: boolean;
   target: string | null;
 }): string {
@@ -762,7 +759,8 @@ function tileTitle(t: {
     t.cued ? 'CUED — TAKE sends it to the wall' : t.onLive ? 'On the wall (LIVE)' : null,
     !t.target
       ? 'drag onto a layer’s row to play it'
-      : `top: ${t.onLive ? 'stop it on the wall' : 'fire on this layer, on the wall now'} · bottom strip / ⌥-click: ${t.cued ? 'drop the cue' : 'cue it (the stage previews it, TAKE sends it)'} · drag: move`,
+      : `top: ${t.onLive ? (t.generator ? 'aim at it on the wall' : 'retrigger it on the wall (from its in point)') : 'fire on this layer, on the wall now'} · bottom strip / ⌥-click: ${t.onDraft ? 'aim the cue at it (edit it on PREVIEW, TAKE sends it)' : 'cue it (the stage previews it, TAKE sends it)'} · drag: move`,
+    t.target && (t.onLive || t.onDraft) ? 'stop: the row header’s ■ (M), on the leg you’re aimed at' : null,
     t.generator ? 'right-click: duplicate' : 'right-click: clip settings',
     '⇧-click: select more · ⌘C/⌘X/⌘V copy, cut, paste · ⌘⌫ remove',
   ]
@@ -808,8 +806,8 @@ function TileCaption({ name, generator }: { name: React.ReactNode; generator: bo
 /** Something this row plays that no tile of this deck shows: its layer moved here
  *  with its clip, the deck tab changed under it, or its slot was removed while it was
  *  live. After the row's slots, so the slot columns hold still. The same two zones as
- *  a tile: the top stops it on the wall, the strip (or ⌥) drops its cue; one only the
- *  wall plays can also go back on the deck (the top, right-click). */
+ *  a tile: the top stops it (on the wall, else drops its cue), the strip (or ⌥) only
+ *  aims the cue at it when the draft plays it; right-click puts it back on the deck. */
 function OffDeckTile({
   path,
   generator,
@@ -833,7 +831,13 @@ function OffDeckTile({
     <button
       data-deck-offdeck={path}
       onClick={(e) => {
-        if (cueZone(e)) return onDraft ? stopRow(target, 'cue', path) : undefined;
+        if (cueZone(e)) {
+          if (onDraft) {
+            setAim('cue');
+            aimRow(target);
+          }
+          return;
+        }
         if (onLive) stopRow(target, 'wall', path);
         else if (onDraft) stopRow(target, 'cue', path);
       }}
@@ -843,8 +847,8 @@ function OffDeckTile({
       }}
       title={
         `${name}\nNot in this deck, but this layer plays it` +
-        (onLive ? ' on the wall — top: stop it there' : ' as a cue — click to drop the cue') +
-        (onDraft && onLive ? ' · bottom strip / ⌥: drop it from the draft only' : '') +
+        (onLive ? ' on the wall — top: stop it there' : ' as a cue — top: drop the cue') +
+        (onDraft ? ' · bottom strip / ⌥: aim the cue at it (edit it on PREVIEW)' : '') +
         '\nRight-click: put it back on this deck (nothing playing changes)'
       }
       className={
@@ -855,39 +859,6 @@ function OffDeckTile({
       {thumbUrl && <img src={thumbUrl} alt="" draggable={false} className="absolute inset-0 w-full h-full object-cover" />}
       <LegMarks cued={cued} onLive={onLive} offDeck />
       <TileCaption name={name} generator={generator != null} />
-    </button>
-  );
-}
-
-/** The row's "nothing" choice — the radio group's off position — with a tile's two
- *  zones: the top stops what the wall plays here, the strip (or ⌥) the cue. */
-function StopSlot({ target, onWall, onDraft }: { target: string; onWall: boolean; onDraft: boolean }) {
-  const playing = onWall || onDraft;
-  return (
-    <button
-      onClick={(e) => {
-        if (cueZone(e)) return onDraft && stopRow(target, 'cue');
-        if (onWall) stopRow(target, 'wall');
-        else if (onDraft) stopRow(target, 'cue');
-      }}
-      aria-pressed={!playing}
-      title={
-        onWall
-          ? 'Top: stop this layer’s clip on the wall, now (the layer stays, dark)' + (onDraft ? ' · bottom strip / ⌥: stop it in the draft only (TAKE sends it)' : '')
-          : onDraft
-          ? 'Drop this layer’s cue'
-          : 'Nothing plays on this layer — click a clip to play it'
-      }
-      className={
-        'group relative shrink-0 flex flex-col items-center justify-center gap-0.5 rounded-md border-2 overflow-hidden ' +
-        'w-[44px] h-[64px] text-[13px]' +
-        ' ' +
-        (playing ? 'border-line text-fg3 hover:border-line2 hover:text-fg cursor-pointer' : 'border-line2 bg-panel2 text-fg2 cursor-default')
-      }
-    >
-      <span>■</span>
-      <span className="text-[8px] font-bold tracking-wider">{playing ? 'STOP' : 'NONE'}</span>
-      {playing && <Zones fireLabel={onWall ? 'WALL' : ''} cueLabel={onDraft ? 'CUE' : ''} />}
     </button>
   );
 }

@@ -19,7 +19,7 @@
 
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ClipGrid, type RowHeader } from '../components/ClipGrid';
-import { DeckPanel, useDraftDiffers } from '../components/DeckPanel';
+import { DeckPanel } from '../components/DeckPanel';
 import { GroupHeader, RegionHeader } from '../components/LayerInspector';
 import { FxStack } from '../components/FxStack';
 import { FeedPieces } from '../components/FeedPieces';
@@ -29,10 +29,11 @@ import { LayerTargetPopover } from '../components/LayerTargetPopover';
 import { MastersPanel } from '../components/MastersPanel';
 import { Stage } from '../components/Stage';
 import { useAutoThumbs } from '../state/effectLibrary';
-import { aimLayer, clearSelection, createLayer, dropEffectOnRow, setAim, shiftPickRegion } from '../state/actions';
+import { aimLayer, clearSelection, createLayer, dropEffectOnRow, shiftPickRegion } from '../state/actions';
 import { HistoryButton } from '../components/HistoryButton';
 import { isGeneratorLayer } from '../state/clips';
-import { groupTarget, layerStructure, prettify, regionName, rowOfLayer, selectForTarget, selectorCovers, type Layer } from '../state/scene';
+import { layerName, useLayerNames } from '../state/decks';
+import { groupTarget, layerStructure, regionName, rowOfLayer, selectForTarget, selectorCovers, type Layer } from '../state/scene';
 import { useControlLeg, useStore } from '../state/store';
 import { toggleTargetRegion, useTargetPicker } from '../state/targetPicker';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
@@ -85,31 +86,20 @@ function rowTags(draft: Layer[], live: Layer[]): Map<string, RowTag> {
   return out;
 }
 
-/** The side panel header's lead: which leg the aim is on, in words and colour, and a
- *  flip to the same layer on the other leg when it is there too. */
-function LegBadge({ other }: { other: boolean }) {
+/** The side panel header's lead: which leg the aim is on, in words and colour. The
+ *  flip between legs is the top bar's CUE | LIVE toggle (TopBar.tsx::AimTabs). */
+function LegBadge() {
   const aim = useStore((s) => s.aim);
   const wall = aim === 'wall';
   return (
-    <span className="flex items-center gap-1">
-      <span
-        className={
-          'h-5 px-1.5 rounded-sm text-[9px] font-bold tracking-[0.12em] flex items-center whitespace-nowrap ' +
-          (wall ? 'bg-live text-white' : 'bg-design text-black')
-        }
-        title={wall ? 'ON THE WALL: what you change here plays in front of the crowd now' : 'CUED: not on the wall. TAKE sends it'}
-      >
-        {wall ? 'ON THE WALL' : 'CUED'}
-      </span>
-      {other && (
-        <button
-          className="h-5 w-5 rounded-sm border border-line text-[10px] text-fg3 hover:text-fg hover:border-line2"
-          onClick={() => setAim(wall ? 'cue' : 'wall')}
-          title={wall ? 'Show this layer’s cue (the draft)' : 'Show this layer on the wall'}
-        >
-          ⇄
-        </button>
-      )}
+    <span
+      className={
+        'h-5 px-1.5 rounded-sm text-[9px] font-bold tracking-[0.12em] flex items-center whitespace-nowrap ' +
+        (wall ? 'bg-live text-white' : 'bg-design text-black')
+      }
+      title={wall ? 'ON THE WALL: what you change here plays in front of the crowd now' : 'CUED: not on the wall. TAKE sends it'}
+    >
+      {wall ? 'ON THE WALL' : 'CUED'}
     </span>
   );
 }
@@ -129,11 +119,9 @@ export function Show() {
   const liveLayers = useStore((s) => liveStructure(s.liveSceneJson || s.sceneJson));
   const leg = useControlLeg();
   const aim = useStore((s) => s.aim);
-  const stagePin = useStore((s) => s.stagePin);
-  const setStagePin = useStore((s) => s.setStagePin);
-  const differs = useDraftDiffers();
   const [codeOpen, setCodeOpen] = useState(false);
   const [litBy, setLitBy] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const nameOf = useLayerNames();
   const picking = useTargetPicker((s) => s.pick != null);
   const [stageSize, setStageSize] = useStoredChoice<StageSize>('wzrd.show.stageSize', 'normal', isStageSize);
   const [mastersOpen, setMastersOpen] = useStoredChoice('wzrd.show.masters', '1', onOff);
@@ -142,9 +130,9 @@ export function Show() {
   // The aimed leg's layers: what the rows' chips, the map and the side panel show.
   const layers = leg === 'live' ? liveLayers : draftLayers;
   const otherLayers = leg === 'live' ? draftLayers : liveLayers;
-  // The stage follows the aim: a cue shows PREVIEW, the wall WALL. With nothing cued
-  // the preview is the wall, so it shows WALL and the draft leg stays idle (no GPU).
-  const view = stagePin ?? (aim === 'cue' && differs ? 'design' : 'live');
+  // The stage follows the aim: a cue shows PREVIEW (the draft renders, even while it
+  // equals the wall: you aimed there to edit it), the wall WALL (the draft leg idles).
+  const view = aim === 'cue' ? 'design' : 'live';
 
   useEffect(() => () => setHovered(null), [setHovered]);
 
@@ -164,7 +152,7 @@ export function Show() {
         ...at,
         items: [
           { heading: `${regionName(pack, regionId)} is lit by` },
-          ...covering.map((b) => ({ label: `${prettify(b.id)} · ${lightsLabel(b, pack)}`, checked: b.id === selected, onClick: () => aimLayer(b.id) })),
+          ...covering.map((b) => ({ label: `${layerName(b.id)} · ${lightsLabel(b, pack)}`, checked: b.id === selected, onClick: () => aimLayer(b.id) })),
         ],
       });
     }
@@ -193,7 +181,7 @@ export function Show() {
   const onOtherLeg = !!selected && otherLayers.some((b) => b.id === selected);
   const pickedRegion = !current && pack ? pack.regions.find((r) => r.id === selectedRegion) ?? null : null;
   const pickedTarget = selectedGroup ? groupTarget(selectedGroup) : selectedRegion ?? (current ? rowOfLayer(current, pack) : null);
-  const lead = <LegBadge other={!!current && onOtherLeg} />;
+  const lead = <LegBadge />;
 
   return (
     <>
@@ -217,24 +205,6 @@ export function Show() {
                   <Btn
                     size="xs"
                     tone="ghost"
-                    active={stagePin != null}
-                    onClick={() => setStagePin(stagePin ? null : view)}
-                    title={
-                      stagePin
-                        ? `Held on ${view === 'live' ? 'WALL' : 'PREVIEW'}: click (or Esc) to follow the aim again`
-                        : `Hold the stage on ${view === 'live' ? 'WALL' : 'PREVIEW'} instead of following the aim`
-                    }
-                  >
-                    {stagePin ? '● Held' : 'Hold'}
-                  </Btn>
-                  {stagePin && (
-                    <Btn size="xs" tone="ghost" onClick={() => setStagePin(stagePin === 'live' ? 'design' : 'live')} title="Hold the other view">
-                      ⇄
-                    </Btn>
-                  )}
-                  <Btn
-                    size="xs"
-                    tone="ghost"
                     active={big}
                     onClick={() => setStageSize(big ? 'normal' : 'big')}
                     title={big ? 'Bring the clips back' : 'Fold the clips away: the biggest stage'}
@@ -251,7 +221,7 @@ export function Show() {
                 title={<span className="label">Layers</span>}
                 right={
                   <span className="text-[10px] text-fg4 truncate">
-                    tile top = fire on the wall · bottom strip or ⌥ = cue · ←→ walk · ⏎ fire · M S [ ] on the {leg === 'live' ? 'wall' : 'draft'}
+                    tile top = fire on the wall · bottom strip or ⌥ = cue · ←→ walk · ⏎ fire · M (■ stop) [ ] on the {leg === 'live' ? 'wall' : 'draft'}
                   </span>
                 }
                 bodyClassName="min-h-0"
@@ -310,7 +280,7 @@ export function Show() {
                       <RegionHeader
                         lead={lead}
                         regionId={pickedRegion.id}
-                        litBy={layers.filter((b) => selectorCovers(b.select, pack!, pickedRegion)).map((b) => prettify(b.id))}
+                        litBy={layers.filter((b) => selectorCovers(b.select, pack!, pickedRegion)).map((b) => nameOf(b.id))}
                       />
                     ) : null
                   }
@@ -322,12 +292,11 @@ export function Show() {
                     {lead}
                   </div>
                   <div>
-                    <span className="text-fg2 font-medium">{prettify(selected)}</span>{' '}
-                    {leg === 'live' ? 'is cued, not on the wall yet.' : 'is on the wall, and the draft no longer has it (a stop is cued).'}
+                    <span className="text-fg2 font-medium">{nameOf(selected)}</span>{' '}
+                    {leg === 'live'
+                      ? 'is cued, not on the wall yet. CUE at the top shows it.'
+                      : 'is on the wall, and the draft no longer has it (a stop is cued). LIVE at the top shows it.'}
                   </div>
-                  <Btn size="sm" onClick={() => setAim(leg === 'live' ? 'cue' : 'wall')}>
-                    {leg === 'live' ? 'Show its cue' : 'Show it on the wall'}
-                  </Btn>
                 </div>
               ) : (
                 <div className="p-4 text-[12px] text-fg3 leading-relaxed">

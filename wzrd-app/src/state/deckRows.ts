@@ -31,8 +31,9 @@ export const rowLayer = (key: string): string | null => (key.startsWith(LAYER_RO
 /** Row auto-pilot (D9): when the playing slot finishes, the row plays the next / a
  *  random slot of `deck` (the one shown when it was switched on). */
 export type Autopilot = { mode: 'next' | 'random'; deck: string };
-/** What `decks.json` keeps of a layer's row: what it lights, and its auto-pilot. */
-export type RowInfo = { select: any; autopilot?: Autopilot };
+/** What `decks.json` keeps of a layer's row: what it lights, its auto-pilot, and the
+ *  operator's display name for the layer (`decks.ts::layerName`; the id never changes). */
+export type RowInfo = { select: any; autopilot?: Autopilot; label?: string };
 
 /** A row a filing can land on, in the grid's order. `clips: false`: its layer's
  *  effect makes its own picture (no chain), so clips don't file there. */

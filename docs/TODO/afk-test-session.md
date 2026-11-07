@@ -89,6 +89,10 @@ point is one sitting.
 | B27 | rows are layers: + New layer, two layers on one region, auto-pilot, an old show | ≈ 10 min | a new layer lands on the wall dark and lights on its first fire with no TAKE; two layers on one region fire at once and add up on the output; a Next auto-pilot row steps through 3 clips on the wall with no hitch and never plays the NEW one; a removed layer's row stays with its clips |
 | B28 | review sweep 2026-11-07: the fixes no browser seat could see | – | the FX stack shows a layer's real dial values and they don't snap back; 1–9 fire the row just aimed; held keys act once; the preview's `preview.present` spikes are gone with no tearing; Save-as keeps the UI live |
 | B25 | FX stack + per-stage bypass in the real shell | ≈ 5 min | clip → kaleido → lightTrails built from the stack; bypassing the middle card on the wall changes the wall within a frame with no hitch; removing it keeps the clip playing through lightTrails |
+| B29 | a cue opens the draft + Clip mode menu | ≈ 4 min | a cue-strip click on the LIVE tile shows PREVIEW drawing with nothing changed or removed; the strip never removes a cue; Master caps at 150 %; the CLIP label's mode menu works |
+| B30 | row header ■ stop, aim outline, N fx jump | ≈ 4 min | ■ fades out over CLIP on both legs (cut only on a 2+ effect chain, expected); outline red on the wall, cyan on a cue; N fx opens the stack scrolled to the dials |
+| B31 | row header: rename, lights chip, drag to reorder | ≈ 5 min | a rename on the wall sticks everywhere and survives a restart; the lights chip edits the target on the wall; a row drag reorders without arming TAKE and ⌘Z puts it back |
+| B32 | tile top on a LIVE clip retriggers; the cue-side stop | ≈ 4 min | the top of a LIVE tile restarts the clip on the wall (no stop, no black frame), the draft runs on; the row header ■ aimed at the cue cues a stop that TAKE fades out; auto-pilot doesn't step on a retrigger |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -589,6 +593,94 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Results:** _(filled by the runner)_
 
 **After the run:** a pass → delete this block and its row; a fail → the step and symptom in `docs/TODO/backlog.md`, and tell Xander. If 4 tears or judders, the preview present-mode change is the suspect (`gpu.rs::preview_present_mode`).
+
+### B29 — Show room: a cue opens the draft; the masters' Clip mode menu
+
+**Owner:** the cue-opens-the-draft change ([../reference/operator-ui.md](../reference/operator-ui.md) "The Show room"). **Duration:** ≈ 4 min.
+
+**Preconditions:** a fixture show (`uv run python wzrd-app/scripts/fixture_projects.py`) with one clip firing on a row, nothing cued (TAKE dim). Output window on.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    touch wzrd-app/src-tauri/src/lib.rs && cd wzrd-app && WZRD_OUTPUT=window WZRD_SCENE=../projects/fixture-a/scene.json pnpm tauri dev
+
+1. Fire a tile (top). Stage: WALL. Click the same tile's bottom strip (hover reads EDIT CUE): the stage flips to PREVIEW with the picture drawing (native preview, not black), the side panel reads CUED on that layer, the wall and the output window don't change, TAKE stays dim.
+2. Toggle an effect card / add one: PREVIEW shows it, the wall doesn't, TAKE arms; TAKE: the wall gets it.
+3. Click the strip again on a cued tile: nothing is removed (still CUED). ⌥-click and ⌥1–9 on it: same. ←/→ across tiles: each un-played tile cues, a played one only takes the aim.
+4. Fire a tile again (aim back on the wall): stage WALL; Debug's `perf` shows the design leg idle (no design GPU passes).
+5. Masters: the Master fader tops out at 150 %; hold F: 150 %. Click the "CLIP ▾" label: a menu of Alpha / Add / Luma / Black with the current one ticked; pick Luma, fire another tile: the change is a luma fade. Click the label while the menu is open: it closes (doesn't reopen).
+
+**Pass criteria:** each step as stated; in 1 the PREVIEW picture appears within a frame or two and the output window never blinks.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row; a fail → the step and symptom in `docs/TODO/backlog.md`, and tell Xander.
+
+### B30 — deck row header: ■ stop fades, aim-coloured outline, N fx jump
+
+**Owner:** the row-header controls change ([../reference/operator-ui.md](../reference/operator-ui.md) "Clip decks", the row-header bullet). **Duration:** ≈ 4 min.
+
+**Preconditions:** a fixture show (`uv run python wzrd-app/scripts/fixture_projects.py`) with ≥ 3 rows, one a clip on a plain layer, one a generator, one a clip under 2+ effects. Output window on. Masters: CLIP fade at ~2 s, mode Alpha.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    touch wzrd-app/src-tauri/src/lib.rs && cd wzrd-app && WZRD_OUTPUT=window WZRD_SCENE=../projects/fixture-a/scene.json pnpm tauri dev
+
+1. Fire a clip on the plain row. Its header ■ (and M with the row aimed): the output fades to dark over ~2 s, the row stays with its fader. Repeat with the generator row: a fade, no cut.
+2. On the 2+ effect row: ■ cuts (known engine limit, see the reference trap), note it, move on.
+3. Aim a cue (a tile's bottom strip), then ■: PREVIEW fades the row out, the wall unchanged, TAKE arms; TAKE: the wall fades over FADE.
+4. A row with nothing playing on the aimed leg: ■ is dimmed and does nothing.
+5. Select a row aimed at the wall: its header outline is red; aim a cue: cyan.
+6. Click a row's "N fx" chip on a layer with several effects and the side panel scrolled: the FX stack shows that layer, the last effect's dials, list scrolled to it. Pick another effect's dials, aim elsewhere, click the chip again: the picked effect's dials come back.
+7. A memory-effect layer: ↺ sits on the header's top line, left of the chip, and clears the trail.
+
+**Pass criteria:** each step as stated; no hard cut in 1 or 3.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row; a fail → the step and symptom in `docs/TODO/backlog.md`, and tell Xander.
+
+### B31 — deck row header: rename on both legs, the lights chip, drag rows to reorder
+
+**Owner:** the row-header naming + reorder change ([../reference/operator-ui.md](../reference/operator-ui.md) "Clip decks", the row-header bullet). **Duration:** ≈ 5 min.
+
+**Preconditions:** a fixture show (`uv run python wzrd-app/scripts/fixture_projects.py`) with ≥ 3 layer rows, one on a group. Output window on.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    touch wzrd-app/src-tauri/src/lib.rs && cd wzrd-app && WZRD_OUTPUT=window WZRD_SCENE=../projects/fixture-a/scene.json pnpm tauri dev
+
+1. Aim the wall (a tile's top). Double-click a row's name, type "Front glow", Enter. The row, the side panel header, the stage's "lit by" menu (click a region two layers light) and TAKE's hover (cue something on that row first) all read "Front glow". Nothing on the output changes. Quit and relaunch: still "Front glow". `decks.json` holds `"label": "Front glow"` under that layer.
+2. Right-click → Rename… on a cue: the same. Rename back to the id's own name: the label disappears from `decks.json`.
+3. Click the group row's lights chip (bordered, ▾, lights up on hover): the popover opens on its regions. Aimed at the wall, pick "one, new every 4 bars", Apply: the wall changes at once, TAKE does not arm. Untick a region, Apply: the wall follows.
+4. The side panel header shows only the badge, ⇄, the name as text, ▸ (edge fade, region/group layers only), ⋮ and ×: no name field, no Lights row.
+5. Drag a row header by its name to another place: a line marks where it lands, the row moves on release, nothing on the output changes, TAKE stays dark. ⌘Z: the old order. Esc mid-drag: nothing moves. A wall-only (STOPS) or DORMANT row doesn't drag. A drag that starts on the fader or ■ rides the control instead.
+
+**Pass criteria:** each step as stated; no output change in 1, 2 and 5; TAKE never arms from a rename or a reorder.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row; a fail → the step and symptom in `docs/TODO/backlog.md`, and tell Xander.
+
+### B32 — clip tile: the top of a LIVE tile retriggers, the cue's stop is the row ■
+
+**Owner:** the tile-zones change ([../reference/operator-ui.md](../reference/operator-ui.md) "A tile has two click zones"). **Duration:** ≈ 4 min.
+
+**Preconditions:** a fixture show (`uv run python wzrd-app/scripts/fixture_projects.py`) with ≥ 2 clip rows, clips a few seconds long. Output window on.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    touch wzrd-app/src-tauri/src/lib.rs && cd wzrd-app && WZRD_OUTPUT=window WZRD_SCENE=../projects/fixture-a/scene.json pnpm tauri dev
+
+1. Fire a clip on row 1 and one on row 2 (tile tops). Let them run ~2 s. Hover the top of row 2's tile: it reads ↺ RETRIGGER. Click it: on the output, row 2's clip jumps to its first frame and plays on, with no black frame and no fade-out; row 1 runs on. A generator tile on the wall: its top only aims, nothing changes.
+2. Click row 1's tile cue strip (EDIT CUE): the stage flips to PREVIEW. Aim row 2 (its header), press its ■: PREVIEW loses row 2, the wall still plays both. TAKE: row 2 fades out over the CLIP master on the wall, row 1 stays.
+3. Put row 1 on auto-pilot Next with ≥ 2 slots. Fire one, retrigger it at ~half way: the row does not step to the next slot; it steps after the clip's next full loop.
+
+**Pass criteria:** each step as stated; no tile click ever stops a clip.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row; a fail → the step and symptom in `docs/TODO/backlog.md`, and tell Xander.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

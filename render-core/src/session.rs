@@ -88,7 +88,7 @@ pub fn load(path: &Path) -> Result<Option<SessionFile>> {
     }
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("reading {}", path.display()))?;
-    let file: SessionFile =
+    let mut file: SessionFile =
         serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
     if file.version != SESSION_VERSION {
         bail!(
@@ -97,6 +97,11 @@ pub fn load(path: &Path) -> Result<Option<SessionFile>> {
             SESSION_VERSION
         );
     }
+    // A pin the engine retired loads and is dropped, so the next write cleans the file.
+    for params in file.overrides.values_mut() {
+        params.retain(|param, _| !crate::compositor::RETIRED_LAYER_PINS.contains(&param.as_str()));
+    }
+    file.overrides.retain(|_, params| !params.is_empty());
     Ok(Some(file))
 }
 
@@ -174,6 +179,24 @@ mod tests {
         assert!((loaded.masters.unwrap().audio_listen - 0.5).abs() < 1e-6);
         assert_eq!(loaded.crossfade, Some(8.0));
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An old sidecar's `@wall` pin (retired) loads and is dropped; its neighbours stay.
+    #[test]
+    fn retired_pins_load_and_drop() {
+        let dir = std::env::temp_dir().join(format!("wzrd-session-retired-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+        std::fs::write(
+            &path,
+            r#"{ "version": 1, "overrides": { "a": { "@wall": 0.7, "@opacity": 0.5 }, "b": { "@wall": 1.0 } } }"#,
+        )
+        .unwrap();
+        let loaded = load(&path).unwrap().unwrap();
+        assert_eq!(loaded.overrides.len(), 1, "{:?}", loaded.overrides);
+        assert_eq!(loaded.overrides["a"].get("@opacity"), Some(&0.5));
+        assert!(!loaded.overrides["a"].contains_key("@wall"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

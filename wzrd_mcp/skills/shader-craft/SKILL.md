@@ -198,9 +198,8 @@ reads `surface_lit` itself).
 
 What to use them for:
 
-- **Don't build your own "only on the wall" gate.** Every layer has the operator's
-  `@wall` fader, which multiplies your output by `wall_weight` after `effect()`; it
-  costs nothing at 0. Call `wall_weight(uv)` yourself only to *move* light onto the
+- **Don't build your own "only on the wall" gate.** The wall already returns light
+  only where it can. Call `wall_weight(uv)` yourself only to *move* light onto the
   stone (pull a glow toward it, start growth there), and never multiply by
   `surface_albedo`: the wall already does that.
 - **Follow `surface_flow` instead of scrolling**: streaks, ink and sweeps that run along mortar and carvings instead of across them.
@@ -379,6 +378,9 @@ each checked against it:
 
 | Fails to compile | Write |
 |---|---|
+| A dial by its name (`speed * t`: "no definition in scope for identifier") | Dials have no names in WGSL: the N-th **float** input is `f_param(N)` (from 0), the N-th **colour** `c_param(N)`, counted separately; an `image` input takes no slot. Name them once at the top: `let speed = f_param(0);` |
+| Mixing vector sizes (`uv * c` with a `vec2` and a `vec4`: "Operation Multiply can't work with…") | Swizzle to one size: `uv * c.xy`, `c.rgb * glow`; build the return as `vec4<f32>(rgb, a)` |
+| `effect` returning a `vec3`, or a path with no `return` | Every path returns a `vec4<f32>` (a parse-only check misses a missing return; a render catches it) |
 | `const` inside a function | `let`, or `const` at file scope |
 | `max(v, 0.0)`, `clamp(v, 0.0, 1.0)`, `pow(v, 2.0)`, `step(0.5, v)`, `smoothstep(0.0, 1.0, v)` on a vector | Vector arguments: `max(v, vec3<f32>(0.0))`. `mix(a, b, 0.5)` is fine |
 | `v.xy = …` | Assign `v.x` and `v.y` one by one, or rebuild `v` |
@@ -404,5 +406,8 @@ Compiling but wrong:
   before a hash or high-frequency `sin` (`wrap_t` in the cookbook).
 - **Displaced clip reads clamp into `layer.image_box`**, or the box edge pulls in
   dark seams. Keep `mask` sampled at the output uv, never the displaced one.
+- **Don't probe whether a map is bound** with false-colour test layers: `show_info`
+  lists the show's maps, and `depth_bound()` / `conditioning_bound(id)` exist only so
+  the code keeps a fallback when one is missing.
 - **`sin(dot(p, …)) * 43758.5` hashes** cost no less than `pcg2d` and show patterns
   and differ between GPUs. Use the cookbook's.

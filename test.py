@@ -3130,6 +3130,9 @@ def test_groups():
                               {"id": "r", "select": {"region": "c"}}]}):
         digest = _render_layers(scene, pack_info, {}, "digest", None)
         assert digest.count("[a,b]") == 2 and "merge=True" in digest and "[c]" in digest and "layers=3" in digest, digest
+    # The operator's layer names (decks.json labels) show in quotes and are accepted as ids.
+    named = _render_layers(scene, pack_info, {}, "digest", ["Front windows"], {"r": "Front windows"})
+    assert '  r "Front windows": ' in named and "  t" not in named, named
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_groups_"))
     saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}

@@ -20,6 +20,7 @@ match: separate calls drift (face, colours, proportions) and the character
 flickers as it walks.
 
 - **From a photo of a person:** `image_urls=[<photo>]`, and say it: "the person in image_1, as a cartoon character".
+- **From a character someone drew or sent** (a doodle, a mascot, a toy, a meme creature): `image_urls=[<it>]` and `{who}` = "the character in image_1, keeping its exact design: the same shapes, colours, face and proportions, only redrawn walking". Their character is the point: keep it recognisable, and only swap colours the wall can't show (black, dark navy) for the nearest bright ones. A four-legged or legless figure works too: say how it moves ("trotting on four legs", "hopping") in place of the stride clause.
 - **Always set `aspect_ratio="21:9"`**: with a reference the default is the photo's own aspect, which crams the figures.
 - Prompt formula (keep every clause; each one is something the cutter or the wall needs):
 

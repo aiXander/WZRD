@@ -1,24 +1,17 @@
 // The side panel's headers for a picked target: one row with the aim's leg badge, the
-// name, a ⋮ menu (duplicate, delete) and a ▸ that folds out what rarely changes: what
-// the layer lights, how it takes a group's members, the edge fade. The body under a
-// layer's header is the FX stack (`FxStack.tsx`), under a dark target's the same
-// stack's "+ Add effect".
+// name, a ⋮ menu (duplicate, delete) and a ▸ that folds out the target's edge fade. A
+// layer's name, what it lights and how live in its deck row header
+// (`LayerRowHeader.tsx`: double-click the name, the "lights" chip): this header only
+// shows the name, the same words as the row. The body under a layer's header is the FX
+// stack (`FxStack.tsx`), under a dark target's the same stack's "+ Add effect".
 
 import { useState } from 'react';
-import {
-  clearSelection,
-  deleteLayer,
-  duplicateLayer,
-  renameLayer,
-  setLayerMembers,
-  type MembersMode,
-} from '../state/actions';
+import { clearSelection, deleteLayer, duplicateLayer } from '../state/actions';
+import { useLayerName } from '../state/decks';
 import { prettify, regionName, type Layer } from '../state/scene';
 import { useStore } from '../state/store';
-import { openLayerTarget } from '../state/targetPicker';
-import { lightsLabel } from './LayerRowHeader';
 import { Popover } from '../ui/Popover';
-import { Btn, InlineEdit } from '../ui/primitives';
+import { Btn } from '../ui/primitives';
 import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
 import { EdgeFade } from './EdgeFade';
 
@@ -26,8 +19,8 @@ const DETAILS_KEY = 'wzrd.inspector.details';
 
 type MenuItem = { label: string; title?: string; danger?: boolean; onClick: () => void };
 
-/** The inspector's one header row, with `details` folded under it. The fold is one
- *  per-machine setting, so it stays put from target to target. */
+/** The inspector's one header row, with `details` folded under it (no ▸ when there
+ *  are none). The fold is one per-machine setting, so it stays put from target to target. */
 function HeaderBar({
   lead,
   name,
@@ -39,21 +32,23 @@ function HeaderBar({
   name: React.ReactNode;
   /** What the folded details hold, for the fold button's tooltip. */
   summary: string;
-  details: React.ReactNode;
+  details: React.ReactNode | null;
   menu?: MenuItem[];
 }) {
   const [fold, setFold] = useStoredChoice(DETAILS_KEY, '0', oneOf('0', '1'));
   const [menuAt, setMenuAt] = useState<HTMLElement | null>(null);
-  const open = fold === '1';
+  const open = fold === '1' && details != null;
   const toggle = () => setFold(open ? '0' : '1');
   return (
     <div className={'shrink-0 border-b border-line ' + (open ? 'pb-2' : '')}>
       <div className="h-8 pl-3 pr-2 flex items-center gap-2">
         <div className="shrink-0">{lead}</div>
         <div className="flex-1 min-w-0 flex items-center">{name}</div>
-        <Btn size="xs" tone="ghost" square active={open} onClick={toggle} className="!text-[13px]" title={(open ? 'Fold: ' : 'Show: ') + summary}>
-          {open ? '▾' : '▸'}
-        </Btn>
+        {details != null && (
+          <Btn size="xs" tone="ghost" square active={open} onClick={toggle} className="!text-[13px]" title={(open ? 'Fold: ' : 'Show: ') + summary}>
+            {open ? '▾' : '▸'}
+          </Btn>
+        )}
         {menu && (
           <>
             <Btn size="xs" tone="ghost" square onClick={(e) => setMenuAt(menuAt ? null : (e.currentTarget as HTMLElement))} className="!text-[13px]" title="Duplicate, delete">
@@ -89,62 +84,27 @@ function HeaderBar({
   );
 }
 
-const MEMBERS: { id: MembersMode; label: string; title: string }[] = [
-  { id: 'each', label: 'each separately', title: 'The effect runs once per member, each with its own box, position and seed' },
-  { id: 'merge', label: 'as one surface', title: 'One surface: a single clip or shader spans all the members' },
-  { id: 'random_each', label: 'one, new every 4 bars', title: 'A different random member every 4 bars' },
-  { id: 'random_static', label: 'one, fixed', title: 'One random member, fixed' },
-];
-
-/** Name, ⋮ (duplicate / delete) and deselect; folded under them, what the layer lights. */
+/** The layer's name (the row's words, `decks.ts::layerName`), ⋮ (duplicate / delete)
+ *  and deselect; folded under them, the edge fade of the region or group it lights. */
 export function LayerHeader({ lead, layer }: { lead: React.ReactNode; layer: Layer }) {
-  const pack = useStore((s) => s.pack);
+  const name = useLayerName(layer.id);
   const sel = layer.select ?? {};
-  const group: string | null = sel.group ?? null;
-  const kind: 'region' | 'group' | 'all' = 'region' in sel ? 'region' : group != null ? 'group' : 'all';
-  const members: MembersMode = sel.merge ? 'merge' : sel.pick?.mode ?? 'each';
-  const lights = lightsLabel(layer, pack);
-  const select = 'flex-1 min-w-0 h-6 text-[11px]';
+  const fade = typeof sel.region === 'string' ? { region: sel.region } : typeof sel.group === 'string' ? { group: sel.group } : null;
 
   return (
     <HeaderBar
       lead={lead}
-      name={<InlineEdit value={layer.id} onCommit={(name) => renameLayer(layer.id, name)} className="text-[12px] font-semibold flex-1 min-w-0" />}
-      summary={`what this layer lights (${lights}), edge fade`}
+      name={
+        <span className="truncate text-[12px] font-semibold" title={`${name}: rename it and change what it lights in its deck row (double-click the name, the “lights” chip)`}>
+          {name}
+        </span>
+      }
+      summary="edge fade"
       menu={[
         { label: 'Duplicate', title: 'Duplicate this layer', onClick: () => duplicateLayer(layer.id) },
-        { label: 'Delete', title: 'Delete layer (Delete / ⌫) — ⌘Z restores it', danger: true, onClick: () => deleteLayer(layer.id) },
+        { label: 'Delete', title: 'Delete layer (Delete / ⌫) — ⌘Z restores it', danger: true, onClick: () => void deleteLayer(layer.id) },
       ]}
-      details={
-        <>
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="shrink-0 w-12 text-[11px] text-fg3">Lights</span>
-            <button
-              onClick={(e) => openLayerTarget(e.currentTarget, layer)}
-              className="flex-1 min-w-0 h-6 px-1.5 rounded border border-line2 text-left text-[11px] text-fg2 truncate hover:text-fg hover:border-fg4"
-              title="What this layer lights: tick regions (or click them on the stage)"
-            >
-              {lights}
-            </button>
-            {kind !== 'region' && !sel.canvas && (
-              <select
-                value={members}
-                onChange={(e) => setLayerMembers(layer.id, e.target.value as MembersMode)}
-                className={select}
-                title={'How it takes the members:\n' + MEMBERS.map((m) => `${m.label}: ${m.title}`).join('\n')}
-              >
-                {MEMBERS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-          {kind === 'region' && typeof sel.region === 'string' && <EdgeFade target={{ region: sel.region }} />}
-          {kind === 'group' && group != null && <EdgeFade target={{ group }} />}
-        </>
-      }
+      details={fade && <EdgeFade target={fade} />}
     />
   );
 }

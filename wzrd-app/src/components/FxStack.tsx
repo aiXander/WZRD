@@ -16,11 +16,12 @@
 // the same layer whole from the aim's scene (`useSceneLayer`), or every dial would
 // show its default, no modulation would show, and a released dial would snap back.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LegName } from '../api/ipc';
 import {
   BYPASS,
   addChainEffect,
+  aimLayer,
   createLayer,
   duplicateChainEffect,
   legSceneJson,
@@ -124,8 +125,38 @@ const SOURCE = '_source';
  *  until the next render turns it back into an id. */
 const focusOf = new Map<string, string>();
 
+// ---------- the row header's "N fx" chip: a jump to a layer's stack ----------
+
+/** The layer a jump is waiting to show (its stack may not be mounted yet). */
+let revealing: string | null = null;
+const revealListeners = new Set<() => void>();
+
+/** Aim `layer` and bring its FX stack into view: the chain list scrolled to the row
+ *  whose dials show (the one the session remembers for the layer, else its own
+ *  effect, the last row) and those dials from the top. Nothing in the stack folds,
+ *  so there is nothing to unfold. */
+export function revealFx(layer: string) {
+  aimLayer(layer);
+  revealing = layer;
+  for (const l of revealListeners) l();
+}
+
 function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.ReactNode; layer: Layer; chain: Chain; leg: LegName; onGenerator?: (name: string) => void }) {
   const [, rerender] = useState(0);
+  const [reveal, setReveal] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const dialsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const l = () => setReveal((n) => n + 1);
+    revealListeners.add(l);
+    return () => void revealListeners.delete(l);
+  }, []);
+  useEffect(() => {
+    if (revealing !== layer.id) return;
+    revealing = null;
+    listRef.current?.querySelector('[data-fx-active]')?.scrollIntoView({ block: 'nearest' });
+    dialsRef.current?.scrollTo({ top: 0 });
+  }, [reveal, layer.id]);
   const ids = [SOURCE, ...chain.fx.map((e) => e.id)];
   let remembered = focusOf.get(layer.id);
   if (remembered?.startsWith('#')) {
@@ -151,7 +182,7 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
   return (
     <div className="flex flex-col h-full min-h-0">
       <LayerHeader lead={lead} layer={layer} />
-      <div data-drag-scroll className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col gap-1 border-b border-line">
+      <div ref={listRef} data-drag-scroll className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col gap-1 border-b border-line">
         <SourceRow chain={chain} active={focused === SOURCE} onFocus={() => focus(SOURCE)} onGenerator={onGenerator} />
         {chain.fx.map((e, i) => (
           <FxRow
@@ -175,7 +206,7 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
           onGenerator={onGenerator}
         />
       </div>
-      <div data-drag-scroll className="flex-1 min-h-0 overflow-auto p-2 flex flex-col gap-1.5">
+      <div ref={dialsRef} data-drag-scroll className="flex-1 min-h-0 overflow-auto p-2 flex flex-col gap-1.5">
         {entry ? <Dials layer={asLayer(layer, entry)} leg={leg} structural hideImage /> : <SourceDials layer={layer} chain={chain} leg={leg} />}
       </div>
     </div>
@@ -369,6 +400,7 @@ function Row({
 }) {
   return (
     <div
+      data-fx-active={active ? '' : undefined}
       className={
         'shrink-0 flex items-center gap-1.5 h-7 pl-2 pr-1 rounded-md border ' +
         (active ? 'border-fg3 bg-panel2' : 'bg-panel2/30 hover:bg-panel2/70 ' + (dim ? 'border-dashed border-line/70' : 'border-line'))

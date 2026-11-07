@@ -4,19 +4,24 @@
 use super::*;
 
 impl Integrator {
-    /// Carries the integral of the same layer + dial on the same clock from the plan
-    /// this one follows ([`Carry::Replace`], and [`Carry::Mirror`]: pull and the
-    /// rebuild after TAKE copy it with the transport).
-    pub(super) fn new(layer_id: &str, param: &str, how: Integrate, prev: Option<&PassPlan>) -> Self {
+    /// Carries the integral of the same layer + effect + dial on the same clock from the
+    /// plan this one follows ([`Carry::Replace`], and [`Carry::Mirror`]: pull and the
+    /// rebuild after TAKE copy it with the transport). Anything else starts over: at 0
+    /// when there is a plan to follow (a show running), at the closed form when not.
+    pub(super) fn new(layer_id: &str, effect: &str, param: &str, how: Integrate, prev: Option<&PassPlan>) -> Self {
         let carried = prev
-            .and_then(|p| p.integrators.iter().find(|i| i.layer_id == layer_id && i.param == param))
+            .and_then(|p| {
+                p.integrators.iter().find(|i| i.layer_id == layer_id && i.effect == effect && i.param == param)
+            })
             .filter(|i| i.how.clock == how.clock);
         Self {
             layer_id: layer_id.to_string(),
             param: param.to_string(),
+            effect: effect.to_string(),
             how,
             acc: carried.map_or(0.0, |i| i.acc),
             last: carried.and_then(|i| i.last),
+            from_zero: carried.map_or(prev.is_some(), |i| i.from_zero),
         }
     }
 
@@ -29,7 +34,7 @@ impl Integrator {
 
     pub(super) fn step(&mut self, value: f64, clock: f64) {
         match self.last {
-            None => self.acc = value * clock,
+            None => self.acc = if self.from_zero { 0.0 } else { value * clock },
             Some(last) => self.acc += value * (clock - last),
         }
         self.last = Some(clock);

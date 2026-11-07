@@ -439,20 +439,39 @@ def _without_wgsl(layer: dict) -> dict:
     return out
 
 
+def _layer_labels(scene_dir: Optional[str]) -> dict[str, str]:
+    """The operator's display names for layers (`decks.json` `layers[id].label`, set by renaming a
+    row in the app; the id never changes): {} when none or no show folder."""
+    if not scene_dir:
+        return {}
+    try:
+        with open(os.path.join(scene_dir, "decks.json")) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    rows = doc.get("layers") if isinstance(doc, dict) else None
+    return {k: v["label"] for k, v in (rows or {}).items() if isinstance(v, dict) and isinstance(v.get("label"), str)}
+
+
 def _render_layers(
-    scene: dict, pack: dict, overrides: dict, depth: str, ids: Optional[list[str]]
+    scene: dict, pack: dict, overrides: dict, depth: str, ids: Optional[list[str]],
+    labels: Optional[dict[str, str]] = None,
 ) -> str:
+    labels = labels or {}
     layers = normalize_scene(scene).get("layers", [])
     bpm = (scene.get("transport") or {}).get("bpm", 120)
     lines = [
         f"scene: transport.bpm={bpm} | layers={len(layers)} | post={len(scene.get('post', []))}"
     ]
     for layer in layers:
-        if ids and layer.get("id") not in ids:
+        # ids also take the operator's names for layers.
+        if ids and layer.get("id") not in ids and labels.get(layer.get("id")) not in ids:
             continue
+        # The name the operator sees and says, when it isn't the id's.
+        named = f' "{labels[layer["id"]]}"' if layer.get("id") in labels else ""
         if depth == "full":
             # An inline shader's body is long: only a read aimed at this layer (ids) carries it.
-            lines.append(f"  {layer.get('id')}: {json.dumps(layer if ids else _without_wgsl(layer), indent=2)}")
+            lines.append(f"  {layer.get('id')}{named}: {json.dumps(layer if ids else _without_wgsl(layer), indent=2)}")
             continue
         select = layer.get("select") or {}
         sel_desc = ",".join(f"{k}={v}" for k, v in select.items() if k != "pick")
@@ -476,7 +495,7 @@ def _render_layers(
             else ""
         )
         lines.append(
-            f"  {layer.get('id')}: {sel_desc} → [{shown or 'NO MATCH'}] → "
+            f"  {layer.get('id')}{named}: {sel_desc} → [{shown or 'NO MATCH'}] → "
             f"{effect_name}({pdesc}){ovdesc}"
         )
     if len(layers) == 0:
@@ -885,7 +904,18 @@ def _show_status(scene_dir: Optional[str]) -> str:
     return line
 
 
-async def _wall_section(design: dict, pack: dict, ids: Optional[list[str]]) -> Optional[str]:
+def _same_but_order(a: str, b: str) -> bool:
+    """Two scenes equal but for layer order (light adds up, so the app reorders rows in the draft only)."""
+    try:
+        x, y = json.loads(a), json.loads(b)
+    except ValueError:
+        return False
+    for s in (x, y):
+        s["layers"] = sorted(s.get("layers") or [], key=lambda layer: str(layer.get("id")))
+    return x == y
+
+
+async def _wall_section(design: dict, pack: dict, ids: Optional[list[str]], labels: dict[str, str]) -> Optional[str]:
     """What the audience sees now: the live leg's layers as one-liners (show-room D12). Read-only:
     the wall is the operator's. None on a one-leg engine (headless: what plays is the design)."""
     try:
@@ -895,13 +925,13 @@ async def _wall_section(design: dict, pack: dict, ids: Optional[list[str]]) -> O
     if not live.get("json"):
         return None
     head = "on the wall (the live leg; read-only: the operator fires and TAKEs, agents never write it):"
-    if live["json"] == design.get("json"):
+    if live["json"] == design.get("json") or _same_but_order(live["json"], design.get("json") or ""):
         return f"{head} the same as the design above (nothing cued)"
     try:
         scene = json.loads(live["json"])
     except ValueError:
         return None
-    return f"{head}\n" + _render_layers(scene, pack, {}, "digest", ids).replace("\n", "\n  ")
+    return f"{head}\n" + _render_layers(scene, pack, {}, "digest", ids, labels).replace("\n", "\n  ")
 
 
 @_engine_tool("Read engine scene", read_only=True)
@@ -916,8 +946,9 @@ async def get_scene_context(
     engine (reads engine memory, never disk).
 
     Omit everything for the orient call: every region with its labels +
-    groups, every layer as a one-liner with resolved targets (the design:
-    the draft you write), what is on the wall now (the live leg, read-only;
+    groups, every layer as a one-liner with resolved targets and, in
+    quotes, the name the operator gave it (the design: the draft you write;
+    write by id, call it by that name), what is on the wall now (the live leg, read-only;
     the clip a layer plays is its image.clip), the show's
     clips, live driver values, the full spec of each effect the design
     plays now, and the whole effect library (each effect's brief and every
@@ -994,10 +1025,11 @@ async def get_scene_context(
         except (KeyError, ValueError) as exc:
             raise ToolError(f"scene state unreadable: {exc}")
         params = await _client.request("param.list", {})
+        labels = _layer_labels(state.get("scene_dir"))
         sections.append(
-            _render_layers(scene, pack, params.get("overrides", {}), depth, ids)
+            _render_layers(scene, pack, params.get("overrides", {}), depth, ids, labels)
         )
-        wall = await _wall_section(state, pack, ids)
+        wall = await _wall_section(state, pack, ids, labels)
         if wall:
             sections.append(wall)
         sections.append(_render_clips(state.get("scene_dir"), depth))

@@ -11,7 +11,7 @@ fn layer_params_layout_matches_wgsl() {
     assert_eq!(std::mem::offset_of!(LayerParamsGpu, memory_meta), 496);
     assert_eq!(std::mem::offset_of!(LayerParamsGpu, params_i), 352);
     assert_eq!(std::mem::offset_of!(LayerParamsGpu, sdf), 320);
-    assert_eq!(std::mem::offset_of!(LayerParamsGpu, wall), 336);
+    assert_eq!(std::mem::offset_of!(LayerParamsGpu, bypass), 336);
     assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_from_box), 272);
     assert_eq!(std::mem::offset_of!(LayerParamsGpu, fade), 304);
     assert_eq!(std::mem::offset_of!(LayerParamsGpu, image_box), 240);
@@ -37,8 +37,8 @@ fn frame_state_layout_matches_wgsl() {
     let at: Vec<usize> = order.iter().map(|f| p.find(f).unwrap_or_else(|| panic!("{f} in the prelude"))).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "FrameState field order");
     assert!(p.find("fade: vec4<f32>").unwrap() < p.find("sdf: vec4<f32>").unwrap());
-    assert!(p.find("sdf: vec4<f32>").unwrap() < p.find("    wall: f32,").unwrap());
-    assert!(p.find("    wall: f32,").unwrap() < p.find("params_i: array<vec4<f32>, 8>").unwrap());
+    assert!(p.find("sdf: vec4<f32>").unwrap() < p.find("    bypass: f32,").unwrap());
+    assert!(p.find("    bypass: f32,").unwrap() < p.find("params_i: array<vec4<f32>, 8>").unwrap());
     assert!(p.find("params_i: array<vec4<f32>, 8>").unwrap() < p.find("layer_box: vec4<f32>").unwrap());
     assert!(p.find("layer_box: vec4<f32>").unwrap() < p.find("memory_meta: vec4<u32>").unwrap());
 }

@@ -201,14 +201,11 @@ pub struct LayerParamsGpu {
     /// The pass's shape in the SDF atlas: (slice, 1 / deepest, landed, _) —
     /// `region_sdf` / `region_inset` ([`crate::surface::SurfaceGpu::sdf_params`]).
     pub sdf: [f32; 4],
-    /// The `@wall` override (0..1, shader-memory W1): `fs_main` scales the output by
-    /// `mix(1, wall_weight(uv), wall)`, skipping the taps at 0.
-    pub wall: f32,
     /// The `@bypass` override (0 | 1): `fs_main` returns the pass's `image` (times the
     /// mask) instead of calling `effect()`, so a bypassed stage hands its input on.
     pub bypass: f32,
     /// WGSL aligns the next field (an array of vec4) to 16 bytes.
-    pub _pad_wall: [f32; 2],
+    pub _pad_bypass: [f32; 3],
     /// shader-memory D1: integrated dials, parallel to `params_f` (`i_param`).
     pub params_i: [[f32; 4]; MAX_SCALAR_PARAMS / 4],
     /// shader-memory K4: the uv rect the layer's memory covers (`sample_feedback`).
@@ -272,9 +269,8 @@ impl LayerParamsGpu {
             image_from_meta: [0.0; 4],
             fade: [0.0; 4],
             sdf: [0.0; 4],
-            wall: 0.0,
             bypass: 0.0,
-            _pad_wall: [0.0; 2],
+            _pad_bypass: [0.0; 3],
             params_i: [[0.0; 4]; MAX_SCALAR_PARAMS / 4],
             layer_box: [0.0, 0.0, 1.0, 1.0],
             memory_meta: [0; 4],

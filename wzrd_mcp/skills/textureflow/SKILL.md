@@ -13,6 +13,14 @@ no story and takes no keyframes — for characters and narrative use skill
 `projection-story`. Reach for it for ambient motion, VJ loops, abstract fills,
 logos.
 
+**It is a vibe machine, not a copier.** A picture someone wants to *see* (an
+artwork, a drawing, a photo of a person, pet or character) passed as a style
+image comes back as its colours and textures only: the figure, the faces and
+the composition are gone, and whoever sent it won't recognise it. Keep such a
+picture with `nano_banana` (as a reference, skill `image-prompting`) and a
+video model, or walk a figure (skill `character-walk`). A logo's *shape*
+survives only as `control_input` (Setups), never as a style image.
+
 ## Working with the Studio (the operator's selection and history)
 
 The operator browses, scores and labels renders in the app's Studio room.

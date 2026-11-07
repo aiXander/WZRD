@@ -89,7 +89,7 @@ const FORBIDDEN_TEXTURES: &[&str] = &["image_tex", "image_from_tex", "feedback_t
 /// fields added later) is refused.
 const STATE_ALLOWED: &[&str] = &["resolution", "depth_bound", "surface_flags", "wall"];
 /// `layer` fields a bake may read: the target's identity and geometry, its distance
-/// field and box. Dials, images, fades, the operator's fader and `@wall`, the memory
+/// field and box. Dials, images, fades, the operator's fader, the memory
 /// and slots meta are refused.
 const LAYER_ALLOWED: &[&str] = &[
     "slice",

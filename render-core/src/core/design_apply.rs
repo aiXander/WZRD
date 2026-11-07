@@ -811,7 +811,9 @@ impl Core {
             let forked = legs::park_candidate(take, design);
             // Same leg: clips the old design plan plays carry straight over
             // — an edit never reopens, blanks or jumps them — and a clip it
-            // changes fades over the clip-fade master.
+            // changes **cuts**: the draft is the operator's view, not the crowd's,
+            // so a cue shows at once. The clip-fade master is the wall's
+            // (`live.load`); a TAKE still crossfades over the TAKE fade.
             let carry = match (design.as_ref().and_then(|d| d.plan.as_ref()), legs::candidate(take)) {
                 (Some(prev), _) => Carry::Replace(prev),
                 (None, Some(parked)) => Carry::Mirror(parked),
@@ -820,7 +822,8 @@ impl Core {
             let dir = scene_dir(scene_path);
             let built = PassPlan::build(gpu, pack, &scene, registry, dir, carry).map(|mut plan| {
                 if let Some(prev) = design.as_mut().and_then(|d| d.plan.as_mut()) {
-                    plan.begin_clip_fades(gpu, pack, registry, dir, prev, clip_fade.spec());
+                    let cut = crate::drivers::ClipFadeSpec { seconds: 0.0, ..clip_fade.spec() };
+                    plan.begin_clip_fades(gpu, pack, registry, dir, prev, cut);
                 }
                 plan
             });

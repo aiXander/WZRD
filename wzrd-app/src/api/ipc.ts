@@ -319,7 +319,7 @@ export const clipTransport = (layer: string, leg: LegName, opts: { pause?: boole
  *  from empty. Runtime only, like a clip pause; errors when the layer has no memory there. */
 export const clearMemory = (layer: string, leg: LegName) =>
   invoke<{ ok: boolean; layer: string; leg: LegName }>('layer_clear_memory', { layer, leg });
-/** One leg's knob values + override table (incl. `@opacity`/`@mute`/`@solo`/`@wall`). */
+/** One leg's knob values + override table (incl. `@opacity`/`@mute`/`@solo`). */
 export const paramList = (leg: LegName) =>
   invoke<{
     sliders: Record<string, number>;

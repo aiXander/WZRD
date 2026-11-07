@@ -32,9 +32,9 @@ type Room = 'design' | 'live';
 const REGIONS_KEY: Record<Room, string> = { design: 'wzrd.prepare.regions', live: 'wzrd.live.regions' };
 const onOff = oneOf('0', '1');
 
-const COPY: Record<Room, { tag: string; line: string }> = {
-  design: { tag: 'PREVIEW', line: 'The wall + your cues: the crowd can’t see this until TAKE' },
-  live: { tag: 'WALL', line: 'What the wall shows now' },
+const COPY: Record<Room, { tag: string }> = {
+  design: { tag: 'PREVIEW' },
+  live: { tag: 'WALL' },
 };
 
 export function Stage({
@@ -126,7 +126,7 @@ export function Stage({
           </span>
           Regions
         </button>
-        <span className="flex-1 min-w-0 truncate pl-1 text-[11px] text-fg3">{COPY[room].line}</span>
+        <span className="flex-1" />
         {tools}
         {pack && (
           <span data-anchor="stage-meta" className="shrink-0 w-[118px] text-right num text-[10px] text-fg3 whitespace-nowrap">

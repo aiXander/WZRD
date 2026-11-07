@@ -74,9 +74,6 @@ struct LayerParams {
     // The pass's shape in `sdf_atlas` (S4): (slice, 1 / its deepest inside distance,
     // landed 0|1, spare). Until it lands `region_sdf` reads deep inside.
     sdf: vec4<f32>,
-    // The `@wall` override (0..1, W1): how far `fs_main` confines the layer's light
-    // to `wall_weight`. 0 on stages and by default.
-    wall: f32,
     // The `@bypass` override (0 | 1): `fs_main` hands the pass's `image` on instead
     // of calling `effect()`. Read only there.
     bypass: f32,
@@ -600,8 +597,8 @@ fn surface_coverage(uv: vec2<f32>, blur: f32) -> f32 {
 // Where the wall returns light, 0..1: 1 on pale stone and typical lit wall, 0 on sky,
 // voids, glass and dark slate. A soft material gate, not albedo itself: the wall
 // already multiplies the light by its albedo, so multiplying again would print the
-// wall's texture into the light twice. `fs_main` applies it for the `@wall` override
-// (W1); call it to move light onto the stone instead of cutting it. ~8 taps (two
+// wall's texture into the light twice. Call it to move light onto the stone
+// instead of cutting it (pull a glow toward it, start growth there). ~8 taps (two
 // blurred reads). 1 everywhere until the wall bundle has loaded.
 // The constants are tuned once on real shows (`fey`, `kasbah_test2`), never per effect.
 // Tuned 2026-11-04: dark slate, foliage, glass and sky close; mud, brick and pale

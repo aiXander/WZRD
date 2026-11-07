@@ -13,6 +13,7 @@ import { usePreviewJpegDemand } from '../ui/usePreviewJpegDemand';
 import type { PackInfo } from '../api/ipc';
 import { getMask, getSurface, pickRegion, useMaskVersion } from '../state/masks';
 import { prettify, regionName, regionsOf, selectorCovers, type Layer } from '../state/scene';
+import { useLayerNames } from '../state/decks';
 import { useStore } from '../state/store';
 
 export function SurfaceMap({
@@ -48,6 +49,7 @@ export function SurfaceMap({
   const selectedRegion = useStore((s) => (authoring ? s.selectedRegionId : null));
   const selectedGroup = useStore((s) => (authoring ? pack?.groups.find((g) => g.id === s.selectedGroupId) ?? null : null));
   const regionSet = useStore((s) => s.regionSet);
+  const nameOf = useLayerNames();
   const maskV = useMaskVersion();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -180,7 +182,7 @@ export function SurfaceMap({
                   return selectedGroup
                     ? `⇧-click: ${selectedGroup.members.includes(hover.id) ? 'remove from' : 'add to'} ${prettify(selectedGroup.id)}`
                     : c.length
-                    ? `lit by ${c.map((b) => prettify(b.id)).join(', ')}`
+                    ? `lit by ${c.map((b) => nameOf(b.id)).join(', ')}`
                     : authoring
                     ? 'dark — click to give it a layer'
                     : 'dark on the wall';

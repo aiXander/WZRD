@@ -41,9 +41,10 @@ import {
   type LegName,
   type ProjectInfo,
 } from '../api/ipc';
-import { addGenerator, followLayer, markSeen, renameGroupRows, retireGroupRows, rowLayer, rowRef } from './decks';
+import { askConfirm } from '../ui/ConfirmDialog';
+import { addGenerator, dormantClips, followLayer, forgetDormantRow, layerName, markSeen, renameGroupRows, retireGroupRows, rowLayer, rowRef, setLayerLabel } from './decks';
 import { effectLabel } from './effectLibrary';
-import { newestEntryId, recordPin, recordRename, recordSceneChange, resetHistory, setPinWriter, setRenameFollower, undo } from './history';
+import { newestEntryId, recordPin, recordSceneChange, resetHistory, setPinWriter, undo } from './history';
 import { commitDraftMutation, commitSceneMutation, commitSceneMutationNow, commitSceneMutationPerFrame, commitSceneNow, commitSceneText, editsTheWall, refreshLiveScene, settleCommits, settleDraft } from './sceneCommit';
 import {
   PLAIN_CLIP,
@@ -70,7 +71,8 @@ import {
   targetOfSelect,
   uniqueId,
 } from './scene';
-import { isGeneratorLayer, playSlot, stopSlot, type Playable, type RowRef } from './clips';
+import { clipPlayerOf, isGeneratorLayer, playSlot, stopSlot, type Playable, type RowRef } from './clips';
+import { autopilotRetriggered } from './rowAutopilot';
 import { memoryInTheMiddle, readChain, writeChain, type Chain, type ChainEntry, type ChainWrite } from './fxChain';
 import { legOf, useStore, type Aim, type AudioFeature, type EffectInput, type Masters, type OverrideTable } from './store';
 
@@ -200,20 +202,35 @@ function playOnRow(slot: Playable, row: string) {
 }
 
 /** FIRE: play a deck slot on the wall now (the row's clip fade applies), mirrored
- *  onto the draft; the aim goes to the wall. Playing already: stop it there. */
+ *  onto the draft; the aim goes to the wall. On the wall already: RETRIGGER it there
+ *  (never a stop: stopping is the row header's ■ on the aimed leg). */
 export function fireSlot(slot: Playable, row: string, playing: boolean) {
   setAim('wall');
   const layer = rowLayer(row);
-  if (playing && layer) return stopSlot(layer, slot.path);
+  if (playing && layer) return retrigger(layer, slot);
   playOnRow(slot, row);
 }
 
-/** CUE: play a deck slot in the draft only; the aim (and the stage) go to the cue.
- *  Cued already: drop the cue. */
-export function cueSlot(slot: Playable, row: string, cued: boolean) {
+/** Restart the clip a layer plays on the wall from its in point (its out point when
+ *  it runs in reverse), playing; the draft's copy runs on. A generator has no
+ *  playhead: the click only aims its row. Runtime, like a scrub: no scene edit. */
+function retrigger(layer: string, slot: Playable) {
+  aimLayer(layer);
+  const player = slot.generator ? null : clipPlayerOf(useStore.getState().liveSceneJson, layer);
+  if (!player) return;
+  autopilotRetriggered(layer);
+  // The engine clamps a seek into the trim: 0 lands on the in point, a huge one on the out.
+  clipSeek(player, 'live', (slot.settings?.rate ?? 1) < 0 ? 1e9 : 0, { pause: false });
+}
+
+/** CUE: the aim (and the stage, PREVIEW) go to the cue. A slot the draft doesn't
+ *  play yet plays there (in place of the row's last cue); one it plays already (a
+ *  cue, or the wall's clip the draft mirrors) only aims that row's layer, so you can
+ *  edit it in the draft and TAKE it. A cue never removes: the row's stop on the cue
+ *  or CLEAR does. */
+export function cueSlot(slot: Playable, row: string, onDraft: boolean) {
   setAim('cue');
-  const layer = rowLayer(row);
-  if (cued && layer) return stopSlot(layer, slot.path);
+  if (onDraft) return aimRow(row);
   playOnRow(slot, row);
 }
 
@@ -229,11 +246,20 @@ export function aimLayer(id: string) {
   useStore.setState({ selectedLayerId: id, selectedRegionId: null, selectedGroupId: null, regionSet: [] });
 }
 
-/** A row's ■ on one leg: stop whatever the row's layer plays there (just `path`, given one). */
+/** Stop on one leg whatever a row's layer plays there (just `path`, given one): an
+ *  OFF DECK tile. */
 export function stopRow(row: string, aim: Aim, path?: string) {
   setAim(aim);
   const layer = rowLayer(row);
   if (layer) stopSlot(layer, path);
+}
+
+/** The row header's ■ and the M key: stop whatever the layer plays on the aimed leg
+ *  (the wall now, or a stop cued in the draft); it stays, dark, with its effects and
+ *  faders. A scene edit like any stop, so the engine fades it out over the CLIP fade
+ *  master (render-engine.md "Clip fades"), never a cut. */
+export function stopLayer(layer: string) {
+  stopSlot(layer);
 }
 
 // ---------- deck ----------
@@ -374,7 +400,7 @@ export function hydrateOverrides(leg: LegName) {
 }
 
 /** Design holds something the crowd hasn't seen: a different scene, or
- *  different per-leg overrides (mixer `@mute`/`@opacity`/`@wall`/`@bypass`) —
+ *  different per-leg overrides (mixer `@mute`/`@opacity`/`@bypass`) —
  *  TAKE copies those too, so a design-only mute is a pending change. A dial's
  *  pin counts as its value, so a wall pin and the same value saved into the
  *  draft's scene are equal (show-room D3: wall tweaks are saved, they must not
@@ -391,16 +417,18 @@ function designDiffers(
   return legKey(designJson, designOverrides) !== legKey(liveJson, liveOverrides);
 }
 
-const NEUTRAL: Record<string, number> = { '@mute': 0, '@opacity': 1, '@wall': 0, '@bypass': 0 };
+const NEUTRAL: Record<string, number> = { '@mute': 0, '@opacity': 1, '@bypass': 0 };
 
 /** One leg as a comparable string: its scene with each dial pin folded in as the
  *  value it plays, plus its mixer overrides (no-op entries and solo dropped: solo
- *  never crosses, see `clearDesignSolo`). Memoise per leg: a fader drag changes
- *  one leg's pins. */
+ *  never crosses, see `clearDesignSolo`). Layer order is left out: light adds up, so
+ *  order is display only, and a row drag (`moveLayer`, the draft alone) must not arm
+ *  TAKE. Memoise per leg: a fader drag changes one leg's pins. */
 export function legKey(json: string, pins?: OverrideTable): string {
   const s = parseScene(json);
   if (!s) return json;
   delete s.transport;
+  if (s.layers) s.layers = [...s.layers].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const mix: OverrideTable = {};
   if (pins) {
     const rows = new Map(layersAndStages(s.layers ?? []).map((b) => [b.id, b]));
@@ -423,11 +451,10 @@ export function legKey(json: string, pins?: OverrideTable): string {
 const roundNumbers = (_k: string, v: unknown) => (typeof v === 'number' ? Math.round(v * 1e5) / 1e5 : v);
 
 /** Rows a TAKE will fire: the layers whose draft differs from the wall (new,
- *  changed or gone), named by the row they light. `agent` marks an agent's cue
+ *  changed or gone), named as their rows are (`decks.ts::layerName`). `agent` marks an agent's cue
  *  (decision 7: TAKE fires them with yours). */
 export type PendingRow = { layer: string; row: string; change: 'new' | 'changed' | 'gone'; agent: boolean };
 export function pendingRows(designJson: string, liveJson: string, designPins: OverrideTable, livePins: OverrideTable, agentCues: string[]): PendingRow[] {
-  const pack = useStore.getState().pack;
   const legLayers = (json: string, pins: OverrideTable) => {
     const out = new Map<string, { key: string; layer: Layer }>();
     for (const b of parseScene(json)?.layers ?? []) {
@@ -440,7 +467,7 @@ export function pendingRows(designJson: string, liveJson: string, designPins: Ov
   const d = legLayers(designJson, designPins);
   const l = legLayers(liveJson, livePins);
   const out: PendingRow[] = [];
-  const row = (b: Layer) => layerTitle(b, pack);
+  const row = (b: Layer) => layerName(b.id);
   for (const [id, x] of d) {
     const w = l.get(id);
     if (!w || w.key !== x.key) out.push({ layer: id, row: row(x.layer), change: w ? 'changed' : 'new', agent: agentCues.includes(id) });
@@ -500,14 +527,17 @@ function toggleOff(name: 'brightness' | 'speed') {
 export const toggleBlackout = () => toggleOff('brightness');
 export const toggleFreeze = () => toggleOff('speed');
 
-/** FLASH (momentary): master to full-blast while held. */
+/** The brightness master's top (150 %): the fader's range and FLASH's level. */
+export const BRIGHTNESS_MAX = 1.5;
+
+/** FLASH (momentary): master to full-blast (`BRIGHTNESS_MAX`) while held. */
 let preFlash: number | null = null;
 export function flash(on: boolean) {
   const m = useStore.getState().masters?.live;
   if (!m) return;
   if (on && preFlash == null) {
     preFlash = m.brightness;
-    setMaster('brightness', 2);
+    setMaster('brightness', BRIGHTNESS_MAX);
   } else if (!on && preFlash != null) {
     setMaster('brightness', preFlash);
     preFlash = null;
@@ -516,10 +546,12 @@ export function flash(on: boolean) {
 
 // ---------- layer mixer + knob pins (control leg) ----------
 
-/** The layer mixer's reserved override keys. `@wall` (0..1, 0 = off): light only
- *  where the wall returns it — no sky, glass or dark slate. Like `@opacity` it
- *  crosses to the draft and survives a TAKE; only `@solo` stays on its leg. */
-export const MIX = { opacity: '@opacity', mute: '@mute', solo: '@solo', wall: '@wall' } as const;
+/** The layer mixer's reserved override keys. `@opacity` (the row header's fader)
+ *  crosses to the draft and survives a TAKE; only `@solo` stays on its leg. Mute and
+ *  solo have no button any more (the header's ■ stops instead): an old session's pin
+ *  still plays, and the header's MUTED / SOLO chip releases it (`releaseMuteSolo`).
+ *  The engine drops an old `@wall` pin at load (retired 2026-11-07). */
+export const MIX = { opacity: '@opacity', mute: '@mute', solo: '@solo' } as const;
 
 export function pin(layer: string, param: string, value: number | null, leg = controlLeg()) {
   // Design pins are undoable (history.ts); the wall's aren't — undo never
@@ -559,7 +591,6 @@ function saveWallDial(layer: string, param: string, value: number | null): boole
 }
 
 setPinWriter((layer, param, value) => writePin(layer, param, value, 'design'));
-setRenameFollower((from, to) => void followLayer(from, to));
 
 function writePin(layer: string, param: string, value: number | null, leg: LegName) {
   useStore.getState().patchOverride(leg, layer, param, value);
@@ -602,7 +633,6 @@ export function mixOf(layer: string, leg = controlLeg()) {
   const row = useStore.getState().overrides[leg][layer] ?? {};
   return {
     opacity: row[MIX.opacity] ?? 1,
-    wall: row[MIX.wall] ?? 0,
     mute: (row[MIX.mute] ?? 0) > 0.5,
     solo: (row[MIX.solo] ?? 0) > 0.5,
   };
@@ -611,24 +641,12 @@ export function mixOf(layer: string, leg = controlLeg()) {
 export function setOpacity(layer: string, v: number) {
   pin(layer, MIX.opacity, v >= 0.999 ? null : v);
 }
-/** 0 is the neutral value: it clears the pin, so the layer renders as before. */
-export function setWall(layer: string, v: number) {
-  pin(layer, MIX.wall, v <= 0.001 ? null : v);
-}
-export function toggleMute(layer: string) {
-  pin(layer, MIX.mute, mixOf(layer).mute ? null : 1);
-}
-export function toggleSolo(layer: string, exclusive = true) {
-  const leg = controlLeg();
-  const on = !mixOf(layer, leg).solo;
-  if (exclusive && on) {
-    // Plain click = exclusive solo (Resolume); ⇧-click adds to the solo set.
-    const table = useStore.getState().overrides[leg];
-    for (const b of Object.keys(table)) {
-      if (b !== layer && (table[b][MIX.solo] ?? 0) > 0.5) pin(b, MIX.solo, null, leg);
-    }
-  }
-  pin(layer, MIX.solo, on ? 1 : null, leg);
+/** An old session's mute or solo pin on the aimed leg, released (the header's
+ *  MUTED / SOLO chip): there is no button left to set or clear either. */
+export function releaseMuteSolo(layer: string) {
+  const m = mixOf(layer);
+  if (m.mute) pin(layer, MIX.mute, null);
+  if (m.solo) pin(layer, MIX.solo, null);
 }
 
 /** Wipe a memory layer's kept picture on the room's leg, so it regrows from empty.
@@ -672,7 +690,9 @@ function sendClipOp(layer: string, leg: LegName, op: ClipOp) {
     while (queue.length) {
       const { onState, ...write } = queue.shift()!;
       try {
-        onState?.(await clipTransport(layer, leg, write));
+        // Not `onState?.(await …)`: a missing onState would skip the write itself.
+        const state = await clipTransport(layer, leg, write);
+        onState?.(state);
       } catch {
         /* the poll reports a clip that went away */
       }
@@ -743,7 +763,8 @@ function movedDials(params: Record<string, any>, inputs: EffectInput[]): Record<
  * effect (the "+ New layer" popover) it is a plain clip layer that lands **on the
  * wall, dark** (nothing changes in front of the crowd; the first clip fired on its
  * row lights it, no TAKE). With an effect (a dark region's "+ Add effect") it shows
- * light, so it is built as a cue, as before. `name` → its id.
+ * light, so it is built as a cue, as before. `name` → its id, and its display name
+ * when the id can't spell it ("Front windows" → `front_windows`).
  */
 export function createLayer({ select, name, effect, cue }: { select: any; name?: string; effect?: string; cue?: boolean }): string {
   setAim(effect || cue ? 'cue' : 'wall');
@@ -755,6 +776,7 @@ export function createLayer({ select, name, effect, cue }: { select: any; name?:
     s.layers = [...(s.layers ?? []), { id, select: structuredClone(select), effect: fx, params: defaultsFor(catalog[fx]?.inputs ?? []) }];
     return s;
   });
+  if (name) void setLayerLabel(id, name);
   aimLayer(id);
   return id;
 }
@@ -854,7 +876,7 @@ function switchLayerEffect(id: string, name: string): string {
 export const BYPASS = '@bypass';
 
 /** The mixer's keys stay with the layer; every other pin on an id is its effect's. */
-const MIXER_KEYS = new Set<string>([MIX.opacity, MIX.mute, MIX.solo, MIX.wall]);
+const MIXER_KEYS = new Set<string>([MIX.opacity, MIX.mute, MIX.solo]);
 
 /** Carry effect pins along a chain rewrite on one leg: an effect that came off loses
  *  its pins, one whose id changed takes its own along. Clears first, then writes, so
@@ -985,50 +1007,14 @@ function editLayer(id: string, fn: (b: Layer) => void) {
 
 export type MembersMode = 'each' | 'merge' | 'random_each' | 'random_static';
 
-/** How a group layer lights its members. `merge` and `pick` exclude each other
- *  (the engine errors on both). */
-export function setLayerMembers(id: string, mode: MembersMode) {
-  editLayer(id, (b) => {
-    const { merge: _merge, pick: _pick, ...s } = b.select;
-    if (mode === 'merge') s.merge = true;
-    else if (mode === 'random_each') s.pick = { mode, rate: { driver: 'clock.bars', n: 4 } };
-    else if (mode === 'random_static') s.pick = { mode };
-    b.select = s;
-  });
-}
-
-/** Rename a layer: its id, so everything keyed by the id moves with it. Its draft
- *  pins (opacity, mute, solo, dials) follow in the same undo step; the wall keeps
- *  the old id and its own pins until TAKE, which adopts the draft's. A generator's
- *  layer is named by its deck slot and stays put. */
-export function renameLayer(id: string, name: string) {
-  const st = useStore.getState();
-  if (isGeneratorLayer(id)) {
-    st.toast('A generator’s layer is named by its deck slot', 'info');
-    return;
-  }
-  // On the wall the rename would land with its pins (faders, mutes) still under
-  // the old id, so a faded layer would jump back in front of the crowd.
-  if (editsTheWall()) {
-    st.toast('Rename a layer on its cue (⌥-click a tile): the wall’s faders are keyed by the name', 'info');
-    return;
-  }
-  // Stages share the layer ids: a clash with one is an engine error.
-  const taken = new Set(layersAndStages(draftLayers()).map((b) => b.id));
-  taken.delete(id);
-  const next = uniqueId(name, taken);
-  if (next === id) return;
-  editLayer(id, (b) => {
-    b.id = next;
-  });
-  recordRename(id, next);
-  for (const [param, value] of Object.entries(st.overrides.design[id] ?? {})) {
-    pin(next, param, value, 'design');
-    pin(id, param, null, 'design');
-  }
-  st.setSelectedLayerId(next);
-  // Its deck rows go with the name (the wall shows the old one as its own row until TAKE).
-  void followLayer(id, next);
+/** `select` lighting its members the `mode` way. `merge` and `pick` exclude each
+ *  other (the engine errors on both). */
+export function withMembers(select: any, mode: MembersMode): any {
+  const { merge: _merge, pick: _pick, ...s } = select ?? {};
+  if (mode === 'merge') s.merge = true;
+  else if (mode === 'random_each') s.pick = { mode, rate: { driver: 'clock.bars', n: 4 } };
+  else if (mode === 'random_static') s.pick = { mode };
+  return s;
 }
 
 /** A copy of the layer right after it, selected; its stages get fresh ids. */
@@ -1055,7 +1041,27 @@ export function duplicateLayer(id: string) {
     s.layers.splice(i + 1, 0, copy);
     return s;
   });
+  if (layerName(id) !== prettify(id)) void setLayerLabel(copyId, `${layerName(id)} copy`);
   useStore.getState().setSelectedLayerId(copyId);
+}
+
+/** A row dragged to a new place in the deck (`components/rowDrag.ts`): the layer moves
+ *  before `before` (null = last) in the draft's order, which is the rows' order. Draft
+ *  only, whatever the aim: light adds up, so order changes nothing on the wall, and
+ *  `legKey` ignores it, so it never arms TAKE (the wall takes the draft's order at the
+ *  next TAKE). One undo step ("Reordered layers"). */
+export function moveLayer(id: string, before: string | null) {
+  if (id === before) return;
+  commitDraftMutation((s) => {
+    const layers: Layer[] = s.layers ?? [];
+    const from = layers.findIndex((b) => b.id === id);
+    if (from < 0) return s;
+    const [moved] = layers.splice(from, 1);
+    const at = before == null ? -1 : layers.findIndex((b) => b.id === before);
+    layers.splice(at < 0 ? layers.length : at, 0, moved);
+    s.layers = layers;
+    return s;
+  });
 }
 
 /** Clear every selection (layer, region, group, ⇧-click set) — Esc in
@@ -1282,15 +1288,36 @@ export async function deleteGroup(id: string, layersEntry: number | null = null)
   });
 }
 
-export function deleteLayer(id: string): boolean {
+/** Delete a layer. Every path (a row's right-click, the inspector, Delete/⌫) asks
+ *  first (`ui/ConfirmDialog.tsx`). A layer in the draft leaves the draft (the wall keeps
+ *  it until TAKE; its row stays, dormant, with its clips; ⌘Z restores it). A dormant
+ *  row (in neither leg) leaves the decks with its clips (`decks.ts::forgetDormantRow`). */
+export async function deleteLayer(id: string): Promise<boolean> {
   const st = useStore.getState();
+  const name = layerName(id);
   const layer = (parseScene(st.sceneJson)?.layers ?? []).find((b) => b.id === id);
   if (!layer) {
-    st.toast(`“${id}” isn’t in DESIGN — nothing to delete`, 'warn');
-    return false;
+    const clips = dormantClips(id);
+    if (clips == null) {
+      st.toast(`“${name}” isn’t in DESIGN — nothing to delete`, 'warn');
+      return false;
+    }
+    const ok = await askConfirm({
+      title: `Delete “${name}”?`,
+      body: `This dormant row and its ${clips} clip${clips === 1 ? '' : 's'} leave every deck. The files stay in the media library. This can’t be undone.`,
+    });
+    if (!ok) return false;
+    const done = await forgetDormantRow(id);
+    if (done) st.toast(`Deleted the row “${name}”`, 'info');
+    return done;
   }
+  const ok = await askConfirm({
+    title: `Delete “${name} · ${effectLabel(layer.effect)}”?`,
+    body: 'It leaves the draft; the wall keeps it until TAKE. Its clips stay on its row (dormant). ⌘Z restores it.',
+  });
+  if (!ok) return false;
   deleteLayers([id]);
-  st.toast(`Deleted “${layerTitle(layer, st.pack)} · ${effectLabel(layer.effect)}” from DESIGN — ⌘Z restores it`, 'info');
+  st.toast(`Deleted “${name} · ${effectLabel(layer.effect)}” from DESIGN — ⌘Z restores it`, 'info');
   return true;
 }
 
@@ -1308,7 +1335,7 @@ function deleteLayers(ids: string[]) {
 
 /** Delete from the keyboard: only a cue. A key press never blacks
  *  out a layer in front of the crowd; on the wall the inspector's Delete does it. */
-export function deleteLayerOnHands(id: string): boolean {
+export async function deleteLayerOnHands(id: string): Promise<boolean> {
   if (controlLeg() === 'live') {
     useStore.getState().toast('That layer is on the wall: delete it from its ▸ details, or cue it (⌥-click) and delete there', 'info');
     return false;

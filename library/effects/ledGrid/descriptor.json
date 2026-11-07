@@ -1,5 +1,5 @@
 {
-  "audio": "react (built in: a kick rings out a circle of lit cells from the region's centre, high onsets sparkle cells, Audio bars source is a live spectrum meter); or ride gain (audio.band low, range ~[0.7, 1.3])",
+  "audio": "react (built in: high onsets sparkle random cells, Audio bars source is a live spectrum meter); or ride gain (audio.band low, range ~[0.7, 1.3])",
   "brief": "An LED matrix living on the wall",
   "description": "Generator: an LED matrix living on the wall. A dense grid of crisp rounded dots with a little bloom on black; cells pulse in size and brightness and drift through rainbow hues, dark cells stay off. Sources: Twinkle, Surface (the wall's own features as an LED picture), Depth (a wave travelling front to back), Ripple (rings from the centre), Audio bars (spectrum meter). Palettes: rainbow, two-colour, mono, fire, ice. LED wall, dot matrix, pixel grid, mosaic, scoreboard, equalizer, VU meter, lite-brite.",
   "inputs": [

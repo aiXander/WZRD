@@ -30,6 +30,14 @@ type Watch = { leg: LegName; path: string; last: number | null; since: number; b
 /** Where each auto-pilot row stood at the last tick. */
 const watching = new Map<string, Watch>();
 let busy = false;
+/** Rows the operator just retriggered, until when: the jump back is not a loop. */
+const retriggered = new Map<string, number>();
+
+/** A tile's RETRIGGER (`actions.ts::fireSlot`) seeks a row's wall clip back to its
+ *  in point: count its loop from there, not as one that just wrapped. */
+export function autopilotRetriggered(layer: string) {
+  retriggered.set(layer, performance.now() + 2 * TICK_MS);
+}
 
 const beatsOf = (leg: LegName) => useStore.getState().transport?.[leg]?.beats ?? 0;
 
@@ -56,6 +64,13 @@ async function loopDone(w: Watch, layer: string): Promise<boolean> {
   const player = clipPlayerOf(json, layer);
   if (!player) return false;
   const t = await clipTransport(player, w.leg).catch(() => null);
+  // After a retrigger (a read in flight may predate the seek): start counting afresh.
+  if ((retriggered.get(layer) ?? 0) > performance.now()) {
+    w.last = null;
+    w.since = performance.now();
+    return false;
+  }
+  retriggered.delete(layer);
   if (!t || t.paused || t.rate === 0 || t.duration_s <= 0) return false;
   if (t.bounce) {
     const loop = (2 * (t.out - t.in) * t.duration_s) / Math.abs(t.rate);

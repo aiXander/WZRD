@@ -1,27 +1,35 @@
 // A deck row's header (show-room D4): the row is a layer, so this is that layer's
 // mixer strip, merged in from the old Layers tab. Name + silhouette, a CUED / NEW /
 // EDITED / STOPS tag when the draft's copy differs from the wall's (AGENT when an
-// agent made the difference), the FX count (the chain's names on hover; click = aim
-// it, the side panel is its FX stack), "lights: …" (the target popover), the row
-// auto-pilot (Off / Next / Random, D9), then M / S and the opacity fader with the slim
-// wall fader under it, on the aimed leg like every mixer control.
+// agent made the difference), ↺ (clear memory, memory effects only) and the FX count
+// (the chain's names on hover; click = jump to its FX stack, `FxStack.tsx::revealFx`),
+// "lights: …" (the target popover), the row auto-pilot (Off / Next / Random, D9), then
+// ■ (stop what the row plays, faded over the CLIP master) and the opacity fader, on the
+// aimed leg like every mixer control. The selected row's outline is the aim's colour.
 //
 // A dormant row (its layer is in neither leg: removed, or dropped by an agent's edit)
 // shows dimmed with its saved target; firing one of its clips brings the layer back.
-// A click aims the layer; right-click: rename, duplicate, delete.
+// Its right-click offers only Delete layer (the row and its clips go, after a confirm).
+// A click aims the layer; double-click the name (or right-click → Rename) renames it,
+// on either leg: the name is a display name (`decks.ts::layerName`), the id stays.
+// "lights" is a chip that opens the target popover (`LayerTargetPopover.tsx`).
+// Drag a header by its name or lights line to reorder the rows (`rowDrag.ts`).
 
 import { memo, useState } from 'react';
-import { clearLayerMemory, controlLeg, deleteLayer, duplicateLayer, MIX, renameLayer, setOpacity, setWall, toggleMute, toggleSolo, aimLayer } from '../state/actions';
-import { setRowAutopilot, type DeckRow } from '../state/decks';
+import { clearLayerMemory, controlLeg, deleteLayer, duplicateLayer, MIX, releaseMuteSolo, setOpacity, stopLayer, aimLayer } from '../state/actions';
+import { clipsOfLayers } from '../state/clips';
+import { setLayerLabel, setRowAutopilot, useLayerName, type DeckRow } from '../state/decks';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
 import { readChain } from '../state/fxChain';
-import { layerFeed, layerHow, layerHue, layerTitle, prettify, type Layer } from '../state/scene';
+import { layerFeed, layerHow, layerHue, layerTitle, type Layer } from '../state/scene';
 import { useControlLeg, useStore } from '../state/store';
 import { openLayerTarget } from '../state/targetPicker';
 import { ContextMenu } from '../ui/ContextMenu';
 import { Fader } from '../ui/Fader';
 import { InlineEdit } from '../ui/primitives';
-import { MuteButton, RegionGlyph, WALL_TITLE, WallFader } from './Mixer';
+import { revealFx } from './FxStack';
+import { RegionGlyph } from './Mixer';
+import { startRowDrag } from './rowDrag';
 
 export const ROW_HEADER_W = 236;
 
@@ -78,15 +86,18 @@ export const LayerRowHeader = memo(function LayerRowHeader({
   const onLeg = leg === 'live' ? live : draft;
   const shown = onLeg ?? draft ?? live;
   const opacity = pins?.[MIX.opacity] ?? 1;
-  const wall = pins?.[MIX.wall] ?? 0;
   const mute = (pins?.[MIX.mute] ?? 0) > 0.5;
   const solo = (pins?.[MIX.solo] ?? 0) > 0.5;
   const silenced = mute || (anySolo && !solo);
+  // What the ■ stops: the row's layer plays a clip or a generator on the aimed leg.
+  const playing = !!onLeg && (clipsOfLayers([onLeg])[id]?.length ?? 0) > 0;
   const chain = shown ? readChain(shown, catalog) : null;
   const fx = chain?.fx ?? [];
   const memory = !!shown && typeof shown.effect === 'string' && catalog[shown.effect]?.memory === true;
   const feed = shown ? layerFeed(shown) : null;
-  const name = prettify(id);
+  const name = useLayerName(id);
+  // Only a layer the draft has moves: row order is the draft's (`actions.ts::moveLayer`).
+  const movable = !!draft && !row.dormant;
   const hue = layerHue(shown ?? { id, select: row.select, effect: null }, pack, 0);
   const mode = row.autopilot?.mode ?? null;
   const nextMode = AUTOPILOT[(AUTOPILOT.indexOf(mode) + 1) % AUTOPILOT.length];
@@ -100,28 +111,37 @@ export const LayerRowHeader = memo(function LayerRowHeader({
       <div
         data-row-selected={selected ? '' : undefined}
         onClick={() => !row.dormant && !renaming && aimLayer(id)}
+        onPointerDown={movable && !renaming ? (e) => startRowDrag(e, id) : undefined}
         onContextMenu={(e) => {
           e.preventDefault();
-          if (!row.dormant) setMenu({ x: e.clientX, y: e.clientY });
+          setMenu({ x: e.clientX, y: e.clientY });
         }}
         title={
           row.dormant
-            ? `${name} is in neither leg (removed, or not made yet): its clips stay on this row. Fire one to bring the layer on ${lightsLabel(row, pack)}.`
-            : `${name} · lights ${lightsLabel(shown ?? row, pack)}\nclick: aim it (its FX stack opens on the right) · right-click: rename, duplicate, delete`
+            ? `${name} is in neither leg (removed, or not made yet): its clips stay on this row. Fire one to bring the layer on ${lightsLabel(row, pack)} · right-click: delete the row`
+            : `${name} · lights ${lightsLabel(shown ?? row, pack)}\nclick: aim it (its FX stack opens on the right) · double-click the name: rename${movable ? ' · drag: reorder' : ''} · right-click: rename, duplicate, delete`
         }
         className={
           'shrink-0 flex flex-col justify-center gap-[3px] pl-1 pr-1.5 py-0.5 rounded-md min-w-0 ' +
           (row.dormant ? 'opacity-50 cursor-default ' : 'cursor-pointer ') +
-          (selected ? 'bg-raised ring-1 ring-design/60' : row.dormant ? '' : 'hover:bg-panel2')
+          (selected ? 'bg-raised ring-1 ring-deck/70' : row.dormant ? '' : 'hover:bg-panel2')
         }
         style={{ width: ROW_HEADER_W }}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div data-row-grip="" className="flex items-center gap-1.5 min-w-0">
           <RegionGlyph layer={shown ?? { id, select: row.select, effect: null }} pack={pack} size={14} dim={silenced} />
           {renaming ? (
-            <InlineEdit value={id} onCommit={(v) => renameLayer(id, v)} onDone={() => setRenaming(false)} editing className="text-[12px] flex-1 w-0" />
+            <InlineEdit value={name} onCommit={(v) => void setLayerLabel(id, v)} onDone={() => setRenaming(false)} editing className="text-[12px] flex-1 w-0" />
           ) : (
-            <span className={'truncate text-[12px] font-medium ' + (silenced ? 'text-fg3' : 'text-fg')}>{name}</span>
+            <span
+              className={'truncate text-[12px] font-medium ' + (silenced ? 'text-fg3' : 'text-fg')}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                if (!row.dormant) setRenaming(true);
+              }}
+            >
+              {name}
+            </span>
           )}
           {feed != null && (
             <span className="shrink-0 text-[8px] font-bold tracking-wider px-1 rounded-sm bg-feed text-black" title={`Shows the ${feed} feed: pictures another program sends, changing on their own`}>
@@ -139,30 +159,45 @@ export const LayerRowHeader = memo(function LayerRowHeader({
               {tag}
             </span>
           )}
+          {!row.dormant && memory && (
+            <button
+              title="Clear memory: the layer regrows from empty"
+              disabled={otherLegOnly}
+              onClick={(e) => {
+                e.stopPropagation();
+                ride(() => clearLayerMemory(id))();
+              }}
+              className="ml-auto shrink-0 w-4 h-4 rounded text-[10px] leading-none border border-line2 text-fg3 hover:text-fg disabled:opacity-40"
+            >
+              ↺
+            </button>
+          )}
           {!row.dormant && (
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                aimLayer(id);
+                revealFx(id);
               }}
-              title={fx.length ? `Effects, in signal order: ${fx.map((e) => effectLabel(e.effect)).join(' → ')}\nclick: its FX stack` : 'No effects: the clip as it is. Click: its FX stack (+ Add effect)'}
-              className={'ml-auto shrink-0 h-4 px-1 rounded border text-[9px] num ' + (fx.length ? 'border-accent-violet/50 text-accent-violet' : 'border-line2 text-fg4')}
+              title={fx.length ? `Effects, in signal order: ${fx.map((e) => effectLabel(e.effect)).join(' → ')}\nclick: open its FX stack, the last effect's dials` : 'No effects: the clip as it is. Click: its FX stack (+ Add effect)'}
+              className={(memory ? '' : 'ml-auto ') + 'shrink-0 h-4 px-1 rounded border text-[9px] num ' + (fx.length ? 'border-accent-violet/50 text-accent-violet' : 'border-line2 text-fg4')}
             >
               {fx.length} fx
             </button>
           )}
         </div>
-        <div className="flex items-center gap-1 min-w-0">
+        <div data-row-grip="" className="flex items-center gap-1 min-w-0">
+          <span className="shrink-0 text-[10px] text-fg4">lights</span>
           <button
             disabled={!shown}
             onClick={(e) => {
               e.stopPropagation();
               if (shown) openLayerTarget(e.currentTarget, shown);
             }}
-            className="min-w-0 truncate text-left text-[10px] text-fg3 hover:text-fg disabled:hover:text-fg3"
-            title={shown ? 'What this layer lights: click to change' : undefined}
+            className="min-w-0 h-4 pl-1 pr-0.5 flex items-center gap-0.5 rounded border border-line2 text-[10px] text-fg2 hover:text-fg hover:border-fg4 hover:bg-panel2 disabled:border-transparent disabled:hover:bg-transparent disabled:hover:text-fg2"
+            title={shown ? 'What this layer lights: tick regions or a group, and how it takes several (as one surface, each separately, one at a time). On the wall it changes at once' : undefined}
           >
-            lights: {lightsLabel(shown ?? row, pack)}
+            <span className="truncate">{lightsLabel(shown ?? row, pack)}</span>
+            {shown && <span className="shrink-0 text-[8px] text-fg3">▾</span>}
           </button>
           {!row.dormant && (
             <button
@@ -183,24 +218,30 @@ export const LayerRowHeader = memo(function LayerRowHeader({
             onClick={(e) => e.stopPropagation()}
             title={otherLegOnly ? (leg === 'live' ? 'Only in the draft: TAKE sends it, or cue to ride it' : 'Only on the wall: aim at the wall to ride it') : undefined}
           >
-            {memory && (
+            <button
+              disabled={!playing}
+              title={
+                !playing
+                  ? `Nothing plays on this layer ${leg === 'live' ? 'on the wall' : 'in the draft'}`
+                  : leg === 'live'
+                  ? 'Stop (M): this layer goes dark on the wall now, fading out over the CLIP master (it stays, with its effects)'
+                  : 'Stop (M): cue a stop, this layer goes dark in the draft (fading over the CLIP master); TAKE sends it'
+              }
+              onClick={ride(() => stopLayer(id))}
+              className="shrink-0 w-6 h-6 rounded text-[11px] leading-none border border-line2 text-fg2 hover:text-deck hover:border-deck disabled:opacity-35 disabled:hover:text-fg2 disabled:hover:border-line2"
+            >
+              ■
+            </button>
+            {(mute || solo) && (
               <button
-                title="Clear memory: the layer regrows from empty"
-                onClick={ride(() => clearLayerMemory(id))}
-                className="w-5 h-5 rounded text-[11px] leading-none border border-line2 text-fg3 hover:text-fg"
+                title={`${mute ? 'Muted' : 'Soloed'} by an older session (the M / S buttons are gone). Click: release it`}
+                onClick={ride(() => releaseMuteSolo(id))}
+                className="shrink-0 h-4 px-1 rounded-sm bg-amber/80 text-black text-[8px] font-bold tracking-wider"
               >
-                ↺
+                {mute ? 'MUTED' : 'SOLO'}
               </button>
             )}
-            <MuteButton on={mute} title="Mute (M)" onClick={ride(() => toggleMute(id))} />
-            <button
-              title="Solo (S) — ⇧-click to add to the solo set"
-              onClick={(e) => onLeg && controlLeg() === leg && toggleSolo(id, !e.shiftKey)}
-              className={'w-6 h-6 rounded text-[10px] font-bold border ' + (solo ? 'bg-amber border-amber text-black' : 'border-line2 text-fg3 hover:text-fg hover:border-fg4')}
-            >
-              S
-            </button>
-            <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+            <div className="flex-1 min-w-0">
               <Fader
                 value={opacity}
                 min={0}
@@ -212,7 +253,6 @@ export const LayerRowHeader = memo(function LayerRowHeader({
                 size="xs"
                 title="Layer opacity — double-click: 100%"
               />
-              <WallFader value={wall} title={WALL_TITLE} onChange={(v) => onLeg && controlLeg() === leg && setWall(id, v)} />
             </div>
           </div>
         )}
@@ -222,11 +262,15 @@ export const LayerRowHeader = memo(function LayerRowHeader({
           <ContextMenu
             x={menu.x}
             y={menu.y}
-            items={[
-              { label: 'Rename…', title: 'Only on a cue: the wall’s faders are keyed by the name', onClick: () => setRenaming(true) },
-              { label: 'Duplicate', onClick: () => duplicateLayer(id) },
-              { label: 'Delete layer', danger: true, title: 'From the draft (the wall keeps it until TAKE); its clips stay on this row. ⌘Z restores it', onClick: () => void deleteLayer(id) },
-            ]}
+            items={
+              row.dormant
+                ? [{ label: 'Delete layer', danger: true, title: 'This row and its clips leave every deck (the files stay in the media library). Asks first', onClick: () => void deleteLayer(id) }]
+                : [
+                    { label: 'Rename…', title: 'What the app calls this layer, on both legs (double-click the name does it too)', onClick: () => setRenaming(true) },
+                    { label: 'Duplicate', onClick: () => duplicateLayer(id) },
+                    { label: 'Delete layer', danger: true, title: 'From the draft (the wall keeps it until TAKE); its clips stay on this row. Asks first; ⌘Z restores it', onClick: () => void deleteLayer(id) },
+                  ]
+            }
             onClose={() => setMenu(null)}
           />
         </span>

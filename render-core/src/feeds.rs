@@ -33,7 +33,7 @@ use crossbeam_channel::Sender;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::compositor::{resolve_effect_def, Carry, PassPlan, LAYER_BYPASS, LAYER_MUTE, LAYER_OPACITY, LAYER_WALL};
+use crate::compositor::{resolve_effect_def, Carry, PassPlan, LAYER_BYPASS, LAYER_MUTE, LAYER_OPACITY, RETIRED_LAYER_PINS};
 use crate::drivers::{ClipFade, ClipFadeSpec, FrameContext, ParamOverrides};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot, LayerEffect};
 use crate::gpu::GpuContext;
@@ -133,6 +133,10 @@ impl FeedKnobs {
             .dials
             .get(layer)
             .ok_or_else(|| format!("param.set: the piece on feed {feed:?} has no layer {layer:?}"))?;
+        // A pin the engine retired (an older client still sends it): accepted, ignored.
+        if RETIRED_LAYER_PINS.contains(&param) {
+            return Ok(());
+        }
         if !dials.contains(param) {
             return Err(format!("param.set: layer {layer:?} on feed {feed:?} has no dial {param:?}"));
         }
@@ -674,7 +678,7 @@ fn expand(scene: &SceneFile, raw: &Value, registry: &EffectRegistry) -> Result<(
         for stage in &layer.stages {
             stages.push(entry(&layer.stage_as_layer(stage), &[LAYER_BYPASS])?);
         }
-        let mut out = entry(layer, &[LAYER_OPACITY, LAYER_MUTE, LAYER_WALL, LAYER_BYPASS])?;
+        let mut out = entry(layer, &[LAYER_OPACITY, LAYER_MUTE, LAYER_BYPASS])?;
         out["select"] = raw[i]["select"].clone();
         out["stages"] = Value::Array(stages);
         layers.push(out);
@@ -1657,6 +1661,8 @@ mod tests {
         refused(&rig, "crowd", "hot", "nope", "no dial");
         refused(&rig, "crowd", "hot", "@solo", "no dial");
         refused(&rig, "crowd", "hot", "image", "no dial");
+        // A retired pin from an older client: accepted, and it changes nothing.
+        knob_on(&rig.core, "crowd", "hot", "@wall", json!(1.0)).expect("`@wall` is ignored, not refused");
         let (ctx, tx) = rig.core.control_channel();
         let req = rpc::JsonRpcRequest {
             jsonrpc: None,

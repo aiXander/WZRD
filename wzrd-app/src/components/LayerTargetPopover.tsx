@@ -1,7 +1,7 @@
 // "+ New layer" (show-room D5) and a layer's "lights: …": one popover. A name, the
 // regions as a checklist (all ticked for a new layer), All / None, the show's groups
-// as one-click presets, "as one surface ↔ each separately" once more than one is
-// ticked. Clicking regions on the stage while it is open ticks them too
+// as one-click presets, and once more than one is ticked how it lights them (as one
+// surface, each separately, one at a time: everything a layer's target can say). Clicking regions on the stage while it is open ticks them too
 // (`state/targetPicker.ts`). Create makes the layer on the wall, dark (a plain clip
 // layer: nothing changes in front of the crowd until a clip is fired on its row);
 // Apply re-aims an existing one. The selector rule (all / one region / a group's
@@ -11,7 +11,8 @@
 // to rename it.
 
 import { useState } from 'react';
-import { createLayer, deleteGroup, renameGroup, renameRegion, selectorFor, setLayerSelect } from '../state/actions';
+import { createLayer, deleteGroup, renameGroup, renameRegion, selectorFor, setLayerSelect, withMembers, type MembersMode } from '../state/actions';
+import { useLayerName } from '../state/decks';
 import { getMask, useMaskVersion } from '../state/masks';
 import { hueForIndex, prettify, regionName } from '../state/scene';
 import { useStore } from '../state/store';
@@ -34,8 +35,16 @@ function RegionMark({ id, index }: { id: string; index: number }) {
   );
 }
 
+const MEMBERS: { id: MembersMode; label: string; title: string }[] = [
+  { id: 'merge', label: 'as one surface', title: 'One surface: a clip spans every ticked region' },
+  { id: 'each', label: 'each separately', title: 'Each region gets the clip in its own box, position and seed' },
+  { id: 'random_each', label: 'one, new every 4 bars', title: 'One random region at a time, a different one every 4 bars' },
+  { id: 'random_static', label: 'one, fixed', title: 'One random region, fixed' },
+];
+
 export function LayerTargetPopover() {
   const pick = useTargetPicker((s) => s.pick);
+  const layerName = useLayerName(pick?.layer ?? '');
   const pack = useStore((s) => s.pack);
   const [busy, setBusy] = useState(false);
   const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; group: string; anchor: HTMLElement } | null>(null);
@@ -53,9 +62,10 @@ export function LayerTargetPopover() {
     if (!regions.length || busy) return;
     setBusy(true);
     const name = pick.name.trim() || 'Layer';
-    const select = await selectorFor(regions, many && pick.merge, name);
+    const base = await selectorFor(regions, many && pick.members === 'merge', name);
     setBusy(false);
-    if (!select) return;
+    if (!base) return;
+    const select = many ? withMembers(base, pick.members) : base;
     if (isNew) createLayer({ select, name });
     else setLayerSelect(pick.layer!, select);
     closeTargetPicker();
@@ -65,7 +75,7 @@ export function LayerTargetPopover() {
     <Popover anchor={pick.anchor} onClose={closeTargetPicker} width={300} keepOpenWithin='[data-anchor="stage"]'>
       <div className="flex flex-col gap-2 text-[11px]" data-target-picker="">
         <div className="flex items-center gap-2">
-          <span className="font-semibold text-fg">{isNew ? 'New layer' : `What ${prettify(pick.layer!)} lights`}</span>
+          <span className="font-semibold text-fg">{isNew ? 'New layer' : `What ${layerName} lights`}</span>
           <span className="ml-auto text-[10px] text-fg4">click regions on the stage too</span>
         </div>
         {isNew && (
@@ -128,18 +138,15 @@ export function LayerTargetPopover() {
           ))}
         </div>
         {many && (
-          <div className="flex items-center gap-1" role="radiogroup" aria-label="How it lights them">
-            {[
-              { merge: true, label: 'as one surface', title: 'One surface: a clip spans every ticked region' },
-              { merge: false, label: 'each separately', title: 'Each region gets the clip in its own box' },
-            ].map((o) => (
+          <div className="flex flex-wrap items-center gap-1" role="radiogroup" aria-label="How it lights them">
+            {MEMBERS.map((o) => (
               <button
-                key={o.label}
+                key={o.id}
                 role="radio"
-                aria-checked={pick.merge === o.merge}
+                aria-checked={pick.members === o.id}
                 title={o.title}
-                onClick={() => patchTargetPick({ merge: o.merge })}
-                className={'h-6 px-2 rounded border ' + (pick.merge === o.merge ? 'border-deck/70 bg-deck/15 text-fg' : 'border-line2 text-fg3 hover:text-fg')}
+                onClick={() => patchTargetPick({ members: o.id })}
+                className={'h-6 px-2 rounded border ' + (pick.members === o.id ? 'border-deck/70 bg-deck/15 text-fg' : 'border-line2 text-fg3 hover:text-fg')}
               >
                 {o.label}
               </button>

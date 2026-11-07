@@ -6,7 +6,7 @@
 //   The rows shown are the layers on the wall ∪ in the draft ∪ the **dormant** rows
 //   `doc.layers` keeps (a removed layer's clips and target), then Unassigned
 //   (`deckRows`). `doc.layers[id]` = what that layer lights + its row auto-pilot
-//   (D9), kept in step with the scenes (`tidy`); an old file's target-keyed rows map
+//   (D9) + its display name (`layerName`), kept in step with the scenes (`tidy`); an old file's target-keyed rows map
 //   onto layer rows the same way (rule 11). One deck is shown at a time; switching
 //   decks never changes what plays (S19).
 // - Slots reference library files in place by absolute path (+ render id
@@ -57,7 +57,7 @@ import {
   type RowRef,
 } from './clips';
 import { UNASSIGNED, fileRow, knownRows, layerRow, normalizeRows, rowLayer, type Autopilot, type RowInfo } from './deckRows';
-import { CANVAS_TARGET, PLAIN_CLIP, findLayerOrStage, groupTarget, layersAndStages, needsClip, parseScene, targetOfSelect, type Layer } from './scene';
+import { CANVAS_TARGET, PLAIN_CLIP, findLayerOrStage, groupTarget, layersAndStages, needsClip, parseScene, prettify, targetOfSelect, type Layer } from './scene';
 import { commitSceneMutation, settleCommits } from './sceneCommit';
 import { legOf, useStore } from './store';
 
@@ -350,6 +350,47 @@ export function followLayer(from: string, to: string) {
       d.layers[to] = { ...d.layers[from], ...d.layers[to] };
       delete d.layers[from];
     }
+  });
+}
+
+// ---------- a layer's display name ----------
+//
+// A layer's id never changes once made: the wall's pins, the deck rows and agents'
+// edits are keyed by it, so renaming the id on the wall would jump a faded layer back
+// in front of the crowd. What the operator renames is a display name, kept per show
+// with the row (`doc.layers[id].label`, the same pattern as effects' `labels`): one
+// name on both legs, surviving restarts. Every place the UI names a layer reads it
+// through `layerName` / `useLayerName`; unset, it is the prettified id.
+
+/** What the UI calls layer `id`. */
+export function layerName(id: string, doc = useDecks.getState().doc): string {
+  return doc?.layers?.[id]?.label || prettify(id);
+}
+
+/** `layerName`, re-rendering when that name changes. */
+export function useLayerName(id: string): string {
+  const label = useDecks((s) => s.doc?.layers?.[id]?.label);
+  return label || prettify(id);
+}
+
+/** Every layer's display name, for a list (re-renders when any changes). */
+export function useLayerNames(): (id: string) => string {
+  const layers = useDecks((s) => s.doc?.layers);
+  return (id) => layers?.[id]?.label || prettify(id);
+}
+
+/** Rename a layer (its display name; the id stays). Works on both legs, since nothing
+ *  that plays is keyed by it. Empty, or the id's own name, goes back to the default. */
+export function setLayerLabel(id: string, name: string) {
+  const label = name.trim();
+  const doc = useDecks.getState().doc;
+  const select = rowRef(layerRow(id), doc)?.select;
+  const next = label && label !== prettify(id) ? label : undefined;
+  if (!doc || (!select && !doc.layers?.[id]) || doc.layers?.[id]?.label === next) return;
+  return editDecks((d) => {
+    const info = (d.layers ??= {});
+    const { label: _old, ...cur } = info[id] ?? { select };
+    info[id] = next ? { ...cur, label: next } : cur;
   });
 }
 
@@ -1324,6 +1365,25 @@ export function retireGroupRows(group: string) {
       }
       delete d.layers![id];
     }
+  });
+}
+
+/** The clips on `id`'s row in every deck when it is a dormant row (in neither leg,
+ *  kept by `doc.layers`), else null. */
+export function dormantClips(id: string): number | null {
+  const doc = useDecks.getState().doc;
+  if (!doc?.layers?.[id] || sceneLayers().some((b) => b.id === id)) return null;
+  return doc.decks.reduce((n, k) => n + (k.rows[layerRow(id)] ?? []).filter(Boolean).length, 0);
+}
+
+/** Delete a dormant row: the row and its clips leave every deck (the files stay in
+ *  the media library). A layer still in a leg is left alone. */
+export function forgetDormantRow(id: string) {
+  const inScene = new Set(sceneLayers().map((b) => b.id));
+  return editDecks((d) => {
+    if (inScene.has(id)) return;
+    for (const k of d.decks) delete k.rows[layerRow(id)];
+    delete d.layers?.[id];
   });
 }
 

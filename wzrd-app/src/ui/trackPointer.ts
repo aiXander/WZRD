@@ -15,3 +15,10 @@ export function trackPointer(move: (ev: PointerEvent) => void, done: () => void)
   window.addEventListener('pointerup', up);
   window.addEventListener('pointercancel', up);
 }
+
+/** The click a drag ends with must not select / open / aim anything: swallow it. */
+export function swallowNextClick(): void {
+  const swallow = (ev: MouseEvent) => ev.stopPropagation();
+  window.addEventListener('click', swallow, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+}
