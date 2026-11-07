@@ -29,6 +29,7 @@
 // `taper`, so drags, ⇧-fine, nudges and the overlays agree.
 
 import { useCallback, useRef, useState } from 'react';
+import { defaultFormat, taper } from './faderScale';
 
 export type FaderProps = {
   value: number;
@@ -60,23 +61,6 @@ export type FaderProps = {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/** Bar position (0–1) ↔ value for a range with a power `curve` (1 = linear). */
-export function taper(min: number, max: number, curve = 1) {
-  const span = max - min || 1;
-  const k = curve > 0 ? curve : 1;
-  return {
-    toPos: (v: number) => Math.pow(clamp((v - min) / span, 0, 1), 1 / k),
-    fromPos: (p: number) => min + span * Math.pow(clamp(p, 0, 1), k),
-  };
-}
-
-export function defaultFormat(v: number, span: number): string {
-  const a = Math.abs(v);
-  if (span >= 50 || a >= 100) return v.toFixed(0);
-  if (span >= 5 || a >= 10) return v.toFixed(1);
-  return v.toFixed(2);
-}
-
 export function Fader({
   value,
   min,
@@ -100,10 +84,13 @@ export function Fader({
 }: FaderProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<number | null>(null);
-  const dragRef = useRef<{ startPos: number; startVal: number; fine: boolean } | null>(null);
+  /** The gesture in flight; `sent` is the last value it handed to `onChange`. */
+  const dragRef = useRef<{ startPos: number; startVal: number; fine: boolean; sent: number } | null>(null);
   const span = max - min || 1;
   const shown = drag ?? value;
-  const fmt = format ?? ((v: number) => defaultFormat(v, span));
+  // A whole-number step (a count, a mode) reads as one.
+  const whole = step != null && step >= 1 && Number.isInteger(step);
+  const fmt = format ?? ((v: number) => (whole ? v.toFixed(0) : defaultFormat(v, span)));
   const vert = orientation === 'v';
   const { toPos, fromPos } = taper(min, max, curve);
 
@@ -125,7 +112,12 @@ export function Fader({
     return vert ? r.height : r.width;
   };
 
+  /** A move that lands on the value already sent (a stepped dial between steps, the
+   *  bar's end) sends nothing: each send is a store write and an engine message. */
   function emit(v: number) {
+    const d = dragRef.current;
+    if (d && d.sent === v) return;
+    if (d) d.sent = v;
     setDrag(v);
     onChange(v);
   }
@@ -133,10 +125,13 @@ export function Fader({
   function onPointerDown(e: React.PointerEvent) {
     if (disabled || e.button !== 0) return;
     e.preventDefault();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    // The bar itself, never the child under the pointer (the ghost tick, the live
+    // dot): one of those can unmount mid-drag, taking the capture and the
+    // pointerup with it, and the bar would stay stuck in its drag.
+    e.currentTarget.setPointerCapture(e.pointerId);
     ref.current?.focus();
     const fine = e.shiftKey;
-    dragRef.current = { startPos: posOf(e), startVal: value, fine };
+    dragRef.current = { startPos: posOf(e), startVal: value, fine, sent: NaN };
     if (!fine) emit(quant(fromPos(fracAt(e))));
     else setDrag(value);
   }
@@ -188,6 +183,7 @@ export function Fader({
     onPointerMove,
     onPointerUp,
     onPointerCancel: onPointerUp,
+    onLostPointerCapture: onPointerUp,
     onDoubleClick: reset,
     onKeyDown: (e: React.KeyboardEvent) => {
       const k = e.key;

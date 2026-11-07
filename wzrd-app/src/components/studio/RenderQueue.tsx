@@ -473,9 +473,14 @@ function useRecipePreviews(): Record<string, string | null> {
         recipePreviews = Object.fromEntries(r.recipes.map((x) => [x.name, x.preview ?? null]));
       })
       .catch(() => {
-        recipePreviews = {};
+        // Hub down or busy: no thumbs this time, ask again on the next mount.
+        recipeLoad = null;
       });
-    recipeLoad.then(() => bump((n) => n + 1));
+    let live = true;
+    recipeLoad.then(() => live && bump((n) => n + 1));
+    return () => {
+      live = false;
+    };
   }, []);
   return recipePreviews ?? {};
 }

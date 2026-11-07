@@ -1,45 +1,72 @@
-// The deck — the Design room's crossing from the draft to the wall, in the same
-// place in both show rooms.
+// The deck: the crossing from your cues to the wall, at the top of the Show room's
+// side column.
 //
-//   [ TAKE ] PULL   crossfade the wall to the draft over FADE, on the bar
+//   [ TAKE ] CLEAR   crossfade the wall to the draft over FADE, on the bar
 //   FADE · BAR/NOW
 //
-// TAKE arms (pulses red) whenever design holds something the crowd hasn't
-// seen yet — the one deliberately loud control (spec: "committing to the
-// crowd should feel like a decision"). The Live room has no TAKE (everything
-// there plays on the wall at once) and no PULL: it keeps only FADE + BAR/NOW,
-// which a look recalled there crosses over. No hard CUT anywhere (Xander,
-// 2026-11-03): FADE at the far left is the fastest change.
+// TAKE fires everything cued (show-room D2). It arms (pulses red) whenever the
+// draft holds something the crowd hasn't seen yet — the one deliberately loud
+// control (spec: "committing to the crowd should feel like a decision") — and its
+// hover lists every row it will fire, an agent's included (decision 7). CLEAR
+// (was PULL) drops every cue. A fired tile needs neither: it is on the wall at
+// once. No hard CUT anywhere (Xander, 2026-11-03): FADE at the far left is the
+// fastest change.
 
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
-  designDiffers,
+  clearCues,
   getQuantize,
-  overridesDiffer,
-  pullLive,
+  legKey,
+  pendingRows,
   setCrossfade,
   setQuantize,
   take,
   type Quantize,
 } from '../state/actions';
-import { useStore } from '../state/store';
+import { useStore, type OverrideTable, type Store } from '../state/store';
 import { Btn, Kbd, Seg } from '../ui/primitives';
 import { Fader } from '../ui/Fader';
 import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
 
-/** Whether the draft holds something the wall doesn't: TAKE arms on it. It parses
- *  and canonicalises both scenes, so only TakeButton asks, and the scene half is
- *  memoised apart from the pins: riding a fader moves only the pins. */
-function useDraftDiffers(): boolean {
-  const designJson = useStore((s) => s.sceneJson);
-  const liveJson = useStore((s) => s.liveSceneJson);
-  const designOv = useStore((s) => s.overrides.design);
-  const liveOv = useStore((s) => s.overrides.live);
-  const groupsPending = useStore((s) => s.groupsPending);
-  const scenes = useMemo(() => designDiffers(designJson, liveJson), [designJson, liveJson]);
-  const pins = useMemo(() => overridesDiffer(designOv, liveOv), [designOv, liveOv]);
-  // No scene on a leg yet reads as nothing to take, as in designDiffers.
-  return groupsPending || scenes || (!!designJson && !!liveJson && pins);
+/** One leg's `actions.ts::legKey` (its scene with its pins folded in), recomputed only
+ *  when that leg's scene or pins change: riding a fader moves one leg's pins. */
+function legKeyOf() {
+  let json: string | null = null;
+  let pins: OverrideTable | null = null;
+  let key = '';
+  return (j: string, p: OverrideTable) => {
+    if (j !== json || p !== pins) {
+      json = j;
+      pins = p;
+      key = legKey(j, p);
+    }
+    return key;
+  };
+}
+const designKey = legKeyOf();
+const liveKey = legKeyOf();
+
+/** Whether the draft holds something the wall doesn't: TAKE arms on it. A store
+ *  selector that answers a boolean, so its callers (the TAKE button, the Show room's
+ *  stage view) re-render only when the answer flips, never on each dial move or pin. */
+function draftDiffers(s: Store): boolean {
+  if (s.groupsPending) return true;
+  // No scene on a leg yet reads as nothing to take.
+  if (!s.sceneJson || !s.liveSceneJson) return false;
+  return designKey(s.sceneJson, s.overrides.design) !== liveKey(s.liveSceneJson, s.overrides.live);
+}
+
+export const useDraftDiffers = (): boolean => useStore(draftDiffers);
+
+/** TAKE's hover: what it will send, row by row. Read when the pointer arrives. */
+function takeTitle(fade: string): string {
+  const st = useStore.getState();
+  const rows = pendingRows(st.sceneJson, st.liveSceneJson, st.overrides.design, st.overrides.live, st.agentCues);
+  const verb = { new: 'brings', changed: 'changes', gone: 'stops' } as const;
+  const lines = rows.map((r) => `• ${r.agent ? 'AGENT · ' : ''}${verb[r.change]} ${r.row}`);
+  if (st.groupsPending) lines.push('• a group’s members');
+  const head = `Fade every cue onto the wall over ${fade}${getQuantize() === 'bar' ? ', starting on the next bar' : ''} (T)`;
+  return lines.length ? `${head}\n${lines.join('\n')}` : `${head}\nNothing cued: the draft is the wall`;
 }
 
 function TakeButton() {
@@ -47,14 +74,16 @@ function TakeButton() {
   const mix = useStore((s) => s.deck?.mix ?? 0);
   const differs = useDraftDiffers();
   const fade = useStore((s) => s.masters?.crossfade ?? 0.5);
+  const [title, setTitle] = useState('');
   const label =
     phase === 'pending' ? 'ON THE BAR…' : phase === 'ramping' ? `TAKING ${Math.round(mix * 100)}%` : 'TAKE';
   return (
     <button
       data-anchor="take"
       onClick={() => take()}
+      onPointerEnter={() => setTitle(takeTitle(fmtFade(fade)))}
       disabled={phase === 'ramping'}
-      title={`Crossfade the wall to the draft over ${fmtFade(fade)}${getQuantize() === 'bar' ? ', starting on the next bar' : ''} (T)`}
+      title={title}
       className={
         // No overflow-hidden here: `.arm-glow`'s pulse lives outside the box.
         'relative flex-1 min-w-0 h-9 whitespace-nowrap rounded-lg border text-[14px] font-bold tracking-[0.18em] transition-colors ' +
@@ -86,27 +115,24 @@ export function DeckPanel() {
   const phase = useStore((s) => s.deck?.promote ?? 'idle');
   const twoLeg = useStore((s) => s.deck?.two_leg ?? false);
   const [q, setQ] = useState<Quantize>(getQuantize());
-  const wall = useStore((s) => s.route === 'live');
 
   if (!twoLeg) {
-    return <div className="p-3 text-2xs text-fg3">Single-leg engine (no control surface) — TAKE / PULL unavailable.</div>;
+    return <div className="p-3 text-2xs text-fg3">Single-leg engine (no control surface) — TAKE / CLEAR unavailable.</div>;
   }
 
   return (
     <div className="flex flex-col gap-1.5 p-1.5 h-full justify-center">
-      {!wall && (
       <div className="flex items-stretch gap-1.5">
         <TakeButton />
         <Btn
           className="!h-9 !px-2 w-[58px] flex-col !gap-0"
-          onClick={() => pullLive()}
+          onClick={() => clearCues()}
           disabled={phase === 'ramping'}
-          title="Copy what's on the wall (scene + dials) back into the draft — start editing from the wall. Discards draft edits. (P)"
+          title="Drop every cue: the draft becomes the wall again (scene + dials). Undo in the toast. (⇧T)"
         >
-          PULL <Kbd>P</Kbd>
+          CLEAR <Kbd>⇧T</Kbd>
         </Btn>
       </div>
-      )}
       <div className="flex items-center gap-2">
         <Fader
           className="flex-1"
@@ -118,7 +144,8 @@ export function DeckPanel() {
           format={(p) => fmtFade(posToSeconds(p))}
           color="rgb(var(--live))"
           onChange={(p) => setCrossfade(posToSeconds(p))}
-          title={(wall ? 'Look crossfade time' : 'TAKE crossfade time') + ' — log scale, instant at the far left. Double-click: 0.5s'}
+          title="TAKE crossfade time — log scale, instant at the far left. Double-click: 0.5s"
+
         />
         <Seg
           value={q}
@@ -127,8 +154,8 @@ export function DeckPanel() {
             setQuantize(v);
           }}
           options={[
-            { id: 'bar', label: 'BAR', title: `${wall ? 'A look' : 'TAKE'} starts on the next bar line (lands on a downbeat)` },
-            { id: 'now', label: 'NOW', title: `${wall ? 'A look' : 'TAKE'} starts immediately` },
+            { id: 'bar', label: 'BAR', title: 'TAKE starts on the next bar line (lands on a downbeat)' },
+            { id: 'now', label: 'NOW', title: 'TAKE starts immediately' },
           ]}
         />
       </div>

@@ -1,19 +1,26 @@
 // Performance keyboard. Single keys, no modifiers for the things you do
 // mid-set (a laptop on a dark stand, one hand on the trackpad). Ignored while
 // typing in any field or the code editor.
+//
+// The Show room's keys walk the deck with the eyes on the stage (show-room D8,
+// D11): ←/→ step the tile cursor along its row and CUE each tile, Enter FIREs it,
+// ⌫ cuts it from the deck, ↑/↓ change row (aiming its layer: rows are layers), 1–9
+// fire slot N of the row, ⌥1–9 cue it. T = TAKE, ⇧T = CLEAR. M / S / [ ] act on the
+// aimed layer's leg. ⌘N opens "+ New layer".
 
 import { useEffect } from 'react';
 import {
+  aimRow,
   bakeDesignPins,
+  clearCues,
   clearSelection,
-  controlLeg,
+  cueSlot,
   deleteLayerOnHands,
+  fireSlot,
   flash,
   legSceneJson,
   toggleFreeze,
   mixOf,
-  pullLive,
-  recallLook,
   resyncBeat,
   setOpacity,
   take,
@@ -22,43 +29,68 @@ import {
   toggleMute,
   toggleSolo,
 } from './actions';
-import { clearSlotSelection, deckShortcut, trackGridFocus } from './decks';
+import { clipsByLayer } from './clips';
+import { clearSlotSelection, cursorTile, cutCursorTile, deckShortcut, gridFocused, layerRow, nthTile, rowLayer, stepCursor, stepCursorRow, trackGridFocus, type CursorTile } from './decks';
 import { redo, undo } from './history';
 import { flushScene } from './sceneCommit';
-import { layersInRowOrder, parseScene } from './scene';
 import { useStore, type Route } from './store';
+import { openNewLayer } from './targetPicker';
 import { modalOpen } from '../ui/media/modalState';
+import { isTypingTarget } from '../ui/typingTarget';
 
-function typing(e: KeyboardEvent): boolean {
-  const t = e.target as HTMLElement | null;
-  if (!t) return false;
-  if (t.closest('.monaco-editor')) return true;
-  const tag = t.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable;
-}
+const typing = (e: KeyboardEvent) => isTypingTarget(e.target);
 
-function legLayers(): string[] {
-  return layersInRowOrder(parseScene(legSceneJson(controlLeg()))?.layers ?? [], useStore.getState().pack).map((b) => b.id);
-}
-
-// ⌘0 Studio · ⌘1 Design · ⌘2 Live = the tab bar (Studio got ⌘0 so the
-// show rooms keep their keys); ⌘3/⌘4 = the ⚙ menu's rooms.
+// ⌘0 Studio · ⌘1 Show = the tab bar; ⌘3/⌘4 = the ⚙ menu's rooms. (⌘2 was Live:
+// it lands in Show too, so old muscle memory still gets there.)
 const ROUTE_KEYS: Record<string, Route> = {
   '0': 'studio',
-  '1': 'design',
-  '2': 'live',
+  '1': 'show',
+  '2': 'show',
   '3': 'align',
   '4': 'debug',
 };
+
+/** The single keys that act again while held. */
+const REPEATS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '[', ']']);
+
+/** Does `t`'s row play its tile on this leg? */
+function plays(t: CursorTile, leg: 'design' | 'live'): boolean {
+  const layer = rowLayer(t.row);
+  return !!t.slot && !!layer && (clipsByLayer(legSceneJson(leg))[layer] ?? []).includes(t.slot.path);
+}
+
+/** CUE the tile the cursor landed on (in place of the row's last cue); one cued
+ *  already just takes the aim. */
+function cueTile(t: CursorTile | null) {
+  if (!t?.slot || !rowLayer(t.row)) return;
+  if (!plays(t, 'design')) return cueSlot(t.slot, t.row, false);
+  useStore.getState().setAim('cue');
+  aimRow(t.row);
+}
+
+/** FIRE it; one on the wall already stays there (Enter never stops a tile). */
+function fireTile(t: CursorTile | null) {
+  if (!t?.slot || !rowLayer(t.row)) return;
+  if (!plays(t, 'live')) return fireSlot(t.slot, t.row, false);
+  useStore.getState().setAim('wall');
+  aimRow(t.row);
+}
+
+/** The row the number keys play on: the cursor's, else the aimed layer's. */
+function aimedRow(): string | null {
+  const st = useStore.getState();
+  return cursorTile()?.row ?? (st.selectedLayerId ? layerRow(st.selectedLayerId) : null);
+}
 
 export function useShortcuts() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       // A modal / lightbox owns the keyboard (show-setup G11): digits there
-      // must not select layers, T must not TAKE, ⌘1 must not switch rooms
+      // must not fire tiles, T must not TAKE, ⌘1 must not switch rooms
       // under a dialog.
       if (modalOpen()) return;
       const st = useStore.getState();
+      const show = st.route === 'show';
       if (e.metaKey || e.ctrlKey) {
         if (ROUTE_KEYS[e.key]) {
           e.preventDefault();
@@ -67,27 +99,45 @@ export function useShortcuts() {
           e.preventDefault();
           bakeDesignPins();
           flushScene();
-          st.toast('Design saved to scene.json', 'ok');
-        } else if ((e.key === 'z' || e.key === 'Z') && !typing(e) && (st.route === 'design' || st.route === 'live')) {
+          st.toast('Draft saved to scene.json', 'ok');
+        } else if ((e.key === 'z' || e.key === 'Z') && !typing(e) && show) {
           // ⌘Z / ⇧⌘Z = undo / redo the last draft edit (history.ts). Draft only:
-          // the wall changes on TAKE, never here. Typing fields keep their own.
+          // the wall changes on TAKE or a fire, never here. Typing fields keep their own.
           e.preventDefault();
           const done = e.shiftKey ? redo() : undo();
           if (!done) st.toast(e.shiftKey ? 'Nothing to redo' : 'Nothing to undo in the draft', 'info', { ms: 1500 });
-          else if (st.route === 'live') st.toast('Undo changed the draft (Design), not the wall', 'info', { ms: 2500 });
-        } else if (!typing(e) && (st.route === 'design' || st.route === 'live') && deckShortcut(e)) {
+          else if (st.aim === 'wall') st.toast('Undo changed the draft (your cues), not the wall', 'info', { ms: 2500 });
+        } else if ((e.key === 'n' || e.key === 'N') && !typing(e) && show) {
+          // ⌘N: "+ New layer", anchored on its button under the rows.
+          const at = document.querySelector<HTMLElement>('[data-new-layer]');
+          if (at) {
+            e.preventDefault();
+            at.scrollIntoView({ block: 'nearest' });
+            openNewLayer(at);
+          }
+        } else if (!typing(e) && show && deckShortcut(e)) {
           // ⌘A/⌘C/⌘X/⌘V/⌘⌫ on deck clips, while the last click was on the deck grid.
           e.preventDefault();
         }
         return;
       }
       if (typing(e)) return;
+      // A held key repeats: one press is one act. Held B or Z would strobe the
+      // blackout / freeze, held T re-TAKE, held Tab tap 400 bpm, held ⌫ delete row
+      // after row. Only stepping keys and the opacity nudge repeat.
+      if (e.repeat && !REPEATS.has(e.key)) {
+        if (e.key === 'Tab' || e.key === 'Backspace' || e.key === 'Delete') e.preventDefault();
+        return;
+      }
       if (e.key === 'Escape') {
-        // Help first; otherwise Esc deselects in Design (Live always keeps a
-        // layer selected, so there it would just jump).
+        // An open popover takes this Esc alone (its own listener closes it), as in
+        // ui/media/modalState.ts; the next one reaches the list below.
+        if (document.querySelector('[data-popover]')) return;
+        // Help, then the deck selection, then a held stage, then the aimed layer.
         if (st.showHelp) st.setShowHelp(false);
         else if (clearSlotSelection()) return;
-        else if (st.route === 'design') clearSelection();
+        else if (st.stagePin) st.setStagePin(null);
+        else if (show) clearSelection();
         return;
       }
       if (e.key === '?') {
@@ -100,35 +150,11 @@ export function useShortcuts() {
         return;
       }
       if (e.key === '`') return resyncBeat();
-      // ⇧ + digit → cue look N (⇧⌥ → GO). Uses e.code: ⇧1 types "!".
-      const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
-      if (digit && e.shiftKey) {
-        const look = st.looks[Number(digit) - 1];
-        if (look) recallLook(look.name, e.altKey);
-        return;
-      }
       if (st.route === 'align') return; // arrows/keys belong to the warp canvas
       // Studio's single keys (score digits, T tag, M move, ⌫ delete, arrows)
       // are its own (routes/Studio.tsx) — never TAKE / mute / layer delete.
       if (st.route === 'studio') return;
-      const ids = legLayers();
-      const sel = st.selectedLayerId;
-      const idx = sel ? ids.indexOf(sel) : -1;
-      const showRoom = st.route === 'design' || st.route === 'live';
       switch (e.key) {
-        case 'd':
-        case 'D':
-          return st.setRoute('design');
-        case 'l':
-        case 'L':
-          return st.setRoute('live');
-        // Only where TAKE is on screen: never a silent wall change from Debug, and
-        // Live has none (everything there is on the wall already).
-        case 't':
-          return st.route === 'design' ? void take() : undefined;
-        case 'p':
-        case 'P':
-          return st.route === 'design' ? void pullLive() : undefined;
         case 'b':
         case 'B':
           return toggleBlackout();
@@ -140,9 +166,20 @@ export function useShortcuts() {
         case 'Z':
           return toggleFreeze();
       }
-      // The rest aims at a layer: only in the rooms that show which leg it's on.
-      if (!showRoom) return;
+      // The rest is the Show room's: TAKE, the aimed layer, the deck cursor.
+      if (!show) return;
+      const sel = st.selectedLayerId;
+      const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
+      if (digit && !e.shiftKey) {
+        const row = aimedRow();
+        const t = row ? nthTile(row, Number(digit)) : null;
+        return e.altKey ? cueTile(t) : fireTile(t);
+      }
       switch (e.key) {
+        case 't':
+        case 'T':
+          // By the shift key, not the letter's case: caps lock must not turn TAKE into CLEAR.
+          return void (e.shiftKey ? clearCues() : take());
         case 'm':
         case 'M':
           if (sel) toggleMute(sel);
@@ -157,22 +194,29 @@ export function useShortcuts() {
           return;
         case 'Delete':
         case 'Backspace':
-          // In Live this moves you to the Design room instead (actions.ts).
-          if (sel) {
-            e.preventDefault();
-            deleteLayerOnHands(sel);
-          }
+          e.preventDefault();
+          // On the grid: cut the cursor's tile. Elsewhere: delete the aimed layer, only
+          // while it's a cue (actions.ts::deleteLayerOnHands).
+          if (gridFocused()) void cutCursorTile();
+          else if (sel) deleteLayerOnHands(sel);
           return;
+        case 'ArrowLeft':
+        case 'ArrowRight':
+          e.preventDefault();
+          return cueTile(stepCursor(e.key === 'ArrowRight' ? 1 : -1));
+        case 'Enter':
+          // A focused button elsewhere keeps its own Enter; on the deck grid Enter fires.
+          if (!gridFocused() && (e.target as HTMLElement | null)?.closest?.('button, a, [role="switch"]')) return;
+          e.preventDefault();
+          return fireTile(cursorTile());
         case 'ArrowUp':
         case 'ArrowDown': {
-          if (!ids.length) return;
           e.preventDefault();
-          const n = idx < 0 ? 0 : (idx + (e.key === 'ArrowDown' ? 1 : -1) + ids.length) % ids.length;
-          st.setSelectedLayerId(ids[n]);
+          const t = stepCursorRow(e.key === 'ArrowDown' ? 1 : -1);
+          if (t) aimRow(t.row);
           return;
         }
       }
-      if (digit && ids[Number(digit) - 1]) st.setSelectedLayerId(ids[Number(digit) - 1]);
     }
     function onKeyUp(e: KeyboardEvent) {
       // Not gated by modalOpen(): a flash held when a modal opened must still release.

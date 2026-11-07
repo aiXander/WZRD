@@ -33,7 +33,6 @@ Lock these in before generating anything — confirm them in one short message:
 
 | Decision | Default |
 |---|---|
-| Aspect ratio for every generation | the surface's (usually 16:9) |
 | Number of keyframes | 3-5 |
 | Seamless loop? | yes for installations: adds a final segment back to keyframe 1 |
 | The storyline, one line per keyframe | — |
@@ -43,8 +42,7 @@ Proceed to generation only when the user says go (or told you to run unattended)
 
 ## 2. Surface
 
-You need ONE good dark surface image, aligned to the projector, at the locked
-aspect ratio: the show's `asset:surface` (`show_info`). No surface yet → the
+You need ONE good dark surface image, aligned to the projector: the show's `asset:surface` (`show_info`). No surface yet → the
 operator makes it in the app's Show setup.
 This image is reference `image_1` in every keyframe call and the background for
 subtraction later.
@@ -56,8 +54,8 @@ region".
 
 Load skill `image-prompting` before writing the first prompt. Then per keyframe:
 
-- `nano_banana` with `image_urls = [surface, character refs…]`, the locked
-  `aspect_ratio`, `num_images=1`.
+- `nano_banana` with `image_urls = [surface, character refs…]`, `num_images=1`
+  (the default aspect keeps the surface's).
 - Make the keyframe showing the subject most fully first, then pass it as a reference
   after the surface, so the others show the same subject.
 - At least 2 variations per keyframe: parallel calls with slightly different

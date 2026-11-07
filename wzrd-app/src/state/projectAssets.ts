@@ -36,6 +36,10 @@ export function refreshProjectInfo(project: string): Promise<void> {
     }
     try {
       const info = await projectInfo(project);
+      // The 3 s poll mostly returns what's already here: keep the same object, so the
+      // asset pickers, pin chips and the wizard don't re-render on every tick.
+      const was = useInfos.getState();
+      if (was.errors[project] == null && JSON.stringify(was.infos[project]) === JSON.stringify(info)) return;
       useInfos.setState((s) => ({
         infos: { ...s.infos, [project]: info },
         errors: { ...s.errors, [project]: null },

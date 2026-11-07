@@ -42,6 +42,8 @@ export type HistoryEntry = {
   at: number;
   /** A layer to select after undo/redo (the one that came back). */
   focus?: string;
+  /** Layer renames in this step: undo / redo move their deck rows back / again. */
+  renames?: { from: string; to: string }[];
 };
 
 const MAX_ENTRIES = 40;
@@ -67,6 +69,20 @@ let openEntry: HistoryEntry | null = null;
 let pinWriter: ((layer: string, param: string, value: number | null) => void) | null = null;
 export function setPinWriter(fn: (layer: string, param: string, value: number | null) => void) {
   pinWriter = fn;
+}
+
+/** How undo moves a renamed layer's deck rows (`decks.ts::followLayer`); `actions.ts`
+ *  registers it, like the pin writer. */
+let renameFollower: ((from: string, to: string) => void) | null = null;
+export function setRenameFollower(fn: (from: string, to: string) => void) {
+  renameFollower = fn;
+}
+
+/** A layer was renamed by the edit this task is recording (`actions.ts::renameLayer`):
+ *  the scene snapshot brings the old id back on undo, this brings its deck rows. */
+export function recordRename(from: string, to: string) {
+  const e = open('you');
+  if (e) (e.renames ??= []).push({ from, to });
 }
 
 type Snap = { past: HistoryEntry[]; future: HistoryEntry[] };
@@ -200,14 +216,23 @@ async function apply(entries: HistoryEntry[], dir: 'before' | 'after') {
     if (e.scene) text = e.scene[dir];
     focus = e.focus ?? focus;
   }
+  // Not recorded again: only these writes, which stage synchronously. An edit the
+  // operator makes while the engine applies them is a new entry as always.
+  let applied: Promise<void> | null = null;
   restoring = true;
   try {
     for (const c of pins.values()) pinWriter?.(c.layer, c.param, c[dir]);
-    if (text != null) await commitSceneNow(text);
+    if (text != null) applied = commitSceneNow(text);
   } finally {
     restoring = false;
   }
   if (text != null) baseline = text;
+  for (const e of entries) {
+    const renames = e.renames ?? [];
+    if (dir === 'before') for (const r of [...renames].reverse()) renameFollower?.(r.to, r.from);
+    else for (const r of renames) renameFollower?.(r.from, r.to);
+  }
+  await applied;
   const st = useStore.getState();
   const ids = new Set((parseScene(st.sceneJson)?.layers ?? []).map((b) => b.id));
   if (focus && ids.has(focus)) st.setSelectedLayerId(focus);

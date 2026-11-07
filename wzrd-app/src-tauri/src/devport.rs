@@ -1,6 +1,6 @@
 //! Debug-build-only HTTP twin of the shell's non-engine commands, for the
 //! browser bridge (`src/api/wsBridge.ts`). Engine methods go to the
-//! engine's own WS; everything the shell does itself (scene/effect/look
+//! engine's own WS; everything the shell does itself (scene/effect
 //! files, projects, clips, engine restart) comes here through Vite's
 //! `/__shell` proxy, so a browser seat follows the shell's *current*
 //! project instead of a path pinned at `pnpm tauri dev` time.
@@ -284,16 +284,12 @@ fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
             a.get("doc").cloned().unwrap_or(Value::Null),
         )),
         "read_mask_png" => ok(rpc::read_mask_png_in(&st(), s("maskPath")?)),
-        "looks_list" => ok(rpc::looks_list_in(&st())),
-        "look_read" => ok(rpc::look_read(st(), s("name")?)),
-        "look_write" => ok(rpc::look_write(st(), s("name")?, s("scene")?, opt("thumbB64"))),
-        "look_delete" => ok(rpc::look_delete(st(), s("name")?)),
         "projects_list" => Ok(projects::projects_list(app.clone(), st())),
         "project_current" => Ok(projects::project_current(st())),
         "project_open" => projects::project_open(app.clone(), st(), s("scenePath")?),
         "engine_restart" => projects::engine_restart(app.clone(), st()),
         "project_delete" => ok(projects::project_delete(app.clone(), st(), s("scenePath")?)),
-        "project_save_as" => crate::fork::project_save_as(app.clone(), st(), s("name")?),
+        "project_save_as" => crate::fork::project_save_as_in(app, &st(), &s("name")?),
         "autosave_status" => Ok(crate::autosave::autosave_status(app.state(), st())),
         "autosave_set_enabled" => ok(crate::autosave::autosave_set_enabled(
             app.clone(),

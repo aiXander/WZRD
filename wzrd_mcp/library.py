@@ -366,8 +366,8 @@ def set_selection(patch: dict) -> dict:
     unknown = set(patch) - set(EMPTY_SELECTION)
     if unknown:
         raise ValueError(f"unknown selection keys {sorted(unknown)}")
-    data = {**selection(), **patch}
-    with tx() as c:
+    with tx() as c:  # read inside the write: two patches at once (deck pick, show switch) both land
+        data = {**selection(), **patch}
         c.execute("INSERT INTO selection(id, data, updated) VALUES (1, ?, ?) "
                   "ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated=excluded.updated",
                   (_dumps(data), time.time()))

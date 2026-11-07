@@ -357,6 +357,60 @@ impl PassPlan {
         }
     }
 
+    /// A retiring plan (`begin_clip_fades`) was built `Carry::Replace` from the plan
+    /// both it and `keeper` follow, so it holds the very memories and slots `keeper`
+    /// carried: a layer that left its stages keeps the ones the new chain still runs.
+    /// Two plans ticking one pair flip its front twice a frame, and an update then
+    /// renders into the texture its own bind group reads (fatal wgpu validation).
+    /// This plan gets a copy of each one it shares (front texture + age, one copy
+    /// now), so the old chain fades out from where it was and `keeper`'s carries on.
+    pub(super) fn own_state_apart_from(&mut self, gpu: &GpuContext, keeper: &PassPlan) {
+        let shared_memory = |mem: &SharedMemory| keeper.memories.iter().any(|k| k.memory.as_ref().is_some_and(|km| Arc::ptr_eq(km, mem)));
+        let shared_slots = |sl: &SharedSlots| keeper.slot_sets.iter().any(|k| Arc::ptr_eq(&k.slots, sl));
+        let mut encoder = None;
+        for m in 0..self.memories.len() {
+            let Some(source) = self.memories[m].memory.clone().filter(|mem| shared_memory(mem)) else { continue };
+            let src = memory::lock(&source);
+            let mut own = Memory::new(gpu, src.size(), &self.memories[m].layer_id);
+            let (w, h) = src.size();
+            encoder
+                .get_or_insert_with(|| gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("memory copy (retiring)") }))
+                .copy_texture_to_texture(
+                    src.texture(src.front).as_image_copy(),
+                    own.texture(own.front).as_image_copy(),
+                    wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                );
+            own.age = src.age;
+            own.pending_clear = src.pending_clear;
+            drop(src);
+            let lm = &mut self.memories[m];
+            lm.bound_front = own.front;
+            lm.memory = Some(Arc::new(Mutex::new(own)));
+            self.rebind_memory(gpu, m);
+        }
+        for s in 0..self.slot_sets.len() {
+            if !shared_slots(&self.slot_sets[s].slots) {
+                continue;
+            }
+            let own = Slots::new(gpu, &self.slot_sets[s].layer_id);
+            let encoder = encoder.get_or_insert_with(|| {
+                gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("memory copy (retiring)") })
+            });
+            own.encode_copy_from(encoder, &self.slot_sets[s].slots);
+            let ls = &mut self.slot_sets[s];
+            ls.bound_front = own.state().front;
+            ls.slots = Arc::new(own);
+            for k in 0..self.layer_passes.len() {
+                if self.layer_passes[k].slots == Some(s) {
+                    self.rebind(gpu, k);
+                }
+            }
+        }
+        if let Some(encoder) = encoder {
+            gpu.queue.submit([encoder.finish()]);
+        }
+    }
+
     /// The layers (and stages) of this plan that keep a memory, in plan order.
     pub fn memory_layers(&self) -> impl Iterator<Item = &str> {
         self.memories.iter().map(|m| m.layer_id.as_str())

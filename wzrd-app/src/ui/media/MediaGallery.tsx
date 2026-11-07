@@ -11,7 +11,7 @@
 //   asset names point at each file), ✕ = soft delete + an Undo toast.
 // - `extraActions(ref)` renders in the lightbox's top bar.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { listFolder, type FolderListing, type LibraryItem } from '../../api/hub';
 import { pinAsset } from '../../api/project';
 import { hubUp, useHub, useJobsFeed } from '../../state/hub';
@@ -76,13 +76,18 @@ export function MediaGallery({
   const folder = fixed ? null : dir ?? null;
   useJobsFeed(!!folder);
 
+  // The folder shown now: a listing that comes back after a switch is dropped.
+  const current = useRef(folder);
+  current.current = folder;
   const reload = async () => {
     if (!folder) return;
     try {
       const l = await listFolder(folder, hubUp());
+      if (current.current !== folder) return;
       setListing((prev) => (prev && sameDir(prev.dir, l.dir) && JSON.stringify(prev) === JSON.stringify(l) ? prev : l));
       setError(null);
     } catch (e) {
+      if (current.current !== folder) return;
       // A show folder nothing has written to yet (segmentation/ before the
       // first render) is just empty, not an error.
       const msg = String(e);

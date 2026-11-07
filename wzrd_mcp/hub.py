@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Optional
 
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ToolError, ValidationError
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 
@@ -177,7 +177,7 @@ def api(path: str, methods: tuple[str, ...] = ("GET",)):
                         raise ValueError("body must be a JSON object")
                 out = await fn(request, body)
                 return out if isinstance(out, Response) else JSONResponse(out)
-            except (ValueError, KeyError, ToolError, FileNotFoundError) as exc:
+            except (ValueError, KeyError, ToolError, ValidationError, FileNotFoundError) as exc:  # the request's fault
                 return JSONResponse({"error": str(exc)}, status_code=400)
             except Exception as exc:  # noqa: BLE001
                 _emit(f"[hub] {request.method} {path} failed: {exc!r}")

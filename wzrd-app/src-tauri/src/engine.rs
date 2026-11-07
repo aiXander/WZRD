@@ -870,7 +870,10 @@ fn render_thread(
             if let Some((w, h)) = sizes.pending.lock().expect("size lock").take() {
                 core.resize(w, h);
             }
-            while let Ok(cfg) = preview_rx.try_recv() {
+            // Each config is the whole slot state, so only the newest counts:
+            // a panel drag or a hide + show remount queues several per frame,
+            // and each size would reconfigure the preview swapchain.
+            if let Some(cfg) = preview_rx.try_iter().last() {
                 let (w, h) = if cap_preview {
                     let (cw, ch) = core.composite_size();
                     fit_within(cfg.width, cfg.height, cw, ch)
@@ -1037,18 +1040,7 @@ fn telemetry_loop(
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         }
         if !batch.is_empty() && last_flush.elapsed() >= BATCH {
-            // Perf PM1 `telemetry_bps.webview` — the webview hop's load.
-            // `json_len` re-serializes, so only while the profiler is on.
-            if render_core::perf::enabled() {
-                for f in &batch {
-                    render_core::perf::count_telemetry(
-                        render_core::perf::Hop::Webview,
-                        &f.channel,
-                        render_core::perf::json_len(&f.payload),
-                    );
-                }
-            }
-            let _ = app.emit("engine:telemetry", &batch);
+            let _ = app.emit_str("engine:telemetry", batch_json(&batch));
             batch.clear();
             last_flush = Instant::now();
         }
@@ -1066,6 +1058,33 @@ fn telemetry_loop(
     }
     bus.unsubscribe(sub_id);
     log::info!("engine telemetry fan-in thread exiting");
+}
+
+/// The batch as the `engine:telemetry` payload (`[{channel, payload}, …]`),
+/// serialized once. While the profiler is on, each payload's share is counted
+/// as it is written (perf PM1 `telemetry_bps.webview`, the webview hop's
+/// load) instead of by a second serialization pass.
+fn batch_json(batch: &[TelemetryFrameOut]) -> String {
+    let count = render_core::perf::enabled();
+    let mut out: Vec<u8> = Vec::with_capacity(256);
+    out.push(b'[');
+    for (i, f) in batch.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(b"{\"channel\":");
+        let _ = serde_json::to_writer(&mut out, &f.channel);
+        out.extend_from_slice(b",\"payload\":");
+        let start = out.len();
+        let _ = serde_json::to_writer(&mut out, &f.payload);
+        if count {
+            render_core::perf::count_telemetry(render_core::perf::Hop::Webview, &f.channel, out.len() - start);
+        }
+        out.push(b'}');
+    }
+    out.push(b']');
+    // serde_json writes valid UTF-8.
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// Create the engine output window, **hidden**: output is a manual switch
@@ -1191,5 +1210,21 @@ fn preview_ns_refs(app: &AppHandle, preview: &tauri::Window) -> Option<PreviewNs
             log::warn!("preview NSWindow handles unavailable — native preview disabled");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hand-built payload is exactly what `emit(&batch)` used to send.
+    #[test]
+    fn batch_json_matches_serde() {
+        let batch = vec![
+            TelemetryFrameOut { channel: "fps".into(), payload: json!({ "fps": 60.0, "presenting": true }) },
+            TelemetryFrameOut { channel: "log".into(), payload: json!({ "message": "a \"quoted\" ✓ line\n" }) },
+        ];
+        assert_eq!(batch_json(&batch), serde_json::to_string(&batch).unwrap());
+        assert_eq!(batch_json(&[]), "[]");
     }
 }

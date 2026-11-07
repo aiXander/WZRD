@@ -97,21 +97,11 @@ bakes; contracts in [render-engine.md](../reference/render-engine.md) §2.4) lef
 
 ## Engine: stages
 
-- **A memory stage fed by another stage crashes the engine (wgpu validation, fatal).**
-  Seen in the app (two legs), not reproduced headless (`--still`, or a single-leg
-  windowed engine given the same two scenes over WS): layer `growthReveal` with stage
-  `lightTrails` (keeps a memory) rendered fine; a design rebuild that slotted a
-  generator stage *under* it (`stages: [phoenixFire, lightTrails]`) killed the render
-  thread on the next frame: "Texture 'memory [<stage id>] 1' … conflicting usages
-  RESOURCE and COLOR_TARGET" in the 'offscreen frame encoder', i.e. the memory update
-  pass (`compositor/encode.rs::encode_update`) bound the texture it was writing.
-  Suspect: the ping-pong parity of a stage's carried memory vs the bind groups the new
-  plan built (`Carry::Replace`), with both legs alive. The UI never builds that chain
-  (`fxChain.ts::memoryInTheMiddle` refuses a memory effect anywhere but first or last in a chain;
-  `clips.ts::playGeneratorOn` plays the generator as its own layer instead), but a
-  scene file or an agent's `upsert_layer` still can. Repro: the app on a fixture show,
-  a layer running a memory effect, FX stack + Add effect `growthReveal`, then play a deck generator
-  on that row with the UI guard removed. Fix in the engine, then drop both UI guards.
+- **Drop the two UI guards against mid-chain memory effects.** The engine crash they
+  guarded (a memory stage fed by another stage) is fixed and pinned by
+  `compositor/tests.rs::a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart`.
+  Left: remove `fxChain.ts::memoryInTheMiddle` and the generator-under-memory refusal in
+  `clips.ts`, then build that chain in the app with the clip-fade master above 0.
 
 ## Effects: the surface-map trio (2026-11-04 sweep)
 
@@ -158,3 +148,22 @@ conventions"). What the sweep left:
   XOR against the previous frame adds nothing on these (~1.0). On 4× smoothed clips
   XOR + Zstd-3 with a keyframe every 8 gives 0.31 / 0.51 (1928×1072 / 1104×680), so
   pick per clip. Same GPU upload, portable; plays only in WZRD. Not tested in `video.rs`.
+
+## Review sweep 2026-11-07: found, not fixed
+
+- **`live_set_param` / `transport_set` still block the app's main thread** up to a frame
+  per call (40 Hz in a wall modulation drag): queued engine methods, kept sync in the shell
+  for ordering. Making them inline means new locked state in render-core. Cleaner: send
+  them from one dedicated shell thread that calls `rpc::dispatch` (the engine queue is
+  FIFO, so one sender keeps the order).
+- **`decks_write` carries no show path** (unlike `effect_library_write`): a late write
+  after a project switch is usually refused by the mtime CAS, but the re-read-and-re-apply
+  could replay show A's edit onto show B. Needs the TS call to pass `scene_path`.
+- **An agent edit during a UI draft push's 150 ms debounce** is overwritten on the engine
+  by the stale push (`telemetry.ts::resyncChange`); store and engine diverge until the next
+  edit. Narrow; the fix is rebasing the pending push.
+- **Two render-core tests fail at HEAD:** `every_library_effect_has_the_surface_map_trio`
+  (`mossBloom` has no `map` dial) and `surface_reads_match_their_sources` (albedo 0.539 vs
+  0.598).
+- **Clip settings Speed at 0× loses Reverse** (a rate of 0 has no sign).
+

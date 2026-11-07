@@ -244,9 +244,15 @@ def get(job: str) -> dict:
 
 
 def recent(limit: int = 50, status: Optional[str] = None) -> list[dict]:
-    rows = library.query("SELECT * FROM jobs ORDER BY started DESC LIMIT ?", (max(1, min(limit, 500)),))
-    jobs = [_job_dict(r) for r in rows]
-    return [j for j in jobs if j["status"] == status] if status else jobs
+    """The newest *limit* jobs; with *status*, the newest *limit* in that status (of the last 500), so
+    a running job behind ten newer finished ones still shows."""
+    n = max(1, min(limit, 500))
+    if status:
+        live = status in ("running", "queued", "lost")  # not ended yet: status_of tells them apart
+        rows = library.query(f"SELECT * FROM jobs WHERE ended IS {'' if live else 'NOT '}NULL "
+                             "ORDER BY started DESC LIMIT 500")
+        return [j for j in map(_job_dict, rows) if j["status"] == status][:n]
+    return [_job_dict(r) for r in library.query("SELECT * FROM jobs ORDER BY started DESC LIMIT ?", (n,))]
 
 
 def eta(tool: str, key: Optional[str]) -> Optional[float]:
@@ -340,6 +346,9 @@ async def detach(job: str, body: Callable[[], Awaitable[Any]], dest: Optional[st
     ev = asyncio.Event()
     _submitted[job] = ev
     task = asyncio.create_task(body(), name=f"wzrd-job-{job}")
+    # A failure after the reply is the job row's (and the hub log's, from `logged_tool`): marked
+    # seen, so asyncio doesn't add "Task exception was never retrieved" + a traceback per failed job.
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
     _tasks[job] = task
     waiter = asyncio.create_task(ev.wait())
     try:

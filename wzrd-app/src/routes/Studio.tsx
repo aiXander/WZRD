@@ -24,7 +24,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pane, Split } from '../ui/layoutSplit';
 import { FolderTree } from '../components/studio/FolderTree';
-import { MediaGrid, gridColumns } from '../components/studio/MediaGrid';
+import { MediaGrid } from '../components/studio/MediaGrid';
+import { gridColumns } from '../components/studio/gridColumns';
 import { Monitor } from '../components/studio/Monitor';
 import { RecordPanel } from '../components/studio/RecordPanel';
 import { RenderPanel } from '../components/studio/RenderPanel';
@@ -35,6 +36,7 @@ import { StyleTray } from '../components/studio/StyleTray';
 import { KeyPrompt, type PromptKind } from '../components/studio/KeyPrompt';
 import { Lightbox } from '../ui/media/Lightbox';
 import { modalOpen } from '../ui/media/modalState';
+import { isTypingTarget } from '../ui/typingTarget';
 import { softDelete } from '../ui/media/trash';
 import { toMediaRef } from '../ui/media/types';
 import { Btn, Seg } from '../ui/primitives';
@@ -116,10 +118,7 @@ export function Studio() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey || prompt || modalOpen()) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) {
-        return;
-      }
+      if (isTypingTarget(e.target)) return;
       const st = useStudio.getState();
       const cols = gridColumns();
       const digit = /^Digit([0-9])$/.exec(e.code)?.[1];

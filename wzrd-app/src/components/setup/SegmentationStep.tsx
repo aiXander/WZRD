@@ -15,8 +15,11 @@ import { Btn, Seg } from '../../ui/primitives';
 import { AssetPicker } from '../../ui/media/AssetPicker';
 import { MediaGallery } from '../../ui/media/MediaGallery';
 import { NamePrompt } from '../../ui/media/NamePrompt';
-import { Field, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, StepBody, StepCommit, baseName, useStaleSegmentation } from './common';
-import { SpendLine, useCappedRender } from '../studio/SpendLine';
+import { Field, Note, RetryBtn, SectionTitle, Slider, StepBody, StepCommit } from './common';
+import { STALE_SEGMENTATION, useStaleSegmentation } from './setupShared';
+import { baseName } from '../../ui/media/types';
+import { SpendLine } from '../studio/SpendLine';
+import { useCappedRender } from '../studio/useCappedRender';
 
 const KIND = 'segmentation';
 const keyOf = (p: Prompt) => `${p.scope}:${p.name}`;
@@ -73,23 +76,30 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
     started: (r) => `Started ${r.jobs.length} segmentation render${r.jobs.length === 1 ? '' : 's'}`,
   });
 
+  // Pin + tidy are two hub round-trips: a second click meanwhile would run them twice.
+  const [locking, setLocking] = useState(false);
   const lockIn = async () => {
-    if (!map) return;
-    if (map !== pinned) {
-      try {
-        await pinAsset(project, 'segmentation', map);
-        await refreshProjectInfo(project);
-      } catch (e) {
-        useStore.getState().toast(`Pin failed: ${e}`, 'bad');
-        set({ picked: null }); // e.g. the chosen tile was deleted
-        return;
+    if (!map || locking) return;
+    setLocking(true);
+    try {
+      if (map !== pinned) {
+        try {
+          await pinAsset(project, 'segmentation', map);
+          await refreshProjectInfo(project);
+        } catch (e) {
+          useStore.getState().toast(`Pin failed: ${e}`, 'bad');
+          set({ picked: null }); // e.g. the chosen tile was deleted
+          return;
+        }
+        // Regions extracted from the old map no longer apply.
+        patchRegions(project, { segmentation: null, result: null, resultKey: null, built: null, newMap: true });
       }
-      // Regions extracted from the old map no longer apply.
-      patchRegions(project, { segmentation: null, result: null, resultKey: null, built: null, newMap: true });
+      // Only the locked-in map stays in segmentation/: the other results go to the trash.
+      await tidySetup(project, 'segmentation');
+      nextSetupStep();
+    } finally {
+      setLocking(false);
     }
-    // Only the locked-in map stays in segmentation/: the other results go to the trash.
-    await tidySetup(project, 'segmentation');
-    nextSetupStep();
   };
 
   const save = async (scope: 'project' | 'wzrd', name: string) => {
@@ -121,6 +131,8 @@ export function SegmentationStep({ info }: { info: ProjectInfo }) {
             label="Lock in this map →"
             blocked={map ? null : 'Generate maps, then click the one you want'}
             locks={map ? <b className="text-fg">{baseName(map)}</b> : null}
+            busy={locking}
+            busyLabel="Locking in…"
             onCommit={lockIn}
           />
           {staleMap && <Note tone="warn">{STALE_SEGMENTATION}</Note>}

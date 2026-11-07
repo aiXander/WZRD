@@ -1,22 +1,27 @@
-// What a deck slot does to the scene on DESIGN (gig C5, studio D1): play it on
-// a target, stop it, or carry it to another target. The decks themselves (which
-// slots sit in which row) live in `state/decks.ts`.
+// What a deck slot does to the scene (gig C5, studio D1, show-room D4): play it on a
+// row, stop it, or carry it to another row. The decks themselves (which slots sit in
+// which row) live in `state/decks.ts`, the row rules in `state/deckRows.ts`.
 //
-// A target is a region id or `group:<id>` (the group as one surface,
-// `state/scene.ts`). Semantics, one rule: a row is a radio group — each target
-// plays at most one slot on DESIGN. Play = it replaces whatever the target
-// played; stop = the target plays nothing of it. Rows are independent: a group's
-// clip and a member's own clip play at once and their light adds; neither stops
-// the other.
+// **A row is a layer** (Resolume's grid). Its slots play into that layer's chain: the
+// layer's source (its first stage, or its own `image`), so changing clips keeps every
+// effect on it. One rule: a row is a radio group, its layer plays at most one slot per
+// leg. Play = it replaces whatever the layer played; stop = the layer plays nothing and
+// stays, dark (its effects, faders and pins with it). Rows are independent: two layers
+// on one region are two rows, each playing its own clip, and their light adds.
 //
-// Clip or generator, callers say the same three things: `playSlot`, `stopSlot`,
-// `refileSlot`. Each is one scene write (so one engine rebuild) made of `playOn`
-// and `stopOn`, the only code that puts a slot on a layer or takes it off. In
-// Design the wall follows at TAKE; in Live the write goes to the wall at once
-// (and the draft), so "what plays" below means the room's leg.
+// A row whose layer isn't on the leg a click acts on (removed: a dormant row; or only on
+// the other leg) gets it back: the other leg's copy with its effects, else a plain clip
+// layer on the row's saved target (`RowRef.select`), under the row's own id.
+//
+// Callers say three things: `playSlot`, `stopSlot`, `refileSlot`. Each is one scene write
+// (one engine rebuild) made of `playInto` and `stopOn`, the only code that puts a slot on
+// a layer or takes it off. A cue writes the draft (the wall follows at TAKE); a fire goes
+// to the wall at once (and the draft), so "what plays" below means the aimed leg
+// (`actions.ts::fireSlot`).
 
-import { commitDraftMutation, commitSceneMutation, editsTheWall } from './sceneCommit';
-import { findLayerOrStage, inputsFor, layersAndStages, parseScene, rowOfSelect, selectForTarget, targetGroup, targetOfSelect, uniqueId, type Layer, type Scene, type Stage } from './scene';
+import type { LegName } from '../api/ipc';
+import { commitDraftMutation, commitOnLeg, commitSceneMutation, editsTheWall } from './sceneCommit';
+import { PLAIN_CLIP, findLayerOrStage, inputsFor, layersAndStages, parseScene, rowOfSelect, uniqueId, type Layer, type Scene, type Stage } from './scene';
 import { useStore } from './store';
 
 /** A deck clip's own settings (the slot's `settings`, `decks.json`). Absent
@@ -50,10 +55,13 @@ export type Playable = {
   params?: Record<string, unknown>;
 };
 
+/** A deck row: its layer's id, and what that layer lights (for when it has to come back). */
+export type RowRef = { layer: string; select: any };
+
 /** A generator — a shader that makes its own picture — in a deck slot. Its slot
- *  path is `generator:<id>`, and while it plays its layer is `gen_<id>`: that
- *  link is what says which slot is playing, and it keeps the layer's knob
- *  overrides (keyed by layer id) with the slot between plays. */
+ *  path is `generator:<id>`, and while it plays its stage is `gen_<id>`: that
+ *  link is what says which slot is playing, and it keeps the stage's knob
+ *  overrides (keyed by id) with the slot between plays. */
 const GENERATOR_PATH = 'generator:';
 const GENERATOR_LAYER = 'gen_';
 export const isGeneratorPath = (p: string) => p.startsWith(GENERATOR_PATH);
@@ -62,17 +70,14 @@ export const generatorPath = (id: string) => GENERATOR_PATH + id;
 export const generatorLayerId = (path: string) => GENERATOR_LAYER + path.slice(GENERATOR_PATH.length);
 const generatorPathOf = (layerId: string) => GENERATOR_PATH + layerId.slice(GENERATOR_LAYER.length);
 
-/** The generator `target` plays in this scene, if any. */
-export function generatorOn(layers: Layer[], target: string): { path: string; effect: string } | null {
-  const b = layersAndStages(layers).find((x) => isGeneratorLayer(x.id) && rowOfSelect(x.select) === target);
-  return b && typeof b.effect === 'string' ? { path: generatorPathOf(b.id), effect: b.effect } : null;
-}
+/** A layer or stage running a deck generator (a `gen_<id>` that isn't playing a clip). */
+const runsGenerator = (b: Layer | Stage) => isGeneratorLayer(b.id) && b.effect !== PLAIN_CLIP && typeof b.params?.image?.clip !== 'string';
 
-/** The effect behind a playing generator's slot path, in one leg's scene. */
-export function generatorEffect(sceneJson: string, path: string): string | null {
-  const id = generatorLayerId(path);
-  const effect = findLayerOrStage(parseScene(sceneJson), id)?.effect;
-  return typeof effect === 'string' ? effect : null;
+/** The effect behind a playing generator's slot path, among one leg's layers (a
+ *  scene's, or `scene.ts::layerStructure`'s: it keeps what this reads). */
+export function generatorEffect(layers: Layer[], path: string): string | null {
+  const b = findLayerOrStage({ layers }, generatorLayerId(path));
+  return b && runsGenerator(b) && typeof b.effect === 'string' ? b.effect : null;
 }
 
 /** Absolute form of a layer's `image.clip` (C5 paths may still be relative to
@@ -83,35 +88,39 @@ function absClip(clip: string): string {
   return `${dir.replace(/\/+$/, '')}/${clip}`;
 }
 
-/** The slot path a layer plays, or null: compare this to a slot's `path`. */
+/** The slot path a layer or stage plays, or null: compare this to a slot's `path`. */
 function playedBy(b: Layer | Stage): string | null {
-  if (isGeneratorLayer(b.id)) return generatorPathOf(b.id);
   const clip = b.params?.image?.clip;
-  return typeof clip === 'string' ? absClip(clip) : null;
+  if (typeof clip === 'string') return absClip(clip);
+  return runsGenerator(b) ? generatorPathOf(b.id) : null;
 }
 
-/** Row target → slot paths its layers play, in one leg's scene. A group layer
- *  counts however its members light: anything throwing light from a row has to
- *  show on that row and stop from its ■, or the wall has pixels no tile explains. */
-export function clipsByTarget(sceneJson: string): Record<string, string[]> {
+/** Layer id → slot paths it (or its chain) plays, in one leg's scene. */
+export const clipsByLayer = (sceneJson: string) => clipsOfLayers(parseScene(sceneJson)?.layers ?? []);
+
+/** The same over one leg's layers: a scene's, or `scene.ts::layerStructure`'s (it
+ *  keeps the bound clips and the ids + effects this reads), so a view needn't parse. */
+export function clipsOfLayers(layers: Layer[]): Record<string, string[]> {
   const out: Record<string, string[]> = {};
-  for (const b of layersAndStages(parseScene(sceneJson)?.layers ?? [])) {
-    const target = rowOfSelect(b.select);
-    const played = playedBy(b);
-    if (target != null && played != null) (out[target] ??= []).push(played);
+  for (const b of layers) {
+    const played = [...(b.stages ?? []), b].map(playedBy).filter((p): p is string => p != null);
+    if (played.length) out[b.id] = played;
   }
   return out;
 }
 
-/** The scene the room's clip clicks act on: the wall in Live, else the draft. */
+/** Every slot path one leg's scene plays. */
+export const playedPaths = (sceneJson: string) => new Set(Object.values(clipsByLayer(sceneJson)).flat());
+
+/** The scene a clip click acts on: the wall when aimed there, else the draft. */
 function roomSceneJson(): string {
   const st = useStore.getState();
   return editsTheWall() ? st.liveSceneJson || st.sceneJson : st.sceneJson;
 }
 
-/** Does `target` play `path` on the room's leg (anything at all, without a path)? */
-function plays(target: string, path?: string): boolean {
-  const played = clipsByTarget(roomSceneJson())[target] ?? [];
+/** Does `layer` play `path` on the aimed leg (anything at all, without a path)? */
+function plays(layer: string, path?: string, json = roomSceneJson()): boolean {
+  const played = clipsByLayer(json)[layer] ?? [];
   return path == null ? played.length > 0 : played.includes(path);
 }
 
@@ -121,232 +130,223 @@ function imageParam(clip: string, s: ClipSettings = {}): Record<string, unknown>
   return { clip, placement: 'region', rate: 1, ...rest };
 }
 
-// ---------- the scene edits ----------
+const withoutImage = (params: Record<string, any> = {}) => {
+  const { image: _drop, ...rest } = params;
+  return rest;
+};
 
-/**
- * Take `path` (everything, without one) off `target`. A built-in `videoClip`
- * layer exists only to show its clip and a generator's layer only to run its
- * slot, so they go; any other effect with an `image` input is an author's work:
- * it just loses its `image` (C5: an absent image samples transparent) and keeps
- * every other setting.
- */
-function stopOn(s: Scene, target: string, path?: string) {
-  const hit = (b: Layer) => {
-    const played = playedBy(b);
-    return rowOfSelect(b.select) === target && played != null && (path == null || played === path);
-  };
-  s.layers = (s.layers ?? []).filter((b) => !(hit(b) && (b.effect === 'videoClip' || isGeneratorLayer(b.id))));
-  dropStagesOn(s, target, path);
-  for (const b of s.layers) {
-    if (hit(b)) {
-      const { image: _drop, ...rest } = b.params!;
-      b.params = rest;
-    }
-  }
-}
+// ---------- a layer's chain: source + filters ----------
 
-/** A stage that filters a clip rather than being the source: a clip effect stacked
- *  under another (the FX stack, `state/fxChain.ts`). A clip played on its row goes into
- *  it, and stopping only takes its clip, so the chain survives a clip change. */
-function isFilterStage(st: Stage): boolean {
-  return !isGeneratorLayer(st.id) && st.effect !== 'videoClip' && takesClip(st as Layer);
-}
-
-/** Take a playing source off the stages of `target`'s layers; the effect stays.
- *  A filter stage keeps its place and loses only its clip. */
-function dropStagesOn(s: Scene, target: string, path?: string) {
-  for (const b of s.layers ?? []) {
-    if (!b.stages || rowOfSelect(b.select) !== target) continue;
-    b.stages = b.stages.filter((st) => {
-      const played = playedBy(st);
-      const hit = played != null && (path == null || played === path);
-      if (hit && isFilterStage(st)) {
-        const { image: _drop, ...rest } = st.params ?? {};
-        st.params = rest;
-        return true;
-      }
-      return !hit;
-    });
-    if (!b.stages.length) delete b.stages;
-  }
-}
-
-/** An effect that processes a clip. A layer that reads the surface by itself isn't
- *  a clip slot: a clip gets its own layer. */
-function takesClip(b: Layer): boolean {
+/** An effect that processes a clip. One that reads the surface by itself isn't. */
+function takesClip(b: Layer | Stage): boolean {
   const { catalog } = useStore.getState();
   return inputsFor(b.effect, catalog).some((i) => i.type === 'image' && i.default == null);
 }
 
-/**
- * A stacked chain on the row (the FX stack, `state/fxChain.ts`): the clip feeds its first
- * stage, so every effect on top keeps running. A generator stacked under (picked on the
- * layer, not a deck slot) is the row's source, so the clip takes its place as a plain
- * clip stage. Returns the chain's layer id, or null when the row has none.
- */
-function feedChain(layers: Layer[], target: string, path: string, settings?: ClipSettings): string | null {
-  const chained = layers.filter((b) => rowOfSelect(b.select) === target && b.stages?.length);
-  const chain = chained.find((b) => targetOfSelect(b.select) === target) ?? chained[0];
-  if (!chain) return null;
-  const first = chain.stages![0];
-  if (isFilterStage(first)) first.params = { ...(first.params ?? {}), image: imageParam(path, settings) };
-  else chain.stages![0] = { id: first.id, effect: 'videoClip', params: { image: imageParam(path, settings) } };
-  return chain.id;
-}
+/** A stage that filters a clip rather than being the source (the FX stack, `state/fxChain.ts`). */
+const isFilterStage = (st: Stage) => !isGeneratorLayer(st.id) && st.effect !== PLAIN_CLIP && takesClip(st);
 
-/** Put a slot on `target`, replacing what the row played. Returns its layer id. */
-function playOn(s: Scene, slot: Playable, target: string): string {
-  return slot.generator ? playGeneratorOn(s, slot, slot.generator, target) : playClipOn(s, slot, target);
-}
+/** The stage the layer's chain starts from (a generator or a plain clip), or null. */
+const sourceStage = (b: Layer): Stage | null => (b.stages?.[0] && !isFilterStage(b.stages[0]) ? b.stages[0] : null);
 
-/**
- * Set `image.clip` on the target's first layer whose effect declares an `image`
- * input, else add `clip_<target>` playing it through the built-in `videoClip`.
- *
- * How it plays is the clip's: its settings, else the defaults — never what the
- * previous clip on this row was set to. An author's own effect is the one
- * exception: a slot with no settings keeps that layer's placement and rate.
- */
-function playClipOn(s: Scene, { path, settings }: Playable, target: string): string {
-  const { catalog } = useStore.getState();
-  // The row is a radio group: a clip replaces a generator too.
-  const layers = (s.layers ?? []).filter((b) => !(isGeneratorLayer(b.id) && rowOfSelect(b.select) === target));
-  s.layers = layers;
-  dropStagesOn(s, target);
-  const chain = feedChain(layers, target, path, settings);
-  if (chain) return chain;
-  // What the row already plays is what this replaces, even on a layer lighting a
-  // group's members one by one, which keeps lighting them that way.
-  const onRow = layers.filter((b) => rowOfSelect(b.select) === target && takesClip(b));
-  const exact = (b: Layer) => targetOfSelect(b.select) === target;
-  let layer = onRow.find((b) => exact(b) && b.params?.image?.clip) ?? onRow.find((b) => b.params?.image?.clip) ?? onRow.find(exact);
-  // A clipless clip effect lighting a group's members one by one is dark. It takes
-  // this clip as one surface, rather than a second layer appearing beside it.
-  if (!layer && targetGroup(target) != null && onRow[0]) {
-    layer = onRow[0];
-    layer.select = selectForTarget(target);
+/** Take the source off the layer's chain: its source stage goes, the effect reading
+ *  the clip loses it. The layer and its filters stay. */
+function clearSource(b: Layer) {
+  if (sourceStage(b)) b.stages = b.stages!.slice(1);
+  if (b.stages?.length) b.stages[0].params = withoutImage(b.stages[0].params);
+  else {
+    delete b.stages;
+    b.params = withoutImage(b.params);
   }
-  if (layer) {
-    const prev = layer.params?.image && typeof layer.params.image === 'object' ? layer.params.image : {};
-    const image =
-      settings || layer.effect === 'videoClip'
-        ? imageParam(path, settings)
-        : { ...imageParam(path), placement: prev.placement ?? 'region', rate: prev.rate ?? 1 };
-    layer.params = {
-      ...(layer.params ?? {}),
-      image,
-      ...(settings?.gain != null ? { gain: settings.gain } : {}),
-    };
-    return layer.id;
-  }
-  const id = uniqueId(`clip_${target}`, new Set(layers.map((b) => b.id)));
-  const gain = catalog.videoClip?.inputs.find((i) => i.name === 'gain')?.default;
-  layers.push({
-    id,
-    select: selectForTarget(target),
-    effect: 'videoClip',
-    params: {
-      image: imageParam(path, settings),
-      ...(settings?.gain != null ? { gain: settings.gain } : gain != null ? { gain: Number(gain) } : {}),
-    },
-  });
-  return id;
 }
 
-/** Play a generator on a row. A clip effect there reads it (the generator becomes
- *  that layer's stage, so the effect keeps working); with none it is a layer of its
- *  own. Already running on another row, it moves, current dials and all (the slot's
- *  copy trails them); else it starts from the dials the slot remembers. */
-function playGeneratorOn(s: Scene, slot: Playable, effect: string, target: string): string {
+/** A layer that is a deck generator itself (`gen_<id>` lighting a target, how a
+ *  generator played before rows were layers): playing into it, it becomes a plain
+ *  layer under `fresh`, so its id no longer claims a slot. */
+function unwrapGeneratorLayer(b: Layer, fresh: string) {
+  if (!runsGenerator(b)) return;
+  b.id = fresh;
+  b.effect = PLAIN_CLIP;
+  b.params = gainDefault();
+  delete b.stages;
+}
+
+function gainDefault(): Record<string, any> {
+  const gain = useStore.getState().catalog[PLAIN_CLIP]?.inputs.find((i) => i.name === 'gain')?.default;
+  return gain != null ? { gain: Number(gain) } : {};
+}
+
+/** The layer of row `row` in this scene; brought back (the other leg's copy, else a
+ *  plain clip layer on its target) when it isn't there. */
+function rowLayerIn(s: Scene, row: RowRef, template: Layer | null): Layer {
+  const layers = (s.layers ??= []);
+  const b = layers.find((x) => x.id === row.layer);
+  if (b) return b;
+  const back: Layer = template ? structuredClone(template) : { id: row.layer, select: structuredClone(row.select), effect: PLAIN_CLIP, params: gainDefault() };
+  layers.push(back);
+  return back;
+}
+
+/** Ids a new layer may not take: every layer and stage on either leg. */
+function takenIds(): Set<string> {
+  const st = useStore.getState();
+  return new Set([st.sceneJson, st.liveSceneJson].flatMap((j) => layersAndStages(parseScene(j)?.layers ?? []).map((b) => b.id)));
+}
+
+// ---------- the scene edits ----------
+
+/**
+ * Put a clip on layer `b`, replacing what it played: into its first filter when it
+ * has a chain, else its own `image`. How it plays is the clip's: its settings, else
+ * the defaults, never what the previous clip was set to. An author's own clip effect
+ * is the one exception: a slot with no settings keeps that layer's placement and rate.
+ */
+function playClipInto(b: Layer, { path, settings }: Playable) {
+  clearSource(b);
+  const gain = settings?.gain != null ? { gain: settings.gain } : {};
+  if (b.stages?.length) {
+    b.stages[0].params = { ...(b.stages[0].params ?? {}), image: imageParam(path, settings) };
+    return;
+  }
+  if (!takesClip(b)) {
+    // An effect that makes its own picture: the row's clip takes its place.
+    b.effect = PLAIN_CLIP;
+    b.params = { ...gainDefault(), image: imageParam(path, settings), ...gain };
+    return;
+  }
+  const prev = b.params?.image && typeof b.params.image === 'object' ? b.params.image : {};
+  const image = settings || b.effect === PLAIN_CLIP ? imageParam(path, settings) : { ...imageParam(path), placement: prev.placement ?? 'region', rate: prev.rate ?? 1 };
+  b.params = { ...(b.params ?? {}), image, ...gain };
+}
+
+/** Play a generator into layer `b`: its chain's source stage (`gen_<id>`), so every
+ *  effect on the layer keeps working; a plain layer plays it through `videoClip`.
+ *  Already running elsewhere, it moves, current dials and all (the slot's copy trails
+ *  them); else it starts from the dials the slot remembers. False when it can't go
+ *  there (a filter that keeps a memory can't read a stage). */
+function playGeneratorInto(s: Scene, b: Layer, slot: Playable): boolean {
   const id = generatorLayerId(slot.path);
-  const running = findLayerOrStage(s, id);
-  stopOn(s, target);
-  const layers = (s.layers ?? []).filter((b) => b.id !== id);
-  for (const b of layers) {
-    if (!b.stages?.some((st) => st.id === id)) continue;
-    b.stages = b.stages.filter((st) => st.id !== id);
-    if (!b.stages.length) delete b.stages;
-  }
-  s.layers = layers;
-  const source = {
-    id,
-    effect: running?.effect ?? effect,
-    params: running?.params ?? structuredClone(slot.params ?? {}),
-  };
-  const readers = layers.filter((b) => rowOfSelect(b.select) === target && b.effect !== 'videoClip' && !isGeneratorLayer(b.id) && takesClip(b));
-  const reader = readers.find((b) => targetOfSelect(b.select) === target) ?? readers[0];
-  // A stacked chain keeps its filters: the generator goes underneath them. Not under a
-  // filter that keeps a memory: a memory stage fed by another stage crashes the engine
-  // (see `state/fxChain.ts`), so the generator plays as a layer of its own.
-  const filters = (reader?.stages ?? []).filter(isFilterStage);
+  const filters = (b.stages ?? []).filter(isFilterStage);
   const { catalog } = useStore.getState();
-  if (reader && !filters.some((st) => catalog[st.effect]?.memory)) {
-    reader.stages = [source, ...filters];
-    return reader.id;
+  // A memory filter fed by another stage crashes the engine (`state/fxChain.ts`).
+  if (filters.some((st) => catalog[st.effect]?.memory)) return false;
+  const running = layersAndStages(s.layers ?? []).find((x) => x.id === id && runsGenerator(x));
+  const source: Stage = { id, effect: running?.effect ?? slot.generator, params: structuredClone(running?.params ?? slot.params ?? {}) };
+  // Off wherever it ran: a stage, or a layer of its own (the old shape).
+  s.layers = (s.layers ?? []).filter((x) => x === b || !(x.id === id && runsGenerator(x)));
+  for (const x of s.layers) {
+    if (!x.stages?.some((st) => st.id === id)) continue;
+    x.stages = x.stages.filter((st) => st.id !== id);
+    if (!x.stages.length) delete x.stages;
   }
-  layers.push({ ...source, select: selectForTarget(target) });
-  return id;
+  clearSource(b);
+  if (!takesClip(b)) {
+    b.effect = PLAIN_CLIP;
+    b.params = gainDefault();
+  }
+  b.stages = [source, ...(b.stages ?? [])];
+  return true;
 }
 
-/** One scene write, through sceneCommit like every other. The layer `edit`
- *  returns becomes the selection (the row playing is the row you're on); with
- *  none, a selection whose layer just went is dropped. */
-function commitEdit(edit: (s: Scene) => string | void, draftOnly = false) {
+/** Take `path` (everything, without one) off layer `b`; it stays, dark. A layer that
+ *  was a deck generator itself (the old shape) goes. */
+function stopOn(s: Scene, layer: string, path?: string) {
+  const b = s.layers?.find((x) => x.id === layer);
+  if (!b) return;
+  const played = [...(b.stages ?? []), b].map(playedBy);
+  if (!played.some((p) => p != null && (path == null || p === path))) return;
+  if (runsGenerator(b)) s.layers = s.layers!.filter((x) => x !== b);
+  else clearSource(b);
+}
+
+/** Put a slot on a row, replacing what its layer played. Returns the layer id, or ''
+ *  when it can't play there. `fresh`: the id an old-shape generator layer takes. */
+function playOn(s: Scene, slot: Playable, row: RowRef, template: Layer | null, fresh: string): string {
+  const b = rowLayerIn(s, row, template);
+  unwrapGeneratorLayer(b, fresh);
+  if (slot.generator) return playGeneratorInto(s, b, slot) ? b.id : '';
+  playClipInto(b, slot);
+  return b.id;
+}
+
+/** The row's layer as the other leg (or this one) has it: what a fire brings to a leg
+ *  that doesn't have it yet. */
+function templateFor(row: RowRef): Layer | null {
+  const st = useStore.getState();
+  for (const json of [st.sceneJson, st.liveSceneJson]) {
+    const b = parseScene(json)?.layers?.find((x) => x.id === row.layer);
+    if (b) return b;
+  }
+  return null;
+}
+
+/** One scene write, through sceneCommit like every other: on the aimed leg, the draft
+ *  alone (`draftOnly`), or one `leg` whatever the aim. The layer `edit` returns becomes
+ *  the selection (the row playing is the row you're on), except on a `leg` write. */
+function commitEdit(edit: (s: Scene) => string | void, draftOnly = false, leg?: LegName): string {
   let playing = '';
-  (draftOnly ? commitDraftMutation : commitSceneMutation)((s: Scene) => {
+  const run = (s: Scene) => {
     playing = edit(s) ?? '';
     return s;
-  });
+  };
+  if (leg) commitOnLeg(run, leg);
+  else (draftOnly ? commitDraftMutation : commitSceneMutation)(run);
   const st = useStore.getState();
-  if (playing) {
+  if (playing && !leg) {
     st.setSelectedRegionId(null);
     st.setSelectedGroupId(null);
     st.setSelectedLayerId(playing);
-  } else if (st.selectedLayerId && !parseScene(roomSceneJson())?.layers?.some((b) => b.id === st.selectedLayerId)) {
-    st.setSelectedLayerId(null);
   }
+  return playing;
 }
 
 // ---------- what the deck calls ----------
 
-/** Play a slot on `target` on the room's leg. */
-export function playSlot(slot: Playable, target: string) {
-  commitEdit((s) => playOn(s, slot, target));
+/** Play a slot on a row on the aimed leg (`actions.ts::fireSlot` / `cueSlot` set the
+ *  aim), or on `leg` without touching the aim or the selection (row auto-pilot). Returns the layer it plays on: the row's, or a new id when the row's layer
+ *  was an old-shape generator layer (its deck row follows, `decks.ts::followLayer`);
+ *  '' when it couldn't play (a toast says why). */
+export function playSlot(slot: Playable, row: RowRef, leg?: LegName): string {
+  const template = templateFor(row);
+  const fresh = uniqueId(`clip_${rowOfSelect(row.select) ?? row.layer}`, takenIds());
+  const id = commitEdit((s) => playOn(s, slot, row, template, fresh), false, leg);
+  if (!id) useStore.getState().toast('This layer’s effects keep a memory, so a generator can’t feed them: play it on a layer of its own', 'info');
+  return id;
 }
 
-/** Stop `path` on `target` on the room's leg — or whatever it plays, without a path
- *  (the row's ■). `draftOnly`: never the wall, even in Live (deck housekeeping). */
-export function stopSlot(target: string, path?: string, draftOnly = false) {
-  const onDraft = (clipsByTarget(useStore.getState().sceneJson)[target] ?? []).some((p) => path == null || p === path);
-  if (draftOnly ? onDraft : plays(target, path)) commitEdit((s) => stopOn(s, target, path), draftOnly);
+/** Stop `path` on a row on the aimed leg — or whatever it plays, without a path (the
+ *  row's ■). `draftOnly`: never the wall, whatever the aim (deck housekeeping). */
+export function stopSlot(layer: string, path?: string, draftOnly = false) {
+  const json = draftOnly ? useStore.getState().sceneJson : roomSceneJson();
+  if (plays(layer, path, json)) commitEdit((s) => stopOn(s, layer, path), draftOnly);
 }
 
 /** A slot was re-filed from row `from` to row `to` (null: a row that can't play).
  *  If it plays on `from` it now plays on `to` instead. If it doesn't, nothing
  *  changes: filing a clip away never starts it. */
-export function refileSlot(slot: Playable, from: string, to: string | null) {
+export function refileSlot(slot: Playable, from: string, to: RowRef | null) {
   if (!plays(from, slot.path)) return;
+  const template = to && templateFor(to);
+  const fresh = uniqueId(`clip_${to ? rowOfSelect(to.select) ?? to.layer : 'layer'}`, takenIds());
   commitEdit((s) => {
-    const id = to != null ? playOn(s, slot, to) : undefined;
-    // After playOn: a generator's running layer has moved by now, with its dials.
-    stopOn(s, from, slot.path);
+    // Off first: a generator moving rows starts from its running dials either way.
+    const id = to ? playOn(s, slot, to, template ?? null, fresh) : undefined;
+    if (from !== id) stopOn(s, from, slot.path);
     return id;
   });
 }
 
-/** A clip's settings changed: if it plays on `target` on the room's leg, it
- *  follows at once (through sceneCommit, so a slider drag coalesces). The stream
- *  carries over: position holds, nothing restarts. */
-export function applyClipSettings(clip: string, target: string, settings: ClipSettings) {
-  if (!plays(target, clip)) return;
+/** A clip's settings changed: if it plays on `layer` on the room's leg, it follows at
+ *  once (through sceneCommit, so a slider drag coalesces). The stream carries over:
+ *  position holds, nothing restarts. */
+export function applyClipSettings(clip: string, layer: string, settings: ClipSettings) {
+  if (!plays(layer, clip)) return;
   commitSceneMutation((s: Scene) => {
-    for (const b of s.layers ?? []) {
-      if (rowOfSelect(b.select) !== target || playedBy(b) !== clip) continue;
-      b.params = {
-        ...b.params,
-        image: imageParam(clip, settings),
-        ...(settings.gain != null ? { gain: settings.gain } : {}),
-      };
+    const b = s.layers?.find((x) => x.id === layer);
+    for (const x of b ? [b, ...(b.stages ?? [])] : []) {
+      if (playedBy(x) !== clip) continue;
+      x.params = { ...x.params, image: imageParam(clip, settings) };
+      if (settings.gain != null) b!.params = { ...b!.params, gain: settings.gain };
     }
     return s;
   });
@@ -355,12 +355,20 @@ export function applyClipSettings(clip: string, target: string, settings: ClipSe
 /** A file replaced another in its slot (smoothed, or back to the original): what
  *  plays it on the room's leg follows, keeping its settings. */
 export function swapClipInScene(from: string, to: string) {
-  const hit = (b: Layer) => playedBy(b) === from;
-  if (!parseScene(roomSceneJson())?.layers?.some(hit)) return;
+  const hit = (b: Layer | Stage) => playedBy(b) === from;
+  if (!layersAndStages(parseScene(roomSceneJson())?.layers ?? []).some(hit)) return;
   commitSceneMutation((s: Scene) => {
-    for (const b of s.layers ?? []) {
-      if (hit(b)) b.params = { ...b.params, image: { ...b.params!.image, clip: to } };
+    for (const b of layersAndStages(s.layers ?? [])) {
+      const own = findLayerOrStage(s, b.id);
+      if (own && hit(own)) own.params = { ...own.params, image: { ...own.params!.image, clip: to } };
     }
     return s;
   });
+}
+
+/** The layer or stage of `layer`'s chain that plays a clip (for its transport), or null. */
+export function clipPlayerOf(sceneJson: string, layer: string): string | null {
+  const b = parseScene(sceneJson)?.layers?.find((x) => x.id === layer);
+  const x = b && [...(b.stages ?? []), b].find((y) => typeof y.params?.image?.clip === 'string');
+  return x ? x.id : null;
 }

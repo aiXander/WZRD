@@ -32,12 +32,13 @@ async def jobs(
     """Render jobs in the hub — yours, other chats' and the app's: status, elapsed / ETA, cost, outputs.
 
     A render started with wait=false returns a job id at once; poll here
-    until it reads done (outputs listed) or failed. Statuses: running, done,
-    failed, cancelled, lost (the process running it died mid-render).
+    until it reads done (outputs listed) or failed. Statuses: queued (waiting
+    in a TextureFlow lane), running, done, failed, cancelled, lost (the process
+    running it died mid-render).
 
     Args:
         job: One job id for its full row (args included). Omit for the newest jobs.
-        status: Only jobs with this status (running, done, failed, cancelled, lost).
+        status: Only jobs with this status (queued, running, done, failed, cancelled, lost).
         limit: How many of the newest jobs (1-50).
     """
     def read() -> dict:  # agents poll this: the database reads stay off the hub's event loop
@@ -64,7 +65,8 @@ async def studio_selection(ctx: Optional[Context] = None) -> dict:
     "This one" / "more like this" in the show room means `deck.this`: the
     selected tiles, else the last tile clicked. Each tile carries its `path`,
     render `id`, the `job` that made it and its `tool` (`jobs(job)` has its
-    args, a re-run's starting point), or `generator` for a shader tile.
+    args, a re-run's starting point), or `generator` for a shader tile, and
+    its deck `row` (add_to_deck row= files a variation beside it).
     """
     def describe(path: str) -> dict:
         row = library.query_one("SELECT f.render_id, r.job, r.tool, r.region FROM files f "

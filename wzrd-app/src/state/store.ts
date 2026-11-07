@@ -15,7 +15,6 @@ import type {
   ChangeEntry,
   DeckPayload,
   LegName,
-  LookEntry,
   PackInfo,
   PerfPayload,
   PerfSpike,
@@ -171,7 +170,10 @@ export type Toast = {
   /** A button in the toast (e.g. Undo after a delete); clicking it runs + drops the toast. */
   action?: { label: string; run: () => void };
 };
-export type Route = 'studio' | 'design' | 'align' | 'live' | 'debug';
+export type Route = 'studio' | 'show' | 'align' | 'debug';
+/** Which leg the operator's hands are on in the Show room (show-room D3): the wall
+ *  after a FIRE click, the draft after a CUE. */
+export type Aim = 'wall' | 'cue';
 
 export type LogLine = {
   level: string;
@@ -217,10 +219,19 @@ export interface Store {
   effects: string[];
   setEffects: (e: string[]) => void;
 
-  // route. Studio (make + label content), Design and Live are the tab bar; Align (done once at load-in)
+  // route. Studio (make + label content) and Show are the tab bar; Align (done once at load-in)
   // and Debug live one click down in the TopBar's ⚙ menu.
   route: Route;
   setRoute: (r: Route) => void;
+
+  /** The aim's leg (show-room D3): what the side panel, the dials, the mixer keys and
+   *  the stage act on. The aim's layer is `selectedLayerId`; its tile is the deck cursor
+   *  (`decks.ts`). Survives a re-root: it is where the hands are, not show content. */
+  aim: Aim;
+  setAim: (a: Aim) => void;
+  /** The stage held on one view (its pin button) instead of following the aim; Esc lets go. */
+  stagePin: LegName | null;
+  setStagePin: (leg: LegName | null) => void;
 
   // Live leg's scene text — compared against the design scene to light TAKE
   // when design holds something the crowd hasn't seen.
@@ -241,14 +252,6 @@ export interface Store {
 
   catalog: Catalog;
   setCatalog: (c: Catalog) => void;
-
-  looks: LookEntry[];
-  setLooks: (l: LookEntry[]) => void;
-  /** Look last recalled into design (cued) / taken live. */
-  cuedLook: string | null;
-  liveLook: string | null;
-  setCuedLook: (n: string | null) => void;
-  setLiveLook: (n: string | null) => void;
 
   toasts: Toast[];
   toast: (text: string, tone?: Toast['tone'], opts?: { action?: Toast['action']; ms?: number }) => void;
@@ -322,8 +325,8 @@ export interface Store {
   // may resolve to several regions.
   selectedRegionId: string | null;
   setSelectedRegionId: (id: string | null) => void;
-  // Prepare's Groups section: the selected group row (⇧-click then edits its
-  // members) and, with no group selected, the regions ⇧-clicked into a set.
+  // The selected group (⇧-click then edits its members; picked as a dark target on
+  // the stage) and, with no group selected, the regions ⇧-clicked into a set.
   selectedGroupId: string | null;
   setSelectedGroupId: (id: string | null) => void;
   regionSet: string[];
@@ -338,6 +341,10 @@ export interface Store {
   // yet adopted into scene.json (the "Adopt" button in the top bar).
   agentEdit: ChangeEntry | null;
   setAgentEdit: (e: ChangeEntry | null) => void;
+  /** Draft layers an agent changed since the last TAKE / CLEAR: their rows read
+   *  AGENT and TAKE's hover names them (show-room decision 7). */
+  agentCues: string[];
+  setAgentCues: (ids: string[]) => void;
 }
 
 export const LOG_CAP = 2000;
@@ -348,14 +355,14 @@ function initialRoute(): Route {
     const r = localStorage.getItem('wzrd.route');
     // Never reopen on Align: it's a load-in step, and its arrow keys nudge
     // the projector warp — not where a launch mid-gig should land.
-    if (r === 'studio' || r === 'design' || r === 'live' || r === 'debug') return r;
-    // The rooms' names before they were named after their leg (2026-11).
-    if (r === 'prepare') return 'design';
-    if (r === 'perform') return 'live';
+    if (r === 'studio' || r === 'show' || r === 'debug') return r;
+    // Design and Live were two rooms until they merged into Show (2026-11); before
+    // that they were Prepare and Perform.
+    if (r === 'design' || r === 'live' || r === 'prepare' || r === 'perform') return 'show';
   } catch {
     /* ignore */
   }
-  return 'live';
+  return 'show';
 }
 export const HOT_CAP = 200;
 
@@ -372,9 +379,6 @@ const PROJECT_INITIAL = {
   overrides: { live: {}, design: {} },
   feeds: {},
   catalog: {},
-  looks: [],
-  cuedLook: null,
-  liveLook: null,
   hotReload: null,
   hotReloadHistory: [],
   drivers: [],
@@ -393,6 +397,7 @@ const PROJECT_INITIAL = {
   regionSet: [],
   groupsPending: false,
   agentEdit: null,
+  agentCues: [],
 } satisfies Partial<Store>;
 
 export const useStore = create<Store>((set) => ({
@@ -423,6 +428,11 @@ export const useStore = create<Store>((set) => ({
     set({ route: r });
   },
 
+  aim: 'wall',
+  setAim: (a) => set((s) => (s.aim === a ? {} : { aim: a })),
+  stagePin: null,
+  setStagePin: (leg) => set({ stagePin: leg }),
+
   setLiveSceneJson: (s) => set({ liveSceneJson: s }),
   setTransport: (t) => set({ transport: t }),
 
@@ -437,9 +447,6 @@ export const useStore = create<Store>((set) => ({
     }),
 
   setCatalog: (c) => set({ catalog: c }),
-  setLooks: (l) => set({ looks: l }),
-  setCuedLook: (n) => set({ cuedLook: n }),
-  setLiveLook: (n) => set({ liveLook: n }),
 
   toasts: [],
   toast: (text, tone = 'info', opts) => {
@@ -475,8 +482,10 @@ export const useStore = create<Store>((set) => ({
   setRegionSet: (ids) => set({ regionSet: ids }),
   setGroupsPending: (pending) => set({ groupsPending: pending }),
   setAgentEdit: (e) => set({ agentEdit: e }),
+  setAgentCues: (ids) => set({ agentCues: ids }),
 }));
 
-/** The room decides what your controls touch: Live = the wall, everywhere else
- *  = the draft. Non-reactive twin: `actions.ts::controlLeg`. */
-export const useControlLeg = (): 'design' | 'live' => useStore((s) => (s.route === 'live' ? 'live' : 'design'));
+/** The leg your controls touch: the aim's in the Show room (wall = live, cue = the
+ *  draft), the draft everywhere else. Non-reactive twin: `actions.ts::controlLeg`. */
+export const legOf = (s: Pick<Store, 'route' | 'aim'>): LegName => (s.route === 'show' && s.aim === 'wall' ? 'live' : 'design');
+export const useControlLeg = (): LegName => useStore(legOf);

@@ -168,21 +168,23 @@ async def render(
 ) -> dict:
     """Render `scene` (a `piece`) at the moments `at` (seconds). Returns `still.json`
     with `images`: one RGB PIL image per still, in `stills` order. `surface` None keeps
-    the binary's default (the Design room's view); 0 = the projector signal, 1 = the
+    the binary's default (the Show stage's PREVIEW view); 0 = the projector signal, 1 = the
     wall. Raises StillFailed."""
-    from PIL import Image
-
     from wzrd.wall_model import engine_binary
 
     binary = engine_binary()
     if not binary.is_file():
         raise StillFailed(f"no engine binary at {binary} (cargo build --release in render-core/, or set WZRD_RENDER_CORE)")
     work = tempfile.mkdtemp(prefix="wzrd_still_")
-    try:
+    scene_path = os.path.join(work, "scene.json")
+
+    def stage() -> None:  # file work off the hub's event loop (the app polls it meanwhile)
         _stage_show_files(scene_dir, work)
-        scene_path = os.path.join(work, "scene.json")
         with open(scene_path, "w") as f:
             json.dump(scene, f)
+
+    try:
+        await asyncio.to_thread(stage)
         out_dir = os.path.join(work, "out")
         command = [str(binary), "--still", "--scene", scene_path, "--effects", effects,
                    "--at", ",".join("%g" % t for t in at), "--out", out_dir, "--scale", "%g" % scale, "--no-cost"]
@@ -199,23 +201,33 @@ async def render(
             proc.kill()
             await proc.wait()
             raise StillFailed(f"render-core --still timed out after {timeout:.0f} s")
-        try:
-            with open(os.path.join(out_dir, "still.json")) as f:
-                report = json.load(f)
-        except (OSError, ValueError):
-            report = {}
+        report = await asyncio.to_thread(_read_report, os.path.join(out_dir, "still.json"))
         if proc.returncode != 0 or not report.get("ok", False):
             errors = report.get("errors") or []
             why = "; ".join(_error_line(e) for e in errors[:3]) or err.decode(errors="replace").strip()[-400:]
             raise StillFailed(f"render-core --still failed (exit {proc.returncode}): {why or 'no message'}")
-        images = []
-        for still in report.get("stills") or []:
-            with Image.open(still["path"]) as im:
-                images.append(im.convert("RGB"))
-        report["images"] = images
+        report["images"] = await asyncio.to_thread(_decode, report.get("stills") or [])
         return report
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _read_report(path: str) -> dict:
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _decode(stills: list[dict]) -> list:
+    from PIL import Image
+
+    images = []
+    for still in stills:
+        with Image.open(still["path"]) as im:
+            images.append(im.convert("RGB"))
+    return images
 
 
 def _error_line(error: dict) -> str:

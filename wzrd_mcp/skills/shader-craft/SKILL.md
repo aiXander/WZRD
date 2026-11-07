@@ -96,7 +96,7 @@ clamps and sRGB-encodes.
   pixels; size lines in pixels with `fwidth`, not in uv.
 - **Many small lights are stateless.** Embers, stars, fireflies: hash a grid of
   cells, give each cell a particle, and search the 3×3 cells around the pixel; motion
-  is a function of time and the cell's hash. Library `fireflies` and `warpStars` do
+  is a function of time and the cell's hash. Library `fireflies` does
   this. `fn tick` slots (64) are for the few things that need momentum.
 
 ## Structure menu
@@ -212,9 +212,8 @@ What to use them for:
 float dials with `map` (a catalog index, `"ui": {"picks": "map", "section": "Surface"}`:
 the inspector shows the show's maps with thumbnails), `map_mode` (`ui.options`, from the
 shared vocabulary Mask / Reveal / Warp / Drive / Delay / Tint) and `map_amount` (0..1,
-default 0). Give a new effect the trio too; the full rules (bit-identical and free at 0,
-continuous from 0, ≤ 3 reads) are in `docs/reference/effects-library.md`, "Authoring
-conventions". The shape:
+default 0). Give a new effect the trio too: bit-identical and free at 0, continuous
+from 0, at most 3 map reads. The shape:
 
 ```wgsl
 let amount = f_param(9u);                       // map_amount
@@ -229,26 +228,26 @@ if (amount > 0.0) {                             // uniform: costs nothing at 0
 
 To set it on a layer, `show_info` → `maps` gives each map's `index` (the dial's value).
 
-Which map for which job (the `textureflow` skill has the same table):
+Which map for which job (skill `textureflow` has the generator side):
 
-| Map (`MAP_` + id in capitals) | In a shader (`conditioning(MAP_…, uv, blur)`) | For a generator (`"map:<id>"`) |
-|---|---|---|
-| `edges_canny` | light on every visible edge; thin, read at blur 0 | TextureFlow `control_input` (canny) |
-| `edges_direction` | don't: a hue code. Use `surface_flow` | a look at where lines run |
-| `lineart_xdog` | the wall's own drawing: light it on the beat, trace it | `control_input` (line art); a Nano Banana reference |
-| `surface_soft` | sRGB-encoded broad shapes; prefer `surface_lit(uv, blur)` | shape without texture |
-| `surface_mask` | read as `surface_coverage` (1 when absent) | `diffusion_mask` |
-| `surface_reflectance` | how much light each spot returns, smoothed; `surface_albedo` is the live float | placing content where it reads (`image-prompting`) |
-| `surface_pale` | where light reads best, as a picture; `surface_albedo` is the float | `diffusion_mask` for bright content |
-| `regions_color` | one flat colour per region (prefer `region_index()`) | `map_shape_input_to_ip_masks` |
-| `regions_outline` | borders between regions (prefer `region_sdf`) | `control_input` for region-aware lines |
-| `regions_distance` | `sqrt(region_inset)`; prefer `region_inset` / `region_sdf` | a centre-weighted mask |
-| `depth_normals` | read as `surface_normal` | shape-aware lighting reference |
-| `depth_contours` | equal-depth lines: reveals in depth order | `control_input` with relief, no texture |
-| `growth_regions` | arrival time per region (white = first, 0 = never lit): decode at blur 0, threshold against a phase so each region grows from its deepest point (cookbook `growth-timing`) | `growth_mask` builds the matching mask videos |
-| `growth_wall` | arrival time over the whole lit wall from a few pale seeds: same decode; the default order for `growthBloom` / `growthReveal` | a bright-first picture; `growth_mask` for videos |
-| `growth_rise` | arrival time climbing from the ground up: same decode | a bright-at-the-bottom picture; `growth_mask` for videos |
-| `growth_show_<n>` | a growth order the show supplies itself (curated masks, slots 1–8; `show_info` names each): same decode; only in shows that filled them | its name says the order; `growth_mask` for videos |
+| Map (`MAP_` + id in capitals) | In a shader (`conditioning(MAP_…, uv, blur)`) |
+|---|---|
+| `edges_canny` | light on every visible edge; thin, read at blur 0 |
+| `edges_direction` | don't: a hue code. Use `surface_flow` |
+| `lineart_xdog` | the wall's own drawing: light it on the beat, trace it |
+| `surface_soft` | sRGB-encoded broad shapes; prefer `surface_lit(uv, blur)` |
+| `surface_mask` | read as `surface_coverage` (1 when absent) |
+| `surface_reflectance` | how much light each spot returns, smoothed; `surface_albedo` is the live float |
+| `surface_pale` | where light reads best, as a picture; `surface_albedo` is the float |
+| `regions_color` | one flat colour per region (prefer `region_index()`) |
+| `regions_outline` | borders between regions (prefer `region_sdf`) |
+| `regions_distance` | `sqrt(region_inset)`; prefer `region_inset` / `region_sdf` |
+| `depth_normals` | read as `surface_normal` |
+| `depth_contours` | equal-depth lines: reveals in depth order |
+| `growth_regions` | arrival time per region (white = first, 0 = never lit): decode at blur 0, threshold against a phase so each region grows from its deepest point (cookbook `growth-timing`) |
+| `growth_wall` | arrival time over the whole lit wall from a few pale seeds: same decode; the default order for `growthBloom` / `growthReveal` |
+| `growth_rise` | arrival time climbing from the ground up: same decode |
+| `growth_show_<n>` | a growth order the show supplies itself (curated masks, slots 1–8; `show_info` names each): same decode; only in shows that filled them |
 
 **The show's own growth orders** (`growth_show_<n>`). A show can carry curated fill
 orders the operator picked by eye (e.g. "Lines race first", "Regions near→far, centres
@@ -257,13 +256,10 @@ computed growth maps: set `growthBloom` / `growthReveal`'s `field` to the slot's
 (`show_info` gives it, 15–22), or read `conditioning(MAP_GROWTH_SHOW_<n>, uv, 0.0)` in your
 own shader. A show that has them may have dropped the computed `growth_*` maps, and then
 `field`'s default 13 (`growth_wall`) reads nothing: **always set `field`** there.
-**Use one deliberately, not by default.** A growth order is one specific look (the wall
-fills black → white, holds, wipes clear); reach for it when the operator asks for a
-growth/reveal or the piece is built around one, not as garnish on every effect. **Never
-put one over keyframe + AI-video content** (`nano_banana` → `kling_*` / `pika_*` clips,
-skill `projection-story`): that footage carries its own motion and story, and a growth
-mask cuts it into shapes that have nothing to do with it. Growth orders are for shaders
-and TextureFlow renders only.
+**Use one deliberately, not by default:** a growth order is one specific look (the wall
+fills black → white, holds, wipes clear), for a piece built around a growth or reveal.
+Never over keyframe + AI-video clips (skill `projection-story`): their own motion is the
+story, and a growth mask cuts it into unrelated shapes.
 
 **Footguns.** Gate "is there a wall here" with `surface_coverage`, never `surface_depth >
 0` (a show without a depth map reads 0 everywhere and the piece goes dark). Calling
@@ -351,9 +347,9 @@ noise calls per pixel; micro-tuning `sin` and `pow` buys nothing.
 
 ## Restyling a clip
 
-For an effect that processes footage rather than generating light; complete
-examples are in `library/effects/` (`docs/reference/effects-library.md` has the
-reasoning and each one's measured cost).
+For an effect that processes footage rather than generating light; the library's
+clip effects are complete examples (`get_scene_context(scope=["effects"], ids=[…],
+depth="full")` shows their WGSL).
 
 - **Generated clips boil.** Read a blur before any threshold, edge or band: a few
   taps in a ring. A Sobel on raw footage changes about 5× as much as the noise it
@@ -363,9 +359,10 @@ reasoning and each one's measured cost).
 - **Footage sits low.** An S-curve pivoting at 0.5 crushes it; pivot near 0.38.
 - **Neighbour reads clamp into the box, with `min`/`max` of its corners:** a flipped
   clip's box runs backwards.
-- **Look without the screen:** `view_media(["layer:<id>"])` for a layer, and for a clip
-  effect on test frames `uv run scripts/fx_still.py sheet <effect> --frames a.png b.png`,
-  with `check` for the black floor and noise sensitivity.
+- **Look without the screen:** `view_media(["effect:<id>"], clip=<a .mov or still>)`,
+  or `["layer:<id>"]` for a design layer. In the WZRD repo,
+  `uv run scripts/fx_still.py sheet <effect> --frames a.png b.png` (and `check`) also
+  measures the black floor and noise sensitivity.
 
 ## A keyframe that breathes
 

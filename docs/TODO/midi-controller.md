@@ -69,16 +69,14 @@ They render it as `data-control` / `data-control-item`. The primitives are
 unmappable. It is optional on `Btn`, because most buttons (rename, delete,
 open) aren't performance controls. Raw elements that are performance
 controls get the same attributes from a `ctlAttrs(tag)` spread: the TAKE and
-FLASH buttons, the LayerStack M/S buttons, look tiles, deck slots and the ■
+FLASH buttons, the row headers' M/S buttons (`LayerRowHeader.tsx`), deck slots and the ■
 stop tiles. Map mode only sees elements that carry `data-control`.
 
 **One ordering, used twice.** A positional index means the same thing on
 screen and in the resolver because both call the same function:
-- mixer rows: `scene.ts::layersInRowOrder`;
+- mixer rows = deck rows (rows are layers, show-room D4): `decks.ts::deckRows`;
 - dials: `LayerParams`'s `inputsFor` order, which moves into `state/`;
-- deck rows: ClipGrid's row order (groups in pack order, then regions, then
-  `_unassigned`), which moves into `state/decks.ts`;
-- looks: `s.looks` order.
+- deck rows: the same `decks.ts::deckRows` (layers, dormant rows, `_unassigned`);
 
 A vitest test pins this: for a fixture scene, the n-th row the component
 would render is the one `controls.ts` resolves for `mixer.n`.
@@ -231,22 +229,18 @@ state layer yet, or hide their range or value inside a component:
 2. **A dial's min/max** is computed inside `LayerParams` (`rangeFor`, also
    imported by `FeedPieces`). It moves to `state/` so `selected.dial.<n>` can
    reach it, and the dial order (`inputsFor`) moves with it.
-3. **LayerStack's "only on the leg your hands are on" guard** on the opacity
-   fader lives in the component. It moves into `setOpacity`, or the
+3. **The row header's "only on the leg your hands are on" guard** on the opacity
+   fader lives in the component (`LayerRowHeader.tsx`). It moves into `setOpacity`, or the
    registry's `apply` repeats it.
 4. **BAR/NOW** keeps a local `useState` copy of the quantize setting. It
    moves into the store so a MIDI toggle shows.
-5. **Row select** sets the store directly (`setSelectedLayerId` +
-   `clearSelection`). It becomes one `selectLayer` action, shared by
-   LayerStack, the Live row header and `mixer.<n>.select`.
-6. **Autopilot** toggles go straight to the `useAutopilot` store. That's
-   fine under M2; it only needs a `get()`.
-7. **Deck-row order** lives in `ClipGrid.tsx`. It moves to `state/decks.ts`
-   (see "One ordering, used twice").
+5. **Row select** is `actions.ts::aimLayer`, shared by the row headers, the
+   stage's "lit by" and (later) `mixer.<n>.select`.
+6. **Row auto-pilot** is `decks.ts::setRowAutopilot` (per row, in `decks.json`);
+   its state reads from `useDecks`.
 
 `get()` already exists for masters (`s.masters`), the mixer (`mixOf`), pins
-(`s.overrides[leg]`), quantize (`getQuantize`), looks (`s.looks`,
-`s.cuedLook`, `s.liveLook`) and decks (`useDecks`, `clipsByTarget`).
+(`s.overrides[leg]`), quantize (`getQuantize`) and decks (`useDecks`, `clipsByLayer`).
 
 **Undo:** nothing special is needed. In Design, a CC sweep lands in ⌘Z
 history through the same actions and merges into one entry per dial through
@@ -310,7 +304,7 @@ warns. A file that failed to parse is never overwritten: saves go to
 ## Resolution and robustness (M3, M7, M9)
 
 Every mapping is resolved on load, on project switch, and whenever the
-scene, pack, decks or looks change. It ends up in one of these states:
+scene, pack or decks change. It ends up in one of these states:
 
 | State | Meaning | What happens |
 |---|---|---|
@@ -366,7 +360,7 @@ of phase 1 because it's device-specific.
    tests.
 1. **Rust bridge**: `midir` input in `src-tauri/src/midi.rs`, port list plus
    hot-plug, the `midi:message` event, `midi_settings_get`/`_set`, and
-   profile/overlay file I/O (mirror `looks_list`/`look_read`/`look_write` in
+   profile/overlay file I/O (mirror `decks_read`/`decks_write` in
    `rpc.rs`). The `~/WZRD/midi` seeding mirrors `effects_home.rs`. In the
    browser bridge, the dev harness in Chrome uses Web MIDI behind the same
    `src/api/transport.ts` split, so scripted UI tests can drive MIDI.

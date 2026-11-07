@@ -44,7 +44,14 @@ export const useHub = create<HubState>((set) => ({
   spend: null,
   jobsVersion: null,
   jobsAt: 0,
-  setStatus: (status) => set({ status }),
+  // A hub that went away took its jobs with it: drop them, so no tile or
+  // queue card keeps "rendering" while it's down (the feed refills on up).
+  setStatus: (status) =>
+    set((s) =>
+      s.status?.state === 'up' && (status.state === 'down' || status.state === 'foreign')
+        ? { status, jobs: [], jobsVersion: null }
+        : { status }
+    ),
   setFeed: (jobsVersion, jobs, spend) => set({ jobsVersion, jobs, spend, jobsAt: Date.now() }),
 }));
 

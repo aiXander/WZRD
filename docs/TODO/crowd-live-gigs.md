@@ -216,8 +216,10 @@ Ranked by what a night would gain. Each uses something that exists.
    morphs through the night. Renders go serial. Maybe.
 8. **Tap to place.** Tap a spot on the map to mark where a thing starts; sent as coordinates in the idea.
 9. **Several feeds at once.** Ideas sharing the wall, each owning part of the building: one reader per feed, each with a
-   narrower `select`. Needs nothing new in the engine. **App trap:** a reader on a region or group sits on a deck row, so
-   a deck click replaces its `image` (`clips.ts`); `playClipOn`'s row logic must skip readers first.
+   narrower `select`. Needs nothing new in the engine. **App trap:** a reader is a layer, so it has its own deck row and
+   a deck click there replaces its `image` (`clips.ts::playClipInto`). Filing never targets it (no render is made for
+   a reader's selector); a narrower reader on a region would be the first clip-capable layer on that region, so the
+   filing rule (`deckRows.ts`) must skip readers first.
 10. **Keep good shaders.** A ★ that moves a piece's inline shader into the shared effects library for later shows.
 11. **Captions.** A nickname still on the wall, via the overlay.
 12. **Modulation on one layer's dials inside a piece, and copy a piece to the draft.** Cut from v1 because Crowd mode is

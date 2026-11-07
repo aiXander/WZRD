@@ -1,18 +1,18 @@
-// The stage: the big image at the top of both show rooms. One component that
-// stays mounted across Design ⇄ Live, so the image, its frame and its header
-// controls hold their exact place when you change rooms; only the picture and
-// the frame's colour change. Controls common to both rooms come first, in a fixed
-// order at fixed widths; what only one room has sits after them.
+// The stage: the big image at the top of the Show room. It follows the aim
+// (show-room D3): a CUE shows PREVIEW, a FIRE shows WALL, and a pin in the header
+// holds it on one (Show.tsx). One component, so the image, its frame and its header
+// controls hold their exact place when the view flips; only the picture and the
+// frame's colour change.
 //
-//   Design  the draft, on the photographed wall. Regions are tinted (a per-room
-//           switch) and clicking one aims the inspector.
-//   Live    the wall itself. Regions are off by default; on, a click aims the dials.
+//   PREVIEW  the draft (the wall + your cues), on the photographed wall. Regions are
+//            tinted (a per-view switch) and clicking one aims the inspector.
+//   WALL     the wall itself. Regions are off by default; on, a click aims the dials.
 //
 // The picture: the native preview under the page (`<NativeSlot>`, lossless, full
-// rate). In a plain browser, Design's canvas paints the JPEG feed and Live shows
+// rate). In a plain browser, PREVIEW's canvas paints the JPEG feed and WALL shows
 // it as an image (the JPEG `preview` channel is always the design composite, so
-// the browser seat's Live monitor isn't the wall). In `WZRD_PREVIEW=window` the
-// child window covers Live's monitor, so nothing draws over it there.
+// the browser seat's WALL monitor isn't the wall). In `WZRD_PREVIEW=window` the
+// child window covers the WALL monitor, so nothing draws over it there.
 
 import { useState } from 'react';
 import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
@@ -25,15 +25,16 @@ import { usePreviewJpegDemand } from '../ui/usePreviewJpegDemand';
 import { NativeSlot } from './NativeSlot';
 import { SurfaceMap } from './SurfaceMap';
 
+/** The leg the stage shows: the draft (PREVIEW) or the wall. */
 type Room = 'design' | 'live';
 
-// The Design room keeps the key from when it was called Prepare.
+// The views keep the keys from when they were rooms (Design was called Prepare).
 const REGIONS_KEY: Record<Room, string> = { design: 'wzrd.prepare.regions', live: 'wzrd.live.regions' };
 const onOff = oneOf('0', '1');
 
 const COPY: Record<Room, { tag: string; line: string }> = {
-  design: { tag: 'DESIGN', line: 'Draft: the crowd can’t see this' },
-  live: { tag: 'LIVE', line: 'What the wall shows now' },
+  design: { tag: 'PREVIEW', line: 'The wall + your cues: the crowd can’t see this until TAKE' },
+  live: { tag: 'WALL', line: 'What the wall shows now' },
 };
 
 export function Stage({
@@ -42,15 +43,18 @@ export function Stage({
   onRegionClick,
   tools,
   overlay,
+  picking = false,
 }: {
   room: Room;
-  /** The room's leg's layers, for what the map highlights. */
+  /** The shown leg's layers, for what the map highlights. */
   layers: Layer[];
-  onRegionClick: (regionId: string | null, shift?: boolean) => void;
-  /** Room controls, just left of the header's right end. */
+  onRegionClick: (regionId: string | null, shift?: boolean, at?: { x: number; y: number }) => void;
+  /** View controls, just left of the header's right end. */
   tools?: React.ReactNode;
   /** Floats over the surface (positions itself). */
   overlay?: React.ReactNode;
+  /** "+ New layer" is open: a click ticks a region on any view. */
+  picking?: boolean;
 }) {
   const pack = useStore((s) => s.pack);
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
@@ -58,7 +62,7 @@ export function Stage({
   const [surface, setSurface] = useSurfaceAmount(room);
   const [surfaceLit, setSurfaceLit] = useSurfaceLit(room);
   const litAmount = pack?.has_surface_lit ? surfaceLit : 0;
-  // Regions tinted, per room: on by default in Design, off in Live.
+  // Regions tinted, per view: on by default on PREVIEW, off on WALL.
   const regions = {
     design: useStoredChoice(REGIONS_KEY.design, '1', onOff),
     live: useStoredChoice(REGIONS_KEY.live, '0', onOff),
@@ -67,7 +71,7 @@ export function Stage({
   const setOverlays = (on: boolean) => regions[room][1](on ? '1' : '0');
   const native = room === 'live' ? previewMode() !== 'none' : nativeUnderlay();
   // A click on the surface only means something where it can aim something.
-  const interactive = room === 'design' || overlays;
+  const interactive = room === 'design' || overlays || picking;
 
   return (
     <section

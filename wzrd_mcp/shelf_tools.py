@@ -12,6 +12,10 @@
   way: read, append, write a temp file, rename it in only if the file is still
   the one read, else read again. A job id files that job's outputs when it
   finishes (a hub task; the job's `filing` field says what happened).
+- **Rows are layers** (show-room D4, `deck_rows.py`): an item goes to the row of the layer
+  that lights exactly its render's region (scene.json's layers, then the dormant rows the
+  file keeps), else a new dormant row for that region; the same rule maps an old file's
+  target-keyed rows before anything is appended, as the app does on read.
 - **Agent groups**: `<effects library>/agent_groups.json`, which only the hub
   writes. The picker shows each group as its own section after the operator's
   groups (`state/effectLibrary.ts::agentGroups`); an effect the operator files
@@ -25,6 +29,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -32,14 +37,14 @@ from typing import Optional
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 
-from . import identity, jobs, library, project, provenance
+from . import deck_rows, identity, jobs, library, project, provenance
 from ._log import _emit
 from .server import tool
 
 DECKS_FILE = "decks.json"
 AGENT_PREFIX = "agent_"
-CANVAS = "_canvas"
-UNASSIGNED = "_unassigned"
+CANVAS = deck_rows.CANVAS
+UNASSIGNED = deck_rows.UNASSIGNED
 AGENT_GROUPS_FILE = "agent_groups.json"
 _GENERATOR = "effect:"
 _JOB = "j_"
@@ -81,6 +86,77 @@ def _edit_json(path: Path, fresh: dict, edit) -> dict:
 def _targets() -> set[str]:
     return ({r["id"] for r in provenance.regions()} | {f"group:{g['id']}" for g in provenance.groups()}
             | {CANVAS, UNASSIGNED})
+
+
+def _leg_layers(text: Optional[str]) -> list[dict]:
+    """A scene's layers under the new keys (`compat`), [] for no or unreadable JSON."""
+    from .compat import normalize_scene
+
+    try:
+        scene = json.loads(text) if text else {}
+    except ValueError:
+        return []
+    layers = normalize_scene(scene).get("layers") if isinstance(scene, dict) else None
+    return [b for b in layers or [] if isinstance(b, dict) and isinstance(b.get("id"), str)]
+
+
+def _merge_legs(draft: list[dict], live: list[dict]) -> list[dict]:
+    """Both legs' layers, the draft's order with the wall-only ones slotted in after the layer they
+    follow on the wall (`state/decks.ts::mergeLegs`)."""
+    out, ids, after = list(draft), {b["id"] for b in draft}, -1
+    for b in live:
+        if b["id"] in ids:
+            after = next(i for i, x in enumerate(out) if x["id"] == b["id"])
+            continue
+        after += 1
+        out.insert(after, b)
+        ids.add(b["id"])
+    return out
+
+
+async def _legs(show_dir: Path) -> tuple[Optional[str], Optional[str]]:
+    """(draft, wall) scene JSON: the engine's two legs when it plays this show (the app's view: the
+    wall's layers a live fire made count too), else the draft on disk and no wall."""
+    from .engine_tools import _client
+
+    async def leg(name: str) -> dict:
+        try:
+            return await _client.request("scene.getState", {"leg": name}, timeout=3.0) or {}
+        except Exception:  # noqa: BLE001 — no engine, a dropped one, or a leg it doesn't have
+            return {}
+
+    design = await leg("design")
+    if design.get("scene_dir") and os.path.realpath(design["scene_dir"]) == os.path.realpath(show_dir):
+        return design.get("json"), (await leg("live")).get("json")
+    try:
+        return await asyncio.to_thread((show_dir / "scene.json").read_text), None
+    except OSError:
+        return None, None
+
+
+async def _scene_layers(show_dir: Path) -> list[dict]:
+    """The layers a filing sees, as the app's `filingLayers` ({id, select, clips}). `clips`: it can
+    play a clip (a chain, `videoClip`, a clip effect), as `deck_rows` files by."""
+    draft, live = await _legs(show_dir)
+
+    def flags() -> list[dict]:
+        out = []
+        for b in _merge_legs(_leg_layers(draft), _leg_layers(live)):
+            effect = b.get("effect")
+            clips = bool(b.get("stages")) or effect == "videoClip" or (isinstance(effect, str) and _needs_clip(effect))
+            out.append({"id": b["id"], "select": b.get("select"), "clips": clips})
+        return out
+
+    return await asyncio.to_thread(flags)
+
+
+def _row_keys(path: Path, layers: list[dict]) -> set[str]:
+    """Every `layer:<id>` row a filing may name: the scene's layers and the rows decks.json keeps."""
+    try:
+        kept = json.loads(path.read_text()).get("layers") or {}
+    except (OSError, ValueError):
+        kept = {}
+    return {deck_rows.layer_row(i) for i in [b["id"] for b in layers] + list(kept)}
 
 
 def _effect_dir(name: str) -> Path:
@@ -170,11 +246,22 @@ async def _plan(items: list[str], row: Optional[str], targets: set[str]) -> tupl
     return [(r, slot) for _, r, slot in sorted(placed, key=lambda x: x[0])], skipped
 
 
-def _file_into(path: Path, name: str, placed: list[tuple[str, dict]]) -> tuple[list[dict], list[dict], bool]:
-    """Append *placed* to deck *name* (made at the end of the tabs if missing), each slot after the last
-    filled one of its row and marked NEW; a path already in the deck, or a second card of one generator on
-    a row, is skipped. → (added, skipped, created)."""
+def _file_into(path: Path, name: str, placed: list[tuple[str, dict]], layers: list[dict],
+               targets: set[str]) -> tuple[list[dict], list[dict], bool]:
+    """Append *placed* ((a target or a row key, slot) pairs) to deck *name* (made at the end of the tabs if
+    missing), each slot after the last filled one of its row (a target → its layer's row, D4) and marked
+    NEW; a path already in the deck, or a second card of one generator on a row, is skipped. Old
+    target-keyed rows are mapped first. → (added, skipped, created)."""
+    def row_of(doc: dict, target: str) -> str:
+        if target == UNASSIGNED or deck_rows.row_layer(target) is not None:
+            return target
+        r = deck_rows.file_row(target, deck_rows.known_rows(doc, layers), sorted(targets))
+        if "create" in r:
+            doc.setdefault("layers", {})[r["create"]["layer"]] = {"select": r["create"]["select"]}
+        return r["row"]
+
     def edit(doc: dict) -> tuple[list[dict], list[dict], bool]:
+        deck_rows.normalize_rows(doc, layers, sorted(targets))
         decks = doc.setdefault("decks", [])
         mine = _same(decks, name)
         created = mine is None
@@ -185,7 +272,8 @@ def _file_into(path: Path, name: str, placed: list[tuple[str, dict]]) -> tuple[l
         where = {s["path"]: r for r, slots in rows.items() for s in slots if s}
         gens = {(r, s["generator"]) for r, slots in rows.items() for s in slots if s and s.get("generator")}
         added, skipped = [], []
-        for r, slot in placed:
+        for target, slot in placed:
+            r = row_of(doc, target)
             item = f"{_GENERATOR}{slot['generator']}" if slot.get("generator") else slot["path"]
             if slot["path"] in where or (r, slot.get("generator")) in gens:
                 skipped.append({"item": item, "reason": f"already in deck {mine['name']!r} (row {where.get(slot['path'], r)})"})
@@ -217,7 +305,8 @@ def _signal(added: list[dict], placed: list[tuple[str, dict]]) -> None:
 
 async def _file(path: Path, name: str, items: list[str], row: Optional[str], targets: set[str]) -> dict:
     placed, skipped = await _plan(items, row, targets)
-    added, dup, created = await asyncio.to_thread(_file_into, path, name, placed)
+    layers = await _scene_layers(path.parent)
+    added, dup, created = await asyncio.to_thread(_file_into, path, name, placed, layers, targets)
     await asyncio.to_thread(_signal, added, placed)
     return {"added": added, "skipped": skipped + dup, "created": created}
 
@@ -259,6 +348,38 @@ def _watch(job: str, path: Path, name: str, row: Optional[str], targets: set[str
     task.add_done_callback(_waiters.discard)
 
 
+RESUME_WINDOW_S = 86400.0  # a filing older than this that a dead hub left waiting stays as it is
+
+
+async def resume_filings() -> list[str]:
+    """Hub start: the filings a previous hub left waiting (its watcher died with it) pick up again on
+    their show: a job this hub re-adopted files when it finishes, one that finished meanwhile files
+    now, a lost one says it filed nothing. Without this `jobs` reads "waiting" forever."""
+    rows = await asyncio.to_thread(
+        library.query, "SELECT id, pid, project, filing FROM jobs WHERE filing IS NOT NULL AND started>=?",
+        (time.time() - RESUME_WINDOW_S,))
+    resumed, watched = [], {t.get_name() for t in _waiters}
+    for row in rows:
+        f = library._loads(row["filing"], None) or {}
+        if f"wzrd-file-{row['id']}" in watched:
+            continue  # this hub already waits on it
+        if f.get("state") != "waiting" or (row["pid"] != os.getpid() and jobs._alive(row["pid"])):
+            continue  # filed already, or another live process (a --stdio server) runs the job
+        show = f.get("show") or row["project"]
+        if not show or not f.get("deck"):
+            continue
+        pin = project.call_project.set(show)  # the show the filing was asked on; the task keeps it
+        try:
+            targets = await asyncio.to_thread(_targets)
+            _watch(row["id"], project.project_dir(show) / DECKS_FILE, f["deck"], f.get("row"), targets)
+        finally:
+            project.call_project.reset(pin)
+        resumed.append(row["id"])
+    if resumed:
+        _emit(f"[hub] add_to_deck: resumed {len(resumed)} waiting filing(s): {', '.join(resumed)}")
+    return resumed
+
+
 @tool(title="Add to a deck", tags={"project"}, uses_show=True)
 async def add_to_deck(items: list[str], deck: Optional[str] = None, topic: Optional[str] = None,
                       row: Optional[str] = None, ctx: Optional[Context] = None) -> dict:
@@ -276,22 +397,24 @@ async def add_to_deck(items: list[str], deck: Optional[str] = None, topic: Optio
     its clip lands. A job id (a render started with wait=false) is filed when it finishes, its videos
     (else its stills); a failed or cancelled job files nothing, and `jobs(<id>)` shows its `filing`.
 
-    Reply: `deck`, `created`, `added` ([{item, row, slot, path, converting?}]), `waiting` ([{job, tool}]:
+    Reply: `deck`, `created`, `added` ([{item, row ("layer:<id>" or "_unassigned"), slot, path, converting?}]), `waiting` ([{job, tool}]:
     filed when done), `skipped` ([{item, reason}]).
 
     Args:
         items: Absolute paths of clips (HAP/DXV .mov, a video to convert, a PNG/JPEG still), "effect:<id>" for a generator (an effect that makes its own picture), and/or job ids ("j_…") of renders still running.
         deck: A deck the operator named ("put them in Moss"), matched ignoring case. Omit to use your own agent_ deck.
         topic: A short name for your batch when no deck was named: becomes the deck "agent_<topic>". Reuse it to keep adding to the same deck.
-        row: The row for every item: a region id, "group:<id>", "_canvas" (Full frame: the whole frame, no mask) or "_unassigned" (filed, can't play). Omitted: each clip's own render region (its record's `region`), else "_canvas"; generators "_canvas".
+        row: Where every item goes. A deck row is a layer: "layer:<layer id>" (a row the operator named, or `row` from studio_selection's deck pick), or a target, filed onto the row of the layer that lights exactly it (else a new row for it): a region id, "group:<id>", "_canvas" (Full frame: the whole frame, no mask); or "_unassigned" (filed, can't play). Omitted: each clip's own render region (its record's `region`), else "_canvas"; generators "_canvas".
     """
     if not items:
         raise ToolError("items is empty: give clip paths, effect:<id> or job ids")
     show_dir = project.project_dir(project.active_project())
     targets = await asyncio.to_thread(_targets)
-    if row is not None and row not in targets:
-        raise ToolError(f"row {row!r} isn't a row of this show: {', '.join(sorted(targets))}")
     path = show_dir / DECKS_FILE
+    if row is not None and row not in targets:
+        keys = await asyncio.to_thread(_row_keys, path, await _scene_layers(show_dir))
+        if row not in keys:
+            raise ToolError(f"row {row!r} isn't a row of this show: {', '.join(sorted(targets | keys))}")
     if not path.exists() and ((show_dir / "generated").is_dir() or (show_dir / "clipgrid.json").is_file()):
         raise ToolError("this show has no decks.json yet: the app makes it (migrating the old clip grid) the "
                         "first time the operator opens its Clips tab")
@@ -313,7 +436,7 @@ async def add_to_deck(items: list[str], deck: Optional[str] = None, topic: Optio
             await asyncio.to_thread(_set_filing, job, deck=name, row=row, state="nothing", note=f"the job {cur['status']}")
     out = await _file(path, name, now, row, targets)  # also makes the deck, so a batch still rendering has its tab
     for w in later:
-        await asyncio.to_thread(_set_filing, w["job"], deck=name, row=row, state="waiting")
+        await asyncio.to_thread(_set_filing, w["job"], deck=name, row=row, show=project.active_show(), state="waiting")
         _watch(w["job"], path, name, row, targets)
     return {"deck": name, "created": out["created"], "added": out["added"], "waiting": later,
             "skipped": skipped + out["skipped"]}

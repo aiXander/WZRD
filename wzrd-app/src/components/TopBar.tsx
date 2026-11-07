@@ -24,8 +24,7 @@ import { restartEngine } from '../state/actions';
 // Debug sit one click down in the ⚙ menu, with the panel-layout lock.
 const ROUTES: { id: Route; label: string; key: string; hint: string }[] = [
   { id: 'studio', label: 'Studio', key: '⌘0', hint: 'Make, browse and label content' },
-  { id: 'design', label: 'Design', key: '⌘1', hint: 'Build the next look on the draft: regions, effects, code. The crowd can’t see it until TAKE' },
-  { id: 'live', label: 'Live', key: '⌘2', hint: 'Play the wall: faders move the projector now, clips and looks queue for TAKE' },
+  { id: 'show', label: 'Show', key: '⌘1', hint: 'Play the show: a tile’s top fires it on the wall, its bottom strip (or ⌥-click) cues it for TAKE' },
 ];
 const MENU_ROUTES: { id: Route; label: string; key: string; hint: string }[] = [
   { id: 'align', label: 'Align', key: '⌘3', hint: 'Land the light on the surface — once per load-in' },
@@ -45,9 +44,9 @@ export function TopBar() {
     // the logo steps down a size, the BPM caption and the health cells' words
     // go, the dots and numbers stay. Squeezing the deck pill overlapped its labels.
     <header className="relative flex items-center gap-2 xl:gap-3 h-12 px-3 bg-panel border-b border-line shrink-0 min-w-0">
-      {/* The room's colour, visible from anywhere: cool on the draft, red where
-          your hands reach the wall (Live, and Align's warp + test patterns). */}
-      <div className={'absolute inset-x-0 top-0 h-px ' + (route === 'design' ? 'bg-design/40' : route === 'live' || route === 'align' ? 'bg-live/40' : 'bg-line2')} />
+      {/* Where your hands are, visible from anywhere: cool on a cue, red where
+          they reach the wall (aimed at it, and Align's warp + test patterns). */}
+      <div className={'absolute inset-x-0 top-0 h-px ' + (route === 'show' || route === 'align' ? 'bg-deck/40' : 'bg-line2')} />
       <img src="/wzrd-logo.svg" alt="WZRD" draggable={false} className="block h-5 xl:h-6 w-auto mr-1 shrink-0 select-none" />
       <ProjectMenu />
       <nav className="flex items-center gap-0.5 rounded-lg bg-bg border border-line p-[3px] shrink-0">
@@ -58,16 +57,10 @@ export function TopBar() {
             title={`${r.hint} (${r.key})`}
             className={
               'h-7 w-[72px] flex items-center justify-center gap-1.5 rounded-md text-[12px] font-medium whitespace-nowrap transition-colors ' +
-              (route !== r.id
-                ? 'text-fg3 hover:text-fg'
-                : r.id === 'design'
-                ? 'bg-design text-black'
-                : r.id === 'live'
-                ? 'bg-live text-white'
-                : 'bg-raised text-fg shadow-inset')
+              (route !== r.id ? 'text-fg3 hover:text-fg' : 'bg-raised text-fg shadow-inset')
             }
           >
-            {r.id === 'live' && <span className={'w-1.5 h-1.5 rounded-full ' + (route === 'live' ? 'bg-white' : 'bg-live/70')} />}
+            {r.id === 'show' && <span className={'w-1.5 h-1.5 rounded-full ' + (route === 'show' ? 'bg-live' : 'bg-live/70')} />}
             {r.label}
           </button>
         ))}
@@ -75,7 +68,7 @@ export function TopBar() {
         {MENU_ROUTES.filter((r) => r.id === route).map((r) => (
           <span
             key={r.id}
-            title={`${r.hint} (${r.key}) — leave via Design / Live`}
+            title={`${r.hint} (${r.key}) — leave via Studio / Show`}
             className="h-7 px-2.5 xl:px-3 rounded-md text-[12px] font-medium whitespace-nowrap bg-raised text-fg shadow-inset flex items-center"
           >
             {r.label}
@@ -141,7 +134,7 @@ function SetupMenu() {
   const anchor = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const inMenuRoom = MENU_ROUTES.some((r) => r.id === route);
-  const showRoom = route === 'design' || route === 'live';
+  const showRoom = route === 'show';
   const go = (r: Route) => {
     setRoute(r);
     setOpen(false);
@@ -402,20 +395,23 @@ export function HelpOverlay() {
   const setShow = useStore((s) => s.setShowHelp);
   if (!show) return null;
   const rows: [string, string][] = [
-    ['D / L', 'Design room / Live room'],
-    ['T', 'TAKE — fade the wall to the draft (on the bar) · Design only: Live plays everything now'],
-    ['P', 'PULL — copy the wall back into the draft · Design only'],
+    ['T', 'TAKE — fade every cue onto the wall (on the bar)'],
+    ['⇧T', 'CLEAR — drop every cue: the draft is the wall again (Undo in the toast)'],
     ['B', 'Blackout / restore'],
     ['F (hold)', 'Flash — full blast while held'],
     ['Z', 'Freeze all motion / thaw'],
     ['Tab', 'Tap tempo'],
     ['`', 'Bar line here (resync)'],
-    ['↑ ↓', 'Select layer'],
-    ['1 – 9', 'Select layer N'],
-    ['M / S', 'Mute / solo selected layer'],
-    ['[ ]', 'Selected layer opacity down / up'],
-    ['⇧1 – ⇧9', 'Load look N into the draft'],
-    ['⌘0 ⌘1 ⌘2', 'Studio · Design · Live'],
+    ['← →', 'Walk the row’s tiles, cueing each on the stage'],
+    ['Enter', 'Fire the tile under the cursor on the wall'],
+    ['⌫', 'Cut the cursor’s tile from the deck (after a click on the deck; Undo in the toast)'],
+    ['↑ ↓', 'Previous / next row (aims its layer)'],
+    ['1 – 9', 'Fire slot N of the row'],
+    ['⌥1 – ⌥9', 'Cue slot N of the row'],
+    ['M / S', 'Mute / solo the aimed layer, on its leg'],
+    ['[ ]', 'Aimed layer opacity down / up'],
+    ['Esc', 'Close help · drop the deck selection · let the stage follow again · deselect'],
+    ['⌘0 ⌘1', 'Studio · Show'],
     ['⌘3 ⌘4', 'Align · Debug (in the ⚙ menu)'],
     ['⌘S', 'Save the draft (bakes dial pins into scene.json)'],
     ['⇧/⌘-click', 'Deck clips: add to / remove from the selection'],

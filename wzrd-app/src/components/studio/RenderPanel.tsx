@@ -70,7 +70,8 @@ import type { TfBackend } from '../../api/hub';
 import { Fader } from '../../ui/Fader';
 import { AssetPicker } from '../../ui/media/AssetPicker';
 import { ModalSlots, StartLocalBtn } from './RenderQueue';
-import { SpendLine, useCappedRender } from './SpendLine';
+import { SpendLine } from './SpendLine';
+import { useCappedRender } from './useCappedRender';
 
 type Kind = 'flow' | 'image' | 'video';
 const TOOL: Record<Kind, RenderTool> = {

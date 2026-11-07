@@ -963,6 +963,64 @@ fn stages_run_only_for_a_reader_and_through_a_fade() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The backlog crash: a memory stage that a rebuild slots another stage under. The
+/// layer keeps its stage ids but changes its chain, so the old chain retires over the
+/// clip fade (a `stages_only` plan) while the new plan carries the stage's memory.
+/// Both used to tick the one shared pair, flipping its front twice a frame, so an
+/// update rendered into the texture its own bind group read (fatal wgpu validation).
+/// The retiring chain keeps a copy of its own: the new chain's memory carries on
+/// unbroken, the old one fades out from where it was.
+#[test]
+fn a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart() {
+    let (dir, pack) = merge_fixture("stage-memory-fade");
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let registry = EffectRegistry::new(None);
+    let overrides = ParamOverrides::new();
+    let gen = inline_fx("return vec4<f32>(1.0, 0.0, 0.0, 1.0);", false);
+    let trail = memory_fx("trail", ACC_UPDATE, "return sample_image(uv) + sample_feedback(uv) * mask;", serde_json::json!([{ "name": "image", "type": "image" }]));
+    let read = inline_fx("return sample_image(uv) * mask;", true);
+    let scene = |stages: serde_json::Value| {
+        memory_scene(serde_json::json!([{ "id": "fx", "select": { "region": "br" }, "stages": stages, "effect": read }]))
+    };
+    let one = scene(serde_json::json!([{ "id": "trail", "effect": trail }]));
+    let mut a = PassPlan::build(&mut gpu, &pack, &one, &registry, &dir, Carry::Fresh).unwrap();
+    run_frames(&gpu, &mut a, &overrides, 0..31);
+    let carried = channel_range(&gpu, &a, "trail", 0).1;
+    assert!((carried - 0.5).abs() < 2e-3, "30 updates before the edit: {carried}");
+
+    let two = scene(serde_json::json!([{ "id": "gen", "effect": gen }, { "id": "trail", "effect": trail }]));
+    let mut b = PassPlan::build(&mut gpu, &pack, &two, &registry, &dir, Carry::Replace(&a)).unwrap();
+    b.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut a, ClipFadeSpec { seconds: LONG_FADE, mode: 0 });
+    drop(a);
+    assert_eq!(b.retiring.len(), 1, "the old chain plays out");
+    assert!(b.retiring[0].plan.stages_only);
+    // Every frame used to panic on the first update here; odd and even counts both.
+    run_frames(&gpu, &mut b, &overrides, 31..41);
+    let new = channel_range(&gpu, &b, "trail", 0).1;
+    // f16 rounding: 40 accumulations of 1/60 drift ~2e-3; a double update would be +1/6.
+    assert!((new - (0.5 + 10.0 / 60.0)).abs() < 4e-3, "the new chain's memory carried on, once a frame: {new}");
+    let old = channel_range(&gpu, &b.retiring[0].plan, "trail", 0).1;
+    assert!((old - (0.5 + 10.0 / 60.0)).abs() < 4e-3, "the old chain's copy ran on its own: {old}");
+
+    // Slots (K12) carry the same way: each chain ticks its own, once a frame.
+    let counter = slots_fx("count", COUNT_TICK, None, "return sample_image(uv) * mask;", serde_json::json!([{ "name": "image", "type": "image" }]));
+    let one = scene(serde_json::json!([{ "id": "count", "effect": counter }]));
+    let mut c = PassPlan::build(&mut gpu, &pack, &one, &registry, &dir, Carry::Fresh).unwrap();
+    run_frames(&gpu, &mut c, &overrides, 0..31);
+    let before = slot_of(&gpu, &c, "count", 0)[0];
+    let two = scene(serde_json::json!([{ "id": "gen", "effect": gen }, { "id": "count", "effect": counter }]));
+    let mut d = PassPlan::build(&mut gpu, &pack, &two, &registry, &dir, Carry::Replace(&c)).unwrap();
+    d.begin_clip_fades(&mut gpu, &pack, &registry, &dir, &mut c, ClipFadeSpec { seconds: LONG_FADE, mode: 0 });
+    drop(c);
+    run_frames(&gpu, &mut d, &overrides, 31..41);
+    assert_eq!(slot_of(&gpu, &d, "count", 0)[0], before + 10.0, "the new chain ticked once a frame");
+    assert_eq!(slot_of(&gpu, &d.retiring[0].plan, "count", 0)[0], before + 10.0, "and so did the old chain's copy");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// G4: every pass of a merged layer reads the same frame (union bbox,
 /// area-weighted centroid, joint seed, index 0 of 1, shared image box) but
 /// still masks and scissors to its own region, in its own `z` order. On

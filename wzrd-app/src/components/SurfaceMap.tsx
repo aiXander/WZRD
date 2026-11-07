@@ -26,7 +26,8 @@ export function SurfaceMap({
   authoring,
 }: {
   layers: Layer[];
-  onRegionClick: (regionId: string | null, shift?: boolean) => void;
+  /** `at`: where the click landed (client px), for a popover there. */
+  onRegionClick: (regionId: string | null, shift?: boolean, at?: { x: number; y: number }) => void;
   /** Floats over the surface (positions itself). */
   overlay?: React.ReactNode;
   /** The "Show regions" switch: tint each region. */
@@ -164,7 +165,7 @@ export function SurfaceMap({
             onMouseLeave={() => setHover(null)}
             onClick={(e) => {
               const [u, v] = uvOf(e);
-              onRegionClick(pickRegion(pack, u, v), e.shiftKey);
+              onRegionClick(pickRegion(pack, u, v), e.shiftKey, { x: e.clientX, y: e.clientY });
             }}
           />
           {hover && (
@@ -179,7 +180,7 @@ export function SurfaceMap({
                   return selectedGroup
                     ? `⇧-click: ${selectedGroup.members.includes(hover.id) ? 'remove from' : 'add to'} ${prettify(selectedGroup.id)}`
                     : c.length
-                    ? `lit by ${c.map((b) => b.id).join(', ')}`
+                    ? `lit by ${c.map((b) => prettify(b.id)).join(', ')}`
                     : authoring
                     ? 'dark — click to give it a layer'
                     : 'dark on the wall';

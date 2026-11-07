@@ -29,6 +29,9 @@ function queued(): AlignmentPatch | null {
   return pending;
 }
 
+/** A field `alignment.set` takes; each is also an `AlignmentDoc` field of the same name. */
+type Facet = keyof AlignmentPatch;
+
 /**
  * Which facets have an unacknowledged local edit. While a facet is in flight,
  * inbound `alignment` telemetry for it is an *older* view than what's on
@@ -37,9 +40,11 @@ function queued(): AlignmentPatch | null {
  * The corner-drag case is why this is per-facet rather than a single flag: the
  * UI pushes `corners` alone and the engine carries the extra handles for us,
  * so the echo's `points` are newer than ours and must win while its `corners`
- * are older and must not.
+ * are older and must not. Every facet is tracked (an edge-fade drag in the
+ * OUTPUT popover too), or an echo yanks the slider back for a frame.
  */
-let inflight = { corners: false, points: false };
+const inflight = new Set<Facet>();
+const facetsOf = (patch: AlignmentPatch) => (Object.keys(patch) as Facet[]).filter((k) => patch[k] !== undefined);
 
 function scheduleFlush() {
   if (rafId !== null) return;
@@ -62,21 +67,20 @@ export async function flushAlignment(): Promise<void> {
   const patch = pending;
   if (!patch) return;
   pending = null;
-  const sent = { corners: patch.corners !== undefined, points: patch.points !== undefined };
   try {
     const doc = await alignmentSet(patch);
     useStore.getState().setAlignmentError(null);
     // Clear only the facets this reply answers for, and only if the user
     // hasn't already queued a newer edit to them — otherwise this reply would
     // yank the handle back for a frame mid-drag.
-    if (sent.corners && !queued()?.corners) inflight.corners = false;
-    if (sent.points && !queued()?.points) inflight.points = false;
+    const next = queued();
+    for (const k of facetsOf(patch)) if (next?.[k] === undefined) inflight.delete(k);
     ingestAlignment(doc);
   } catch (e) {
     // The engine kept rendering the previous alignment — so must the UI. Drop
     // the optimistic edit by taking the engine's document back.
     useStore.getState().setAlignmentError(String(e));
-    inflight = { corners: false, points: false };
+    inflight.clear();
     try {
       useStore.getState().setAlignment(await alignmentGet());
     } catch {
@@ -93,22 +97,19 @@ export async function flushAlignment(): Promise<void> {
 export function ingestAlignment(doc: AlignmentDoc) {
   const s = useStore.getState();
   const local = s.alignment;
-  if (!local || (!inflight.corners && !inflight.points)) {
+  if (!local || !inflight.size) {
     s.setAlignment(doc);
     return;
   }
-  s.setAlignment({
-    ...doc,
-    corners: inflight.corners ? local.corners : doc.corners,
-    points: inflight.points ? local.points : doc.points,
-  });
+  const merged: Record<string, unknown> = { ...doc };
+  for (const k of inflight) merged[k] = local[k];
+  s.setAlignment(merged as AlignmentDoc);
 }
 
 function commit(patch: AlignmentPatch, optimistic?: Partial<AlignmentDoc>) {
   const s = useStore.getState();
   if (optimistic && s.alignment) s.setAlignment({ ...s.alignment, ...optimistic });
-  if (patch.corners !== undefined) inflight.corners = true;
-  if (patch.points !== undefined) inflight.points = true;
+  for (const k of facetsOf(patch)) inflight.add(k);
   pending = { ...(pending ?? {}), ...patch };
   scheduleFlush();
 }
@@ -227,7 +228,7 @@ export function setAlignmentBackground(background: string) {
 }
 
 export async function resetAlignment() {
-  inflight = { corners: false, points: false };
+  inflight.clear();
   pending = null;
   ingestAlignment(await alignmentReset());
 }

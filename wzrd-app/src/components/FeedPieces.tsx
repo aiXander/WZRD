@@ -1,4 +1,4 @@
-// The Layers tab's second section: the layers of whatever piece is playing on a feed
+// Under the deck's rows: the layers of whatever piece is playing on a feed
 // (render-engine.md §2.11), one mixer row each, a click unfolds its dials. The reader
 // above is the whole piece's fader; this reaches one layer inside it.
 //
@@ -12,8 +12,9 @@ import { effectLabel, useEffectNames } from '../state/effectLibrary';
 import { isDriver, layerHow, layerHue, layerTitle, prettify } from '../state/scene';
 import { useStore, type EffectInput, type FeedLayer, type FeedState } from '../state/store';
 import { Fader } from '../ui/Fader';
-import { dialVisible, OptionPicker, PinnedTag, rangeFor, sceneNumber } from './LayerParams';
-import { MuteButton, RegionGlyph, WALL_TITLE, WallFader } from './LayerStack';
+import { dialStep, dialVisible, rangeFor, sceneNumber } from './dialRules';
+import { OptionPicker, PinnedTag } from './LayerParams';
+import { MuteButton, RegionGlyph, WALL_TITLE, WallFader } from './Mixer';
 
 export function FeedPieces() {
   const feeds = useStore((s) => s.feeds);
@@ -169,6 +170,8 @@ function FeedDials({
             value={pinned ?? rest}
             min={lo}
             max={hi}
+            step={dialStep(input)}
+            curve={input.ui?.curve}
             color={pinned != null ? 'rgb(var(--amber))' : 'rgb(var(--deck))'}
             ghost={pinned != null && !driven ? rest : null}
             onChange={set}

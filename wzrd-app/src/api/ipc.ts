@@ -327,13 +327,6 @@ export const paramList = (leg: LegName) =>
     leg: string;
   }>('param_list', { leg });
 
-/** A saved look: a plain scene file in `<scene_dir>/looks/` + thumbnail. */
-export type LookEntry = { name: string; thumb_b64: string | null };
-export const looksList = () => invoke<LookEntry[]>('looks_list');
-export const lookRead = (name: string) => invoke<string>('look_read', { name });
-export const lookWrite = (name: string, scene: string, thumbB64: string | null) =>
-  invoke<void>('look_write', { name, scene, thumbB64 });
-export const lookDelete = (name: string) => invoke<void>('look_delete', { name });
 /**
  * §5.6 promote — crossfade the projector to the design composite, then adopt
  * design's plan into the live slot. quantize 'bar' (default) starts the fade

@@ -15,6 +15,13 @@
 //! the file's mtime so one seat (the webview, the browser seat) never
 //! overwrites another's edit — the loser re-reads and re-applies.
 //!
+//! **Rows are layers** (show-room D4): a row key is `layer:<layer id>` (or
+//! `_unassigned`), and `doc.layers[id].select` keeps what each layer lights, so a
+//! removed layer's row stays with its clips. Older files key rows by target
+//! (`<region>`, `group:<id>`, `_canvas`); the webview maps those onto layer rows on
+//! read (`state/deckRows.ts`, the hub's `deck_rows.py`: one rule, shared vectors), so
+//! this file round-trips both shapes untouched.
+//!
 //! Migration, once, when a show has no `decks.json`: `clipgrid.json`'s
 //! filing + every `generated/*.mov` (row = the filing, else the legacy
 //! sidecar's `region`) → one deck "Main" with absolute paths.
@@ -206,11 +213,34 @@ pub async fn decks_write(state: State<'_, AppState>, doc: Value, base_mtime_ms: 
     blocking(move || write_in(&dir, &doc, base_mtime_ms)).await
 }
 
-/// File `slot` first on `row` of deck `deck` (else "Main", else the active
-/// one) in the show at `scene_dir`, which needn't be the open show: show
-/// setup files the projector-alignment clip this way. Slots on that row whose
-/// path ends in `replace_suffix` go (the previous run's clip); the slot itself
-/// is never duplicated.
+/// The row a target's clip goes on (D4): the first layer the file keeps whose
+/// selector lights exactly `target`, else the target itself, an old-shape key the
+/// webview files by the full rule when it next reads the show (`deckRows.ts`).
+fn row_for(doc: &Value, target: &str) -> String {
+    if target == UNASSIGNED || target.starts_with("layer:") {
+        return target.to_string();
+    }
+    let exact = |sel: &Value| -> Option<String> {
+        if sel["canvas"] == json!(true) {
+            return Some("_canvas".into());
+        }
+        if let Some(r) = sel["region"].as_str() {
+            return Some(r.into());
+        }
+        (sel["merge"] == json!(true)).then(|| sel["group"].as_str().map(|g| format!("group:{g}"))).flatten()
+    };
+    doc["layers"]
+        .as_object()
+        .and_then(|m| m.iter().find(|(_, v)| exact(&v["select"]).as_deref() == Some(target)))
+        .map(|(id, _)| format!("layer:{id}"))
+        .unwrap_or_else(|| target.to_string())
+}
+
+/// File `slot` first on the row for `row` (a target or a row key, `row_for`) of
+/// deck `deck` (else "Main", else the active one) in the show at `scene_dir`,
+/// which needn't be the open show: show setup files the projector-alignment clip
+/// this way. Slots of that deck whose path ends in `replace_suffix` go, whichever
+/// row they sit on (the previous run's clip); the slot itself is never duplicated.
 pub fn place_in(scene_dir: &Path, deck: Option<&str>, row: &str, slot: &Value, replace_suffix: Option<&str>) -> Result<Value, String> {
     let path = slot["path"].as_str().ok_or("deck_place: the slot needs a path")?.to_string();
     for attempt in 0..2 {
@@ -223,16 +253,19 @@ pub fn place_in(scene_dir: &Path, deck: Option<&str>, row: &str, slot: &Value, r
             .iter()
             .find_map(|n| decks.iter().position(|d| d["name"] == *n))
             .unwrap_or(0);
+        let key = row_for(&read["doc"], row);
         let rows = decks
             .get_mut(i)
-            .and_then(|d| d["rows"].as_object_mut())
+            .and_then(|d| d.get_mut("rows")?.as_object_mut())
             .ok_or("decks: no deck to file into")?;
-        let slots = rows.entry(row.to_string()).or_insert_with(|| json!([]));
+        for list in rows.values_mut().filter_map(Value::as_array_mut) {
+            list.retain(|s| {
+                let p = s["path"].as_str().unwrap_or_default();
+                p != path && !replace_suffix.is_some_and(|suf| p.ends_with(suf))
+            });
+        }
+        let slots = rows.entry(key).or_insert_with(|| json!([]));
         let list = slots.as_array_mut().ok_or("decks: a row must be an array")?;
-        list.retain(|s| {
-            let p = s["path"].as_str().unwrap_or_default();
-            p != path && !replace_suffix.is_some_and(|suf| p.ends_with(suf))
-        });
         list.insert(0, slot.clone());
         match write_in(scene_dir, &doc, base) {
             Err(e) if e == "changed" && attempt == 0 => continue,
@@ -299,6 +332,27 @@ mod tests {
         std::fs::write(&small, b"hello").unwrap();
         // sha1("hello") = aaf4c61d…
         assert_eq!(fingerprint(&small).unwrap(), "5-aaf4c61ddcc5e8a2dabe");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn place_finds_the_canvas_layer_row_and_replaces_the_old_clip_anywhere() {
+        let dir = std::env::temp_dir().join(format!("wzrd-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = json!({"schema":1,"active":"Main","layers":{"wash":{"select":{"region":"facade"}},"full":{"select":{"canvas":true}}},
+            "decks":[{"name":"Main","rows":{"layer:full":[{"path":"/a.mov"}],"_canvas":[{"path":"/old_alignment.mov"}]}}]});
+        write_json_atomic(&dir.join(DECKS_FILE), &doc).unwrap();
+        place_in(&dir, None, "_canvas", &json!({"path":"/new_alignment.mov"}), Some("_alignment.mov")).unwrap();
+        let rows = read_in(&dir).unwrap()["doc"]["decks"][0]["rows"].clone();
+        assert_eq!(rows["layer:full"], json!([{"path":"/new_alignment.mov"},{"path":"/a.mov"}]));
+        assert_eq!(rows["_canvas"], json!([]), "the old crop's clip goes from whichever row it sat on");
+        // No layer lights the target: the old-shape key, which the webview files on read.
+        let bare = json!({"decks":[]});
+        assert_eq!(row_for(&bare, "door"), "door");
+        assert_eq!(row_for(&doc, "layer:x"), "layer:x");
+        // A hand-broken file refuses instead of panicking.
+        write_json_atomic(&dir.join(DECKS_FILE), &json!({"active":"Main","decks":[1]})).unwrap();
+        assert!(place_in(&dir, None, "_canvas", &json!({"path":"/x.mov"}), None).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 

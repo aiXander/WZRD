@@ -9,10 +9,10 @@
 //   wizard's footer, with its own name. It makes what's on screen final and
 //   moves on, and says what it locks in, or what's still missing.
 
-import { createContext, useContext, useEffect, useState } from 'react';
+import { useContext } from 'react';
 import { createPortal } from 'react-dom';
-import { libraryRecord, mediaUrl } from '../../api/hub';
-import type { ProjectInfo } from '../../api/project';
+import { mediaUrl } from '../../api/hub';
+import { CommitSlot } from './setupShared';
 import { Btn } from '../../ui/primitives';
 
 export function Field({ label, hint, children }: { label: React.ReactNode; hint?: React.ReactNode; children: React.ReactNode }) {
@@ -195,9 +195,6 @@ export function RetryBtn({
   );
 }
 
-/** Where `StepCommit` lands: the wizard's footer. */
-export const CommitSlot = createContext<HTMLElement | null>(null);
-
 /** A step's one lock-in button, bottom-right in the footer. `blocked` = what's
  *  still missing (button off); `locks` = what a click makes final; `warn` =
  *  the catch in that. */
@@ -255,9 +252,6 @@ export function StepCommit({
   );
 }
 
-/** Same string = same tweaks: compared against what made the result on screen. */
-export const tweakKey = (...parts: unknown[]) => JSON.stringify(parts);
-
 export function SectionTitle({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
   return (
     <div className="flex items-center gap-2 min-w-0">
@@ -292,29 +286,4 @@ export function Note({ tone = 'info', children }: { tone?: 'info' | 'warn' | 'ba
 /** An image from disk, by absolute path. */
 export function Img({ path, className = '', alt = '' }: { path: string; className?: string; alt?: string }) {
   return <img src={mediaUrl(path)} alt={alt} draggable={false} className={className} />;
-}
-
-export { baseName } from '../../ui/media/types';
-
-export const STALE_SEGMENTATION =
-  "The pinned segmentation map was made from a different crop than the Surface step's current run, so its regions won't line up. Generate new maps from this crop and pin one.";
-
-/** The pinned segmentation map was rendered from something other than the
- *  pinned crop (the surface was re-cropped after it). Its record says what it
- *  was made from; a map with no such record (hand-picked, foreign) never warns. */
-export function useStaleSegmentation(info: ProjectInfo): boolean {
-  const mapId = info.assets.segmentation?.id ?? null;
-  const crop = info.assets.surface_lit?.path ?? null;
-  const [madeFrom, setMadeFrom] = useState<{ id: string; path: unknown } | null>(null);
-  useEffect(() => {
-    if (!mapId) return;
-    let live = true;
-    libraryRecord(mapId)
-      .then((r) => live && setMadeFrom({ id: mapId, path: (r.record as any)?.args?.image_urls?.[0] }))
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [mapId]);
-  return !!crop && madeFrom?.id === mapId && typeof madeFrom.path === 'string' && madeFrom.path.startsWith('/') && madeFrom.path !== crop;
 }

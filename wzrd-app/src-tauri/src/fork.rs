@@ -23,7 +23,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager};
 
 use crate::files::{map_clips, DESIGN_DRAFT as DRAFT};
 use crate::{effects_home, projects, AppState};
@@ -122,11 +122,10 @@ pub fn fork(src_dir: &Path, dest: &Path, effects: bool) -> Result<usize, String>
     })
 }
 
-/// Fork the open show into `<its parent>/<name>` and open the fork (same
-/// scene file name). The original is never written.
-#[tauri::command]
-pub fn project_save_as(app: AppHandle, state: State<AppState>, name: String) -> Result<Value, String> {
-    let name = check_name(&name)?;
+/// Fork the open show into `<its parent>/<name>`; returns the fork's scene
+/// (same scene file name). The original is never written.
+fn fork_open_show(state: &AppState, name: &str) -> Result<PathBuf, String> {
+    let name = check_name(name)?;
     let session = state.session();
     let src_dir = session.scene_dir();
     let scene_file = session.scene_path.file_name().ok_or("no scene file")?.to_owned();
@@ -135,7 +134,24 @@ pub fn project_save_as(app: AppHandle, state: State<AppState>, name: String) -> 
     drop(session);
     let n = fork(&src_dir, &dest, effects)?;
     log::info!("save as: {} → {} ({n} entries)", src_dir.display(), dest.display());
-    projects::open(&app, &state, dest.join(scene_file))
+    Ok(dest.join(scene_file))
+}
+
+/// Fork the open show and open the fork. Async: the copy (packs can be tens
+/// of MB) runs on a worker; only the engine swap goes to the main thread.
+#[tauri::command]
+pub async fn project_save_as(app: AppHandle, name: String) -> Result<Value, String> {
+    crate::blocking(move || {
+        let scene = fork_open_show(&app.state::<AppState>(), &name)?;
+        crate::on_main(&app, move |app| projects::open(app, &app.state::<AppState>(), scene))
+    })
+    .await
+}
+
+/// `project_save_as` for the devport, which already runs on the main thread.
+pub fn project_save_as_in(app: &AppHandle, state: &AppState, name: &str) -> Result<Value, String> {
+    let scene = fork_open_show(state, name)?;
+    projects::open(app, state, scene)
 }
 
 #[cfg(test)]

@@ -215,7 +215,7 @@ pub fn run(scene_dir: &Path, roots: &[PathBuf], scene: Option<&str>) -> Result<V
     // 4. Rewrite decks + looks; hand the scene map back.
     let mut deck_slots = 0;
     for deck in doc["decks"].as_array_mut().into_iter().flatten() {
-        for slot in deck["rows"].as_object_mut().into_iter().flat_map(|r| r.values_mut()).filter_map(Value::as_array_mut).flatten() {
+        for slot in deck.get_mut("rows").and_then(Value::as_object_mut).into_iter().flat_map(|r| r.values_mut()).filter_map(Value::as_array_mut).flatten() {
             let Some(new) = slot["path"].as_str().and_then(|p| found.get(p)).cloned() else { continue };
             if slot["fp"].is_null() {
                 slot["fp"] = decks::fingerprint(Path::new(&new)).map(Value::from).unwrap_or(Value::Null);

@@ -492,7 +492,7 @@ picks the same region its promote will. Strictness: `random_each` without
 `rate`, `random_static` with `rate`, and selectors setting more or fewer
 than one of `all`/`id`/`group` are all load errors.
 
-**`canvas` selector (2026-11-03).** `{ "canvas": true }` is the whole frame with no region mask: one pass, unscissored, through the chain stage's 1×1 white mask (`gpu::canvas_bind_group`), identity = the full frame (`compositor::canvas_surface`), `z = i32::MAX`, skipped by feather bakes. It resolves to a stand-in member (slice 0, so pass counts and probes need no special case; none with zero regions) and stands alone: with `all`/`region`/`group`/`pick`/`merge` it's a load error. Its deck row is `_canvas` (`deck_target`), the app's "Full frame" row, for calibration content like the alignment clip. Pinned by `a_canvas_layer_lights_the_whole_frame`.
+**`canvas` selector (2026-11-03).** `{ "canvas": true }` is the whole frame with no region mask: one pass, unscissored, through the chain stage's 1×1 white mask (`gpu::canvas_bind_group`), identity = the full frame (`compositor::canvas_surface`), `z = i32::MAX`, skipped by feather bakes. It resolves to a stand-in member (slice 0, so pass counts and probes need no special case; none with zero regions) and stands alone: with `all`/`region`/`group`/`pick`/`merge` it's a load error. The target string for it is `_canvas` (`deck_target`); in the app a layer on it is a deck row like any other ("Full frame"), for calibration content like the alignment clip. Pinned by `a_canvas_layer_lights_the_whole_frame`.
 
 **`merge` selectors.** `"merge": true` (with `group` or `all`) makes the
 layer one surface, so a shader or clip spans the members instead of
@@ -662,8 +662,8 @@ Rules an edit must keep:
 | `scene.getState {leg?}` | inline | Last-good scene JSON. §5.6: `leg: "design"` (default — reads follow design) \| `"live"`. Reply carries `{epoch, rev}` so read-modify-write callers can CAS, plus `scene_dir` (what clip paths resolve against — the MCP lists `<scene_dir>/generated/*.mov` from it). |
 | `scene.load {json, base_rev?}` | queued | Parse + plan rebuild **on the design leg** (§2.6); new pipelines are probe-gated, so the reply can carry a `probe` report. `base_rev` (§2.7): rejected with "design moved to rev N … re-read and retry" when the design rev moved since the caller's read. On error the previous design plan keeps rendering; live is never touched. A clip that fails to open doesn't fail the load: the reply adds `warnings` (§2.1). Headless single-leg: applies to live as before. |
 | `scene.reload` | queued | Re-read from disk (same design-leg routing). |
-| `live.load {json}` | queued | The Live room's scene edit (a clip click): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink, a changed one fades over the clip-fade master); the wall's tempo is kept. Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every Live edit onto the draft. Two-leg only. No MCP verb. |
-| `live.setParam {layer, param, value}` | queued | The Live room's modulation editor: swap one scalar (a number or driver object) on the live plan in place (`PassPlan::set_scalar`), and in the live scene JSON so `scene.getState` and `pull` see it. No rebuild, so clips and frame time don't notice; the uniform slot is the same whatever drives it. Two-leg only. No MCP verb: the agent never touches live. |
+| `live.load {json}` | queued | A wall edit (a fired clip, any edit aimed at the wall): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink, a changed one fades over the clip-fade master); the wall's tempo is kept. Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every wall edit onto the draft. Two-leg only. No MCP verb. |
+| `live.setParam {layer, param, value}` | queued | The modulation editor aimed at the wall: swap one scalar (a number or driver object) on the live plan in place (`PassPlan::set_scalar`), and in the live scene JSON so `scene.getState` and `pull` see it. No rebuild, so clips and frame time don't notice; the uniform slot is the same whatever drives it. Two-leg only. No MCP verb: the agent never touches live. |
 | `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the §5.4 crossfade-time master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Sends design as it stood at the first press (§2.6: later design edits stay on design). Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
 | `pull` | queued | §2.6 — hard-copy live's scene back into design. Rejected mid-ramp; cancels a pending promote + any in-flight probe apply. |
 | `preview.setSource {source}` | queued | §2.6 — `"live"` \| `"design"`: which composite the native preview blits (when the slot doesn't pin one). |
@@ -802,7 +802,12 @@ to a body defining `update`, so `EffectPipeline` holds `draw` + optional `update
 - **Clears and carries (K9):** a same-leg rebuild (`Carry::Replace`) hands the pair on when
   layer id + effect **name** + box + canvas match, so dials, clips and hot-reloads keep it;
   a new effect name or box starts at 0, as does `layer.clearMemory`. `Carry::Mirror` never
-  shares it (`memory_survives_dials_and_clips_and_clears_on_effect_change`).
+  shares it (`memory_survives_dials_and_clips_and_clears_on_effect_change`). **Only the new
+  plan takes the pair:** a retiring `stages_only` plan built for a clip fade (stages changed
+  under a kept id) gets its own copy (`PassPlan::own_state_apart_from`, one texture copy at
+  fade start). Sharing the `Arc` ticked it twice a frame, so an update pass read the texture
+  it drew into: a fatal wgpu RESOURCE + COLOR_TARGET conflict, only with the clip-fade
+  master above 0 (`a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart`).
 - **TAKE (K10) seeds at the ramp's start, not its end:** `Core::update_promote` calls
   `PassPlan::seed_memory_from(live)` on the design plan when the fade begins: each memory
   copies live's for the same layer + effect + box, else clears. Promote then hands live that
@@ -1269,7 +1274,7 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   promotes land in sync; §5.2 picks are stateless hashes, so the legs pick
   identically). Design's **render passes are demand-gated** (`Core::
   design_demand`, evaluated *before* the tick): every frame when the native
-  preview shows design (the Design room's slot pinning
+  preview shows design (the stage's PREVIEW view pinning
   `source: design` — never the program view) or a promote is
   pending/ramping; when ≥1 `preview` subscriber is the **only** consumer,
   only on JPEG capture frames (`PreviewSampler::capture_due`: interval up,
@@ -1983,7 +1988,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `edit-churn` | 300 × `effect.upsert` + 300 × `scene.load`, single leg: resource counts flat, rebuild ms | uncapped |
 | `preview-remote` | a `preview` subscriber as design's only consumer (JPEG readback; design renders on capture frames only) | uncapped |
 | `preview-clips` | `clips-7` + a `preview` subscriber: a clip-drawing design leg stays per-frame, **stale = 0**, JPEG ≈ 15 Hz | paced |
-| `prepare-preview` | smoke + the Design room's offscreen slot on the wall photo, dark↔lit at 0.5: no `photo_bake` after warmup, `preview` at a plain photo's cost | uncapped |
+| `prepare-preview` | smoke + the stage's PREVIEW offscreen slot on the wall photo, dark↔lit at 0.5: no `photo_bake` after warmup, `preview` at a plain photo's cost | uncapped |
 | `studio-preview` | `clips-7` on LIVE + the Studio monitor (offscreen 960×540 slot, `file: true`) playing an 8th 1080p HAP clip via `preview.file`: LIVE 60 fps, **stale = 0**, no design leg | paced |
 | `stage-source` | one full-canvas chain stage read back by the layer's effect: the price of a generator through an effect | uncapped |
 | `feed-cue` | a seven-clip, two-shader piece cued every second while another plays through a reader: the cue's stall on the render thread (`worst frame work`) | paced |
@@ -2231,7 +2236,7 @@ renders at a fraction of the canvas; `--no-cost` skips the cost window.
 2. **Stills, with the clock held.** The speed master at 0 stops the clock, and `Transport::seek` puts it at each moment. A verdict takes two frames: the frame that sees the jump reads it as a huge playhead step, and `is_current`'s tolerance scales with step, so it would call a stale frame current. Then a few settle frames, because `clips_ready` allows a frame up to 4 off the playhead. Moments may be in any order. A `clip.energy` dial waits for its curve, without a warning if it never comes.
 3. **GPU cost, with the clock running and the preview off**, so the number is what the scene costs on a wall: the composite, stages and final pass, no preview blit. **The median, not p95, deliberately:** on the wall Mac the projector's own frames share the one GPU and can land in a pass's span, and a p95 would charge those to the piece and refuse good ones (reasoned, not yet measured on a running wall).
 
-**What a still shows:** the preview's own blit at the Design room's default (`surface` 0.5, dark wall), capped at 1024 wide. No warp, no alignment. Audio is pinned through the real OSC path (all bands 1, onsets 8 Hz) for the whole run, so reactive layers show their peak rather than sitting dark, and the cost is the worst case.
+**What a still shows:** the preview's own blit at the stage PREVIEW's default (`surface` 0.5, dark wall), capped at 1024 wide. No warp, no alignment. Audio is pinned through the real OSC path (all bands 1, onsets 8 Hz) for the whole run, so reactive layers show their peak rather than sitting dark, and the cost is the worst case.
 
 **Traps:**
 - Capped at 60 fps on purpose, unlike `--bench`: it may run beside a projector. A memory simulation is paced by GPU time instead (above), with the same intent.
@@ -2486,7 +2491,12 @@ Ranked; none currently show-stopping at 5–20 regions.
    cost is no slack: a frame that misses its vsync repeats the last one. The
    native preview stays at 2 (`PREVIEW_FRAME_LATENCY`): it is acquired on
    the same render thread against the laptop's vsync, and that acquire must
-   not wait. The bench keeps 2 in flight offscreen (`OFFSCREEN_FRAME_LATENCY`,
+   not wait. So the preview presents `Immediate` on macOS (`Mailbox` elsewhere
+   when offered, else FIFO; `gpu.rs::preview_present_mode`): wgpu's Metal surface
+   disables the drawable timeout, so under FIFO `nextDrawable` blocked the render
+   thread until a laptop vblank once all drawables were queued (`preview.present`
+   spikes of ~30 ms). The view is composited, so it can't tear.
+   `WZRD_PREVIEW_VSYNC=1` restores FIFO for an A/B. The bench keeps 2 in flight offscreen (`OFFSCREEN_FRAME_LATENCY`,
    throughput numbers), so the perf gate cannot see this setting.
    `WZRD_FRAME_LATENCY=2` restores the old depth (A/B, or a heavy show that
    stutters).

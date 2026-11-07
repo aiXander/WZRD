@@ -20,11 +20,13 @@ persona, workflow and prompt formulas now live in the skills.
 
 | Level | Where | Cost |
 |---|---|---|
-| 1. Always on | `server.py` instructions — what WZRD is, the projection physics, the call contract, and the **job map** (`_JOB_MAP`: each job → its tools + the skill to load first), rendered after the config gate so disabled and app-only tools drop out | ~450 tokens (2026-10-26: 316 words) |
+| 1. Always on | `server.py` instructions — what WZRD is, the projection physics, the call contract, and the **job map** (`_JOB_MAP`: each job → its tools + the skill to load first), rendered after the config gate so disabled and app-only tools drop out | ~900 tokens (2026-11-07: 671 words) |
 | 2. On demand | `skills/<name>/SKILL.md` — one workflow or craft guide | loaded per job |
 | 3. Deeper | `skills/<name>/references/*.md` — named by the SKILL.md body | loaded per branch |
 
-Why a job map rather than a skills index: Claude Code defers MCP tool schemas (tool search), so the model sees only the bare tool **names** until it loads one — the map is what tells it which tool and skill a job needs. Every agent-visible tool and every skill must appear in `_JOB_MAP` (boot warns on stderr, `test.py mcp` fails); a skill name it doesn't know is a boot failure.
+Why a job map rather than a skills index: Claude Code defers MCP tool schemas (tool search), so the model sees only the bare tool **names** until it loads one — the map is what tells it which tool and skill a job needs. Every agent-visible tool and every skill must appear in `_JOB_MAP` (boot warns on stderr, `test.py mcp` fails); a skill name it doesn't know is a boot failure. A tool the preamble itself introduces (`report_feedback`, `view_media`, `show_info`) counts as mapped and needs no job line of its own.
+
+**One home per fact.** A rule stated in the always-on preamble (the show changing under you, report_feedback, where generators write) is not restated in skills; a tool's reply fields and arg semantics live in its docstring, and skills point there instead of re-explaining them (e.g. `check_frames`'s flash/haze/loop_seam); the WGSL prelude API lives in skill `live-engine` alone (`upsert_effect`'s docstring points to it). Skills are served over MCP to agents outside the repo, so they never point into `docs/` and name repo-only scripts as such.
 
 **The engine read is the exception: rich on purpose.** Xander prefers tokens over round trips here.
 `get_scene_context()` (orient) carries the whole effect library at catalog depth (`engine_tools.py`
@@ -190,7 +192,12 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   files clips, generators (`effect:<id>`) and **job ids** into any deck of the
   show's `decks.json`: the one the operator named (matched ignoring case, made if
   missing), else `agent_<topic>`, else `agent_<tool of the first item>`, made at
-  the end of the tabs. **Delivery, not curation** (show-room decision 13): each
+  the end of the tabs. **Rows are layers**: an item goes to the row of the layer
+  lighting exactly its render's region (else a new dormant row), by the rule
+  `deck_rows.py` shares with the app, over **both legs** read from the engine when it
+  plays this show (draft order, wall-only layers slotted in, as `decks.ts::mergeLegs`;
+  else the draft on disk: a wall-only generator row read from disk alone took clips) ([operator-ui.md](operator-ui.md) "Clip decks");
+  `row` may name a `layer:<id>` row. **Delivery, not curation** (show-room decision 13): each
   slot goes after its row's last filled slot (columns never move) and is marked
   `new: true`; a path already in that deck, or a second card of one generator on a
   row, is skipped; nothing is removed, reordered, renamed, played, and `active`
@@ -198,7 +205,9 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   until it ends, then files the job's videos (else its stills); a failed or
   cancelled job files nothing. The `jobs.filing` column (migration v5) records
   `{deck, row, state: waiting|filed|nothing|failed}` so `jobs(<id>)` tells the
-  agent; the task lives in the hub process, as the job itself does. The
+  agent; the task lives in the hub process, as the job itself does, and a waiting
+  filing records its `show` so a new hub resumes the last 24 h of them at start
+  (`shelf_tools.resume_filings`). The
   `decks.json` write is the app's own CAS (temp file, rename only if the mtime is
   still the one read; `_edit_json` re-reads and re-applies up to 3×), and the app
   does the same, so either side that loses re-reads. `file_effects` files shaders
@@ -216,7 +225,8 @@ hands-on act the UI already does is not an agent tool (decided with Xander
   deck's selected tiles + the last tile clicked into the hub selection's `deck`
   field (`decks.ts::mirrorPick`, with the show's name); `studio_selection` returns
   it as `deck.this` (selected, else the last clicked), each tile with its render
-  `id`, `job` and `tool`, or `generator`. A pick from another show reads null.
+  `id`, `job` and `tool`, or `generator`, and its `row` (`layer:<id>`, which
+  `add_to_deck(row=…)` takes back). A pick from another show reads null.
   `get_scene_context` adds a read-only "on the wall" section (`_wall_section`: the
   live leg's layers as one-liners, from `scene.getState {leg: "live"}`; "same as
   the design" when nothing is cued). `show_info` lists the decks (slots, NEW,
@@ -294,7 +304,7 @@ what}]`, indices frozen and append-only, a retired map keeps its index): render-
 `include_str!`s it for its `MAP_*` constants and texture layers, `conditioning.MAPS`
 reads ids + lines from it and keeps only the functions, so a new map is a catalog
 entry + a function (`test.py conditioning` checks both ways, and that skills
-`shader-craft` / `textureflow` share one map table covering it). `show_info` → `maps`
+`shader-craft` (the shader read) and `textureflow` (the generator use) each carry a map table listing every live map). `show_info` → `maps`
 lists the ones on disk, each with its catalog `index` (the value an effect's `map` dial
 takes, so an agent can set the surface-map trio on a layer). No pins: the file name is the name,
 and **`map:<id>`** expands exactly like `asset:` (same `expand_args`, so top-level

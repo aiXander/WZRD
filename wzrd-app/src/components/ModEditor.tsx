@@ -29,7 +29,8 @@ import {
 } from '../state/actions';
 import { groupTarget, isDriver, prettify, regionName } from '../state/scene';
 import { useStore } from '../state/store';
-import { Fader, defaultFormat } from '../ui/Fader';
+import { Fader } from '../ui/Fader';
+import { defaultFormat } from '../ui/faderScale';
 import { Seg } from '../ui/primitives';
 
 // ---------- shapes ----------
@@ -162,6 +163,9 @@ export function ModChip({
 
 // ---------- editor ----------
 
+/** A hit's glow when the driver names none (the engine's default too). */
+const DEFAULT_DECAY = 0.15;
+
 export function ModEditor({
   layerId,
   param,
@@ -288,13 +292,14 @@ export function ModEditor({
           <Fader
             size="sm"
             label="glow"
-            value={driver.decay ?? 0.15}
+            value={driver.decay ?? DEFAULT_DECAY}
             min={0.02}
             max={1.5}
+            defaultValue={DEFAULT_DECAY}
             color="rgb(var(--mod))"
             format={(v) => `${Math.round(v * 1000)}ms`}
             onChange={(v) => setModDecay(layerId, param, v)}
-            title="How long each hit glows"
+            title={`How long each hit glows. Double-click: ${DEFAULT_DECAY * 1000}ms`}
           />
         </Section>
       )}

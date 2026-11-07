@@ -9,38 +9,14 @@
 
 import { useEffect, useState } from 'react';
 import { hubCall, mediaUrl } from '../../api/hub';
+import { chosenMaps, useAlignmentCatalog } from './alignmentCatalog';
 import { setAlignmentChoice, useSetup } from '../../state/setup';
 import { Lightbox } from '../../ui/media/Lightbox';
 import type { MediaRef } from '../../ui/media/types';
 import { Check } from './common';
 
-export type AlignmentMap = { id: string; label: string; what: string; default: boolean };
-
 /** Seconds each map holds + fades (wzrd/align_aids.py HOLD_SECONDS + FADE_SECONDS). */
 const SECONDS_PER_MAP = 4;
-
-let cached: AlignmentMap[] | null = null;
-/** The catalogue once the picker has loaded it (null before). */
-export const loadedCatalog = () => cached;
-
-function useAlignmentCatalog(): AlignmentMap[] | null {
-  const [maps, setMaps] = useState(cached);
-  useEffect(() => {
-    if (cached) return;
-    hubCall<{ maps: AlignmentMap[] }>('GET', '/api/surface/alignment')
-      .then((r) => setMaps((cached = r.maps)))
-      .catch((e) => console.warn('alignment maps:', e));
-  }, []);
-  return maps;
-}
-
-/** The maps lock-in should use: the saved pick (only ids the hub still knows), else its defaults. */
-export function chosenMaps(choice: { maps: string[] | null }, catalog: AlignmentMap[] | null): string[] | undefined {
-  if (!catalog) return choice.maps ?? undefined;
-  const known = new Set(catalog.map((m) => m.id));
-  const picked = choice.maps?.filter((m) => known.has(m));
-  return picked?.length ? picked : catalog.filter((m) => m.default).map((m) => m.id);
-}
 
 /** Each map simulated on the wall under the crop `lit` (+ its darkened `dark`): id → image path. */
 function usePreviews(lit: string | undefined, dark: string | undefined): { paths: Record<string, string> | null; error: string | null } {

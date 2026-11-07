@@ -597,14 +597,16 @@ def test_conditioning():
     assert sorted(indices) == list(range(len(indices))), f"catalog indices not unique + contiguous: {indices}"
     assert all(set(e) <= {"id", "index", "what", "retired", "source"} for e in conditioning.CATALOG)
     assert all(e.get("source") in (None, "show") for e in conditioning.CATALOG)
-    # Skills `shader-craft` and `textureflow` share one "which map for which job" table:
-    # identical rows, one per live catalog map.
+    # Skills `shader-craft` (how a shader reads each map) and `textureflow` (what a
+    # generator uses it for) each carry a "which map for which job" table: one row per
+    # live catalog map, in the same order.
     def map_rows(skill):
         from pathlib import Path
         text = (Path(__file__).parent / "wzrd_mcp" / "skills" / skill / "SKILL.md").read_text()
         return [ln for ln in text.splitlines() if ln.startswith("| `") and "`" in ln[3:] and ln.split("`")[1] in {e["id"] for e in conditioning.CATALOG}]
     rows = map_rows("shader-craft")
-    assert rows == map_rows("textureflow"), "the two skills' map tables differ"
+    ids = lambda rs: [r.split("`")[1] for r in rs]
+    assert ids(rows) == ids(map_rows("textureflow")), "the two skills' map tables list different maps"
     live = [e["id"] for e in conditioning.CATALOG if not e.get("retired") and e.get("source") != "show"]
     assert sorted(r.split("`")[1] for r in rows) == sorted(live), f"map table rows vs catalog: {[r.split('`')[1] for r in rows]} vs {live}"
     live = [e["id"] for e in sorted(conditioning.CATALOG, key=lambda e: e["index"]) if not e.get("retired") and e.get("source") != "show"]
@@ -1486,6 +1488,7 @@ def test_mcp():
     _show_setup()
     _active_show()
     _agent_shelves()
+    _deck_row_vectors()
     _memory_film()
     _view_media()
 
@@ -1702,7 +1705,8 @@ for i, t in enumerate(arg("--at").split(",")):
 
             for ref, args, why in (("effect:grade", {}, "Pass clip="), ("layer:nope", {}, "no design layer"),
                                    ("effect:grade", {"clip": str(clip)}, "make_playable"),
-                                   ("layer:fx", {"clip": str(still)}, "none in paths")):
+                                   ("layer:fx", {"clip": str(still)}, "none in paths"),
+                                   (str(still.parent), {}, "is a folder")):
                 r = await c.call_tool("view_media", {"paths": [ref], **args}, raise_on_error=False)
                 assert r.is_error and why in r.content[0].text, r.content[0].text
             r = await c.call_tool("view_media", {"paths": ["layer:fx"], "at": [90]}, raise_on_error=False)
@@ -2596,6 +2600,30 @@ def _show_setup():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _deck_row_vectors():
+    """Deck rows are layers (show-room D4): the filing rule and the old-file read path, the same in the hub
+    (wzrd_mcp/deck_rows.py) and the app (wzrd-app/src/state/deckRows.ts, run by node), on one vector file."""
+    import copy
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from wzrd_mcp import deck_rows
+
+    app = Path(__file__).parent / "wzrd-app"
+    vectors = json.loads((app / "src/state/deckRows.vectors.json").read_text())
+    for v in vectors["fileRow"]:
+        assert deck_rows.file_row(v["target"], v["rows"], v["targets"]) == v["out"], v["why"]
+    for v in vectors["normalizeRows"]:
+        doc = copy.deepcopy(v["doc"])
+        assert deck_rows.normalize_rows(doc, v["layers"], v["targets"]) == v["changed"], v["why"]
+        assert doc == v["out"], (v["why"], doc)
+    node = shutil.which("node")
+    assert node, "node is needed for the app's half of the deck-row vectors"
+    r = subprocess.run([node, "scripts/check_deck_rows.ts"], cwd=app, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr or r.stdout
+
+
 def _agent_shelves():
     """Agents deliver into the show's decks (wzrd_mcp/shelf_tools.py, show-room decision 13): add_to_deck files
     into a deck the operator named or a new agent_<topic> one, appends after the last filled slot (columns never
@@ -2659,12 +2687,14 @@ def _agent_shelves():
             # The operator named a deck ("put it in moss"): appended after its last filled slot, NEW.
             r = await tool(c, "add_to_deck", {"items": [str(stills[0]), "effect:sparks", "effect:tint"], "deck": "moss"})
             assert r["deck"] == "Moss" and not r["created"], r
-            assert [(a["row"], a["slot"]) for a in r["added"]] == [("_canvas", 1), ("_canvas", 2)], r
+            # Moss's old `_canvas` row became a layer row (D4: no scene layer lights the frame, so a dormant one).
+            assert [(a["row"], a["slot"]) for a in r["added"]] == [("layer:clip__canvas", 1), ("layer:clip__canvas", 2)], r
             assert "clip effect" in r["skipped"][0]["reason"], r
             again = await tool(c, "add_to_deck", {"items": [str(stills[0])], "deck": "Moss"})
             assert not again["added"] and "already in deck" in again["skipped"][0]["reason"], again
-            _, by = decks()
-            moss = by["Moss"]["rows"]["_canvas"]
+            doc, by = decks()
+            moss = by["Moss"]["rows"]["layer:clip__canvas"]
+            assert "_canvas" not in by["Moss"]["rows"] and doc["layers"]["clip__canvas"] == {"select": {"canvas": True}}, doc
             assert moss[0] == theirs | {"path": "/abs/moss.mov"} and moss[1]["path"] == glow and moss[1]["new"], moss
             assert moss[2]["generator"] == "sparks" and moss[2]["new"] and len(moss) == 3, moss
 
@@ -2706,7 +2736,7 @@ def _agent_shelves():
             assert f_bad["state"] == "nothing" and "failed" in f_bad["note"], f_bad
             doc, by = decks()
             assert doc["active"] == "Main" and by["Main"]["rows"]["_unassigned"] == [theirs, app_slot], doc
-            night = by["agent_night"]["rows"]["_canvas"]
+            night = by["agent_night"]["rows"]["layer:clip__canvas"]
             assert [s["path"] for s in night] == [str(stills[3].resolve())] and night[0]["new"], night
             assert [d["name"] for d in doc["decks"]] == ["Main", "Moss", "agent_moss_variations", "agent_shaders",
                                                          "agent_night"], doc
@@ -2714,6 +2744,65 @@ def _agent_shelves():
             info = await tool(c, "show_info", {})
             assert {d["name"]: (d["slots"], d["new"]) for d in info["decks"]}["Moss"] == (3, 2), info["decks"]
             assert info["decks"][0].get("shown") and not info["decks"][1].get("shown"), info["decks"]
+
+            # Rows are layers (D4): a scene layer lighting exactly the item's target takes it over the dormant
+            # row; `row` names a layer row; an unknown one is refused.
+            (show / "scene.json").write_text(json.dumps({"layers": [{"id": "wash", "select": {"canvas": True}, "effect": "videoClip"}]}))
+            extra = tmp / "glow_extra.png"
+            Image.new("RGB", (32, 32), (9, 9, 9)).save(extra)
+            r = await tool(c, "add_to_deck", {"items": [str(extra)], "deck": "Moss"})
+            assert [a["row"] for a in r["added"]] == ["layer:wash"], r
+            r = await tool(c, "add_to_deck", {"items": ["effect:sparks"], "deck": "Moss", "row": "layer:wash"})
+            assert [(a["row"], a["slot"]) for a in r["added"]] == [("layer:wash", 1)], r
+            refused = await c.call_tool("add_to_deck", {"items": [str(extra)], "row": "layer:nope"}, raise_on_error=False)
+            assert refused.is_error and "layer:wash" in refused.content[0].text, refused
+
+            # With the engine on this show the hub sees both legs, as the app does: a wall-only layer a live
+            # fire made takes the clip ahead of the draft's, a wall-only generator never does.
+            ids = lambda ls: [b["id"] for b in ls]
+            assert ids(shelf_tools._merge_legs([{"id": "a"}, {"id": "b"}], [{"id": "x"}, {"id": "a"}, {"id": "y"},
+                                                                           {"id": "b"}, {"id": "z"}])) == list("xaybz")
+            draft = (show / "scene.json").read_text()
+            live = json.dumps({"layers": [{"id": "gen", "select": {"canvas": True}, "effect": "sparks"},
+                                          {"id": "fired", "select": {"canvas": True}, "effect": "videoClip"},
+                                          {"id": "wash", "select": {"canvas": True}, "effect": "videoClip"}]})
+            real_legs = shelf_tools._legs
+
+            async def both_legs(_dir):
+                return draft, live
+            shelf_tools._legs = both_legs
+            try:
+                fired = tmp / "glow_fired.png"
+                Image.new("RGB", (32, 32), (8, 8, 8)).save(fired)
+                r = await tool(c, "add_to_deck", {"items": [str(fired)], "deck": "Moss"})
+                assert [a["row"] for a in r["added"]] == ["layer:fired"], r
+                assert (await tool(c, "add_to_deck", {"items": ["effect:sparks"], "deck": "Moss", "row": "layer:gen"}))["added"]
+            finally:
+                shelf_tools._legs = real_legs
+
+            # A hub that restarts resumes the filings the old one was waiting on: a finished job files, a lost one
+            # (its process died) says it filed nothing.
+            late, dead = jobs.start("texture_flow", {"prompt": "late"}), jobs.start("texture_flow", {"prompt": "dead"})
+            for j in (late, dead):
+                jobs.update(j, filing=library._dumps({"deck": "agent_resumed", "row": None, "show": "shelf",
+                                                      "state": "waiting"}))
+            with library.tx() as db:
+                db.execute("UPDATE jobs SET pid=? WHERE id=?", (2**22 + 12345, dead))
+            resumed_still = tmp / "glow_resumed.png"
+            Image.new("RGB", (32, 32), (7, 7, 7)).save(resumed_still)
+            jobs.finish(late, ok=True, outputs=[str(resumed_still)])
+            assert sorted(await shelf_tools.resume_filings()) == sorted([late, dead])
+            f_late, f_dead = await filed(late), await filed(dead)
+            assert f_late["state"] == "filed" and f_late["deck"] == "agent_resumed", f_late
+            assert f_dead["state"] == "nothing" and "lost" in f_dead["note"], f_dead
+            assert await shelf_tools.resume_filings() == []
+
+            # jobs(status=…) finds a running job behind newer finished ones.
+            running = jobs.start("make_playable", {"codec": "hap"})
+            for _ in range(4):
+                jobs.finish(jobs.start("make_playable", {"codec": "hap"}), ok=True)
+            assert [j["job"] for j in (await tool(c, "jobs", {"status": "running", "limit": 2}))["jobs"]] == [running]
+            jobs.finish(running, ok=True)
 
             # The operator's deck pick, as the app mirrors it.
             library.set_selection({"deck": {"project": "shelf", "deck": "Moss", "tiles": [],

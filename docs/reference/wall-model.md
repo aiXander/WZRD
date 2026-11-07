@@ -4,7 +4,7 @@ Two steps every generated picture goes through. `subtract_background` turns a re
 
 ## Where the code lives
 
-- `render-core/src/shaders/wall_model.wgsl`: **the physics, its only definition.** Change it here and the Design room, `--still` and `simulate_projection` all change. Rebuild for the tool to see it (`cargo build --release`; the reply's `notes` say when the binary is older than the shader).
+- `render-core/src/shaders/wall_model.wgsl`: **the physics, its only definition.** Change it here and the Show stage, `--still` and `simulate_projection` all change. Rebuild for the tool to see it (`cargo build --release`; the reply's `notes` say when the binary is older than the shader).
 - `render-core/src/wall_model.rs`: `Calibration` (the dials, their defaults and limits), `<show>/wall_model.json`, region gains.
 - `render-core/src/simulate.rs` + `shaders/wall_simulate.wgsl`: `render-core --simulate`, the shader over frames from stdin. Its wire format is in the module doc.
 - `wzrd/wall_model.py`: everything that isn't physics. Runs the binary (`WZRD_RENDER_CORE`, else the release build), fits photos and masks to the frame, places a clip, writes the report and the comparison sheet.

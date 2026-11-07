@@ -6,8 +6,9 @@ format: a `SKILL.md` with YAML frontmatter (`name`, `description`, optional
 
 Three levels of disclosure, so the always-on context stays small:
 
-1. **Index** — one line per skill (name + description), rendered into the
-   server `instructions` and the `load_skill` tool description.
+1. **Index** — one line per skill (name + description) in the `load_skill`
+   tool description; the server `instructions` name each job's skill
+   (`server._JOB_MAP`).
 2. **Body** — `SKILL.md`, fetched on demand via `load_skill(name)` (any
    client) or the `skill://<name>/SKILL.md` resource (clients that read MCP
    resources).

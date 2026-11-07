@@ -42,87 +42,21 @@ function statusDot(s: string | undefined) {
 }
 
 export function DebugRoute() {
-  // The streaming channels only this room shows.
+  // The streaming channels only this room shows. Each panel subscribes to its
+  // own slice: the page re-rendering whole at telemetry rate re-ran the pack
+  // dump (JSON.stringify) and the whole log list on every frame.
   useTelemetryDemand('frame_stats');
   useTelemetryDemand('drivers');
   useTelemetryDemand('perf');
-  const connectivity = useStore((s) => s.connectivity);
-  const frameStats = useStore((s) => s.frameStats);
-  const fps = useStore((s) => s.fps);
-  const drivers = useStore((s) => s.drivers);
-  const hotHistory = useStore((s) => s.hotReloadHistory);
-  const log = useStore((s) => s.log);
-  const pack = useStore((s) => s.pack);
-  const sceneJson = useStore((s) => s.sceneJson);
-  const audioFresh = useStore((s) => s.audioFresh);
-
-  const [logLevel, setLogLevel] = useState<'all' | 'warn' | 'error'>('all');
-  const filteredLog = useMemo(
-    () =>
-      log.filter((l) => {
-        if (logLevel === 'all') return true;
-        if (logLevel === 'warn')
-          return l.level === 'warn' || l.level === 'error';
-        return l.level === 'error';
-      }),
-    [log, logLevel]
-  );
 
   return (
     <div className="p-2 space-y-2 overflow-auto h-full">
       <Panel title="Connectivity" defaultOpen>
-        <div className="grid grid-cols-2 gap-3 text-xs">
-          <div className="flex items-center gap-2">
-            <span className={`dot w-2 h-2 rounded-full ${statusDot(audioFresh?.state)}`} />
-            <span className="text-fg2">OSC audio feed</span>
-            <span className="text-fg3">
-              {audioFresh?.state ?? '—'}
-              {audioFresh?.last_packet_ms
-                ? ` · last ${(audioFresh.last_packet_ms / 1000).toFixed(1)}s`
-                : ''}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span
-              className={`dot w-2 h-2 rounded-full ${statusDot(
-                connectivity?.file_watcher.status
-              )}`}
-            />
-            <span className="text-fg2">file watcher</span>
-            <span className="text-fg3">
-              {connectivity?.file_watcher.detail ?? '—'}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className={`dot w-2 h-2 rounded-full ${statusDot(connectivity?.ws.status)}`} />
-            <span className="text-fg2">WS IPC</span>
-            <span className="text-fg3">
-              {connectivity?.ws.detail ?? 'tauri ↔ render-core'}
-            </span>
-          </div>
-        </div>
+        <ConnectivityPanel />
       </Panel>
 
       <Panel title="Render stats" defaultOpen>
-        <div className="grid grid-cols-4 gap-3 text-xs">
-          <Stat
-            label="mode"
-            value={
-              frameStats == null
-                ? '—'
-                : frameStats.presenting === false
-                ? 'offscreen (window hidden)'
-                : 'presenting'
-            }
-          />
-          <Stat label="FPS" value={fps?.fps.toFixed(0) ?? '—'} />
-          <Stat label="frame p50" value={frameStats ? `${frameStats.frame_time_ms_p50.toFixed(2)} ms` : '—'} />
-          <Stat label="frame p95" value={frameStats ? `${frameStats.frame_time_ms_p95.toFixed(2)} ms` : '—'} />
-          <Stat label="frame p99" value={frameStats ? `${frameStats.frame_time_ms_p99.toFixed(2)} ms` : '—'} />
-          <Stat label="mask slices" value={frameStats?.mask_slice_count ?? pack?.regions.length ?? '—'} />
-          <Stat label="pipelines" value={frameStats?.pipeline_count ?? '—'} />
-          <Stat label="passes" value={frameStats?.pass_count ?? '—'} />
-        </div>
+        <RenderStatsPanel />
       </Panel>
 
       <Panel title="Performance (frame profiler)" defaultOpen>
@@ -130,77 +64,11 @@ export function DebugRoute() {
       </Panel>
 
       <Panel title="Driver bus snapshot" defaultOpen>
-        <table className="w-full text-xs">
-          <thead>
-            <tr className="text-fg3 text-left">
-              <th>layer</th>
-              <th>param</th>
-              <th>source</th>
-              <th className="text-right">value</th>
-            </tr>
-          </thead>
-          <tbody>
-            {drivers.map((d) => (
-              <tr key={`${d.layer_id}::${d.param_name}`} className="border-t border-line">
-                <td>{d.layer_id}</td>
-                <td>{d.param_name}</td>
-                <td className="text-fg2">{d.source}</td>
-                <td className="text-right font-mono">{d.value.toFixed(3)}</td>
-              </tr>
-            ))}
-            {drivers.length === 0 && (
-              <tr>
-                <td colSpan={4} className="text-fg3 py-2">
-                  no live drivers — wait for the engine to emit `drivers` events
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+        <DriversPanel />
       </Panel>
 
       <Panel title="Hot-reload events" defaultOpen>
-        <div className="text-xs flex flex-col divide-y divide-line">
-          {hotHistory.map((h, i) => (
-            <div key={i} className="py-1 flex items-center gap-2">
-              <span
-                className={
-                  'dot w-2 h-2 rounded-full ' +
-                  (h.ok ? 'bg-accent-green' : 'bg-accent-red')
-                }
-              />
-              <span className="font-mono">{h.target}</span>
-              <span className="text-fg3">{h.elapsed_ms.toFixed(0)}ms</span>
-              {h.probe && (
-                <span
-                  className={
-                    'px-1.5 rounded text-[10px] tracking-wider ' +
-                    (h.probe.band === 'green'
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : h.probe.band === 'yellow'
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : h.probe.band === 'orange'
-                      ? 'bg-orange-700/30 text-orange-400'
-                      : 'bg-red-500/20 text-red-300')
-                  }
-                  title={h.probe.verdicts
-                    .map((v) => `${v.label}: ${v.predicted_p95_ms.toFixed(1)} ms (${v.band})`)
-                    .join('\n')}
-                >
-                  probe {h.probe.band} · {h.probe.predicted_p95_ms.toFixed(1)}ms
-                </span>
-              )}
-              {h.message && (
-                <span className="text-accent-red truncate flex-1">
-                  {h.message.split('\n')[0]}
-                </span>
-              )}
-            </div>
-          ))}
-          {hotHistory.length === 0 && (
-            <div className="text-fg3">no events yet</div>
-          )}
-        </div>
+        <HotReloadPanel />
       </Panel>
 
       <Panel title="Effect cost thresholds" defaultOpen>
@@ -208,64 +76,236 @@ export function DebugRoute() {
       </Panel>
 
       <Panel title="Log stream">
-        <div className="flex items-center gap-2 mb-2 text-xs">
-          <span className="text-fg3">filter</span>
-          {(['all', 'warn', 'error'] as const).map((lvl) => (
-            <button
-              key={lvl}
-              className={
-                'px-2 py-0.5 rounded ' +
-                (logLevel === lvl ? 'bg-line2 text-fg' : 'text-fg2')
-              }
-              onClick={() => setLogLevel(lvl)}
-            >
-              {lvl}
-            </button>
-          ))}
-        </div>
-        <div className="font-mono text-[11px] h-64 overflow-auto bg-bg p-2 rounded">
-          {filteredLog.length === 0 && (
-            <div className="text-fg3">no log lines</div>
-          )}
-          {filteredLog.map((l, i) => (
-            <div key={i} className="flex gap-2">
-              <span className="text-fg3">
-                {new Date(l.ts_ms).toISOString().slice(11, 19)}
-              </span>
-              <span
-                className={
-                  l.level === 'error'
-                    ? 'text-accent-red'
-                    : l.level === 'warn'
-                    ? 'text-accent-amber'
-                    : 'text-fg2'
-                }
-              >
-                {l.level}
-              </span>
-              <span className="text-fg3">{l.target}</span>
-              <span className="text-fg flex-1 truncate">{l.message}</span>
-            </div>
-          ))}
-        </div>
+        <LogPanel />
       </Panel>
 
       <Panel title="Pack & scene state">
-        <div className="grid grid-cols-2 gap-3 text-xs">
-          <div>
-            <div className="text-fg3 mb-1">pack.json</div>
-            <pre className="bg-bg p-2 rounded overflow-auto max-h-96 text-[11px]">
-              {pack ? JSON.stringify(pack, null, 2) : '—'}
-            </pre>
-          </div>
-          <div>
-            <div className="text-fg3 mb-1">scene.json (live)</div>
-            <pre className="bg-bg p-2 rounded overflow-auto max-h-96 text-[11px]">
-              {sceneJson}
-            </pre>
-          </div>
-        </div>
+        <StatePanel />
       </Panel>
+    </div>
+  );
+}
+
+function ConnectivityPanel() {
+  const connectivity = useStore((s) => s.connectivity);
+  const audioFresh = useStore((s) => s.audioFresh);
+  return (
+    <div className="grid grid-cols-2 gap-3 text-xs">
+      <div className="flex items-center gap-2">
+        <span className={`dot w-2 h-2 rounded-full ${statusDot(audioFresh?.state)}`} />
+        <span className="text-fg2">OSC audio feed</span>
+        <span className="text-fg3">
+          {audioFresh?.state ?? '—'}
+          {audioFresh?.last_packet_ms
+            ? ` · last ${(audioFresh.last_packet_ms / 1000).toFixed(1)}s`
+            : ''}
+        </span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span
+          className={`dot w-2 h-2 rounded-full ${statusDot(
+            connectivity?.file_watcher.status
+          )}`}
+        />
+        <span className="text-fg2">file watcher</span>
+        <span className="text-fg3">
+          {connectivity?.file_watcher.detail ?? '—'}
+        </span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className={`dot w-2 h-2 rounded-full ${statusDot(connectivity?.ws.status)}`} />
+        <span className="text-fg2">WS IPC</span>
+        <span className="text-fg3">
+          {connectivity?.ws.detail ?? 'tauri ↔ render-core'}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function RenderStatsPanel() {
+  const frameStats = useStore((s) => s.frameStats);
+  const fps = useStore((s) => s.fps);
+  const regionCount = useStore((s) => s.pack?.regions.length);
+  return (
+    <div className="grid grid-cols-4 gap-3 text-xs">
+      <Stat
+        label="mode"
+        value={
+          frameStats == null
+            ? '—'
+            : frameStats.presenting === false
+            ? 'offscreen (window hidden)'
+            : 'presenting'
+        }
+      />
+      <Stat label="FPS" value={fps?.fps.toFixed(0) ?? '—'} />
+      <Stat label="frame p50" value={frameStats ? `${frameStats.frame_time_ms_p50.toFixed(2)} ms` : '—'} />
+      <Stat label="frame p95" value={frameStats ? `${frameStats.frame_time_ms_p95.toFixed(2)} ms` : '—'} />
+      <Stat label="frame p99" value={frameStats ? `${frameStats.frame_time_ms_p99.toFixed(2)} ms` : '—'} />
+      <Stat label="mask slices" value={frameStats?.mask_slice_count ?? regionCount ?? '—'} />
+      <Stat label="pipelines" value={frameStats?.pipeline_count ?? '—'} />
+      <Stat label="passes" value={frameStats?.pass_count ?? '—'} />
+    </div>
+  );
+}
+
+function DriversPanel() {
+  const drivers = useStore((s) => s.drivers);
+  return (
+    <table className="w-full text-xs">
+      <thead>
+        <tr className="text-fg3 text-left">
+          <th>layer</th>
+          <th>param</th>
+          <th>source</th>
+          <th className="text-right">value</th>
+        </tr>
+      </thead>
+      <tbody>
+        {drivers.map((d) => (
+          <tr key={`${d.layer_id}::${d.param_name}`} className="border-t border-line">
+            <td>{d.layer_id}</td>
+            <td>{d.param_name}</td>
+            <td className="text-fg2">{d.source}</td>
+            <td className="text-right font-mono">{d.value.toFixed(3)}</td>
+          </tr>
+        ))}
+        {drivers.length === 0 && (
+          <tr>
+            <td colSpan={4} className="text-fg3 py-2">
+              no live drivers — wait for the engine to emit `drivers` events
+            </td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+}
+
+function HotReloadPanel() {
+  const hotHistory = useStore((s) => s.hotReloadHistory);
+  return (
+    <div className="text-xs flex flex-col divide-y divide-line">
+      {hotHistory.map((h, i) => (
+        <div key={i} className="py-1 flex items-center gap-2">
+          <span
+            className={
+              'dot w-2 h-2 rounded-full ' +
+              (h.ok ? 'bg-accent-green' : 'bg-accent-red')
+            }
+          />
+          <span className="font-mono">{h.target}</span>
+          <span className="text-fg3">{h.elapsed_ms.toFixed(0)}ms</span>
+          {h.probe && (
+            <span
+              className={
+                'px-1.5 rounded text-[10px] tracking-wider ' +
+                (h.probe.band === 'green'
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : h.probe.band === 'yellow'
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : h.probe.band === 'orange'
+                  ? 'bg-orange-700/30 text-orange-400'
+                  : 'bg-red-500/20 text-red-300')
+              }
+              title={h.probe.verdicts
+                .map((v) => `${v.label}: ${v.predicted_p95_ms.toFixed(1)} ms (${v.band})`)
+                .join('\n')}
+            >
+              probe {h.probe.band} · {h.probe.predicted_p95_ms.toFixed(1)}ms
+            </span>
+          )}
+          {h.message && (
+            <span className="text-accent-red truncate flex-1">
+              {h.message.split('\n')[0]}
+            </span>
+          )}
+        </div>
+      ))}
+      {hotHistory.length === 0 && (
+        <div className="text-fg3">no events yet</div>
+      )}
+    </div>
+  );
+}
+
+function LogPanel() {
+  const log = useStore((s) => s.log);
+  const [logLevel, setLogLevel] = useState<'all' | 'warn' | 'error'>('all');
+  const filteredLog = useMemo(
+    () =>
+      log.filter((l) => {
+        if (logLevel === 'all') return true;
+        if (logLevel === 'warn') return l.level === 'warn' || l.level === 'error';
+        return l.level === 'error';
+      }),
+    [log, logLevel]
+  );
+  return (
+    <>
+      <div className="flex items-center gap-2 mb-2 text-xs">
+        <span className="text-fg3">filter</span>
+        {(['all', 'warn', 'error'] as const).map((lvl) => (
+          <button
+            key={lvl}
+            className={
+              'px-2 py-0.5 rounded ' +
+              (logLevel === lvl ? 'bg-line2 text-fg' : 'text-fg2')
+            }
+            onClick={() => setLogLevel(lvl)}
+          >
+            {lvl}
+          </button>
+        ))}
+      </div>
+      <div className="font-mono text-[11px] h-64 overflow-auto bg-bg p-2 rounded">
+        {filteredLog.length === 0 && (
+          <div className="text-fg3">no log lines</div>
+        )}
+        {filteredLog.map((l, i) => (
+          <div key={i} className="flex gap-2">
+            <span className="text-fg3">
+              {new Date(l.ts_ms).toISOString().slice(11, 19)}
+            </span>
+            <span
+              className={
+                l.level === 'error'
+                  ? 'text-accent-red'
+                  : l.level === 'warn'
+                  ? 'text-accent-amber'
+                  : 'text-fg2'
+              }
+            >
+              {l.level}
+            </span>
+            <span className="text-fg3">{l.target}</span>
+            <span className="text-fg flex-1 truncate">{l.message}</span>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function StatePanel() {
+  const pack = useStore((s) => s.pack);
+  const sceneJson = useStore((s) => s.sceneJson);
+  const packJson = useMemo(() => (pack ? JSON.stringify(pack, null, 2) : '—'), [pack]);
+  return (
+    <div className="grid grid-cols-2 gap-3 text-xs">
+      <div>
+        <div className="text-fg3 mb-1">pack.json</div>
+        <pre className="bg-bg p-2 rounded overflow-auto max-h-96 text-[11px]">
+          {packJson}
+        </pre>
+      </div>
+      <div>
+        <div className="text-fg3 mb-1">scene.json (live)</div>
+        <pre className="bg-bg p-2 rounded overflow-auto max-h-96 text-[11px]">
+          {sceneJson}
+        </pre>
+      </div>
     </div>
   );
 }

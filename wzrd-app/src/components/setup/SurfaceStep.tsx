@@ -36,7 +36,8 @@ import {
 } from '../../api/project';
 import { startAlignmentClip } from '../../state/decks';
 import { refreshJobs } from '../../state/hub';
-import { AlignmentOptions, chosenMaps, loadedCatalog } from './AlignmentOptions';
+import { AlignmentOptions } from './AlignmentOptions';
+import { chosenMaps, loadedCatalog } from './alignmentCatalog';
 import { refreshProjectInfo } from '../../state/projectAssets';
 import {
   SURFACE_FACTORY,
@@ -54,8 +55,10 @@ import { Btn, Seg } from '../../ui/primitives';
 import { Lightbox } from '../../ui/media/Lightbox';
 import { MediaTile } from '../../ui/media/MediaTile';
 import type { MediaRef } from '../../ui/media/types';
-import { Check, Note, RetryBtn, SectionTitle, Slider, StepBody, StepCommit, TweakBox, tweakKey } from './common';
-import { DEFAULT_QUAD, KEYSTONE_MAX, QuadEditor, applyKeystone, viewToPhoto } from './QuadEditor';
+import { Check, Note, RetryBtn, SectionTitle, Slider, StepBody, StepCommit, TweakBox } from './common';
+import { tweakKey } from './setupShared';
+import { QuadEditor } from './QuadEditor';
+import { DEFAULT_QUAD, KEYSTONE_MAX, applyKeystone, viewToPhoto } from './quadGeometry';
 
 /** The photo's width / height as the webview shows it (EXIF orientation applied), null while loading. */
 function usePhotoAspect(path: string | undefined): number | null {
@@ -302,24 +305,33 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
   const pinnedSurface = !!info.assets.surface_lit?.exists && !!info.assets.surface?.exists;
   const tweaked = !!run && !!draft.runKey && draft.runKey !== draftKey;
 
+  // Pins, tidy, then two background jobs: a second click meanwhile would
+  // queue the alignment clip and the depth run twice.
+  const [locking, setLocking] = useState(false);
   const lockIn = async () => {
-    if (run && !runPinned) {
-      try {
-        for (const o of outputs) await pinAsset(project, o.role, o.path);
-        await refreshProjectInfo(project);
-      } catch (e) {
-        useStore.getState().toast(`Pin failed: ${e}`, 'bad');
-        return;
+    if (locking) return;
+    setLocking(true);
+    try {
+      if (run && !runPinned) {
+        try {
+          for (const o of outputs) await pinAsset(project, o.role, o.path);
+          await refreshProjectInfo(project);
+        } catch (e) {
+          useStore.getState().toast(`Pin failed: ${e}`, 'bad');
+          return;
+        }
       }
+      // Only the locked-in run stays in surfaces/: the other trials go to the trash.
+      await tidySetup(project, 'surface');
+      // In the background: the wizard moves on while the hub renders it.
+      const crop = run?.surface_lit ?? info.assets.surface_lit?.path;
+      const align = useSetup.getState().alignment;
+      if (align.on && crop) void startAlignmentClip(info.project_dir, crop, chosenMaps(align, loadedCatalog()));
+      if (crop) void startDepth(project, crop);
+      nextSetupStep();
+    } finally {
+      setLocking(false);
     }
-    // Only the locked-in run stays in surfaces/: the other trials go to the trash.
-    await tidySetup(project, 'surface');
-    // In the background: the wizard moves on while the hub renders it.
-    const crop = run?.surface_lit ?? info.assets.surface_lit?.path;
-    const align = useSetup.getState().alignment;
-    if (align.on && crop) void startAlignmentClip(info.project_dir, crop, chosenMaps(align, loadedCatalog()));
-    if (crop) void startDepth(project, crop);
-    nextSetupStep();
   };
 
   if (!photo) {
@@ -407,8 +419,8 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
         <>
           <StepCommit
             label="Lock in this crop →"
-            busy={busy}
-            busyLabel="Running…"
+            busy={busy || locking}
+            busyLabel={locking ? 'Locking in…' : 'Running…'}
             blocked={run || pinnedSurface ? null : crop ? 'Place the rectangle, then ↻ Crop and darken' : '↻ Run it first (right panel)'}
             warn={tweaked ? 'Your latest tweaks aren\'t run yet: this locks in the result on screen' : null}
             locks={run ? <>run <b className="text-fg">{run.run}</b></> : 'the current surface'}

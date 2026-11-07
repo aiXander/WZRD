@@ -158,6 +158,7 @@ impl PassPlan {
             match PassPlan::build(gpu, pack, &scene, registry, scene_dir, Carry::Replace(prev)) {
                 Ok(mut plan) => {
                     plan.stages_only = stages_only;
+                    plan.own_state_apart_from(gpu, self);
                     self.retiring.push(RetiringLayers {
                         plan: Box::new(plan),
                         overrides: None,

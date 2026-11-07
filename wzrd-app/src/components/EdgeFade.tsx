@@ -4,10 +4,7 @@
 import { setEdgeFade } from '../state/actions';
 import { useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
-
-/** Past this, a shape is mostly gradient. The same scale as the output's edge fade. */
-export const EDGE_FADE_MAX = 0.25;
-export const fmtEdgeFade = (v: number) => `${(v * 100).toFixed(1)} %`;
+import { EDGE_FADE_MAX, fmtEdgeFade } from './edgeFadeScale';
 
 export function EdgeFade({ target }: { target: { region: string } | { group: string } }) {
   const pack = useStore((s) => s.pack);

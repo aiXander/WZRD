@@ -14,14 +14,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { mediaUrl } from '../../api/hub';
+import { isTypingTarget } from '../typingTarget';
 import { useEscapeLayer, useModalLock } from './modalState';
 import { baseName, fmtBytes, kindOf, type MediaRef } from './types';
-
-function typing(e: KeyboardEvent): boolean {
-  const t = e.target as HTMLElement | null;
-  if (!t) return false;
-  return t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable;
-}
 
 export function Lightbox({
   items,
@@ -83,7 +78,7 @@ export function Lightbox({
     // this listener — ignore keys in the first moment after mount.
     const openedAt = performance.now();
     const down = (e: KeyboardEvent) => {
-      if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isTypingTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.repeat || performance.now() - openedAt < 200) return;
       const s = st.current;
       if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && s.rowStep) {

@@ -19,23 +19,18 @@ The operator browses, scores and labels renders in the app's Studio room.
 
 - **"These styles" / "these clips" / "put them there"** → `studio_selection()`:
   its `styles` are the style images to pass as `images=`, `items` the
-  selected renders, `target` the folder renders land in by default, and
-  `show` the open show (the one every tool works on). Replies name it too:
-  if the show changes under you, stop and tell the operator.
+  selected renders, `target` the folder renders land in by default.
 - **Batches run in the background:** `wait=false` on every render of a
   batch returns a job id at once; keep talking, poll `jobs()` until done,
   then `check_frames` + `view_media` the outputs. A render that's clearly
   wrong mid-way (wrong region, wrong styles): tell the operator — they
   cancel it with the ✕ on its job tile.
-- Renders land in the Studio target folder, else the library's `inbox/`;
-  `dest=` sends them elsewhere (`"project"` = the show's `generated/`).
 - Scoring, labelling, moving, renaming and deleting are the operator's, in Studio.
 - **Hand a batch over as you start it:** `add_to_deck(items=[<job ids>],
   topic="…")` (or `deck=` the one the operator named) files each render into
   that deck as a NEW tile when its job finishes; tell the operator the deck
-  name, then `check_frames` each and name any that fails. Never edit
-  `decks.json` by hand, and mid-set never `upsert_layer` (skill `run-sheet`,
-  "During the show").
+  name, then `check_frames` each and name any that fails. Mid-set never
+  `upsert_layer` (skill `run-sheet`, "During the show").
 
 ## Style recipes (the look library)
 
@@ -49,9 +44,7 @@ loose images whenever a recipe fits.
   settings as defaults; every argument you pass wins. Always add what
   belongs to the target: `output_width`/`output_height` (its size),
   `region`, and `control_input`/`diffusion_mask` where a setup below asks
-  for them. Older recipes may still carry the removed `width`/`height` or
-  `cfg` (the server converts or ignores them; your output size wins).
-  Recipes saved from a quick test carry its settings (no upscale, few
+  for them. Recipes saved from a quick test carry its settings (no upscale, few
   steps) — for finals pass `use_upscale`/`upscale_esrgan`/`n_steps` explicitly.
 - `save_recipe(name, from_clip=<clip>, when_to_use=…)` when the operator
   loves a render — on their word; it lands in every project's library.
@@ -118,28 +111,27 @@ background subtraction.
 
 **Surface maps.** Show setup leaves canvas-sized pictures of the wall's shape in
 the show's `conditioning/` folder (`show_info` lists them with a line each; pass
-one as `"map:<id>"`). White = the feature. Which one suits a piece is your call;
-the shader column is how a live effect reads the same map (skill `shader-craft`
-has the same table):
+one as `"map:<id>"`). White = the feature. Which one suits a piece is your call
+(skill `shader-craft` has how a live effect reads each):
 
-| Map (`MAP_` + id in capitals) | In a shader (`conditioning(MAP_…, uv, blur)`) | For a generator (`"map:<id>"`) |
-|---|---|---|
-| `edges_canny` | light on every visible edge; thin, read at blur 0 | TextureFlow `control_input` (canny) |
-| `edges_direction` | don't: a hue code. Use `surface_flow` | a look at where lines run |
-| `lineart_xdog` | the wall's own drawing: light it on the beat, trace it | `control_input` (line art); a Nano Banana reference |
-| `surface_soft` | sRGB-encoded broad shapes; prefer `surface_lit(uv, blur)` | shape without texture |
-| `surface_mask` | read as `surface_coverage` (1 when absent) | `diffusion_mask` |
-| `surface_reflectance` | how much light each spot returns, smoothed; `surface_albedo` is the live float | placing content where it reads (`image-prompting`) |
-| `surface_pale` | where light reads best, as a picture; `surface_albedo` is the float | `diffusion_mask` for bright content |
-| `regions_color` | one flat colour per region (prefer `region_index()`) | `map_shape_input_to_ip_masks` |
-| `regions_outline` | borders between regions (prefer `region_sdf`) | `control_input` for region-aware lines |
-| `regions_distance` | `sqrt(region_inset)`; prefer `region_inset` / `region_sdf` | a centre-weighted mask |
-| `depth_normals` | read as `surface_normal` | shape-aware lighting reference |
-| `depth_contours` | equal-depth lines: reveals in depth order | `control_input` with relief, no texture |
-| `growth_regions` | arrival time per region (white = first, 0 = never lit): decode at blur 0, threshold against a phase so each region grows from its deepest point (cookbook `growth-timing`) | `growth_mask` builds the matching mask videos |
-| `growth_wall` | arrival time over the whole lit wall from a few pale seeds: same decode; the default order for `growthBloom` / `growthReveal` | a bright-first picture; `growth_mask` for videos |
-| `growth_rise` | arrival time climbing from the ground up: same decode | a bright-at-the-bottom picture; `growth_mask` for videos |
-| `growth_show_<n>` | a growth order the show supplies itself (curated masks, slots 1–8; `show_info` names each): same decode; only in shows that filled them | its name says the order; `growth_mask` for videos |
+| Map | For a generator (`"map:<id>"`) |
+|---|---|
+| `edges_canny` | TextureFlow `control_input` (canny) |
+| `edges_direction` | a look at where lines run |
+| `lineart_xdog` | `control_input` (line art); a Nano Banana reference |
+| `surface_soft` | shape without texture |
+| `surface_mask` | `diffusion_mask` |
+| `surface_reflectance` | placing content where it reads (`image-prompting`) |
+| `surface_pale` | `diffusion_mask` for bright content |
+| `regions_color` | `map_shape_input_to_ip_masks` |
+| `regions_outline` | `control_input` for region-aware lines |
+| `regions_distance` | a centre-weighted mask |
+| `depth_normals` | shape-aware lighting reference |
+| `depth_contours` | `control_input` with relief, no texture |
+| `growth_regions` | `growth_mask` builds the matching mask videos |
+| `growth_wall` | a bright-first picture; `growth_mask` for videos |
+| `growth_rise` | a bright-at-the-bottom picture; `growth_mask` for videos |
+| `growth_show_<n>` | its name says the order; `growth_mask` for videos |
 
 ## For the live engine
 
@@ -150,12 +142,9 @@ has the same table):
   same aspect, if it's below the tool's minimum) — the engine contain-fits,
   so a matching aspect fills the box.
 - Each render also writes the engine-playable clip (DXV) beside the mp4
-  (`clip` in the reply, same render id). Renders land in the media library
-  (the Studio target folder, else `inbox/`); `dest=` picks another folder.
-- `check_frames(<mp4>)` on every render before it can reach the wall: a
-  `flash` fail is never played (the audience lies looking up); `haze`
-  means a lifted black floor that washes the surface; `loop_seam` near 1 =
-  clean loop.
+  (`clip` in the reply, same render id).
+- `check_frames(<mp4>)` on every render before it can reach the wall; a
+  `flash` fail is never played.
 
 ## Settings
 
@@ -165,8 +154,7 @@ remembered.
 
 - **Size = the surface.** `output_width`/`output_height` is the only size:
   pass the surface's (or region box's) own pixel size. Any aspect looks as
-  good as 16:9 and the video comes out at exactly that size. (`width`/`height`
-  and snapping to multiples of 32 are gone.)
+  good as 16:9 and the video comes out at exactly that size.
 - **`density` = content scale, not quality.** With `use_upscale` (finals) it
   sets the pixel count of the generating pass, and forms are drawn at a fixed
   pixel size: more density = more, smaller forms (leaves, faces, repeats);
@@ -177,8 +165,7 @@ remembered.
   with `upscale_esrgan`): a big output then means many tiny forms, a slow
   render, or a refusal. Only pair it with a small output size.
 - **Length**: ~3 s per style image (`n_seconds`). Without a `control_input` only multiples of 4 s come out exact (see Growth); a `control_input` clip sets its own loop length.
-- **Guidance**: `nag_scale` (NAG) replaced the `cfg` args — don't send `cfg`.
-  Lower = softer, waxier; raising it past the default barely changes anything.
+- **Guidance**: `nag_scale` (NAG). Lower = softer, waxier; raising it past the default barely changes anything.
 - **`prompt`: leave it empty.** Prompts are hit or miss and pull hard on top of
   the style images; Xander usually prefers an empty prompt. Only with a
   specific reason: a few material/mood words ("molten glass",
@@ -191,8 +178,7 @@ remembered.
   Xander's pick — keep the default unless the look wants hard edges.
   `style_blend`: `tokens` = borders read as a faded transition from one
   material into the next; `attention` = the classic double-exposure overlap.
-- **Beyond one style per region** — only if the tool has these args (spec
-  ≥ 2.3.0; production may not yet):
+- **Beyond one style per region:**
   - `mapping_mode="flow_noise"` spreads every style's texture all over the
     frame as drifting blobs. Xander: cool, but hit or miss — a variation to
     offer, never the first try or a recipe default. The seed shapes the blobs,
@@ -229,8 +215,7 @@ remembered.
 
 ## Iterating: tests, then finals
 
-**Draft → pick → finish** — only if the `texture_flow` tool exposes
-`finish_from` (production may not have it yet):
+**Draft → pick → finish:**
 
 1. Draft several seeds with the **final's** args (output size, density,
    upscales on, steps, style settings) plus `draft=true`, `wait=false` each.
@@ -247,11 +232,11 @@ remembered.
    rendered them (WZRD sends the finish there, from the draft's render
    record). Expired → re-render with the same args and seed.
 
-**Without drafts**: quick tests = `use_upscale=false` AND
+**Quick style tests** (no draft) = `use_upscale=false` AND
 `upscale_esrgan=false`, a small output size at the target aspect, low
 `n_steps` (~30 s warm). Their composition differs from the final's (another
 size = another content scale), so they judge styles and settings, not a
-seed. Finals: upscales on.
+seed.
 
 ## Before a live session
 

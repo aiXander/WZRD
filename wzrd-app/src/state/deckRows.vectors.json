@@ -1,0 +1,471 @@
+{
+  "_doc": "Shared vectors for the deck-row rules (show-room D4): wzrd-app/src/state/deckRows.ts and wzrd_mcp/deck_rows.py must both pass them (test.py mcp runs both).",
+  "fileRow": [
+    {
+      "why": "a layer lighting exactly the region",
+      "target": "facade",
+      "rows": [
+        {
+          "layer": "wash",
+          "select": {
+            "all": true
+          },
+          "dormant": false
+        },
+        {
+          "layer": "glow",
+          "select": {
+            "region": "facade"
+          },
+          "dormant": false
+        }
+      ],
+      "targets": [
+        "facade",
+        "door"
+      ],
+      "out": {
+        "row": "layer:glow"
+      }
+    },
+    {
+      "why": "a layer whose effect makes its own picture keeps it: the clips get a row of their own",
+      "target": "facade",
+      "rows": [
+        {
+          "layer": "facade_silk",
+          "select": {
+            "region": "facade"
+          },
+          "dormant": false,
+          "clips": false
+        }
+      ],
+      "targets": [
+        "facade"
+      ],
+      "out": {
+        "row": "layer:clip_facade",
+        "create": {
+          "layer": "clip_facade",
+          "select": {
+            "region": "facade"
+          }
+        }
+      }
+    },
+    {
+      "why": "a group lit member by member is not the group as one surface: a new dormant row",
+      "target": "group:windows",
+      "rows": [
+        {
+          "layer": "win_each",
+          "select": {
+            "group": "windows"
+          },
+          "dormant": false
+        }
+      ],
+      "targets": [
+        "group:windows"
+      ],
+      "out": {
+        "row": "layer:clip_group_windows",
+        "create": {
+          "layer": "clip_group_windows",
+          "select": {
+            "group": "windows",
+            "merge": true
+          }
+        }
+      }
+    },
+    {
+      "why": "a dormant row on the target is reused",
+      "target": "door",
+      "rows": [
+        {
+          "layer": "old_door",
+          "select": {
+            "region": "door"
+          },
+          "dormant": true
+        }
+      ],
+      "targets": null,
+      "out": {
+        "row": "layer:old_door"
+      }
+    },
+    {
+      "why": "a layer in a scene beats a dormant row, whatever the order",
+      "target": "facade",
+      "rows": [
+        {
+          "layer": "old",
+          "select": {
+            "region": "facade"
+          },
+          "dormant": true
+        },
+        {
+          "layer": "glow",
+          "select": {
+            "region": "facade"
+          },
+          "dormant": false
+        }
+      ],
+      "targets": null,
+      "out": {
+        "row": "layer:glow"
+      }
+    },
+    {
+      "why": "the new row's id never collides",
+      "target": "facade",
+      "rows": [
+        {
+          "layer": "clip_facade",
+          "select": {
+            "region": "door"
+          },
+          "dormant": false
+        }
+      ],
+      "targets": [
+        "facade",
+        "door"
+      ],
+      "out": {
+        "row": "layer:clip_facade_2",
+        "create": {
+          "layer": "clip_facade_2",
+          "select": {
+            "region": "facade"
+          }
+        }
+      }
+    },
+    {
+      "why": "Full frame",
+      "target": "_canvas",
+      "rows": [],
+      "targets": [
+        "_canvas"
+      ],
+      "out": {
+        "row": "layer:clip__canvas",
+        "create": {
+          "layer": "clip__canvas",
+          "select": {
+            "canvas": true
+          }
+        }
+      }
+    },
+    {
+      "why": "no target",
+      "target": null,
+      "rows": [],
+      "targets": null,
+      "out": {
+        "row": "_unassigned"
+      }
+    },
+    {
+      "why": "a target this show doesn't have",
+      "target": "ghost",
+      "rows": [],
+      "targets": [
+        "facade"
+      ],
+      "out": {
+        "row": "_unassigned"
+      }
+    },
+    {
+      "why": "Unassigned stays Unassigned",
+      "target": "_unassigned",
+      "rows": [],
+      "targets": null,
+      "out": {
+        "row": "_unassigned"
+      }
+    }
+  ],
+  "normalizeRows": [
+    {
+      "why": "an old show: each target row lands on its layer, a dormant row, or Unassigned",
+      "doc": {
+        "decks": [
+          {
+            "name": "Main",
+            "rows": {
+              "facade": [
+                {
+                  "path": "/a.mov"
+                },
+                null,
+                {
+                  "path": "/b.mov"
+                }
+              ],
+              "group:windows": [
+                {
+                  "path": "/c.mov"
+                }
+              ],
+              "_canvas": [
+                {
+                  "path": "/d.mov"
+                }
+              ],
+              "ghost": [
+                {
+                  "path": "/e.mov"
+                }
+              ],
+              "_unassigned": [
+                {
+                  "path": "/f.mov"
+                }
+              ]
+            }
+          },
+          {
+            "name": "B",
+            "rows": {
+              "facade": [
+                {
+                  "path": "/g.mov"
+                }
+              ],
+              "layer:glow": [
+                {
+                  "path": "/h.mov"
+                },
+                null
+              ],
+              "group:windows": [
+                null,
+                {
+                  "path": "/i.mov"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "layers": [
+        {
+          "id": "facade_fire",
+          "select": {
+            "region": "facade"
+          },
+          "clips": false
+        },
+        {
+          "id": "glow",
+          "select": {
+            "region": "facade"
+          }
+        },
+        {
+          "id": "win_each",
+          "select": {
+            "group": "windows"
+          }
+        }
+      ],
+      "targets": [
+        "facade",
+        "door",
+        "group:windows",
+        "_canvas"
+      ],
+      "changed": true,
+      "out": {
+        "decks": [
+          {
+            "name": "Main",
+            "rows": {
+              "layer:glow": [
+                {
+                  "path": "/a.mov"
+                },
+                null,
+                {
+                  "path": "/b.mov"
+                }
+              ],
+              "layer:clip_group_windows": [
+                {
+                  "path": "/c.mov"
+                }
+              ],
+              "layer:clip__canvas": [
+                {
+                  "path": "/d.mov"
+                }
+              ],
+              "_unassigned": [
+                {
+                  "path": "/f.mov"
+                },
+                {
+                  "path": "/e.mov"
+                }
+              ]
+            }
+          },
+          {
+            "name": "B",
+            "rows": {
+              "layer:glow": [
+                {
+                  "path": "/h.mov"
+                },
+                {
+                  "path": "/g.mov"
+                }
+              ],
+              "layer:clip_group_windows": [
+                null,
+                {
+                  "path": "/i.mov"
+                }
+              ]
+            }
+          }
+        ],
+        "layers": {
+          "clip_group_windows": {
+            "select": {
+              "group": "windows",
+              "merge": true
+            }
+          },
+          "clip__canvas": {
+            "select": {
+              "canvas": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "why": "a dormant row the file keeps takes its target's old row",
+      "doc": {
+        "decks": [
+          {
+            "name": "Main",
+            "rows": {
+              "door": [
+                {
+                  "path": "/x.mov"
+                }
+              ]
+            }
+          }
+        ],
+        "layers": {
+          "old_door": {
+            "select": {
+              "region": "door"
+            }
+          }
+        }
+      },
+      "layers": [],
+      "targets": null,
+      "changed": true,
+      "out": {
+        "decks": [
+          {
+            "name": "Main",
+            "rows": {
+              "layer:old_door": [
+                {
+                  "path": "/x.mov"
+                }
+              ]
+            }
+          }
+        ],
+        "layers": {
+          "old_door": {
+            "select": {
+              "region": "door"
+            }
+          }
+        }
+      }
+    },
+    {
+      "why": "a file already keyed by layers is left alone",
+      "doc": {
+        "decks": [
+          {
+            "name": "Main",
+            "rows": {
+              "layer:glow": [
+                {
+                  "path": "/a.mov"
+                }
+              ],
+              "_unassigned": []
+            }
+          }
+        ],
+        "layers": {
+          "glow": {
+            "select": {
+              "region": "facade"
+            },
+            "autopilot": {
+              "mode": "next",
+              "deck": "Main"
+            }
+          }
+        }
+      },
+      "layers": [
+        {
+          "id": "glow",
+          "select": {
+            "region": "facade"
+          }
+        }
+      ],
+      "targets": null,
+      "changed": false,
+      "out": {
+        "decks": [
+          {
+            "name": "Main",
+            "rows": {
+              "layer:glow": [
+                {
+                  "path": "/a.mov"
+                }
+              ],
+              "_unassigned": []
+            }
+          }
+        ],
+        "layers": {
+          "glow": {
+            "select": {
+              "region": "facade"
+            },
+            "autopilot": {
+              "mode": "next",
+              "deck": "Main"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

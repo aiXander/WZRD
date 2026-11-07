@@ -587,6 +587,30 @@ fn projector_frame_latency() -> u32 {
 /// (a different vsync clock): its acquire must never wait, so it keeps 2.
 const PREVIEW_FRAME_LATENCY: u32 = 2;
 
+/// The native preview's present mode: one that never waits for the laptop's
+/// vsync. A queue depth alone doesn't stop the wait: wgpu's Metal surface
+/// turns `nextDrawable`'s timeout off, so under FIFO, once the render thread
+/// (paced by the projector, or by `pace_frame`) runs even slightly faster than
+/// the laptop display, or WindowServer skips a composite, every drawable is
+/// queued and `preview.present` blocks the frame until the laptop's next
+/// vblank (a 30 ms `preview.present` spike in the app; on a 60 Hz projector
+/// it can cost the wall a repeated frame). macOS: `Immediate` (display sync
+/// off; the window is composited, so a newer drawable replaces the queued one
+/// instead of waiting, no tearing). Elsewhere: `Mailbox` when offered (Vulkan,
+/// same semantics), else FIFO as before. `WZRD_PREVIEW_VSYNC=1` keeps FIFO (A/B).
+fn preview_present_mode(available: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if std::env::var("WZRD_PREVIEW_VSYNC").is_ok_and(|v| v.trim() == "1") {
+        log::info!("preview present mode FIFO (WZRD_PREVIEW_VSYNC=1)");
+        return wgpu::PresentMode::AutoVsync;
+    }
+    let preferred = if cfg!(target_os = "macos") { wgpu::PresentMode::Immediate } else { wgpu::PresentMode::Mailbox };
+    if available.contains(&preferred) {
+        preferred
+    } else {
+        wgpu::PresentMode::AutoVsync
+    }
+}
+
 /// The projector final pass's destination.
 enum Output {
     /// A window swapchain (winit / Tauri hosts).

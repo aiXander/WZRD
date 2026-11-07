@@ -39,7 +39,7 @@ function schedule() {
 }
 
 /** Take (`on`) or release one unit of demand on `channel`. */
-export function demandChannel(channel: DemandChannel, on: boolean) {
+function demandChannel(channel: DemandChannel, on: boolean) {
   counts.set(channel, Math.max(0, (counts.get(channel) ?? 0) + (on ? 1 : -1)));
   schedule();
 }

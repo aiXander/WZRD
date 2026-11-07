@@ -19,7 +19,7 @@ import {
 } from '../state/output';
 import { useStore } from '../state/store';
 import type { OutputFit } from '../api/ipc';
-import { EDGE_FADE_MAX, fmtEdgeFade } from './EdgeFade';
+import { EDGE_FADE_MAX, fmtEdgeFade } from './edgeFadeScale';
 import { Fader } from '../ui/Fader';
 import { Btn, Dot, MenuRow, Seg } from '../ui/primitives';
 import { Popover } from '../ui/Popover';

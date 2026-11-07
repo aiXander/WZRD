@@ -22,9 +22,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { mediaUrl } from '../../api/hub';
 import { runTool, type RegionPiece, type RegionPieces, type RegionsResult } from '../../api/project';
 import { useEscapeLayer } from '../../ui/media/modalState';
+import { isTypingTarget } from '../../ui/typingTarget';
 import { Popover } from '../../ui/Popover';
 import { Btn, Seg } from '../../ui/primitives';
-import { RegionChoice, Swatch, hexRgb } from './RegionCard';
+import { RegionChoice, Swatch } from './RegionCard';
+import { hexRgb } from './regionColors';
 
 /** Where picked pieces go: a region index, or a new region. */
 export type PickTarget = number | 'new';
@@ -39,7 +41,6 @@ const MAX_ZOOM = 16;
 const BRUSH_MIN = 0.003; // brush diameter, share of the canvas width
 const BRUSH_MAX = 0.15;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const typing = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]');
 
 type Pieces = {
   of: RegionsResult;
@@ -292,7 +293,7 @@ export function RegionMap({
   // Space (over the map) = pan; in brush mode Enter applies, [ ] size the brush.
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (typing(e.target)) return;
+      if (isTypingTarget(e.target)) return;
       if (e.key === ' ' && overMap.current) {
         e.preventDefault();
         setSpace(true);

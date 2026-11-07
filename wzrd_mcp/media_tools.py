@@ -297,6 +297,8 @@ async def view_media(
             async with gpu:
                 return await _shader_look(ref, _moments(at, frames, _SHADER_SPAN), clip if ref.startswith("effect:") else None)
         local = await resolve_input_async(ref)
+        if Path(local).is_dir():  # a refusal, not a crash in the feedback inbox
+            raise ToolError(f"{ref} is a folder: pass its images or videos, up to {_MAX_ITEMS} per call")
         if Path(local).suffix.lower() in _VIDEO_EXTS:
             return await asyncio.to_thread(_video_look, local, at, frames)
         return await asyncio.to_thread(_image_look, local)

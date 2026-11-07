@@ -17,7 +17,7 @@
 // the LIVE leg plays the effect.
 
 import { generatorSlotCount } from './decks';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import {
   effectAgentGroupsRead,
@@ -50,7 +50,7 @@ export type LibraryDoc = {
 /** An agent's own picker section (`<effects>/agent_groups.json`, written only by the
  *  hub's `file_effects`). Read-only here: dragging a card into an operator group files
  *  it there, which takes it out of the agent's section. */
-export type AgentGroup = { name: string; effects: string[] };
+type AgentGroup = { name: string; effects: string[] };
 
 type LibState = {
   doc: LibraryDoc | null;
@@ -63,7 +63,7 @@ type LibState = {
 export const useEffectLibrary = create<LibState>(() => ({ doc: null, agentGroups: [], docFor: null, thumbs: {} }));
 
 /** Re-read the agents' groups: they change while the operator plays, so the picker polls. */
-export async function loadAgentGroups() {
+async function loadAgentGroups() {
   let groups: AgentGroup[] = [];
   try {
     const raw: any = await effectAgentGroupsRead();
@@ -460,4 +460,56 @@ export function useAutoThumbs() {
   const thumbs = useEffectLibrary((s) => s.thumbs);
   const docFor = useEffectLibrary((s) => s.docFor);
   useEffect(() => scheduleAutoThumbs(), [sceneJson, catalog, thumbs, docFor]);
+}
+
+// ---------- an agent's new shaders: a NEW dot on "+ Add effect" until the picker opens ----------
+
+const SEEN_NEW_KEY = 'wzrd.picker.seenNew';
+let seenNew: Set<string> | null = null;
+const readSeen = (): Set<string> => {
+  if (seenNew) return seenNew;
+  try {
+    seenNew = new Set(JSON.parse(localStorage.getItem(SEEN_NEW_KEY) ?? '[]'));
+  } catch {
+    seenNew = new Set();
+  }
+  return seenNew;
+};
+const seenListeners = new Set<() => void>();
+
+/** The picker's New section: user shaders no group lists, the operator's or an agent's. */
+function newEffects(catalog: Catalog, doc: LibraryDoc | null, agentGroups: AgentGroup[]): string[] {
+  const filed = new Set([...(doc?.groups ?? []).flatMap((g) => g.effects), ...agentGroups.flatMap((g) => g.effects)]);
+  return Object.keys(catalog).filter((n) => catalog[n].kind === 'user' && n !== 'videoClip' && !filed.has(n));
+}
+
+/** True while New holds a shader the picker hasn't been opened on since it arrived. */
+export function useUnseenNew(): boolean {
+  const catalog = useStore((s) => s.catalog);
+  const doc = useEffectLibrary((s) => s.doc);
+  const agentGroups = useEffectLibrary((s) => s.agentGroups);
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const fn = () => bump((n) => n + 1);
+    seenListeners.add(fn);
+    return () => void seenListeners.delete(fn);
+  }, []);
+  const seen = readSeen();
+  return newEffects(catalog, doc, agentGroups).some((n) => !seen.has(n));
+}
+
+/** The picker opened: everything in New now counts as seen. */
+export function markNewSeen() {
+  const { catalog } = useStore.getState();
+  const { doc, agentGroups } = useEffectLibrary.getState();
+  const seen = readSeen();
+  const fresh = newEffects(catalog, doc, agentGroups).filter((n) => !seen.has(n));
+  if (!fresh.length) return;
+  fresh.forEach((n) => seen.add(n));
+  try {
+    localStorage.setItem(SEEN_NEW_KEY, JSON.stringify([...seen]));
+  } catch {
+    /* storage blocked: seen for this session */
+  }
+  seenListeners.forEach((fn) => fn());
 }

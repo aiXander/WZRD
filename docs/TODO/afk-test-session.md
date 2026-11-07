@@ -1,6 +1,6 @@
 # AFK test session — every test that needs the screen, run in one sitting
 
-> Blocks written before 2026-11 say Prepare (now the **Design** room, route `design`) and Perform (now **Live**, route `live`). There is no `setDeck`: the room decides the leg.
+> Since 2026-11 there is one **Show** room (route `show`): the **aim** decides the leg. Older blocks say Design / Prepare (= aimed at a cue: ⌥-click or a tile's bottom strip; the stage shows PREVIEW) and Live / Perform (= aimed at the wall: a tile's top, or the side panel's ⇄). To set it from a script: `useStore.getState().setAim('cue' | 'wall')`. Looks are gone.
 
 > **Status: no blocks queued** (2026-10-12: B1–B7 all passed and are
 > retired; the perf pass was re-verified on screen at 18:10–18:35 —
@@ -81,10 +81,13 @@ point is one sitting.
 | B18 | ISF shader ports | ≈ 15 min | the 11 ported effects hold 60 fps on the real output and stay under the flash cap; `noiseResolve`'s kick ring stays partial on real decaying onsets |
 | B19 | `surfaceFluid` | ≈ 6 min | the kick-blown wall fluid holds 60 fps on the real output with real kicks, and stays under the flash cap |
 | B20 | Wall correction master | ≈ 6 min | the Masters panel's Wall fader fits the bank, moves the Design room's wall preview and the output window live, never touches the alignment patterns, and is back after a show switch |
-| B21 | TAKE sends the press | ≈ 5 min | a dial moved and a look cued while a bar-quantized TAKE waits stay on the draft and show on the Design preview at once; the wall gets what design showed at the press; a BLACKOUT pressed during the wait stays black after the landing |
+| B21 | TAKE sends the press | ≈ 5 min | a dial moved and a tile cued while a bar-quantized TAKE waits stay on the draft and show on PREVIEW at once; the wall gets what the draft held at the press; a BLACKOUT pressed during the wait stays black after the landing |
 | B22 | growth effects on the real output | ≈ 8 min | `growthBloom` / `growthReveal` probe green or yellow; 60 fps output recordings of Beat at 2/bar and Hit under a real kick read ≤ 2.5 flashes/s; live p95 ≈ 16.7–17.5 ms |
 | B23 | projector swapchain at 1 frame | ≈ 6 min | at the new 1-frame queue, `videoClip` and `kaleido` on 5 clip regions hold live interval p95 ≤ 17.5 ms with dropped frames no worse than the old 2-frame queue (`WZRD_FRAME_LATENCY=2`) |
 | B24 | agents deliver into decks while the operator fires | ≈ 5 min | `add_to_deck` arrivals (paths, a generator, a job id) appear as NEW tiles + a tab count within ~2 s while a clip plays on the wall, nothing switches or plays, the first click clears NEW; `file_effects` shows an `agent` picker section |
+| B26 | one Show room: a dry run + triage by keys | ≈ 15 min | a 10-minute mix of fires, cues and TAKEs never needs another room or a mis-fire; 8 agent arrivals triaged by ←/→/⏎/⌫ alone, eyes on the stage; a wall dial ridden never arms TAKE and survives a restart |
+| B27 | rows are layers: + New layer, two layers on one region, auto-pilot, an old show | ≈ 10 min | a new layer lands on the wall dark and lights on its first fire with no TAKE; two layers on one region fire at once and add up on the output; a Next auto-pilot row steps through 3 clips on the wall with no hitch and never plays the NEW one; a removed layer's row stays with its clips |
+| B28 | review sweep 2026-11-07: the fixes no browser seat could see | – | the FX stack shows a layer's real dial values and they don't snap back; 1–9 fire the row just aimed; held keys act once; the preview's `preview.present` spikes are gone with no tearing; Save-as keeps the UI live |
 | B25 | FX stack + per-stage bypass in the real shell | ≈ 5 min | clip → kaleido → lightTrails built from the stack; bypassing the middle card on the wall changes the wall within a frame with no hitch; removing it keeps the clip playing through lightTrails |
 
 ### B12 — Stylize footage effects: fps and flash on screen
@@ -213,8 +216,9 @@ Browser seat and unit tests covered the logic; three things were not seen in
 the real shell. **Duration:** ≈ 10 min.
 
 **Preconditions:** `projects/fixture-a` with HAP clips in `generated/` and a pack
-with at least one group of two or more regions (make one in Prepare's Groups
-section, or `identity.setGroups` over the engine WS). The hub is up and
+with at least one group of two or more regions (⇧-click regions on the Show
+stage → "Group N regions…", or `identity.setGroups` over the engine WS), and a layer
+on that group as one surface ("+ New layer", tick the group's preset). The hub is up and
 `TEXTUREFLOW_BACKEND` is set (a draft costs a few cents on Modal, $0 local).
 
 **Commands** (repo root, wrapped in `caffeinate -dims`):
@@ -223,20 +227,20 @@ section, or `identity.setGroups` over the engine WS). The hub is up and
     (cd wzrd-app && WZRD_OUTPUT=window WZRD_SCENE=../projects/fixture-a/scene.json pnpm tauri dev > ../$B/app.log 2>&1 &)
     until grep -q "hub: up" $B/app.log; do sleep 1; done; sleep 5
     source .claude/skills/afk-session/scripts/appenv.sh
-    sidebyside; room design
+    sidebyside; room show
     # 1. Pointer drags in the webview: dispatch pointerdown/move/up (from
     #    ui/media/pathDrag.ts) on a deck slot, then on another row's slot, then
     #    on a deck tab; read decks.json back after each.
-    js "..."     # drag slot -> group row; slot -> region row; INCOMING tile -> row; tab reorder
+    js "..."     # drag slot -> the group layer's row; slot -> another layer's row; tab reorder
     cat projects/fixture-a/decks.json > $B/decks-after-drags.json
-    # 2. Merged group clip: click a slot on the group row, wait 2 s.
+    # 2. Merged group clip: fire a slot on the group layer's row, wait 2 s.
     shot b10-group-preview     # native preview + output window, both
     # 3. Group draft: Studio Render panel, Made for = the group, one TextureFlow
     #    draft; open the result in the monitor over the group's box.
     room studio; shot b10-group-draft
 
-**Pass criteria:** all four drags change `decks.json` as expected (slot moves
-to the target row, the incoming clip is filed, tab order changes); the group
+**Pass criteria:** all three drags change `decks.json` as expected (slot moves
+to the target `layer:<id>` row, tab order changes); the group
 clip is one continuous image spanning every member region (not one copy per
 region) on both the preview and the output window, with no seam where regions
 meet; the draft, placed in the group's box, lines up with the surface (same
@@ -298,7 +302,7 @@ vertically, the fix is in `useFileDrop.ts`.
 
 **Why here:** every control was driven in a browser seat against a windowless engine, on rendered pixels. What that can't reach: the Tauri path of `param_override` with its `feed` argument, `last_payload('feeds')` from the shell's snapshot, and a fader drag staying smooth on the main thread with the output window up.
 
-**Preconditions:** the app rebuilt on the current tree (`touch wzrd-app/src-tauri/src/lib.rs`), a test show open whose regions include the ones the piece names, the Live room, Layers tab, output on (`WZRD_OUTPUT=window`).
+**Preconditions:** the app rebuilt on the current tree (`touch wzrd-app/src-tauri/src/lib.rs`), a test show open whose regions include the ones the piece names, the Show room aimed at the wall (fire a tile), the feed section under the deck rows, output on (`WZRD_OUTPUT=window`).
 
 **Commands** (repo root, wrapped in `caffeinate -dims`): add a reader to the draft and TAKE (`upsert_layer` with `{ "id": "feed_crowd", "select": { "all": true, "merge": true }, "effect": "videoClip", "params": { "image": { "feed": "crowd" } } }`), then over a raw WS on :9123 `feed.cue` a two-layer piece of still images on two regions and `feed.go {fade_s: 0, quantize: "now"}`. Through `POST /cmd/webview_eval` on the debug port, call `pinFeedLayer` from `/src/state/actions.ts` for one layer's `gain`, `@opacity` and `@mute`, and reload the webview once with the piece playing.
 
@@ -426,15 +430,15 @@ In the Design room, open the Masters tab (side panel), surface slider on the wal
 
 **Why here:** the engine half is pinned by `core::tests::a_take_sends_the_draft_as_it_was_at_the_press` and the UI half by a node harness; not reached: the real shell's timing (throttles, the bar wait, the output window, the native Design preview).
 
-**Preconditions:** a fixture project with two saved looks (`uv run python wzrd-app/scripts/fixture_projects.py`), a release build. Tempo slow enough to act inside a bar: set 60 BPM in the top bar first.
+**Preconditions:** a fixture project with two clips on one row (`uv run python wzrd-app/scripts/fixture_projects.py`), a release build. Tempo slow enough to act inside a bar: set 60 BPM in the top bar first.
 
 **Commands** (repo root, wrapped in `caffeinate -dims`):
 
     cd wzrd-app && WZRD_OUTPUT=window pnpm tauri dev
 
-In Design with BAR quantize: cue look 1, press TAKE, and within the bar drag a layer's dial far, screenshot the Design preview (still inside the bar), then click look 2's tile (cue, not GO). Screenshot the output window and the Design preview after the landing. Then TAKE again with BAR, and press B (BLACKOUT) inside the bar; screenshot the output after the landing.
+With BAR quantize: cue clip 1 (⌥-click), press TAKE, and within the bar drag its dial far, screenshot PREVIEW (still inside the bar), then cue clip 2 on another row. Screenshot the output window and PREVIEW after the landing. Then TAKE again with BAR, and press B (BLACKOUT) inside the bar; screenshot the output after the landing.
 
-**Pass criteria:** after the first landing the wall shows look 1 without the dial move; the look bank marks look 1 LIVE and look 2 CUED; dial moves during the wait show on the Design preview at once, and look 2 shows there as soon as it is cued, before the landing; TAKE is lit again. After the second: the output stays black.
+**Pass criteria:** after the first landing the wall shows clip 1 without the dial move; clip 1's tile is LIVE and clip 2's CUED; dial moves during the wait show on PREVIEW at once, and clip 2 shows there as soon as it is cued, before the landing; TAKE is lit again. After the second: the output stays black.
 
 **Results:** _(filled by the runner)_
 
@@ -487,7 +491,7 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 
 **Owner:** MCP agent shelves ([mcp-server.md](../reference/mcp-server.md) "Agent shelves") + deck UI ([operator-ui.md](../reference/operator-ui.md) "Clip decks"). **Duration:** ≈ 5 min.
 
-**Preconditions:** the app running a fixture show with HAP clips (`uv run python wzrd-app/scripts/fixture_projects.py`), WZRD_OUTPUT=window, the Live room on its Clips tab with one clip playing on the wall, at least one user generator and one user effect in `~/WZRD/effects`.
+**Preconditions:** the app running a fixture show with HAP clips (`uv run python wzrd-app/scripts/fixture_projects.py`), WZRD_OUTPUT=window, the Show room with one clip fired on the wall, at least one user generator and one user effect in `~/WZRD/effects`.
 
 **Commands** (from Claude Code, wzrd MCP), screenshot the deck panel ~3 s after each:
 1. `add_to_deck(items=["<fixture .mov A>", "effect:<generator id>"], topic="afk")` while the wall clip plays.
@@ -497,7 +501,7 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 5. `studio_selection()`: its `deck.this` names tile A.
 6. `file_effects(group="AFK test", effects=["<a user effect id>"])`, screenshot the picker, then `file_effects(…, remove=True)`. Delete the "agent_afk" tab and tile B by hand.
 
-**Pass criteria:** after 1–3, a new tab "agent_afk" at the end of the tabs and "Main" show the arrivals with an amber dot each and "· N" on the tab, after the existing slots (no column moved); the tab shown never changed and the wall clip kept playing untouched; the job's clip arrives when it finishes and `jobs` shows `filing.state: filed`. After 4, A's dot is gone and the tab count dropped by one. 5 names A. The picker shows an `agent`-marked "AFK test" section. No reload at any point.
+**Pass criteria:** after 1–3, a new tab "agent_afk" at the end of the tabs and "Main" show the arrivals with an amber dot each and "· N" on the tab, after the existing slots of the layer row lighting their region, else a DORMANT `clip_<region>` row (no column moved); the tab shown never changed and the wall clip kept playing untouched; the job's clip arrives when it finishes and `jobs` shows `filing.state: filed`. After 4, A's dot is gone and the tab count dropped by one. 5 names A. The picker shows an `agent`-marked "AFK test" section. No reload at any point.
 
 **Results:** _(filled by the runner)_
 
@@ -509,13 +513,82 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 
 **Preconditions:** the app running a fixture show with HAP clips (`uv run python wzrd-app/scripts/fixture_projects.py`), output window on (`WZRD_OUTPUT=window`), `kaleido` and `lightTrails` (a memory effect) in `~/WZRD/effects`. A fresh `pnpm tauri dev` after `touch wzrd-app/src-tauri/src/lib.rs` (the engine change is `render-core/`-only).
 
-**Commands** (repo root, wrapped in `caffeinate -dims`): in Design, click a region's row, play a clip on it, then in the side panel's Effects tab: **+ Add effect** → Kaleido, **+ Add effect** → Light Trails. TAKE. Switch to Live (the stack now shows the wall's layer). Click the kaleido card's **◉ on** (→ ○ off) and back, 4 times, recording the output window at 60 fps (`scripts/fx_gate.py` capture helpers) and watching `perf` (`uv run scripts/perf_gate.py --status` idle first). Then kaleido's ⋮ → **Remove**.
+**Commands** (repo root, wrapped in `caffeinate -dims`): cue a clip on a region's row (⌥-click), then in the side panel: **+ Add effect** → Kaleido, **+ Add effect** → Light Trails. TAKE. Fire the same tile's top (the stack now shows the wall's layer, badge ON THE WALL). Click the kaleido card's **◉ on** (→ ○ off) and back, 4 times, recording the output window at 60 fps (`scripts/fx_gate.py` capture helpers) and watching `perf` (`uv run scripts/perf_gate.py --status` idle first). Then kaleido's ⋮ → **Remove**.
 
-**Pass criteria:** the stack reads Source (the clip) · Kaleido · Light Trails (last: lights the wall); each bypass click changes the wall within ~1 frame, no frame over 16.7 ms work and no black frame in the capture; after Remove the clip still plays through Light Trails on the wall (its memory may restart), the stack shows Source · Light Trails, and the draft's stack matches after switching back to Design.
+**Pass criteria:** the stack reads Source (the clip) · Kaleido · Light Trails (last: lights the wall); each bypass click changes the wall within ~1 frame, no frame over 16.7 ms work and no black frame in the capture; after Remove the clip still plays through Light Trails on the wall (its memory may restart), the stack shows Source · Light Trails, and the draft's stack matches after ⇄ to the cue.
 
 **Results:** _(filled by the runner)_
 
 **After the run:** a pass → delete this block and its row; a fail → note the step and symptom in `docs/TODO/backlog.md` (operator UI) and tell Xander.
+
+### B26 — one Show room: a dry run with fires, cues and TAKEs, then triage by keys
+
+**Owner:** show-room redesign phase 3 ([show-room-redesign.md](show-room-redesign.md), D1–D3, D8, D11). **Duration:** ≈ 15 min.
+
+**Why here:** the aim, fire/cue, the stage following the aim, wall-dial saving and the triage keys were checked in a browser seat on a windowless engine (cue → TAKE → fire, a wall pin saved into the draft without arming TAKE, ←/→/⏎/⌫, ✦ generator cue, ⇧T). Not reached: the native stage flipping PREVIEW ↔ WALL in the real shell, the output window during a fire, focus and key handling in the Tauri webview, and whether one room invites mis-fires.
+
+**Preconditions:** the fixture show (`uv run python wzrd-app/scripts/fixture_projects.py`) plus 8 clips filed by an agent into a new deck (`add_to_deck` with `topic="afk"`, or `--add-clip` ×8 then "+ Deck"), output window on.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    touch wzrd-app/src-tauri/src/lib.rs && cd wzrd-app && WZRD_OUTPUT=window pnpm tauri dev
+
+1. Dry run, 10 min, never leaving Show: fire tiles (top), cue others (bottom strip / ⌥-click), TAKE (T) twice, CLEAR (⇧T) once, ride a wall dial on a fired layer, change a colour on the wall. Screen-record the app + output window at 60 fps.
+2. Triage: click the "agent_afk · 8" tab, ⌥-click its first tile, then only ←/→/⏎/⌫ to cue, fire 2, cut 3, and ⇧T at the end.
+3. Restart the app (project switcher → restart engine) and check the wall dial's value in the side panel.
+
+**Pass criteria:** the stage shows PREVIEW while a cue is aimed and WALL after a fire, with no blank frame; the side panel badge reads ON THE WALL / CUED to match; no fire happened that wasn't a click on a tile's top or ⏎; TAKE pulsed only while something was cued and stayed dark while riding the wall dial; after 2 the deck has 5 tiles, 2 fired clips play, and nothing is cued; after 3 the dial holds its ridden value. Note any mis-fire and what was clicked.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row; a fail → note the step and symptom in `docs/TODO/backlog.md` (operator UI) and in show-room-redesign.md §7 "Mis-fire", and tell Xander.
+
+### B27 — rows are layers: + New layer, two layers on one region, auto-pilot, an old show
+
+**Owner:** show-room redesign phase 4 ([show-room-redesign.md](show-room-redesign.md), D4, D5, D9). **Duration:** ≈ 10 min.
+
+**Why here:** every gate ran in a browser seat on a windowless engine (an old target-keyed `decks.json` mapped onto layer rows, a removed layer's dormant row, Next auto-pilot stepping a01 → a03 → a02 every 4 s loop with `asciiContour` kept and the NEW tile skipped, three layers on one region on the wall, the "+ New layer" popover making an auto group and landing on the wall dark, the stage's "lit by" menu, a generator on a plain row). Not reached: the native stage and the output window while auto-pilot swaps clips (clip fade, no blank frame), the row header's faders under a real pointer, and ⌘N in the Tauri webview.
+
+**Preconditions:** a fresh fixture show (`uv run python wzrd-app/scripts/fixture_projects.py`: its `decks.json` is the old target-keyed shape), output window on. Note `projects/fixture-a/decks.json` before opening it.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    touch wzrd-app/src-tauri/src/lib.rs && cd wzrd-app && WZRD_OUTPUT=window WZRD_SCENE=../projects/fixture-a/scene.json pnpm tauri dev
+
+1. Open Show. Check the rows: one per layer (Facade Silk, Tower Embers, …), then dimmed DORMANT rows `Clip Main Facade` / `Clip Left Tower` / `Clip Base Wall` holding the old clips, then Unassigned.
+2. ⌘N, untick one region, Create. Watch the output: nothing changes. Fire a clip from `Clip Main Facade` (its top), then drag `tf_a03` onto the new layer's row and fire it: both play on the output at once.
+3. On `Clip Main Facade`: + Add effect `asciiContour` (FX stack), put 3 clips on the row, set ⟳ next in its header. Screen-record the app + output at 60 fps for 20 s.
+4. Right-click the new layer's header → Delete layer, T (TAKE): its row stays, dimmed, with its clip.
+
+**Pass criteria:** 1 maps every old clip to a row (none lost; diff `decks.json` against the note); 2's new layer adds no light until the fire, and its fire needs no TAKE; both clips visible on the output; 3 steps clip every loop with the effect on, no blank or black frame at the swaps in the recording, and the aim/side panel never moves on its own; 4 leaves a DORMANT row with its clip, and firing that clip brings the layer back.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row; a fail → the step and symptom in `docs/TODO/backlog.md` (operator UI), and tell Xander.
+
+### B28 — review sweep 2026-11-07: the fixes no browser seat could see
+
+**Owner:** the 2026-11-07 review sweep (bugs fixed across `wzrd-app/src/`, `src-tauri/`, `render-core/`, recorded in operator-ui.md and render-engine.md). Nothing ran on screen: the dev server was down during the sweep.
+
+**Preconditions:** a fixture show (`uv run python wzrd-app/scripts/fixture_projects.py`), a layer with a non-default dial and one modulated dial (an `audio.onset` driver), output window on.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    touch wzrd-app/src-tauri/src/lib.rs && cd wzrd-app && WZRD_OUTPUT=window WZRD_SCENE=../projects/fixture-a/scene.json pnpm tauri dev
+
+1. Show: click the layer. The FX stack shows its real dial values, the modulated dial as a range with its mod chip, the row's modulation dot lit. Cue-drag a dial and release: no snap back. Drag a `step: 1` dial: whole numbers only. Move the picked effect up: its dials stay up.
+2. Click another row's header, press 3: slot 3 of *that* row fires.
+3. Hold B for 2 s, hold T, hold Tab: one act each. Open a popover, Esc: the aimed layer stays aimed.
+4. Read the `perf` channel for 60 s with the preview visible (Debug room): `preview.present` p95 / max, and the spike log. Restart with `WZRD_PREVIEW_VSYNC=1` and repeat. Look at the preview for tearing.
+5. Align: open Show setup over it, press arrows: the warp doesn't move.
+6. Save-as the show: the UI stays responsive during the copy, then the fork opens. Capture a thumbnail on an effect (picker right-click).
+7. Studio: grid tiles don't re-render on the 2 s poll (React profiler); restart the hub from the Hub lamp: job tiles and queue cards clear.
+
+**Pass criteria:** each step as stated; in 4, the default run's `preview.present` max is under 5 ms and no spike names it, while the VSYNC run may show the old ~30 ms spikes; no tearing; the wall's pacing shows no repeated frames.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row; a fail → the step and symptom in `docs/TODO/backlog.md`, and tell Xander. If 4 tears or judders, the preview present-mode change is the suspect (`gpu.rs::preview_present_mode`).
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

@@ -12,7 +12,7 @@ passing clips, the show checklist ticked. Work through the steps in order;
 each ends on a check you can see.
 
 The operator sets the show up and plays it. You prepare the content: you
-render and check clips, bind on the design deck only when asked, and taking
+render and check clips, bind on the design leg only when asked, and taking
 anything live is theirs.
 
 ## 1. The show
@@ -26,9 +26,8 @@ section, a pillar) with a short id they'll say out loud: `fabric_left`,
 
 Then, with the show open in the app, `show_info()`: canvas, regions (ids,
 labels, boxes), pinned assets. Every tool works on the show open in the app,
-and only the operator switches it. To work on another show, ask them to open
-it. Replies name it (`show`): **if the show changes under you, stop and tell the
-operator.** Regions the operator will name as a set ("the fabrics") get a
+and only the operator switches it: to work on another show, ask them to open
+it. Regions the operator will name as a set ("the fabrics") get a
 group: `set_groups` (skill `live-engine`).
 
 Check: one region per agreed surface, each with its id.
@@ -48,8 +47,7 @@ Load skill `textureflow` (settings, and the style recipe library).
    output size = the region box's own pixel size (`source_box` in
    `show_info`) and every
    other arg as the final should have it — a draft is the final's first
-   pass. If the tool has no `draft` arg yet (production not on it), use
-   `use_upscale=false, upscale_esrgan=false` instead. Modal renders 3 at a
+   pass. Modal renders 3 at a
    time (more queue); ≤ 6 jobs in flight; poll `jobs()`.
 3. `check_frames(<clip mp4>)` on every result, and `view_media`. A `flash`
    fail never goes on the wall — drop it. `haze` warns: re-render darker, or
@@ -57,8 +55,7 @@ Load skill `textureflow` (settings, and the style recipe library).
 4. Show the operator a contact sheet per region; finals for what they pick
    = **finishes, not re-renders**: `texture_flow(finish_from=<the draft's
    request_id>, wait=false)`, nothing else (or the operator clicks Upscale
-   on the draft in Studio). Drafts live 24 h. Without `draft`, finals are
-   re-renders without the two upscale args. Variety comes from more drafts
+   on the draft in Studio). Drafts live 24 h. Variety comes from more drafts
    (`seed`, `mapping_mode`, `motion_scale`). Aim for 3–5 passing clips per region.
 5. A new look the operator loves → `save_recipe(name, from_clip=<clip>,
    when_to_use=<mood, motion, which surfaces it reads on>)`, on their word.
@@ -103,7 +100,9 @@ output and name any tile that fails, so the operator cuts it.
   lists the decks with their NEW counts.
 - **"This one" / "more like this":** `studio_selection()` → `deck.this` (the
   tiles they picked, else the last one clicked), each with its `job`: its args in
-  `jobs(<job>)` are the starting point. What is on the wall right now:
+  `jobs(<job>)` are the starting point. To land the variations beside it (same
+  deck, same layer row): `add_to_deck(…, deck=<deck.deck>, row=<the tile's row>)`.
+  What is on the wall right now:
   `get_scene_context()`, "on the wall".
 - **Always through `add_to_deck`, never by editing `decks.json`:** a hand edit
   shows up, but without the NEW mark and with nothing guarding the operator's

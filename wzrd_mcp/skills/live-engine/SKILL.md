@@ -1,6 +1,6 @@
 ---
 name: live-engine
-description: "Changing what the realtime engine renders now: read the live scene, put clips and effects on regions, write WGSL, label/group regions. Use when the operator asks to change live visuals."
+description: "Changing what the realtime engine renders, on the design leg: read the scene, put clips and effects on regions, write WGSL, label/group regions. Use when the operator asks to change the visuals before doors, or to see something on the design now."
 metadata:
   kind: workflow
 ---
@@ -12,6 +12,9 @@ ids (from skill `region-animation`), and a scene of **layers** — selector →
 effect → params. You edit the **design leg**; the operator previews it and
 promotes design → live by hand. Promotion, masters, knob overrides and
 saving to disk (the ADOPT button) are the operator's; offer, never assume.
+Mid-set the design is their cue space (your layer changes their PREVIEW and rides
+their next TAKE): deliver into a deck instead (skill `run-sheet`, "During the
+show") unless they ask for a design edit.
 Needs the engine running locally (Tauri shell or headless render-core with
 `--ws-addr 127.0.0.1:9123`).
 
@@ -187,8 +190,8 @@ declares `"bounds": "canvas"` in the descriptor (calling `sample_mask` also
 makes it full-canvas, and slower).
 
 `upsert_effect` validates first (line-mapped errors, nothing written). The
-probe only runs when a design layer uses the effect, so add one first to
-see a verdict and thumbnail on each iteration.
+probe and its thumbnail run only when a design layer uses the effect; off the
+draft (always, mid-set), `view_media(["effect:<id>"], at=[…])` shows it move.
 
 A memory effect (one that defines `fn update(uv)`) is judged by a short film, not a
 frame: the reply adds frames at 1, 3 and 10 s of that layer's memory and one line
@@ -196,5 +199,5 @@ frame: the reply adds frames at 1, 3 and 10 s of that layer's memory and one lin
 close to 1, or update adds light faster than it fades. **dies** (all dark by 10 s):
 nothing passes into update, or decay is near 0. **blew up**: the memory hit its clamp (a
 factor above 1 in update) or update made NaN/Inf (division by zero, sqrt/log/pow of a
-negative). Fix and upsert again; the film needs a design layer using the effect, like the
-probe. How to write one: `load_skill("shader-craft", "references/state.md")`.
+negative). Fix and upsert again; off the draft, `view_media(["effect:<id>"])` gives the
+same diagnosis. How to write one: `load_skill("shader-craft", "references/state.md")`.

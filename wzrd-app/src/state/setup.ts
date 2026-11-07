@@ -11,7 +11,7 @@
 
 import { create } from 'zustand';
 import { runTool, type RectifyResult, type RegionsResult } from '../api/project';
-import { showName } from './hub';
+import { hubUp, showName, useHub } from './hub';
 import { settleCommits } from './sceneCommit';
 import { useStore } from './store';
 
@@ -365,10 +365,33 @@ async function restoreSetup(project: string, resumeStep = false) {
       }));
     }
   } catch (e) {
-    // An older hub without the tool, or an unreadable file: start fresh, still save.
     console.warn('setup state', e);
+    // The hub went away mid-read: the saved file is fine, just unread. Marking
+    // it ready would let the next edit save over it with this session's
+    // partial drafts, so read it again once the hub is back.
+    if (!hubUp()) {
+      useSetup.setState((s) => {
+        const { [project]: _, ...rest } = s.restored;
+        return { restored: rest };
+      });
+      retryWhenHubUp(project, resumeStep);
+      return;
+    }
+    // An older hub without the tool, or an unreadable file: start fresh, still save.
   }
   mark('ready');
+}
+
+const retrying = new Set<string>();
+function retryWhenHubUp(project: string, resumeStep: boolean) {
+  if (retrying.has(project)) return;
+  retrying.add(project);
+  const unsub = useHub.subscribe((h) => {
+    if (h.status?.state !== 'up') return;
+    unsub();
+    retrying.delete(project);
+    void restoreSetup(project, resumeStep);
+  });
 }
 
 function pathsIn(v: unknown, out: string[] = []): string[] {

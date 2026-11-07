@@ -863,7 +863,7 @@ async def _memory_film(name: str) -> list:
             effects=stills.effects_root(scene_dir, stills.effect_names([layer])), scale=_FILM_SCALE)
     except stills.StillFailed as exc:
         return [f"film: {exc}; no diagnosis."]
-    return _film_reply(report, layer)
+    return await asyncio.to_thread(_film_reply, report, layer)  # JPEG encodes: off the event loop
 
 
 # ---------------------------------------------------------------------------

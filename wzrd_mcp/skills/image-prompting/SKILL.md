@@ -46,8 +46,7 @@ operator once, then `save_surface_reading`. Use its names in every prompt.
   of it, brick and wood less, slate roofs and dark foliage very little, glass,
   sky and voids nothing. The body, face and main action sit on the palest
   material; thin extremities may cross darker areas, and a dark material can
-  still carry big, simple shapes, losing fine detail. A coloured material
-  returns mostly its own colour: red brick kills cold light. Judge by what lies behind
+  still carry big, simple shapes, losing fine detail. Judge by what lies behind
   the whole silhouette, not where the feet are: a character on a ledge can have
   its body in front of the dark roof above it. **Read the materials from the
   photos you already have**: `asset:surface_lit` shows what each material is,
@@ -67,8 +66,9 @@ operator once, then `save_surface_reading`. Use its names in every prompt.
   **The surface photo (`asset:surface`) is the only reference a surface keyframe needs.** Say the
   rest in plain words, by the real features ("along the arch's outer edge", "up the
   left pilaster"); don't pass conditioning maps (`map:edges_canny`, `map:depth_contours`…)
-  as extra references. They add nothing the photo doesn't show, the model traces them
-  loosely, and a second picture of the wall invites it to redraw the wall.
+  or `asset:surface_lit` as extra references. They add nothing the photo doesn't show,
+  the model traces them loosely, a second picture of the wall invites it to redraw the
+  wall, and the lit photo leaks daylight into the result.
   **A keyframe hides a misplacement:** the model paints the subject
   equally bright on any material and background subtraction keeps it that way,
   so a character on a slate roof looks perfect until it is on the wall.
@@ -123,9 +123,6 @@ air crosses the roof or sky, where nothing returns it.
 
 Aim the pool as you aim the subject: place the source so its light lands on pale
 material, since the pool obeys the same multiply as the subject.
-
-Pass only the dark surface. Adding `asset:surface_lit` as a second reference
-read depth no better and leaked daylight into the result in tests.
 
 Subtraction's `mode` changes this light: `mask` (default) is brighter and paler
 near the source, with stronger relief; `additive` is dimmer and keeps the light's
@@ -193,5 +190,5 @@ background, no artistic effects."
 ## Settings
 
 `resolution="1K"` for exploration, `"2K"` for finals or small detail.
-`aspect_ratio` = the locked one (or `"auto"` to inherit image_1's).
+Leave `aspect_ratio` at its default: with the surface as image_1 it keeps the canvas (a region's `shape`: its box).
 `thinking_level="minimal"` is fine for masks and simple edits.

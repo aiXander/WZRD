@@ -21,7 +21,9 @@ import {
   updateClipSettings,
   useDecks,
   type Slot,
+  rowRef,
 } from '../state/decks';
+import { targetOfSelect } from '../state/scene';
 import { canMoreLike, moreEstimate, moreLikeThis } from '../state/moreLike';
 import { useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
@@ -95,7 +97,14 @@ function MoreLikeThisHere({ id, row }: { id: string | null; row: string }) {
   const [cost, setCost] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (id) libraryRecord(id).then(setRec, () => setRec(null));
+    // Another clip's record never answers for this one, however late it lands.
+    let live = true;
+    setRec(null);
+    setCost(null);
+    if (id) libraryRecord(id).then((r) => live && setRec(r), () => live && setRec(null));
+    return () => {
+      live = false;
+    };
   }, [id]);
   if (!rec || !canMoreLike(rec)) return null;
   const toast = useStore.getState().toast;
@@ -196,7 +205,8 @@ export function ClipSettingsPanel({
       .filter(Boolean)
       .join(' ');
   // A render made for this very target keeps its render frame; the rest fill.
-  const defaults: ClipSettings = info?.region && info.region === row ? {} : DROP_DEFAULTS;
+  // A render made for the target its row lights plays at the engine's defaults.
+  const defaults: ClipSettings = info?.region && info.region === targetOfSelect(rowRef(row)?.select) ? {} : DROP_DEFAULTS;
 
   return (
     <Popover anchor={anchor} onClose={onClose} width={320}>
@@ -334,7 +344,8 @@ export function ClipSettingsPanel({
             to={tOut}
             min={0}
             max={1}
-            title="In and out points. Drag an end, or the middle to slide both."
+            title="In and out points. Drag an end, or the middle to slide both. Double-click: the whole clip."
+            onReset={() => set({ in: 0, out: 1 })}
             onChange={(a, b) => {
               const lo = Math.max(0, Math.min(a, b));
               const hi = Math.min(1, Math.max(a, b));
@@ -431,7 +442,7 @@ export function ClipSettingsPanel({
             Remove
           </Btn>
         </div>
-        {row === UNASSIGNED && <div className="text-[10px] text-fg4">Drag it onto a region or group row to play it.</div>}
+        {row === UNASSIGNED && <div className="text-[10px] text-fg4">Drag it onto a layer’s row to play it.</div>}
       </div>
     </Popover>
   );

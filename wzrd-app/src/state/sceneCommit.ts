@@ -16,9 +16,10 @@
 //     write.
 //   - Every commit is recorded for undo (`history.ts`), so a new path that
 //     changes the draft without coming through here isn't undoable.
-//   - **In the Live room a mutation plays on the wall at once** (no TAKE):
-//     the same mutator runs on the live scene (`live.load`, latest wins, one in
-//     flight) and on the draft, so a later TAKE from Design doesn't undo it.
+//   - **Aimed at the wall, a mutation plays there at once** (no TAKE; the aim,
+//     `store.aim`, show-room D3): the same mutator runs on the live scene
+//     (`live.load`, latest wins, one in flight) and on the draft, so a later
+//     TAKE doesn't undo it.
 //     A shader the engine hasn't tested yet is refused on the wall
 //     (`needs_probe`): the draft's probe clears it, then the wall retries.
 //     `commitDraftMutation` is the draft-only form, for edits whose wall half
@@ -30,7 +31,7 @@
 
 import { liveLoad, sceneGetState, sceneLoad, writeSceneFile } from '../api/ipc';
 import { parseScene } from './scene';
-import { useStore } from './store';
+import { legOf, useStore } from './store';
 
 let pushTimer: number | null = null;
 /** history.ts records every commit for undo (registered from there, so this
@@ -57,15 +58,26 @@ function stageDraft(text: string) {
 
 /** Push `text` to the engine; persisted once accepted. A rejection shows on the
  *  Reload pill at once (the engine's sticky hot_reload FAIL follows, this beats
- *  the fan-out) and leaves the disk file untouched. */
+ *  the fan-out) and leaves the disk file untouched.
+ *
+ *  A push the engine dropped for a newer one (a dial turned while the first one's
+ *  shader probes, a CLEAR) isn't a failure: the newer push carries this edit and
+ *  reports + persists for it. This one resolves once that one has answered, so a
+ *  caller sequencing after its apply (undo, a wall edit's probe) still does. */
 async function pushDraft(text: string): Promise<void> {
   const push = sceneLoad(text);
   inflight = push;
   try {
     await push;
   } catch (e) {
-    useStore.getState().setHotReload({ target: 'scene', ok: false, elapsed_ms: 0, message: String(e) });
-    throw e;
+    if (!String(e).includes('superseded')) {
+      useStore.getState().setHotReload({ target: 'scene', ok: false, elapsed_ms: 0, message: String(e) });
+      throw e;
+    }
+    for (let newer: Promise<unknown> | null = inflight; newer && newer !== push; newer = inflight === newer ? null : inflight) {
+      await newer.catch(() => {});
+    }
+    return;
   } finally {
     if (inflight === push) inflight = null;
   }
@@ -157,12 +169,18 @@ export async function settleCommits(): Promise<void> {
   flushFrameQueue();
   const hadPush = pushTimer != null;
   const hadPersist = persistTimer != null;
+  // A push still waiting on the engine (its probe can take a second) is persisted
+  // here too: its own persist would come after the re-root and be dropped.
+  const flight = inflight;
   dropPendingTimers();
   const text = pending;
   pending = null;
-  if (text == null || (!hadPush && !hadPersist)) return;
+  // A wall edit still going out lands on this show's wall, not the next one's.
+  await wallRun?.catch(() => {});
+  if (text == null || (!hadPush && !hadPersist && !flight)) return;
   try {
     if (hadPush) await sceneLoad(text);
+    else if (flight) await flight;
     await writeSceneFile(text);
     if (useStore.getState().sceneJson === text) useStore.getState().setSceneDirty(false);
   } catch (e) {
@@ -174,6 +192,7 @@ export async function settleCommits(): Promise<void> {
 export function dropPendingCommits() {
   dropPendingTimers();
   pending = null;
+  wallQueued = null;
 }
 
 function dropPendingTimers() {
@@ -186,7 +205,8 @@ function dropPendingTimers() {
   frameQueue = [];
 }
 
-/** Parse → clone → mutate → stringify; null when the scene doesn't parse. */
+/** Parse → mutate → stringify; null when the scene doesn't parse. (`parseScene`
+ *  hands back a fresh object, so the mutator may edit it in place.) */
 function mutatedScene(mutator: (scene: any) => any, json?: string): string | null {
   flushFrameQueue();
   const scene: any = parseScene(json ?? useStore.getState().sceneJson);
@@ -194,14 +214,13 @@ function mutatedScene(mutator: (scene: any) => any, json?: string): string | nul
     console.warn('scene.json does not parse — mutation skipped');
     return null;
   }
-  const next = mutator(structuredClone(scene)) ?? scene;
-  return JSON.stringify(next, null, 2);
+  return JSON.stringify(mutator(scene) ?? scene, null, 2);
 }
 
-/** The Live room on a two-leg engine: scene edits go to the wall. */
+/** Aimed at the wall on a two-leg engine: scene edits go to the wall. */
 export function editsTheWall(): boolean {
   const st = useStore.getState();
-  return st.route === 'live' && !!st.deck?.two_leg;
+  return legOf(st) === 'live' && !!st.deck?.two_leg;
 }
 
 export function commitSceneMutation(mutator: (scene: any) => any) {
@@ -220,6 +239,10 @@ export function commitSceneMutationNow(mutator: (scene: any) => any) {
 // ---------- a drag: at most one write per frame ----------
 
 let frameQueue: ((scene: any) => any)[] = [];
+/** The leg the queued moves were made on (true = the wall): fixed at the move, so a
+ *  FIRE / CUE that moves the aim before the next frame can't carry a cue's dial
+ *  onto the wall (or a wall dial into the draft alone). */
+let frameOnWall = false;
 let frameGate: number | null = null;
 
 /** `commitSceneMutation` for a value a drag moves on every pointer event (a dial).
@@ -228,6 +251,9 @@ let frameGate: number | null = null;
  *  step. The frame's further moves fold into one write at the next frame. */
 export function commitSceneMutationPerFrame(mutator: (scene: any) => any) {
   if (frameGate != null) {
+    const wall = editsTheWall();
+    if (frameQueue.length && wall !== frameOnWall) flushFrameQueue();
+    frameOnWall = wall;
     frameQueue.push(mutator);
     return;
   }
@@ -248,7 +274,17 @@ function flushFrameQueue() {
   if (!frameQueue.length) return;
   const queued = frameQueue;
   frameQueue = [];
-  commitSceneMutation((scene) => queued.reduce((s, m) => m(s) ?? s, scene));
+  const fold = (scene: any) => queued.reduce((s, m) => m(s) ?? s, scene);
+  if (frameOnWall && useStore.getState().deck?.two_leg) commitToWall(fold, false);
+  else commitDraftMutation(fold);
+}
+
+/** A scene edit on one leg whatever the aim (row auto-pilot, which plays where the row
+ *  plays and never moves the operator's hands): the wall (mirrored onto the draft, as
+ *  any wall edit), or the draft alone. */
+export function commitOnLeg(mutator: (scene: any) => any, leg: 'design' | 'live') {
+  if (leg === 'live' && useStore.getState().deck?.two_leg) return commitToWall(mutator, false);
+  commitDraftMutation(mutator);
 }
 
 /** A draft-only scene edit, whatever the room. */
@@ -257,7 +293,7 @@ export function commitDraftMutation(mutator: (scene: any) => any) {
   if (text != null) commitSceneText(text);
 }
 
-/** Live room: the draft first, then the wall, so a caller reading what its
+/** Aimed at the wall: the draft first, then the wall, so a caller reading what its
  *  mutator returned (the layer it played) gets the wall's answer. */
 function commitToWall(mutator: (scene: any) => any, now: boolean) {
   flushFrameQueue();
@@ -273,12 +309,14 @@ function commitToWall(mutator: (scene: any) => any, now: boolean) {
   if (wall == null) return;
   st.setLiveSceneJson(wall);
   wallQueued = wall;
-  if (!wallBusy) void drainWall();
+  if (!wallBusy) wallRun = drainWall();
 }
 
 let wallQueued: string | null = null;
 let wallBusy = false;
-/** The newest immediate draft push from the Live room (its probe may be running). */
+/** The running drain, for `settleCommits` to wait on. */
+let wallRun: Promise<void> | null = null;
+/** The newest immediate draft push of a wall edit (its probe may be running). */
 let draftApply: Promise<void> | null = null;
 
 /** One `live.load` in flight, the newest edit next: a drag collapses into

@@ -1,15 +1,13 @@
 // Masters — the operator's final stage, invisible to the AI. Written to both
 // legs at once (actions.setMaster) so a TAKE never makes them jump, which is
-// why this panel has no leg colour: it's always "the room".
-//
-// Next to it: what the room hears. Band meters, onset lamps (kick / snare /
-// hats), and the AUDIO master that scales how hard the surface listens.
+// why this panel has no leg colour: it's always "the room". A fixed bank at the
+// top of the Show room's side column (show-room D7), folding to a title bar.
+// Blackout / flash / freeze have no buttons, only their keys (B, hold F, Z).
 
-import { flash, setClipFade, setClipFadeMode, setMaster, setWallCorrection, toggleBlackout, toggleFreeze } from '../state/actions';
+import { setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';
 import { useStore, type Masters } from '../state/store';
 import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
 import { MasterFader } from '../ui/MasterFader';
-import { Btn, Kbd } from '../ui/primitives';
 
 type Def = {
   key: keyof Masters;
@@ -74,10 +72,8 @@ export function MastersPanel() {
   const clipFade = useStore((s) => s.masters?.clipFade ?? 0.5);
   const clipFadeMode = useStore((s) => s.masters?.clipFadeMode ?? 0);
   const wallCorrection = useStore((s) => s.masters?.wallCorrection ?? 0);
-  const dark = (m?.brightness ?? 1) < 0.001;
-  const frozen = (m?.speed ?? 1) < 0.0001;
   return (
-    <div className="flex flex-col h-full min-h-0 p-3 gap-2.5">
+    <div className="flex flex-col h-full min-h-0 p-2 gap-2">
       <div className="flex-1 min-h-[120px] grid grid-cols-6 gap-2">
         {MASTERS.map((d) => (
           <MasterFader
@@ -123,33 +119,6 @@ export function MastersPanel() {
           title="Wall correction: 0 = the projector's full brightness everywhere; up = the wall's own colours corrected (pale stone dimmed, dark and red patches boosted toward neutral), at the cost of brightness. Never on test patterns or the overlay. Saved with the show. Double-click: 0%."
           onChange={setWallCorrection}
         />
-      </div>
-      <div className="grid grid-cols-3 gap-1.5">
-        <Btn
-          tone="danger"
-          active={dark}
-          onClick={() => toggleBlackout()}
-          title="Kill the light (master to 0) — press again to restore. (B)"
-        >
-          {dark ? 'RESTORE' : 'BLACK'} <Kbd>B</Kbd>
-        </Btn>
-        <button
-          onPointerDown={() => flash(true)}
-          onPointerUp={() => flash(false)}
-          onPointerLeave={() => flash(false)}
-          title="Hold for a burst — master to 200% while pressed (hold F)"
-          className="h-7 rounded-md border border-line bg-panel2 text-xs font-medium text-fg2 hover:border-fg3 hover:text-fg active:bg-white active:text-black active:border-white inline-flex items-center justify-center gap-1.5"
-        >
-          FLASH <Kbd>F</Kbd>
-        </button>
-        <Btn
-          tone="design"
-          active={frozen}
-          onClick={() => toggleFreeze()}
-          title="Freeze every animation (speed 0) — press again to thaw. (Z)"
-        >
-          FREEZE <Kbd>Z</Kbd>
-        </Btn>
       </div>
     </div>
   );

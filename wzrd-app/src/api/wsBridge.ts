@@ -89,14 +89,11 @@ const SHELL_COMMANDS = new Set([
   'read_effect',
   'effect_thumbs',
   'effect_library_read',
+  'effect_agent_groups_read',
   'effect_library_write',
   'read_scene_file',
   'write_scene_file',
   'read_mask_png',
-  'looks_list',
-  'look_read',
-  'look_write',
-  'look_delete',
   'audio_server_status',
   'audio_server_start',
   'audio_server_link',
@@ -117,6 +114,11 @@ const SHELL_COMMANDS = new Set([
   'deck_slots',
   'library_incoming',
   'relink_missing',
+  'output_state',
+  'output_displays',
+  'output_set',
+  'output_options',
+  'output_identify',
 ]);
 
 let ws: WebSocket | null = null;
@@ -143,6 +145,23 @@ function resubscribe() {
 
 function emit(event: string, payload: unknown) {
   listeners.get(event)?.forEach((h) => h(payload));
+}
+
+/** Telemetry reaches the page in batches, as from the shell (`engine:telemetry`, at
+ *  most one per ~33 ms, a streaming channel keeping only its newest frame), so the
+ *  browser seat writes the store as often as the app does, not once per event. */
+const BATCH_MS = 33;
+let batch: { channel: string; payload: unknown }[] = [];
+let batchTimer: number | null = null;
+function queueTelemetry(channel: string, payload: unknown) {
+  if (STREAMING.has(channel)) batch = batch.filter((f) => f.channel !== channel);
+  batch.push({ channel, payload });
+  batchTimer ??= window.setTimeout(() => {
+    batchTimer = null;
+    const frames = batch;
+    batch = [];
+    emit('engine:telemetry', frames);
+  }, BATCH_MS);
 }
 
 function send(method: string, params: Record<string, unknown>): Promise<any> {
@@ -181,7 +200,7 @@ function ensureOpen(): Promise<void> {
       if (msg.method === 'telemetry.event') {
         const { channel, payload } = msg.params;
         sticky.set(channel, payload);
-        emit('engine:telemetry', [{ channel, payload }]);
+        queueTelemetry(channel, payload);
         return;
       }
       const p = pending.get(msg.id);

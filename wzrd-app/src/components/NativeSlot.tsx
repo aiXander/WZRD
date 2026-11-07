@@ -103,6 +103,8 @@ export function NativeSlot({
       window.removeEventListener('scroll', onMove, true);
       window.removeEventListener(LAYOUT_EVENT, onMove);
       window.removeEventListener('focus', onForce);
+      // No id on purpose: there is one native view, and hiding it as `main`
+      // also takes it out of file mode, which drops the Studio monitor's decode.
       previewSetSlot({ x: 0, y: 0, width: 0, height: 0, visible: false }).catch(() => {});
     };
   }, [native, id]);

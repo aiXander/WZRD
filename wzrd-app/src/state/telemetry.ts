@@ -11,6 +11,7 @@ import { hydrateOverrides } from './actions';
 import { ingestAlignment } from './alignment';
 import { loadCatalog } from './effectLibrary';
 import { recordSceneChange } from './history';
+import { changedLayerIds } from './scene';
 import { refreshLiveScene } from './sceneCommit';
 import { LOG_CAP, HOT_CAP, useStore, type HotReload, type LogLine, type Store } from './store';
 
@@ -99,6 +100,10 @@ function resyncChange(entry: ChangeEntry) {
       .then((r) => {
         const now = useStore.getState();
         recordSceneChange(now.sceneJson, r.json, entry.actor === 'agent' ? 'agent' : 'disk');
+        if (entry.actor === 'agent') {
+          const touched = changedLayerIds(now.sceneJson, r.json).filter((id) => !now.agentCues.includes(id));
+          if (touched.length) now.setAgentCues([...now.agentCues, ...touched]);
+        }
         now.setSceneJson(r.json);
       })
       .catch((e) => console.warn('changes re-sync scene:', e));

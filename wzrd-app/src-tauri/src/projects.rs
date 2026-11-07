@@ -290,7 +290,8 @@ pub fn project_delete(
     Ok(())
 }
 
-#[tauri::command]
+/// Async: a directory walk + settings reads, off the main thread.
+#[tauri::command(async)]
 pub fn projects_list(app: AppHandle, state: State<AppState>) -> Value {
     let root = projects_root(&app);
     let canon_root = root.canonicalize().unwrap_or_else(|_| root.clone());

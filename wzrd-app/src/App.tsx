@@ -1,14 +1,14 @@
 // Application root.
 //   - Wires the engine (telemetry → store; status → store).
 //   - Hydrates pack, both legs' scenes, override tables, effect catalog and
-//     looks on first mount, and from scratch whenever the engine comes back
+//     on first mount, and from scratch whenever the engine comes back
 //     (crash restart, project switch — A1 re-roots the engine in-process).
 //   - Renders the top bar + the active room, the keyboard map, toasts.
 //
 // Nothing modal mid-set: errors surface inline or as a toast.
 
 import { useEffect } from 'react';
-import { useStore } from './state/store';
+import { legOf, useStore } from './state/store';
 import { loadCatalog } from './state/effectLibrary';
 import {
   engineStatus,
@@ -25,16 +25,15 @@ import {
   sceneGetState,
 } from './api/ipc';
 import { setHistoryBaseline } from './state/history';
-import { hydrateOverrides, loadLooks, resetActionState, syncPreviewSource } from './state/actions';
+import { hydrateOverrides, resetActionState, syncPreviewSource } from './state/actions';
 import { dropPendingCommits, refreshLiveScene } from './state/sceneCommit';
 import { ingestTelemetry } from './state/telemetry';
-import { useAutopilot } from './state/autopilot';
 import { useDecksLoader, usePlayedSignals } from './state/decks';
+import { useRowAutopilot } from './state/rowAutopilot';
 import { useHubWire } from './state/hub';
 import { ensureMasks } from './state/masks';
 import { loadLayout } from './ui/layoutStore';
 import { useShortcuts } from './state/shortcuts';
-import { useAutopilotDriver } from './state/autopilot';
 import { HelpOverlay, Toasts, TopBar } from './components/TopBar';
 import { AppContextMenu } from './ui/AppContextMenu';
 import { EngineDownBanner } from './components/ProjectMenu';
@@ -70,7 +69,6 @@ async function hydrate() {
   // nothing of a previous project (or a crashed engine) leaks in.
   dropPendingCommits();
   resetActionState();
-  const prev = useStore.getState().project;
   useStore.getState().resetProject();
   const st = useStore.getState();
   try {
@@ -78,7 +76,6 @@ async function hydrate() {
     st.setProject(p);
     // Panel layout is per project (ui_layout.json); no-op for the same one.
     loadLayout(p.scene_path);
-    if (prev && prev.scene_path !== p.scene_path) useAutopilot.getState().setOn(false);
   } catch (e) {
     console.warn('project_current:', e);
   }
@@ -117,7 +114,6 @@ async function hydrate() {
     console.warn('list_effects:', e);
   }
   loadCatalog();
-  loadLooks();
   await replaySticky();
   hydrateOverrides('design');
   hydrateOverrides('live');
@@ -156,33 +152,26 @@ function lockLegs() {
 
 export default function App() {
   const route = useStore((s) => s.route);
+  const leg = useStore(legOf);
   const previewSource = useStore((s) => s.deck?.preview_source);
   const pack = useStore((s) => s.pack);
   useShortcuts();
-  useAutopilotDriver();
   useDecksLoader();
   usePlayedSignals();
+  useRowAutopilot();
   useHubWire();
 
-  // The whole room re-tints with what it touches (index.css `--deck`): the wall
-  // in Live and Align (warp + test patterns land on it), else the draft's cyan.
+  // The accent (index.css `--deck`) follows where your hands are: the wall's red
+  // when aimed at it and in Align (warp + test patterns land on it), else the cue's cyan.
   useEffect(() => {
-    document.documentElement.dataset.deck = route === 'live' || route === 'align' ? 'live' : 'design';
-  }, [route]);
+    document.documentElement.dataset.deck = leg === 'live' || route === 'align' ? 'live' : 'design';
+  }, [route, leg]);
 
-  // The room decides the leg. Other rooms leave it where it was (nothing there
-  // shows it, so it costs nothing), which lets Debug's drivers and frame stats
-  // report the leg of the show room you came from.
+  // The aim decides the leg the drivers / frame stats channels report. Other rooms
+  // leave it where it was, so Debug reports the leg you came from.
   useEffect(() => {
-    if ((route === 'design' || route === 'live') && previewSource && previewSource !== route) void syncPreviewSource(route);
-  }, [route, previewSource]);
-
-  // Auto-pilot loads each look into the draft: it would overwrite your edits.
-  useEffect(() => {
-    if (route !== 'design' || !useAutopilot.getState().on) return;
-    useAutopilot.getState().setOn(false);
-    useStore.getState().toast('Auto-pilot paused: it would overwrite this draft. The wall holds its look; resume it in Live.', 'info');
-  }, [route]);
+    if (route === 'show' && previewSource && previewSource !== leg) void syncPreviewSource(leg);
+  }, [route, leg, previewSource]);
 
   useEffect(() => {
     ensureMasks(pack);
@@ -219,7 +208,7 @@ export default function App() {
       <EngineDownBanner />
       <main className="flex-1 min-h-0 overflow-hidden">
         {route === 'studio' && <Studio />}
-        {(route === 'design' || route === 'live') && <Show room={route} />}
+        {route === 'show' && <Show />}
         {route === 'align' && <Align />}
         {route === 'debug' && <DebugRoute />}
       </main>

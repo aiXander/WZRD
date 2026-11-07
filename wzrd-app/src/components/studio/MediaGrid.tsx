@@ -39,16 +39,8 @@ import { RecentlyDeleted } from '../../ui/media/RecentlyDeleted';
 import { copyPaths } from '../../ui/media/copyPath';
 import { startPathDrag } from '../../ui/media/pathDrag';
 import { sameDir } from '../../ui/media/types';
+import { GRID_ID } from './gridColumns';
 
-const GRID_ID = 'studio-grid';
-
-/** Columns the grid lays out right now (arrow ↑↓ step). */
-export function gridColumns(): number {
-  const el = document.getElementById(GRID_ID);
-  if (!el) return 1;
-  const cols = getComputedStyle(el).gridTemplateColumns.split(' ').filter(Boolean).length;
-  return Math.max(1, cols);
-}
 
 export function MediaGrid() {
   const dir = useStudio((s) => s.dir);

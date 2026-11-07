@@ -236,9 +236,8 @@ export function regionsOf(layer: Layer | undefined | null, pack: PackInfo | null
 
 // ---------- naming a layer ----------
 //
-// One description, used by the Clips rows, the Layers tab and the inspector, so
-// the same layer never reads two ways. A layer is named by where it lights. Its
-// id is only a key: `clip_region_1` may well be running Glyphs with no clip.
+// Where a layer lights, in words: the row headers' "lights: …", the stage's "lit by"
+// and TAKE's hover all read it, so a layer never reads two ways.
 
 /** What a layer is aimed at: "Facade", "Main", "Everything". */
 export function layerTitle(layer: Layer, pack: PackInfo | null): string {
@@ -260,13 +259,7 @@ export function layerHow(layer: Layer): string | null {
 
 /** An `image` param with something bound: a clip, or a feed (`{ feed }`, which stands
  *  alone: the engine refuses any other key beside it). */
-export const imageIsBound = (image: any): boolean => !!image?.clip || !!image?.feed;
-
-/** An effect that needs a clip and has none samples transparent, without an error. */
-export function layerIsDark(layer: Layer, catalog: Record<string, { inputs: EffectInput[] }>): boolean {
-  if (layer.stages?.length) return false;
-  return inputsFor(layer.effect, catalog).some((i) => i.type === 'image' && i.default == null && !imageIsBound(layer.params?.[i.name]));
-}
+const imageIsBound = (image: any): boolean => !!image?.clip || !!image?.feed;
 
 /** The feed a layer shows: its own `image`, or the one its chain starts from. */
 export function layerFeed(layer: Layer): string | null {
@@ -291,35 +284,11 @@ export function findLayerOrStage(scene: Scene | null | undefined, id: string): L
   return null;
 }
 
-/** What a layer shows: its feed, or the clip it plays, as a file name without its extension. */
-export function layerClipName(layer: Layer): string | null {
-  const feed = layerFeed(layer);
-  if (feed != null) return `feed ${feed}`;
-  const source = layer.stages?.at(-1)?.effect;
-  if (typeof source === 'string') return prettify(source);
-  const clip = layer.params?.image?.clip;
-  return typeof clip === 'string' ? clip.split('/').pop()!.replace(/\.[^.]+$/, '') : null;
-}
-
 /** The deck row a layer belongs to, or null when it has none (`all`, or a target
  *  the pack no longer has). */
 export function rowOfLayer(layer: Layer, pack: PackInfo | null): string | null {
   const row = rowOfSelect(layer.select);
   return row != null && targetExists(pack, row) ? row : null;
-}
-
-/** Layers in the order of the Clips rows: groups, then regions, then those with
- *  no row. Display order only: light adds up, so the scene's order changes nothing. */
-export function layersInRowOrder<T extends Layer>(layers: T[], pack: PackInfo | null): T[] {
-  const rows = [...(pack?.groups ?? []).map((g) => groupTarget(g.id)), ...(pack?.regions ?? []).map((r) => r.id)];
-  const rank = (b: T) => {
-    const row = rowOfLayer(b, pack);
-    return row == null ? rows.length : rows.indexOf(row);
-  };
-  return layers
-    .map((b, i) => ({ b, i, r: rank(b) }))
-    .sort((x, y) => x.r - y.r || x.i - y.i)
-    .map((x) => x.b);
 }
 
 export function isDriver(v: any): v is { driver: string; [k: string]: any } {
@@ -335,8 +304,12 @@ export function layerHue(layer: Layer, pack: PackInfo | null, index: number): nu
   return (index * 67 + 20) % 360;
 }
 
-export function uniqueId(base: string, taken: Set<string>): string {
-  const clean = base.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'layer';
-  if (!taken.has(clean)) return clean;
-  for (let i = 2; ; i++) if (!taken.has(`${clean}_${i}`)) return `${clean}_${i}`;
+export { freeId as uniqueId } from './deckRows';
+
+/** Top-level layers that differ between two scene texts (added, changed or gone). */
+export function changedLayerIds(before: string, after: string): string[] {
+  const byId = (json: string) => new Map((parseScene(json)?.layers ?? []).map((b) => [b.id, JSON.stringify(b)]));
+  const a = byId(before);
+  const b = byId(after);
+  return [...new Set([...a.keys(), ...b.keys()])].filter((id) => a.get(id) !== b.get(id));
 }

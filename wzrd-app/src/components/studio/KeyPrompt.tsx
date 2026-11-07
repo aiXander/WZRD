@@ -28,18 +28,24 @@ export function KeyPrompt({ kind, onClose }: { kind: PromptKind; onClose: () => 
 
   const folders = useMoveTargets(kind === 'move');
   const last = text.split(',').pop()!.trim().toLowerCase();
+  // A typed absolute path is the first choice, so Enter moves there rather
+  // than into a loaded folder whose path merely contains it (a subfolder).
+  const typed = kind === 'move' && text.startsWith('/') ? text.trim().replace(/(.)\/+$/, '$1') : null;
   const suggestions =
     kind === 'tag'
       ? allTags.filter((t) => last && t.toLowerCase().startsWith(last) && !items[0]?.tags.includes(t)).slice(0, 6)
       : kind === 'move'
-      ? folders.filter((f) => f.toLowerCase().includes(text.toLowerCase())).slice(0, 10)
+      ? [
+          ...(typed ? [typed] : []),
+          ...folders.filter((f) => f !== typed && f.toLowerCase().includes(text.toLowerCase())),
+        ].slice(0, 10)
       : [];
 
   const apply = () => {
     if (kind === 'tag') addTags(items, text.split(','));
     else if (kind === 'note') setNotes(items, text);
     else {
-      const dest = suggestions[pick] ?? (text.startsWith('/') ? text : null);
+      const dest = suggestions[pick] ?? null;
       if (dest) moveTo(items, dest);
     }
     onClose();

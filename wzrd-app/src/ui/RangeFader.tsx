@@ -1,11 +1,11 @@
 // Modulation depth: where a param rests (FROM) and where the music throws it
 // (TO). The band is the sweep (brightening toward TO), the white marker
 // rides it live. Press near an end to drag that end; press inside the band
-// to slide the whole sweep. No wheel handling on purpose: the mouse wheel
-// always scrolls the panel.
+// to slide the whole sweep. Double-click: `onReset`, when given. No wheel
+// handling on purpose: the mouse wheel always scrolls the panel.
 
 import { useRef, useState } from 'react';
-import { defaultFormat, taper } from './Fader';
+import { defaultFormat, taper } from './faderScale';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -17,6 +17,7 @@ export function RangeFader({
   live,
   label,
   onChange,
+  onReset,
   disabled,
   title,
   curve,
@@ -28,6 +29,8 @@ export function RangeFader({
   live?: number | null;
   label?: React.ReactNode;
   onChange: (from: number, to: number) => void;
+  /** Double-click (e.g. a trim back to the whole clip). */
+  onReset?: () => void;
   disabled?: boolean;
   title?: string;
   /** Same taper as the Fader's (descriptor `ui.curve`). */
@@ -47,7 +50,8 @@ export function RangeFader({
   function down(e: React.PointerEvent) {
     if (disabled || e.button !== 0) return;
     e.preventDefault();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    // The bar, not the child under the pointer (the live marker can unmount mid-drag).
+    e.currentTarget.setPointerCapture(e.pointerId);
     const v = posAt(e.clientX);
     const r = ref.current!.getBoundingClientRect();
     const px = (x: number) => frac(x) * r.width;
@@ -94,6 +98,8 @@ export function RangeFader({
       onPointerMove={move}
       onPointerUp={up}
       onPointerCancel={up}
+      onLostPointerCapture={up}
+      onDoubleClick={disabled ? undefined : onReset}
       className={
         'relative h-[26px] rounded-[5px] bg-panel2 border border-line overflow-hidden touch-none select-none ' +
         (disabled ? 'opacity-60' : 'hover:border-line2')

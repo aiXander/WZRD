@@ -33,6 +33,8 @@ import { nativeUnderlay } from '../api/previewMode';
 import { useStore } from '../state/store';
 import { usePreviewJpegDemand } from '../ui/usePreviewJpegDemand';
 import { NativeSlot } from './NativeSlot';
+import { modalOpen } from '../ui/media/modalState';
+import { isTypingTarget } from '../ui/typingTarget';
 import {
   addPoint,
   flushAlignment,
@@ -451,8 +453,10 @@ export function WarpCanvas() {
     function onKey(e: KeyboardEvent) {
       const dir = ARROWS[e.key];
       if (!dir) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      // Arrows in a dialog over this room (show setup, a lightbox, a popover)
+      // or a field are theirs: a nudge here moves the light on the wall.
+      if (e.metaKey || e.ctrlKey || e.altKey || modalOpen() || document.querySelector('[data-popover]')) return;
+      if (isTypingTarget(e.target)) return;
       e.preventDefault();
       const step = e.shiftKey ? 10 : 1;
       const du = (dir[0] * step) / outW;

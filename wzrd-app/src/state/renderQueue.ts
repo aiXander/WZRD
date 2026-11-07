@@ -136,7 +136,10 @@ function applyOverride(lane: QueueEntry[], o: Override): QueueEntry[] {
 /** Both lanes, re-rendering on snapshot, feed and override changes. */
 export function useLanes(): Record<TfBackend, QueueEntry[]> {
   const jobs = useHub((s) => s.jobs);
-  const queue = useQueue((s) => s.queue);
+  // Hub down: its last snapshot is gone with it (the job feed is emptied too).
+  const up = useHub((s) => s.status?.state === 'up');
+  const snapshot = useQueue((s) => s.queue);
+  const queue = up ? snapshot : null;
   const queueAt = useQueue((s) => s.queueAt);
   const order = useQueue((s) => s.order);
   const lane = (b: TfBackend): QueueEntry[] => {

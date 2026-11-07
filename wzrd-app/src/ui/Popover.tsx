@@ -9,11 +9,14 @@ export function Popover({
   anchor,
   onClose,
   width = 260,
+  keepOpenWithin,
   children,
 }: {
   anchor: HTMLElement | null;
   onClose: () => void;
   width?: number;
+  /** A selector whose clicks don't close it (the stage, while "+ New layer" ticks regions). */
+  keepOpenWithin?: string;
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -42,6 +45,7 @@ export function Popover({
     const h = (e: PointerEvent) => {
       const t = e.target as Node;
       if (ref.current?.contains(t) || anchor?.contains(t)) return;
+      if (keepOpenWithin && (t as Element).closest?.(keepOpenWithin)) return;
       onClose();
     };
     const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -51,7 +55,7 @@ export function Popover({
       window.removeEventListener('pointerdown', h, true);
       window.removeEventListener('keydown', k);
     };
-  }, [onClose, anchor]);
+  }, [onClose, anchor, keepOpenWithin]);
 
   return createPortal(
     <div

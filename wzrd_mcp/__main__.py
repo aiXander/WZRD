@@ -84,7 +84,8 @@ def main() -> None:
     from .server import mcp
 
     _textureflow_spec_at_start()
-    _ffmpeg_at_start()
+    import threading  # two ffmpeg probes (~0.2 s) that only log: not worth holding the hub's start for
+    threading.Thread(target=_ffmpeg_at_start, name="wzrd-ffmpeg-check", daemon=True).start()
 
     if args.stdio:
         # Desktop owns the process and speaks JSON-RPC over our stdout, so
@@ -129,6 +130,12 @@ def main() -> None:
                 await tf_queue.adopt_all()
             except Exception as exc:  # noqa: BLE001 — never block the hub's start
                 _emit(f"[hub] re-adopting local TextureFlow jobs failed: {exc!r}")
+            # add_to_deck(<job id>) filings the previous hub was still waiting on.
+            from . import shelf_tools
+            try:
+                await shelf_tools.resume_filings()
+            except Exception as exc:  # noqa: BLE001 — never block the hub's start
+                _emit(f"[hub] resuming deck filings failed: {exc!r}")
 
         async def shutdown(self, sockets=None):
             hub.STOPPING = True  # open /api/jobs long-polls return now

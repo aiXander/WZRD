@@ -1,16 +1,22 @@
 // The deck grid (studio plan D1; was gig A2's clip grid). Resolume's clip
 // stacks: deck tabs on top (one deck shown at a time — switching never
-// changes what plays), then one row per target — the groups, then the regions
-// (+ Unassigned) — whose slots are the active deck's clips, library files
-// referenced in place.
+// changes what plays), then **one row per layer** (show-room D4: the layers on the
+// wall ∪ in the draft, then dormant rows, then Unassigned; `decks.ts::deckRows`),
+// whose slots are the active deck's clips, library files referenced in place, and
+// "+ New layer" under the last row (`LayerTargetPopover.tsx`).
 //
-// A row is a radio group: a target plays at most one clip per leg. Click
-// an idle slot = play it there (state/clips.ts::playSlot → sceneCommit);
-// click the playing slot again, or the row's ■ slot, = stop. In Design that is
-// the draft (TAKE sends it); in Live it is the wall, at once — no TAKE there,
-// and no DESIGN marks either.
-// Rows are independent: a group's clip and a member's own clip add up.
-// DESIGN = design-colour ring, LIVE = red top bar. Drag a slot onto a row /
+// A row is a radio group: its layer plays at most one clip per leg, into its FX
+// chain (`state/clips.ts`). A tile has two
+// click zones (show-room D2, Resolume's): the top ~75 % FIRES it on the wall now
+// (mirrored onto the draft), the bottom strip, or ⌥-click anywhere, CUES it in the
+// draft only (TAKE sends it), and the stage shows PREVIEW. Clicking where it plays
+// already stops it there (top: the wall, strip: the cue); the row's ■ has the same
+// two zones. Either click also aims the side panel at that leg
+// (`actions.ts::fireSlot` / `cueSlot` → state/clips.ts::playSlot → sceneCommit).
+// Rows are independent: two layers on one region are two rows, each playing its own
+// clip at once, and their light adds.
+// A cue = cyan ring, on the wall = red top bar, the tile cursor (last clicked or
+// arrowed onto, D11) = white outline. Drag a slot onto a row /
 // slot to file it there — a playing slot keeps
 // playing, on its new row (state/decks.ts::followRefiled); ✕ on hover removes
 // it from the deck (the file stays). A slot whose file is gone shows ⚠ —
@@ -19,8 +25,9 @@
 // Finder files dropped on a row (or a slot of it) import there: anything not
 // playable converts to a clip beside its source, a batch fills consecutive slots.
 // The slot shows "converting" until its file lands. Right-click a slot for the
-// clip's own settings (`ClipSettingsPanel.tsx`). A row's ✦ tile adds a generator:
-// a slot running a shader that makes its own picture, played like any clip.
+// clip's own settings (`ClipSettingsPanel.tsx`). A row's ✦ opens the picker popover
+// (`PickerPopover.tsx`): a generator cues on the row through its slot (made if
+// needed), an effect goes on the row's layer.
 //
 // Agents file into decks too (`add_to_deck`): their tiles arrive marked NEW
 // (a dot; the deck tab counts them, "agent_moss · 4") until first played.
@@ -30,28 +37,29 @@
 // deck), ⌘⌫ removes; dragging a selected tile moves the whole selection.
 // Rules + keys: state/decks.ts "selection + clipboard".
 //
-// Same tiles and row width in both show rooms, so a clip doesn't move between
-// them. Renders in flight show only in Studio, never here. Each room passes `header` for the row labels: Design's are its list of
-// targets and layers (`TargetHeader.tsx`, plus `after`, its row for layers with
-// no target); Live's name the row and aim the dials.
+// Renders in flight show only in Studio, never here. Show passes `header` for the
+// row headers (`LayerRowHeader.tsx`: the layer's mixer strip) and both legs' layers.
 
-import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
 import type { PackInfo } from '../api/ipc';
-import { clipsByTarget, generatorEffect, isGeneratorPath, playSlot, stopSlot } from '../state/clips';
+import { clipsOfLayers, generatorEffect, isGeneratorPath } from '../state/clips';
+import { cueSlot, dropEffectOnRow, fireSlot, setAim, stopRow } from '../state/actions';
 import {
   UNASSIGNED,
   activeDeck,
   addGenerator,
   anchorAt,
   createDeck,
+  deckRows,
+  mergeLegs,
   deleteDeck,
   duplicateGenerator,
   importFiles,
   inGridOrder,
   loadDecks,
-  markSeen,
   moveDeck,
+  playGenerator,
   moveSlots,
   newCount,
   relinkMissing,
@@ -64,24 +72,26 @@ import {
   useDecks,
   useDecksLivePoll,
   type Deck,
+  type DeckRow,
   type Slot,
 } from '../state/decks';
 import { useHub, useJobsFeed } from '../state/hub';
-import { getMask, useMaskVersion } from '../state/masks';
+import { useMaskVersion } from '../state/masks';
 import { displayName, useEffectLibrary, useEffectNames } from '../state/effectLibrary';
-import { CANVAS_TARGET, groupTarget, hueForIndex, needsClip, prettify, regionName, targetGroup, targetName } from '../state/scene';
+import { targetName, type Layer } from '../state/scene';
 import { useStore } from '../state/store';
+import { openNewLayer } from '../state/targetPicker';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { useFileDrop, type DropPoint } from '../ui/media/useFileDrop';
-import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
+import { ContextMenu } from '../ui/ContextMenu';
 import { RenameField } from '../ui/primitives';
 import { ClipSettingsPanel } from './ClipSettingsPanel';
-import { GroupChip } from './LayerStack';
+import { PickerPopover } from './PickerPopover';
 
 // Drags are pointer events (pathDrag.ts): HTML5 drops never reach the page in
 // the shell. Clip paths are absolute, so this prefix can't collide with one.
 const DECK_DRAG = 'deck:';
-/** The Design room's handler for an effect card dropped on a row. Elsewhere rows take no effects. */
+/** What an effect card dropped on a row does (Show passes `dropEffectOnRow`). */
 const EffectDrop = createContext<((target: string, effect: string, at?: number) => void) | null>(null);
 
 /** A row (or one slot of it) as a drop target: `hovering` is true under a dragged
@@ -100,11 +110,8 @@ function useSlotDrop(row: string, at?: number) {
   return { dropProps: drop.dropProps, hovering: drop.hovering || fileHere };
 }
 
-export type Row = { id: string; label: string; hue: number | null; members?: string[] };
-/** A group row's caption: what's in it, "Facade + Tower". */
-export const memberNames = (pack: PackInfo | null, members: string[]) => members.map((m) => regionName(pack, m)).join(' + ');
-/** Replaces a row's label: `width` px wide. */
-export type RowHeader = { width: number; render: (row: Row, clips: number) => React.ReactNode };
+/** A row's header (the layer's mixer strip), `width` px wide. */
+export type RowHeader = { width: number; render: (row: DeckRow) => React.ReactNode };
 type SlotInfo = Partial<LibraryItem> & { path: string; exists?: boolean };
 
 /** What's under a Finder drag: the deck row and slot (hit-tested, so a hidden
@@ -140,26 +147,31 @@ function useDeckFileDrop() {
 
 const NO_SLOTS: Slot[] = [];
 const NO_CLIPS: string[] = [];
+const NO_LAYERS: Layer[] = [];
 
-/** What each row plays in one leg's scene, a row's list kept (same array) while it
- *  doesn't change: a dial drag rewrites the scene on every move, and the rows are
- *  memoised on these. */
-function useClipsByTarget(json: string): Record<string, string[]> {
+/** What each layer plays on one leg, a row's list kept (same array) while it doesn't
+ *  change. Read off the layers' structure Show passes (`scene.ts::layerStructure`, which
+ *  keeps the bound clips), never the scene text: a dial drag rewrites that on every
+ *  move, and neither the grid nor its memoised rows should re-render for it. */
+function useClipsByLayer(layers: Layer[]): Record<string, string[]> {
   const prev = useRef<Record<string, string[]>>({});
   return useMemo(() => {
-    const next = clipsByTarget(json);
+    const next = clipsOfLayers(layers);
     for (const [row, clips] of Object.entries(next)) {
       const was = prev.current[row];
       if (was && was.length === clips.length && was.every((p, i) => p === clips[i])) next[row] = was;
     }
     prev.current = next;
     return next;
-  }, [json]);
+  }, [layers]);
 }
 
-/** The newest conversion writing each file, for its slot's "converting" state. */
+/** The newest conversion writing each file, for its slot's "converting" state. The
+ *  same object back while no conversion changed: the job feed refreshes every ~2 s
+ *  while anything renders (an agent's batch mid-set), and every row is memoised on it. */
 function useConversions(): Record<string, Job> {
   const jobs = useHub((s) => s.jobs);
+  const prev = useRef<Record<string, Job>>({});
   return useMemo(() => {
     const out: Record<string, Job> = {};
     // Newest first: the first job seen for a file is the one that counts.
@@ -167,26 +179,38 @@ function useConversions(): Record<string, Job> {
       const clip = j.tool === 'make_playable' || j.tool === 'alignment_clip' ? j.args?.out : null;
       if (typeof clip === 'string' && !out[clip]) out[clip] = j;
     }
+    const was = prev.current;
+    const same = (a: Job | undefined, b: Job) => a?.job === b.job && a.status === b.status && a.ended === b.ended && a.error === b.error;
+    for (const [clip, j] of Object.entries(out)) if (same(was[clip], j)) out[clip] = was[clip];
+    const keys = Object.keys(out);
+    if (keys.length === Object.keys(was).length && keys.every((k) => out[k] === was[k])) return was;
+    prev.current = out;
     return out;
   }, [jobs]);
 }
 
 export function ClipGrid({
   header,
+  draftLayers,
+  liveLayers,
   after,
   onEffectDrop,
   canDeleteDecks = false,
 }: {
   header: RowHeader;
+  /** Both legs' layers (structure only): the rows. */
+  draftLayers: Layer[];
+  liveLayers: Layer[];
   after?: React.ReactNode;
   /** An effect card was dropped on a row (or a slot on it). */
   onEffectDrop?: (target: string, effect: string, at?: number) => void;
-  /** Show a deck tab's ✕. Off in Live: no one-slip way to lose a deck mid-set. */
+  /** Show a deck tab's ✕ (it asks twice: no one-slip way to lose a deck mid-set). */
   canDeleteDecks?: boolean;
 }) {
   const pack = useStore((s) => s.pack);
-  const designJson = useStore((s) => s.sceneJson);
-  const liveJson = useStore((s) => s.liveSceneJson);
+  // Show's live structure falls back to the draft while the wall has no scene; the
+  // tiles must not read that as "on the wall".
+  const hasWall = useStore((s) => !!s.liveSceneJson);
   const doc = useDecks((s) => s.doc);
   const missing = useDecks((s) => s.missing);
   const error = useDecks((s) => s.error);
@@ -200,18 +224,20 @@ export function ClipGrid({
   const fileOverGrid = useDecks((s) => s.fileOver != null);
   const fileOffRow = useDecks((s) => s.fileOver != null && s.fileOver.row == null);
 
-  const design = useClipsByTarget(designJson);
-  const live = useClipsByTarget(liveJson);
-
-  const rows: Row[] = useMemo(
-    () => [
-      { id: CANVAS_TARGET, label: 'Full frame', hue: null },
-      ...(pack?.groups ?? []).map((g) => ({ id: groupTarget(g.id), label: prettify(g.id), hue: null, members: g.members })),
-      ...(pack?.regions ?? []).map((r, i) => ({ id: r.id, label: regionName(pack, r.id), hue: hueForIndex(i) })),
-      { id: UNASSIGNED, label: 'Unassigned', hue: null },
-    ],
-    [pack]
-  );
+  const design = useClipsByLayer(draftLayers);
+  const live = useClipsByLayer(hasWall ? liveLayers : NO_LAYERS);
+  const layers = useMemo(() => mergeLegs(draftLayers, liveLayers), [draftLayers, liveLayers]);
+  // A playing generator's effect by slot path (an OFF DECK tile names it), draft first.
+  const generators = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const p of [...Object.values(design), ...Object.values(live)].flat()) {
+      if (!isGeneratorPath(p) || out[p]) continue;
+      const effect = generatorEffect(draftLayers, p) ?? (hasWall ? generatorEffect(liveLayers, p) : null);
+      if (effect) out[p] = effect;
+    }
+    return out;
+  }, [design, live, draftLayers, liveLayers, hasWall]);
+  const rows = useMemo(() => deckRows(doc, deck, layers), [doc, deck, layers]);
 
   if (!pack) return <div className="p-3 text-[11px] text-fg3">Waiting for the pack…</div>;
   if (error && !doc) return <div className="p-3 text-[11px] text-bad">{error}</div>;
@@ -230,35 +256,35 @@ export function ClipGrid({
       <div data-drag-scroll className="flex-1 min-h-0 overflow-auto">
         {inDeck.size === 0 && (
           <div className="px-3 py-2 text-[11px] text-fg3 leading-snug">
-            This deck is empty. Drop video files from Finder onto a row, add renders from Studio (“+ Deck”), or add a shader with a row’s ✦.
+            {rows.length
+              ? 'This deck is empty. Drop video files from Finder onto a layer’s row, add renders from Studio (“+ Deck”), or add a shader with a row’s ✦.'
+              : 'No layers yet: “+ New layer” lights every region (on the wall, dark until you fire a clip on its row).'}
           </div>
         )}
-        {rows.map((row, i) => {
-          const slots = deck.rows[row.id] ?? NO_SLOTS;
-          if (row.id === UNASSIGNED && !slots.some(Boolean)) return null;
-          // Regions list flat under the groups, so no region looks nested in the
-          // group above it. Without groups there's nothing to tell apart.
-          // (Row 0 is Full frame, above both.)
-          const k = i - 1;
-          const heading = k < 0 || !pack.groups?.length ? null : k === 0 ? 'Groups' : k === pack.groups.length ? 'Regions' : null;
-          return (
-            <Fragment key={row.id}>
-              {heading && (
-                <div className="px-3 pt-1.5 pb-0.5 border-b border-line/60 text-[9px] font-bold uppercase tracking-[0.14em] text-fg4">{heading}</div>
-              )}
-              <TargetRow
-                row={row}
-                slots={slots}
-                info={info}
-                missing={missing}
-                conversions={conversions}
-                header={header}
-                designClips={design[row.id] ?? NO_CLIPS}
-                liveClips={live[row.id] ?? NO_CLIPS}
-              />
-            </Fragment>
-          );
-        })}
+        {rows.map((row) => (
+          <LayerRow
+            key={row.key}
+            row={row}
+            slots={deck.rows[row.key] ?? NO_SLOTS}
+            info={info}
+            missing={missing}
+            conversions={conversions}
+            header={header}
+            designClips={(row.layer && design[row.layer]) || NO_CLIPS}
+            liveClips={(row.layer && live[row.layer]) || NO_CLIPS}
+            generators={generators}
+          />
+        ))}
+        <div className="px-2 py-1.5 border-b border-line/60">
+          <button
+            data-new-layer=""
+            onClick={(e) => openNewLayer(e.currentTarget)}
+            title="A new layer and its row (⌘N): pick what it lights, every region by default. It lands on the wall, dark, until you fire a clip on its row"
+            className="h-7 px-2.5 rounded-md border border-dashed border-line2 text-[11px] text-fg3 hover:text-design hover:border-design/60"
+          >
+            + New layer
+          </button>
+        </div>
         {after}
       </div>
     </div>
@@ -397,9 +423,9 @@ function DeckTab({ name, index, className, children }: { name: string; index: nu
   );
 }
 
-/** One target's row. Memoised: its props hold still while a dial drags (`header`
- *  from Show is stable, the clip lists are `useClipsByTarget`'s). */
-const TargetRow = memo(function TargetRow({
+/** One layer's row. Memoised: its props hold still while a dial drags (`header`
+ *  from Show is stable, the clip lists are `useClipsByLayer`'s). */
+const LayerRow = memo(function LayerRow({
   row,
   slots,
   info,
@@ -408,8 +434,9 @@ const TargetRow = memo(function TargetRow({
   header,
   designClips,
   liveClips,
+  generators,
 }: {
-  row: Row;
+  row: DeckRow;
   slots: Slot[];
   info: Record<string, SlotInfo>;
   missing: Set<string>;
@@ -417,27 +444,30 @@ const TargetRow = memo(function TargetRow({
   header: RowHeader;
   designClips: string[];
   liveClips: string[];
+  /** Playing generators' effects by slot path, for the OFF DECK tiles. */
+  generators: Record<string, string>;
 }) {
-  const playable = row.id !== UNASSIGNED;
-  const { dropProps, hovering } = useSlotDrop(row.id);
-  // Live plays the wall: the draft's clips don't show, and a click toggles the wall's.
-  const wall = useStore((s) => s.route === 'live');
-  const draftShown = wall ? [] : designClips;
-  const mine = wall ? liveClips : designClips;
-  const offDeck = [...new Set([...draftShown, ...liveClips])].filter((p) => !slots.some((s) => s?.path === p));
+  const playable = row.layer != null;
+  const { dropProps, hovering } = useSlotDrop(row.key);
+  const offDeck = [...new Set([...designClips, ...liveClips])].filter((p) => !slots.some((s) => s?.path === p));
+  // A cue is what the draft plays and the wall doesn't (a fire lands on both).
+  const cued = (p: string) => designClips.includes(p) && !liveClips.includes(p);
   return (
     <div
       {...dropProps}
-      data-deck-row={row.id}
+      data-deck-row={row.key}
       className={
         'flex items-stretch gap-2 px-2 py-1 border-b border-line/60 hover:bg-panel2/40 [&:has([data-row-selected])]:bg-design/5' +
+        (row.dormant ? ' bg-black/20' : '') +
         (hovering ? ' ring-1 ring-inset ring-deck bg-deck/5' : '')
       }
     >
-      {header.render(row, slots.filter(Boolean).length)}
-      <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto py-0.5">
+      {header.render(row)}
+      {/* pb-2.5: room under the tiles for macOS's overlay scrollbar, which takes no layout space
+          and otherwise sits on the tile labels while you scroll the row */}
+      <div className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto pt-0.5 pb-2.5">
         {playable && (slots.some(Boolean) || designClips.length > 0 || liveClips.length > 0) ? (
-          <StopSlot target={row.id} wall={wall} playing={mine.length > 0} liveOnly={!wall && designClips.length === 0 && liveClips.length > 0} />
+          <StopSlot target={row.key} onWall={liveClips.length > 0} onDraft={designClips.length > 0} />
         ) : (
           <div className="shrink-0 w-[44px]" />
         )}
@@ -452,70 +482,63 @@ const TargetRow = memo(function TargetRow({
               info={info[s.path]}
               sourceInfo={s.source ? info[s.source] : undefined}
               conversion={conversions[s.path]}
-              row={row.id}
+              row={row.key}
               at={i}
-              target={playable ? row.id : null}
+              target={playable ? row.key : null}
               missing={missing.has(s.path)}
-              wall={wall}
-              playing={mine.includes(s.path)}
-              onDesign={draftShown.includes(s.path)}
+              onDraft={designClips.includes(s.path)}
+              cued={cued(s.path)}
               onLive={liveClips.includes(s.path)}
             />
           ) : (
-            <EmptySlot key={`empty-${i}`} row={row.id} at={i} />
+            <EmptySlot key={`empty-${i}`} row={row.key} at={i} />
           )
         )}
-        <AddGenerator row={row.id} />
+        {playable && <AddGenerator row={row.key} />}
         {offDeck.map((path) => (
-          <OffDeckTile key={path} path={path} info={info[path]} target={row.id} wall={wall} playing={mine.includes(path)} onDesign={draftShown.includes(path)} onLive={liveClips.includes(path)} />
+          <OffDeckTile
+            key={path}
+            path={path}
+            generator={generators[path] ?? null}
+            info={info[path]}
+            target={row.key}
+            onDraft={designClips.includes(path)}
+            cued={cued(path)}
+            onLive={liveClips.includes(path)}
+          />
         ))}
       </div>
     </div>
   );
 });
 
-/** A row's silhouette: a group's members stacked, or the region's mask in its colour. */
-export function TargetGlyph({ row, pack, big }: { row: Row; pack: PackInfo | null; big?: boolean }) {
-  useMaskVersion();
-  const size = big ? 'w-8 h-[18px]' : 'w-4 h-3';
-  if (row.members) return <GroupChip members={row.members} pack={pack} className={size} />;
-  if (row.id === CANVAS_TARGET) return <span className={size + ' shrink-0 rounded-[2px] bg-fg2/70'} />;
-  if (row.hue == null) return <span className={size + ' shrink-0 rounded-[2px] border border-dashed border-fg4'} />;
-  const mask = getMask(row.id);
-  return (
-    <span
-      className={size + ' shrink-0 rounded-[2px]'}
-      style={{
-        background: `hsl(${row.hue} 85% 62%)`,
-        WebkitMaskImage: mask ? `url(${mask.thumb})` : undefined,
-        WebkitMaskSize: '100% 100%',
-      }}
-    />
-  );
-}
-
-/** Add a generator to a row: any shader that makes its own picture. */
+/** A row's ✦: the picker popover. A generator cues on the row through its slot (one
+ *  made if the deck has none for it, so repeat picks don't pile up slots); an effect
+ *  goes on the row's layer, like dropping its card on the row. */
 function AddGenerator({ row }: { row: string }) {
-  const catalog = useStore((s) => s.catalog);
-  useEffectNames();
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const names = Object.keys(catalog)
-    .filter((n) => !needsClip(catalog[n]))
-    .sort((a, b) => (catalog[a].kind === catalog[b].kind ? displayName(a).localeCompare(displayName(b)) : catalog[a].kind === 'user' ? -1 : 1));
-  const items: MenuItem[] = [
-    { heading: 'Add a generator' },
-    ...names.map((n) => ({ label: displayName(n), title: [catalog[n].brief, catalog[n].description].filter(Boolean).join('\n\n'), onClick: () => void addGenerator(n, row) })),
-  ];
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   return (
     <>
       <button
-        onClick={(e) => setMenu({ x: e.clientX, y: e.clientY })}
-        title="Add a generator: a shader that makes its own picture, played like a clip"
+        onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
+        title="Add a generator (a shader that makes its own picture, played like a clip) or an effect to this row’s layer"
         className="shrink-0 rounded-md border border-dashed border-line text-fg4 hover:text-fg hover:border-line2 w-[30px] h-[64px] text-[13px]"
       >
         ✦
       </button>
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={items} onClose={() => setMenu(null)} />}
+      {anchor && (
+        <PickerPopover
+          anchor={anchor}
+          initial="generators"
+          hint={{ generators: 'cues it on this row', effects: 'on this row’s layer' }}
+          onClose={() => setAnchor(null)}
+          onPick={(name, kind) => {
+            if (kind === 'effects') return dropEffectOnRow(row, name);
+            setAim('cue');
+            void playGenerator(name, row);
+          }}
+        />
+      )}
     </>
   );
 }
@@ -542,9 +565,8 @@ const SlotTile = memo(function SlotTile({
   at,
   target,
   missing,
-  wall,
-  playing,
-  onDesign,
+  onDraft,
+  cued,
   onLive,
 }: {
   slot: NonNullable<Slot>;
@@ -555,16 +577,17 @@ const SlotTile = memo(function SlotTile({
   at: number;
   target: string | null;
   missing: boolean;
-  /** The Live room: clicks play on the wall. */
-  wall: boolean;
-  /** Plays on the room's leg: a click stops it. */
-  playing: boolean;
-  onDesign: boolean;
+  /** The draft plays it (a cue, or a fire's mirror): the strip stops it there. */
+  onDraft: boolean;
+  /** The draft plays it and the wall doesn't: TAKE sends it. */
+  cued: boolean;
   onLive: boolean;
 }) {
   const { dropProps, hovering } = useSlotDrop(row, at);
   const smoothing = useDecks((s) => s.smoothing[slot.path]);
-  const selected = useDecks((s) => s.selected.includes(slot.path));
+  // One selected tile is the cursor itself: the outline says it; a multi-selection tints.
+  const selected = useDecks((s) => s.selected.length > 1 && s.selected.includes(slot.path));
+  const cursor = useDecks((s) => s.cursor?.path === slot.path);
   const pack = useStore((s) => s.pack);
   const toast = useStore((s) => s.toast);
   const tile = useRef<HTMLDivElement | null>(null);
@@ -580,7 +603,7 @@ const SlotTile = memo(function SlotTile({
   // Mid-conversion (or after it failed) the source's thumbnail stands in.
   const { name, thumbUrl } = useTileFace(slot.path, generator, info, file === 'ok' ? info : file === 'missing' ? undefined : sourceInfo);
   const speed = slot.settings?.rate;
-  const title = (slot.new ? 'NEW: an agent filed this, not played yet\n' : '') + tileTitle({ name, generator, effectGone, info, pack, file, conversion, onDesign, onLive, target, playing, wall });
+  const title = (slot.new ? 'NEW: an agent filed this, not played yet\n' : '') + tileTitle({ name, generator, effectGone, info, pack, file, conversion, cued, onLive, target });
   return (
     <>
     <div
@@ -602,12 +625,11 @@ const SlotTile = memo(function SlotTile({
         if (file === 'converting') return toast('Still converting', 'info');
         if (file === 'failed') return void retryConversion(slot.source!);
         if (file === 'missing') return void relinkMissing();
-        if (!target) return toast(`Drag this ${generator ? 'generator' : 'clip'} onto a region or group row first`, 'warn');
-        if (playing) stopSlot(target, slot.path);
-        else {
-          playSlot(slot, target);
-          markSeen(slot.path);
-        }
+        if (!target) return toast(`Drag this ${generator ? 'generator' : 'clip'} onto a layer’s row first`, 'warn');
+        // The strip on a tile the draft plays stops it there: a cue dropped, or (on a
+        // fired tile) a stop cued for TAKE.
+        if (cueZone(e)) cueSlot(slot, target, onDraft);
+        else fireSlot(slot, target, onLive);
       }}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -615,14 +637,16 @@ const SlotTile = memo(function SlotTile({
         else setSettingsOpen(true);
       }}
       title={title}
-      aria-pressed={playing}
+      aria-pressed={onLive || cued}
+      data-tile-cursor={cursor ? '' : undefined}
       className={
         'group relative shrink-0 rounded-md overflow-hidden border-2 bg-black cursor-pointer w-[114px] h-[64px] ' +
+        (cursor ? 'outline outline-2 outline-offset-1 outline-white ' : '') +
         (hovering
           ? 'border-deck'
           : file !== 'ok'
           ? FILE_BORDER[file]
-          : onDesign
+          : cued
           ? 'border-design shadow-[0_0_10px_rgb(var(--design)/0.45)]'
           : generator
           ? 'border-accent-violet/35 hover:border-accent-violet/70'
@@ -634,7 +658,7 @@ const SlotTile = memo(function SlotTile({
           src={thumbUrl}
           alt=""
           draggable={false}
-          className={'absolute inset-0 w-full h-full object-cover ' + (onDesign || onLive ? '' : 'opacity-60 group-hover:opacity-90')}
+          className={'absolute inset-0 w-full h-full object-cover ' + (cued || onLive ? '' : 'opacity-60 group-hover:opacity-90')}
         />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center text-[9px] text-fg4 bg-panel2 px-1 text-center">
@@ -655,7 +679,8 @@ const SlotTile = memo(function SlotTile({
           {speed < 0 ? '◀' : ''}×{Math.abs(speed).toFixed(Math.abs(speed) % 1 ? 2 : 0)}
         </span>
       )}
-      <LegMarks onDesign={onDesign} onLive={onLive} />
+      <LegMarks cued={cued} onLive={onLive} />
+      <Zones fireLabel={onLive ? '■ STOP' : 'FIRE'} cueLabel={!onDraft ? 'CUE' : onLive ? 'CUE A STOP' : '■ UNCUE'} />
       {slot.new && <span className="absolute bottom-[17px] right-[3px] w-[7px] h-[7px] rounded-full bg-amber shadow-[0_0_4px_rgb(0_0_0/0.8)] pointer-events-none" />}
       {info?.score != null && (
         <span className="absolute top-[3px] right-[16px] num text-[9px] font-bold px-1 rounded-sm bg-black/70 text-amber">{info.score}</span>
@@ -665,10 +690,10 @@ const SlotTile = memo(function SlotTile({
           e.stopPropagation();
           void removeSlot(slot.path);
         }}
-        className="absolute top-0 right-0 w-4 h-4 text-[10px] leading-none bg-black/70 text-fg3 hidden group-hover:block hover:text-bad"
+        className="absolute z-[2] top-0 right-0 w-4 h-4 text-[10px] leading-none bg-black/70 text-fg3 hidden group-hover:block hover:text-bad"
         title={
           (generator ? 'Remove from this deck (the shader stays under Generators; these dials go with the slot)' : 'Remove from this deck (the file stays in the library)') +
-          (onLive && !wall ? '\nIt is on the wall (LIVE): it keeps playing there as an OFF DECK tile until the next TAKE' : onLive ? '\nIt keeps playing on the wall as an OFF DECK tile until you stop it' : '')
+          (onLive ? '\nIt keeps playing on the wall as an OFF DECK tile until you stop it' : '')
         }
       >
         ✕
@@ -685,7 +710,6 @@ const SlotTile = memo(function SlotTile({
   );
 });
 
-const noun = (target: string) => (targetGroup(target) != null ? 'group' : 'region');
 
 /** A slot's file: there, being converted (its job runs, or just finished and the
  *  deck poll hasn't seen the file yet), failed to convert (with a source to retry
@@ -716,11 +740,9 @@ function tileTitle(t: {
   pack: PackInfo | null;
   file: FileState;
   conversion: Job | undefined;
-  onDesign: boolean;
+  cued: boolean;
   onLive: boolean;
   target: string | null;
-  playing: boolean;
-  wall: boolean;
 }): string {
   const { info } = t;
   const fileLine: Record<FileState, string | null> = {
@@ -737,12 +759,10 @@ function tileTitle(t: {
       .join(' · ') || null,
     info?.region ? `made for ${targetName(t.pack, info.region)}` : null,
     fileLine[t.file],
-    t.onDesign ? 'Playing on DESIGN — TAKE sends it to the wall' : t.onLive ? 'On the wall (LIVE)' : null,
+    t.cued ? 'CUED — TAKE sends it to the wall' : t.onLive ? 'On the wall (LIVE)' : null,
     !t.target
-      ? 'drag onto a region or group row to play it'
-      : t.playing
-      ? `click: stop ${t.wall ? 'on the wall' : 'on DESIGN'} · drag: move`
-      : `click: play on this ${noun(t.target)} ${t.wall ? 'on the wall, now' : 'in DESIGN'} · drag: move`,
+      ? 'drag onto a layer’s row to play it'
+      : `top: ${t.onLive ? 'stop it on the wall' : 'fire on this layer, on the wall now'} · bottom strip / ⌥-click: ${t.cued ? 'drop the cue' : 'cue it (the stage previews it, TAKE sends it)'} · drag: move`,
     t.generator ? 'right-click: duplicate' : 'right-click: clip settings',
     '⇧-click: select more · ⌘C/⌘X/⌘V copy, cut, paste · ⌘⌫ remove',
   ]
@@ -761,14 +781,14 @@ function useTileFace(path: string, generator: string | null, info: SlotInfo | un
   };
 }
 
-/** Where a tile plays: the LIVE bar along its top, DESIGN / LIVE (/ OFF DECK) tags. */
-function LegMarks({ onDesign, onLive, offDeck }: { onDesign: boolean; onLive: boolean; offDeck?: boolean }) {
-  if (!onDesign && !onLive && !offDeck) return null;
+/** Where a tile plays: the LIVE bar along its top, CUED / LIVE (/ OFF DECK) tags. */
+function LegMarks({ cued, onLive, offDeck }: { cued: boolean; onLive: boolean; offDeck?: boolean }) {
+  if (!cued && !onLive && !offDeck) return null;
   return (
     <>
-      {onLive && <span className="absolute inset-x-0 top-0 h-[3px] bg-live" />}
-      <span className="absolute top-[4px] left-[3px] flex gap-[2px] text-[8px] font-bold tracking-wider leading-[12px] whitespace-nowrap">
-        {onDesign && <span className="px-1 rounded-sm bg-design text-black">DESIGN</span>}
+      {onLive && <span className="absolute inset-x-0 top-0 h-[3px] bg-live pointer-events-none" />}
+      <span className="absolute top-[4px] left-[3px] flex gap-[2px] text-[8px] font-bold tracking-wider leading-[12px] whitespace-nowrap pointer-events-none">
+        {cued && <span className="px-1 rounded-sm bg-design text-black">CUED</span>}
         {onLive && <span className="px-1 rounded-sm bg-live text-white">LIVE</span>}
         {offDeck && <span className="px-1 rounded-sm bg-black/70 text-fg2">OFF DECK</span>}
       </span>
@@ -787,71 +807,79 @@ function TileCaption({ name, generator }: { name: React.ReactNode; generator: bo
 
 /** Something this row plays that no tile of this deck shows: its layer moved here
  *  with its clip, the deck tab changed under it, or its slot was removed while it was
- *  live. After the row's slots, so the slot columns hold still. Click stops it on the
- *  room's leg, like its tile would; in Design one only the wall plays goes back on
- *  the deck. */
+ *  live. After the row's slots, so the slot columns hold still. The same two zones as
+ *  a tile: the top stops it on the wall, the strip (or ⌥) drops its cue; one only the
+ *  wall plays can also go back on the deck (the top, right-click). */
 function OffDeckTile({
   path,
+  generator,
   info,
   target,
-  wall,
-  playing,
-  onDesign,
+  onDraft,
+  cued,
   onLive,
 }: {
   path: string;
+  /** The effect it runs, when it is a generator. */
+  generator: string | null;
   info?: SlotInfo;
   target: string;
-  wall: boolean;
-  playing: boolean;
-  onDesign: boolean;
+  onDraft: boolean;
+  cued: boolean;
   onLive: boolean;
 }) {
-  const design = useStore((s) => s.sceneJson);
-  const live = useStore((s) => s.liveSceneJson);
-  const generator = useMemo(() => (isGeneratorPath(path) ? generatorEffect(design, path) ?? generatorEffect(live, path) : null), [path, design, live]);
   const { name, thumbUrl } = useTileFace(path, generator, info, info);
   return (
     <button
       data-deck-offdeck={path}
-      onClick={() => (playing ? stopSlot(target, path) : void restoreToDeck(path, target))}
+      onClick={(e) => {
+        if (cueZone(e)) return onDraft ? stopRow(target, 'cue', path) : undefined;
+        if (onLive) stopRow(target, 'wall', path);
+        else if (onDraft) stopRow(target, 'cue', path);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        void restoreToDeck(path, target);
+      }}
       title={
-        `${name}\nNot in this deck, but this ${noun(target)} plays it` +
-        (wall
-          ? ' on the wall — click to stop it'
-          : onDesign
-          ? ' on DESIGN — click to stop it (TAKE to stop it on the wall too)'
-          : ' on the wall. It disappears at the next TAKE.\nClick to put it back on this deck (the wall is not touched)')
+        `${name}\nNot in this deck, but this layer plays it` +
+        (onLive ? ' on the wall — top: stop it there' : ' as a cue — click to drop the cue') +
+        (onDraft && onLive ? ' · bottom strip / ⌥: drop it from the draft only' : '') +
+        '\nRight-click: put it back on this deck (nothing playing changes)'
       }
       className={
-        'relative shrink-0 rounded-md overflow-hidden border-2 border-dashed bg-black w-[114px] h-[64px] cursor-pointer ' +
-        (onDesign ? 'border-design shadow-[0_0_10px_rgb(var(--design)/0.45)]' : 'border-live/70 hover:border-live')
+        'group relative shrink-0 rounded-md overflow-hidden border-2 border-dashed bg-black w-[114px] h-[64px] cursor-pointer ' +
+        (cued ? 'border-design shadow-[0_0_10px_rgb(var(--design)/0.45)]' : 'border-live/70 hover:border-live')
       }
     >
       {thumbUrl && <img src={thumbUrl} alt="" draggable={false} className="absolute inset-0 w-full h-full object-cover" />}
-      <LegMarks onDesign={onDesign} onLive={onLive} offDeck />
+      <LegMarks cued={cued} onLive={onLive} offDeck />
       <TileCaption name={name} generator={generator != null} />
     </button>
   );
 }
 
-/** The row's "nothing" choice — the radio group's off position. */
-function StopSlot({ target, wall, playing, liveOnly }: { target: string; wall: boolean; playing: boolean; liveOnly: boolean }) {
+/** The row's "nothing" choice — the radio group's off position — with a tile's two
+ *  zones: the top stops what the wall plays here, the strip (or ⌥) the cue. */
+function StopSlot({ target, onWall, onDraft }: { target: string; onWall: boolean; onDraft: boolean }) {
+  const playing = onWall || onDraft;
   return (
     <button
-      onClick={() => playing && stopSlot(target)}
+      onClick={(e) => {
+        if (cueZone(e)) return onDraft && stopRow(target, 'cue');
+        if (onWall) stopRow(target, 'wall');
+        else if (onDraft) stopRow(target, 'cue');
+      }}
       aria-pressed={!playing}
       title={
-        playing && wall
-          ? `Stop this ${noun(target)}’s clip on the wall`
-          : playing
-          ? `Stop this ${noun(target)}’s clip on DESIGN (TAKE to stop it on the wall too)`
-          : liveOnly
-          ? 'Nothing plays here on DESIGN — the wall still shows a clip until TAKE'
-          : `Nothing plays on this ${noun(target)} — click a clip to play it`
+        onWall
+          ? 'Top: stop this layer’s clip on the wall, now (the layer stays, dark)' + (onDraft ? ' · bottom strip / ⌥: stop it in the draft only (TAKE sends it)' : '')
+          : onDraft
+          ? 'Drop this layer’s cue'
+          : 'Nothing plays on this layer — click a clip to play it'
       }
       className={
-        'shrink-0 flex flex-col items-center justify-center gap-0.5 rounded-md border-2 ' +
+        'group relative shrink-0 flex flex-col items-center justify-center gap-0.5 rounded-md border-2 overflow-hidden ' +
         'w-[44px] h-[64px] text-[13px]' +
         ' ' +
         (playing ? 'border-line text-fg3 hover:border-line2 hover:text-fg cursor-pointer' : 'border-line2 bg-panel2 text-fg2 cursor-default')
@@ -859,6 +887,36 @@ function StopSlot({ target, wall, playing, liveOnly }: { target: string; wall: b
     >
       <span>■</span>
       <span className="text-[8px] font-bold tracking-wider">{playing ? 'STOP' : 'NONE'}</span>
+      {playing && <Zones fireLabel={onWall ? 'WALL' : ''} cueLabel={onDraft ? 'CUE' : ''} />}
     </button>
+  );
+}
+
+/** The bottom ~25 % of a tile, or ⌥ anywhere on it: the CUE zone (show-room D2). */
+function cueZone(e: React.MouseEvent): boolean {
+  if (e.altKey) return true;
+  const r = e.currentTarget.getBoundingClientRect();
+  return e.clientY >= r.bottom - r.height * 0.25;
+}
+
+/** A tile's two zones, shown on hover: a red edge and label over the FIRE area, a
+ *  cyan strip over the CUE area, each lit while the pointer is on it. Paint only: the
+ *  tile's own click decides by where it landed (`cueZone`). */
+function Zones({ fireLabel, cueLabel }: { fireLabel: string; cueLabel: string }) {
+  return (
+    <>
+      <span className="group/fire absolute z-[1] inset-x-0 top-0 bottom-1/4 rounded-t-[4px] opacity-0 group-hover:opacity-100 hover:shadow-[inset_0_0_0_2px_rgb(var(--live)/0.85)]">
+        {fireLabel && (
+          <span className="absolute top-[3px] right-[18px] px-1 rounded-sm bg-live/90 text-white text-[8px] font-bold tracking-wider leading-[12px] opacity-0 group-hover/fire:opacity-100">
+            {fireLabel}
+          </span>
+        )}
+      </span>
+      {cueLabel && (
+        <span className="absolute z-[1] inset-x-0 bottom-0 h-1/4 flex items-center justify-center bg-black/75 text-[8px] font-bold tracking-[0.14em] text-design opacity-0 group-hover:opacity-100 hover:bg-design hover:text-black">
+          {cueLabel}
+        </span>
+      )}
+    </>
   );
 }

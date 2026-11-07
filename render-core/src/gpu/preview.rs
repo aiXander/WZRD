@@ -573,11 +573,12 @@ impl GpuContext {
             .instance
             .create_surface(target)
             .context("creating preview surface")?;
-        let config = window_config(&surface, &self.adapter, width, height, PREVIEW_FRAME_LATENCY);
+        let mut config = window_config(&surface, &self.adapter, width, height, PREVIEW_FRAME_LATENCY);
+        config.present_mode = preview_present_mode(&surface.get_capabilities(&self.adapter).present_modes);
         surface.configure(&self.device, &config);
-        let format = config.format;
+        let (format, mode) = (config.format, config.present_mode);
         self.install_preview(PreviewOut::Surface(surface), config);
-        log::info!("preview surface attached ({width}x{height}, {format:?})");
+        log::info!("preview surface attached ({width}x{height}, {format:?}, {mode:?})");
         Ok(())
     }
 

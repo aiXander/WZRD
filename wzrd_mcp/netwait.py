@@ -20,15 +20,11 @@ remote render can raise OSError too), not an outage.
 from __future__ import annotations
 
 import asyncio
+import functools
 import time
 from typing import Awaitable, Callable, Optional, TypeVar
 
-import aiohttp
-import httpx
 from fastmcp.exceptions import ToolError
-from grpclib import GRPCError, Status
-from grpclib.exceptions import ProtocolError, StreamTerminatedError
-from modal import exception as modal_exc
 
 from . import jobs
 from ._log import log_progress
@@ -43,28 +39,44 @@ PROBE_EVERY_S = 5.0
 PROBE_TIMEOUT_S = 10.0
 MAX_BACKOFF_S = 30.0
 
-# Never reached the server: free to retry.
-_NEVER_SENT = (aiohttp.ClientConnectorError, httpx.ConnectError, httpx.ConnectTimeout)
-_NETWORK = (
-    aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, httpx.TransportError,
-    ConnectionError, TimeoutError, OSError,  # asyncio.TimeoutError is TimeoutError; gaierror is OSError
-    StreamTerminatedError, ProtocolError, modal_exc.ConnectionError,
-)
-_GRPC_NETWORK = {Status.UNAVAILABLE, Status.DEADLINE_EXCEEDED, Status.UNKNOWN, Status.INTERNAL}
-_NOT_NETWORK = (FileNotFoundError, PermissionError, IsADirectoryError, modal_exc.FunctionTimeoutError,
-                modal_exc.OutputExpiredError)
+@functools.cache
+def _kinds() -> dict:
+    """The error classes, imported on the first failure: aiohttp, grpclib and modal cost
+    ~0.1 s at hub start, and most hub runs never see a network error."""
+    import aiohttp
+    import httpx
+    from grpclib import GRPCError, Status
+    from grpclib.exceptions import ProtocolError, StreamTerminatedError
+    from modal import exception as modal_exc
+
+    return {
+        # Never reached the server: free to retry.
+        "never_sent": (aiohttp.ClientConnectorError, httpx.ConnectError, httpx.ConnectTimeout),
+        "network": (
+            aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, httpx.TransportError,
+            ConnectionError, TimeoutError, OSError,  # asyncio.TimeoutError is TimeoutError; gaierror is OSError
+            StreamTerminatedError, ProtocolError, modal_exc.ConnectionError,
+        ),
+        "grpc": GRPCError,  # modal's ServiceError & co. subclass this
+        "grpc_network": {Status.UNAVAILABLE, Status.DEADLINE_EXCEEDED, Status.UNKNOWN, Status.INTERNAL},
+        "not_network": (FileNotFoundError, PermissionError, IsADirectoryError, modal_exc.FunctionTimeoutError,
+                        modal_exc.OutputExpiredError),
+        "timeout": modal_exc.TimeoutError,
+    }
+
 
 _probes: dict[str, asyncio.Task] = {}
 
 
 def is_network_error(exc: BaseException) -> bool:
-    if isinstance(exc, _NOT_NETWORK):
+    k = _kinds()
+    if isinstance(exc, k["not_network"]):
         return False
-    if isinstance(exc, GRPCError):  # modal's ServiceError & co. subclass this
-        return exc.status in _GRPC_NETWORK
-    if isinstance(exc, modal_exc.TimeoutError):
+    if isinstance(exc, k["grpc"]):
+        return exc.status in k["grpc_network"]
+    if isinstance(exc, k["timeout"]):
         return True
-    return isinstance(exc, _NETWORK)
+    return isinstance(exc, k["network"])
 
 
 async def _connect(host: str, port: int) -> bool:
@@ -103,7 +115,7 @@ async def through_outages(
                 raise
             err = exc
         up = await is_up(host, port)
-        if up or not (free or isinstance(err, _NEVER_SENT)):
+        if up or not (free or isinstance(err, _kinds()["never_sent"])):
             failures += 1
             if failures > max_failures:
                 raise err

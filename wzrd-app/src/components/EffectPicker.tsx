@@ -1,5 +1,5 @@
 // The curated shader cards, one component for two tabs. `kind` says which: "effects" (the inspector, shaders
-// that change a clip) or "generators" (`GeneratorPanel.tsx`, shaders that make their own picture). What a shader
+// that change a clip) or "generators" (shaders that make their own picture; both tabs of `PickerPopover.tsx`). What a shader
 // declares decides its tab (`needsClip`), so nothing files it by hand. Structured: a "New" section (shaders
 // no group lists yet — where agent-authored ones land), the operator's
 // named, foldable groups, then the unfiled built-ins. Right-click a card for
@@ -196,13 +196,9 @@ export function EffectPicker({
       costMs={catalog[name]?.costMs}
       active={current === name}
       clickHint={
-        generators
-          ? current === name
-            ? 'Click to stop · '
-            : 'Click: play on the picked row · drag onto a row to add it there · '
-          : current === name
-            ? 'Click to turn off · '
-            : ''
+        // `current` is what the card being replaced runs (the FX stack's Replace…):
+        // picking it again keeps it as it is.
+        current === name ? 'Running here · ' : generators ? 'Click: play on the picked row · drag onto a row to add it there · ' : ''
       }
       renaming={renamingEffect === name}
       onPick={() => onPick(name)}

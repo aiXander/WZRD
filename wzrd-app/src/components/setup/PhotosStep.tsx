@@ -24,7 +24,8 @@ import { Lightbox } from '../../ui/media/Lightbox';
 import { MediaGallery } from '../../ui/media/MediaGallery';
 import { useFileDrop } from '../../ui/media/useFileDrop';
 import type { MediaRef } from '../../ui/media/types';
-import { Img, Note, SectionTitle, Spinner, StepBody, StepCommit, baseName } from './common';
+import { Img, Note, SectionTitle, Spinner, StepBody, StepCommit } from './common';
+import { baseName } from '../../ui/media/types';
 
 type Slot = 'photo_lit' | 'photo_ambient';
 const SLOTS: { id: Slot; label: string; what: string }[] = [

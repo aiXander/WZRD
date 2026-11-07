@@ -11,8 +11,18 @@ use tauri::State;
 use crate::{files, AppState};
 
 // A plain `#[tauri::command]` runs on the main thread, so it blocks the whole
-// webview while it waits. Commands whose reply can wait on a design apply (a
-// shader compile + probe, up to about a second) are `command(async)` instead.
+// app (every other IPC reply, AppKit events, the preview placement) while it
+// waits. So `command(async)` (a worker thread) is the default for anything
+// that waits on the render thread (a queued method: up to one frame, more for
+// a rebuild, a shader compile or a thumbnail render) or reads more than a
+// small file. Plain commands are the exceptions, on purpose:
+// - inline engine methods (`engine.rs::INLINE_METHODS`: atomics and reads,
+//   no render-thread wait) — the knobs' hot path;
+// - window / AppKit work, which must run on the main thread;
+// - writes whose order matters but which the webview fires without awaiting
+//   (`live_set_param`, `transport_set`, `preview_file`, `write_scene_file`,
+//   `effect_library_write`): the main thread runs them in arrival order,
+//   worker threads could swap two that arrive together.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 const LONG_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -30,7 +40,9 @@ pub fn pack_info(state: State<AppState>) -> Result<Value, String> {
 }
 
 /// §5.13 — per-key delta into the pack's `identity.json` (region names, groups, edge fades).
-#[tauri::command]
+/// Async: queued, and an edge-fade drag sends one after another (the webview
+/// awaits each, so they stay in order).
+#[tauri::command(async)]
 pub fn identity_set(
     state: State<AppState>,
     groups: Option<Value>,
@@ -52,7 +64,9 @@ pub fn scene_get_state(state: State<AppState>, leg: Option<String>) -> Result<Va
     state.request("scene.getState", json!({ "leg": leg }), DEFAULT_TIMEOUT)
 }
 
-/// Live tempo / downbeat (`transport.set`). `leg: None` = both legs.
+/// Live tempo / downbeat (`transport.set`). `leg: None` = both legs. Sync on
+/// purpose: a tempo drag fires these without awaiting, so arrival order is
+/// the order they apply in.
 #[tauri::command]
 pub fn transport_set(
     state: State<AppState>,
@@ -150,6 +164,7 @@ pub fn param_override(
 
 /// `live.setParam` — route or re-route one scalar on the wall (the Live room's
 /// modulation editor), no rebuild. `value` is a number or a driver object.
+/// Sync on purpose (queued, but a drag fires these unawaited: order matters).
 #[tauri::command]
 pub fn live_set_param(state: State<AppState>, layer: String, param: String, value: Value) -> Result<Value, String> {
     state.request("live.setParam", json!({ "layer": layer, "param": param, "value": value }), DEFAULT_TIMEOUT)
@@ -157,7 +172,9 @@ pub fn live_set_param(state: State<AppState>, layer: String, param: String, valu
 
 /// `live.load` — the Live room's scene edit straight onto the wall, no TAKE.
 /// Refused with `needs_probe: …` when it needs a shader the draft hasn't tested.
-#[tauri::command]
+/// Async: a wall drag sends one rebuild after another (`sceneCommit.ts`
+/// awaits each, so they stay in order).
+#[tauri::command(async)]
 pub fn live_load(state: State<AppState>, json: String) -> Result<Value, String> {
     state.request("live.load", json!({ "json": json }), DEFAULT_TIMEOUT)
 }
@@ -180,14 +197,15 @@ pub fn master_set(
 }
 
 /// §5.5 — effect input descriptors (ranges/steps/widgets) so controls render
-/// without guessing. `name: None` returns the whole catalog.
-#[tauri::command]
+/// without guessing. `name: None` returns the whole catalog. Async: queued,
+/// and re-read after every effect edit.
+#[tauri::command(async)]
 pub fn effect_describe(state: State<AppState>, name: Option<String>) -> Result<Value, String> {
     state.request("effect.describe", json!({ "name": name }), DEFAULT_TIMEOUT)
 }
 
 /// §5.3 — explicit session sidecar save (masters + knobs + calibration).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn session_save(state: State<AppState>) -> Result<Value, String> {
     state.request("session.save", json!({}), DEFAULT_TIMEOUT)
 }
@@ -196,7 +214,7 @@ pub fn session_save(state: State<AppState>) -> Result<Value, String> {
 /// design's plan into the live slot. `quantize`: "bar" (default — fade
 /// starts on the next bar boundary) | "now". Long timeout: the reply may
 /// wait on a bar boundary decision but not on the fade itself.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn promote(
     state: State<AppState>,
     fade_ms: Option<f64>,
@@ -210,7 +228,7 @@ pub fn promote(
 }
 
 /// §5.6 — hard-copy live's scene back into design (the explicit reverse).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pull(state: State<AppState>) -> Result<Value, String> {
     state.request("pull", json!({}), DEFAULT_TIMEOUT)
 }
@@ -223,6 +241,7 @@ pub fn preview_set_source(state: State<AppState>, source: String) -> Result<Valu
 
 /// Studio monitor (studio plan P1): open one HAP clip / still for the
 /// `"studio"` preview slot, or close it (`path: None`). Never touches a leg.
+/// Sync on purpose: switching files sends a close and an open back to back.
 #[tauri::command]
 pub fn preview_file(state: State<AppState>, path: Option<String>) -> Result<Value, String> {
     state.request("preview.file", json!({ "path": path }), DEFAULT_TIMEOUT)
@@ -334,14 +353,17 @@ pub fn effect_remove(state: State<AppState>, name: String) -> Result<Value, Stri
 }
 
 /// Render one design layer alone and save it as its effect's `preview.jpg`.
-#[tauri::command]
+/// Async: the render + JPEG write can take a while on the render thread.
+#[tauri::command(async)]
 pub fn effect_thumbnail(state: State<AppState>, layer: String) -> Result<Value, String> {
     state.request("effect.thumbnail", json!({ "layer": layer }), LONG_TIMEOUT)
 }
 
 /// Every project effect's thumbnail as `{name: data-URL}` (only effects that
 /// have a `preview.jpg`). A few KB each, so one call serves the whole picker.
-#[tauri::command]
+/// Async: the whole library is several MB of reads + base64, re-read after
+/// every effect edit.
+#[tauri::command(async)]
 pub fn effect_thumbs(state: State<AppState>) -> Result<Value, String> {
     let mut out = serde_json::Map::new();
     let Ok(entries) = std::fs::read_dir(&state.session().effects_dir) else { return Ok(json!({})) };
@@ -359,21 +381,22 @@ pub fn effect_thumbs(state: State<AppState>) -> Result<Value, String> {
 
 /// The effect picker's groups, `<effects>/library.json`, written only by the
 /// webview (`src/state/effectLibrary.ts`). Null when the project has none.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn effect_library_read(state: State<AppState>) -> Result<Value, String> {
     Ok(files::read_json_object(&state.session().effects_dir.join("library.json")).unwrap_or(Value::Null))
 }
 
 /// The agents' own picker groups, `<effects>/agent_groups.json` (written only by the
 /// hub's `file_effects`; `wzrd_mcp/shelf_tools.py`). Null when there are none.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn effect_agent_groups_read(state: State<AppState>) -> Result<Value, String> {
     Ok(files::read_json_object(&state.session().effects_dir.join("agent_groups.json")).unwrap_or(Value::Null))
 }
 
 /// Replace `<effects>/library.json` (atomic: tmp + rename). `scene_path`
 /// names the project it was made in, so a late write after a project switch
-/// is dropped instead of landing in the other show.
+/// is dropped instead of landing in the other show. Sync on purpose: the
+/// last write must win (see the top of this file).
 #[tauri::command]
 pub fn effect_library_write(state: State<AppState>, scene_path: String, doc: Value) -> Result<(), String> {
     if !doc.is_object() {
@@ -426,7 +449,7 @@ pub fn telemetry_demand(state: State<AppState>, channels: Vec<String>) {
 
 /// Convenience for the front-end: read the project-local effects directory
 /// into a list of names so the Monaco tab list doesn't need its own watcher.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_effects(state: State<AppState>) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     let entries = std::fs::read_dir(&state.session().effects_dir).map_err(|e| format!("{e}"))?;
@@ -442,7 +465,7 @@ pub fn list_effects(state: State<AppState>) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_effect(state: State<AppState>, name: String) -> Result<Value, String> {
     let path = state.session().effects_dir.join(&name);
     let shader = std::fs::read_to_string(path.join("shader.wgsl"))
@@ -455,7 +478,7 @@ pub fn read_effect(state: State<AppState>, name: String) -> Result<Value, String
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_scene_file(state: State<AppState>) -> Result<String, String> {
     std::fs::read_to_string(&state.session().scene_path).map_err(|e| format!("{e}"))
 }
@@ -498,97 +521,6 @@ pub fn read_mask_png_in(state: &AppState, mask_path: String) -> Result<String, S
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-// ---------- looks: saved scenes, the clip bank ----------
-//
-// A look is a plain scene file in `<scene_dir>/looks/<name>.json` plus an
-// optional `<name>.jpg` thumbnail captured from the preview at save time.
-// Plain files on purpose (design spec §12): copy, version, share.
-
-fn looks_dir(state: &AppState) -> std::path::PathBuf {
-    state.session().scene_dir().join("looks")
-}
-
-fn look_stem(name: &str) -> Result<String, String> {
-    let ok = !name.is_empty()
-        && name.len() <= 64
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.'))
-        && !name.starts_with('.');
-    if ok {
-        Ok(name.to_string())
-    } else {
-        Err(format!(
-            "look name {name:?} must be 1-64 chars of letters, digits, space, _ - ."
-        ))
-    }
-}
-
-/// `async`: reads every look's thumbnail — off the main thread.
-#[tauri::command]
-pub async fn looks_list(state: State<'_, AppState>) -> Result<Vec<Value>, String> {
-    looks_list_in(&state)
-}
-
-/// `looks_list` body — also the devport's entry.
-pub fn looks_list_in(state: &AppState) -> Result<Vec<Value>, String> {
-    use base64::Engine;
-    let dir = looks_dir(state);
-    let Ok(entries) = std::fs::read_dir(&dir) else { return Ok(Vec::new()) };
-    let mut out: Vec<(std::time::SystemTime, Value)> = Vec::new();
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
-        let created = entry
-            .metadata()
-            .and_then(|m| m.created().or_else(|_| m.modified()))
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        let thumb = std::fs::read(p.with_extension("jpg"))
-            .ok()
-            .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
-        out.push((created, json!({ "name": stem, "thumb_b64": thumb })));
-    }
-    // Bank order = creation order, so slots don't reshuffle on resave.
-    out.sort_by_key(|(t, _)| *t);
-    Ok(out.into_iter().map(|(_, v)| v).collect())
-}
-
-#[tauri::command]
-pub fn look_read(state: State<AppState>, name: String) -> Result<String, String> {
-    let stem = look_stem(&name)?;
-    std::fs::read_to_string(looks_dir(&state).join(format!("{stem}.json")))
-        .map_err(|e| format!("reading look {stem}: {e}"))
-}
-
-#[tauri::command]
-pub fn look_write(
-    state: State<AppState>,
-    name: String,
-    scene: String,
-    thumb_b64: Option<String>,
-) -> Result<(), String> {
-    use base64::Engine;
-    let stem = look_stem(&name)?;
-    serde_json::from_str::<Value>(&scene).map_err(|e| format!("look is not JSON: {e}"))?;
-    let dir = looks_dir(&state);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{e}"))?;
-    files::write_atomic(&dir.join(format!("{stem}.json")), scene)?;
-    if let Some(b64) = thumb_b64 {
-        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
-            let _ = std::fs::write(dir.join(format!("{stem}.jpg")), bytes);
-        }
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn look_delete(state: State<AppState>, name: String) -> Result<(), String> {
-    let stem = look_stem(&name)?;
-    let dir = looks_dir(&state);
-    std::fs::remove_file(dir.join(format!("{stem}.json"))).map_err(|e| format!("{e}"))?;
-    let _ = std::fs::remove_file(dir.join(format!("{stem}.jpg")));
-    Ok(())
-}
+// Looks (saved scenes in `<scene_dir>/looks/`) were removed with the one Show room
+// (2026-11): their files stay on disk, nothing reads them. Autosave and relink still
+// carry them along so an old show stays whole.

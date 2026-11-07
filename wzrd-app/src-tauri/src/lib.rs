@@ -184,6 +184,22 @@ pub(crate) async fn blocking<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
+/// Run `f` on the main thread (window work, an engine boot's surface attach)
+/// and wait for its result. Only from a thread that isn't the main one (a
+/// `blocking` body): from the main thread it would wait on itself.
+pub(crate) fn on_main<T: Send + 'static>(
+    app: &tauri::AppHandle,
+    f: impl FnOnce(&tauri::AppHandle) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let a = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f(&a));
+    })
+    .map_err(|e| format!("main thread unavailable: {e}"))?;
+    rx.recv().map_err(|_| "the main thread dropped the call".to_string())?
+}
+
 /// Resolve `--scene` from process args, env var `WZRD_SCENE`, or fall back
 /// to the bundled smoke example. The dev workflow expects the env var or a
 /// CLI arg so we don't have to teach the front-end to bootstrap before any
@@ -391,10 +407,6 @@ pub fn run() {
             rpc::clip_transport,
             rpc::layer_clear_memory,
             rpc::param_list,
-            rpc::looks_list,
-            rpc::look_read,
-            rpc::look_write,
-            rpc::look_delete,
             projects::projects_list,
             projects::project_current,
             projects::project_open,

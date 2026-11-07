@@ -14,8 +14,11 @@
 //   plays is the first effect's `image`: reordering or removing effects re-seats it.
 // - **A source entry never moves.** A generator (a deck slot's `gen_<id>`, or any effect
 //   that makes its own picture) or a plain-clip stage feeds the chain from the top.
+// - **The layer stays a deck row** (show-room D4): with its last effect off, a generator
+//   source plays through `videoClip` under the layer's own id (read back as `plain` over
+//   the source), never as a layer of its own.
 
-import { PLAIN_CLIP, effectName, needsClip, stageAsLayer, uniqueId, type Layer, type Stage } from './scene';
+import { PLAIN_CLIP, effectName, needsClip, uniqueId, type Layer, type Stage } from './scene';
 import { isGeneratorLayer } from './clips';
 import type { EffectInput } from './store';
 
@@ -29,7 +32,7 @@ export type Chain = {
   source: ChainEntry | null;
   /** The `image` the first effect reads (no source entry); `undefined` = no clip. */
   clip: any;
-  /** A lone plain-clip layer: the effect the clip plays through with no effects. */
+  /** A plain-clip layer with no effects: the effect its clip (or its source) plays through. */
   plain: ChainEntry | null;
   /** The effects, first to last. The last one runs as the layer itself. */
   fx: ChainEntry[];
@@ -49,6 +52,9 @@ export function readChain(layer: Layer, catalog: Catalog): Chain {
   const all = [...(layer.stages ?? []).map(entry), entry(layer)];
   if (all.length === 1 && all[0].effect === PLAIN_CLIP) {
     return { source: null, clip: all[0].params.image, plain: all[0], fx: [] };
+  }
+  if (all.length === 2 && all[1].effect === PLAIN_CLIP && isSource(all[0], catalog, false)) {
+    return { source: all[0], clip: undefined, plain: all[1], fx: [] };
   }
   const source = isSource(all[0], catalog, all.length === 1) ? all[0] : null;
   const fx = source ? all.slice(1) : all;
@@ -73,8 +79,6 @@ export type ChainWrite = {
   moves: Map<string, string>;
   /** Ids that are gone (their effect's pins go). */
   removed: string[];
-  /** The layer was replaced by its generator (the last effect came off it). */
-  replacedBy?: string;
 };
 
 /**
@@ -111,9 +115,11 @@ function collapse(layers: Layer[], i: number, next: Chain, removed: string[], pl
   const gone = removed.includes(b.id) ? removed : [...removed, b.id];
   const src = next.source;
   if (src && isGeneratorLayer(src.id)) {
-    // A deck generator under effects plays as its own layer again (its id links its slot).
-    layers.splice(i, 1, stageAsLayer(b, src));
-    return { moves, removed: gone, replacedBy: src.id };
+    // A deck generator keeps its stage (its id links its slot) under a plain layer.
+    b.effect = PLAIN_CLIP;
+    b.params = withClip(next.plain?.params ?? plainParams, undefined);
+    b.stages = [{ id: src.id, effect: src.effect, params: src.params }];
+    return { moves, removed: gone.filter((id) => id !== src.id) };
   }
   if (src) {
     if (src.id !== b.id) moves.set(src.id, b.id);

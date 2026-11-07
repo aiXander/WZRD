@@ -1,0 +1,103 @@
+// Deck rows are layers (show-room D4). Pure: no store, no app imports, so node runs
+// it against the vectors the hub shares (`deckRows.vectors.json`, checked by
+// `wzrd-app/scripts/check_deck_rows.ts` from `test.py mcp`). The hub's twin is
+// `wzrd_mcp/deck_rows.py`: change both, and the vectors, together.
+//
+// A row key is `layer:<layer id>` (or `_unassigned`). `decks.json` keeps, per layer,
+// the selector it lights (`doc.layers[id].select`), so a row whose layer is in neither
+// leg any more (removed, or dropped by an agent's edit) stays as a **dormant** row with
+// its clips and comes back on that target when one of them plays.
+//
+// Two rules, the same in the app and the hub:
+// - **Filing** (`fileRow`): a render made for a target goes to the first row whose
+//   layer lights exactly that target and can play a clip (a layer in a scene first,
+//   then a dormant one), else a new dormant row for it (`clip_<target>`, the id a
+//   played clip's layer takes), else Unassigned (no target, or one this show doesn't
+//   have). "Can play a clip" (`clips`): a chain, `videoClip` or a clip effect; a layer
+//   whose effect makes its own picture would lose it to the first clip fired there.
+// - **Old files** (`normalizeRows`, rule 11): a row keyed by its target (`<region>`,
+//   `group:<id>`, `_canvas`, the pre-D4 shape, and what an old writer still appends) is
+//   filed by the same rule; its clips go after the filled slots of the row it lands on.
+
+export const UNASSIGNED = '_unassigned';
+const LAYER_ROW = 'layer:';
+const CANVAS = '_canvas';
+const GROUP = 'group:';
+
+export const layerRow = (id: string) => LAYER_ROW + id;
+/** The layer id of a row key, or null (Unassigned, an old target key). */
+export const rowLayer = (key: string): string | null => (key.startsWith(LAYER_ROW) ? key.slice(LAYER_ROW.length) : null);
+
+/** Row auto-pilot (D9): when the playing slot finishes, the row plays the next / a
+ *  random slot of `deck` (the one shown when it was switched on). */
+export type Autopilot = { mode: 'next' | 'random'; deck: string };
+/** What `decks.json` keeps of a layer's row: what it lights, and its auto-pilot. */
+export type RowInfo = { select: any; autopilot?: Autopilot };
+
+/** A row a filing can land on, in the grid's order. `clips: false`: its layer's
+ *  effect makes its own picture (no chain), so clips don't file there. */
+export type KnownRow = { layer: string; select: any; dormant: boolean; clips?: boolean };
+/** A scene layer as the rules see it. */
+export type SceneRow = { id: string; select: any; clips?: boolean };
+
+type DocLike = { decks: { rows: Record<string, unknown[]> }[]; layers?: Record<string, RowInfo> };
+
+/** The target a selector lights exactly (`scene.ts::targetOfSelect`), or null. */
+function exactTarget(select: any): string | null {
+  if (select?.canvas === true) return CANVAS;
+  if (typeof select?.region === 'string') return select.region;
+  return typeof select?.group === 'string' && select.merge === true ? GROUP + select.group : null;
+}
+
+/** The selector a target plays through (`scene.ts::selectForTarget`). */
+function selectFor(target: string): any {
+  if (target === CANVAS) return { canvas: true };
+  return target.startsWith(GROUP) ? { group: target.slice(GROUP.length), merge: true } : { region: target };
+}
+
+/** A free id from `base` (`scene.ts` re-exports it as `uniqueId`): this module stands alone. */
+export function freeId(base: string, taken: Set<string>): string {
+  const clean = base.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'layer';
+  if (!taken.has(clean)) return clean;
+  for (let i = 2; ; i++) if (!taken.has(`${clean}_${i}`)) return `${clean}_${i}`;
+}
+
+/** Where a render made for `target` is filed. `targets`: the show's (null = don't check). */
+export function fileRow(target: string | null | undefined, rows: KnownRow[], targets: string[] | null): { row: string; create?: { layer: string; select: any } } {
+  if (!target || target === UNASSIGNED || (targets && !targets.includes(target))) return { row: UNASSIGNED };
+  const on = (dormant: boolean) => rows.find((r) => r.dormant === dormant && r.clips !== false && exactTarget(r.select) === target);
+  const hit = on(false) ?? on(true);
+  if (hit) return { row: layerRow(hit.layer) };
+  const layer = freeId(`clip_${target}`, new Set(rows.map((r) => r.layer)));
+  return { row: layerRow(layer), create: { layer, select: selectFor(target) } };
+}
+
+/** The rows a filing sees: the scenes' layers, then the dormant rows `doc.layers` keeps. */
+export function knownRows(doc: Pick<DocLike, 'layers'>, layers: SceneRow[]): KnownRow[] {
+  const inScene = new Set(layers.map((b) => b.id));
+  return [
+    ...layers.map((b) => ({ layer: b.id, select: b.select, dormant: false, clips: b.clips !== false })),
+    ...Object.entries(doc.layers ?? {})
+      .filter(([id]) => !inScene.has(id))
+      .map(([id, r]) => ({ layer: id, select: r.select, dormant: true })),
+  ];
+}
+
+/** Old target-keyed rows → layer rows, in place. True when anything moved. */
+export function normalizeRows(doc: DocLike, layers: SceneRow[], targets: string[] | null): boolean {
+  let changed = false;
+  for (const deck of doc.decks) {
+    for (const key of Object.keys(deck.rows)) {
+      if (key === UNASSIGNED || key.startsWith(LAYER_ROW)) continue;
+      const r = fileRow(key, knownRows(doc, layers), targets);
+      if (r.create) (doc.layers ??= {})[r.create.layer] = { select: r.create.select };
+      const slots = deck.rows[key];
+      delete deck.rows[key];
+      const into = deck.rows[r.row] ?? [];
+      const last = into.reduce<number>((at, s, i) => (s != null ? i : at), -1);
+      deck.rows[r.row] = last < 0 ? slots : [...into.slice(0, last + 1), ...slots.filter((s) => s != null)];
+      changed = true;
+    }
+  }
+  return changed;
+}

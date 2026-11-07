@@ -138,20 +138,38 @@ export async function refreshListing() {
   }
 }
 
-/** Keep optimistic labels the hub hasn't echoed yet (pending writes). */
+/** Keep optimistic labels the hub hasn't echoed yet (pending writes). The
+ *  2 s poll mostly brings back what's already on screen: every item, array
+ *  and the listing itself keep their old object when unchanged, so the
+ *  memoised tiles (and everything else subscribed) skip the re-render. */
 function mergeListing(s: StudioState, listing: FolderListing): Partial<StudioState> {
+  const prev = s.listing && s.listing.dir === listing.dir ? s.listing : null;
+  const old = new Map((prev?.items ?? []).map((i) => [i.path, i]));
   const items = listing.items.map((it) => {
     const p = pendingLabels.get(it.render_id);
-    return p ? { ...it, ...p } : it;
+    const next = p ? { ...it, ...p } : it;
+    const was = old.get(next.path);
+    return was && sameJson(was, next) ? was : next;
   });
   const paths = new Set(items.map((i) => i.path));
+  const keptItems = prev && sameRefs(prev.items, items) ? prev.items : items;
+  const same =
+    prev &&
+    keptItems === prev.items &&
+    prev.root === listing.root &&
+    sameJson(prev.dirs, listing.dirs) &&
+    sameJson(prev.pending, listing.pending);
+  const selected = s.selected.filter((p) => paths.has(p));
   return {
-    listing: { ...listing, items },
+    listing: same ? prev : { ...listing, items: keptItems },
     listError: null,
-    selected: s.selected.filter((p) => paths.has(p)),
+    selected: selected.length === s.selected.length ? s.selected : selected,
     focus: s.focus && paths.has(s.focus) ? s.focus : items[0]?.path ?? null,
   };
 }
+
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const sameRefs = <T>(a: T[], b: T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export async function openDir(dir: string) {
   const prev = useStudio.getState().dir;
@@ -465,7 +483,9 @@ export async function loadSelection() {
   try {
     const sel = await getSelection();
     if (selTimer || selWrites) return;
-    useStudio.setState({ selection: sel });
+    // Polled with the listing: keep the old object when nothing changed, so
+    // the tray and the Render panel don't re-render every 2 s.
+    if (!sameJson(useStudio.getState().selection, sel)) useStudio.setState({ selection: sel });
   } catch (e) {
     console.warn('selection read:', e);
   }

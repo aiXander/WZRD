@@ -16,13 +16,15 @@ import functools
 import io
 import os
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
-from google import genai
-from google.genai import errors, types
 from PIL import Image
+
+if TYPE_CHECKING:  # the SDK itself loads on first use (~0.1 s off every hub start)
+    from google import genai
+    from google.genai import types
 
 from . import jobs, library, netwait, project, provenance
 from ._keepalive import with_keepalive
@@ -71,6 +73,8 @@ class _NoImage(Exception):
 @functools.cache
 def _client() -> tuple[genai.Client, str]:
     """(client, backend name). Gemini API key first, Vertex as the fallback."""
+    from google import genai
+    from google.genai import types
     # The SDK retries 408/429/5xx with backoff; connection failures are ours (`netwait`, its aiohttp
     # path only retries a failed connect once). Without a timeout, a socket that died silently
     # (wifi dropped mid-request) would hang the job forever.
@@ -91,6 +95,8 @@ def _client() -> tuple[genai.Client, str]:
 def _load_ref(path: str) -> types.Blob:
     """Read one reference image; shrink + re-encode to JPEG if it's oversized
     or in a format Google doesn't take. Never writes the re-encoded copy."""
+    from google.genai import types
+
     with open(path, "rb") as f:
         data = f.read()
     img = Image.open(io.BytesIO(data))
@@ -106,6 +112,8 @@ def _load_ref(path: str) -> types.Blob:
 async def _contents(prompt: str, refs: list[str]) -> list[types.Part]:
     """`image_1:` label + image part per ref (1-based — the model's own text
     numbers inputs from 0, so the explicit labels matter), prompt last."""
+    from google.genai import types
+
     try:
         paths = await asyncio.gather(*(resolve_input_async(r) for r in refs))
     except FileNotFoundError as exc:
@@ -140,6 +148,8 @@ def _final_image(resp: types.GenerateContentResponse) -> types.Blob:
 
 def _est_usd(resp: types.GenerateContentResponse) -> float:
     """Cost of one call from its usage metadata, at Google list price."""
+    from google.genai import types
+
     u = resp.usage_metadata
     if not u:
         return 0.0
@@ -160,6 +170,8 @@ async def _generate_one(
 ) -> tuple[types.Blob, float]:
     """One image. Content-filter misses are retried immediately (they're often
     flaky); a network outage is waited out and the request sent again."""
+    from google.genai import errors
+
     spent = 0.0
     for attempt in range(_FILTER_RETRIES + 1):
         try:
@@ -251,6 +263,7 @@ async def nano_banana(
         allow_over_cap,
     )
     client, backend = _client()
+    from google.genai import types
 
     image_config = types.ImageConfig(image_size=resolution)
     if aspect_ratio and aspect_ratio != "auto":

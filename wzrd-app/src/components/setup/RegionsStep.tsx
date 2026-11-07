@@ -33,8 +33,11 @@ import {
 import { useStore } from '../../state/store';
 import { Btn } from '../../ui/primitives';
 import { AssetPicker } from '../../ui/media/AssetPicker';
-import { Check, Field, Note, RetryBtn, STALE_SEGMENTATION, SectionTitle, Slider, Spinner, StepBody, StepCommit, baseName, tweakKey, useStaleSegmentation } from './common';
-import { RegionCard, freshColor, regionColors } from './RegionCard';
+import { Check, Field, Note, RetryBtn, SectionTitle, Slider, Spinner, StepBody, StepCommit } from './common';
+import { STALE_SEGMENTATION, tweakKey, useStaleSegmentation } from './setupShared';
+import { baseName } from '../../ui/media/types';
+import { RegionCard } from './RegionCard';
+import { freshColor, regionColors } from './regionColors';
 import { RegionMap, type PickTarget } from './RegionMap';
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;

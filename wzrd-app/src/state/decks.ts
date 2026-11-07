@@ -1,9 +1,14 @@
 // Clip decks (studio plan D1, contract L6) — Resolume's stacks of clips,
 // per show, in `<project>/decks.json` (replaces the gig's clipgrid.json).
 //
-// - Rows = targets: the show's groups (`group:<id>`), its regions, then
-//   `_unassigned`; columns = slots (a `null` is an empty slot). One deck is
-//   shown at a time; switching decks never changes what plays (S19).
+// - **Rows are layers** (show-room D4, `state/deckRows.ts`): a row key is
+//   `layer:<id>` (or `_unassigned`); columns = slots (a `null` is an empty slot).
+//   The rows shown are the layers on the wall ∪ in the draft ∪ the **dormant** rows
+//   `doc.layers` keeps (a removed layer's clips and target), then Unassigned
+//   (`deckRows`). `doc.layers[id]` = what that layer lights + its row auto-pilot
+//   (D9), kept in step with the scenes (`tidy`); an old file's target-keyed rows map
+//   onto layer rows the same way (rule 11). One deck is shown at a time; switching
+//   decks never changes what plays (S19).
 // - Slots reference library files in place by absolute path (+ render id
 //   + fingerprint, which Relink matches on). Nothing is copied.
 // - Click a slot = play it on the room's leg (`clips.ts::playSlot`, through
@@ -25,9 +30,9 @@
 //   (`generator:<id>`), so moving and removing work as for clips; there is no
 //   file to index, score or relink. While one plays, its layer's params mirror
 //   back here, so the slot keeps how it was last set.
-// - Agents file into any deck (the hub's `add_to_deck`, its own mtime CAS):
-//   appended after a row's last filled slot, marked `new` until the operator
-//   first plays the tile (`markSeen`). Nothing auto-plays a NEW tile.
+// - Agents file into any deck (the hub's `add_to_deck`, its own mtime CAS, the same
+//   D4 rule): appended after a row's last filled slot, marked `new` until the
+//   operator first plays the tile (`markSeen`). Row auto-pilot skips NEW tiles.
 // - The operator's pick (selected tiles + the last tile clicked) is mirrored
 //   into the hub's selection as `deck` (`studio_selection`), so "more like
 //   this one" needs no path.
@@ -39,22 +44,24 @@ import { hubCall, listFolder, putSelection, type LibraryItem } from '../api/hub'
 import { ensureHub, hubUp, refreshJobs, showName } from './hub';
 import {
   applyClipSettings,
-  clipsByTarget,
   generatorLayerId,
   generatorPath,
   isGeneratorLayer,
   isGeneratorPath,
   playSlot,
+  playedPaths,
   refileSlot,
   stopSlot,
   swapClipInScene,
   type ClipSettings,
+  type RowRef,
 } from './clips';
-import { CANVAS_TARGET, findLayerOrStage, groupTarget, layersAndStages, parseScene, targetExists } from './scene';
+import { UNASSIGNED, fileRow, knownRows, layerRow, normalizeRows, rowLayer, type Autopilot, type RowInfo } from './deckRows';
+import { CANVAS_TARGET, PLAIN_CLIP, findLayerOrStage, groupTarget, layersAndStages, needsClip, parseScene, targetOfSelect, type Layer } from './scene';
 import { commitSceneMutation, settleCommits } from './sceneCommit';
-import { useStore } from './store';
+import { legOf, useStore } from './store';
 
-export const UNASSIGNED = '_unassigned';
+export { UNASSIGNED, layerRow, rowLayer };
 
 export type Slot = {
   path: string;
@@ -72,7 +79,7 @@ export type Slot = {
   new?: boolean;
 } | null;
 export type Deck = { name: string; rows: Record<string, Slot[]> };
-export type DecksDoc = { schema: 1; active: string; decks: Deck[] };
+export type DecksDoc = { schema: 1; active: string; decks: Deck[]; layers?: Record<string, RowInfo> };
 
 type DecksState = {
   /** scene_path the doc belongs to. */
@@ -132,6 +139,7 @@ export async function loadDecks() {
       }
     } else {
       useDecks.setState({ project, doc: r.doc, mtime: r.mtime_ms, missing: new Set(r.missing), error: null });
+      scheduleTidy();
     }
     void fillLanded();
   } catch (e) {
@@ -181,9 +189,184 @@ function followRefiled(before: DecksDoc, after: DecksDoc) {
   for (const [to, slots] of Object.entries(now.rows)) {
     for (const slot of slots) {
       const from = slot && findSlot(was, slot.path)?.row;
-      if (slot && from && from !== to) refileSlot(slot, from, to === UNASSIGNED ? null : to);
+      const layer = from && rowLayer(from);
+      if (slot && layer && from !== to) refileSlot(slot, layer, rowRef(to, after));
     }
   }
+}
+
+// ---------- rows are layers (show-room D4) ----------
+
+/** Both legs' layers, the draft's order with the wall-only ones slotted in after the
+ *  layer they follow on the wall. */
+function sceneLayers(designJson = useStore.getState().sceneJson, liveJson = useStore.getState().liveSceneJson): Layer[] {
+  return mergeLegs(parseScene(designJson)?.layers ?? [], parseScene(liveJson)?.layers ?? []);
+}
+
+/** `sceneLayers` over two lists of layers. */
+export function mergeLegs(draft: Layer[], live: Layer[]): Layer[] {
+  const out = [...draft];
+  const ids = new Set(draft.map((b) => b.id));
+  let after = -1;
+  for (const b of live) {
+    if (ids.has(b.id)) {
+      after = out.findIndex((x) => x.id === b.id);
+      continue;
+    }
+    out.splice(++after, 0, b);
+    ids.add(b.id);
+  }
+  return out;
+}
+
+/** The scenes' layers as the filing rule sees them: can each play a clip (a chain,
+ *  `videoClip`, a clip effect), or does its effect make its own picture? */
+function filingLayers(): { id: string; select: any; clips: boolean }[] {
+  const { catalog } = useStore.getState();
+  return sceneLayers().map((b) => ({ id: b.id, select: b.select, clips: !!b.stages?.length || b.effect === PLAIN_CLIP || needsClip(catalog[b.effect]) }));
+}
+
+/** The show's filing targets: Full frame, its groups, its regions. */
+function showTargets(): string[] | null {
+  const pack = useStore.getState().pack;
+  return pack ? [CANVAS_TARGET, ...pack.groups.map((g) => groupTarget(g.id)), ...pack.regions.map((r) => r.id)] : null;
+}
+
+/** A row as the grid shows it. `layer` null = Unassigned. */
+export type DeckRow = {
+  key: string;
+  layer: string | null;
+  /** What the layer lights (its saved target when dormant). */
+  select: any;
+  /** Its layer is in neither scene: a removed layer's clips, dimmed. */
+  dormant: boolean;
+  autopilot: Autopilot | null;
+};
+
+/** The rows of `deck`, top to bottom: the scenes' layers, the dormant rows holding
+ *  clips here, Unassigned while it holds tiles. */
+export function deckRows(doc: DecksDoc | null, deck: Deck | null, layers: Layer[]): DeckRow[] {
+  const info = doc?.layers ?? {};
+  const rows: DeckRow[] = layers.map((b) => ({ key: layerRow(b.id), layer: b.id, select: b.select, dormant: false, autopilot: info[b.id]?.autopilot ?? null }));
+  const shown = new Set(layers.map((b) => b.id));
+  for (const [id, r] of Object.entries(info)) {
+    if (!shown.has(id) && (deck?.rows[layerRow(id)] ?? []).some(Boolean)) {
+      rows.push({ key: layerRow(id), layer: id, select: r.select, dormant: true, autopilot: r.autopilot ?? null });
+    }
+  }
+  if ((deck?.rows[UNASSIGNED] ?? []).some(Boolean)) rows.push({ key: UNASSIGNED, layer: null, select: null, dormant: false, autopilot: null });
+  return rows;
+}
+
+/** The shown deck's rows now. */
+const currentRows = () => {
+  const { doc } = useDecks.getState();
+  return deckRows(doc, activeDeck(doc), sceneLayers());
+};
+
+/** A row key → the layer it plays on and what that lights: the draft's, the wall's,
+ *  else the dormant row's saved target. Null for Unassigned or a row nothing knows. */
+export function rowRef(key: string, doc = useDecks.getState().doc): RowRef | null {
+  const layer = rowLayer(key);
+  if (!layer) return null;
+  const b = sceneLayers().find((x) => x.id === layer);
+  const select = b?.select ?? doc?.layers?.[layer]?.select;
+  return select ? { layer, select } : null;
+}
+
+/** The row a render made for `target` goes on in `d` (the D4 rule, `deckRows.ts`),
+ *  recording a new dormant row's target. */
+function rowForIn(d: DecksDoc, target: string | null | undefined): string {
+  const r = fileRow(target, knownRows(d, filingLayers()), showTargets());
+  if (r.create) (d.layers ??= {})[r.create.layer] = { select: r.create.select };
+  return r.row;
+}
+
+/** Keep `doc.layers` in step with the scenes and map an old file's target rows onto
+ *  layer rows: each scene layer's selector recorded; a row no scene has, holding no
+ *  clip in any deck, forgotten; a `layer:` row nothing knows the target of, to
+ *  Unassigned. True when it changed `d`. */
+function tidy(d: DecksDoc): boolean {
+  const layers = sceneLayers();
+  let changed = normalizeRows(d, filingLayers(), showTargets());
+  const info = (d.layers ??= {});
+  const inScene = new Set(layers.map((b) => b.id));
+  for (const b of layers) {
+    const cur = info[b.id];
+    if (cur && JSON.stringify(cur.select) === JSON.stringify(b.select)) continue;
+    info[b.id] = { ...cur, select: structuredClone(b.select) };
+    changed = true;
+  }
+  for (const id of Object.keys(info)) {
+    if (inScene.has(id) || d.decks.some((k) => (k.rows[layerRow(id)] ?? []).some(Boolean))) continue;
+    delete info[id];
+    for (const k of d.decks) delete k.rows[layerRow(id)];
+    changed = true;
+  }
+  for (const k of d.decks) {
+    for (const key of Object.keys(k.rows)) {
+      const id = rowLayer(key);
+      if (!id || info[id]) continue;
+      const clips = k.rows[key].filter(Boolean);
+      delete k.rows[key];
+      if (clips.length) k.rows[UNASSIGNED] = [...(k.rows[UNASSIGNED] ?? []), ...clips];
+      changed = true;
+    }
+  }
+  if (!Object.keys(info).length) delete d.layers;
+  return changed;
+}
+
+let tidyTimer = 0;
+/** Tidy the decks once the show's pack and draft are known (a scene change, a read). */
+function scheduleTidy() {
+  window.clearTimeout(tidyTimer);
+  tidyTimer = window.setTimeout(() => {
+    const st = useStore.getState();
+    const { doc } = useDecks.getState();
+    if (!doc || !st.pack || !st.sceneJson) return;
+    if (tidy(structuredClone(doc))) void editDecks((d) => void tidy(d));
+  }, 400);
+}
+
+/** A layer's id changed (a rename, an old-shape generator layer rebuilt): its rows,
+ *  record and the cursor follow, in every deck. */
+export function followLayer(from: string, to: string) {
+  if (from === to) return;
+  const [a, b] = [layerRow(from), layerRow(to)];
+  useDecks.setState((s) => ({
+    cursor: s.cursor?.row === a ? { ...s.cursor, row: b } : s.cursor,
+    anchor: s.anchor?.row === a ? { ...s.anchor, row: b } : s.anchor,
+  }));
+  return editDecks((d) => {
+    for (const deck of d.decks) {
+      const moving = deck.rows[a];
+      if (!moving) continue;
+      delete deck.rows[a];
+      const into = deck.rows[b] ?? [];
+      deck.rows[b] = into.some(Boolean) ? [...into, ...moving.filter(Boolean)] : moving;
+    }
+    if (d.layers?.[from]) {
+      d.layers[to] = { ...d.layers[from], ...d.layers[to] };
+      delete d.layers[from];
+    }
+  });
+}
+
+/** Row auto-pilot (D9): Off / Next / Random, over the deck shown now. */
+export function setRowAutopilot(layer: string, mode: Autopilot['mode'] | null) {
+  const deck = activeDeck(useDecks.getState().doc)?.name;
+  const select = rowRef(layerRow(layer))?.select;
+  if (!deck || !select) return;
+  return editDecks((d) => {
+    const info = (d.layers ??= {});
+    const cur = info[layer] ?? { select };
+    if (mode) info[layer] = { ...cur, autopilot: { mode, deck } };
+    else {
+      const { autopilot: _off, ...rest } = cur;
+      info[layer] = rest;
+    }
+  });
 }
 
 /** Load each show's decks when it opens (App). */
@@ -192,10 +375,13 @@ export function useDecksLoader() {
     loadDecks();
     return useStore.subscribe((s, prev) => {
       if (s.project?.scene_path !== prev.project?.scene_path) {
-        useDecks.setState({ project: null, doc: null, mtime: null, missing: new Set(), selected: [], cursor: null });
+        useDecks.setState({ project: null, doc: null, mtime: null, missing: new Set(), selected: [], cursor: null, anchor: null, fileOver: null });
         loadDecks();
-      } else if (s.sceneJson !== prev.sceneJson) {
-        mirrorGenerators(s.sceneJson);
+      } else {
+        if (s.sceneJson !== prev.sceneJson) mirrorGenerators(s.sceneJson);
+        // After the act that aimed has finished (a rename moves its rows and the cursor right after).
+        if (s.selectedLayerId !== prev.selectedLayerId) queueMicrotask(() => cursorFollowsAim(useStore.getState().selectedLayerId));
+        if (s.sceneJson !== prev.sceneJson || s.liveSceneJson !== prev.liveSceneJson || s.pack !== prev.pack) scheduleTidy();
       }
     });
   }, []);
@@ -270,7 +456,7 @@ let mirrorTimer = 0;
 /** A playing generator's dials, or an agent's edit of them, follow into its
  *  slot; the write trails a drag. */
 function mirrorGenerators(sceneJson: string) {
-  const playing = layersAndStages(parseScene(sceneJson)?.layers ?? []).filter((b) => isGeneratorLayer(b.id));
+  const playing = layersAndStages(parseScene(sceneJson)?.layers ?? []).filter((b) => isGeneratorLayer(b.id) && b.effect !== PLAIN_CLIP && !b.params?.image?.clip);
   if (!playing.length) return;
   window.clearTimeout(mirrorTimer);
   mirrorTimer = window.setTimeout(() => {
@@ -304,13 +490,19 @@ export async function addGenerator(effect: string, row: string, at?: number) {
   return saved ? slot : null;
 }
 
-/** A Generators card clicked: play it on `row`, from the row's slot for it if it
- *  has one (with that slot's dials), else from a new one. */
+/** A Generators card clicked: play it on `row` (a row key), from the row's slot for it
+ *  if it has one (with that slot's dials), else from a new one. */
 export async function playGenerator(effect: string, row: string) {
+  const ref = rowRef(row);
+  if (!ref) return;
+  // The leg the pick was made on. Writing a new slot takes a round trip: a fire in
+  // the meantime moves the aim to the wall, and a ✦ cue must still land on the cue.
+  const leg = legOf(useStore.getState());
   const held = activeDeck(useDecks.getState().doc)?.rows[row]?.find((s) => s?.generator === effect);
   const slot = held ?? (await addGenerator(effect, row));
   if (!slot) return;
-  playSlot(slot, row);
+  const id = playSlot(slot, ref, legOf(useStore.getState()) === leg ? undefined : leg);
+  if (id && id !== ref.layer) void followLayer(ref.layer, id);
   markSeen(slot.path);
 }
 
@@ -363,6 +555,8 @@ export function renameDeck(from: string, to: string) {
     const deck = d.decks.find((x) => x.name === from);
     if (deck) deck.name = name;
     if (d.active === from) d.active = name;
+    // A row's auto-pilot names the deck it plays from: it follows the rename.
+    for (const r of Object.values(d.layers ?? {})) if (r.autopilot?.deck === from) r.autopilot = { ...r.autopilot, deck: name };
   });
 }
 
@@ -375,6 +569,8 @@ export function deleteDeck(name: string) {
   return editDecks((d) => {
     d.decks = d.decks.filter((x) => x.name !== name);
     if (d.active === name) d.active = d.decks[0].name;
+    // An auto-pilot playing from it has nothing left to play: off, so its header says so.
+    for (const r of Object.values(d.layers ?? {})) if (r.autopilot?.deck === name) delete r.autopilot;
   });
 }
 
@@ -388,12 +584,6 @@ export function moveDeck(name: string, to: number) {
 }
 
 // ---------- slots ----------
-
-/** The row a render goes in: the region or group it was made for, if this
- *  show's pack has it. */
-function rowFor(target: string | null | undefined): string {
-  return target && targetExists(useStore.getState().pack, target) ? target : UNASSIGNED;
-}
 
 function putSlot(rows: Record<string, Slot[]>, row: string, slot: Slot, at?: number) {
   const slots = (rows[row] ??= []);
@@ -424,10 +614,11 @@ type ImportEntry = {
   item: Pick<LibraryItem, 'region' | 'wzrd'> | null;
 };
 
-/** A clip made for this very target keeps the render's frame, which lines up
- *  with the wall; anything else fills the target. */
-const defaultsFor = (madeFor: string | null | undefined, row: string): ClipSettings | undefined =>
-  madeFor && madeFor === row ? undefined : DROP_DEFAULTS;
+/** A clip made for the target its row lights keeps the render's frame, which lines
+ *  up with the wall; anything else fills the target. */
+const defaultsFor = (madeFor: string | null | undefined, row: string, d: DecksDoc): ClipSettings | undefined => {
+  return madeFor && madeFor === targetOfSelect(rowRef(row, d)?.select) ? undefined : DROP_DEFAULTS;
+};
 
 /** Video files dropped on a deck → clips in the active deck: `row` (from slot
  *  `at` on), else each file's own region. The hub converts what isn't playable
@@ -465,13 +656,13 @@ export async function importFiles(paths: string[], row?: string, at?: number): P
     slots.forEach((s, i) => {
       if (!s) return;
       const e = good[i];
-      const r = row ?? rowFor(e.item?.region);
+      const r = row ?? rowForIn(d, e.item?.region);
       const existing = takeSlot(deck, s.path);
       if (existing) moved++;
       const slot = existing ?? {
         ...s,
         ...(e.source !== e.clip ? { source: e.source } : {}),
-        ...(defaultsFor(e.item?.region, r) ? { settings: { ...defaultsFor(e.item?.region, r) } } : {}),
+        ...(defaultsFor(e.item?.region, r, d) ? { settings: { ...defaultsFor(e.item?.region, r, d) } } : {}),
       };
       putSlot(deck.rows, r, slot, at != null ? at + i : undefined);
     });
@@ -543,7 +734,7 @@ export async function addToDeck(
     const deck = activeDeck(d);
     if (!deck) return;
     slots.forEach((s, i) => {
-      const r = row ?? rowFor(items[i].region);
+      const r = row ?? rowForIn(d, items[i].region);
       const already = slotsOf(deck).some((x) => x.path === s?.path);
       if (!already) putSlot(deck.rows, r, s, at != null ? at + i : undefined);
     });
@@ -634,7 +825,8 @@ export function updateClipSettings(path: string, patch: ClipSettings, replace = 
   if (!hit) return;
   hit.slot.settings = merge(hit.slot.settings);
   useDecks.setState({ doc: next });
-  if (hit.row !== UNASSIGNED) applyClipSettings(path, hit.row, hit.slot.settings);
+  const layer = rowLayer(hit.row);
+  if (layer) applyClipSettings(path, layer, hit.slot.settings);
 
   const pending = settingWrites.get(path);
   if (pending) window.clearTimeout(pending.timer);
@@ -764,8 +956,8 @@ export function moveSlots(paths: string[], row: string, at?: number) {
   });
 }
 
-/** Off the deck means off DESIGN too: a clip still playing here would have no
- *  tile left to stop it from. Never the wall, even in Live: tidying a deck mid-set
+/** Off the deck means off the cue too: a clip still playing here would have no
+ *  tile left to stop it from. Never the wall, whatever the aim: tidying a deck mid-set
  *  must not black out what plays (it stays as an OFF DECK tile to stop from). */
 export function removeSlot(path: string) {
   return removeSlots([path]);
@@ -784,8 +976,11 @@ async function removeSlots(paths: string[], verb = 'Removed') {
     slots.forEach((s, at) => s && want.has(s.path) && gone.push({ row, at, slot: structuredClone(s) }));
   }
   if (!gone.length) return false;
-  for (const g of gone) stopSlot(g.row, g.slot.path, true);
-  const live = new Set(Object.values(clipsByTarget(st.liveSceneJson)).flat());
+  for (const g of gone) {
+    const layer = rowLayer(g.row);
+    if (layer) stopSlot(layer, g.slot.path, true);
+  }
+  const live = playedPaths(st.liveSceneJson);
   const onWall = gone.filter((g) => live.has(g.slot.path)).length;
   const name = deck.name;
   const ok = await editDecks((d) => {
@@ -798,7 +993,7 @@ async function removeSlots(paths: string[], verb = 'Removed') {
   if (ok) {
     const what = gone.length === 1 ? (gone[0].slot.generator ? 'generator' : 'clip') : `${gone.length} clips`;
     const wall = onWall
-      ? ` ${onWall === 1 && gone.length === 1 ? 'It is' : onWall === 1 ? 'One is' : `${onWall} are`} still on the wall: an OFF DECK tile ${st.route === 'live' ? 'to stop it from' : 'until the next TAKE'}.`
+      ? ` ${onWall === 1 && gone.length === 1 ? 'It is' : onWall === 1 ? 'One is' : `${onWall} are`} still on the wall: an OFF DECK tile to stop it from.`
       : '';
     st.toast(`${verb} ${what} from ${name}.${wall}`, 'info', {
       action: { label: 'Undo', run: () => void restoreSlots(name, gone) },
@@ -844,11 +1039,8 @@ export function trackGridFocus(): () => void {
   return () => window.removeEventListener('pointerdown', down, true);
 }
 
-/** The grid's row order: Full frame, groups, regions, Unassigned. */
-function rowOrder(): string[] {
-  const pack = useStore.getState().pack;
-  return [CANVAS_TARGET, ...(pack?.groups ?? []).map((g) => groupTarget(g.id)), ...(pack?.regions ?? []).map((r) => r.id), UNASSIGNED];
-}
+/** The grid's row order: the layers, the dormant rows, Unassigned. */
+const rowOrder = (): string[] => currentRows().map((r) => r.key);
 
 /** The active deck's slots among `paths` (all when omitted), top row first, left to right. */
 function deckClips(paths?: Iterable<string>): { row: string; at: number; slot: NonNullable<Slot> }[] {
@@ -876,6 +1068,139 @@ export function selectSlot(path: string, row: string, at: number, add: boolean) 
 
 /** An empty slot clicked: nothing selected, ⌘V fills that slot. */
 export const anchorAt = (row: string, at: number) => useDecks.setState({ selected: [], anchor: { row, at } });
+
+// ---------- the tile cursor (show-room D11: walk, cut, fire) ----------
+//
+// The cursor is the last tile clicked or arrowed onto (`cursor`), the one an agent
+// reads as "this one". The arrows walk it: ←/→ along its row (filled slots only),
+// ↑/↓ to the next row on screen, keeping the column. A row with no tiles holds the
+// cursor's place in `anchor`, so ↑/↓ can pass through it.
+
+/** Is the last press on the deck grid? Plain ⌫ cuts a tile only then. */
+export const gridFocused = () => gridFocus;
+
+/** Where the cursor stands: its tile's row and column, else the anchor's place. */
+function cursorPlace(deck: Deck): { row: string; at: number } | null {
+  const { cursor, anchor } = useDecks.getState();
+  const hit = cursor && findSlot(deck, cursor.path);
+  if (hit && cursor) return { row: hit.row, at: (deck.rows[hit.row] ?? []).findIndex((s) => s?.path === cursor.path) };
+  return anchor ? { row: anchor.row, at: Math.max(0, anchor.at - 1) } : null;
+}
+
+export type CursorTile = { row: string; at: number; slot: NonNullable<Slot> | null };
+
+/** The cursor's tile now (null: no cursor yet). */
+export function cursorTile(): CursorTile | null {
+  const deck = activeDeck(useDecks.getState().doc);
+  const at = deck && cursorPlace(deck);
+  return deck && at ? { ...at, slot: deck.rows[at.row]?.[at.at] ?? null } : null;
+}
+
+/** Put the cursor on a tile (or an empty row's place) and make it the selection. */
+function placeCursor(row: string, at: number, slot: NonNullable<Slot> | null) {
+  useDecks.setState({
+    selected: slot ? [slot.path] : [],
+    anchor: { row, at: at + 1 },
+    cursor: slot ? { path: slot.path, row } : null,
+  });
+}
+
+/** ←/→ (`step` −1/+1): the next filled tile along the cursor's row; null at its end. */
+export function stepCursor(step: -1 | 1): CursorTile | null {
+  const deck = activeDeck(useDecks.getState().doc);
+  if (!deck) return null;
+  const placed = cursorPlace(deck);
+  const at = placed ?? firstTile(deck);
+  if (!at) return null;
+  const slots = deck.rows[at.row] ?? [];
+  // No tile under the cursor yet (a fresh start, an empty row): the first one counts.
+  const onTile = placed != null && slots[at.at] != null && useDecks.getState().cursor != null;
+  for (let i = onTile ? at.at + step : at.at; i >= 0 && i < slots.length; i += step) {
+    const slot = slots[i];
+    if (slot) {
+      placeCursor(at.row, i, slot);
+      return { row: at.row, at: i, slot };
+    }
+  }
+  return null;
+}
+
+/** ↑/↓ (`step` −1/+1): the row above / below, the cursor keeping its column (the
+ *  nearest tile to it on that row, or the empty row itself). */
+export function stepCursorRow(step: -1 | 1): CursorTile | null {
+  const deck = activeDeck(useDecks.getState().doc);
+  if (!deck) return null;
+  const rows = rowOrder();
+  const at = cursorPlace(deck);
+  const i = at ? rows.indexOf(at.row) : -1;
+  const row = rows[i < 0 ? (step > 0 ? 0 : rows.length - 1) : i + step];
+  if (!row) return null;
+  const t = nearestOnRow(deck, row, at?.at ?? 0);
+  placeCursor(t.row, t.at, t.slot);
+  return t;
+}
+
+/** Row `row`'s tile nearest column `col`, or the empty row itself at `col`. */
+function nearestOnRow(deck: Deck, row: string, col: number): CursorTile {
+  const slots = deck.rows[row] ?? [];
+  let best = -1;
+  slots.forEach((slot, k) => {
+    if (slot && (best < 0 || Math.abs(k - col) < Math.abs(best - col))) best = k;
+  });
+  return best >= 0 ? { row, at: best, slot: slots[best]! } : { row, at: col, slot: null };
+}
+
+/** The aim moved to another layer (its row header, the stage, the FX stack's ⇄): the
+ *  cursor goes to that layer's row, keeping its column, so ←/→, ⏎ and 1–9 act on the
+ *  row the room highlights, never on one the operator has left. A multi-selection
+ *  stays (it is for ⌘C/⌘X, not for playing). */
+function cursorFollowsAim(layer: string | null) {
+  const deck = layer && activeDeck(useDecks.getState().doc);
+  if (!deck) return;
+  const row = layerRow(layer);
+  const at = cursorPlace(deck);
+  if (!at || at.row === row || !rowOrder().includes(row)) return;
+  const t = nearestOnRow(deck, row, at.at);
+  useDecks.setState((s) => ({
+    selected: s.selected.length > 1 ? s.selected : t.slot ? [t.slot.path] : [],
+    anchor: { row, at: t.at + 1 },
+    cursor: t.slot ? { path: t.slot.path, row } : null,
+  }));
+}
+
+/** Slot N (1-based, filled tiles counted left to right) of a row: the 1–9 keys. */
+export function nthTile(row: string, n: number): CursorTile | null {
+  const deck = activeDeck(useDecks.getState().doc);
+  const filled = (deck?.rows[row] ?? []).map((slot, at) => ({ row, at, slot })).filter((t) => t.slot != null);
+  const t = filled[n - 1];
+  if (!t) return null;
+  placeCursor(row, t.at, t.slot);
+  return t;
+}
+
+function firstTile(deck: Deck): { row: string; at: number } | null {
+  for (const row of rowOrder()) {
+    const at = (deck.rows[row] ?? []).findIndex(Boolean);
+    if (at >= 0) return { row, at };
+  }
+  return null;
+}
+
+/** ⌫ on the grid: the cursor's tile off the deck (Undo toast), the cursor moving on
+ *  to the next tile of its row (or the one before, at its end). */
+export async function cutCursorTile(): Promise<boolean> {
+  const t = cursorTile();
+  if (!t?.slot) return false;
+  const deck = activeDeck(useDecks.getState().doc)!;
+  const slots = deck.rows[t.row] ?? [];
+  const later = slots.findIndex((s, k) => k > t.at && s != null);
+  let next = later;
+  for (let k = t.at - 1; next < 0 && k >= 0; k--) if (slots[k]) next = k;
+  const after = next >= 0 ? slots[next]! : null;
+  const ok = await removeSlot(t.slot.path);
+  if (ok) placeCursor(t.row, after ? (activeDeck(useDecks.getState().doc)?.rows[t.row] ?? []).findIndex((s) => s?.path === after.path) : t.at, after);
+  return ok;
+}
 
 /** Esc: true when there was a selection to drop. */
 export function clearSlotSelection(): boolean {
@@ -918,8 +1243,7 @@ async function paste() {
   const { doc, anchor } = useDecks.getState();
   const deck = activeDeck(doc);
   if (!deck) return;
-  const pack = useStore.getState().pack;
-  const valid = (row: string) => row === UNASSIGNED || targetExists(pack, row);
+  const valid = (row: string) => row === UNASSIGNED || rowRef(row) != null;
   const oneRow = new Set(clipboard.map((c) => c.row)).size === 1;
   const into = oneRow && anchor && valid(anchor.row) ? anchor : null;
   const { fresh, skipped } = pastedSlots((row) => into?.row ?? (valid(row) ? row : UNASSIGNED));
@@ -969,7 +1293,7 @@ export function deckShortcut(e: KeyboardEvent): boolean {
  *  fresh slot, a generator under its old path (so the tile shows LIVE again)
  *  with the shader + dials the wall runs. Never touches either leg. */
 export async function restoreToDeck(path: string, row: string): Promise<boolean> {
-  if (!isGeneratorPath(path)) return addToDeck([{ path, region: row, kind: 'video', playable: true }], row);
+  if (!isGeneratorPath(path)) return addToDeck([{ path, region: null, kind: 'video', playable: true }], row);
   const live = findLayerOrStage(parseScene(useStore.getState().liveSceneJson), generatorLayerId(path));
   if (!live || typeof live.effect !== 'string') return false;
   const slot = { path, id: null, fp: null, generator: live.effect, params: structuredClone(live.params ?? {}) };
@@ -979,24 +1303,26 @@ export async function restoreToDeck(path: string, row: string): Promise<boolean>
   });
 }
 
-/** A group was renamed: its row follows, in every deck. */
-export function renameDeckRow(from: string, to: string) {
+/** A group was renamed: the rows that light it (dormant ones too) follow. */
+export function renameGroupRows(from: string, to: string) {
   return editDecks((d) => {
-    for (const deck of d.decks) {
-      if (!deck.rows[from]) continue;
-      deck.rows[to] = [...(deck.rows[to] ?? []), ...deck.rows[from]];
-      delete deck.rows[from];
-    }
+    for (const r of Object.values(d.layers ?? {})) if (r.select?.group === from) r.select = { ...r.select, group: to };
   });
 }
 
-/** A group was deleted: its clips stay in the deck, under Unassigned. */
-export function retireDeckRow(row: string) {
+/** A group was deleted: a dormant row on it has nothing to come back on, so its
+ *  clips go to Unassigned. */
+export function retireGroupRows(group: string) {
+  const inScene = new Set(sceneLayers().map((b) => b.id));
   return editDecks((d) => {
-    for (const deck of d.decks) {
-      const clips = (deck.rows[row] ?? []).filter(Boolean);
-      delete deck.rows[row];
-      if (clips.length) deck.rows[UNASSIGNED] = [...(deck.rows[UNASSIGNED] ?? []), ...clips];
+    for (const [id, r] of Object.entries(d.layers ?? {})) {
+      if (r.select?.group !== group || inScene.has(id)) continue;
+      for (const deck of d.decks) {
+        const clips = (deck.rows[layerRow(id)] ?? []).filter(Boolean);
+        delete deck.rows[layerRow(id)];
+        if (clips.length) deck.rows[UNASSIGNED] = [...(deck.rows[UNASSIGNED] ?? []), ...clips];
+      }
+      delete d.layers![id];
     }
   });
 }
@@ -1069,8 +1395,7 @@ function signal(path: string, kind: 'deck_add' | 'played', seconds?: number) {
 export function usePlayedSignals() {
   useEffect(() => {
     const since = new Map<string, number>();
-    const liveSet = (json: string) =>
-      new Set(Object.values(clipsByTarget(json)).flat());
+    const liveSet = playedPaths;
     let cur = liveSet(useStore.getState().liveSceneJson);
     const now = Date.now();
     cur.forEach((p) => since.set(p, now));

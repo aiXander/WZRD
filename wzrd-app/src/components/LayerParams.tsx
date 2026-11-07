@@ -1,5 +1,5 @@
-// The parameter panel for one layer — every dial its effect declares, with
-// the effect's own ranges (descriptor min/max), never guessed ones.
+// The dials of one effect (the FX stack's cards, `FxStack.tsx`) — every dial it
+// declares, with the effect's own ranges (descriptor min/max), never guessed ones.
 //
 // Each scalar is one of:
 //   still      a fader. Dragging *pins* it on the leg your hands are on
@@ -8,17 +8,20 @@
 //   modulated  a range bar: FROM (rest) → TO (peak) with the live value
 //              riding inside, plus the source chip (Kick, Bass, a clock
 //              shape glyph + "4 bars"…) that opens the ModEditor popover.
-//              Both rooms edit these; in Live they reach the wall at once.
-// Colours are structure (scene edits) → DESIGN only.
+//              Editable on both legs; aimed at the wall they reach it at once.
+// Colours are structure (scene edits): on a cue they change the draft, on the
+// wall they go there through `commitToWall`.
 //
-// The Design room writes straight into scene.json instead of pinning —
-// authoring is what the scene *is*; pins are how you play it. A pin that came
-// over from the wall shows amber there too; moving the dial turns it into the scene value.
+// A cue writes straight into scene.json instead of pinning — authoring is what
+// the scene *is*; pins are how you play it. On the wall a dial pins (zero rebuild)
+// and the value is saved into the draft's scene too (`actions.ts::pin`). A pin that
+// came over from the wall shows amber on the cue; moving the dial makes it the
+// scene value.
 
-import { Fragment, useEffect, useMemo, useState } from 'react';
-import type { LegName, PackInfo } from '../api/ipc';
+import { Fragment, memo, useEffect, useState } from 'react';
+import type { LegName } from '../api/ipc';
 import { useTelemetryDemand } from '../api/telemetryDemand';
-import { editInDesign, pin, setModRange, setSceneParam, setSharedKnob } from '../state/actions';
+import { pin, setModRange, setSceneParam, setSharedKnob } from '../state/actions';
 import {
   MAP_CATALOG,
   ensureMapThumb,
@@ -29,85 +32,17 @@ import {
   useShowMaps,
   type MapEntry,
 } from '../state/conditioningMaps';
-import { effectLabel, useEffectNames } from '../state/effectLibrary';
+import { effectLabel } from '../state/effectLibrary';
 import { ColorPicker } from '../ui/ColorPicker';
-import {
-  inputsFor,
-  isDriver,
-  layerHow,
-  layerTitle,
-  parseScene,
-  prettify,
-  stageAsLayer,
-  toHex,
-  type Layer,
-} from '../state/scene';
-import { useControlLeg, useStore, type EffectInput } from '../state/store';
+import { inputsFor, isDriver, prettify, toHex, type Layer } from '../state/scene';
+import { useStore, type EffectInput } from '../state/store';
 import { Fader } from '../ui/Fader';
 import { RangeFader } from '../ui/RangeFader';
 import { Popover } from '../ui/Popover';
 import { Seg } from '../ui/primitives';
 import { ClipTransport } from './ClipTransport';
-import { RegionGlyph } from './LayerStack';
+import { dialStep, dialVisible, rangeFor, sceneNumber } from './dialRules';
 import { ModChip, ModEditor } from './ModEditor';
-
-export function LayerParams() {
-  useEffectNames();
-  const pack = useStore((s) => s.pack);
-  const selected = useStore((s) => s.selectedLayerId);
-  const leg: LegName = useControlLeg();
-  const json = useStore((s) => (leg === 'live' ? s.liveSceneJson || s.sceneJson : s.sceneJson));
-  const scene = useMemo(() => parseScene(json), [json]);
-  const id = selected;
-  const index = (scene?.layers ?? []).findIndex((b) => b.id === id);
-  const layer = index >= 0 ? scene!.layers![index] : null;
-
-  if (!layer) {
-    return <div className="p-4 text-[12px] text-fg3">Select a layer to see its dials.</div>;
-  }
-
-  const structural = leg === 'design';
-
-  return (
-    <div className="flex flex-col min-h-0 h-full">
-      <div className="flex items-center gap-2 h-8 px-2.5 border-b border-line shrink-0">
-        <RegionGlyph layer={layer} pack={pack} size={18} />
-        <div className="min-w-0 flex-1 truncate text-[12px] font-semibold">
-          {layerTitle(layer, pack)}
-          <span className="ml-1.5 text-[10px] font-normal text-fg3">
-            {layerHow(layer) && `${layerHow(layer)} · `}
-            {/* A clip with no effect is named by its file: "No effect" says nothing. */}
-            {plainClipName(layer) ?? effectLabel(layer.effect)}
-          </span>
-        </div>
-        {!structural && (
-          <button
-            className="shrink-0 text-[10px] text-design/90 hover:text-design border border-design/30 hover:border-design/60 rounded px-1.5 h-5"
-            title="Colours are edited in the Design room, then TAKE (the wall keeps playing). The effect itself switches from the Effects tab above, on the wall at once."
-            onClick={() => editInDesign(layer.id)}
-          >
-            edit →
-          </button>
-        )}
-      </div>
-      <div className="flex-1 min-h-0 overflow-auto p-2.5 flex flex-col gap-1.5">
-        {/* A card per stage, in signal order: the seed of the chains stack. */}
-        {layer.stages?.map((stage) => (
-          <Fragment key={stage.id}>
-            <StageHeading effect={stage.effect} />
-            <Dials layer={stageAsLayer(layer, stage)} leg={leg} structural={structural} />
-          </Fragment>
-        ))}
-        {!!layer.stages?.length && <StageHeading effect={layer.effect} />}
-        <Dials layer={layer} leg={leg} structural={structural} />
-      </div>
-    </div>
-  );
-}
-
-function StageHeading({ effect }: { effect: any }) {
-  return <div className="mt-1.5 first:mt-0 pb-0.5 border-b border-line text-[11px] font-semibold text-fg2">{effectLabel(effect)}</div>;
-}
 
 /** Every dial one effect declares, for the layer or stage running it. `hideImage`:
  *  the clip it reads shows elsewhere (the FX stack's source card). */
@@ -175,40 +110,13 @@ export function Dials({ layer, leg, structural, hideImage }: { layer: Layer; leg
                 )}
               </div>
             ) : (
-              <ScalarRow layer={layer} input={input} leg={leg} />
+              <ScalarRow id={layer.id} raw={layer.params?.[input.name]} input={input} leg={leg} />
             )}
           </Fragment>
         )
       )}
     </>
   );
-}
-
-/** A dial's value as the scene holds it (a driven dial reads its default). */
-export function sceneNumber(layer: Layer, input: EffectInput): number {
-  const raw = layer.params?.[input.name];
-  return typeof raw === 'number' ? raw : Number(input.default ?? 0) || 0;
-}
-
-/** `ui.show_when`: a dial that means nothing under the other dials' current values. */
-function shown(input: EffectInput, layer: Layer, all: EffectInput[], pins?: Record<string, number>): boolean {
-  if (input.widget === 'hidden') return false;
-  return Object.entries(input.ui?.show_when ?? {}).every(([name, values]) => {
-    const other = all.find((i) => i.name === name);
-    return !other || values.includes(Math.round(pins?.[name] ?? sceneNumber(layer, other)));
-  });
-}
-
-/** Whether a dial shows at all, under the other dials' current values and this pack. */
-export function dialVisible(
-  input: EffectInput,
-  layer: Layer,
-  all: EffectInput[],
-  pins: Record<string, number> | undefined,
-  pack: PackInfo | null
-): boolean {
-  if (!shown(input, layer, all, pins)) return false;
-  return input.ui?.needs !== 'both_photos' || (!!pack?.has_surface_lit && !layer.params?.image);
 }
 
 /** Named choices, not a fader. An option's value is its index; a `null` entry is a
@@ -472,31 +380,25 @@ export function PinnedTag() {
   return <span className="ml-1.5 text-amber text-[9px] font-semibold tracking-wider">PINNED</span>;
 }
 
-export function rangeFor(input: EffectInput, v: number): [number, number] {
-  let lo = input.min ?? null;
-  let hi = input.max ?? null;
-  if (lo == null || hi == null) {
-    const mag = Math.max(Math.abs(v), Math.abs(Number(input.default) || 0));
-    const m = mag <= 1 ? 1 : Math.ceil(mag * 2);
-    lo = lo ?? (v < 0 ? -m : 0);
-    hi = hi ?? m;
-  }
-  // A scene value outside the declared range still has to be reachable.
-  return [Math.min(lo, v), Math.max(hi, v)];
-}
-
-function ScalarRow({
-  layer,
+/** One scalar dial. `memo`'d on its own value (`raw`, not the whole layer): a drag
+ *  rewrites the scene (a cue) or the layer's pin row (the wall) every frame, and only
+ *  the dial being moved should re-render. */
+const ScalarRow = memo(function ScalarRow({
+  id,
+  raw,
   input,
   leg,
 }: {
-  layer: Layer;
+  /** The layer or stage running the effect. */
+  id: string;
+  /** The dial's scene value: a number, a driver, or nothing (its default). */
+  raw: any;
   input: EffectInput;
   leg: LegName;
 }) {
-  const raw = layer.params?.[input.name];
   const def = Number(input.default ?? 0) || 0;
-  const pinned = useStore((s) => s.overrides[leg][layer.id]?.[input.name]);
+  const step = dialStep(input);
+  const pinned = useStore((s) => s.overrides[leg][id]?.[input.name]);
   const driver = isDriver(raw) ? raw : null;
   const slider = driver?.driver === 'ui.slider' ? driver : null;
   const modded = driver && !slider;
@@ -506,7 +408,7 @@ function ScalarRow({
   useTelemetryDemand('drivers', !!driver);
   const liveValue = useStore((s) =>
     driver
-      ? s.drivers.find((d) => d.layer_id === layer.id && d.param_name === input.name)?.value
+      ? s.drivers.find((d) => d.layer_id === id && d.param_name === input.name)?.value
       : undefined
   );
   const [menu, setMenu] = useState<HTMLElement | null>(null);
@@ -529,6 +431,7 @@ function ScalarRow({
         value={liveValue ?? slider.default ?? 0}
         min={min}
         max={hi}
+        step={step}
         color="rgb(var(--deck))"
         onChange={(v) => setSharedKnob(slider.name, v, leg)}
         title={`Shared knob “${slider.name}”`}
@@ -544,7 +447,7 @@ function ScalarRow({
         max={hi}
         live={liveValue ?? null}
         curve={input.ui?.curve}
-        onChange={(f, t) => setModRange(layer.id, input.name, f, t)}
+        onChange={(f, t) => setModRange(id, input.name, f, t)}
         title="Drag an end to set rest (left mark) and peak (bright mark); drag the band to move both."
       />
     );
@@ -561,14 +464,15 @@ function ScalarRow({
         min={min}
         max={hi}
         defaultValue={def}
+        step={step}
         curve={input.ui?.curve}
         color={pinned != null ? 'rgb(var(--amber))' : 'rgb(var(--design))'}
         ghost={pinned != null ? sceneVal : null}
         onChange={(v) => {
-          if (pinned != null) pin(layer.id, input.name, null, 'design');
-          setSceneParam(layer.id, input.name, v);
+          if (pinned != null) pin(id, input.name, null, 'design');
+          setSceneParam(id, input.name, v);
         }}
-        onReset={pinned != null ? () => pin(layer.id, input.name, null, 'design') : undefined}
+        onReset={pinned != null ? () => pin(id, input.name, null, 'design') : undefined}
         title={
           pinned != null
             ? 'Pinned on the draft (it came from the wall). Moving it makes your value the scene value, which reaches the wall on TAKE. Double-click: release the pin.'
@@ -590,11 +494,12 @@ function ScalarRow({
         value={value}
         min={min}
         max={hi}
+        step={step}
         color={pinned != null ? 'rgb(var(--amber))' : 'rgb(var(--deck))'}
         curve={input.ui?.curve}
         ghost={pinned != null && !modded ? sceneVal : null}
-        onChange={(v) => pin(layer.id, input.name, v, leg)}
-        onReset={() => pin(layer.id, input.name, null, leg)}
+        onChange={(v) => pin(id, input.name, v, leg)}
+        onReset={() => pin(id, input.name, null, leg)}
         title={
           modded
             ? 'Dragging freezes the modulation at your value (PINNED). Double-click releases it.'
@@ -611,7 +516,7 @@ function ScalarRow({
       {menu && (
         <Popover anchor={menu} width={288} onClose={() => setMenu(null)}>
           <ModEditor
-            layerId={layer.id}
+            layerId={id}
             param={input.name}
             raw={raw}
             current={pinned ?? (typeof raw === 'number' ? raw : sceneVal)}
@@ -623,7 +528,7 @@ function ScalarRow({
       )}
     </div>
   );
-}
+});
 
 function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: EffectInput; editable: boolean; inert?: string }) {
   const raw = layer.params?.[input.name] ?? input.default ?? '#ffffff';
@@ -649,7 +554,7 @@ function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: Effe
           (picker ? 'border-fg3 ' : 'border-line ') +
           (editable ? 'hover:border-line2 cursor-pointer' : 'opacity-70')
         }
-        title={inert ?? (editable ? 'Pick a colour' : 'Colours are edited in the Design room')}
+        title={inert ?? (editable ? 'Pick a colour' : 'This colour can’t be edited here')}
       >
         <span className="text-[11px] text-fg2 flex-1 truncate">{prettify(input.name)}</span>
         {dark && <span className="text-[9px] text-amber" title="Black adds no light on an additive surface">no light</span>}
