@@ -145,8 +145,10 @@ as contours rather than brightness, or use a band index or orbit value as colour
   density, warp, colour.
 - Sync with `state.bar_phase` / `beat_phase`. It must still look alive in silence:
   audio adds to a moving base.
-- Hard flashes stay at or below 2.5 per second and in phase across regions.
-  The audience may be lying down looking up.
+- **Flash limit only for calm pieces.** A smooth, soothing or ambient piece keeps hard
+  flashes at or below 2.5 per second and in phase across regions (`check_flash`).
+  Glitch, strobe and breakcore pieces flash on purpose: skip the flash check for them,
+  and never tone a glitch look down to pass it.
 
 ## Reading the surface
 

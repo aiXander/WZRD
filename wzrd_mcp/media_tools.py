@@ -381,20 +381,21 @@ async def check_frames(
 ) -> dict:
     """Numeric QC of a clip or still before it goes on the wall — compact JSON, no pixels.
 
-    Video: `flash` (photosensitive: > max_flashes_per_s large flashes in any
-    second fails — the audience lies staring at the ceiling), `loop_seam`
+    Video: `flash` (> max_flashes_per_s large flashes in any second fails;
+    only matters for a smooth, soothing or ambient piece: glitch, strobe and
+    breakcore content flashes on purpose, so ignore it there), `loop_seam`
     (last → first jump vs a normal frame step; ~1 = clean loop), `haze`
     (lifted black floor washes the whole surface), `lit` (share of frame
     lit). Still: haze + lit. With `surface`: the media is a render OF that
     surface (keyframe, keyframe video) and `shift` measures its residual
     misalignment in px (fails above 0.1 % of the long side). `verdict` is the
-    worst status (pass < warn < fail). Run it on every new clip; never put a
-    flash fail on the wall.
+    worst status (pass < warn < fail). Run it on every new clip; a `flash`
+    fail blocks only a piece meant to be calm (drop or soften it then).
 
     Args:
         media: Path or URL of a video or image.
         surface: Path or URL of the surface the media was made on (enables the shift check).
-        max_flashes_per_s: Flash limit (default 3, the photosensitive standard). Lower it for a quieter set; never raise it for a live audience.
+        max_flashes_per_s: Flash limit (default 3, the photosensitive standard). Lower it for a quieter set; for glitchy content the flash result can be ignored.
     """
     from wzrd.check_frames import check_frames as _check
 

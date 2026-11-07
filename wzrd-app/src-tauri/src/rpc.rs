@@ -468,11 +468,14 @@ pub fn list_effects(state: State<AppState>) -> Result<Vec<String>, String> {
 #[tauri::command(async)]
 pub fn read_effect(state: State<AppState>, name: String) -> Result<Value, String> {
     let path = state.session().effects_dir.join(&name);
-    let shader = std::fs::read_to_string(path.join("shader.wgsl"))
+    let shader_path = path.join("shader.wgsl");
+    let shader = std::fs::read_to_string(&shader_path)
         .map_err(|e| format!("reading shader.wgsl: {e}"))?;
     let descriptor = std::fs::read_to_string(path.join("descriptor.json")).ok();
     Ok(json!({
         "name": name,
+        // Absolute, for "Copy for agent" (`src/ui/agentRef.ts`).
+        "path": shader_path,
         "wgsl": shader,
         "descriptor": descriptor,
     }))

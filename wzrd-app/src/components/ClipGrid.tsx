@@ -80,14 +80,16 @@ import {
 import { useHub, useJobsFeed } from '../state/hub';
 import { useMaskVersion } from '../state/masks';
 import { displayName, useEffectLibrary, useEffectNames } from '../state/effectLibrary';
-import { targetName, type Layer } from '../state/scene';
+import { needsClip, targetName, type Layer } from '../state/scene';
 import { useStore } from '../state/store';
 import { openNewLayer } from '../state/targetPicker';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { useFileDrop, type DropPoint } from '../ui/media/useFileDrop';
+import { AGENT_REF_LABEL, AGENT_REF_TITLE, copySlotRef } from '../ui/agentRef';
 import { ContextMenu } from '../ui/ContextMenu';
 import { RenameField } from '../ui/primitives';
 import { ClipSettingsPanel } from './ClipSettingsPanel';
+import { DeleteFromDiskDialog } from './DeleteFromDiskDialog';
 import { PickerPopover } from './PickerPopover';
 
 // Drags are pointer events (pathDrag.ts): HTML5 drops never reach the page in
@@ -589,6 +591,7 @@ const SlotTile = memo(function SlotTile({
   const toast = useStore((s) => s.toast);
   const tile = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const generator = slot.generator ?? null;
   const effectGone = useStore((s) => generator != null && !s.catalog[generator]);
@@ -599,6 +602,7 @@ const SlotTile = memo(function SlotTile({
   }, [missing, justDone]);
   // Mid-conversion (or after it failed) the source's thumbnail stands in.
   const { name, thumbUrl } = useTileFace(slot.path, generator, info, file === 'ok' ? info : file === 'missing' ? undefined : sourceInfo);
+  const kind = useTileKind(generator);
   const speed = slot.settings?.rate;
   const title = (slot.new ? 'NEW: an agent filed this, not played yet\n' : '') + tileTitle({ name, generator, effectGone, info, pack, file, conversion, cued, onDraft, onLive, target });
   return (
@@ -644,9 +648,7 @@ const SlotTile = memo(function SlotTile({
           ? FILE_BORDER[file]
           : cued
           ? 'border-design shadow-[0_0_10px_rgb(var(--design)/0.45)]'
-          : generator
-          ? 'border-accent-violet/35 hover:border-accent-violet/70'
-          : 'border-line hover:border-line2')
+          : KIND_BORDER[kind])
       }
     >
       {thumbUrl ? (
@@ -694,14 +696,31 @@ const SlotTile = memo(function SlotTile({
       >
         ✕
       </button>
-      <TileCaption name={name} generator={generator != null} />
+      <KindChip kind={kind} />
+      <TileCaption name={name} kind={kind} clip={kind === 'fx' ? fxClipName(slot) : null} />
     </div>
     {menu && generator && (
-      <ContextMenu x={menu.x} y={menu.y} items={[{ label: 'Duplicate', title: 'Another slot with the same dials, to tune as a second look', onClick: () => void duplicateGenerator(slot.path) }]} onClose={() => setMenu(null)} />
+      <ContextMenu
+        x={menu.x}
+        y={menu.y}
+        items={[
+          { label: AGENT_REF_LABEL, title: AGENT_REF_TITLE, onClick: () => void copySlotRef(slot, row, activeDeck(useDecks.getState().doc)?.name ?? null) },
+          { label: 'Duplicate', title: 'Another slot with the same dials, to tune as a second look', onClick: () => void duplicateGenerator(slot.path) },
+        ]}
+        onClose={() => setMenu(null)}
+      />
     )}
     {settingsOpen && (
-      <ClipSettingsPanel slot={slot} info={info} row={row} anchor={tile.current} onClose={() => setSettingsOpen(false)} />
+      <ClipSettingsPanel
+        slot={slot}
+        info={info}
+        row={row}
+        anchor={tile.current}
+        onClose={() => setSettingsOpen(false)}
+        onDeleteFromDisk={() => setDeleting(true)}
+      />
     )}
+    {deleting && <DeleteFromDiskDialog slot={slot} onClose={() => setDeleting(false)} />}
     </>
   );
 });
@@ -794,13 +813,49 @@ function LegMarks({ cued, onLive, offDeck }: { cued: boolean; onLive: boolean; o
   );
 }
 
-function TileCaption({ name, generator }: { name: React.ReactNode; generator: boolean }) {
+/** What a tile plays, at a glance: a clip (no mark), a generator (violet GEN: a shader
+ *  making its own picture), or an effect slot (green FX: a generator slot whose effect
+ *  processes a clip, with that clip set in its `params.image`, so it plays the effect
+ *  over that clip). */
+type TileKind = 'clip' | 'gen' | 'fx';
+function useTileKind(generator: string | null): TileKind {
+  return useStore((s) => (generator == null ? 'clip' : needsClip(s.catalog[generator]) ? 'fx' : 'gen'));
+}
+const KIND_BORDER: Record<TileKind, string> = {
+  clip: 'border-line hover:border-line2',
+  gen: 'border-accent-violet/55 hover:border-accent-violet/90',
+  fx: 'border-accent-green/55 hover:border-accent-green/90',
+};
+function KindChip({ kind }: { kind: TileKind }) {
+  if (kind === 'clip') return null;
   return (
-    <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate text-left">
-      {generator && <span className="text-accent-violet">✦ </span>}
-      {name}
+    <span
+      className={
+        'absolute top-[3px] right-[3px] text-[8px] font-bold tracking-wider leading-[11px] px-[3px] rounded-sm pointer-events-none ' +
+        (kind === 'gen' ? 'bg-accent-violet text-black' : 'bg-accent-green text-black')
+      }
+    >
+      {kind === 'gen' ? 'GEN' : 'FX'}
     </span>
   );
+}
+
+function TileCaption({ name, kind, clip }: { name: React.ReactNode; kind: TileKind; clip?: string | null }) {
+  return (
+    <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate text-left">
+      {kind === 'gen' && <span className="text-accent-violet">✦ </span>}
+      {kind === 'fx' && <span className="text-accent-green">⧉ </span>}
+      {name}
+      {kind === 'fx' && clip && <span className="text-fg4"> · {clip}</span>}
+    </span>
+  );
+}
+
+/** The clip an effect slot runs over (`params.image.clip`), as a short file name. */
+function fxClipName(slot: { params?: Record<string, unknown> }): string | null {
+  const image = slot.params?.image as { clip?: unknown } | undefined;
+  if (!image || typeof image.clip !== 'string') return null;
+  return image.clip.split('/').pop()!.replace(/\.[^.]+$/, '');
 }
 
 /** Something this row plays that no tile of this deck shows: its layer moved here
@@ -827,6 +882,7 @@ function OffDeckTile({
   onLive: boolean;
 }) {
   const { name, thumbUrl } = useTileFace(path, generator, info, info);
+  const kind = useTileKind(generator);
   return (
     <button
       data-deck-offdeck={path}
@@ -858,7 +914,7 @@ function OffDeckTile({
     >
       {thumbUrl && <img src={thumbUrl} alt="" draggable={false} className="absolute inset-0 w-full h-full object-cover" />}
       <LegMarks cued={cued} onLive={onLive} offDeck />
-      <TileCaption name={name} generator={generator != null} />
+      <TileCaption name={name} kind={kind} />
     </button>
   );
 }

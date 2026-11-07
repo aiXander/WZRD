@@ -445,6 +445,36 @@ Every beat-grid event (re-chop, glitch step, snap, slip) halves its rate on the 
 | `moire` | two gratings (Lines, Rings, Spiral, Lines × Rings) a hair apart, combined XOR / AND / Split (inside vs perpendicular hatching) / Fringes (interference contours only, ~7 % lit); B snaps angle + phase on the beat; kick = an outward bulge; period in projector px | `angle` (kick bulge built in) |
 | `bitRot` | domain-warped noise crushed to 1 bit on `crush`-px pixels: Fill / Bands / Crust (dither grains on the edge only), Bayer-stippled edges in a rim colour; `stutter` holds motion to n steps per beat, `slip` jumps the field per beat | `threshold` (kick nudges it) |
 
+**Fey glitch** (8 generators + 4 clip effects, agent picker group "Fey glitch", made for the
+Château du Feÿ set 2026-11-07; Xander kept the crisp structural ones and dropped the smeary ones): dark-by-default breakcore glitch built on the show's conditioning maps; warm ink + a
+red/cyan split pair; kicks (`burst`) and a band (`drive`) built in; trio Mask / Reveal. They skip
+the flash check on purpose. GPU: one layer on all 7 fey regions, audio pinned, `--bench`
+composite p50 0.3–1.0 ms (p95 ≤ 1.9).
+
+| Effect | What it does | Maps | ms p50 |
+|---|---|---|---|
+| `sliceStrobe` | each region (`region_bbox`) cut into slices strobed by a step sequencer with end-of-bar ratchets; slices show the wall photo as scanlines / lines / dither; kicks light one region in turn | surface_lit, lineart | 0.39 |
+| `scanBloom` | a fringed front through a growth map (`field`, default growth_show_6) trailing broken CRT scanlines; kicks burst the grown area; hot wipe | growth_show_* | 0.34 |
+| `outlineShatter` | Voronoi shards near the region outlines (`source`, default regions_outline) fly apart with per-channel offsets, cracks glow | regions_outline, lineart | 1.0 |
+| `depthLadder` | 40 equal-depth bands as a ratcheting step sequencer of constant-width contour lines + the depth-contour map; downbeat near→far sweep | depth, depth_contours | 0.51 |
+
+Batch 2 (shared helpers `seq_clock` = steps per beat with ×2/×4 end-of-bar ratchets, `finish` = roll-off
++ premultiply). The clip effects keep added light (edges, cracks, rims) on the clip's lit pixels.
+`regionStutter` reads region identity from the `regions_color` map rather than `region_index()`,
+so regions freeze independently on a full-frame (canvas) layer and every region pass writes the
+same memory.
+
+| Effect | What it does | Maps | ms p50 |
+|---|---|---|---|
+| `outlineRelay` | packets with hot heads + RGB ghosts race along the region outlines in a growth order (`field`, default growth_show_6); the train skips on steps | regions_outline, lineart, growth_show_* | 0.31 |
+| `reliefStrobe` | depth normals cut into facing-direction facets; a sequencer lights random directions, crisp facet borders | normals | 0.45 |
+| `insetRings` | `region_inset` iso-rings; one marches inward per step, random others flare, RGB ghosts; kick front rim → heart | region_inset | 0.37 |
+| `laserScan` | per step a few H/V beams land and drift; edges flare white-hot under them, beams faint in haze | edges_canny | 0.79 |
+| `regionSlip` (clip) | the clip in region slices that slip with RGB split, drop out, hard edges; slips ease back | region_bbox | 0.37 |
+| `contourGate` (clip) | the clip seen only through depth bands a sequencer opens, contours bright in the clip's colours | depth | 0.40 |
+| `regionStutter` (clip, memory) | per region (regions_color) freeze-frames on steps, offset + RGB split + rim | regions_color | 0.28 + 0.13 memory |
+| `clipShatter` (clip) | the clip shatters into Voronoi shards near the outlines, per-channel offsets, cracks | regions_outline | 0.93 |
+
 **Forest glitch** (4 generators, own picker group): neon green + hot pink (two colour dials),
 sharing one `glitch_uv` (row tears + jumped macroblocks re-chopped `rate` times per beat; torn
 pieces swap the two colours) and a built-in `kick`. Mask / Reveal trio only. Not probed (no
@@ -620,8 +650,10 @@ Light model, cost table and tested code: skill `shader-craft`
 - **Every dial declares `min`/`max`/`default` (+ `step`, `unit`)** — the
   UI's knobs and the MOD ranges read them through `effect.describe`.
   Mode/toggle dials are floats with `step: 1`.
-- **Photosensitivity (lying-down audience).** No effect may flash above 3
-  large flashes/s at default dials. strobeGate halves its rate until
+- **Photosensitivity (calm pieces only).** The flash check below is for smooth,
+  soothing or ambient effects: those may not flash above 3 large flashes/s at default
+  dials. Glitch, strobe and breakcore generators flash on purpose and skip it
+  (Xander, 2026-11-07); the caps already shipped in older effects stay. strobeGate halves its rate until
   `rate × bpm/60 ≤ limit` so it stays on the beat grid, and all its layers
   gate **in phase** — per-region desync (`region_seed`) would multiply the
   flashes the room sees. The cap is 2.5, not 3: `check_flash` counts edges

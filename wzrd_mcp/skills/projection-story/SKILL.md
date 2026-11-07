@@ -98,7 +98,8 @@ anything changing beyond the subject and its pool of light.
    show the operator what the **Wall** fader would buy and what it costs in brightness:
    the fader is theirs to set.
 
-4. `check_frames(media=<projector file>)` for flashes and the loop seam, then
+4. `check_frames(media=<projector file>)` for the loop seam (and flashes, when the
+   piece is meant to be calm or ambient; glitchy content skips that), then
    `make_playable(video=<projector file>)` for the playable `.mov`.
 
 Done when the user has the projector-output video and has approved it. Optional next steps: play it in the live engine (skill

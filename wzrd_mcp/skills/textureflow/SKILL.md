@@ -21,6 +21,18 @@ picture with `nano_banana` (as a reference, skill `image-prompting`) and a
 video model, or walk a figure (skill `character-walk`). A logo's *shape*
 survives only as `control_input` (Setups), never as a style image.
 
+## Choosing style images
+
+The style images are the look, so pick them deliberately: never just whatever
+is at hand, and never more because more is available.
+
+- **Combine only images that visually fit together**: a shared palette, a
+  related material or mood. Images that clash come back as chaos, not
+  variety, and the more different images in one render, the more chaotic it
+  gets. A few well-matched images usually beat many loose ones.
+- Every extra image earns its place: a colour or texture the set lacks, from
+  the same visual world.
+
 ## Working with the Studio (the operator's selection and history)
 
 The operator browses, scores and labels renders in the app's Studio room.
@@ -152,7 +164,8 @@ one as `"map:<id>"`). White = the feature. Which one suits a piece is your call
 - Each render also writes the engine-playable clip (DXV) beside the mp4
   (`clip` in the reply, same render id).
 - `check_frames(<mp4>)` on every render before it can reach the wall; a
-  `flash` fail is never played.
+  `flash` fail is dropped only when the piece is meant to be smooth or
+  ambient (glitchy, strobing content can ignore the flash check).
 
 ## Settings
 
@@ -212,7 +225,15 @@ remembered.
 - **`auto_levels`**: leave it at full stretch for the wall (deep blacks, no
   grey veil); lower only for a deliberately hazy, washed look.
 - **`rife_multiplier`**: output fps = 8 × it. Higher = smoother when the
-  engine slows the clip down, a bit slower and bigger. Leave it unless asked.
+  engine slows the clip down, a bit slower and bigger.
+- **Production renders (Xander's default): 32 fps out, played slower.** Raw
+  TextureFlow motion reads too fast on the wall. Render at 32 fps or more
+  (`rife_multiplier=4`; raise it to go higher), then slow the playback: either
+  the clip's speed in the WZRD UI, or retime the file itself, keeping every
+  frame and playing it at 24 fps (0.75× speed, 4/3 as long):
+  `ffmpeg -itsscale 1.3333333 -i in.mp4 -map 0:v -map_metadata 0 -movflags use_metadata_tags -r 24 … out_24fps.mp4`
+  (the `wzrd` tag keeps the render record), then `make_playable(out_24fps.mp4)`
+  and deliver that clip. Quick tests can skip this.
 - **Model**: `base_model` — juggernaut for realistic surfaces, darkSushiMix for
   soft creative looks, protogen for flat-color graphics.
 - `denoise < 1` without a `control_input` renders near-black — always pair them.

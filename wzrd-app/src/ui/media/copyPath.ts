@@ -3,7 +3,7 @@
 
 import { useStore } from '../../state/store';
 
-async function writeText(text: string): Promise<void> {
+export async function copyText(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
     return;
@@ -24,7 +24,7 @@ async function writeText(text: string): Promise<void> {
 export async function copyPaths(paths: string[]): Promise<void> {
   const toast = useStore.getState().toast;
   try {
-    await writeText(paths.join('\n'));
+    await copyText(paths.join('\n'));
     toast(paths.length === 1 ? `Copied path: ${paths[0]}` : `Copied ${paths.length} paths`, 'ok');
   } catch (e) {
     toast(`Copy failed: ${e}`, 'bad');

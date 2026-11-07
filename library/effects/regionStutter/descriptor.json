@@ -1,0 +1,123 @@
+{
+  "audio": "built in: kicks (burst) freeze more regions; or ride freeze (audio.band low, range ~[0.2, 0.7])",
+  "brief": "Stutter edit: regions of the facade freeze the clip on the beat",
+  "description": "Clip effect with memory: stutter edit cut along the building. Each region of the facade (read from the show's region map, so it works on a full-frame layer too) freezes on its own on the sequencer's steps (freeze = chance per step): a frozen region holds the frame it had when the step began, slid off by a step-random offset with an RGB split and a bright rim, while the rest of the wall plays live. Ratchets at the end of every bar stutter faster (roll); kicks freeze more regions; frozen frames fade at decay. Stutter, freeze, glitch, beat repeat, breakcore. Surface map: mask or reveal.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 1,
+      "max": 8,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "steps/beat"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "roll",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.45,
+      "max": 1,
+      "min": 0,
+      "name": "freeze",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "offset",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.4,
+      "max": 1,
+      "min": 0,
+      "name": "split",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 2,
+      "min": 0,
+      "name": "rim",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "burst",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "rim_color",
+      "type": "color"
+    }
+  ]
+}

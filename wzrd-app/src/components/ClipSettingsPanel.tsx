@@ -27,6 +27,7 @@ import { targetOfSelect } from '../state/scene';
 import { canMoreLike, moreEstimate, moreLikeThis } from '../state/moreLike';
 import { useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
+import { AGENT_REF_LABEL, AGENT_REF_TITLE, copySlotRef } from '../ui/agentRef';
 import { copyPaths } from '../ui/media/copyPath';
 import { Popover } from '../ui/Popover';
 import { Btn, Seg } from '../ui/primitives';
@@ -157,12 +158,15 @@ export function ClipSettingsPanel({
   row,
   anchor,
   onClose,
+  onDeleteFromDisk,
 }: {
   slot: NonNullable<Slot>;
   info?: Partial<LibraryItem>;
   row: string;
   anchor: HTMLElement | null;
   onClose: () => void;
+  /** Opens the Delete-from-disk dialog (the tile owns it, since this panel closes first). */
+  onDeleteFromDisk: () => void;
 }) {
   const bpm = useStore((s) => s.transport?.design.bpm ?? null);
   const smoothing = useDecks((d) => d.smoothing[slot.path]);
@@ -425,6 +429,9 @@ export function ClipSettingsPanel({
           <Btn size="xs" onClick={() => copyPaths([slot.path])}>
             Copy path
           </Btn>
+          <Btn size="xs" title={AGENT_REF_TITLE} onClick={() => void copySlotRef(slot, row, activeDeck(useDecks.getState().doc)?.name ?? null)}>
+            {AGENT_REF_LABEL}
+          </Btn>
           <Btn
             size="xs"
             onClick={() => openInOs(slot.path, true).catch((e) => useStore.getState().toast(`${e}`, 'bad'))}
@@ -434,12 +441,24 @@ export function ClipSettingsPanel({
           <Btn
             size="xs"
             className="ml-auto"
+            title="Take it off this deck (⌘⌫); the file stays on disk"
             onClick={() => {
               onClose();
               removeSlot(slot.path);
             }}
           >
             Remove
+          </Btn>
+          <Btn
+            size="xs"
+            tone="danger"
+            title="Delete the file itself (the .mov, optionally its .mp4) to the 30-min trash"
+            onClick={() => {
+              onClose();
+              onDeleteFromDisk();
+            }}
+          >
+            Delete from disk…
           </Btn>
         </div>
         {row === UNASSIGNED && <div className="text-[10px] text-fg4">Drag it onto a layer’s row to play it.</div>}

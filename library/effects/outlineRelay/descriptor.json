@@ -1,0 +1,162 @@
+{
+  "audio": "built in: kicks (burst) shove the train forward; or ride speed",
+  "brief": "Light packets race along the outlines like data on circuit traces",
+  "description": "Generator: outline relay. Light packets race along the wall's region outlines (plus some line art, detail) in a growth order (field; default growth_show_6, outlines relay from the clock), like data running along circuit traces: short streaks with a white-hot head, a hue each, an RGB-split ghost before and behind. On the step grid the train skips ahead and some packets vanish (jump), ratcheting at the end of each bar; kicks shove it forward. Only the outline drawing lights. Circuit, data, relay, chase, glitch, laser, breakcore. Set field to one of the show's growth maps. Surface map: mask or reveal.",
+  "inputs": [
+    {
+      "default": 20,
+      "max": 31,
+      "min": 0,
+      "name": "field",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Path"
+      }
+    },
+    {
+      "default": 22,
+      "max": 48,
+      "min": 1,
+      "name": "packets",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0.55,
+      "max": 1,
+      "min": 0.02,
+      "name": "length",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "integrate": {
+        "clock": "bars"
+      },
+      "max": 4,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "unit": "per bar"
+    },
+    {
+      "default": 1,
+      "max": 8,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "steps/beat"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "roll",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "jump",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "split",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.03,
+      "max": 0.3,
+      "min": 0,
+      "name": "base",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.12,
+      "max": 1,
+      "min": 0,
+      "name": "detail",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.5,
+      "max": 3,
+      "min": -3,
+      "name": "spread",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "burst",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

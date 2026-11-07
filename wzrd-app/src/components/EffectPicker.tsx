@@ -31,6 +31,7 @@ import {
   refreshCosts,
 } from '../state/effectLibrary';
 import { searchEffects } from '../state/effectSearch';
+import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyEffectRef } from '../ui/agentRef';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { Btn, RenameField } from '../ui/primitives';
@@ -133,7 +134,7 @@ export function EffectPicker({
     e.preventDefault();
     const user = catalog[name]?.kind === 'user';
     const at = groupOf(doc, name);
-    const items: MenuItem[] = [];
+    const items: MenuItem[] = [{ label: AGENT_REF_LABEL, title: AGENT_REF_TITLE, onClick: () => void copyEffectRef(name) }];
     if (user) {
       items.push(
         { label: 'Rename', onClick: () => setRenamingEffect(name) },
@@ -434,7 +435,7 @@ function EffectCard({
       onClick={(e) => !renaming && onPick(e.shiftKey)}
       onKeyDown={(e) => !renaming && (e.key === 'Enter' || e.key === ' ') && onPick(e.shiftKey)}
       onContextMenu={onMenu}
-      title={(description ? description + '\n\n' : '') + (displayName(name) === prettify(name) ? '' : `Id: ${name}\n`) + clickHint + 'Right-click: rename, thumbnail, defaults, move, delete'}
+      title={(description ? description + '\n\n' : '') + (displayName(name) === prettify(name) ? '' : `Id: ${name}\n`) + clickHint + 'Right-click: copy for agent, rename, thumbnail, defaults, move, delete'}
       className={
         'h-12 rounded-md border pl-1 pr-2 text-left flex items-center gap-2 cursor-pointer min-w-0 select-none ' +
         (active ? 'border-design bg-design/10' : 'border-line bg-panel2 hover:border-line2')

@@ -36,7 +36,7 @@ To fix the stack from it, open Claude Code in the WZRD repo and say
 "triage the agent feedback" (repo skill `agent-feedback`).
 """
 
-Kind = Literal["bug", "unclear", "friction", "idea"]
+Kind = Literal["bug", "unclear", "friction", "idea", "learning"]
 
 
 def path() -> Path:
@@ -88,12 +88,12 @@ async def report_feedback(
     tools: Optional[list[str]] = None,
     ctx: Optional[Context] = None,
 ) -> dict:
-    """Tell the WZRD developers what went wrong or could be better: one entry per issue, the moment you hit it (an error, a retry, a result that wasn't what the docs promised, a doc or skill that misled you, code you had to read to get unstuck, a missing tool or argument). Never fixes anything for you now; it is how the stack gets fixed. Don't report the same issue twice in one task, nor the user's taste in a result.
+    """Tell the WZRD developers what went wrong or could be better: one entry per issue, the moment you hit it (an error, a retry, a result that wasn't what the docs promised, a doc or skill that misled you, code you had to read to get unstuck, a missing tool or argument), and what you learned about the craft from looking at your own results. Never fixes anything for you now; it is how the stack and its skills get better. Don't report the same issue twice in one task, nor a one-off taste call on a result (a preference the user states as a rule is a learning).
 
     Args:
-        kind: bug = a tool errored or did something wrong; unclear = a doc, skill or error message misled you or left you guessing; friction = it worked but took detours, retries or extra calls; idea = a tool, argument or workflow that would have helped.
-        summary: One line, specific: "texture_flow ignores `recipe` when `width` is set", not "texture_flow issue".
-        details: What you were doing, the call (key args), what came back (exact error text), what you expected, what you did instead or how you worked around it, and the fix you'd suggest. Plain markdown.
+        kind: bug = a tool errored or did something wrong; unclear = a doc, skill or error message misled you or left you guessing; friction = it worked but took detours, retries or extra calls; idea = a tool, argument or workflow that would have helped; learning = a craft finding from a result you looked at (it came out differently than expected, or a choice clearly worked or failed), meant to improve a skill.
+        summary: One line, specific: "texture_flow ignores `recipe` when `width` is set", not "texture_flow issue". For a learning, the lesson itself: "4 style images from unrelated palettes render as mud; 2 matched ones read clean".
+        details: What you were doing, the call (key args), what came back (exact error text), what you expected, what you did instead or how you worked around it, and the fix you'd suggest. For a learning: the args that matter, what you expected and what you saw (per render, if you compared several), why you think it happened, and the line you'd put in the skill; be generous with context, it is consolidated later. Plain markdown.
         tools: The tools or skills involved, e.g. ["texture_flow", "skill:textureflow"].
     """
     p = await asyncio.to_thread(_append, f"{kind} — {summary.strip()}",

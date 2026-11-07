@@ -1,0 +1,185 @@
+{
+  "audio": "built in: kicks (burst) brighten and jolt, mids (drive) add jitter; or play speed from clock.bars",
+  "brief": "CRT scanlines trail a fringed front through a growth order; kicks burst",
+  "description": "Generator: scanline growth. A front runs through a growth field (Field: the show's own orders; default growth_show_6, outlines relay from the clock) trailing a band of broken CRT scanlines: rows of data dashes that jitter sideways on the beat, brightest just behind the front and sinking to a faint residue. Kicks re-light everything the front has reached as a scanline burst. The front is a white-hot band with an RGB fringe; after a hold a hot second front wipes the residue away in the same order. Speed is cycles per bar (integrated: ride it freely); mids add jitter. Scanlines, CRT, sync loss, VHS, growth, reveal, burst, wipe, glitch. Always set Field to one of the show's growth maps. Surface map: mask or reveal by a wall map.",
+  "inputs": [
+    {
+      "default": 20,
+      "max": 31,
+      "min": 0,
+      "name": "field",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Growth"
+      }
+    },
+    {
+      "default": 0.25,
+      "integrate": {
+        "clock": "bars",
+        "wrap": 1
+      },
+      "max": 2,
+      "min": 0.03125,
+      "name": "speed",
+      "step": 0.03125,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      },
+      "unit": "per bar"
+    },
+    {
+      "default": 0.15,
+      "max": 0.4,
+      "min": 0,
+      "name": "hold",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 6,
+      "max": 16,
+      "min": 2,
+      "name": "pitch",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "section": "Scanlines"
+      },
+      "unit": "px"
+    },
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "jitter",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "dash",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.025,
+      "max": 0.12,
+      "min": 0.004,
+      "name": "front",
+      "step": 0.001,
+      "type": "float",
+      "ui": {
+        "section": "Front"
+      }
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "fringe",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "burst",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 2,
+      "min": 0,
+      "name": "drive",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "fill",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Look"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffd9aa",
+      "name": "ink",
+      "type": "color",
+      "ui": {
+        "section": "Colour"
+      }
+    },
+    {
+      "default": "#ffffff",
+      "name": "front_color",
+      "type": "color"
+    },
+    {
+      "default": "#ff3b1f",
+      "name": "fringe_a",
+      "type": "color"
+    },
+    {
+      "default": "#1fd5ff",
+      "name": "fringe_b",
+      "type": "color"
+    }
+  ]
+}

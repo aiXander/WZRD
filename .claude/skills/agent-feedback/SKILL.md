@@ -1,6 +1,6 @@
 ---
 name: agent-feedback
-description: "Triage the WZRD agent feedback inbox (~/WZRD/agent-feedback.md): agents' bug / unclear / friction / idea reports and the hub's crash entries → fixes in the stack, backlog items, or dropped with a reason. Use when Xander says to triage, process or work through the agent feedback (or hands over that file)."
+description: "Triage the WZRD agent feedback inbox (~/WZRD/agent-feedback.md): agents' bug / unclear / friction / idea reports, their craft learnings and the hub's crash entries → fixes in the stack, learnings folded into the skills, backlog items, or dropped with a reason. Use when Xander says to triage, process or work through the agent feedback (or hands over that file)."
 ---
 
 # Triage the agent feedback inbox
@@ -24,8 +24,9 @@ The inbox is `$WZRD_FEEDBACK_FILE`, default `~/WZRD/agent-feedback.md`. Writer:
 2. **Cluster by root cause**, not by entry: five agents tripping on one
    misleading sentence are one cluster. Check `~/WZRD/agent-feedback.archive.md`
    too: a cluster already marked fixed is a **regression**, and ranks first.
-   Rank: regressions, crashes, bugs, then unclear, friction, ideas; within a
-   rank, by how many entries hit it.
+   Rank: regressions, crashes, bugs, then unclear, friction, ideas, learnings;
+   within a rank, by how many entries hit it. Cluster learnings by the skill
+   they name.
 3. **Root-cause each cluster in the code** before deciding: reproduce with the
    free paths (`test.py`, headless engine, the free MCP tools in `CLAUDE.md` §2).
    A cluster that needs a paid generator to reproduce: reason from the code and
@@ -40,6 +41,16 @@ The inbox is `$WZRD_FEEDBACK_FILE`, default `~/WZRD/agent-feedback.md`. Writer:
    - **plan**: bigger than this pass, or a product call (a new tool, a changed
      contract): one line in `docs/TODO/backlog.md` or the plan that owns the
      area, with the entry's evidence.
+   - **fold** (learnings): consolidate a skill's learnings into the skill
+     itself, as an edit or a rewrite of the passages they touch, never as an
+     appended log. The skill must come out as condensed as it went in or
+     tighter: merge with what it already says, cut what a learning supersedes,
+     keep only the most salient lessons a future agent needs to succeed, and
+     credit Xander where he stated the preference ("Xander rated…"). Fold a
+     learning that generalises (several entries, Xander's stated preference,
+     or clear evidence in the entry); a single surprise from one render is a
+     drop. A learning that contradicts the skill: check the evidence, and ask
+     Xander when it overturns one of his stated preferences.
    - **drop**: the agent misused something the docs already state plainly, or
      it's a taste judgement on a result. Say why.
    Several clusters on disjoint subsystems can go to parallel subagents, one

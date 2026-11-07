@@ -207,7 +207,11 @@ at the moments you pick (at=[…]), on the real wall with on_wall; at most 6 gen
 
 When something goes wrong or is unclear (an error, a retry, a doc or skill that misled you, code \
 you had to read to get unstuck, a missing tool), call report_feedback right then, one entry per \
-issue, then carry on: it is how the stack gets fixed.
+issue, then carry on: it is how the stack gets fixed. Learning these tools is never finished: \
+when a finished result you looked at taught you something (it came out differently than you \
+expected, or a choice clearly worked or failed), report_feedback(kind="learning") naming the skill, \
+with all the context you noticed (args, what you saw, what you'd change); it is consolidated into \
+the skills later, so detail helps.
 
 Jobs → tools. Before a job, load its skill with load_skill(name): the workflow, prompt formulas and \
 settings live there; tool docs hold only the contract."""

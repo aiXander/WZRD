@@ -1,0 +1,140 @@
+{
+  "audio": "built in: kicks (burst) flare the beams; or ride beams (audio.band mid, range ~[3, 10])",
+  "brief": "Laser beams rake the facade, flaring where they cross its edges",
+  "description": "Generator: laser scan. A few laser beams rake the facade: each step a new set of horizontal and vertical beams (vertical = their share) lands at random positions and drifts (sweep); where a beam crosses the wall's edges they flare white-hot, and the beam itself shows as a thin coloured line in the haze. Reads like a vector laser scanning the building's drawing. Ratchets at the end of each bar; kicks flare every beam. Laser, scan, beam, vector, rave, glitch. Surface map: mask or reveal.",
+  "inputs": [
+    {
+      "default": 7,
+      "max": 16,
+      "min": 1,
+      "name": "beams",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 8,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "steps/beat"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "roll",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 10,
+      "max": 30,
+      "min": 0.5,
+      "name": "width",
+      "step": 0.5,
+      "type": "float",
+      "unit": "px"
+    },
+    {
+      "default": 0.4,
+      "max": 2,
+      "min": -2,
+      "name": "sweep",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.15,
+      "max": 1,
+      "min": 0,
+      "name": "haze",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.4,
+      "max": 1,
+      "min": 0,
+      "name": "vertical",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.25,
+      "max": 1,
+      "min": 0.02,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float",
+      "unit": "s"
+    },
+    {
+      "default": 0.4,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2.8,
+      "max": 3,
+      "min": -3,
+      "name": "spread",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "burst",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

@@ -32,10 +32,11 @@ import {
 } from '../state/actions';
 import { isGeneratorLayer } from '../state/clips';
 import { layerRow, playGenerator } from '../state/decks';
-import { effectLabel, useEffectNames, useUnseenNew } from '../state/effectLibrary';
+import { effectLabel, makeSettingsDefault, useEffectNames, useUnseenNew } from '../state/effectLibrary';
 import { readChain, type Chain, type ChainEntry } from '../state/fxChain';
 import { isDriver, parseScene, selectForTarget, stageAsLayer, type Layer } from '../state/scene';
 import { useControlLeg, useStore } from '../state/store';
+import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyFxRef } from '../ui/agentRef';
 import { Popover } from '../ui/Popover';
 import { LayerHeader } from './LayerInspector';
 import { PickerPopover } from './PickerPopover';
@@ -207,8 +208,47 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
         />
       </div>
       <div ref={dialsRef} data-drag-scroll className="flex-1 min-h-0 overflow-auto p-2 flex flex-col gap-1.5">
-        {entry ? <Dials layer={asLayer(layer, entry)} leg={leg} structural hideImage /> : <SourceDials layer={layer} chain={chain} leg={leg} />}
+        {entry ? (
+          <>
+            <DialsBar layer={layer} entry={entry} leg={leg} />
+            <Dials layer={asLayer(layer, entry)} leg={leg} structural hideImage />
+          </>
+        ) : (
+          <>
+            {chain.source && chain.source.effect !== 'videoClip' && <DialsBar layer={layer} entry={chain.source} leg={leg} source />}
+            <SourceDials layer={layer} chain={chain} leg={leg} />
+          </>
+        )}
       </div>
+    </div>
+  );
+}
+
+/** Over the shown dials: one click saves them as the effect's defaults (every show,
+ *  every new layer), and one copies the effect's id + shader path for an agent. */
+function DialsBar({ layer, entry, leg, source = false }: { layer: Layer; entry: ChainEntry; leg: LegName; source?: boolean }) {
+  const effect = typeof entry.effect === 'string' ? entry.effect : null;
+  const user = useStore((s) => effect != null && s.catalog[effect]?.kind === 'user');
+  if (!effect) return null;
+  const btn = 'shrink-0 h-5 px-1.5 rounded border border-line text-[10px] text-fg2 hover:text-fg disabled:opacity-40 disabled:hover:text-fg2';
+  return (
+    <div className="flex items-center gap-1 pb-0.5">
+      <span className="flex-1 min-w-0 truncate text-[10px] uppercase tracking-wide text-fg3">{effectLabel(effect)}</span>
+      <button
+        className={btn}
+        disabled={!user}
+        onClick={() => void makeSettingsDefault(effect, { layer: asLayer(layer, entry), leg })}
+        title={
+          user
+            ? `Save these dials as ${effectLabel(effect)}'s defaults: every new layer or deck slot of it starts here, in every show (Undo in the toast)`
+            : 'Built-in effects have no file to save defaults into'
+        }
+      >
+        Save as default
+      </button>
+      <button className={btn} onClick={() => void copyFxRef(layer.id, entry.id, effect, source)} title={AGENT_REF_TITLE}>
+        {AGENT_REF_LABEL}
+      </button>
     </div>
   );
 }

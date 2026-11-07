@@ -433,7 +433,7 @@ export const lastPayload = <T>(channel: string) =>
   invoke<T | null>('last_payload', { channel });
 export const listEffects = () => invoke<string[]>('list_effects');
 export const readEffect = (name: string) =>
-  invoke<{ name: string; wgsl: string; descriptor: string | null }>('read_effect', {
+  invoke<{ name: string; path?: string; wgsl: string; descriptor: string | null }>('read_effect', {
     name,
   });
 export const readSceneFile = () => invoke<string>('read_scene_file');

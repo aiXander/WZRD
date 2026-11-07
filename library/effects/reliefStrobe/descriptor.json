@@ -1,0 +1,147 @@
+{
+  "audio": "built in: kicks (burst) light half the directions; or ride pattern (audio.band mid, range ~[0.2, 0.6])",
+  "brief": "The relief's facets strobe by the way they face, on a sequencer",
+  "description": "Generator: relief strobe. The facade's relief (depth normals) is cut into facets by the way each surface faces (facets directions), and a step sequencer lights a random set of facing directions every step: mouldings, sills, the pediment and the clock rim flare where they face that way, as if a light jumped around the building on the beat. Facet borders are crisp lines (lines), faces get a fill; tilt ignores near-flat wall. Ratchets at the end of each bar; kicks light half the directions. Hue steps by direction. Needs a depth map. Relief, facets, strobe, sequencer, raking light, breakcore. Surface map: mask or reveal.",
+  "inputs": [
+    {
+      "default": 8,
+      "max": 16,
+      "min": 2,
+      "name": "facets",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 0.12,
+      "max": 0.5,
+      "min": 0.005,
+      "name": "tilt",
+      "step": 0.005,
+      "type": "float"
+    },
+    {
+      "default": 0.3,
+      "max": 1,
+      "min": 0,
+      "name": "pattern",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 8,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "steps/beat"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "roll",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.06,
+      "max": 0.5,
+      "min": 0.02,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float",
+      "unit": "s"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "lines",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.15,
+      "max": 1.5,
+      "min": 0,
+      "name": "fill",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.006,
+      "max": 0.02,
+      "min": 0,
+      "name": "blur",
+      "step": 0.001,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2.5,
+      "max": 3,
+      "min": -3,
+      "name": "spread",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "burst",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

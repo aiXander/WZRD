@@ -1451,6 +1451,8 @@ def test_mcp():
             r = await c.call_tool("report_feedback", {"kind": "unclear", "summary": "show_info hides X",
                                                       "details": "Expected X.", "tools": ["show_info"]})
             assert r.content[0].text.startswith("{") and str(fb) in r.content[0].text
+            await c.call_tool("report_feedback", {"kind": "learning", "summary": "clashing styles render as mud",
+                                                  "details": "Seen.", "tools": ["skill:textureflow"]})
             from wzrd_mcp import feedback
             from wzrd_mcp._log import logged_tool
 
@@ -1462,8 +1464,9 @@ def test_mcp():
             except ToolError:
                 pass
             text = fb.read_text()
-            assert text.startswith("# WZRD agent feedback") and text.count("\n## ") == 2, text
+            assert text.startswith("# WZRD agent feedback") and text.count("\n## ") == 3, text
             assert "unclear — show_info hides X" in text and "**show:** t" in text and "**tools:** show_info" in text, text
+            assert "learning — clashing styles render as mud" in text, text
             assert "crash · boom — KeyError" in text and "`n=3`" in text and "Traceback" in text, text
             assert feedback.path() == fb
             # a long prompt with a "/" in it is no input path (it raised ENAMETOOLONG and lost the render record)

@@ -885,7 +885,11 @@ outside the repo so every worktree and every client (the hub, `--stdio`, crowd
 agents) writes the same file, and agents need no filesystem access: they call
 `report_feedback(kind, summary, details, tools?)`, which stamps the time, show
 and MCP client. The instructions' preamble tells agents to report the moment
-something goes wrong or is unclear. `logged_tool` also appends a `crash` entry
+something goes wrong or is unclear, and to file a `learning` when a result
+they looked at taught them something about the craft: that is the skills'
+self-improvement loop. Learnings are never appended to skills by the agent
+that has them; the triage pass folds them into the named skill as a
+condensing edit, so skills stay short. `logged_tool` also appends a `crash` entry
 (args + traceback tail) for every non-`ToolError` exception, so bugs land even
 when the agent doesn't report; refusals (`ToolError`) don't, being the
 expected path. Appends only: the triage pass (repo skill

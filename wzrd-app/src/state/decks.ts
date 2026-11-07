@@ -1009,14 +1009,38 @@ export function removeSlot(path: string) {
  *  DESIGN stays stopped (⌘Z brings that back). */
 async function removeSlots(paths: string[], verb = 'Removed') {
   const st = useStore.getState();
+  const taken = await takeSlots(paths);
+  if (!taken?.ok) return false;
+  const { name, gone, onWall } = taken;
+  const what = gone.length === 1 ? (gone[0].slot.generator ? 'generator' : 'clip') : `${gone.length} clips`;
+  const wall = onWall
+    ? ` ${onWall === 1 && gone.length === 1 ? 'It is' : onWall === 1 ? 'One is' : `${onWall} are`} still on the wall: an OFF DECK tile to stop it from.`
+    : '';
+  st.toast(`${verb} ${what} from ${name}.${wall}`, 'info', {
+    action: { label: 'Undo', run: () => void restoreSlots(name, gone) },
+  });
+  return true;
+}
+
+/** Take slots off the active deck with no toast, for a caller that offers its own
+ *  undo (Delete from disk): resolves to the function that puts them back, or null. */
+export async function dropSlots(paths: string[]): Promise<(() => Promise<unknown>) | null> {
+  const taken = await takeSlots(paths);
+  return taken?.ok ? () => restoreSlots(taken.name, taken.gone) : null;
+}
+
+/** The shared half of `removeSlots` / `dropSlots`: stop what DESIGN plays from
+ *  these slots and take them off the active deck. */
+async function takeSlots(paths: string[]) {
+  const st = useStore.getState();
   const deck = activeDeck(useDecks.getState().doc);
-  if (!deck) return false;
+  if (!deck) return null;
   const want = new Set(paths);
   const gone: { row: string; at: number; slot: NonNullable<Slot> }[] = [];
   for (const [row, slots] of Object.entries(deck.rows)) {
     slots.forEach((s, at) => s && want.has(s.path) && gone.push({ row, at, slot: structuredClone(s) }));
   }
-  if (!gone.length) return false;
+  if (!gone.length) return null;
   for (const g of gone) {
     const layer = rowLayer(g.row);
     if (layer) stopSlot(layer, g.slot.path, true);
@@ -1031,16 +1055,7 @@ async function removeSlots(paths: string[], verb = 'Removed') {
     trimRows(k);
   });
   useDecks.setState((s) => ({ selected: s.selected.filter((p) => !want.has(p)) }));
-  if (ok) {
-    const what = gone.length === 1 ? (gone[0].slot.generator ? 'generator' : 'clip') : `${gone.length} clips`;
-    const wall = onWall
-      ? ` ${onWall === 1 && gone.length === 1 ? 'It is' : onWall === 1 ? 'One is' : `${onWall} are`} still on the wall: an OFF DECK tile to stop it from.`
-      : '';
-    st.toast(`${verb} ${what} from ${name}.${wall}`, 'info', {
-      action: { label: 'Undo', run: () => void restoreSlots(name, gone) },
-    });
-  }
-  return ok;
+  return { ok, name, gone, onWall };
 }
 
 /** Undo of `removeSlots`: each slot back in its row and column, unless the

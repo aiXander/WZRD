@@ -308,7 +308,10 @@ export const labelRenders = (refs: { ids?: string[]; paths?: string[] }, patch: 
   hubCall<{ renders: unknown[] }>('POST', '/api/library/label', { ...refs, ...patch });
 export const moveFiles = (paths: string[], dest: string) =>
   hubCall<{ moved: unknown[] }>('POST', '/api/library/move', { paths, dest });
-export const deleteFiles = (paths: string[]) => hubCall<unknown>('POST', '/api/library/delete', { paths });
+/** Soft delete (the hub's 30-min trash). `siblings` (default) also takes the same render's
+ *  same-stem files beside each one (a render's mp4 with its .mov); false deletes exactly `paths`. */
+export const deleteFiles = (paths: string[], siblings = true) =>
+  hubCall<unknown>('POST', '/api/library/delete', { paths, siblings });
 /** Delete (to the trash) every file in `dir` scored minScore ≤ score ≤ maxScore; unrated files never. */
 export const deleteScored = (dir: string, minScore: number, maxScore: number, dryRun = false) =>
   hubCall<{ deleted?: string[]; would_delete?: string[]; count?: number }>('POST', '/api/library/delete_scored', {

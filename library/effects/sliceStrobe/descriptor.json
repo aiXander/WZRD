@@ -1,0 +1,191 @@
+{
+  "audio": "built in: kicks (burst) light one region whole in turn, mids (drive) add slices; or ride density (audio.band mid, range ~[0.15, 0.6])",
+  "brief": "Each region cut into slices that strobe on a sequencer, ratcheting",
+  "description": "Generator: strobing slices. Each region is cut into slices across its own box (rows, columns, or alternating every bar) and a step sequencer strobes a random share of them on the beat grid, ratcheting ×2 then ×4 at the end of every bar (roll), breakcore style. A lit slice shows the wall's own photo as CRT scanlines (Fill: Scan), its line drawing (Lines) or a 1-bit dither of it (Dither), slid sideways along the slice, with hard bright slice edges; some slices take the accent colour. Kicks light one region whole, rotating through the regions in order; mids add slices. Strobe, slice, sequencer, ratchet, CRT, scanlines, glitch architecture, breakcore. Flash-safe: steps capped at 12/s, all regions in phase. Surface map: mask or reveal by a wall map.",
+  "inputs": [
+    {
+      "default": 14,
+      "max": 64,
+      "min": 2,
+      "name": "slices",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "curve": 2,
+        "section": "Slices"
+      }
+    },
+    {
+      "default": 2,
+      "max": 2,
+      "min": 0,
+      "name": "orient",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Rows",
+          "Columns",
+          "Alternate per bar"
+        ]
+      }
+    },
+    {
+      "default": 0.3,
+      "max": 1,
+      "min": 0,
+      "name": "density",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 4,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "ui": {
+        "section": "Sequencer"
+      },
+      "unit": "steps/beat"
+    },
+    {
+      "default": 0.7,
+      "max": 1,
+      "min": 0,
+      "name": "roll",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "fill",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Lines",
+          "Scan",
+          "Dither"
+        ],
+        "section": "Look"
+      }
+    },
+    {
+      "default": 0.14,
+      "max": 0.6,
+      "min": 0.02,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float",
+      "unit": "s"
+    },
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "shift",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "burst",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 0.5,
+      "max": 2,
+      "min": 0,
+      "name": "drive",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.25,
+      "max": 1,
+      "min": 0,
+      "name": "accent",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Colour"
+      }
+    },
+    {
+      "default": 0.9,
+      "max": 2,
+      "min": 0,
+      "name": "edges",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#fff3e0",
+      "name": "ink",
+      "type": "color"
+    },
+    {
+      "default": "#ff3d2e",
+      "name": "accent_color",
+      "type": "color",
+      "ui": {
+        "blend": {
+          "dial": "accent",
+          "off": 0
+        }
+      }
+    }
+  ]
+}

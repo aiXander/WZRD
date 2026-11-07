@@ -39,11 +39,13 @@ export function undoToast(text: string, trashed: Trashed | undefined, after?: ()
   });
 }
 
-/** Delete media files (to the trash) + an Undo toast. Resolves true on success. */
-export async function softDelete(paths: string[], after?: () => void): Promise<boolean> {
+/** Delete media files (to the trash) + an Undo toast; `after` runs after an Undo
+ *  restored them. `siblings: false` trashes exactly `paths` (see `deleteFiles`).
+ *  Resolves true on success. */
+export async function softDelete(paths: string[], after?: () => void, { siblings = true } = {}): Promise<boolean> {
   if (!paths.length) return false;
   try {
-    const r = (await deleteFiles(paths)) as { trashed?: Trashed } | null;
+    const r = (await deleteFiles(paths, siblings)) as { trashed?: Trashed } | null;
     undoToast(`Moved ${plural(paths.length)} to the trash — restorable for 30 min`, r?.trashed, after);
     return true;
   } catch (e) {

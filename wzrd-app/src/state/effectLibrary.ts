@@ -30,8 +30,9 @@ import {
   effectUpsert,
   listEffects,
   readEffect,
+  type LegName,
 } from '../api/ipc';
-import { effectName, isDriver, parseScene, prettify, type Layer } from './scene';
+import { effectName, findLayerOrStage, isDriver, parseScene, prettify, type Layer } from './scene';
 import { useStore, type Catalog, type Store } from './store';
 
 export type EffectGroup = { id: string; name: string; collapsed?: boolean; effects: string[] };
@@ -373,16 +374,18 @@ export function layerFor(name: string): string | null {
 
 /** Save what the dials of the layer showing `name` read now as the effect's own
  *  defaults (`default` in its descriptor.json, for every show), so the next layer
- *  to pick it starts there. A modulated dial has no one value, so it keeps its old default. */
-export async function makeSettingsDefault(name: string) {
+ *  to pick it starts there. A modulated dial has no one value, so it keeps its old default.
+ *  `at`: the exact layer or stage (as `stageAsLayer`) and leg whose dials to take, as
+ *  the FX stack shows them; else the draft's layer that shows `name`. */
+export async function makeSettingsDefault(name: string, at?: { layer: Pick<Layer, 'id' | 'params'>; leg: LegName }) {
   const st = useStore.getState();
   const layerId = layerFor(name);
-  const layer = parseScene(st.sceneJson)?.layers?.find((b: Layer) => b.id === layerId);
+  const layer = at?.layer ?? (layerId ? findLayerOrStage(parseScene(st.sceneJson), layerId) : null);
   if (!layer) {
     toast(`Put ${displayName(name)} on a layer first: the defaults are that layer's dials`, 'warn');
     return;
   }
-  const pins = st.overrides.design[layer.id] ?? {};
+  const pins = st.overrides[at?.leg ?? 'design'][layer.id] ?? {};
   try {
     const saved = await readEffect(name);
     const descriptor = saved.descriptor ? JSON.parse(saved.descriptor) : null;

@@ -24,6 +24,7 @@ import { readChain } from '../state/fxChain';
 import { layerFeed, layerHow, layerHue, layerTitle, type Layer } from '../state/scene';
 import { useControlLeg, useStore } from '../state/store';
 import { openLayerTarget } from '../state/targetPicker';
+import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyLayerRef } from '../ui/agentRef';
 import { ContextMenu } from '../ui/ContextMenu';
 import { Fader } from '../ui/Fader';
 import { InlineEdit } from '../ui/primitives';
@@ -119,7 +120,7 @@ export const LayerRowHeader = memo(function LayerRowHeader({
         title={
           row.dormant
             ? `${name} is in neither leg (removed, or not made yet): its clips stay on this row. Fire one to bring the layer on ${lightsLabel(row, pack)} · right-click: delete the row`
-            : `${name} · lights ${lightsLabel(shown ?? row, pack)}\nclick: aim it (its FX stack opens on the right) · double-click the name: rename${movable ? ' · drag: reorder' : ''} · right-click: rename, duplicate, delete`
+            : `${name} · lights ${lightsLabel(shown ?? row, pack)}\nclick: aim it (its FX stack opens on the right) · double-click the name: rename${movable ? ' · drag: reorder' : ''} · right-click: rename, duplicate, copy for agent, delete`
         }
         className={
           'shrink-0 flex flex-col justify-center gap-[3px] pl-1 pr-1.5 py-0.5 rounded-md min-w-0 ' +
@@ -268,6 +269,7 @@ export const LayerRowHeader = memo(function LayerRowHeader({
                 : [
                     { label: 'Rename…', title: 'What the app calls this layer, on both legs (double-click the name does it too)', onClick: () => setRenaming(true) },
                     { label: 'Duplicate', onClick: () => duplicateLayer(id) },
+                    { label: AGENT_REF_LABEL, title: AGENT_REF_TITLE, onClick: () => void copyLayerRef(id, name, typeof shown?.effect === 'string' ? shown.effect : null) },
                     { label: 'Delete layer', danger: true, title: 'From the draft (the wall keeps it until TAKE); its clips stay on this row. Asks first; ⌘Z restores it', onClick: () => void deleteLayer(id) },
                   ]
             }

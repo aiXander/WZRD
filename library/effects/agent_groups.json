@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "name": "Fey glitch",
+      "effects": [
+        "sliceStrobe",
+        "scanBloom",
+        "outlineShatter",
+        "depthLadder",
+        "outlineRelay",
+        "reliefStrobe",
+        "insetRings",
+        "laserScan",
+        "regionSlip",
+        "contourGate",
+        "regionStutter",
+        "clipShatter"
+      ]
+    }
+  ]
+}

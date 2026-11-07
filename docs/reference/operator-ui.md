@@ -371,6 +371,14 @@ another show's folder plays without a copy. One deck is shown at a time;
   `mirrorGenerators`), a cut one keeps its own. ✕, ⌘X and ⌘⌫ all go through
   `removeSlots`, whose toast Undo puts the slots back in their columns (deck only:
   a clip it stopped stays stopped until ⌘Z). Decks are still outside `history.ts`.
+- **Tile kinds at a glance** (`ClipGrid.tsx::useTileKind`, 2026-11-07): a clip has no mark; a
+  generator slot has a violet border, a **GEN** chip and ✦ in its caption; an **effect slot** (a
+  generator slot whose effect needs a clip, `scene.ts::needsClip`, with the clip set in its
+  `params.image`) has a green border, an **FX** chip and `⧉ Effect · clip` in its caption. An effect
+  slot plays as the row's source stage (`clips.ts::playGeneratorInto`), so the effect runs over its
+  own clip; agents file these by writing `decks.json` (no MCP verb yet). A generator or effect
+  tile's picture is its shader's `preview.jpg` (the effect picker's thumbnail); without one it
+  reads "no preview".
 - **Finder drops** (`ClipGrid.tsx::useDeckFileDrop` → `decks.ts::importFiles`
   → the hub's `/api/clips/import`, [mcp-server.md](mcp-server.md) "Playable
   clips"). The row comes from hit-testing the cursor (`data-deck-row`,
@@ -396,6 +404,15 @@ another show's folder plays without a copy. One deck is shown at a time;
   target. **Level** sets the layer's gain only once touched, so a dial tuned on
   the layer survives the next trigger. "Loop in N bars" computes a rate at the
   current BPM; it doesn't follow later tempo changes.
+- **Delete from disk…** (same panel, `DeleteFromDiskDialog.tsx`): unlike ✕ / ⌘⌫ (deck
+  only), it trashes the file: the .mov alone or with its .mp4 (the slot's `source`, else a
+  same-stem .mp4 beside it), each choice with its MB; .mov + .mp4 is listed first and
+  preselected whenever the .mp4 exists; a .mov already gone drops its ".mov only" choice for a
+  note. One click, no second confirm, because it's
+  the 30-min soft delete with an Undo that restores the files *and* the tile (`dropSlots` =
+  `removeSlots` without its toast). **Trap:** `/api/library/delete` expands to the render's
+  same-stem siblings by default (a .mov takes its .mp4 along), so anything that must delete
+  exactly what it showed passes `siblings: false` (`softDelete(..., { siblings: false })`).
 - **Smooth** (same panel, hidden unless `GET /api/clips/smooth` says available):
   `decks.ts::smoothClip` runs the job, then `swapSlots` re-points every slot of the
   show and the DESIGN layer at `<stem>_smooth<N>x.mov`, settings kept, with

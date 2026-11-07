@@ -1,0 +1,155 @@
+{
+  "audio": "built in: kicks (burst) slip more slices; or ride density (audio.band mid, range ~[0.15, 0.6])",
+  "brief": "The clip cut into region slices that slip with RGB split on the beat",
+  "description": "Clip effect: slice slip. The clip is cut into slices across each region's own box (rows, columns, or alternating per bar) and on every sequencer step a share of slices (density) slip sideways along themselves with an RGB split, a few drop to black (gaps), and slipped slices get hard bright edges; slips ease back over decay; ratchets at the end of every bar (roll); kicks slip more slices. Untouched slices play the clip as it is. Glitch, slice, slip, datamosh, breakcore, stutter. Surface map: mask or reveal.",
+  "inputs": [
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 12,
+      "max": 64,
+      "min": 2,
+      "name": "slices",
+      "step": 1,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 2,
+      "min": 0,
+      "name": "orient",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Rows",
+          "Columns",
+          "Alternate per bar"
+        ]
+      }
+    },
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "density",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 8,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "steps/beat"
+    },
+    {
+      "default": 0.6,
+      "max": 1,
+      "min": 0,
+      "name": "roll",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.45,
+      "max": 1,
+      "min": 0,
+      "name": "shift",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "max": 1,
+      "min": 0,
+      "name": "split",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.15,
+      "max": 1,
+      "min": 0,
+      "name": "gaps",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.6,
+      "max": 2,
+      "min": 0,
+      "name": "edges",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.3,
+      "max": 1.5,
+      "min": 0.02,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float",
+      "unit": "s"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "burst",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#ffffff",
+      "name": "edge",
+      "type": "color"
+    }
+  ]
+}
