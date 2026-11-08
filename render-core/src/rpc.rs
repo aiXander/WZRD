@@ -909,6 +909,10 @@ pub fn dispatch(
         // are plain shared reads/writes, never a render-thread hop.
         "perf.snapshot" => ctx.perf.snapshot().map_err(RpcError::message),
 
+        // Frame-watch: the webview's own frame stats (~1 Hz), echoed into
+        // `perf.snapshot` as `ui.webview`. Inline: one mutex store.
+        "perf.ui_report" => ctx.perf.ui_report(raw).map_err(RpcError::message),
+
         "perf.setTrigger" => {
             #[derive(Deserialize)]
             struct Params {

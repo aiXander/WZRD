@@ -233,6 +233,7 @@ impl Core {
             .ok_or_else(|| anyhow::anyhow!("attach_preview_surface before init_gpu"))?;
         gpu.attach_preview(target, width, height)?;
         self.last_preview_uniforms = None;
+        self.perf.preview_reset();
         self.load_preview_photos();
         Ok(())
     }
@@ -306,6 +307,7 @@ impl Core {
     /// leg only the preview consumes.
     pub fn set_preview_max_hz(&mut self, hz: u32) {
         self.preview_gate.set_hz(hz);
+        self.perf.set_preview_hz(hz);
     }
 
     /// Host-reported: present the preview surface each frame while true.
@@ -322,6 +324,7 @@ impl Core {
             log::info!("file preview closed (a leg view took the slot)");
         }
         if self.preview_visible != visible {
+            self.perf.preview_reset();
             log::info!(
                 "native preview {}",
                 if visible { "presenting" } else { "paused (slot hidden or window occluded)" }
@@ -423,10 +426,14 @@ impl Core {
             ),
             None => (None, 0.0),
         };
+        let on_surface = gpu.preview_is_surface();
         match gpu.render_preview_file(file, playhead, write, ts) {
             Ok(true) => {
                 if let Some(f) = self.file_preview.as_mut() {
                     f.source.after_submit();
+                }
+                if on_surface {
+                    self.perf.note_preview_present();
                 }
             }
             Ok(false) => {}
@@ -466,8 +473,10 @@ impl Core {
         });
         self.last_preview_uniforms = Some((input, uniforms, extra));
         let ts = self.gpu_timer.as_mut().and_then(|t| t.writes(GpuPass::Preview));
-        if let Err(e) = gpu.render_preview(input, uniforms, extra, write, ts) {
-            log::warn!("preview present failed: {e:?}");
+        match gpu.render_preview(input, uniforms, extra, write, ts) {
+            Ok(true) if gpu.preview_is_surface() => self.perf.note_preview_present(),
+            Ok(_) => {}
+            Err(e) => log::warn!("preview present failed: {e:?}"),
         }
     }
 

@@ -720,6 +720,7 @@ Rules an edit must keep:
 | `feed.get` | queued | Every feed, as the channel. |
 | `telemetry.channels` | inline | The list of live channel names (`telemetry::ALL_CHANNELS`). |
 | `perf.snapshot` | inline | §2.9 — the latest `perf` aggregate (same object as the channel). Errors when started with `--perf off` or before the first aggregate (~0.5 s). |
+| `perf.ui_report {webview: {...}}` | inline | §2.9 frame-watch — the webview's 1 Hz frame stats (`wzrd-app/src/api/frameMonitor.ts`); stored with its arrival time and echoed by `perf.snapshot` as `ui.webview` (+ `age_ms`; `null` after 3 s). Loose check: `webview` must be an object of ≤ 32 keys / 4 KB, fields uninterpreted. Returns `{ok}`. |
 | `perf.setTrigger {ms}` | inline | §2.9 — spike-capture threshold in ms of frame interval, (0, 10000]; default 2× budget = 33.3. Runtime-only. Returns `{ok, trigger_ms}`. |
 | `param.set {name, value, leg?}` | **inline** | Writes the target leg's `SliderBank` (§2.6 — `leg` default `"design"`; the UI passes the room's leg); bound `ui.slider` params update next frame. **No rebuild, no disk write — this is the live knob path.** |
 | `param.set {layer, param, value, leg?}` | **inline** | §5.5 override form — pins any *scalar* param on a layer (const or driver output alike) in the target leg's override table; `value: null` clears. Same zero-rebuild property; survives plan rebuilds as long as a scalar param with that name exists (the carry-forward rule). |
@@ -1866,6 +1867,22 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
   the preview readback buffer; swapchains estimated at 3 images) — not a
   create-site counter, so a leaked resource shows in the counts, not the MB.
 - **Dropped:** presented frames with interval > 1.5× budget (window + total).
+  This *is* the output's "late" count; there is no separate `frame.late`.
+- **Frame-watch: what the operator's screen gets.** The output numbers say
+  nothing about the laptop UI. `perf.preview` = native-preview present
+  intervals on the **surface path only** (the bench's offscreen preview never
+  presents): `{hz_target (the gate, null = ungated), hz, presents, interval
+  {p50,p95,max}, late, gaps_100ms}` over the last ≤ 150 presents (~5 s at the
+  app's 30 Hz `UI_REFRESH_HZ`), plus monotonic `presents_total`, `late_total`,
+  `gaps_100ms_total` for diffing. `late` = interval > 1.5× the gate's target
+  (ungated: the 60 Hz budget). `null` when nothing presented in the last 1 s.
+  Visibility changes and a new surface reset the clock, so a hidden stretch
+  is never one long interval (`preview_intervals_judge_late_against_the_gate_and_count_gaps`).
+  `perf.snapshot` (not the channel) also carries `ui.webview`, the webview's
+  own `perf.ui_report` (§2.3): `{fps, interval {p50,p95,max}, over_25ms,
+  over_50ms, over_100ms, stall_max_ms, stalls_over_50ms, visible, age_ms}`
+  per 1 s window — rAF intervals plus main-thread stalls as a 50 ms timer's
+  drift (WKWebView has no longtask API). Reader: `scripts/frame_watch.py` (§2.10).
 - **Spikes:** interval > `trigger_ms` (default 33.3) after the first 60
   frames freezes that frame ± 5 neighbours (stages + `ran: {cmds, reloads,
   probe_steps, clip_opens, rev}`) → sticky `perf_spike` + one `warn` log
@@ -2155,6 +2172,15 @@ wgpu objects gained over edit-churn, ≥ 64 clip layers held. GPU p95 rows
 spread up to ~40 % run to run even on a quiet machine, and the baseline
 keeps the best of 3, which is why a FAIL gets its second look before anyone
 acts on it. Findings it surfaced are §4 #12.
+
+**`scripts/frame_watch.py`** — the live-app counterpart: no bench, no
+lock, read-only. Polls `perf.snapshot` on `:9123` at 1 Hz and logs the
+operator-facing numbers (output interval + drops, GPU, native-preview
+present rate / late, the webview's fps / stalls, process CPU/RSS/GPU-MB,
+§2.9 "Frame-watch") as JSONL, phase-labelled from the last line of a
+`--marks` file a driver script appends to, then prints a per-phase summary:
+`uv run scripts/frame_watch.py --seconds 120 --out fw.jsonl --marks fw.marks`
+(`--summary fw.jsonl` re-prints it).
 
 ### 2.11 Feeds: a picture rendered outside either leg
 
