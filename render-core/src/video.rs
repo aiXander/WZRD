@@ -266,7 +266,19 @@ impl ImageSource {
     /// freshest ready one. No-op for stills.
     pub fn encode_upload(&mut self, encoder: &mut wgpu::CommandEncoder, playhead_sec: f64, window: ClipWindow) {
         if let SourceKind::Clip(c) = &mut self.kind {
-            c.encode_upload(encoder, playhead_sec, window);
+            c.advance(Some(encoder), playhead_sec, window);
+        }
+    }
+
+    /// Render thread, on a frame whose leg doesn't render but will soon
+    /// (a design leg paced to its preview): everything
+    /// [`Self::encode_upload`] does but the copy — the want goes out at the
+    /// per-frame playhead stride, ready frames that fell behind go back to
+    /// the decoder, the best one stays queued for the next render. Pair it
+    /// with [`Self::after_submit`]. No-op for stills.
+    pub fn feed(&mut self, playhead_sec: f64, window: ClipWindow) {
+        if let SourceKind::Clip(c) = &mut self.kind {
+            c.advance(None, playhead_sec, window);
         }
     }
 
@@ -455,8 +467,19 @@ impl ClipInfo {
     }
 }
 
+/// The biggest `moov` box read into memory. A real one is a few KB to a few
+/// hundred (a 15,693-frame clip's is ~200 KB); anything near this is a
+/// corrupt size field, refused before it allocates.
+const MAX_MOOV_BYTES: u64 = 256 << 20;
+
+/// The widest / tallest clip the parser accepts (the largest 2D texture any
+/// wgpu adapter offers).
+const MAX_CLIP_DIM: u32 = 16384;
+
 /// Read the first video track's sample table. Only `moov` is loaded into
-/// memory (a few KB); `mdat` is never read here.
+/// memory (a few KB); `mdat` is never read here. A malformed or
+/// half-written file is an error, never an allocation sized from its data:
+/// every table is bounded by its box and every sample by the file.
 pub fn read_clip_info(file: &mut File) -> Result<ClipInfo> {
     let len = file.metadata()?.len();
     let mut pos = 0u64;
@@ -474,15 +497,19 @@ pub fn read_clip_info(file: &mut File) -> Result<ClipInfo> {
             0 => (len - pos, 8),
             s => (s, 8),
         };
-        if size < header || pos + size > len {
+        let end = pos.checked_add(size).filter(|&end| size >= header && end <= len);
+        let Some(end) = end else {
             bail!("malformed box at byte {pos}");
-        }
+        };
         if &kind == b"moov" {
+            if size - header > MAX_MOOV_BYTES {
+                bail!("`moov` box of {} bytes — corrupt", size - header);
+            }
             let mut moov = vec![0u8; (size - header) as usize];
             file.read_exact(&mut moov)?;
-            return parse_moov(&moov);
+            return parse_moov(&moov, len);
         }
-        pos += size;
+        pos = end;
     }
     bail!("no `moov` box — not a QuickTime/MP4 file")
 }
@@ -536,7 +563,8 @@ fn be64(d: &[u8], at: usize) -> Result<u64> {
         .ok_or_else(|| anyhow!("truncated box"))
 }
 
-fn parse_moov(moov: &[u8]) -> Result<ClipInfo> {
+/// `file_len` bounds the sample table: every sample must lie inside the file.
+fn parse_moov(moov: &[u8], file_len: u64) -> Result<ClipInfo> {
     for b in boxes(moov) {
         let (kind, trak) = b?;
         if &kind != b"trak" {
@@ -547,12 +575,31 @@ fn parse_moov(moov: &[u8]) -> Result<ClipInfo> {
         if hdlr.get(8..12) != Some(b"vide") {
             continue;
         }
-        return parse_video_track(mdia);
+        return parse_video_track(mdia, file_len);
     }
     bail!("no video track")
 }
 
-fn parse_video_track(mdia: &[u8]) -> Result<ClipInfo> {
+/// Entries a table box can hold: what follows its `header` bytes, `entry`
+/// bytes each. A count above that is a lie (or a truncated box).
+fn table_len(data: &[u8], header: usize, entry: usize, count: u32, name: &str) -> Result<usize> {
+    let count = count as usize;
+    if count > data.len().saturating_sub(header) / entry {
+        bail!("`{name}` claims {count} entries, its box holds {}", data.len().saturating_sub(header) / entry);
+    }
+    Ok(count)
+}
+
+/// The largest frame packet a clip of this size can carry: two bytes per
+/// stored pixel (BC3 is one; a snappy or DXV packet that doesn't compress is
+/// a few bytes over its blocks) plus 1 MB of headers. Bounds the per-frame
+/// read buffer before anything is allocated for it.
+fn max_sample_bytes(width: u32, height: u32) -> u64 {
+    let (w, h) = (width.div_ceil(16) as u64 * 16, height.div_ceil(16) as u64 * 16);
+    w * h * 2 + (1 << 20)
+}
+
+fn parse_video_track(mdia: &[u8], file_len: u64) -> Result<ClipInfo> {
     let mdhd = need(mdia, b"mdhd")?;
     let timescale = match mdhd.first() {
         Some(1) => be32(mdhd, 20)?,
@@ -572,11 +619,25 @@ fn parse_video_track(mdia: &[u8]) -> Result<ClipInfo> {
     let fourcc: [u8; 4] = entry[4..8].try_into().unwrap();
     let width = u16::from_be_bytes([entry[32], entry[33]]) as u32;
     let height = u16::from_be_bytes([entry[34], entry[35]]) as u32;
+    // Above any GPU's texture limit, and a decode buffer sized from it would
+    // be gigabytes (`clip_envelope` decodes without a texture to check).
+    if width > MAX_CLIP_DIM || height > MAX_CLIP_DIM {
+        bail!("clip is {width}×{height}, above the {MAX_CLIP_DIM} px a clip may be");
+    }
 
     // stsz: per-sample sizes.
     let stsz = need(stbl, b"stsz")?;
     let uniform = be32(stsz, 4)?;
-    let count = be32(stsz, 8)? as usize;
+    let count = be32(stsz, 8)?;
+    let count = if uniform != 0 {
+        // No table to bound it: the samples themselves must fit the file.
+        if count as u64 * uniform as u64 > file_len {
+            bail!("`stsz` claims {count} samples of {uniform} bytes, more than the file's {file_len}");
+        }
+        count as usize
+    } else {
+        table_len(stsz, 12, 4, count, "stsz")?
+    };
     let sizes: Vec<u32> = if uniform != 0 {
         vec![uniform; count]
     } else {
@@ -585,18 +646,18 @@ fn parse_video_track(mdia: &[u8]) -> Result<ClipInfo> {
 
     // stco / co64: chunk offsets.
     let chunk_offsets: Vec<u64> = if let Some(stco) = child(stbl, b"stco")? {
-        let n = be32(stco, 4)? as usize;
+        let n = table_len(stco, 8, 4, be32(stco, 4)?, "stco")?;
         (0..n).map(|i| be32(stco, 8 + 4 * i).map(u64::from)).collect::<Result<_>>()?
     } else {
         let co64 = need(stbl, b"co64")?;
-        let n = be32(co64, 4)? as usize;
+        let n = table_len(co64, 8, 8, be32(co64, 4)?, "co64")?;
         (0..n).map(|i| be64(co64, 8 + 8 * i)).collect::<Result<_>>()?
     };
 
     // stsc: run-length (first_chunk, samples_per_chunk) — expand to a
     // per-sample file offset.
     let stsc = need(stbl, b"stsc")?;
-    let runs: Vec<(u32, u32)> = (0..be32(stsc, 4)? as usize)
+    let runs: Vec<(u32, u32)> = (0..table_len(stsc, 8, 12, be32(stsc, 4)?, "stsc")?)
         .map(|i| Ok((be32(stsc, 8 + 12 * i)?, be32(stsc, 12 + 12 * i)?)))
         .collect::<Result<_>>()?;
     let mut offsets: Vec<u64> = Vec::with_capacity(count);
@@ -611,8 +672,17 @@ fn parse_video_track(mdia: &[u8]) -> Result<ClipInfo> {
         let mut off = chunk_off;
         for _ in 0..per_chunk {
             let Some(&size) = sizes.get(offsets.len()) else { break };
+            // Each frame is read whole into memory: it must lie inside the
+            // file (a half-written clip's tail doesn't) and be frame-sized.
+            let end = off.checked_add(size as u64).filter(|&end| end <= file_len);
+            let Some(end) = end else {
+                bail!("sample {} ({size} bytes at byte {off}) runs past the end of the file ({file_len} bytes)", offsets.len());
+            };
+            if size as u64 > max_sample_bytes(width, height) {
+                bail!("sample {} is {size} bytes, far more than a {width}×{height} frame holds", offsets.len());
+            }
             offsets.push(off);
-            off += size as u64;
+            off = end;
         }
     }
     if offsets.len() != count {
@@ -623,13 +693,17 @@ fn parse_video_track(mdia: &[u8]) -> Result<ClipInfo> {
     let stts = need(stbl, b"stts")?;
     let mut starts: Vec<u64> = Vec::with_capacity(count);
     let mut t = 0u64;
-    for i in 0..be32(stts, 4)? as usize {
-        let n = be32(stts, 8 + 8 * i)?;
+    for i in 0..table_len(stts, 8, 8, be32(stts, 4)?, "stts")? {
+        let n = be32(stts, 8 + 8 * i)? as u64;
         let delta = be32(stts, 12 + 8 * i)? as u64;
-        for _ in 0..n {
+        // Expand only the samples there are; any run past them still adds
+        // its time to the duration, as it always did, in one step.
+        let take = n.min((count - starts.len()) as u64);
+        for _ in 0..take {
             starts.push(t);
-            t += delta;
+            t = t.saturating_add(delta);
         }
+        t = t.saturating_add((n - take).saturating_mul(delta));
     }
     if starts.len() < count {
         bail!("stts covers {} of {count} samples", starts.len());
@@ -756,7 +830,8 @@ pub fn decode_frame(info: &ClipInfo, frame: &[u8], out: &mut Vec<u8>) -> Result<
         dxv::decode_frame(frame, info.width, info.height, out)?;
         return Ok(BlockFormat::Bc1);
     }
-    decode_hap(frame, out)
+    let blocks = info.source_blocks_wide() as usize * info.source_block_rows() as usize;
+    decode_hap(frame, blocks, out)
 }
 
 /// Read frame `index` of `info`'s clip from `file` and [`decode_frame`] it.
@@ -778,11 +853,14 @@ fn check_decoded(got: BlockFormat, format: BlockFormat, bytes: usize, layout: La
     Ok(())
 }
 
-fn decode_hap(frame: &[u8], out: &mut Vec<u8>) -> Result<BlockFormat> {
+/// `blocks` = the BC blocks the clip's frame stores: a frame whose snappy
+/// header claims more bytes than that is refused before `out` grows.
+fn decode_hap(frame: &[u8], blocks: usize, out: &mut Vec<u8>) -> Result<BlockFormat> {
     let (start, size, kind) = section(frame)?;
     let payload = &frame[start..start + size];
     let format = BlockFormat::from_nibble(kind & 0x0F)
         .ok_or_else(|| anyhow!("unsupported HAP texture format 0x{:X}", kind & 0x0F))?;
+    let max = blocks * format.block_bytes() as usize;
     match kind >> 4 {
         0xA => {
             out.clear();
@@ -790,10 +868,13 @@ fn decode_hap(frame: &[u8], out: &mut Vec<u8>) -> Result<BlockFormat> {
         }
         0xB => {
             let n = snap::raw::decompress_len(payload).context("snappy header")?;
+            if n > max {
+                bail!("HAP frame decompresses to {n} bytes, the clip's frame holds {max}");
+            }
             out.resize(n, 0);
             snap::raw::Decoder::new().decompress(payload, out).context("snappy decompress")?;
         }
-        0xC => decode_chunked(payload, out)?,
+        0xC => decode_chunked(payload, max, out)?,
         c => bail!("unsupported HAP compressor 0x{c:X}"),
     }
     Ok(format)
@@ -802,7 +883,7 @@ fn decode_hap(frame: &[u8], out: &mut Vec<u8>) -> Result<BlockFormat> {
 /// The "complex" HAP layout: a decode-instructions container (chunk
 /// compressor table, chunk size table, optional offset table), then the
 /// chunks. Each chunk decompresses into the next run of the output.
-fn decode_chunked(payload: &[u8], out: &mut Vec<u8>) -> Result<()> {
+fn decode_chunked(payload: &[u8], max: usize, out: &mut Vec<u8>) -> Result<()> {
     let (start, size, kind) = section(payload)?;
     if kind != 0x01 {
         bail!("HAP chunked frame: expected a decode-instructions container, got 0x{kind:02X}");
@@ -869,6 +950,9 @@ fn decode_chunked(payload: &[u8], out: &mut Vec<u8>) -> Result<()> {
             0x0B => snap::raw::decompress_len(c).context("snappy header")?,
             c => bail!("unsupported HAP chunk compressor 0x{c:02X}"),
         };
+        if total > max {
+            bail!("HAP chunked frame decompresses to over {max} bytes, all the clip's frame holds");
+        }
     }
     out.resize(total, 0);
     let mut at = 0usize;
@@ -1233,12 +1317,17 @@ impl ClipStream {
         );
     }
 
-    fn encode_upload(&mut self, encoder: &mut wgpu::CommandEncoder, playhead_sec: f64, window: ClipWindow) {
+    /// One frame of the stream: ask for the playhead frame, then with an
+    /// `encoder` upload the best ready frame; without one (a fed, unrendered
+    /// frame) keep it queued and only drop what can never show.
+    fn advance(&mut self, mut encoder: Option<&mut wgpu::CommandEncoder>, playhead_sec: f64, window: ClipWindow) {
         // The frame the clip opened on, staged at open: always first, so a
         // newer frame chosen below lands on top of it.
-        if let Some(slot) = self.first_upload.take() {
-            self.encode_copy(encoder, slot);
-            self.recycle.push(slot);
+        if let Some(enc) = encoder.as_deref_mut() {
+            if let Some(slot) = self.first_upload.take() {
+                self.encode_copy(enc, slot);
+                self.recycle.push(slot);
+            }
         }
         let (lo, hi) = window.frames(&self.info);
         let n = hi - lo; // distances wrap inside the window: its seam is a loop seam
@@ -1274,7 +1363,9 @@ impl ClipStream {
             inside
         });
         if self.ready.is_empty() || self.current == Some(wanted) {
-            self.note_frame(wanted);
+            if encoder.is_some() {
+                self.note_frame(wanted);
+            }
             return;
         }
 
@@ -1302,6 +1393,21 @@ impl ClipStream {
         }
 
         let chosen = best.map(|(i, _)| self.ready[i]);
+        let Some(encoder) = encoder else {
+            // Fed, not rendered: the texture is untouched, so the best frame
+            // stays queued for the next render; every other frame behind
+            // the playhead can never show and goes back to the decoder.
+            let recycle = &mut self.recycle;
+            self.ready.retain(|r| {
+                let keep = chosen.map(|c| c.slot) == Some(r.slot) || ahead(wanted, r.frame, dir, n) < window;
+                if !keep {
+                    recycle.push(r.slot);
+                }
+                keep
+            });
+            self.stats.set_queue(self.ready.len());
+            return;
+        };
         if let Some(c) = chosen {
             self.encode_copy(encoder, c.slot);
             self.current = Some(c.frame);
@@ -1548,9 +1654,177 @@ mod tests {
             payload
         };
         let mut out = Vec::new();
-        decode_chunked(&frame(&[0, 4]), &mut out).unwrap();
+        decode_chunked(&frame(&[0, 4]), usize::MAX, &mut out).unwrap();
         assert_eq!(out, (1..=8u8).collect::<Vec<_>>());
-        assert!(decode_chunked(&frame(&[0]), &mut out).is_err());
+        assert!(decode_chunked(&frame(&[0]), usize::MAX, &mut out).is_err());
+    }
+
+    /// A crafted QuickTime file: `mdat` (the sample bytes) then a `moov`
+    /// whose tables come from `t`. Lets each test corrupt one field.
+    struct Mov {
+        width: u16,
+        height: u16,
+        /// `stsz` (uniform, count, per-sample sizes).
+        stsz: (u32, u32, Vec<u32>),
+        /// `stco` (claimed count, offsets into the file).
+        stco: (u32, Vec<u32>),
+        /// `stts` runs (count, delta).
+        stts: Vec<(u32, u32)>,
+        mdat: Vec<u8>,
+    }
+
+    fn mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut b = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+        b.extend_from_slice(kind);
+        b.extend_from_slice(payload);
+        b
+    }
+
+    impl Mov {
+        /// Two 16-byte HAP samples, 8×8 @ 2 fps: parses.
+        fn good() -> Self {
+            Self {
+                width: 8,
+                height: 8,
+                stsz: (0, 2, vec![16, 16]),
+                stco: (1, vec![8]),
+                stts: vec![(2, 1)],
+                mdat: vec![0; 32],
+            }
+        }
+
+        fn bytes(&self) -> Vec<u8> {
+            let be = |v: &[u32]| v.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
+            let mut entry = vec![0u8; 36];
+            entry[..4].copy_from_slice(&36u32.to_be_bytes());
+            entry[4..8].copy_from_slice(b"Hap1");
+            entry[32..34].copy_from_slice(&self.width.to_be_bytes());
+            entry[34..36].copy_from_slice(&self.height.to_be_bytes());
+            let mut stsd = be(&[0, 1]);
+            stsd.extend(entry);
+            let mut stsz = be(&[0, self.stsz.0, self.stsz.1]);
+            stsz.extend(be(&self.stsz.2));
+            let mut stco = be(&[0, self.stco.0]);
+            stco.extend(be(&self.stco.1));
+            let stsc = be(&[0, 1, 1, self.stsz.2.len().max(1) as u32, 1]);
+            let mut stts = be(&[0, self.stts.len() as u32]);
+            for &(n, d) in &self.stts {
+                stts.extend(be(&[n, d]));
+            }
+            let stbl: Vec<u8> = [
+                mp4_box(b"stsd", &stsd),
+                mp4_box(b"stsz", &stsz),
+                mp4_box(b"stco", &stco),
+                mp4_box(b"stsc", &stsc),
+                mp4_box(b"stts", &stts),
+            ]
+            .concat();
+            let mdhd = be(&[0, 0, 0, 2, 0, 0]);
+            let mut hdlr = be(&[0, 0]);
+            hdlr.extend_from_slice(b"vide");
+            hdlr.extend([0u8; 12]);
+            let mdia = [mp4_box(b"mdhd", &mdhd), mp4_box(b"hdlr", &hdlr), mp4_box(b"minf", &mp4_box(b"stbl", &stbl))].concat();
+            let moov = mp4_box(b"moov", &mp4_box(b"trak", &mp4_box(b"mdia", &mdia)));
+            [mp4_box(b"mdat", &self.mdat), moov].concat()
+        }
+
+        fn parse(&self) -> Result<ClipInfo> {
+            parse_bytes(&self.bytes())
+        }
+    }
+
+    fn parse_bytes(bytes: &[u8]) -> Result<ClipInfo> {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "wzrd-corrupt-{}-{}.mov",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        let info = read_clip_info(&mut File::open(&path).unwrap());
+        let _ = std::fs::remove_file(&path);
+        info
+    }
+
+    #[test]
+    fn a_crafted_clip_parses() {
+        let info = Mov::good().parse().unwrap();
+        assert_eq!(info.samples.len(), 2);
+        assert_eq!(info.samples[1], Sample { offset: 24, size: 16, start: 1 });
+        assert_eq!(info.duration, 2);
+    }
+
+    /// Sample counts and table lengths come from the file: a lie is an error
+    /// before anything is allocated for it (an allocation that big aborts the
+    /// process, which no thread guard catches).
+    #[test]
+    fn a_table_that_claims_more_than_its_box_is_an_error() {
+        let mov = Mov { stsz: (0, u32::MAX, vec![16, 16]), ..Mov::good() };
+        assert!(format!("{:#}", mov.parse().unwrap_err()).contains("stsz"));
+        let mov = Mov { stsz: (16, u32::MAX, vec![]), ..Mov::good() };
+        assert!(format!("{:#}", mov.parse().unwrap_err()).contains("more than the file"));
+        let mov = Mov { stco: (u32::MAX, vec![8]), ..Mov::good() };
+        assert!(format!("{:#}", mov.parse().unwrap_err()).contains("stco"));
+        let mov = Mov { width: 40000, ..Mov::good() };
+        assert!(mov.parse().is_err());
+    }
+
+    /// A run of four billion frames in `stts` expands only the samples there
+    /// are (it used to push one start per frame it claimed).
+    #[test]
+    fn a_huge_stts_run_expands_only_the_samples() {
+        let info = Mov { stts: vec![(u32::MAX, 1)], ..Mov::good() }.parse().unwrap();
+        assert_eq!(info.samples.len(), 2);
+        assert_eq!(info.duration, u32::MAX as u64);
+    }
+
+    /// A half-written clip: the tables are there, the last frame's bytes
+    /// aren't. Refused at open instead of reading past the end per frame.
+    #[test]
+    fn a_sample_past_the_end_of_the_file_is_an_error() {
+        let len = Mov::good().bytes().len() as u32;
+        // Point the chunk past the file.
+        let mov = Mov { stco: (1, vec![len]), ..Mov::good() };
+        assert!(format!("{:#}", mov.parse().unwrap_err()).contains("past the end"));
+        // A sample far bigger than an 8×8 frame, inside a big enough file.
+        let mov = Mov { stsz: (0, 2, vec![16, 4 << 20]), mdat: vec![0; (4 << 20) + 16], ..Mov::good() };
+        assert!(format!("{:#}", mov.parse().unwrap_err()).contains("frame holds"));
+        // A top-level box whose 64-bit size wraps the position (it used to
+        // pass the bounds check, wrapped).
+        let mut bytes = mp4_box(b"free", &[]);
+        bytes.extend([0, 0, 0, 1]);
+        bytes.extend(b"mdat");
+        bytes.extend((u64::MAX - 4).to_be_bytes());
+        bytes.extend([0u8; 16]);
+        assert!(format!("{:#}", parse_bytes(&bytes).unwrap_err()).contains("malformed box"));
+    }
+
+    /// A HAP frame's snappy header names its decompressed size: one that
+    /// claims more than the clip's frame holds is refused before `out` grows.
+    #[test]
+    fn a_frame_that_decompresses_too_big_is_an_error() {
+        // Snappy varint 1 GiB, then nothing.
+        let payload = [0x80, 0x80, 0x80, 0x80, 0x04];
+        let mut frame = ((payload.len() as u32).to_le_bytes()[..3]).to_vec();
+        frame.push(0xBB); // snappy, BC1
+        frame.extend(payload);
+        let mut out = Vec::new();
+        let err = decode_hap(&frame, 4, &mut out).unwrap_err();
+        assert!(format!("{err:#}").contains("holds 32"), "{err:#}");
+        assert!(out.capacity() < 1 << 20);
+        // Chunked: two raw 8-byte chunks against a 1-block (8-byte) BC1 frame.
+        let section = |kind: u8, body: &[u8]| {
+            let mut s = (body.len() as u32).to_le_bytes()[..3].to_vec();
+            s.push(kind);
+            s.extend_from_slice(body);
+            s
+        };
+        let mut instructions = section(0x02, &[0x0A, 0x0A]);
+        instructions.extend(section(0x03, &[8u32.to_le_bytes(), 8u32.to_le_bytes()].concat()));
+        let mut payload = section(0x01, &instructions);
+        payload.extend([0u8; 16]);
+        assert!(decode_chunked(&payload, 8, &mut out).is_err());
+        decode_chunked(&payload, 16, &mut out).unwrap();
     }
 
     #[test]
@@ -1730,6 +2004,40 @@ mod tests {
         let SourceKind::Clip(c) = &source.kind else { panic!("clip expected") };
         assert_eq!(c.current, Some(5)); // 4 fps: 1.25 s → frame 5
         assert!(source.is_current(1.25, 0.0, ClipWindow::FULL));
+    }
+
+    /// A design leg paced to its 30 Hz preview renders every other 60 Hz
+    /// frame and is fed in between: each render still shows the playhead's
+    /// own frame (the ring never starves holding a fed frame back), with a
+    /// clip advancing more than a frame per tick.
+    #[test]
+    fn a_fed_stream_renders_every_other_frame_without_stale_frames() {
+        let Some(gpu) = crate::compositor::tests::test_gpu() else {
+            eprintln!("no BC-capable adapter — skipping");
+            return;
+        };
+        // 16 fps × rate 4 = 64 clip frames/s against 60 Hz ticks.
+        let mut source = ImageSource::open(&gpu, &fixture("hap_long.mov"), 0.0, ClipWindow::FULL).unwrap();
+        let (mut stale, mut renders) = (0, 0);
+        for tick in 0..120u32 {
+            let playhead = tick as f64 / 60.0 * 4.0;
+            if tick % 2 == 0 {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                source.encode_upload(&mut encoder, playhead, ClipWindow::FULL);
+                gpu.queue.submit(std::iter::once(encoder.finish()));
+                let SourceKind::Clip(c) = &source.kind else { panic!("clip expected") };
+                if tick >= 10 {
+                    renders += 1;
+                    stale += usize::from(c.current != Some(c.info.frame_at(playhead)));
+                }
+            } else {
+                source.feed(playhead, ClipWindow::FULL);
+            }
+            source.after_submit();
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        assert!(stale <= 2, "{stale} of {renders} renders showed a stale frame");
     }
 
     /// Dropping a source ends its decode thread (studio P1 gate: closing

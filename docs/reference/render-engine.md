@@ -159,13 +159,17 @@ agents.
   hidden non-file config: those arrive transiently (React StrictMode's dev
   double-mount, a page reload) on the preview-cfg channel, which the render
   thread drains *after* the command queue — dropping there closed a file
-  `preview.file` had just opened. Open cost lands on the render
-  thread (first-frame decode + staging alloc, ≈ 3–8 ms once per pick —
-  one frame, inside budget). Cost is charged to `Stage::PreviewPresent` /
+  `preview.file` had just opened. **The open runs off the render thread**
+  (`ImageSource::spawn_open_many`, the feeds pattern: first-frame decode, a
+  whole PNG decode, staging alloc): the reply goes out from
+  `Core::poll_file_preview` in a later `poll_inbound`, the previous file
+  shows until then, and latest wins — a newer `preview.file`, a close, or a
+  leg view taking the slot answers a pending open with an error (the
+  Studio monitor ignores replies it no longer waits for). Cost is charged to `Stage::PreviewPresent` /
   `GpuPass::Preview`; bench: `studio-preview` (§2.10), which attaches an
   **offscreen preview target** (`GpuContext::attach_preview_offscreen`) so
   a windowless run pays the same upload + blit. Code: `core/preview.rs`
-  (`FilePreview`, `cmd_preview_file`, `present_file_preview`), `gpu/preview.rs`
+  (`FilePreview`, `FileOpening`, `cmd_preview_file`, `poll_file_preview`, `present_file_preview`), `gpu/preview.rs`
   (`PreviewOut`, `PreviewDraw`, `render_preview_file`,
   `FilePreviewUniforms::contain`).
 - **Crash containment:** the render loop runs under
@@ -285,7 +289,7 @@ not "fix" it to alpha blending.
 | `session.rs` | §5.3 session sidecar: `SessionFile` load/save, `session_path` (`session.json` next to the scene), the shared dirty stamp the debounced write keys off. `write_atomic` is the shared temp+rename writer (session, design autosave, agent mirror, effect thumbnail). |
 | `effects.rs` | Effect registry: built-ins (`tint`, `hueCycle`, `flash`, `wobble`, `videoClip`), project-local + inline WGSL, mtime-based rescan; the `image` input slot + the C5 `ImageParam` parse (§2.4). |
 | `dxv.rs` | DXV3 DXT1 frame → raw BC1 blocks (no new crates). A port of FFmpeg's `dxv.c`, so this one file stays LGPL 2.1+ with its attribution: if WZRD ever goes closed-source, rewrite this file alone against its tests. Layout rule and traps: §2.4. |
-| `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`), a chain stage's output (§2.1) or a clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), `decode_frame` routing HAP / DXV, per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. `read_frame` + `check_decoded` are the one frame path (open, decode thread, tests). Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
+| `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`), a chain stage's output (§2.1) or a clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), `decode_frame` routing HAP / DXV, per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. `read_frame` + `check_decoded` are the one frame path (open, decode thread, tests). **Nothing is allocated from an unchecked file field** (a failed allocation aborts the process, past any thread guard; agents drop half-written clips into decks): every table count is bounded by its box, a uniform `stsz` by the file, samples must lie inside the file and fit `max_sample_bytes` (2 B/px + 1 MB), clips cap at 16384 px, `moov` at 256 MB, and a snappy length above the frame's blocks is refused before `resize` — all errors (crafted-file tests: `video::tests::a_*`). Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
 | `scene.rs` | `scene.json` parser + selector resolution. |
 | `feeds.rs` | Feeds (§2.11): named pictures rendered outside either leg, `feed.cue` / `feed.go` / `feed.get`, the `feeds` channel. The target table is on `GpuContext` (`feed_target`); the swap is `PassPlan::take_over`. |
 | `feather.rs` | Edge fade (§2.2): atlas slice layout, the fade ramp, the background bake; `closed_depth` (seam closing) also feeds `surface.rs`'s region distance. |
@@ -1275,7 +1279,7 @@ and every scene played from that directory shares the physical setup):
 same rate (`UI_REFRESH_HZ` in `engine.rs`). 30 rather than 24: it lands on every
 second refresh of a 60 Hz display (24 alternates 2 and 3) and a 30 fps clip shows
 each frame once. A design leg only the preview consumes renders at the preview's
-rate unless it draws clips. That is the real saving: GPU busy fell from 36 to 26 %
+rate, clips or not (a clip leg is fed between renders, §2.6). That is the real saving: GPU busy fell from 36 to 26 %
 at 24 Hz on the smoke scene with a DESIGN monitor. A LIVE monitor saves
 about nothing on the GPU, since its blit is ~0.3 % (bench; WindowServer's share
 isn't visible there). The Studio file monitor is exempt: a clip judged there must
@@ -1313,18 +1317,31 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
 - **Both legs tick every frame** (shared transport/audio bus — bar-quantized
   promotes land in sync; §5.2 picks are stateless hashes, so the legs pick
   identically). Design's **render passes are demand-gated** (`Core::
-  design_demand`, evaluated *before* the tick): every frame when the native
-  preview shows design (the stage's PREVIEW view pinning
-  `source: design` — never the program view) or a promote is
-  pending/ramping; when ≥1 `preview` subscriber is the **only** consumer,
-  only on JPEG capture frames (`PreviewSampler::capture_due`: interval up,
-  nothing in flight — ~15 Hz), unless the design plan draws a clip
-  (`PassPlan::draws_clips`), which then renders every frame (a ~4-frame
-  playhead stride makes the decoders' prefetch miss → stale frames). A
+  design_demand`, evaluated *before* the tick): every frame while a promote
+  is pending/ramping (the final pass lerps both composites); otherwise only
+  on the frames a consumer samples it — the native preview showing design
+  (the stage's PREVIEW view pinning `source: design`, never the program
+  view) on its `preview_due` frames (the app's 30 Hz), and a `preview`
+  subscriber on JPEG capture frames (`PreviewSampler::capture_due`:
+  interval up, nothing in flight, ~15 Hz). **Between those frames a
+  clip-drawing design leg is fed, not rendered** (`DesignDemand::feed` →
+  `PassPlan::feed_clips` → `ImageSource::feed`): each drawn clip gets the
+  frame's playhead exactly as `encode_upload` would — the `Want` goes out,
+  so the stride `prefetch_step` learns stays the per-frame one (a sparse,
+  ~4-frame render stride made the prefetch miss → stale frames, which is
+  why a clip leg used to render every frame) — ready frames that can't
+  show any more are recycled, the best one stays queued, and nothing is
+  copied or composited; `after_submit_legs` re-maps what it recycled.
+  Decode work is today's (it follows the playhead, not the render rate);
+  the copy, the stages and the composite run at the consumer's rate. A
+  design plan **reading a feed** (`PassPlan::draws_feeds`) still renders
+  every frame while consumed: the feed's own clips aren't fed. A
   stream capture only kicks off on a frame whose source composite was
   rendered (`capture_preview_jpeg(subscribed, fresh)`). An unrendered leg
   still ticks (clock, picks, faders, clip readiness) but skips its uniform
-  upload and `after_submit`. An idle design leg costs zero GPU — in the app
+  upload (shader memories step only on rendered frames, as on a clip-free
+  leg). Bench: `preview-design-clips` (four DXV clips, DESIGN monitor at
+  30 Hz: design 30/s). An idle design leg costs zero GPU — in the app
   too, since the shell stopped subscribing to `preview` by default
   (2026-10-12).
 - **Per-plan uniform buffer.** A `PassPlan` owns one uniform buffer: slot 0
@@ -2043,7 +2060,8 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe. Its scene folder pins a four-effect catalog (`perf/scenes/effect-clicks/effects/`, links into `library/effects`): each warm-up test takes ~1 s, so the full library (63 effects) is still warming at 8 ms a frame inside the measured window | paced |
 | `edit-churn` | 300 × `effect.upsert` + 300 × `scene.load`, single leg: resource counts flat, rebuild ms | uncapped |
 | `preview-remote` | a `preview` subscriber as design's only consumer (JPEG readback; design renders on capture frames only) | uncapped |
-| `preview-clips` | `clips-7` + a `preview` subscriber: a clip-drawing design leg stays per-frame, **stale = 0**, JPEG ≈ 15 Hz | paced |
+| `preview-clips` | `clips-7` + a `preview` subscriber: a clip-drawing design leg renders on capture frames and is fed between them, **stale = 0**, JPEG ≈ 15 Hz | paced |
+| `preview-design-clips` | four 1080p DXV clips on both legs + a DESIGN preview at 30 Hz (working a cue): design renders 30/s and is fed between (`gate.composite_hz`), stale tracked | paced |
 | `prepare-preview` | smoke + the stage's PREVIEW offscreen slot on the wall photo, dark↔lit at 0.5: no `photo_bake` after warmup, `preview` at a plain photo's cost | uncapped |
 | `studio-preview` | `clips-7` on LIVE + the Studio monitor (offscreen 960×540 slot, `file: true`) playing an 8th 1080p HAP clip via `preview.file`: LIVE 60 fps, **stale = 0**, no design leg | paced |
 | `stage-source` | one full-canvas chain stage read back by the layer's effect: the price of a generator through an effect | uncapped |
@@ -2214,8 +2232,9 @@ anything. Cost: `tick.feeds`, GPU pass `feeds`; a cue's render-thread half lands
 - **`id: null` clears the target,** or KILL freezes the last frame (`cue_go_and_kill_show_on_the_wall`).
 - **A piece can't read a feed.** Drawing into a texture while sampling it is device-fatal, and
   `Feeds::encode` holds the target's lock over the plan. Refused at cue.
-- **A reader counts as `draws_clips`:** the feed's decoders need a per-frame playhead, so a
-  design leg holding one renders every frame while something shows it.
+- **A reader counts as `draws_clips` and `draws_feeds`:** the feed's decoders need a
+  per-frame playhead and only a render reaches them (`feed_clips` doesn't), so a design leg
+  holding one renders every frame while something shows it.
 - **A `go` nobody can see is a cut.** A fade's gate needs the new clips to show a frame, and
   they only decode while rendered, so a faded go under a muted reader would hold the old
   piece until the fader came back (`a_muted_reader_costs_nothing_and_stops_reading`).
