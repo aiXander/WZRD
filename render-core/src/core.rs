@@ -3102,7 +3102,8 @@ mod tests {
     fn the_frame_guard_contains_gpu_errors() {
         let dir = std::env::temp_dir().join(format!("wzrd-frame-guard-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (name, colour) in [("a", [255, 0, 0, 255]), ("b", [0, 0, 255, 255])] {
+        // a red, b green (the offscreen output is BGRA: red reads at byte 2).
+        for (name, colour) in [("a", [255, 0, 0, 255]), ("b", [0, 255, 0, 255])] {
             image::RgbaImage::from_pixel(8, 8, image::Rgba(colour)).save(dir.join(format!("{name}.png"))).unwrap();
         }
         let pack = dir.join("pack");
@@ -3154,12 +3155,21 @@ mod tests {
         let wall_red = |core: &Core| {
             let px = core.gpu.as_ref().unwrap().read_offscreen_output();
             let at = (16 * 64 + 32) * 4;
-            px[at] > 100 && px[at + 2] < 30
+            let ok = px[at + 2] > 100 && px[at + 1] < 30;
+            if !ok {
+                eprintln!("wall pixel (BGRA) {:?}", &px[at..at + 4]);
+            }
+            ok
         };
-        for _ in 0..3 {
+        core.clip_fade.set_seconds(0.0);
+        // Masters from a stray session.json must not dim what's read back.
+        core.masters.set("brightness", 1.0).unwrap();
+        core.masters.set("saturation", 1.0).unwrap();
+        let t0 = Instant::now();
+        while !wall_red(&core) {
+            assert!(t0.elapsed() < Duration::from_secs(5), "the wall never played clip a");
             core.redraw().unwrap();
         }
-        assert!(wall_red(&core), "the wall plays clip a");
         let before = errors();
 
         // One bad command in the live leg: that frame is dropped, nothing else.
@@ -3205,11 +3215,11 @@ mod tests {
         assert!(core.design.as_ref().unwrap().plan.as_ref().unwrap().gpu_rejected_at.is_none());
         assert_eq!(n(&errors(), "gpu_validation"), errs, "the replacement draws cleanly");
 
-        // A shader naga parses but the device refuses (a derivative in
-        // non-uniform control flow) is an error, not a cached pipeline.
+        // A shader that parses but the device refuses (a binding the pipeline
+        // layout doesn't have) is an error, not a cached pipeline.
         let gpu = core.gpu.as_ref().unwrap();
         let bad = crate::gpu::EffectSource::new(
-            "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n  if (uv.x > 0.5) { return vec4<f32>(dpdx(uv.x)); }\n  return vec4<f32>(mask);\n}\n",
+            "@group(0) @binding(99) var<uniform> stray: vec4<f32>;\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n  return stray * mask;\n}\n",
         );
         assert!(gpu.compile_user_pipeline("guard-test-bad", &bad).is_err(), "the device refuses it");
         std::fs::remove_dir_all(&dir).ok();
