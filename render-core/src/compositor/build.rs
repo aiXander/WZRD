@@ -557,6 +557,7 @@ impl PassPlan {
             held_until: None,
             clips_ready: true,
             draws_clips: false,
+            draws_feeds: false,
             uniforms_fresh: false,
             clip_follows,
             fades: Vec::new(),

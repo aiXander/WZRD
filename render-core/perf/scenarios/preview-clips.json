@@ -1,5 +1,5 @@
 {
-  "description": "Seven HAP clips at 60 Hz (paced) with a remote `preview` subscriber as the design leg's only consumer: design renders on JPEG capture frames only (~15 Hz), so its clips decode at that cadence. Guards the sparse-render path: no stale frames, JPEG rate held.",
+  "description": "Seven HAP clips at 60 Hz (paced) with a remote `preview` subscriber as the design leg's only consumer: design renders on JPEG capture frames only (~15 Hz) and is fed its clips' playhead in between, so its decoders keep the per-frame stride. Guards the sparse-render path: no stale frames, JPEG rate held.",
   "scene": "../scenes/clips7.scene.json",
   "paced": true,
   "warmup_frames": 120,

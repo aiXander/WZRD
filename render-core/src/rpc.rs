@@ -1316,7 +1316,7 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
             core.cmd_preview_snapshot(width, reply);
         }
         Command::PreviewFile { path, reply } => {
-            let _ = reply.send(core.cmd_preview_file(path));
+            core.cmd_preview_file(path, reply);
         }
         Command::OverlaySet { patch, image, reply } => {
             let _ = reply.send(core.cmd_overlay_set(patch, image));
