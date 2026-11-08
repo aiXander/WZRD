@@ -159,6 +159,14 @@ impl ApplicationHandler for WinitHost {
             event_loop.exit();
             return;
         }
+        if let Some(lost) = self.core.gpu_lost() {
+            // §2.14: nothing renders on a lost device; headless has no host to
+            // restart it, so save what can be saved and stop.
+            log::error!("GPU device lost ({lost}) — exiting");
+            self.core.on_exit();
+            event_loop.exit();
+            return;
+        }
         self.core.pace_frame();
 
         if self.core.occluded() {

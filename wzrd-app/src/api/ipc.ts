@@ -574,6 +574,14 @@ export function onEngineStatus(
   return listenEvent<{ running: boolean; ws_addr?: string }>('engine:status', handler);
 }
 
+/** Shell-only: the engine crashed (render-thread panic or GPU device lost) and
+ *  the shell is restarting it — or, after a crash loop, gave up (`gave_up`). */
+export type EngineCrash = { message: string; action: 'restarting' | 'restarting_without_draft' | 'gave_up'; crashes: number };
+
+export function onEngineCrash(handler: (c: EngineCrash) => void): Promise<UnlistenFn> {
+  return listenEvent<EngineCrash>('engine:crash', handler);
+}
+
 /** Shell-only: fired after every project open / restart (Tauri seat). The
  *  browser seat sees the same switch as an engine-socket reconnect. */
 export function onProject(handler: (p: ProjectInfo) => void): Promise<UnlistenFn> {

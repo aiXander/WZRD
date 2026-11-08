@@ -399,6 +399,13 @@ pub struct PassPlan {
     pub diagnose_memory: bool,
     pub picks: Vec<PickGroup>,
     pub clear_color: wgpu::Color,
+    /// The frame guard (`core/gpu_frame.rs`) caught the GPU refusing this
+    /// plan's commands at this moment: it stays undrawn (its composite keeps
+    /// the last good frame) and is retried every few seconds (§2.14).
+    pub(crate) gpu_rejected_at: Option<std::time::Instant>,
+    /// `WZRD_SPIKE=validation`: frames left that inject an invalid command
+    /// (`u32::MAX` = until the plan is replaced). Always 0 in a show.
+    pub(crate) spike_invalid: u32,
     /// C5 image inputs, one per layer that opened one. Owned by the plan
     /// so they travel through the promote pointer swap with it.
     pub images: Vec<LayerImage>,

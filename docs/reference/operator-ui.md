@@ -121,7 +121,10 @@ holds the render queue, `JobsPill.tsx`; **Studio only**: nothing about renders i
 below — health (Audio / FPS / Engine — a restart button while the engine
 is down; next to FPS the **load meter** `LoadMeter` — a bar filled with `perf.load.ratio` (share of the 16.7 ms budget the busier of GPU/CPU spends, ~2 s window), a tick at `peak`, the gradient pinned to the track so the tip goes amber → red; tooltip names GPU/CPU ms and the heaviest GPU passes. It holds `perf` demand for good (2 Hz, a few KB); the **Audio** cell, `AudioLamp.tsx` + `src-tauri/src/audio.rs`, starts the audio server on click, see below). **Things that come and go** (ADOPT for agent edits, "Error — kept last good" after a failed hot reload, the layout-unlocked chip) sit at the left end of the right-aligned cluster, so they never push the tempo or health around. It clips from its left edge below ~1200 px so ⚙ and `?` never fall off — help
 overlay (`?`), toasts. While the engine is down a red banner under the bar
-(`EngineDownBanner`) shows the reason and one "Restart engine" button.
+(`EngineDownBanner`) shows the reason and one "Restart engine" button. A
+crashed engine restarts by itself first (`recovery.rs`, an `engine:crash`
+toast; the banner stays only after a crash loop — render-engine.md §2.14), and
+a GPU error the engine survived toasts from `hot_reload {target:"gpu"}`.
 
 ## The Audio lamp and the audio server
 
@@ -183,7 +186,8 @@ boot on the same windows, ~150–250 ms; host side in
 [render-engine.md](render-engine.md) §1b "Re-rooting"). Each project brings
 its own pack, effects, looks, `alignment.json` and `session.json`
 (masters, knobs) back. "Restart engine" is the same move on the current
-scene — the crash recovery.
+scene — the crash recovery, which the shell also makes by itself after a
+crash (render-engine.md §2.14).
 
 - Shell: `src-tauri/src/projects.rs` (`projects_list`, `project_current`,
   `project_open`, `engine_restart`). A failed open re-opens the previous

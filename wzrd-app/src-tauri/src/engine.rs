@@ -624,6 +624,11 @@ impl EngineHandle {
         };
         let mut core = Core::new(&cli).context("initialising engine core")?;
         core.set_preview_max_hz(UI_REFRESH_HZ);
+        // Crash-loop guard (`recovery.rs`): a second crash within a minute
+        // boots without the design draft.
+        if crate::recovery::take_skip_design_restore() {
+            core.set_restore_design_draft(false);
+        }
         let (ctx, cmd_tx) = core.control_channel();
         log_bus(&ctx.bus);
 
@@ -780,6 +785,12 @@ impl EngineHandle {
         }
     }
 
+    /// Identity of this engine instance (recovery checks that the engine it
+    /// restarts is still the session's).
+    pub fn instance_id(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
+    }
+
     fn send_preview_cfg(&self, cfg: PreviewCfg) {
         let _ = self.inner.preview_tx.send(cfg);
     }
@@ -839,6 +850,9 @@ fn render_thread(
     #[cfg(target_os = "macos")] preview_occlusion: Option<OcclusionProbe>,
     launch: Instant,
 ) {
+    // A frame is due every vsync: keep this thread on the P-cores and ahead
+    // of the hub, the webview and decode work when the machine is busy.
+    render_core::set_thread_qos(render_core::ThreadQos::UserInteractive);
     let spike = if SPIKE_FIRED.load(Ordering::Relaxed) {
         String::new()
     } else {
@@ -855,17 +869,23 @@ fn render_thread(
     // state each frame.
     let mut preview_wanted = false;
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    // `Ok(Some(why))`: the GPU device was lost — handled like a panic.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<String> {
         loop {
             if stop.load(Ordering::Relaxed) {
                 core.on_exit();
-                break;
+                break None;
             }
             core.poll_inbound();
             if core.exit_requested() {
                 // SIGTERM/SIGINT — Core already snapshotted the session.
                 app.exit(0);
-                break;
+                break None;
+            }
+            if let Some(lost) = core.gpu_lost() {
+                // Every GPU call is a no-op from here; save what's on the CPU.
+                core.on_exit();
+                break Some(format!("GPU device lost ({lost})"));
             }
             if let Some((w, h)) = sizes.pending.lock().expect("size lock").take() {
                 core.resize(w, h);
@@ -907,6 +927,10 @@ fn render_thread(
                 match spike.as_str() {
                     "panic" => panic!("deliberate Step-2 spike panic (WZRD_SPIKE=panic)"),
                     "device_loss" => core.spike_force_device_loss(),
+                    // One invalid command in the live leg: one dropped frame.
+                    "validation" => core.spike_gpu_validation(false),
+                    // An invalid design plan: the design leg freezes, the wall plays on.
+                    "validation_design" => core.spike_gpu_validation(true),
                     other => log::warn!("unknown WZRD_SPIKE value {other:?} — ignoring"),
                 }
             }
@@ -940,17 +964,23 @@ fn render_thread(
         }
     }));
 
-    if let Err(payload) = result {
-        let msg = payload
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown panic".into());
+    let crash = match result {
+        Ok(lost) => lost,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".into());
+            Some(format!("render thread panicked: {msg}"))
+        }
+    };
+    if let Some(msg) = &crash {
         log::error!(
-            "engine render thread panicked: {msg} — webview stays up; \
-             session/scene state on disk is unaffected (atomic writes)"
+            "engine {msg} — webview stays up; session/scene state on disk is \
+             unaffected (atomic writes)"
         );
-        *inner.last_error.lock().expect("last error lock") = Some(msg);
+        *inner.last_error.lock().expect("last error lock") = Some(msg.clone());
     }
     inner.alive.store(false, Ordering::Relaxed);
     let _ = app.emit(
@@ -962,6 +992,10 @@ fn render_thread(
         }),
     );
     log::info!("engine render thread exiting");
+    // Not after a requested stop: that's a shutdown or switch in progress.
+    if let Some(msg) = crash.filter(|_| !inner.stop.load(Ordering::Relaxed)) {
+        crate::recovery::engine_crashed(&app, Arc::as_ptr(&inner) as usize, &msg);
+    }
 }
 
 /// Bus subscription → batched `engine:telemetry` Tauri events + sticky

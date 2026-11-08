@@ -389,6 +389,9 @@ pub fn run(args: BenchArgs) -> Result<()> {
         if let Err(err) = core.redraw() {
             bail!("frame {frame}: {err:?}");
         }
+        if let Some(lost) = core.gpu_lost() {
+            bail!("frame {frame}: GPU device lost ({lost})");
+        }
     }
     let perf = core.perf_mut().bench_report();
     let measured_s = measured_from.0.elapsed().as_secs_f64().max(1e-3);
@@ -471,6 +474,8 @@ pub fn run(args: BenchArgs) -> Result<()> {
         },
         "subscribers": subscribers,
         "wall_s": (wall_s * 1000.0).round() / 1000.0,
+        // §2.14: GPU errors the run survived (0 everywhere in a clean run).
+        "errors": crate::gpu_guard::json(),
     });
     if let Some(dir) = args.bench_out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).ok();

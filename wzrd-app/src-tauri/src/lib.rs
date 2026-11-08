@@ -12,6 +12,7 @@
 //! the current `Session` (engine + scene path) on a project switch or an
 //! "engine restart"; the windows outlive every engine.
 
+mod applog;
 mod audio;
 mod autosave;
 mod decks;
@@ -26,6 +27,7 @@ mod layout;
 mod library;
 mod output;
 mod projects;
+mod recovery;
 mod relink;
 mod rpc;
 #[cfg(target_os = "macos")]
@@ -66,6 +68,8 @@ fn forward_to_bus(record: &log::Record) -> bool {
 /// bus internals log at trace, which also breaks any recursion.
 struct TeeLogger {
     inner: env_logger::Logger,
+    /// `~/WZRD/logs/wzrd-<date>.log` (`applog.rs`): what the bus gets, kept.
+    file: Option<applog::LogFile>,
 }
 
 impl log::Log for TeeLogger {
@@ -76,13 +80,17 @@ impl log::Log for TeeLogger {
     fn log(&self, record: &log::Record) {
         self.inner.log(record);
         if forward_to_bus(record) && self.inner.matches(record) {
+            let message = record.args().to_string();
+            if let Some(file) = &self.file {
+                file.line(record.level().as_str(), record.target(), &message);
+            }
             // Clone out of the lock: emit_log logs at trace internally.
             let bus = LOG_BUS.lock().ok().and_then(|b| b.clone());
             if let Some(bus) = bus {
                 bus.emit_log(
                     record.level().as_str().to_ascii_lowercase().as_str(),
                     record.target(),
-                    &record.args().to_string(),
+                    &message,
                 );
             }
         }
@@ -283,7 +291,15 @@ pub fn run() {
     )
     .build();
     log::set_max_level(inner.filter());
-    log::set_boxed_logger(Box::new(TeeLogger { inner })).expect("logger already set");
+    let file = applog::LogFile::open();
+    let file_path = file.as_ref().map(|f| f.path().to_path_buf());
+    log::set_boxed_logger(Box::new(TeeLogger { inner, file })).expect("logger already set");
+    // Panics on any thread (render, decoders, workers) land in the log file
+    // with a backtrace; they used to reach only stderr.
+    applog::install_panic_hook();
+    if let Some(path) = file_path {
+        log::info!("logging to {}", path.display());
+    }
 
     // The engine render thread now lives in this process — hold the same
     // App Nap / timer-coalescing opt-out the standalone binary takes, or

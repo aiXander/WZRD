@@ -16,6 +16,7 @@ import {
   listEffects,
   masterSet,
   transportSet,
+  onEngineCrash,
   onEngineStatus,
   onProject,
   onTelemetry,
@@ -182,6 +183,7 @@ export default function App() {
     let unlistenT: (() => void) | undefined;
     let unlistenS: (() => void) | undefined;
     let unlistenP: (() => void) | undefined;
+    let unlistenC: (() => void) | undefined;
     (async () => {
       rehydrate();
       unlistenT = await onTelemetry(ingestTelemetry);
@@ -195,11 +197,14 @@ export default function App() {
       // Tauri seat: every open/restart, including a failed one that kept
       // (or re-opened) the previous project.
       unlistenP = await onProject(() => rehydrate());
+      // The shell restarts a crashed engine by itself; say so loudly.
+      unlistenC = await onEngineCrash((c) => useStore.getState().toast(c.message, 'bad', { ms: 10000 }));
     })();
     return () => {
       unlistenT?.();
       unlistenS?.();
       unlistenP?.();
+      unlistenC?.();
     };
   }, []);
 

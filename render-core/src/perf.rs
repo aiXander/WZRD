@@ -1190,6 +1190,8 @@ impl Perf {
                 "total": self.spikes_total,
                 "suppressed": self.spikes_suppressed,
             },
+            // §2.14: GPU errors the engine survived (process-wide counters).
+            "errors": crate::gpu_guard::json(),
         })
     }
 }
