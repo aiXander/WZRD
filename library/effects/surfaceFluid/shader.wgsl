@@ -213,17 +213,27 @@ fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
     return conditioning_field(u32(f_param(P_MAP) + 0.5), uv, blur);
 }
 
+// The wall's static reads, baked once (shader-memory P1, `fn prepare`) so `structure`
+// and the compensate divisor are one tap: x = the lit photo's brightness through the
+// tear's curve, y = the XDoG line art (−1 without that map), z = coverage, w = the lit
+// photo's brightest channel at a 0.004 blur.
+fn prepare(uv: vec2<f32>) -> vec4<f32> {
+    let lum = dot(surface_lit(uv, 0.0), LUMA);
+    let l = select(-1.0, conditioning_field(MAP_LINEART_XDOG, uv, 0.0), conditioning_bound(MAP_LINEART_XDOG));
+    let wall = surface_lit(uv, 0.004);
+    return vec4<f32>(smoothstep(0.03, 0.6, lum), l, surface_coverage(uv, 0.0), max(max(wall.r, wall.g), wall.b));
+}
+
 // The picture a kick tears off here: the lit photo's brightness (pale stone bright,
 // mortar, glass and sky dark), leaning toward the wall's drawn lines with `lines`.
-fn structure(uv: vec2<f32>, blur: f32) -> f32 {
-    let lum = dot(surface_lit(uv, blur), LUMA);
-    var s = smoothstep(0.03, 0.6, lum);
+fn structure(uv: vec2<f32>) -> f32 {
+    let w = sample_prepared(uv, 0.0);
+    var s = w.x;
     let lines = clamp(f_param(P_LINES), 0.0, 1.0);
-    if (lines > 0.0 && conditioning_bound(MAP_LINEART_XDOG)) {
-        let l = conditioning_field(MAP_LINEART_XDOG, uv, blur);
-        s = mix(s, max(l, s * 0.25), lines);
+    if (lines > 0.0 && w.y >= 0.0) {
+        s = mix(s, max(w.y, s * 0.25), lines);
     }
-    return s * surface_coverage(uv, 0.0);
+    return s * w.z;
 }
 
 // Smoke and heat at `p` through a Catmull-Rom bicubic (5 bilinear taps, corners
@@ -345,7 +355,7 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
     // re-lighting the wall in place, a flash rather than a tear.
     let tear = f_param(P_TEAR) * stamp * drive;
     if (tear > 0.002) {
-        let s = min(tear, 1.5) * structure(uv, 0.0);
+        let s = min(tear, 1.5) * structure(uv);
         heat = max(heat, min(stamp, 1.0) * step(0.001, s));
         smoke = max(smoke, s);
     }
@@ -398,8 +408,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // Compensate: divide by the wall under the light, so the carried pattern reads
     // as itself on brick, stone or plaster alike (floored: glass and sky can't be
     // lifted).
-    let wall = surface_lit(uv, 0.004);
-    let wb = max(max(wall.r, wall.g), wall.b);
+    let wb = sample_prepared(uv, 0.0).w;
     let comp = clamp(f_param(P_COMP), 0.0, 1.0);
     let k = 1.0 / mix(1.0, max(wb, 0.12), comp) * f_param(P_GAIN);
 
@@ -410,7 +419,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let swell = 1.0 + f_param(P_PULSE) * hit_timeline(uv, u32(f_param(P_TRIGGER) + 0.5), u32(f_param(P_BLOW) + 0.5)).z;
     var bg = 0.0;
     if (rest > 0.0) {
-        let ab = 1.0 - exp(-2.6 * structure(uv, 0.0));
+        let ab = 1.0 - exp(-2.6 * structure(uv));
         bg = rest * swell * ab * ab;
     }
     if (m0.z < 0.0005) {
