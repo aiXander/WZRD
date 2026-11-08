@@ -74,6 +74,7 @@ const INLINE_METHODS: &[&str] = &[
     "wgsl.validate",
     "perf.snapshot",
     "perf.setTrigger",
+    "perf.ui_report",
     "telemetry.channels",
     "param.set",
     "param.list",
