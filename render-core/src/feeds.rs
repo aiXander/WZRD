@@ -33,7 +33,7 @@ use crossbeam_channel::Sender;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::compositor::{resolve_effect_def, Carry, PassPlan, LAYER_BYPASS, LAYER_MUTE, LAYER_OPACITY, RETIRED_LAYER_PINS};
+use crate::compositor::{resolve_effect_def, Carry, ImageOpens, PassPlan, LAYER_BYPASS, LAYER_MUTE, LAYER_OPACITY, RETIRED_LAYER_PINS};
 use crate::drivers::{ClipFade, ClipFadeSpec, FrameContext, ParamOverrides};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot, LayerEffect};
 use crate::gpu::GpuContext;
@@ -42,7 +42,7 @@ use crate::pack::LoadedPack;
 use crate::perf::GpuPass;
 use crate::scene::{resolve_selector, EffectRef, LayerSpec, SceneFile};
 use crate::telemetry::Bus;
-use crate::video::{ClipWindow, ImageSource};
+use crate::video::ImageSource;
 
 /// A compile on the real device taking this long means the shadow device's work
 /// didn't reach the OS shader cache (it normally takes about 0.5 ms).
@@ -160,38 +160,6 @@ impl FeedKnobs {
     }
 }
 
-/// A piece's clips being opened on a worker: (run entry, result) once done. Build on
-/// the render thread would hold a frame for all of them (`feed-cue` bench).
-struct Opening {
-    index: Vec<usize>,
-    rx: crossbeam_channel::Receiver<Vec<Result<ImageSource>>>,
-    done: Option<Vec<(usize, Result<ImageSource>)>>,
-}
-
-impl Opening {
-    fn start(gpu: &GpuContext, jobs: Vec<(usize, (PathBuf, f64, ClipWindow))>) -> Option<Self> {
-        let (index, jobs): (Vec<usize>, Vec<_>) = jobs.into_iter().unzip();
-        let rx = ImageSource::spawn_open_many(gpu, jobs)?;
-        Some(Self { index, rx, done: None })
-    }
-
-    /// Finished, or gone: a worker that died leaves `done` empty and the build opens
-    /// in line, the old cost.
-    fn poll(&mut self) -> bool {
-        use crossbeam_channel::TryRecvError;
-        if self.done.is_some() {
-            return true;
-        }
-        let results = match self.rx.try_recv() {
-            Ok(results) => results,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Vec::new(),
-        };
-        self.done = Some(std::mem::take(&mut self.index).into_iter().zip(results).collect());
-        true
-    }
-}
-
 /// A `feed.cue` waiting for its shaders and clips.
 struct PendingCue {
     id: String,
@@ -206,7 +174,9 @@ struct PendingCue {
     dials: Dials,
     waiting: HashSet<String>,
     error: Option<String>,
-    opening: Option<Opening>,
+    /// A piece's clips opening on a worker: build on the render thread would hold
+    /// a frame for all of them (`feed-cue` bench).
+    opening: Option<ImageOpens>,
     reply: Reply,
     started: Instant,
 }
@@ -297,7 +267,7 @@ impl Feeds {
         for (key, wgsl) in &new {
             precompiler.submit(key, wgsl);
         }
-        let opening = Opening::start(gpu, crate::compositor::fresh_image_jobs(&scene, pack, registry, &cue.dir));
+        let opening = ImageOpens::start(gpu, crate::compositor::fresh_image_jobs(&scene, pack, registry, &cue.dir));
         let pending = PendingCue {
             id: cue.id,
             dir: cue.dir,
@@ -337,7 +307,7 @@ impl Feeds {
             return false;
         };
         let cue = feed.cueing.as_mut().expect("found above");
-        if cue.error.is_none() && !cue.opening.as_mut().is_none_or(Opening::poll) {
+        if cue.error.is_none() && !cue.opening.as_mut().is_none_or(ImageOpens::poll) {
             return false;
         }
         let mut cue = feed.cueing.take().expect("found above");
@@ -737,7 +707,7 @@ fn build_piece(
             log::warn!("pipeline {key} took {ms:.1} ms on the render thread: the precompile missed the shader cache");
         }
     }
-    let opened = cue.opening.as_mut().and_then(|o| o.done.take());
+    let opened = cue.opening.as_mut().and_then(ImageOpens::take_done);
     let plan = match opened {
         Some(opened) => PassPlan::build_opened(gpu, pack, &cue.scene, registry, &cue.dir, opened)?,
         None => PassPlan::build(gpu, pack, &cue.scene, registry, &cue.dir, Carry::Fresh)?,

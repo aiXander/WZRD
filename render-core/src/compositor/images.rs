@@ -321,20 +321,37 @@ impl PassPlan {
 /// What a layer's image inherits from `carry`'s plan: the predecessor's
 /// image for the same layer + file (if any), the playhead offset that
 /// keeps its position, and the playhead now.
+///
+/// `phase` is the other leg's plan, for a clip new to this leg: one the other
+/// leg already plays (the same layer + file) starts at that copy's position,
+/// not at its in point. So a fire's draft copy, built a beat after the wall's,
+/// runs in phase with it, and the next TAKE doesn't step the wall back. Only a
+/// build that knows its own clock (a carry) takes it.
 pub(super) fn image_target<'p>(
     carry: Carry<'p>,
+    phase: Option<&PassPlan>,
     layer_id: &str,
     path: &Path,
     param: &ImageParam,
     clock_sec: f64,
 ) -> (Option<&'p LayerImage>, f64, f64) {
-    let rate = param.rate;
-    let prev = carry
-        .plan()
-        .and_then(|p| p.images.iter().find(|i| i.layer_id == layer_id && i.path == path));
-    let fresh = if param.restart { -clock_sec * rate as f64 } else { 0.0 };
-    let offset_sec = prev.map_or(fresh, |i| i.raw_playhead(clock_sec) - clock_sec * rate as f64);
-    (prev, offset_sec, clock_sec * rate as f64 + offset_sec)
+    let rate = param.rate as f64;
+    let same = |i: &&LayerImage| i.layer_id == layer_id && i.path == path;
+    let prev = carry.plan().and_then(|p| p.images.iter().find(same));
+    let offset_sec = match prev {
+        Some(i) => i.raw_playhead(clock_sec) - clock_sec * rate,
+        None => {
+            let other = phase
+                .filter(|_| carry.plan().is_some())
+                .and_then(|p| p.images.iter().find(same).map(|i| i.raw_playhead(p.clock_sec)));
+            match other {
+                Some(raw) => raw - clock_sec * rate,
+                None if param.restart => -clock_sec * rate,
+                None => 0.0,
+            }
+        }
+    };
+    (prev, offset_sec, clock_sec * rate + offset_sec)
 }
 
 /// C5: open, in parallel, every image `PassPlan::build` would otherwise
@@ -349,10 +366,10 @@ pub(super) fn open_new_images(
     registry: &EffectRegistry,
     scene_dir: &Path,
     carry: Carry<'_>,
-    clock_sec: f64,
+    phase: Option<&PassPlan>,
 ) -> Vec<Option<Result<ImageSource>>> {
     let mut slots: Vec<Option<Result<ImageSource>>> = run_order(scene).iter().map(|_| None).collect();
-    let jobs = image_jobs(scene, pack, registry, scene_dir, carry, clock_sec);
+    let jobs = image_jobs(scene, pack, registry, scene_dir, carry, phase, 0.0);
     if jobs.is_empty() {
         return slots;
     }
@@ -371,7 +388,24 @@ pub fn fresh_image_jobs(
     registry: &EffectRegistry,
     scene_dir: &Path,
 ) -> Vec<(usize, (PathBuf, f64, ClipWindow))> {
-    image_jobs(scene, pack, registry, scene_dir, Carry::Fresh, 0.0)
+    image_jobs(scene, pack, registry, scene_dir, Carry::Fresh, None, 0.0)
+}
+
+/// What a build of `scene` under `carry` (and `phase`, see [`image_target`])
+/// would open, as (run entry, job): the list a caller opens off the render
+/// thread ([`ImageOpens`]) before [`PassPlan::build_with`]. `lead_sec` is how
+/// far the plan's clock will have run by the time the build lands, so a stream
+/// opens on the frame it will show then (a TAKE's fade, `Core`).
+pub fn image_jobs_for(
+    scene: &SceneFile,
+    pack: &LoadedPack,
+    registry: &EffectRegistry,
+    scene_dir: &Path,
+    carry: Carry<'_>,
+    phase: Option<&PassPlan>,
+    lead_sec: f64,
+) -> Vec<(usize, (PathBuf, f64, ClipWindow))> {
+    image_jobs(scene, pack, registry, scene_dir, carry, phase, lead_sec)
 }
 
 fn image_jobs(
@@ -380,8 +414,10 @@ fn image_jobs(
     registry: &EffectRegistry,
     scene_dir: &Path,
     carry: Carry<'_>,
-    clock_sec: f64,
+    phase: Option<&PassPlan>,
+    lead_sec: f64,
 ) -> Vec<(usize, (PathBuf, f64, ClipWindow))> {
+    let clock_sec = carry.plan().map_or(0.0, |p| p.clock_sec);
     let run = run_order(scene);
     let mut jobs: Vec<(usize, (PathBuf, f64, ClipWindow))> = Vec::new();
     for (bi, entry) in run.iter().enumerate().filter(|(_, e)| !e.fed) {
@@ -390,12 +426,67 @@ fn image_jobs(
         let Ok(resolved) = LayerEffect::from_params(def, &layer.params) else { continue };
         let Some(param) = layer_image(&resolved, pack, &layer.id).filter(|p| p.feed.is_none()) else { continue };
         let path = scene_dir.join(&param.clip);
-        let (prev, _, playhead) = image_target(carry, &layer.id, &path, &param, clock_sec);
+        let (prev, _, playhead) = image_target(carry, phase, &layer.id, &path, &param, clock_sec);
         if !matches!((carry, prev), (Carry::Replace(_), Some(_))) {
-            jobs.push((bi, (path, playhead, param.window)));
+            let held = prev.is_some_and(|i| i.paused.is_some());
+            let lead = if held { 0.0 } else { lead_sec * param.rate as f64 };
+            jobs.push((bi, (path, playhead + lead, param.window)));
         }
     }
     jobs
+}
+
+/// Images being opened on a worker thread ([`ImageSource::spawn_open_many`]), for a
+/// build that can't hold a frame for them: (run entry, result) once done, handed to
+/// [`PassPlan::build_with`] / [`PassPlan::build_opened`]. Dropping it drops the
+/// streams with the thread, off the render thread.
+pub struct ImageOpens {
+    index: Vec<usize>,
+    rx: crossbeam_channel::Receiver<Vec<Result<ImageSource>>>,
+    done: Option<Vec<(usize, Result<ImageSource>)>>,
+}
+
+impl ImageOpens {
+    /// `None` when there is nothing to open or the thread won't start: build
+    /// (and open) in line then, the old cost.
+    pub fn start(gpu: &GpuContext, jobs: Vec<(usize, (PathBuf, f64, ClipWindow))>) -> Option<Self> {
+        if jobs.is_empty() {
+            return None;
+        }
+        let (index, jobs): (Vec<usize>, Vec<_>) = jobs.into_iter().unzip();
+        let rx = ImageSource::spawn_open_many(gpu, jobs)?;
+        Some(Self { index, rx, done: None })
+    }
+
+    /// Finished, or gone: a worker that died leaves the results empty and the
+    /// build opens in line.
+    pub fn poll(&mut self) -> bool {
+        use crossbeam_channel::TryRecvError;
+        if self.done.is_some() {
+            return true;
+        }
+        let results = match self.rx.try_recv() {
+            Ok(results) => results,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.done = Some(std::mem::take(&mut self.index).into_iter().zip(results).collect());
+        true
+    }
+
+    /// The opened images, once [`Self::poll`] said done.
+    pub fn take_done(&mut self) -> Option<Vec<(usize, Result<ImageSource>)>> {
+        self.done.take()
+    }
+
+    /// Block until done (tests, which have no frame loop to wait across).
+    #[cfg(test)]
+    pub(crate) fn wait(&mut self) -> Option<Vec<(usize, Result<ImageSource>)>> {
+        while !self.poll() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.take_done()
+    }
 }
 
 /// What a layer's `image` input reads: the scene's param, else the descriptor's

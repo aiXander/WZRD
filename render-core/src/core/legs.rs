@@ -43,7 +43,7 @@ pub(super) enum PromotePhase {
 /// TAKE lands or a PULL cancels it.
 ///
 /// The press copies only the controls. The plan is design's own until the first
-/// draft edit after the press (`finish_design_apply`), which parks it here as
+/// draft edit after the press (`land_design_apply`), which parks it here as
 /// `candidate` and gives design a new plan beside it: so a TAKE with no edit in
 /// its wait costs nothing extra, and one with an edit costs only that edit's
 /// own build. While the fade runs, the design composite shows the candidate
@@ -104,6 +104,29 @@ pub(super) fn design_slot<'a>(
     }
 }
 
+type Reply = crossbeam_channel::Sender<Result<serde_json::Value, String>>;
+
+/// A `live.load` whose new clips are opening off the render thread. The wall
+/// plays the plan it has until they're open; then the build lands in
+/// `poll_inbound` (before acquire) and the reply goes out.
+pub(super) struct PendingLiveLoad {
+    scene: SceneFile,
+    raw: String,
+    opens: ImageOpens,
+    reply: Reply,
+}
+
+/// Design's plan rebuilt as a copy of live (an unedited TAKE, a pull) on streams
+/// of its own (the legs never share one), opened off the render thread and built
+/// in `poll_inbound` once they're open and the copy is due.
+pub(super) struct DesignMirror {
+    /// `None`: nothing to open (or no thread): the build opens in line.
+    opens: Option<ImageOpens>,
+    /// The copy may build: a pull's at once; a TAKE's once it lands (its opens
+    /// start with the fade, so they're done by then).
+    pub(super) due: bool,
+}
+
 /// One leg's knobs, masters and pins, copied out of the shared tables.
 pub(super) struct LegControls {
     pub(super) sliders: SliderBank,
@@ -146,6 +169,9 @@ impl Core {
     pub fn cmd_promote(&mut self, fade_ms: f32, quantize: Quantize) -> Result<serde_json::Value, String> {
         if !self.two_leg {
             return Err("promote requires two-deck mode (engine started with a control surface)".into());
+        }
+        if self.design_mirror.as_ref().is_some_and(|m| m.due) {
+            return Err("design leg is preparing: its copy of the wall is still opening its clips — TAKE again in a moment".into());
         }
         if self.design.as_ref().and_then(|d| d.plan.as_ref()).is_none() {
             return Err("design leg has no built plan to promote".into());
@@ -210,30 +236,21 @@ impl Core {
             .live_scene_state
             .get()
             .ok_or_else(|| "no live scene state".to_string())?;
+        if self.gpu.is_none() {
+            return Err("engine not ready".into());
+        }
         let live_scene = self.scene.clone();
-        let plan = {
-            let Self {
-                gpu,
-                pack,
-                registry,
-                scene_path,
-                plan: live,
-                ..
-            } = self;
-            let gpu = gpu.as_mut().ok_or_else(|| "engine not ready".to_string())?;
-            let carry = live.as_ref().map_or(Carry::Fresh, Carry::Mirror);
-            PassPlan::build(gpu, pack, &live_scene, registry, scene_dir(scene_path), carry)
-                .map_err(|e| format!("{e:#}"))?
-        };
         let design = self
             .design
             .as_mut()
             .ok_or_else(|| "design leg missing".to_string())?;
         design.scene = live_scene;
-        design.plan = Some(plan);
         design.raw = raw.clone();
         design.autosave_dirty_at = Some(Instant::now());
         self.scene_state.set(raw);
+        // Design's own copy of the wall builds once its clips are open
+        // (`land_opens`); its old plan plays until then.
+        self.start_design_mirror(Leg::Live, 0.0, true);
         // §5.6 full-control-switch: pull copies the whole live control
         // state back too — design becomes an exact replica of the show.
         self.design_masters.copy_from(&self.masters);
@@ -319,22 +336,63 @@ impl Core {
     /// design leg's probe first, then retries. The wall's tempo is kept (the
     /// caller's copy of the live scene can trail a TAP). No MCP verb: the agent
     /// never touches live.
-    pub fn cmd_live_load(&mut self, raw: String) -> Result<serde_json::Value, String> {
+    ///
+    /// The clips it brings in open off the render thread first (the wall plays
+    /// on meanwhile); the plan lands, and the reply goes out, in a later
+    /// `poll_inbound`. A newer fire supersedes one still opening.
+    pub fn cmd_live_load(&mut self, raw: String, reply: Reply) {
+        let scene = match self.live_load_scene(&raw) {
+            Ok(scene) => scene,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        if let Some(old) = self.pending_live.take() {
+            let _ = old.reply.send(Err("superseded by a newer live.load".into()));
+        }
+        let opens = self.gpu.as_ref().and_then(|gpu| {
+            let carry = self.plan.as_ref().map_or(Carry::Fresh, Carry::Replace);
+            let dir = scene_dir(&self.scene_path);
+            ImageOpens::start(gpu, image_jobs_for(&scene, &self.pack, &self.registry, dir, carry, None, 0.0))
+        });
+        match opens {
+            Some(opens) => self.pending_live = Some(PendingLiveLoad { scene, raw, opens, reply }),
+            None => {
+                let _ = reply.send(self.land_live_load(scene, raw, None));
+            }
+        }
+    }
+
+    fn live_load_scene(&self, raw: &str) -> Result<SceneFile, String> {
         if !self.two_leg {
             return Err("live.load requires two-deck mode".into());
         }
         if matches!(self.promote, PromotePhase::Ramping { .. }) {
             return Err("a TAKE fade is ramping — wait for it to complete".into());
         }
-        let scene = SceneFile::parse(&raw).map_err(|e| format!("{e:#}"))?;
+        let scene = SceneFile::parse(raw).map_err(|e| format!("{e:#}"))?;
         let new = self.analyze_new_pipelines(&scene).map_err(|e| format!("{e:#}"))?;
         if !new.is_empty() {
             let names: Vec<&str> = new.iter().map(|n| n.label.as_str()).collect();
             return Err(format!("needs_probe: {} hasn't been tested yet", names.join(", ")));
         }
+        Ok(scene)
+    }
+
+    fn land_live_load(
+        &mut self,
+        scene: SceneFile,
+        raw: String,
+        opened: Option<Vec<(usize, Result<ImageSource>)>>,
+    ) -> Result<serde_json::Value, String> {
+        // A TAKE fade that started while the clips opened owns the wall now.
+        if matches!(self.promote, PromotePhase::Ramping { .. }) {
+            return Err("a TAKE fade is ramping — wait for it to complete".into());
+        }
         let bpm = self.transport.bpm();
         let old = std::mem::replace(&mut self.scene, scene);
-        if let Err(e) = self.rebuild_plan() {
+        if let Err(e) = self.rebuild_plan_opened(opened) {
             self.scene = old;
             self.transport.set_bpm(bpm);
             return Err(format!("{e:#}"));
@@ -343,6 +401,62 @@ impl Core {
         self.scene.transport.bpm = bpm;
         self.live_scene_state.set(raw);
         Ok(serde_json::json!({ "ok": true, "warnings": self.plan.as_ref().map(|p| p.warnings.clone()).unwrap_or_default() }))
+    }
+
+    /// Start design's copy of a plan: `from`'s (design's own at a TAKE's fade, which
+    /// is what goes live; live's at a pull). Its clips open now, `lead_sec` of
+    /// clock ahead, on the frames they will show when the copy builds.
+    pub(super) fn start_design_mirror(&mut self, from: Leg, lead_sec: f64, due: bool) {
+        let opens = {
+            let Self { gpu, pack, registry, scene_path, design, plan, .. } = self;
+            let source = match from {
+                Leg::Live => plan.as_ref(),
+                Leg::Design => design.as_ref().and_then(|d| d.plan.as_ref()),
+            };
+            match (gpu.as_ref(), design.as_ref(), source) {
+                (Some(gpu), Some(d), Some(src)) => {
+                    let dir = scene_dir(scene_path);
+                    let jobs = image_jobs_for(&d.scene, pack, registry, dir, Carry::Mirror(src), None, lead_sec);
+                    ImageOpens::start(gpu, jobs)
+                }
+                _ => None,
+            }
+        };
+        self.design_mirror = Some(DesignMirror { opens, due });
+    }
+
+    /// Land what finished opening off the render thread: a fire (then its
+    /// reply), and design's copy of live. Runs in `poll_inbound`, before acquire.
+    pub(super) fn land_opens(&mut self) {
+        if self.pending_live.as_mut().is_some_and(|p| p.opens.poll()) {
+            let PendingLiveLoad { scene, raw, mut opens, reply } = self.pending_live.take().expect("checked");
+            let _ = reply.send(self.land_live_load(scene, raw, opens.take_done()));
+        }
+        let ready = self
+            .design_mirror
+            .as_mut()
+            .is_some_and(|m| m.due && m.opens.as_mut().is_none_or(ImageOpens::poll));
+        if !ready {
+            return;
+        }
+        let opened = self.design_mirror.take().and_then(|m| m.opens).and_then(|mut o| o.take_done());
+        let rebuilt = {
+            let Self { gpu, pack, registry, design, scene_path, plan: live, .. } = self;
+            let carry = live.as_ref().map_or(Carry::Fresh, Carry::Mirror);
+            match (gpu.as_mut(), design.as_ref()) {
+                (Some(g), Some(d)) => {
+                    let extras = BuildExtras { opened, phase: None };
+                    PassPlan::build_with(g, pack, &d.scene, registry, scene_dir(scene_path), carry, extras)
+                        .map_err(|e| log::error!("design rebuild as a copy of live failed: {e:#}"))
+                        .ok()
+                }
+                _ => None,
+            }
+        };
+        if let (Some(d), Some(plan)) = (self.design.as_mut(), rebuilt) {
+            d.plan = Some(plan);
+        }
+        self.gc_pipelines();
     }
 
     /// One leg's plan, for the runtime-only verbs that act on what a leg plays.
@@ -512,6 +626,13 @@ impl Core {
                     ) {
                         going.seed_memory_from(gpu, live);
                     }
+                    // Design's copy of what goes live opens its clips now, on the
+                    // frames they'll show when the fade lands, so the landing frame
+                    // opens nothing. A draft edit already parked: design keeps its own.
+                    if candidate(&self.take).is_none() {
+                        let lead = f64::from(fade_ms.max(0.0)) / 1000.0 * f64::from(self.design_masters.speed());
+                        self.start_design_mirror(Leg::Design, lead, false);
+                    }
                     let now = Instant::now();
                     self.promote = PromotePhase::Ramping {
                         start: now,
@@ -537,9 +658,9 @@ impl Core {
     /// Ramp completion: live adopts the already-built plan the TAKE sends (zero
     /// rebuild, zero hitch on the projector leg — safe because picks are
     /// stateless and pipelines cache-hit). Unedited since the press, that is
-    /// design's own, and design then rebuilds from the same scene JSON on the
-    /// leg nobody is projecting; edited, it is the parked candidate, and design
-    /// keeps the plan it has. Promote is semantically a **copy**: design keeps
+    /// design's own, and design then rebuilds a copy from the same scene JSON
+    /// ([`DesignMirror`], built in `poll_inbound`); edited, it is the parked
+    /// candidate, and design keeps the plan it has. Promote is semantically a **copy**: design keeps
     /// its content, so "promote, push further, promote again" needs no manual
     /// pull between rounds.
     pub(super) fn complete_promote(&mut self) {
@@ -561,6 +682,7 @@ impl Core {
         };
         let Some((plan, scene, raw)) = going else {
             log::error!("promote completion with no design plan — aborting");
+            self.design_mirror = None;
             self.promote = PromotePhase::Idle;
             self.mix = 0.0;
             self.emit_deck();
@@ -597,38 +719,17 @@ impl Core {
         self.mix = 0.0;
         self.promote = PromotePhase::Idle;
 
-        if !edited {
-            // Rebuild design's plan from the same scene in the "background" —
-            // pipelines cache-hit, so this is buffer/bind-group creation only.
-            let rebuilt = {
-                let Self {
-                    gpu,
-                    pack,
-                    registry,
-                    design,
-                    scene_path,
-                    plan: live,
-                    ..
-                } = self;
-                // Design reopens its own streams (never shared across legs) at
-                // the playheads live just adopted, so the next TAKE is seamless.
-                let carry = live.as_ref().map_or(Carry::Fresh, Carry::Mirror);
-                match (gpu.as_mut(), design.as_ref()) {
-                    (Some(g), Some(d)) => {
-                        match PassPlan::build(g, pack, &d.scene, registry, scene_dir(scene_path), carry) {
-                            Ok(p) => Some(p),
-                            Err(e) => {
-                                log::error!("design rebuild after promote failed: {e:#}");
-                                None
-                            }
-                        }
-                    }
-                    _ => None,
-                }
-            };
-            if let Some(d) = self.design.as_mut() {
-                d.plan = rebuilt;
-            }
+        // Unedited, design's own plan went live: design rebuilds a copy of it on
+        // streams of its own, at the playheads live just adopted, so the next TAKE
+        // is seamless. Its clips opened during the fade; the build lands in the
+        // next `poll_inbound`, before acquire, never inside this wall frame.
+        // Edited, design keeps the plan it has.
+        if edited {
+            self.design_mirror = None;
+        } else if let Some(m) = self.design_mirror.as_mut() {
+            m.due = true;
+        } else {
+            self.start_design_mirror(Leg::Live, 0.0, true);
         }
         self.gc_pipelines();
         log::info!("promote complete — design content is now live");

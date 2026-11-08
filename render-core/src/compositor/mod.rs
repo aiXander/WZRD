@@ -22,7 +22,8 @@ mod shader_memory;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use images::fresh_image_jobs;
+pub use build::BuildExtras;
+pub use images::{fresh_image_jobs, image_jobs_for, ImageOpens};
 use build::*;
 use images::*;
 use placement::*;
