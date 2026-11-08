@@ -58,6 +58,7 @@ import {
 } from './clips';
 import { UNASSIGNED, fileRow, knownRows, layerRow, normalizeRows, rowLayer, type Autopilot, type RowInfo } from './deckRows';
 import { CANVAS_TARGET, PLAIN_CLIP, findLayerOrStage, groupTarget, layersAndStages, needsClip, parseScene, prettify, targetOfSelect, type Layer } from './scene';
+import { reshare } from './reshare';
 import { commitSceneMutation, settleCommits } from './sceneCommit';
 import { legOf, useStore } from './store';
 
@@ -134,11 +135,17 @@ export async function loadDecks() {
     const cur = useDecks.getState();
     if (cur.project === project && cur.mtime === r.mtime_ms && cur.doc) {
       // Unchanged file; refresh the missing set only if it moved.
-      if (r.missing.length !== cur.missing.size || r.missing.some((p) => !cur.missing.has(p))) {
-        useDecks.setState({ missing: new Set(r.missing) });
-      }
+      if (!sameMissing(cur.missing, r.missing)) useDecks.setState({ missing: new Set(r.missing) });
     } else {
-      useDecks.setState({ project, doc: r.doc, mtime: r.mtime_ms, missing: new Set(r.missing), error: null });
+      const same = cur.project === project;
+      useDecks.setState({
+        project,
+        // Another seat's write: the tiles it didn't touch keep their identity.
+        doc: same && cur.doc ? reshare(cur.doc, r.doc) : r.doc,
+        mtime: r.mtime_ms,
+        missing: same && sameMissing(cur.missing, r.missing) ? cur.missing : new Set(r.missing),
+        error: null,
+      });
       scheduleTidy();
     }
     void fillLanded();
@@ -147,22 +154,29 @@ export async function loadDecks() {
   }
 }
 
+const sameMissing = (have: Set<string>, got: string[]) => got.length === have.size && got.every((p) => have.has(p));
+
 /** Apply `op` to the doc and write it (CAS on mtime; one retry on a
- *  concurrent write). Optimistic: the grid shows the result at once. */
+ *  concurrent write). Optimistic: the grid shows the result at once. `op`
+ *  edits a scratch copy in place; `reshare` then keeps every untouched part's
+ *  identity (new objects only along the changed path: slot, row, deck, doc),
+ *  so an edit re-renders only the rows and tiles it changed (`ClipGrid.tsx`). */
 async function editDecks(op: (d: DecksDoc) => DecksDoc | void): Promise<boolean> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const { doc, mtime } = useDecks.getState();
     if (!doc) return false;
     const next = structuredClone(doc);
-    const r = op(next);
-    const out = r ?? next;
+    // Written even when nothing changed: an optimistic edit (`updateClipSettings`)
+    // may already hold the state this write puts on disk.
+    const out = reshare(doc, op(next) ?? next);
     useDecks.setState({ doc: out });
     try {
       const w = await call<{ mtime_ms: number; missing: string[] }>('decks_write', {
         doc: out,
         baseMtimeMs: mtime,
       });
-      useDecks.setState({ mtime: w.mtime_ms, missing: new Set(w.missing) });
+      const { missing } = useDecks.getState();
+      useDecks.setState({ mtime: w.mtime_ms, ...(sameMissing(missing, w.missing) ? {} : { missing: new Set(w.missing) }) });
       followRefiled(doc, out);
       return true;
     } catch (e) {
@@ -899,7 +913,7 @@ export function updateClipSettings(path: string, patch: ClipSettings, replace = 
   const hit = deck && findSlot(deck, path);
   if (!hit) return;
   hit.slot.settings = merge(hit.slot.settings);
-  useDecks.setState({ doc: next });
+  useDecks.setState({ doc: reshare(doc, next) }); // a drag moves one tile, not the grid
   const layer = rowLayer(hit.row);
   if (layer) applyClipSettings(path, layer, hit.slot.settings);
 

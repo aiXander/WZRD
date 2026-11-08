@@ -19,10 +19,13 @@ use crate::{files, AppState};
 // - inline engine methods (`engine.rs::INLINE_METHODS`: atomics and reads,
 //   no render-thread wait) — the knobs' hot path;
 // - window / AppKit work, which must run on the main thread;
-// - writes whose order matters but which the webview fires without awaiting
-//   (`live_set_param`, `transport_set`, `preview_file`, `write_scene_file`,
-//   `effect_library_write`): the main thread runs them in arrival order,
-//   worker threads could swap two that arrive together.
+// - file writes whose order matters but which the webview fires without
+//   awaiting (`write_scene_file`, `effect_library_write`): the main thread runs
+//   them in arrival order, worker threads could swap two that arrive together.
+// Queued writes the webview fires in bursts (`live_set_param`, `transport_set`,
+// `preview_set_source`, `preview_file`) are async too: worker threads may run
+// two concurrent calls in either order, so `api/ipc.ts::serial` keeps at most one
+// in flight per key (newest value wins) and the order is the webview's.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 const LONG_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -30,7 +33,7 @@ const LONG_TIMEOUT: Duration = Duration::from_secs(15);
 pub fn engine_status(state: State<AppState>) -> Value {
     match state.engine() {
         Ok(engine) => serde_json::to_value(engine.status()).unwrap_or(Value::Null),
-        Err(e) => json!({ "running": false, "ws_addr": null, "last_error": e }),
+        Err(e) => json!({ "running": false, "ws_addr": null, "last_error": e, "build": crate::engine::BUILD_PROFILE }),
     }
 }
 
@@ -64,10 +67,9 @@ pub fn scene_get_state(state: State<AppState>, leg: Option<String>) -> Result<Va
     state.request("scene.getState", json!({ "leg": leg }), DEFAULT_TIMEOUT)
 }
 
-/// Live tempo / downbeat (`transport.set`). `leg: None` = both legs. Sync on
-/// purpose: a tempo drag fires these without awaiting, so arrival order is
-/// the order they apply in.
-#[tauri::command]
+/// Live tempo / downbeat (`transport.set`). `leg: None` = both legs. Async
+/// (queued); a tempo drag's order is kept by `ipc.ts::serial`.
+#[tauri::command(async)]
 pub fn transport_set(
     state: State<AppState>,
     bpm: Option<f64>,
@@ -164,8 +166,8 @@ pub fn param_override(
 
 /// `live.setParam` — route or re-route one scalar on the wall (the Live room's
 /// modulation editor), no rebuild. `value` is a number or a driver object.
-/// Sync on purpose (queued, but a drag fires these unawaited: order matters).
-#[tauri::command]
+/// Async (queued); a drag's order is kept by `ipc.ts::serial`, per layer + param.
+#[tauri::command(async)]
 pub fn live_set_param(state: State<AppState>, layer: String, param: String, value: Value) -> Result<Value, String> {
     state.request("live.setParam", json!({ "layer": layer, "param": param, "value": value }), DEFAULT_TIMEOUT)
 }
@@ -234,15 +236,17 @@ pub fn pull(state: State<AppState>) -> Result<Value, String> {
 }
 
 /// §5.6 — LIVE ⇄ DESIGN toggle: which composite the native preview samples.
-#[tauri::command]
+/// Async (queued; it runs on every aim flip).
+#[tauri::command(async)]
 pub fn preview_set_source(state: State<AppState>, source: String) -> Result<Value, String> {
     state.request("preview.setSource", json!({ "source": source }), DEFAULT_TIMEOUT)
 }
 
 /// Studio monitor (studio plan P1): open one HAP clip / still for the
 /// `"studio"` preview slot, or close it (`path: None`). Never touches a leg.
-/// Sync on purpose: switching files sends a close and an open back to back.
-#[tauri::command]
+/// Async (queued; an open decodes the first frame). Switching files sends a
+/// close and an open back to back: `ipc.ts::serial` sends only the newest.
+#[tauri::command(async)]
 pub fn preview_file(state: State<AppState>, path: Option<String>) -> Result<Value, String> {
     state.request("preview.file", json!({ "path": path }), DEFAULT_TIMEOUT)
 }
@@ -318,6 +322,14 @@ pub fn alignment_set_test_pattern(state: State<AppState>, pattern: String) -> Re
         json!({ "pattern": pattern }),
         DEFAULT_TIMEOUT,
     )
+}
+
+/// Frame-watch: the webview's 1 Hz frame stats (`frameMonitor.ts`), echoed
+/// into `perf.snapshot` as `ui.webview`. Inline (one mutex store), so a plain
+/// command.
+#[tauri::command]
+pub fn perf_ui_report(state: State<AppState>, webview: Value) -> Result<Value, String> {
+    state.request("perf.ui_report", json!({ "webview": webview }), DEFAULT_TIMEOUT)
 }
 
 #[tauri::command]

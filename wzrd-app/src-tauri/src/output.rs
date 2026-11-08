@@ -346,7 +346,9 @@ fn displays_from_any_thread(app: &AppHandle) -> Result<Vec<DisplayInfo>, String>
 }
 
 /// Re-list displays every 2 s: tell the webview when the set changes, and
-/// turn a live output off when its display vanishes.
+/// turn a live output off when its display vanishes. On macOS the 2 s check
+/// is a few thread-safe CoreGraphics reads on this thread (`mac::display_key`);
+/// the main thread (names, mode lists) is only asked when that key changed.
 pub fn spawn_watcher(app: AppHandle) {
     thread::Builder::new()
         .name("output-displays".into())
@@ -357,10 +359,26 @@ pub fn spawn_watcher(app: AppHandle) {
                     .collect::<Vec<_>>()
             };
             let mut last = Vec::new();
+            #[cfg(target_os = "macos")]
+            let mut last_cheap: Option<Vec<mac::DisplayKey>> = None;
             loop {
                 thread::sleep(Duration::from_secs(2));
+                #[cfg(target_os = "macos")]
+                {
+                    let cheap = mac::display_key();
+                    if last_cheap.as_ref() == Some(&cheap) {
+                        continue;
+                    }
+                    last_cheap = Some(cheap);
+                }
                 // Fails only while the app is quitting, or the main thread is busy.
-                let Ok(list) = displays_from_any_thread(&app) else { continue };
+                let Ok(list) = displays_from_any_thread(&app) else {
+                    #[cfg(target_os = "macos")]
+                    {
+                        last_cheap = None; // try the full list again next tick
+                    }
+                    continue;
+                };
                 let k = key(&list);
                 if k == last {
                     continue;
@@ -550,6 +568,38 @@ mod mac {
     /// operator's laptop goes black while the projector plays. The display
     /// target (a borderless window covering the screen) is the fullscreen.
     const FULL_SCREEN_NONE: usize = 1 << 9;
+
+    /// One active display as the watcher compares it: id, bounds in points,
+    /// the current mode's pixel size. What the watcher keys on (name, origin,
+    /// pixel size) changes one of these: a name only comes with a new id.
+    pub type DisplayKey = (u32, [i64; 4], [usize; 2]);
+
+    /// The watcher's change key: Quartz Display Services reads only (callable
+    /// from any thread; no AppKit, no mode-list enumeration), so it runs off
+    /// the main thread.
+    pub fn display_key() -> Vec<DisplayKey> {
+        let mut ids = [0u32; 16];
+        let mut n = 0u32;
+        if unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n) } != 0 {
+            return Vec::new();
+        }
+        ids[..n as usize]
+            .iter()
+            .map(|&id| unsafe {
+                let b = CGDisplayBounds(id);
+                let bounds = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(|v| v.round() as i64);
+                let m = CGDisplayCopyDisplayMode(id);
+                let px = if m.is_null() {
+                    [0, 0]
+                } else {
+                    let px = [CGDisplayModeGetPixelWidth(m), CGDisplayModeGetPixelHeight(m)];
+                    CGDisplayModeRelease(m);
+                    px
+                };
+                (id, bounds, px)
+            })
+            .collect()
+    }
 
     pub fn displays() -> Vec<DisplayInfo> {
         let mut ids = [0u32; 16];

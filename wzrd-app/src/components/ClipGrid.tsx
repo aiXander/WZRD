@@ -279,7 +279,17 @@ export function ClipGrid({
     }
     return out;
   }, [design, live, draftLayers, liveLayers, hasWall]);
-  const rows = useMemo(() => deckRows(doc, deck, layers), [doc, deck, layers]);
+  // A deck edit rebuilds the rows; one whose fields all held keeps its object,
+  // so its `LayerRow` memo holds (the slots keep theirs: `decks.ts::reshare`).
+  const lastRows = useRef(new Map<string, DeckRow>());
+  const rows = useMemo(() => {
+    const out = deckRows(doc, deck, layers).map((r) => {
+      const p = lastRows.current.get(r.key);
+      return p && p.layer === r.layer && p.select === r.select && p.dormant === r.dormant && p.autopilot === r.autopilot ? p : r;
+    });
+    lastRows.current = new Map(out.map((r) => [r.key, r]));
+    return out;
+  }, [doc, deck, layers]);
 
   if (!pack) return <div className="p-3 text-[11px] text-fg3">Waiting for the pack…</div>;
   if (error && !doc) return <div className="p-3 text-[11px] text-bad">{error}</div>;

@@ -64,6 +64,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   alignment_reset: () => ['alignment.reset', {}],
   alignment_set_test_pattern: (a) => ['alignment.setTestPattern', { pattern: a.pattern }],
   wgsl_validate: (a) => ['wgsl.validate', { source: a.source }],
+  perf_ui_report: (a) => ['perf.ui_report', { webview: a.webview }],
   effect_upsert: (a) => [
     'effect.upsert',
     { name: a.name, wgsl: a.wgsl, descriptor: a.descriptor ?? null },
