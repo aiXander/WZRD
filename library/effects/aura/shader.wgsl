@@ -54,6 +54,27 @@ fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
     return conditioning_field(u32(f_param(12u) + 0.5), uv, blur);
 }
 
+// The Vogel disc's taps, constants of the loop index (fi = i + 0.5): direction
+// (cos, sin of fi · 2.3999632), radius sqrt(fi / 15) and Gaussian weight exp(−2 rr²);
+// tabled so no pixel pays their 4 transcendentals per tap. VOGEL_WSUM = Σ weight.
+const VOGEL = array<vec4<f32>, 15>(
+    vec4<f32>(0.362374932, 0.932032406, 0.182574198, 0.935506999),
+    vec4<f32>(-0.896782935, -0.442470759, 0.316227764, 0.818730772),
+    vec4<f32>(0.960144579, -0.279503852, 0.408248305, 0.716531277),
+    vec4<f32>(-0.519178271, 0.854665935, 0.483045906, 0.627089083),
+    vec4<f32>(-0.194492489, -0.980903983, 0.547722578, 0.548811615),
+    vec4<f32>(0.806003749, 0.591910422, 0.605530083, 0.480305284),
+    vec4<f32>(-0.994151771, 0.107992195, 0.658280611, 0.420350343),
+    vec4<f32>(0.660108984, -0.75116986, 0.707106769, 0.36787945),
+    vec4<f32>(0.0206639636, 0.999786496, 0.752772629, 0.321958303),
+    vec4<f32>(-0.690582931, -0.72325325, 0.795822442, 0.281769246),
+    vec4<f32>(0.997764885, 0.0668225139, 0.836660028, 0.246596977),
+    vec4<f32>(-0.780858815, 0.62470752, 0.875595033, 0.215815097),
+    vec4<f32>(0.153795376, -0.988102734, 0.912870944, 0.188875586),
+    vec4<f32>(0.55404973, 0.83248359, 0.948683262, 0.165298909),
+    vec4<f32>(-0.970873594, -0.239592388, 0.983192086, 0.144665167));
+const VOGEL_WSUM: f32 = 6.48018456;
+
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let threshold = clamp(f_param(0u), 0.05, 0.95);
     let radius = max(f_param(1u), 1.0);
@@ -78,18 +99,14 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // the threshold is near, and its colour. Spiral taps at distinct radii and
     // angles, so a small source gets a round halo, not a 4-way clover.
     var acc = vec4<f32>(0.0);
-    var wsum = 0.0;
+    var vogel = VOGEL;
     for (var i = 0; i < 15; i = i + 1) {
-        let fi = f32(i) + 0.5;
-        let rr = sqrt(fi / 15.0);
-        let ang = fi * 2.3999632;
-        let c = tap(uv + vec2<f32>(cos(ang), sin(ang)) * (rr * radius) * inv_res).rgb;
+        let v = vogel[i];
+        let c = tap(uv + v.xy * (v.z * radius) * inv_res).rgb;
         let e = max(luma(c) - src_thr, 0.0);
-        let wt = exp(-2.0 * rr * rr);
-        acc += vec4<f32>(c * e, e) * wt;
-        wsum += wt;
+        acc += vec4<f32>(c * e, e) * v.w;
     }
-    let near = acc.a / wsum;
+    let near = acc.a / VOGEL_WSUM;
     // The glow field comes only from light over the threshold (the wall's own
     // brightness never makes rings): 1 on the subject, falling off around it.
     let subj = smoothstep(threshold, threshold + 0.08, l0);

@@ -106,6 +106,9 @@ pub(super) fn design_slot<'a>(
 
 type Reply = crossbeam_channel::Sender<Result<serde_json::Value, String>>;
 
+/// The open-latency estimate before any open has landed: two frames at 60 Hz.
+pub(super) const OPEN_LEAD_START_SEC: f64 = 2.0 / 60.0;
+
 /// A `live.load` whose new clips are opening off the render thread. The wall
 /// plays the plan it has until they're open; then the build lands in
 /// `poll_inbound` (before acquire) and the reply goes out.
@@ -250,7 +253,7 @@ impl Core {
         self.scene_state.set(raw);
         // Design's own copy of the wall builds once its clips are open
         // (`land_opens`); its old plan plays until then.
-        self.start_design_mirror(Leg::Live, 0.0, true);
+        self.start_design_mirror(Leg::Live, self.open_lead_sec, true);
         // §5.6 full-control-switch: pull copies the whole live control
         // state back too — design becomes an exact replica of the show.
         self.design_masters.copy_from(&self.masters);
@@ -354,7 +357,8 @@ impl Core {
         let opens = self.gpu.as_ref().and_then(|gpu| {
             let carry = self.plan.as_ref().map_or(Carry::Fresh, Carry::Replace);
             let dir = scene_dir(&self.scene_path);
-            ImageOpens::start(gpu, image_jobs_for(&scene, &self.pack, &self.registry, dir, carry, None, 0.0))
+            let jobs = image_jobs_for(&scene, &self.pack, &self.registry, dir, carry, None, self.open_lead_sec);
+            ImageOpens::start(gpu, jobs)
         });
         match opens {
             Some(opens) => self.pending_live = Some(PendingLiveLoad { scene, raw, opens, reply }),
@@ -425,11 +429,19 @@ impl Core {
         self.design_mirror = Some(DesignMirror { opens, due });
     }
 
+    /// Fold one landing's open latency into the lead the next opens aim by
+    /// (bounded: a stalled disk mustn't throw the next fire's frames far ahead).
+    pub(super) fn note_open_latency(&mut self, age: Duration) {
+        let sec = age.as_secs_f64().min(0.25);
+        self.open_lead_sec = 0.7 * self.open_lead_sec + 0.3 * sec;
+    }
+
     /// Land what finished opening off the render thread: a fire (then its
     /// reply), and design's copy of live. Runs in `poll_inbound`, before acquire.
     pub(super) fn land_opens(&mut self) {
         if self.pending_live.as_mut().is_some_and(|p| p.opens.poll()) {
             let PendingLiveLoad { scene, raw, mut opens, reply } = self.pending_live.take().expect("checked");
+            self.note_open_latency(opens.age());
             let _ = reply.send(self.land_live_load(scene, raw, opens.take_done()));
         }
         let ready = self
@@ -729,7 +741,7 @@ impl Core {
         } else if let Some(m) = self.design_mirror.as_mut() {
             m.due = true;
         } else {
-            self.start_design_mirror(Leg::Live, 0.0, true);
+            self.start_design_mirror(Leg::Live, self.open_lead_sec, true);
         }
         self.gc_pipelines();
         log::info!("promote complete — design content is now live");

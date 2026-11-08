@@ -64,35 +64,65 @@ fn beat_step(rate: f32, seed: f32) -> f32 {
     return floor((state.time * state.bpm / 60.0 * rate) % 4096.0) + floor(seed * 97.0);
 }
 
-// One ghost of the spore field at time t: sum of the 3x3 cells around the pixel.
-// rgb = green part, a = pink part (colours applied by the caller).
-fn spore_field(base: vec2<f32>, t: f32, fill: f32, size: f32, glitch: f32, step_i: f32, salt: f32) -> vec2<f32> {
-    let q = base + vec2<f32>(0.0, t);
-    let cell = floor(q);
-    var acc = vec2<f32>(0.0);
-    for (var j = -1; j <= 1; j = j + 1) {
+// One spore's light at the pixel for one ghost time tk: cell c, its hashes h / h2, glitched
+// or not, at size sz.
+fn spore_light(base: vec2<f32>, tk: f32, c: vec2<f32>, h: vec2<f32>, h2: vec2<f32>, gl: bool, sz: f32) -> f32 {
+    let q = base + vec2<f32>(0.0, tk);
+    let pos = c + vec2<f32>(0.5) + 0.32 * vec2<f32>(sin(tk * (0.9 + h2.x) + h.y * 6.283),
+                                                 cos(tk * (0.7 + h2.y) + h.x * 6.283));
+    var d = q - pos;
+    if (gl) { d.x += (h2.y - 0.5) * 0.9; }
+    let dist = select(length(d), max(abs(d.x), abs(d.y)) * 1.25, gl);
+    let r = 0.05 * sz * (0.55 + 0.9 * h2.x);
+    let core = 1.0 - smoothstep(r * 0.35, r, dist);
+    let glow = max(exp(-dist / (r * 1.6)) - 0.08, 0.0) * 0.45;
+    return core + glow;
+}
+
+// The spore field at t and, with `trail`, its two ghosts (t − 0.07 at 0.8× size, t − 0.14
+// at 0.6×) in one pass over the cells: the hashes and the twinkle depend only on the cell,
+// so each is computed once; only the positions use the ghost's own t. A spore sits within
+// 0.5 ± 0.32 of its cell and lights nothing past 4.05 r (glow's −0.08 clamp; core ends at
+// r ≤ 0.0725 size), so only cell rows within that reach of q.y can light the pixel: two
+// rows at any dial (size ≤ 2) instead of each ghost's own three. x keeps three columns (a
+// glitched spore jumps sideways up to 0.45). Cells out of reach add exact zeros, so the sums
+// are the old three 3×3 sums. xy = the field, zw = ghost 1, and ghost 2 in `ghost2`;
+// each green part, pink part (colours applied by the caller).
+struct Spores { field: vec4<f32>, ghost2: vec2<f32> }
+fn spore_fields(base: vec2<f32>, t: f32, fill: f32, size: f32, glitch: f32, step_i: f32, salt: f32,
+                trail: bool) -> Spores {
+    let q0y = base.y + t;
+    let cx = floor(base.x);
+    let reach = 0.3 * size;
+    // rows whose spores (y in [j + 0.18, j + 0.82]) come within reach of q.y in
+    // [q0.y − 0.14, q0.y] (just q0.y without the trail)
+    let lo_y = select(q0y, q0y - 0.14, trail);
+    let j0 = i32(floor(lo_y - 0.82 - reach)) + 1;
+    let j1 = i32(ceil(q0y + reach - 0.18)) - 1;
+    var a0 = vec2<f32>(0.0);
+    var a1 = vec2<f32>(0.0);
+    var a2 = vec2<f32>(0.0);
+    for (var j = j0; j <= j1; j = j + 1) {
         for (var i = -1; i <= 1; i = i + 1) {
-            let c = cell + vec2<f32>(f32(i), f32(j));
+            let c = vec2<f32>(cx + f32(i), f32(j));
             let h = hash22(c + vec2<f32>(salt, salt * 0.37));
             if (h.x > fill) { continue; }
             let h2 = hash22(c + vec2<f32>(17.0 + salt, 3.0));
-            let pos = c + vec2<f32>(0.5) + 0.32 * vec2<f32>(sin(t * (0.9 + h2.x) + h.y * 6.283),
-                                                         cos(t * (0.7 + h2.y) + h.x * 6.283));
-            var d = q - pos;
             // glitched spores turn into square pixels that jump sideways
             let gl = hash22(c + vec2<f32>(step_i * 1.7, 29.0)).x < glitch * 0.35;
-            if (gl) { d.x += (h2.y - 0.5) * 0.9; }
-            let dist = select(length(d), max(abs(d.x), abs(d.y)) * 1.25, gl);
-            let r = 0.05 * size * (0.55 + 0.9 * h2.x);
-            let core = 1.0 - smoothstep(r * 0.35, r, dist);
-            let glow = max(exp(-dist / (r * 1.6)) - 0.08, 0.0) * 0.45;
             let tw = 0.45 + 0.55 * (0.5 + 0.5 * sin(state.time * (1.5 + 3.0 * h2.y) + h.y * 40.0));
-            let e = (core + glow) * tw;
             let pink = (h2.y > 0.6) != gl;
-            acc += select(vec2<f32>(e, 0.0), vec2<f32>(0.0, e), pink);
+            let e0 = spore_light(base, t, c, h, h2, gl, size) * tw;
+            a0 += select(vec2<f32>(e0, 0.0), vec2<f32>(0.0, e0), pink);
+            if (trail) {
+                let e1 = spore_light(base, t - 0.07, c, h, h2, gl, size * 0.8) * tw;
+                let e2 = spore_light(base, t - 0.14, c, h, h2, gl, size * 0.6) * tw;
+                a1 += select(vec2<f32>(e1, 0.0), vec2<f32>(0.0, e1), pink);
+                a2 += select(vec2<f32>(e2, 0.0), vec2<f32>(0.0, e2), pink);
+            }
         }
     }
-    return acc;
+    return Spores(vec4<f32>(a0, a1), a2);
 }
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
@@ -111,11 +141,12 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
     let base = aspect_uv(uv) * density;
     let salt = floor(seed * 523.0);
-    var acc = spore_field(base, t, fill, size, glitch, step_i, salt);
     // two faint ghosts behind each spore: a short trail as they rise
+    let sp = spore_fields(base, t, fill, size, glitch, step_i, salt, trail > 0.0);
+    var acc = sp.field.xy;
     if (trail > 0.0) {
-        acc += spore_field(base, t - 0.07, fill, size * 0.8, glitch, step_i, salt) * 0.4 * trail;
-        acc += spore_field(base, t - 0.14, fill, size * 0.6, glitch, step_i, salt) * 0.18 * trail;
+        acc += sp.field.zw * 0.4 * trail;
+        acc += sp.ghost2 * 0.18 * trail;
     }
     let cg = c_param(0u).rgb * c_param(0u).rgb;
     let cp = c_param(1u).rgb * c_param(1u).rgb;

@@ -285,10 +285,10 @@ impl PassPlan {
         self.images.iter().filter(|i| i.source().is_clip()).count()
     }
 
-    /// A drawing pass samples a video clip (as of the last tick). Such a
-    /// leg can't render sparsely: its decoders prefetch along the per-render
-    /// playhead stride, and a ~4-frame stride quantizes into missed
-    /// (stale) frames — so `Core` renders it every frame while demanded.
+    /// A drawing pass samples a video clip (as of the last tick). Its
+    /// decoders prefetch along the per-frame playhead stride, so a leg that
+    /// renders sparsely (design at its preview's rate) is fed on the frames
+    /// it sits out ([`Self::feed_clips`]): `Core` uses this to decide that.
     pub fn draws_clips(&self) -> bool {
         self.draws_clips
     }
@@ -327,6 +327,10 @@ impl PassPlan {
 /// not at its in point. So a fire's draft copy, built a beat after the wall's,
 /// runs in phase with it, and the next TAKE doesn't step the wall back. Only a
 /// build that knows its own clock (a carry) takes it.
+///
+/// `lead_sec` asks "as of that much later on both legs' clocks": where a
+/// stream opened now must start to show the right frame when its build lands
+/// (`image_jobs_for`). A build itself passes 0.
 pub(super) fn image_target<'p>(
     carry: Carry<'p>,
     phase: Option<&PassPlan>,
@@ -334,8 +338,10 @@ pub(super) fn image_target<'p>(
     path: &Path,
     param: &ImageParam,
     clock_sec: f64,
+    lead_sec: f64,
 ) -> (Option<&'p LayerImage>, f64, f64) {
     let rate = param.rate as f64;
+    let clock_sec = clock_sec + lead_sec;
     let same = |i: &&LayerImage| i.layer_id == layer_id && i.path == path;
     let prev = carry.plan().and_then(|p| p.images.iter().find(same));
     let offset_sec = match prev {
@@ -343,7 +349,7 @@ pub(super) fn image_target<'p>(
         None => {
             let other = phase
                 .filter(|_| carry.plan().is_some())
-                .and_then(|p| p.images.iter().find(same).map(|i| i.raw_playhead(p.clock_sec)));
+                .and_then(|p| p.images.iter().find(same).map(|i| i.raw_playhead(p.clock_sec + lead_sec)));
             match other {
                 Some(raw) => raw - clock_sec * rate,
                 None if param.restart => -clock_sec * rate,
@@ -394,8 +400,10 @@ pub fn fresh_image_jobs(
 /// What a build of `scene` under `carry` (and `phase`, see [`image_target`])
 /// would open, as (run entry, job): the list a caller opens off the render
 /// thread ([`ImageOpens`]) before [`PassPlan::build_with`]. `lead_sec` is how
-/// far the plan's clock will have run by the time the build lands, so a stream
-/// opens on the frame it will show then (a TAKE's fade, `Core`).
+/// far the clocks will have run by the time the build lands (the opens' own
+/// latency, a TAKE's fade: `Core`), so a stream opens on the frame it will show
+/// then instead of starting a frame or two stale. A clip that restarts at the
+/// build, or is paused, opens where it is.
 pub fn image_jobs_for(
     scene: &SceneFile,
     pack: &LoadedPack,
@@ -426,11 +434,9 @@ fn image_jobs(
         let Ok(resolved) = LayerEffect::from_params(def, &layer.params) else { continue };
         let Some(param) = layer_image(&resolved, pack, &layer.id).filter(|p| p.feed.is_none()) else { continue };
         let path = scene_dir.join(&param.clip);
-        let (prev, _, playhead) = image_target(carry, phase, &layer.id, &path, &param, clock_sec);
+        let (prev, _, playhead) = image_target(carry, phase, &layer.id, &path, &param, clock_sec, lead_sec);
         if !matches!((carry, prev), (Carry::Replace(_), Some(_))) {
-            let held = prev.is_some_and(|i| i.paused.is_some());
-            let lead = if held { 0.0 } else { lead_sec * param.rate as f64 };
-            jobs.push((bi, (path, playhead + lead, param.window)));
+            jobs.push((bi, (path, playhead, param.window)));
         }
     }
     jobs
@@ -441,6 +447,7 @@ fn image_jobs(
 /// [`PassPlan::build_with`] / [`PassPlan::build_opened`]. Dropping it drops the
 /// streams with the thread, off the render thread.
 pub struct ImageOpens {
+    started: std::time::Instant,
     index: Vec<usize>,
     rx: crossbeam_channel::Receiver<Vec<Result<ImageSource>>>,
     done: Option<Vec<(usize, Result<ImageSource>)>>,
@@ -455,7 +462,13 @@ impl ImageOpens {
         }
         let (index, jobs): (Vec<usize>, Vec<_>) = jobs.into_iter().unzip();
         let rx = ImageSource::spawn_open_many(gpu, jobs)?;
-        Some(Self { index, rx, done: None })
+        Some(Self { started: std::time::Instant::now(), index, rx, done: None })
+    }
+
+    /// How long since the opens started: at the landing, what a build waits for
+    /// its images (the lead the next one aims its playheads by).
+    pub fn age(&self) -> std::time::Duration {
+        self.started.elapsed()
     }
 
     /// Finished, or gone: a worker that died leaves the results empty and the

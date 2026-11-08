@@ -14,7 +14,8 @@
 // simulation time per step, which is where the explicit scheme is stable. Feed and
 // kill come from `pattern` (cells → coral → labyrinth) and from the wall:
 // `surface_albedo` lets it feed on pale stone and raises the kill on dark slate,
-// glass and sky, where the growth starves (`stone` = where that cut sits).
+// glass and sky, where the growth starves (`stone` = where that cut sits); the wall's
+// part is baked once (`prepare`), the `stone` cut applied per step.
 // Seeded at age 0 with a scatter of spots on the stone; a low-band kick drops more.
 //
 // `decay` (K15): the growth's own fade on top of the chemistry, retention per second
@@ -42,15 +43,22 @@ fn hash2(p: vec2<f32>) -> f32 {
     return f32(v.x) * 2.3283064e-10;
 }
 
+// The wall's part of `feeds`, baked once (shader-memory P1, `fn prepare`): the albedo's
+// luma at a 0.004 blur and the coverage, which the 4 steps a frame read as one tap
+// instead of five. Without the wall bundle (2, 1): fed everywhere at any `stone`.
+fn prepare(uv: vec2<f32>) -> vec4<f32> {
+    if (state.surface_flags.z == 0u) {
+        return vec4<f32>(2.0, 1.0, 0.0, 0.0);
+    }
+    return vec4<f32>(dot(surface_albedo(uv, 0.004), LUMA), surface_coverage(uv, 0.0), 0.0, 0.0);
+}
+
 // How well the growth feeds here: 1 on pale stone, 0 on dark slate, glass, sky and
 // voids; 1 everywhere until the wall bundle has loaded (or without one).
 fn feeds(uv: vec2<f32>) -> f32 {
-    if (state.surface_flags.z == 0u) {
-        return 1.0;
-    }
     let lo = mix(0.05, 0.6, clamp(f_param(3u), 0.0, 1.0));
-    let a = dot(surface_albedo(uv, 0.004), LUMA);
-    return smoothstep(lo, lo + 0.3, a) * surface_coverage(uv, 0.0);
+    let w = sample_prepared(uv, 0.0);
+    return smoothstep(lo, lo + 0.3, w.x) * w.y;
 }
 
 // A spot of B where a jittered point of a 40-px cell falls within 5 px of `uv`, in

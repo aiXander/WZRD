@@ -218,7 +218,7 @@ impl PassPlan {
             let image = image_param.as_ref().filter(|p| p.feed.is_none()).and_then(|param| {
                 let path = scene_dir.join(&param.clip);
                 let (prev, offset_sec, raw_playhead) =
-                    image_target(carry, phase, &layer.id, &path, param, clock_sec);
+                    image_target(carry, phase, &layer.id, &path, param, clock_sec, 0.0);
                 let source = match (carry, prev) {
                     (Carry::Replace(_), Some(i)) => Ok(Arc::clone(&i.source)),
                     _ => opened[bi]
@@ -575,6 +575,7 @@ impl PassPlan {
             held_until: None,
             clips_ready: true,
             draws_clips: false,
+            draws_feeds: false,
             uniforms_fresh: false,
             clip_follows,
             fades: Vec::new(),

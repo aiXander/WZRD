@@ -1,0 +1,15 @@
+{
+  "description": "The app working a cue: four 1080p DXV clips on both legs at a 60 Hz present, with a DESIGN preview slot at the UI's 30 Hz. Live renders every refresh; design renders only on the preview's frames and is fed its clips' playhead in between (decoders keep the per-frame stride). Guards: design composites at 30 Hz, not 60; no stale frames from the sparse cadence.",
+  "scene": "../scenes/clips4-dxv.scene.json",
+  "paced": true,
+  "warmup_frames": 180,
+  "frames": 600,
+  "preview": { "size": [960, 540], "params": { "source": "design" } },
+  "preview_hz": 30,
+  "gate": {
+    "steady": true,
+    "stale": "track",
+    "media": "clips-dxv",
+    "composite_hz": { "live": [58, 61], "design": [29, 31] }
+  }
+}

@@ -44,6 +44,57 @@ fn seq_clock(rate: f32, roll: f32) -> vec3<f32> {
     let s = beats * r;
     return vec3<f32>(floor(s), fract(s) / (r * bps), r * bps);
 }
+// Beam i of this step: its colour (rgb), where it sits across the canvas in pixels (w)
+// and whether it runs vertically. The same for every pixel.
+struct Beam { tone: vec3<f32>, pos: f32, vert: bool }
+fn beam_at(i: u32, epoch: u32, clk_y: f32, sweep: f32, vertical: f32, hue: f32, spread: f32) -> Beam {
+    let res = state.resolution.xy;
+    let hb = h3(i, epoch, 29u);
+    let hb2 = h3(i, epoch, 31u);
+    let vert = hb.x < vertical;
+    let pos = (hb.y + (hb2.x - 0.5) * sweep * clk_y * 0.4) * select(res.y, res.x, vert);
+    return Beam(oklch(0.78, 0.17, hue + spread * hb2.y), pos, vert);
+}
+fn beam_epoch(clk: vec3<f32>) -> u32 { return u32(max(clk.x, 0.0)) % 65536u; }
+
+// Slots (shader-memory K12): the beams are pixel-invariant, so they are built once a frame
+// here. Slot i < 16 = beam i's (tone, pos), slot 16 + i its vert in x. The w lanes of
+// slots 16–25 keep what they were built from (time, rate, roll, sweep, vertical, hue,
+// spread, bpm, canvas width, height): `effect()` reads the slots only when all match its
+// own and builds the beams per pixel otherwise, as before (a paused transport, when tick
+// doesn't run, with a dial ridden; a frame before the first tick).
+fn tick(i: u32) -> vec4<f32> {
+    let rate = f_param(1u);
+    let roll = clamp(f_param(2u), 0.0, 1.0);
+    let sweep = f_param(4u);
+    let vertical = clamp(f_param(6u), 0.0, 1.0);
+    let hue = f_param(8u);
+    let spread = f_param(9u);
+    let clk = seq_clock(rate, roll);
+    let b = beam_at(i & 15u, beam_epoch(clk), clk.y, sweep, vertical, hue, spread);
+    if (i < 16u) { return vec4<f32>(b.tone, b.pos); }
+    var key = 0.0;
+    switch (i) {
+        case 16u: { key = state.time; }
+        case 17u: { key = rate; }
+        case 18u: { key = roll; }
+        case 19u: { key = sweep; }
+        case 20u: { key = vertical; }
+        case 21u: { key = hue; }
+        case 22u: { key = spread; }
+        case 23u: { key = state.bpm; }
+        case 24u: { key = state.resolution.x; }
+        case 25u: { key = state.resolution.y; }
+        default: {}
+    }
+    return vec4<f32>(select(0.0, 1.0, b.vert), 0.0, 0.0, key);
+}
+fn slots_match(rate: f32, roll: f32, sweep: f32, vertical: f32, hue: f32, spread: f32) -> bool {
+    return slot(16u).w == state.time && slot(17u).w == rate && slot(18u).w == roll && slot(19u).w == sweep
+        && slot(20u).w == vertical && slot(21u).w == hue && slot(22u).w == spread && slot(23u).w == state.bpm
+        && slot(24u).w == state.resolution.x && slot(25u).w == state.resolution.y;
+}
+
 fn finish(c: vec3<f32>, mask: f32, gain: f32) -> vec4<f32> {
     let col = max((vec3<f32>(1.0) - exp(-c * 1.5)) * mask * gain, vec3<f32>(0.0));
     return vec4<f32>(col, clamp(max(col.r, max(col.g, col.b)), 0.0, 1.0));
@@ -69,22 +120,26 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
 
     let res = state.resolution.xy;
     let clk = seq_clock(rate, roll);
-    let epoch = u32(max(clk.x, 0.0)) % 65536u;
+    let epoch = beam_epoch(clk);
     let kick = min(state.onset_low * burst, 1.5);
     let env = exp(-clk.y / decay) * 0.85 + 0.15 + 0.6 * kick;
     let edge = conditioning(MAP_EDGES_CANNY, uv, 0.0).r;
     let px = uv * res;
 
     var col = vec3<f32>(0.0);
+    let from_slots = slots_match(rate, roll, sweep, vertical, hue, spread);
     for (var i = 0u; i < 16u; i++) {
         if (i >= beams) { break; }
-        let hb = h3(i, epoch, 29u);
-        let hb2 = h3(i, epoch, 31u);
-        let vert = hb.x < vertical;
-        let pos = (hb.y + (hb2.x - 0.5) * sweep * clk.y * 0.4) * select(res.y, res.x, vert);
-        let c = select(px.y, px.x, vert);
-        let dpx = abs(c - pos);
-        let tone = oklch(0.78, 0.17, hue + spread * hb2.y);
+        var b: Beam;
+        if (from_slots) {
+            let s = slot(i);
+            b = Beam(s.rgb, s.w, slot(16u + i).x > 0.5);
+        } else {
+            b = beam_at(i, epoch, clk.y, sweep, vertical, hue, spread);
+        }
+        let c = select(px.y, px.x, b.vert);
+        let dpx = abs(c - b.pos);
+        let tone = b.tone;
         let core = exp(-dpx / width);
         let beam = exp(-dpx / 0.9) * haze;
         col += tone * (edge * core * 2.6 + beam) + vec3<f32>(1.0) * edge * exp(-dpx / (width * 0.3)) * 0.7;

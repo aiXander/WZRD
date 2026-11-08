@@ -521,6 +521,7 @@ impl Core {
             }
             let PendingDesignApply { scene, raw, target_label, actor, reply, started, stage } = pending;
             let ApplyStage::Opening { mut opens, report } = stage else { unreachable!("matched above") };
+            self.note_open_latency(opens.age());
             self.land_design_apply(scene, raw, &target_label, actor, reply, report, started, opens.take_done());
             return;
         }
@@ -808,7 +809,7 @@ impl Core {
         started: Instant,
     ) {
         let opens = {
-            let Self { gpu, pack, registry, scene_path, design, take, plan: live, .. } = self;
+            let Self { gpu, pack, registry, scene_path, design, take, plan: live, open_lead_sec, .. } = self;
             // The carry the build will land with (`land_design_apply`), parking included.
             let design_plan = design.as_ref().and_then(|d| d.plan.as_ref());
             let carry = match (design_plan, legs::candidate(take)) {
@@ -819,7 +820,8 @@ impl Core {
             };
             gpu.as_ref().and_then(|gpu| {
                 let dir = scene_dir(scene_path);
-                ImageOpens::start(gpu, image_jobs_for(&scene, pack, registry, dir, carry, live.as_ref(), 0.0))
+                let jobs = image_jobs_for(&scene, pack, registry, dir, carry, live.as_ref(), *open_lead_sec);
+                ImageOpens::start(gpu, jobs)
             })
         };
         match opens {
