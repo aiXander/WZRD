@@ -68,7 +68,7 @@ pub use legs::Quantize;
 pub use preview::{PreviewParams, PreviewSource};
 use design_apply::{ApplyStage, PendingDesignApply, WarmState, WARM_HOLD_PREFIX};
 use legs::{PromotePhase, TakeSnapshot};
-use preview::FilePreview;
+use preview::{FileOpening, FilePreview};
 
 /// §5.6 design leg — the AI/operator scratchpad. `None` on single-leg
 /// (headless) runs, where the engine collapses to exactly its pre-two-deck
@@ -280,6 +280,8 @@ pub struct Core {
     preview_params: PreviewParams,
     /// `preview.file` — the Studio monitor's source (P1).
     file_preview: Option<FilePreview>,
+    /// A `preview.file` open in flight off the render thread.
+    file_opening: Option<FileOpening>,
     /// What the file-preview uniform buffer last received.
     last_file_uniforms: Option<FilePreviewUniforms>,
 
@@ -624,6 +626,7 @@ impl Core {
             preview_visible: false,
             preview_params: PreviewParams::default(),
             file_preview: None,
+            file_opening: None,
             last_file_uniforms: None,
             last_drivers_emit: Instant::now(),
             last_audio_emit: Instant::now(),
@@ -1644,9 +1647,9 @@ impl Core {
         perf.end(Stage::TickFeeds, span);
     }
 
-    /// Hand the rendered legs' consumed clip staging slots back to their
-    /// decoders, then fire completed map callbacks with **one** non-blocking
-    /// poll for the frame (an unrendered leg consumed nothing).
+    /// Hand the rendered (or fed) legs' consumed clip staging slots back to
+    /// their decoders, then fire completed map callbacks with **one**
+    /// non-blocking poll for the frame (an idle leg consumed nothing).
     fn after_submit_legs(&mut self, live_rendered: bool, design_rendered: bool) {
         let Some(gpu) = self.gpu.as_ref() else { return };
         let mut clips = false;
@@ -1712,7 +1715,7 @@ impl Core {
         // uniform upload.
         let jpeg_subscribed = self.bus.subscriber_count("preview") > 0;
         let design_demand = self.design_demand(jpeg_subscribed);
-        self.tick_legs(true, design_demand);
+        self.tick_legs(true, design_demand.render);
 
         let gpu = self.gpu.as_ref().expect("checked above");
         let plan = self.plan.as_mut().expect("promote keeps a live plan");
@@ -1739,16 +1742,22 @@ impl Core {
         // 1) Live leg → live composite (clip uploads first, same encoder).
         encode_leg(plan, gpu, &mut encoder, &gpu.composite_view, &mut self.gpu_timer, GpuPass::CompositeLive);
         self.composites_live += 1;
-        // 2) Design leg → design composite, only when something consumes it.
-        //    An idle design leg asks its clips for nothing, so they decode
-        //    nothing.
+        // 2) Design leg → design composite, only on the frames something
+        //    samples it; between them a clip leg is fed its playhead. An idle
+        //    design leg asks its clips for nothing, so they decode nothing.
         let mut design_rendered = false;
-        if design_demand {
+        let mut design_fed = false;
+        if design_demand.render {
             let slot = legs::design_slot(&self.promote, &mut self.take, &mut self.design);
             if let (Some(p), Some(view)) = (slot, gpu.design_view.as_ref()) {
                 encode_leg(p, gpu, &mut encoder, view, &mut self.gpu_timer, GpuPass::CompositeDesign);
                 design_rendered = true;
                 self.composites_design += 1;
+            }
+        } else if design_demand.feed {
+            if let Some(p) = legs::design_slot(&self.promote, &mut self.take, &mut self.design) {
+                p.feed_clips();
+                design_fed = true;
             }
         }
         // 3) Final pass: live × design lerped by the promote mix → masters
@@ -1778,7 +1787,7 @@ impl Core {
         gpu.present(frame, submitted);
         let span = self.perf.lap(Stage::Present, span);
         self.perf.after_submit();
-        self.after_submit_legs(true, design_rendered);
+        self.after_submit_legs(true, design_rendered || design_fed);
         if let Some(t) = self.gpu_timer.as_mut() {
             t.after_submit(&mut self.perf);
         }
@@ -1818,8 +1827,9 @@ impl Core {
         let jpeg_subscribed = self.bus.subscriber_count("preview") > 0;
         let design_demand = self.design_demand(jpeg_subscribed);
         let live_demand = self.live_demand_occluded(jpeg_subscribed);
-        self.tick_legs(live_demand, design_demand);
+        self.tick_legs(live_demand, design_demand.render);
         let mut design_rendered = false;
+        let mut design_fed = false;
         let span = self.perf.begin();
         {
             let gpu = self.gpu.as_ref().expect("checked above");
@@ -1845,11 +1855,16 @@ impl Core {
             if live_demand {
                 encode_leg(plan, gpu, &mut encoder, &gpu.composite_view, &mut self.gpu_timer, GpuPass::CompositeLive);
             }
-            if design_demand {
+            if design_demand.render {
                 let slot = legs::design_slot(&self.promote, &mut self.take, &mut self.design);
                 if let (Some(p), Some(view)) = (slot, gpu.design_view.as_ref()) {
                     encode_leg(p, gpu, &mut encoder, view, &mut self.gpu_timer, GpuPass::CompositeDesign);
                     design_rendered = true;
+                }
+            } else if design_demand.feed {
+                if let Some(p) = legs::design_slot(&self.promote, &mut self.take, &mut self.design) {
+                    p.feed_clips();
+                    design_fed = true;
                 }
             }
             let commands = encoder.finish();
@@ -1868,7 +1883,7 @@ impl Core {
         }
         let span = self.perf.begin();
         self.perf.after_submit();
-        self.after_submit_legs(live_demand, design_rendered);
+        self.after_submit_legs(live_demand, design_rendered || design_fed);
         if let Some(t) = self.gpu_timer.as_mut() {
             t.after_submit(&mut self.perf);
         }
@@ -2004,6 +2019,7 @@ impl Core {
         }
         self.poll_feather_bake();
         self.poll_surface();
+        self.poll_file_preview();
         let span = self.perf.lap(Stage::InboundCmds, span);
 
         let changes = self
