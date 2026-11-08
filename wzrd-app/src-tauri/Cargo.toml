@@ -67,3 +67,14 @@ opt-level = 2
 
 [profile.dev.package.render-core]
 opt-level = 1
+
+# Debug assertions stay on in dev, except where they tax every frame: objc2
+# (0.5 and 0.6; the cfg sits inside the crate) checks every `msg_send`'s
+# method signature, and wgpu-hal's Metal backend sends hundreds per frame;
+# wgpu-core keeps a lock trace (a backtrace capture under RUST_BACKTRACE) on
+# every snatch lock. Shows still run release (`pnpm show`).
+[profile.dev.package.objc2]
+debug-assertions = false
+
+[profile.dev.package.wgpu-core]
+debug-assertions = false

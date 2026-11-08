@@ -31,7 +31,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -86,7 +86,13 @@ pub struct EngineStatus {
     pub running: bool,
     pub ws_addr: Option<String>,
     pub last_error: Option<String>,
+    /// `"debug"` (`pnpm tauri dev`: debug assertions, React's dev build) or
+    /// `"release"` (`pnpm show`). Shows run release.
+    pub build: &'static str,
 }
+
+/// The shell's build profile, as `EngineStatus::build` reports it.
+pub const BUILD_PROFILE: &str = if cfg!(debug_assertions) { "debug" } else { "release" };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TelemetryFrameOut {
@@ -623,9 +629,18 @@ impl EngineHandle {
                 .unwrap_or(render_core::DEFAULT_GPU_TIMING),
         };
         let mut core = Core::new(&cli).context("initialising engine core")?;
-        core.set_preview_max_hz(UI_REFRESH_HZ);
+        let hz = preview_hz();
+        if hz != UI_REFRESH_HZ {
+            log::info!("native preview cap {hz} Hz from WZRD_UI_HZ (0 = every frame)");
+        }
+        core.set_preview_max_hz(hz);
         let (ctx, cmd_tx) = core.control_channel();
         log_bus(&ctx.bus);
+        // After `log_bus`, so the Debug room's log shows it too. The gig of
+        // 2026-11-07 ran this build: debug assertions, the engine at opt 1,
+        // React's dev build under StrictMode, a relaunch on any shell edit.
+        #[cfg(debug_assertions)]
+        log::warn!("debug build: shows should run `pnpm show` (release build, React production)");
 
         let window = windows.engine.clone();
         let canvas = (core.pack().atlas_width, core.pack().atlas_height);
@@ -748,7 +763,16 @@ impl EngineHandle {
 
     /// Issue a §3.11 request. Inline methods dispatch on the calling
     /// thread; queued (state-mutating) methods run on a helper thread so
-    /// the timeout holds even if the render thread is wedged.
+    /// the timeout holds even if the render thread is wedged
+    /// (`rpc::dispatch` waits on the reply with no timeout of its own).
+    ///
+    /// Helpers are capped at [`MAX_RPC_HELPERS`]: a wedged render thread
+    /// strands every helper it hasn't answered, so past the cap a queued call
+    /// fails at once instead of piling up threads.
+    ///
+    /// A queued call should never come from the main thread (`rpc.rs` makes
+    /// those commands `async`): one that does and waits longer than
+    /// [`MAIN_THREAD_WARN`] is logged, since that wait froze the whole UI.
     pub fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         let req = JsonRpcRequest {
             jsonrpc: Some("2.0".into()),
@@ -763,17 +787,30 @@ impl EngineHandle {
             return rpc::dispatch(&self.inner.ctx, &self.inner.cmd_tx, &req, &mut actor)
                 .map_err(|e| anyhow!(e.message));
         }
+        let started = Instant::now();
+        let Some(slot) = HelperSlot::take() else {
+            bail!("engine busy: {MAX_RPC_HELPERS} calls already waiting on the render thread (method={method})");
+        };
         let ctx = self.inner.ctx.clone();
         let cmd_tx = self.inner.cmd_tx.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         thread::Builder::new()
             .name("engine-rpc".into())
             .spawn(move || {
+                let _slot = slot; // freed once the reply (or a dead engine) ends the wait
                 let mut actor = rpc::Actor::Ui;
                 let _ = tx.send(rpc::dispatch(&ctx, &cmd_tx, &req, &mut actor));
             })
             .context("spawning rpc helper thread")?;
-        match rx.recv_timeout(timeout) {
+        let reply = rx.recv_timeout(timeout);
+        let waited = started.elapsed();
+        if waited > MAIN_THREAD_WARN && thread::current().name() == Some("main") {
+            log::warn!(
+                "{method} waited {:.1} ms on the render thread from the main thread (the UI froze meanwhile: make its command async)",
+                waited.as_secs_f64() * 1000.0
+            );
+        }
+        match reply {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) => Err(anyhow!(e.message)),
             Err(_) => bail!("engine RPC timeout after {timeout:?} (method={method})"),
@@ -804,6 +841,7 @@ impl EngineHandle {
                 .lock()
                 .expect("last error lock")
                 .clone(),
+            build: BUILD_PROFILE,
         }
     }
 
@@ -822,10 +860,52 @@ impl EngineHandle {
     }
 }
 
-/// How often the operator's screen updates: the native preview and telemetry
-/// batches. The projector output is not tied to it. 30 divides a 60 Hz display
-/// evenly and matches 30 fps clips, so the preview advances one frame per update.
+/// How often the operator's screen updates: the native preview (by default)
+/// and telemetry batches. The projector output is not tied to it. 30 divides a
+/// 60 Hz display evenly and matches 30 fps clips, so the preview advances one
+/// frame per update (a 24 fps clip shows 67/33/33/33 ms on the monitor, though).
 const UI_REFRESH_HZ: u32 = 30;
+
+/// The native preview's present cap: `WZRD_UI_HZ` (`0` = every projector
+/// frame), else [`UI_REFRESH_HZ`]. A switch for the on-screen 30-vs-60 A/B;
+/// telemetry batches stay at [`UI_REFRESH_HZ`] either way.
+fn preview_hz() -> u32 {
+    match std::env::var("WZRD_UI_HZ").ok().map(|v| v.trim().parse::<u32>()) {
+        None => UI_REFRESH_HZ,
+        Some(Ok(hz)) => hz,
+        Some(Err(_)) => {
+            log::warn!("WZRD_UI_HZ is not a whole number of Hz; keeping {UI_REFRESH_HZ}");
+            UI_REFRESH_HZ
+        }
+    }
+}
+
+/// Most `engine-rpc` helper threads alive at once (`EngineHandle::request`).
+/// Far above a healthy load (each lives about a frame), so only a wedged
+/// render thread reaches it.
+const MAX_RPC_HELPERS: usize = 32;
+static RPC_HELPERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A queued call waiting longer than this on the main thread gets a warning.
+const MAIN_THREAD_WARN: Duration = Duration::from_millis(2);
+
+/// One of the [`MAX_RPC_HELPERS`] helper slots, released on drop.
+struct HelperSlot;
+
+impl HelperSlot {
+    fn take() -> Option<Self> {
+        RPC_HELPERS
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_RPC_HELPERS).then_some(n + 1))
+            .ok()
+            .map(|_| HelperSlot)
+    }
+}
+
+impl Drop for HelperSlot {
+    fn drop(&mut self) {
+        RPC_HELPERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn render_thread(
@@ -1226,5 +1306,15 @@ mod tests {
         ];
         assert_eq!(batch_json(&batch), serde_json::to_string(&batch).unwrap());
         assert_eq!(batch_json(&[]), "[]");
+    }
+
+    /// A wedged render thread strands at most `MAX_RPC_HELPERS` helpers; a
+    /// finished one frees its slot.
+    #[test]
+    fn rpc_helpers_are_capped() {
+        let held: Vec<_> = (0..MAX_RPC_HELPERS).map(|_| HelperSlot::take().expect("slot")).collect();
+        assert!(HelperSlot::take().is_none());
+        drop(held);
+        assert!(HelperSlot::take().is_some());
     }
 }
