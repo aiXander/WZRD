@@ -137,6 +137,32 @@ fn noise3(p: vec3<f32>) -> f32 {
     return mix(z0, z1, u.z) * 2.0 - 1.0;
 }
 
+// `noise3` from a cell's 8 corner hashes (z = 0 slice in c0, z = 1 in c1, each 000,
+// 100, 010, 110): the same arithmetic, for a point `p` in the cell whose corner is `i`.
+fn noise3_in(c0: vec4<f32>, c1: vec4<f32>, i: vec3<f32>, p: vec3<f32>) -> f32 {
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let z0 = mix(mix(c0.x, c0.y, u.x), mix(c0.z, c0.w, u.x), u.y);
+    let z1 = mix(mix(c1.x, c1.y, u.x), mix(c1.z, c1.w, u.x), u.y);
+    return mix(z0, z1, u.z) * 2.0 - 1.0;
+}
+
+// `noise3` at p0 and at the forward neighbours px, py (a difference `e` ≪ 1 apart): all
+// three sit in p0's cell unless p0 is within `e` of its +x or +y wall (about 8 % of
+// points at e = 0.04), so they share its 8 corner hashes, the same values. Else the
+// three reads as before.
+fn noise3_fwd(p0: vec3<f32>, px: vec3<f32>, py: vec3<f32>) -> vec3<f32> {
+    let i = floor(p0);
+    if (all(floor(px) == i) && all(floor(py) == i)) {
+        let c0 = vec4<f32>(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)),
+                           hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)));
+        let c1 = vec4<f32>(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)),
+                           hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)));
+        return vec3<f32>(noise3_in(c0, c1, i, p0), noise3_in(c0, c1, i, px), noise3_in(c0, c1, i, py));
+    }
+    return vec3<f32>(noise3(p0), noise3(px), noise3(py));
+}
+
 struct Play {
     phi: f32,   // animation angle; fields use it in whole multiples, so a loop closes
     env: f32,   // 0..1 how much of the warp is on right now
@@ -224,10 +250,10 @@ fn stream(q: vec2<f32>, c: vec2<f32>, z: f32) -> f32 {
 // stream function's contours, divergence-free, so it swirls without pinching.
 fn curl(q: vec2<f32>, c: vec2<f32>, z: f32) -> vec2<f32> {
     let e = 0.04;
-    let s0 = stream(q, c, z);
-    let sx = stream(q + vec2<f32>(e, 0.0), c, z);
-    let sy = stream(q + vec2<f32>(0.0, e), c, z);
-    return vec2<f32>(sy - s0, -(sx - s0)) / e;
+    // stream() at q, q + (e, 0), q + (0, e), sharing one cell's hashes
+    let n = noise3_fwd(vec3<f32>(q + c, z), vec3<f32>(q + vec2<f32>(e, 0.0) + c, z),
+                       vec3<f32>(q + vec2<f32>(0.0, e) + c, z));
+    return vec2<f32>(n.z - n.x, -(n.y - n.x)) / e;
 }
 
 // Trip: the whole surface flows and breathes, the way a wall moves on mushrooms or
@@ -258,9 +284,10 @@ fn trip(p: vec2<f32>, pl: Play, amount: f32, scale: f32, fh: f32) -> vec2<f32> {
     // its peaks and in toward its troughs, and the peaks drift.
     let e = 0.04;
     let b = s * 0.7 + vec2<f32>(23.0, 31.0);
-    let b0 = stream(b, c1 * 0.25, 11.0);
-    let swell = vec2<f32>(stream(b + vec2<f32>(e, 0.0), c1 * 0.25, 11.0) - b0,
-                          stream(b + vec2<f32>(0.0, e), c1 * 0.25, 11.0) - b0) / e;
+    let cb = c1 * 0.25;
+    let bn = noise3_fwd(vec3<f32>(b + cb, 11.0), vec3<f32>(b + vec2<f32>(e, 0.0) + cb, 11.0),
+                        vec3<f32>(b + vec2<f32>(0.0, e) + cb, 11.0));
+    let swell = vec2<f32>(bn.y - bn.x, bn.z - bn.x) / e;
     d += swell * 0.25 * sin(pl.phi + 0.8);
 
     // Breathing: the field of view swells and settles around the centre.
@@ -431,10 +458,11 @@ fn warped(uv: vec2<f32>, mask: f32, delay: f32, drive: f32) -> vec4<f32> {
     let fh = size.y;
     let p = (uv - (frame.xy + centre * size)) * vec2<f32>(aspect, 1.0);
 
-    let plain_rest = read_base_smooth(uv, dark);
     let n = vec2<f32>(cos(angle), sin(angle));
     let real_depth = warp == 10 && depth_bound();
-    var depth_lum = luma(plain_rest);
+    // Only Parallax without a depth map reads brightness as depth (every other warp
+    // ignores `lum`).
+    var depth_lum = 0.0;
     if (warp == 10 && !real_depth) {
         // Brightness with the photo's grain gone stands in for depth: per-pixel noise
         // turned into travel would scatter the pixels.
@@ -459,8 +487,11 @@ fn warped(uv: vec2<f32>, mask: f32, delay: f32, drive: f32) -> vec4<f32> {
     // ramp would draw a bevel around the frame. Stay in uniform control flow up to
     // here (no early return): the derivatives need it.
     let spread = (dpdx(raw.x) + dpdy(raw.y)) * state.resolution.y;
+    // Past the derivatives: a pixel off the mask lights nothing, so it reads nothing.
+    if (mask <= 0.0) { return vec4<f32>(0.0); }
     let relief = clamp(1.0 - shade * hold * spread, 0.35, 2.0);
 
+    let plain_rest = read_base_smooth(uv, dark);
     let src = uv + raw * hold / vec2<f32>(aspect, 1.0);
     let rest = amplify_edges(plain_rest, uv, dark, edges);
     var moved = amplify_edges(read_base_smooth(src, dark), src, dark, edges);
@@ -476,17 +507,25 @@ fn warped(uv: vec2<f32>, mask: f32, delay: f32, drive: f32) -> vec4<f32> {
     // Never with the edges, or dividing would cancel them. A floor tied to luma stops
     // a saturated wall blowing up its weak channels (and a void dividing by nothing).
     // A pack without a photo has no wall to divide by: the rest read stands in.
-    var wall = surface_lit(uv, 1.0 / state.resolution.y);
-    if (max(max(wall.r, wall.g), wall.b) <= 0.0) {
-        wall = read_base_smooth(uv, 0.0);
+    // At `compensate` 0 the mixes below return moved and rest as they are, so the wall
+    // isn't read at all.
+    var lit_c = moved;
+    var idle_c = rest;
+    if (compensate > 0.0) {
+        var wall = surface_lit(uv, 1.0 / state.resolution.y);
+        if (max(max(wall.r, wall.g), wall.b) <= 0.0) {
+            wall = read_base_smooth(uv, 0.0);
+        }
+        let floor_c = vec3<f32>(0.015 + 0.25 * luma(wall));
+        let brightness = vec3<f32>(max(max(wall.r, wall.g), wall.b));
+        let divisor = max(mix(wall, brightness, wall_colour), floor_c);
+        let flat_rest = rest / divisor;
+        let flat_moved = moved / divisor;
+        lit_c = mix(moved, flat_moved, compensate);
+        idle_c = mix(rest, flat_rest, compensate);
     }
-    let floor_c = vec3<f32>(0.015 + 0.25 * luma(wall));
-    let brightness = vec3<f32>(max(max(wall.r, wall.g), wall.b));
-    let divisor = max(mix(wall, brightness, wall_colour), floor_c);
-    let flat_rest = rest / divisor;
-    let flat_moved = moved / divisor;
-    let light = grade(mix(moved, flat_moved, compensate), gain) * relief;
-    let idle = grade(mix(rest, flat_rest, compensate), gain);
+    let light = grade(lit_c, gain) * relief;
+    let idle = grade(idle_c, gain);
 
     // `rest_light` 0: only what the warp changed gets light (a still wall stays dark).
     // 1: the whole surface stays lit. Either way rolled off, never clipped, hue kept.

@@ -78,7 +78,7 @@ pub fn install(device: &wgpu::Device) -> Arc<GpuGuard> {
             *guard.lost.lock().unwrap_or_else(|p| p.into_inner()) = Some(text);
             guard.lost_flag.store(true, Ordering::Release);
             DEVICES_LOST.fetch_add(1, Ordering::Relaxed);
-        }));
+        });
     }
     guard
 }

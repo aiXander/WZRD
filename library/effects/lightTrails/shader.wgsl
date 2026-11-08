@@ -44,6 +44,36 @@ fn vnoise(p: vec3<f32>) -> f32 {
     return mix(a, b, u.z);
 }
 
+// `vnoise` at one point from a cell's 8 corner hashes (z = 0 slice in c0, z = 1 in c1,
+// each (000, 100, 010, 110)): the same arithmetic as `vnoise`, for a point in that cell.
+fn vnoise_in(c0: vec4<f32>, c1: vec4<f32>, p: vec3<f32>) -> f32 {
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(mix(c0.x, c0.y, u.x), mix(c0.z, c0.w, u.x), u.y);
+    let b = mix(mix(c1.x, c1.y, u.x), mix(c1.z, c1.w, u.x), u.y);
+    return mix(a, b, u.z);
+}
+
+// The curl's central differences of `vnoise` round q, `d` apart in x and in y: (nx, ny).
+// All four points sit in q's lattice cell unless q is within `d` of a cell wall (about 3 %
+// of pixels at d = 1.5 / 90), so they share its 8 corner hashes: 8 pcg3d instead of 32,
+// the same values. Near a wall: the four reads as they were.
+fn noise_diffs(q: vec3<f32>, d: f32) -> vec2<f32> {
+    let px = q + vec3<f32>(d, 0.0, 0.0);
+    let mx = q - vec3<f32>(d, 0.0, 0.0);
+    let py = q + vec3<f32>(0.0, d, 0.0);
+    let my = q - vec3<f32>(0.0, d, 0.0);
+    let i = floor(q);
+    if (all(floor(px) == i) && all(floor(mx) == i) && all(floor(py) == i) && all(floor(my) == i)) {
+        let c0 = vec4<f32>(hash3(i).x, hash3(i + vec3<f32>(1.0, 0.0, 0.0)).x,
+                           hash3(i + vec3<f32>(0.0, 1.0, 0.0)).x, hash3(i + vec3<f32>(1.0, 1.0, 0.0)).x);
+        let c1 = vec4<f32>(hash3(i + vec3<f32>(0.0, 0.0, 1.0)).x, hash3(i + vec3<f32>(1.0, 0.0, 1.0)).x,
+                           hash3(i + vec3<f32>(0.0, 1.0, 1.0)).x, hash3(i + vec3<f32>(1.0, 1.0, 1.0)).x);
+        return vec2<f32>(vnoise_in(c0, c1, px) - vnoise_in(c0, c1, mx), vnoise_in(c0, c1, py) - vnoise_in(c0, c1, my));
+    }
+    return vec2<f32>(vnoise(px) - vnoise(mx), vnoise(py) - vnoise(my));
+}
+
 // K15: this frame's share of the memory that survives, from `decay` and `state.dt`.
 fn decay_factor(decay: f32) -> f32 {
     let d = clamp(decay, 0.0, 1.0);
@@ -90,8 +120,9 @@ fn update_mapped(uv: vec2<f32>) -> vec4<f32> {
     // gradient of a noise field turned 90°, so it swirls without sinking).
     let e = 1.5;
     let q = vec3<f32>(p / 90.0, t * 0.25);
-    let nx = vnoise(q + vec3<f32>(e / 90.0, 0.0, 0.0)) - vnoise(q - vec3<f32>(e / 90.0, 0.0, 0.0));
-    let ny = vnoise(q + vec3<f32>(0.0, e / 90.0, 0.0)) - vnoise(q - vec3<f32>(0.0, e / 90.0, 0.0));
+    let nd = noise_diffs(q, e / 90.0);
+    let nx = nd.x;
+    let ny = nd.y;
     let swirl = vec2<f32>(ny, -nx) / max(length(vec2<f32>(nx, ny)), 1e-4);
     var vel = vec2<f32>(0.0, -rise) + swirl * curl;
     // The map: one read (Decay) or three (Flow's slope).
@@ -141,8 +172,9 @@ fn update(uv: vec2<f32>) -> vec4<f32> {
     // gradient of a noise field turned 90°, so it swirls without sinking).
     let e = 1.5;
     let q = vec3<f32>(p / 90.0, t * 0.25);
-    let nx = vnoise(q + vec3<f32>(e / 90.0, 0.0, 0.0)) - vnoise(q - vec3<f32>(e / 90.0, 0.0, 0.0));
-    let ny = vnoise(q + vec3<f32>(0.0, e / 90.0, 0.0)) - vnoise(q - vec3<f32>(0.0, e / 90.0, 0.0));
+    let nd = noise_diffs(q, e / 90.0);
+    let nx = nd.x;
+    let ny = nd.y;
     let swirl = vec2<f32>(ny, -nx) / max(length(vec2<f32>(nx, ny)), 1e-4);
     let vel = vec2<f32>(0.0, -rise) + swirl * curl;
     let prev = sample_feedback(uv - vel * state.dt / res).rgb;

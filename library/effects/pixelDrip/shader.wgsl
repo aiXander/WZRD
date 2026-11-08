@@ -13,8 +13,16 @@ fn out(col: vec3<f32>, mask: f32) -> vec4<f32> {
     let c = col * mask;
     return vec4<f32>(c, max(c.r, max(c.g, c.b)));
 }
+// The wall's lines (Canny edges and XDoG line art, each at a 0.002 blur) are static, so
+// they are baked once (shader-memory P1, `fn prepare`) and each drip sample is one
+// bilinear read of the bake instead of two 4-tap blurred map reads. Blurred first and
+// maxed after the read, as before.
+fn prepare(uv: vec2<f32>) -> vec4<f32> {
+    return vec4<f32>(conditioning(MAP_EDGES_CANNY, uv, 0.002).r, conditioning(MAP_LINEART_XDOG, uv, 0.002).r, 0.0, 0.0);
+}
 fn wall_lines(uv: vec2<f32>) -> f32 {
-    return max(conditioning(MAP_EDGES_CANNY, uv, 0.002).r * 2.0, conditioning(MAP_LINEART_XDOG, uv, 0.002).r);
+    let l = sample_prepared(uv, 0.0);
+    return max(l.x * 2.0, l.y);
 }
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {

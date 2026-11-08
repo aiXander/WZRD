@@ -434,6 +434,8 @@ pub struct PassPlan {
     drawn: Vec<bool>,
     /// A drawing pass samples a video clip (as of the last tick).
     draws_clips: bool,
+    /// A drawing pass samples a feed's target (as of the last tick).
+    draws_feeds: bool,
     /// The last tick wrote `uniforms` + uploaded them (`upload` was
     /// set) — so `encode_uploads` may patch a slot's bind flag on top.
     uniforms_fresh: bool,
@@ -686,6 +688,36 @@ impl PassPlan {
     /// drawing pass is rewritten on every uploading tick, so a pass that
     /// was skipped (picked out, faded to 0, leg unrendered) is current the
     /// first frame it draws again.
+    /// A drawing pass samples a feed (as of the last tick). The feed renders
+    /// only on frames its reader renders, so such a leg can't be fed in
+    /// place of a render: [`Self::feed_clips`] doesn't reach a feed's clips.
+    pub fn draws_feeds(&self) -> bool {
+        self.draws_feeds
+    }
+
+    /// A frame this plan sits out but renders again soon (§2.6: a design leg
+    /// paced to its preview's rate): every drawn clip gets this frame's
+    /// playhead — the want at the per-frame stride the decoder prefetches
+    /// along, ready frames that can no longer show handed back — without a
+    /// copy or a composite. So the next render finds its frame decoded and no
+    /// stale frame comes from the sparse cadence. Call after [`Self::tick`],
+    /// then [`Self::after_submit`] after the frame's submit.
+    pub fn feed_clips(&mut self) {
+        for (img, &drawn) in self.images.iter().zip(&self.drawn) {
+            if drawn {
+                img.source().feed(img.playhead(self.clock_sec), img.window);
+            }
+        }
+        for r in &mut self.retiring {
+            r.plan.feed_clips();
+        }
+        for fade in self.fades.iter().flatten().filter(|f| f.drawn) {
+            if let Some(out) = &fade.outgoing {
+                out.source().feed(out.playhead(self.clock_sec), out.window);
+            }
+        }
+    }
+
     pub fn tick(&mut self, gpu: &GpuContext, ctx: &FrameContext, overrides: &ParamOverrides, upload: bool) {
         self.tick_bakes(gpu);
         let prev_clock = std::mem::replace(&mut self.clock_sec, ctx.elapsed_sec as f64);
@@ -770,6 +802,7 @@ impl PassPlan {
         // needs, instead of flashing stale content.
         let mut ready = true;
         let mut draws_clips = false;
+        let mut draws_feeds = false;
         for (img, &drawn) in self.images.iter_mut().zip(&self.drawn) {
             img.step_sec = if img.paused.is_some() { 0.0 } else { (self.clock_sec - prev_clock) * img.rate as f64 };
             let playhead = img.playhead(self.clock_sec);
@@ -781,11 +814,13 @@ impl PassPlan {
             // A reader counts: the feed renders only when it does, and the feed's
             // decoders need a per-frame playhead just the same.
             draws_clips |= drawn && (source.is_clip() || img.feed.is_some());
+            draws_feeds |= drawn && img.feed.is_some();
             drop(source);
             ready &= !drawn || img.current;
         }
         self.clips_ready = ready;
         self.draws_clips = draws_clips;
+        self.draws_feeds = draws_feeds;
         self.uniforms_fresh = upload;
         if !self.fades.is_empty() || !self.retiring.is_empty() {
             self.advance_clip_fades(gpu);
@@ -801,6 +836,7 @@ impl PassPlan {
             r.plan.leaving = Some((r.mix, r.mode));
             r.plan.tick(gpu, ctx, r.overrides.as_deref().unwrap_or(overrides), upload);
             self.draws_clips |= r.plan.draws_clips();
+            self.draws_feeds |= r.plan.draws_feeds;
         }
 
         for f in &self.clip_follows {
