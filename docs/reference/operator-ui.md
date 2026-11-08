@@ -119,7 +119,7 @@ TAP, `1` = bar line here), the **jobs pill** (running/queued renders per
 TextureFlow backend + a thin aggregate progress bar · $ today; its popover
 holds the render queue, `JobsPill.tsx`; **Studio only**: nothing about renders in flight shows in Show) and **hub lamp** (`HubLamp.tsx`) — both "Studio + the hub"
 below — health (Audio / FPS / Engine — a restart button while the engine
-is down; next to FPS the **load meter** `LoadMeter` — a bar filled with `perf.load.ratio` (share of the 16.7 ms budget the busier of GPU/CPU spends, ~2 s window), a tick at `peak`, the gradient pinned to the track so the tip goes amber → red; tooltip names GPU/CPU ms and the heaviest GPU passes. It holds `perf` demand for good (2 Hz, a few KB); the **Audio** cell, `AudioLamp.tsx` + `src-tauri/src/audio.rs`, starts the audio server on click, see below). **Things that come and go** (ADOPT for agent edits, "Error — kept last good" after a failed hot reload, the layout-unlocked chip) sit at the left end of the right-aligned cluster, so they never push the tempo or health around. It clips from its left edge below ~1200 px so ⚙ and `?` never fall off — help
+is down; next to FPS the **load meter** `LoadMeter` — a bar filled with `perf.load.ratio` (share of the 16.7 ms budget the busier of GPU/CPU spends, ~2 s window), a tick at `peak`, the gradient pinned to the track so the tip goes amber → red (both move by `transform` only, a counter-translated gradient inside a sliding pill: the 500 ms easing reruns at 2 Hz, so `width`/`left` would lay out every frame); tooltip names GPU/CPU ms and the heaviest GPU passes. It holds `perf` demand for good (2 Hz, a few KB); the **Audio** cell, `AudioLamp.tsx` + `src-tauri/src/audio.rs`, starts the audio server on click, see below). **Things that come and go** (ADOPT for agent edits, "Error — kept last good" after a failed hot reload, the layout-unlocked chip) sit at the left end of the right-aligned cluster, so they never push the tempo or health around. It clips from its left edge below ~1200 px so ⚙ and `?` never fall off — help
 overlay (`?`), toasts. While the engine is down a red banner under the bar
 (`EngineDownBanner`) shows the reason and one "Restart engine" button.
 
@@ -265,7 +265,12 @@ scene — the crash recovery.
 The UI refreshes at 30 Hz: native preview and telemetry batches
 (`UI_REFRESH_HZ` in `engine.rs`);
 CSS animations stay at display rate. Why and what it saves:
-[render-engine.md](render-engine.md) §2.5.
+[render-engine.md](render-engine.md) §2.5. **`WZRD_UI_HZ=<hz>`** (read at
+engine boot; `0` = every projector frame) overrides the native preview's cap
+only, for the on-screen 30-vs-60 A/B: at 30 a 24 fps clip shows
+67/33/33/33 ms on the monitor while the wall's 3:2 stays even. Telemetry
+stays at 30. A clip leg renders every frame anyway (`plan.draws_clips()`), so
+the cap saves a render only on a clip-less design leg.
 
 ## Projector output — the OUTPUT pill (2026-10-15)
 
@@ -293,7 +298,10 @@ engine restart.
   while live). **Flips + fit + edge fade** live in the project's `alignment.json`
   (render-engine.md §2.8 — they describe the install) and are written via
   `state/alignment.ts::setOutputTransform`, not by `output.rs`.
-- A watcher thread re-lists displays every 2 s; a vanished target display
+- A watcher thread checks displays every 2 s, off the main thread: on macOS
+  it compares a CoreGraphics key (ids, bounds, current mode's pixel size;
+  `mac::display_key`) and asks the main thread for the full list (names,
+  native modes) only when that key moved. A vanished target display
   turns the output **off** (never onto the operator's screen) and the pill
   goes red with `lost`. A display not in its native mode (CoreGraphics
   `kDisplayModeNativeFlag`) gets an amber dot and a "set it to native"
@@ -368,7 +376,12 @@ another show's folder plays without a copy. One deck is shown at a time;
   the wall at once, on a cue the wall follows at TAKE. **This
   lives in `decks.ts::editDecks` (`followRefiled`, a before/after diff of the deck on
   show), not in the drag**, so every edit that changes a slot's row gets it, a Finder
-  re-drop included. ✕ on hover removes it (the file
+  re-drop included. **An edit re-renders only what it changed:** ops edit a
+  scratch copy, then `state/reshare.ts` swaps every deep-equal part back for the
+  old object (also on a re-read after another seat's write), `missing` keeps its
+  Set while its contents hold, and `ClipGrid` reuses a row object whose fields
+  held, so the `LayerRow` / `SlotTile` memos hold for untouched rows and tiles
+  (a generator's dials mirrored back, `markSeen`, tidy). ✕ on hover removes it (the file
   stays) and stops it in the draft if it was playing there (`removeSlot` → `stopSlot`, draft
   only whatever the aim).
 - **Selection + clipboard, Finder-style** (`decks.ts`, "selection + clipboard"):
@@ -982,6 +995,12 @@ warns when a lock-in would ignore tweaks not run yet.
   `nativeUnderlay()`. The JPEG `preview` channel is demand-gated like
   every streaming channel (next bullet); never hold it by default — that
   kept the JPEG readback and the design leg running in every room.
+- **The webview measures its own frames** (`api/frameMonitor.ts`, started
+  from `main.tsx`, invisible, every build): rAF intervals in a fixed typed
+  ring plus main-thread stalls (50 ms timer drift), sent once a second as
+  `perf.ui_report` and read back as `perf.snapshot`'s `ui.webview`
+  ([render-engine.md](render-engine.md) §2.9 "Frame-watch"). Paused while
+  the document is hidden. Not an operator action, so not in `actions.ts`.
 - **Telemetry is demand-driven and batched** (`api/telemetryDemand.ts`,
   shell `engine.rs::ChannelDemand` + `telemetry_loop`). Sticky channels
   (`deck`, `masters`, `fps`, `hot_reload`, `changes`, `alignment`, …) and
@@ -1037,6 +1056,19 @@ applies) on a helper thread; only the methods in `engine.rs::INLINE_METHODS`
 engine method is timed out by default; add it there only if `rpc::dispatch`
 answers it without a reply channel.
 
+**No queued engine command runs on the main thread** (2026-11-08). The four
+that did, and stalled the laptop UI a frame or more each (`preview_set_source`
+on every aim flip, `live_set_param` every 25 ms of a wall-modulation drag,
+`transport_set`, `preview_file`), are `command(async)`. Their order, which the
+main thread used to give for free, is `api/ipc.ts::serial`'s job: one call in
+flight per lane (`live_set_param` per layer + param, one `transport` lane, one
+each for the preview source and the Studio file), the rest sent in order, and a
+waiting call with the same merge tag replaced by the newer one (both callers get
+its answer; a tempo resync never merges into bpm moves). The helper threads are
+capped at 32 (`MAX_RPC_HELPERS`; past it a call fails "engine busy" instead of
+stranding another thread on a wedged render thread), and a queued call that does
+wait more than 2 ms from the main thread logs a warning naming it.
+
 ## Browser bridge (dev harness)
 
 The same Vite build runs in a plain browser: `src/api/transport.ts` picks
@@ -1084,6 +1116,23 @@ operator's draft, `setState` a fixture `sceneJson` in a browser seat: it has its
 and nothing reaches the engine until a commit. The engine's `preview.snapshot` RPC returns exactly
 what the native slot shows; `screencapture -l <windowid>` grabs the real
 window (underlay included) even when it is covered.
+
+## Show build: `pnpm show`
+
+**Shows run a release build**, never `pnpm tauri dev` (the gig of 2026-11-07 ran
+dev: debug assertions everywhere, render-core at opt 1, React's dev build under
+StrictMode rendering twice, and a relaunch or reload on any agent's edit).
+`cd wzrd-app && pnpm show [--scene …]` runs `tauri build --no-bundle` (opt 3,
+`dist/` embedded) and execs `src-tauri/target/release/wzrd-app` with the args;
+env vars (`WZRD_OUTPUT`, `WZRD_UI_HZ`…) work as in dev. Build from a tree with no
+in-flight TS error (`tsc -b` runs first). What differs from dev: no devport
+(:9124, so no browser bridge / `gig_sim.py`); the hub repo, projects root and
+shipped effects still resolve through `CARGO_MANIFEST_DIR` (this checkout), and
+`uv` / `cargo` are absolute paths, so a Finder launch works too. A debug build
+logs a WARN at each engine boot, and `engine_status.build` says `debug` |
+`release`. Dev keeps debug assertions except in `objc2` (a signature check on
+every `msg_send`, hundreds per frame through wgpu's Metal backend) and
+`wgpu-core` (a lock trace per snatch lock): `Cargo.toml` profile overrides.
 
 ## Traps
 

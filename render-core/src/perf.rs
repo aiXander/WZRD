@@ -413,7 +413,16 @@ pub struct Shared {
     /// Latest 2 Hz aggregate — written by the render thread at emit time
     /// (the same cadence it already takes the bus lock at).
     snapshot: Mutex<Option<Value>>,
+    /// Latest `perf.ui_report` webview report + when it landed.
+    ui_webview: Mutex<Option<(Instant, Value)>>,
 }
+
+/// A webview report older than this reads as `ui.webview: null`.
+const UI_REPORT_STALE: Duration = Duration::from_secs(3);
+/// `perf.ui_report` rejects a `webview` object over this many keys / bytes:
+/// it is a 1 Hz stats row, not a payload.
+const UI_REPORT_MAX_KEYS: usize = 32;
+const UI_REPORT_MAX_BYTES: usize = 4096;
 
 impl Shared {
     pub fn new(enabled: bool) -> Arc<Self> {
@@ -422,7 +431,45 @@ impl Shared {
             knob_pending_us: AtomicU64::new(0),
             trigger_us: AtomicU32::new((2.0 * 1_000_000.0 / BUDGET_HZ) as u32),
             snapshot: Mutex::new(None),
+            ui_webview: Mutex::new(None),
         })
+    }
+
+    /// `perf.ui_report {webview: {...}}` — the webview's own frame stats
+    /// (`frameMonitor.ts`), echoed into `perf.snapshot` as `ui.webview`.
+    /// Shape-checked loosely (an object of bounded size); fields are not
+    /// interpreted.
+    pub fn ui_report(&self, params: &Value) -> Result<Value, String> {
+        let Some(webview) = params.get("webview").and_then(Value::as_object) else {
+            return Err("perf.ui_report: expected {webview: {...}}".into());
+        };
+        if webview.len() > UI_REPORT_MAX_KEYS || json_len(&params["webview"]) > UI_REPORT_MAX_BYTES {
+            return Err(format!(
+                "perf.ui_report: webview report too large (max {UI_REPORT_MAX_KEYS} keys, {UI_REPORT_MAX_BYTES} bytes)"
+            ));
+        }
+        if let Ok(mut slot) = self.ui_webview.lock() {
+            *slot = Some((Instant::now(), Value::Object(webview.clone())));
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    /// `{webview}` — the latest report with its age, `null` when none
+    /// landed in the last [`UI_REPORT_STALE`].
+    fn ui_json(&self, now: Instant) -> Value {
+        let webview = self
+            .ui_webview
+            .lock()
+            .ok()
+            .and_then(|s| s.clone())
+            .and_then(|(at, mut v)| {
+                let age = now.saturating_duration_since(at);
+                (age <= UI_REPORT_STALE).then(|| {
+                    v["age_ms"] = json!(age.as_millis() as u64);
+                    v
+                })
+            });
+        json!({ "webview": webview })
     }
 
     pub fn enabled(&self) -> bool {
@@ -460,11 +507,14 @@ impl Shared {
         if !self.enabled {
             return Err("perf monitor is off (engine started with --perf off)".into());
         }
-        self.snapshot
+        let mut snap = self
+            .snapshot
             .lock()
             .ok()
             .and_then(|s| s.clone())
-            .ok_or_else(|| "no perf aggregate yet — the first one lands ~0.5 s after the first frame".into())
+            .ok_or_else(|| "no perf aggregate yet — the first one lands ~0.5 s after the first frame".to_string())?;
+        snap["ui"] = self.ui_json(Instant::now());
+        Ok(snap)
     }
 }
 
@@ -523,6 +573,94 @@ struct SpikeCapture {
 /// Small fixed sample ring for latency metrics.
 type Samples = Ring<u32, 128>;
 
+/// Native-preview presents held for `perf.preview` — ~5 s at the app's
+/// 30 Hz gate (`UI_REFRESH_HZ`), the same span as the frame ring.
+pub const PREVIEW_RING: usize = 150;
+/// `perf.preview` reads `null` once the newest present is older than this
+/// (slot hidden, window occluded, headless).
+const PREVIEW_STALE: Duration = Duration::from_secs(1);
+/// A preview interval over this is a visible hitch whatever the target.
+const PREVIEW_GAP_US: u32 = 100_000;
+
+/// Present rate + regularity of the native preview (frame-watch). The
+/// surface path only: the bench's offscreen preview never presents. Reset
+/// on visibility changes, so a hidden stretch is never one long interval.
+struct PreviewStats {
+    /// The host's gate (`set_preview_max_hz`); 0 = every render frame.
+    hz_target: u32,
+    last: Option<Instant>,
+    intervals: Ring<u32, PREVIEW_RING>,
+    presents_total: u64,
+    late_total: u64,
+    gaps_total: u64,
+}
+
+impl PreviewStats {
+    fn new() -> Self {
+        Self {
+            hz_target: 0,
+            last: None,
+            intervals: Ring::new(),
+            presents_total: 0,
+            late_total: 0,
+            gaps_total: 0,
+        }
+    }
+
+    /// The interval the gate aims at; ungated presents ride the 60 Hz budget.
+    fn target_us(&self) -> u32 {
+        if self.hz_target > 0 {
+            1_000_000 / self.hz_target
+        } else {
+            (1_000_000.0 / BUDGET_HZ) as u32
+        }
+    }
+
+    fn is_late(&self, interval_us: u32) -> bool {
+        interval_us > self.target_us() * 3 / 2
+    }
+
+    fn note(&mut self, now: Instant) {
+        self.presents_total += 1;
+        if let Some(prev) = self.last.replace(now) {
+            let interval = us(now.saturating_duration_since(prev));
+            self.intervals.push(interval);
+            if self.is_late(interval) {
+                self.late_total += 1;
+            }
+            if interval > PREVIEW_GAP_US {
+                self.gaps_total += 1;
+            }
+        }
+    }
+
+    /// `null` while the preview isn't presenting.
+    fn json(&self, scratch: &mut Vec<u32>, now: Instant) -> Value {
+        let fresh = self.last.is_some_and(|t| now.saturating_duration_since(t) <= PREVIEW_STALE);
+        if !fresh {
+            return Value::Null;
+        }
+        scratch.clear();
+        scratch.extend(self.intervals.iter().copied());
+        let n = scratch.len();
+        let sum_us: u64 = scratch.iter().map(|&v| v as u64).sum();
+        let late = scratch.iter().filter(|&&v| self.is_late(v)).count();
+        let gaps = scratch.iter().filter(|&&v| v > PREVIEW_GAP_US).count();
+        let hz = (sum_us > 0).then(|| ((n as f64 * 1e6 / sum_us as f64) * 10.0).round() / 10.0);
+        json!({
+            "hz_target": (self.hz_target > 0).then_some(self.hz_target),
+            "hz": hz,
+            "presents": n,
+            "interval": Pct::of(scratch).json(),
+            "late": late,
+            "gaps_100ms": gaps,
+            "presents_total": self.presents_total,
+            "late_total": self.late_total,
+            "gaps_100ms_total": self.gaps_total,
+        })
+    }
+}
+
 pub struct Perf {
     on: bool,
     shared: Arc<Shared>,
@@ -540,6 +678,7 @@ pub struct Perf {
     knob_submit: Samples,
     rpc_queue: Samples,
     osc_age: Samples,
+    preview: PreviewStats,
 
     pending_spike: Option<PendingSpike>,
     ready_spike: Option<Box<SpikeCapture>>,
@@ -598,6 +737,7 @@ impl Perf {
             knob_submit: Ring::new(),
             rpc_queue: Ring::new(),
             osc_age: Ring::new(),
+            preview: PreviewStats::new(),
             pending_spike: None,
             ready_spike: None,
             last_spike_at: None,
@@ -705,6 +845,25 @@ impl Perf {
 
     pub fn note_probe_step(&mut self) {
         self.cur.events.probe_steps = self.cur.events.probe_steps.saturating_add(1);
+    }
+
+    /// The native preview's gate (`Core::set_preview_max_hz`; 0 = ungated).
+    pub fn set_preview_hz(&mut self, hz: u32) {
+        self.preview.hz_target = hz;
+    }
+
+    /// A native-preview frame was presented to its surface (one clock read
+    /// + one ring write).
+    pub fn note_preview_present(&mut self) {
+        if self.on {
+            self.preview.note(Instant::now());
+        }
+    }
+
+    /// The preview stopped or (re)started presenting (visibility, a new
+    /// surface): the next present starts a fresh interval.
+    pub fn preview_reset(&mut self) {
+        self.preview.last = None;
     }
 
     /// Before the legs tick: pick up the oldest knob write this tick reads,
@@ -1185,6 +1344,7 @@ impl Perf {
                 "monitor": monitor.json(),
             },
             "dropped": { "window": dropped_window, "total": self.dropped_total },
+            "preview": self.preview.json(&mut self.scratch, Instant::now()),
             "gpu": gpu,
             "threads": thread_rows(),
             "clips": clips,
@@ -1822,6 +1982,64 @@ mod tests {
         let agg = p.aggregate(None);
         assert_eq!(agg["dropped"]["window"], 1);
         assert_eq!(agg["frames"], 4);
+        // No preview surface presented: the block is null, not zeros.
+        assert!(agg["preview"].is_null());
+    }
+
+    #[test]
+    fn preview_intervals_judge_late_against_the_gate_and_count_gaps() {
+        let mut s = PreviewStats::new();
+        s.hz_target = 30; // target 33.3 ms → late > 50 ms
+        let t0 = Instant::now();
+        let ms = |m: u64| t0 + Duration::from_millis(m);
+        for t in [0, 33, 67, 116, 165, 315] {
+            // 33, 34, 49, 49 (under 1.5× — on time), 150 (late + gap)
+            s.note(ms(t));
+        }
+        assert_eq!((s.presents_total, s.late_total, s.gaps_total), (6, 1, 1));
+        let mut scratch = Vec::new();
+        let j = s.json(&mut scratch, ms(315));
+        assert_eq!(j["presents"], 5);
+        assert_eq!(j["late"], 1);
+        assert_eq!(j["gaps_100ms"], 1);
+        assert_eq!(j["interval"]["max"], 150.0);
+        assert_eq!(j["interval"]["p50"], 49.0);
+        assert_eq!(j["hz_target"], 30);
+        assert_eq!(j["hz"], 15.9); // 5 intervals over 315 ms
+        // Stale (nothing presented for > 1 s) → null.
+        assert!(s.json(&mut scratch, ms(315 + 1_001)).is_null());
+        // A reset (slot hidden) never turns the pause into an interval.
+        s.last = None;
+        s.note(ms(5_000));
+        s.note(ms(5_033));
+        assert_eq!((s.presents_total, s.late_total, s.gaps_total), (8, 1, 1));
+        assert_eq!(s.intervals.back(0), Some(&33_000));
+        // Ungated: judged against the 60 Hz budget.
+        s.hz_target = 0;
+        assert!(s.is_late(26_000) && !s.is_late(24_000));
+        assert!(s.json(&mut scratch, ms(5_033))["hz_target"].is_null());
+    }
+
+    #[test]
+    fn ui_report_checks_shape_and_goes_stale() {
+        let shared = Shared::new(true);
+        assert!(shared.ui_report(&json!({})).is_err());
+        assert!(shared.ui_report(&json!({ "webview": 3 })).is_err());
+        assert!(shared.ui_report(&json!(null)).is_err());
+        let huge: Map<String, Value> = (0..40).map(|i| (format!("k{i}"), json!(i))).collect();
+        assert!(shared.ui_report(&json!({ "webview": huge })).is_err());
+        assert!(shared.ui_json(Instant::now())["webview"].is_null());
+
+        shared.ui_report(&json!({ "webview": { "fps": 59.8 } })).unwrap();
+        let fresh = shared.ui_json(Instant::now());
+        assert_eq!(fresh["webview"]["fps"], 59.8);
+        assert!(fresh["webview"]["age_ms"].is_u64());
+        let later = Instant::now() + UI_REPORT_STALE + Duration::from_millis(10);
+        assert!(shared.ui_json(later)["webview"].is_null());
+
+        // perf.snapshot carries it once an aggregate exists.
+        *shared.snapshot.lock().unwrap() = Some(json!({ "frames": 1 }));
+        assert_eq!(shared.snapshot().unwrap()["ui"]["webview"]["fps"], 59.8);
     }
 
     #[test]

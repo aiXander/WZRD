@@ -57,6 +57,8 @@ type EngineStatus = {
   running: boolean;
   ws_addr: string | null;
   last_error: string | null;
+  /** The shell's build: `debug` (`pnpm tauri dev`) or `release` (`pnpm show`). Absent on the browser seat. */
+  build?: 'debug' | 'release';
 };
 
 /** §5.6 — one probed pipeline's verdict. */
@@ -111,6 +113,20 @@ export type PerfPayload = {
   cpu: Record<string, PerfPct>;
   frame: { interval: PerfPct; work: PerfPct; unaccounted: PerfPct; monitor: PerfPct };
   dropped: { window: number; total: number };
+  /** Frame-watch: native-preview present rate/regularity over the last
+   *  ≤ 150 presents (`late` = interval > 1.5× the gate's target); null
+   *  while the preview isn't presenting. */
+  preview?: {
+    hz_target: number | null;
+    hz: number | null;
+    presents: number;
+    interval: PerfPct;
+    late: number;
+    gaps_100ms: number;
+    presents_total: number;
+    late_total: number;
+    gaps_100ms_total: number;
+  } | null;
   /** PM2 GPU timestamps; null when off (`--gpu-timing 0` / `WZRD_GPU_TIMING=0`)
    *  or the adapter lacks timestamp queries. Sampled 1 frame in `every`. */
   gpu: PerfGpu | null;
@@ -269,6 +285,52 @@ export type ChangeEntry = {
   summary: string;
 };
 
+// ---------- one in flight per key ----------
+
+type Pending = { args: Record<string, unknown>; merge: string | null; waiters: { ok: (v: any) => void; bad: (e: unknown) => void }[] };
+const lanes = new Map<string, Pending[]>();
+
+/**
+ * `invoke`, at most one call in flight per `key`, the rest sent in call order.
+ * The shell runs these commands on worker threads (`command(async)`, off the
+ * main thread), where two concurrent calls could land in either order; this
+ * lane is what keeps a drag's writes in the order the webview made them.
+ *
+ * `merge`: a waiting call with the same tag is replaced by the newer one (newest
+ * value wins; both callers get the newer call's answer). `null` never merges, so
+ * a different kind of write on the same lane (a tempo resync between bpm moves)
+ * keeps its place.
+ */
+function serial<T>(key: string, cmd: string, args: Record<string, unknown>, merge: string | null = 'value'): Promise<T> {
+  return new Promise<T>((ok, bad) => {
+    const lane = lanes.get(key);
+    if (lane) {
+      const last = lane.at(-1);
+      // lane[0] is in flight; only a waiting call merges.
+      if (merge != null && lane.length > 1 && last && last.merge === merge) {
+        last.args = args;
+        last.waiters.push({ ok, bad });
+      } else lane.push({ args, merge, waiters: [{ ok, bad }] });
+      return;
+    }
+    const queue: Pending[] = [{ args, merge, waiters: [{ ok, bad }] }];
+    lanes.set(key, queue);
+    void (async () => {
+      while (queue.length) {
+        const job = queue[0];
+        try {
+          const v = await invoke<T>(cmd, job.args);
+          job.waiters.forEach((w) => w.ok(v));
+        } catch (e) {
+          job.waiters.forEach((w) => w.bad(e));
+        }
+        queue.shift();
+      }
+      lanes.delete(key);
+    })();
+  });
+}
+
 // ---------- commands ----------
 
 export const engineStatus = () => invoke<EngineStatus>('engine_status');
@@ -287,15 +349,18 @@ export const sceneGetState = (leg?: 'live' | 'design') =>
 /**
  * Live tempo + downbeat. Tempo changes keep the beat grid continuous;
  * `resync` puts a bar line at "now"; `sync` snaps design's clock onto live's.
- * Omit `leg` to move both legs together.
+ * Omit `leg` to move both legs together. One lane: tempo moves collapse into
+ * the newest, a resync / sync keeps its place between them.
  */
-export const transportSet = (opts: { bpm?: number; resync?: boolean; sync?: boolean; leg?: LegName }) =>
-  invoke<unknown>('transport_set', {
-    bpm: opts.bpm ?? null,
-    resync: opts.resync ?? false,
-    sync: opts.sync ?? false,
-    leg: opts.leg ?? null,
-  });
+export const transportSet = (opts: { bpm?: number; resync?: boolean; sync?: boolean; leg?: LegName }) => {
+  const tempoOnly = opts.bpm != null && !opts.resync && !opts.sync;
+  return serial<unknown>(
+    'transport',
+    'transport_set',
+    { bpm: opts.bpm ?? null, resync: opts.resync ?? false, sync: opts.sync ?? false, leg: opts.leg ?? null },
+    tempoOnly ? `bpm:${opts.leg ?? 'both'}` : null
+  );
+};
 /** Where one layer's clip is on a leg (`clip.transport`). Times in clip seconds; `in`/`out` are trim fractions. */
 export type ClipTransportState = {
   position_s: number;
@@ -338,7 +403,7 @@ export const promote = (fadeMs: number, quantize: 'bar' | 'now') =>
 export const pull = () => invoke<{ ok: boolean }>('pull');
 /** §5.6 — which composite the native preview samples (LIVE ⇄ DESIGN). */
 export const previewSetSource = (source: 'live' | 'design') =>
-  invoke<{ ok: boolean; source: string }>('preview_set_source', { source });
+  serial<{ ok: boolean; source: string }>('preview_source', 'preview_set_source', { source });
 /** §5.6 cost thresholds A < B < limit (ms of predicted full-res p95). */
 export const probeGetThresholds = () =>
   invoke<ProbeThresholds>('probe_get_thresholds');
@@ -374,6 +439,20 @@ export const sceneLoad = (jsonText: string) =>
   invoke<unknown>('scene_load', { jsonText });
 export const wgslValidate = (source: string) =>
   invoke<WgslValidateResult>('wgsl_validate', { source });
+
+/** Frame-watch: the webview's 1 Hz frame stats (`frameMonitor.ts`). */
+export type UiWebviewReport = {
+  fps: number;
+  interval: PerfPct;
+  over_25ms: number;
+  over_50ms: number;
+  over_100ms: number;
+  stall_max_ms: number;
+  stalls_over_50ms: number;
+  visible: DocumentVisibilityState;
+};
+export const perfUiReport = (webview: UiWebviewReport) =>
+  invoke<{ ok: boolean }>('perf_ui_report', { webview });
 /** §5.6 — which leg a control write targets (the deck toggle's position). */
 export type LegName = 'live' | 'design';
 
@@ -398,9 +477,10 @@ export const paramOverride = (
  *  in any sidecar: it ends with the piece. */
 export const feedParamSet = (feed: string, layer: string, param: string, value: number | null) =>
   invoke<unknown>('param_override', { layer, param, value, leg: null, feed });
-/** Route or re-route one scalar on the wall (number or driver object), no rebuild. */
+/** Route or re-route one scalar on the wall (number or driver object), no rebuild.
+ *  One lane per layer + param: a drag's queued moves collapse into the newest. */
 export const liveSetParam = (layer: string, param: string, value: unknown) =>
-  invoke<unknown>('live_set_param', { layer, param, value });
+  serial<unknown>(`live_set_param\0${layer}\0${param}`, 'live_set_param', { layer, param, value });
 /** The Live room's scene edit, straight onto the wall (no TAKE). Rejects with
  *  `needs_probe: …` when the scene needs a shader the draft hasn't tested. */
 export const liveLoad = (json: string) => invoke<unknown>('live_load', { json });
@@ -489,8 +569,9 @@ type PreviewFileInfo = {
   duration_s?: number;
 };
 /** Open one clip / still for the `studio` slot (`null` closes it and
- *  ends its decode thread). Engine `preview.file`. */
-export const previewFile = (path: string | null) => invoke<PreviewFileInfo>('preview_file', { path });
+ *  ends its decode thread). Engine `preview.file`. Every call replaces the
+ *  last (an open drops the previous stream), so waiting ones collapse into the newest. */
+export const previewFile = (path: string | null) => serial<PreviewFileInfo>('preview_file', 'preview_file', { path });
 /** `underlay`: the preview sits under a transparent page, HTML draws over it.
  *  `window`: `WZRD_PREVIEW=window`, the old child window above the page. */
 export const previewModeGet = () => invoke<'underlay' | 'window'>('preview_mode');

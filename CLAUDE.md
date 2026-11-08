@@ -160,6 +160,7 @@ WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json pnpm tauri dev
 #   WZRD_SCENE optional (else the most recent project). Same UI in a browser at localhost:1420 for scripted tests.
 #   Output window starts OFF: WZRD_OUTPUT=window | display:<idx> turns it on at boot (AFK/fps runs need it).
 #   The audio server starts at boot, no page (WZRD_AUDIO=0 opts out); the TopBar Audio lamp opens its page. WZRD_PREVIEW=window: old preview fallback.
+pnpm show                                 # a show/gig: release build (no bundle), then runs it; args + env pass through. Never play a show on tauri dev.
 
 # Audio feature server (separate repo, OSC → :9000)
 cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server --open
