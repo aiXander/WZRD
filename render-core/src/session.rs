@@ -50,7 +50,10 @@ pub struct SessionFile {
     pub overrides: BTreeMap<String, BTreeMap<String, f32>>,
     /// §5.6 cost thresholds A < B < limit (ms). Venue state — they describe
     /// *this GPU + projector*, not a scene — so they live here. A new key on
-    /// purpose: `probeThresholds` held the old 8/14 gate in every show's file.
+    /// purpose, twice: `probeThresholds` held the old 8/14 gate in every show's
+    /// file, `costThresholds` the 3/8/33.3 wall-clock bands (2026-11-08 the probe
+    /// moved to GPU time, ~3× lower).
+    #[serde(rename = "gpuCostThresholds")]
     pub cost_thresholds: Option<crate::probe::ProbeThresholdsSnapshot>,
 }
 

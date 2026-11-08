@@ -883,6 +883,23 @@ impl Perf {
         Some(ticks_us(f.total, g.period_ns as f64) as f32 / 1000.0)
     }
 
+    /// The latest timed frame's GPU time without the probe's, ms: what the
+    /// probe's slack check (`Core::probe_has_slack`) weighs a probe frame against.
+    pub fn gpu_without_probe_latest_ms(&self) -> Option<f32> {
+        let g = self.gpu.as_ref()?;
+        let f = g.recent(1).next()?;
+        let ticks = f.total.saturating_sub(f.ticks[GpuPass::Probe as usize]);
+        Some(ticks_us(ticks, g.period_ns as f64) as f32 / 1000.0)
+    }
+
+    /// The newest frame's render-thread work without its probe step, ms (`None`
+    /// with the monitor off or before the first frame).
+    pub fn last_work_without_probe_ms(&self) -> Option<f32> {
+        let r = self.frames.back(0)?;
+        let us = r.work_us().saturating_sub(r.stages_us[Stage::InboundProbe as usize]);
+        Some(us as f32 / 1000.0)
+    }
+
     /// The `perf.gpu` object, or `null`.
     fn gpu_json(&mut self) -> (Value, Option<Pct>) {
         let Some(g) = self.gpu.as_ref() else {

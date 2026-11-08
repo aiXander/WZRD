@@ -76,7 +76,8 @@ impl LayerBake {
     }
 }
 
-/// A memory's front texture, read back (blocking): `(width, height, texels)`.
+/// A memory's front texture, read back (blocking, at most [`READBACK_TIMEOUT`]; no
+/// texels past it): `(width, height, texels)`.
 fn read_memory(gpu: &GpuContext, mem: &Memory) -> (u32, u32, Vec<[f32; 4]>) {
     let (w, h) = mem.size();
     let row = (w as usize * 8).div_ceil(256) * 256;
@@ -97,8 +98,14 @@ fn read_memory(gpu: &GpuContext, mem: &Memory) -> (u32, u32, Vec<[f32; 4]>) {
     );
     gpu.queue.submit([encoder.finish()]);
     let slice = buffer.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |_| {});
-    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    let mapped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&mapped);
+    slice.map_async(wgpu::MapMode::Read, move |r| flag.store(r.is_ok(), std::sync::atomic::Ordering::Release));
+    let waited = gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(READBACK_TIMEOUT) });
+    if !waited.is_ok_and(|s| s.wait_finished()) || !mapped.load(std::sync::atomic::Ordering::Acquire) {
+        log::warn!("memory readback: the GPU didn't finish within {} ms — no texels", READBACK_TIMEOUT.as_millis());
+        return (w, h, Vec::new());
+    }
     let bytes = slice.get_mapped_range().expect("buffer is mapped").to_vec();
     buffer.unmap();
     let mut texels = Vec::with_capacity((w * h) as usize);
@@ -109,6 +116,11 @@ fn read_memory(gpu: &GpuContext, mem: &Memory) -> (u32, u32, Vec<[f32; 4]>) {
     }
     (w, h, texels)
 }
+
+/// The longest [`read_memory`] waits on the GPU (robustness audit #4: no wait without a
+/// limit). Longer than the probe's cap: it reads after a whole offscreen render, never
+/// on the live loop.
+const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// K8: the most transport time one frame's memory update may step (a hitch, a seek).
 pub(super) const MAX_MEMORY_DT: f64 = 1.0 / 15.0;
