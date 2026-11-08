@@ -335,6 +335,8 @@ function Tempo() {
   );
 }
 
+const METER_PX = 40; // the load meter track's w-[40px]
+
 /** How hard the frame works to hold 60 fps: a bar that fills with the share
  *  of the 16.7 ms budget the busier of GPU / CPU spends (`perf.load`, ~2 s
  *  window), tick = near-worst frame. The gradient is pinned to the track, so
@@ -344,7 +346,10 @@ function LoadMeter() {
   const perf = useStore((s) => s.perf);
   const load = perf?.load ?? null;
   if (!perf || !load) return null;
-  const pct = (v: number) => `${Math.min(100, Math.max(0, v * 100)).toFixed(1)}%`;
+  // Moved by transform only: the 500 ms easing reruns at 2 Hz, so animating
+  // width/left would lay out every display frame. `at(v)` = v of the track, px.
+  const at = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * METER_PX * 100) / 100;
+  const gap = METER_PX - at(load.ratio);
   const over = load.ratio >= 1;
   const word =
     load.ratio < 0.6 ? 'easy' : load.ratio < 0.85 ? 'working' : over ? 'over budget — frames drop' : 'tight';
@@ -367,18 +372,24 @@ function LoadMeter() {
           'relative w-[40px] h-[6px] rounded-full bg-panel2 overflow-hidden ' + (over ? 'ring-1 ring-bad' : '')
         }
       >
+        {/* The fill: a track-wide pill slid left so its rounded tip sits at the
+            ratio (the track clips the rest); inside it the gradient slides back
+            by the same amount on the same easing, so it stays pinned to the track. */}
         <span
-          className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-500 ease-out"
-          style={{
-            width: pct(load.ratio),
-            // 40px track: the gradient spans the track, not the fill.
-            backgroundImage: 'linear-gradient(90deg, rgb(var(--ok)) 0, rgb(var(--ok)) 45%, rgb(var(--amber)) 72%, rgb(var(--bad)) 95%)',
-            backgroundSize: '40px 100%',
-          }}
-        />
+          className="absolute inset-0 rounded-full overflow-hidden transition-transform duration-500 ease-out"
+          style={{ transform: `translateX(${-gap}px)` }}
+        >
+          <span
+            className="absolute inset-0 transition-transform duration-500 ease-out"
+            style={{
+              transform: `translateX(${gap}px)`,
+              backgroundImage: 'linear-gradient(90deg, rgb(var(--ok)) 0, rgb(var(--ok)) 45%, rgb(var(--amber)) 72%, rgb(var(--bad)) 95%)',
+            }}
+          />
+        </span>
         <span
-          className="absolute inset-y-0 w-[2px] -ml-px bg-fg/80 transition-[left] duration-500 ease-out"
-          style={{ left: pct(load.peak) }}
+          className="absolute inset-y-0 left-0 w-[2px] -ml-px bg-fg/80 transition-transform duration-500 ease-out"
+          style={{ transform: `translateX(${at(load.peak)}px)` }}
         />
       </span>
       <span className={'hidden xl:inline num w-[26px] text-right text-[10px] ' + (over ? 'text-bad' : 'text-fg3')}>

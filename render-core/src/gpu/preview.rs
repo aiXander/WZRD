@@ -677,9 +677,17 @@ impl GpuContext {
         }
     }
 
+    /// Does the preview land on a real swapchain (the app's underlay), not
+    /// the bench's offscreen texture? Only those presents count in
+    /// `perf.preview`.
+    pub fn preview_is_surface(&self) -> bool {
+        self.preview.as_ref().is_some_and(|pv| matches!(pv.out, PreviewOut::Surface(_)))
+    }
+
     /// Blit onto the preview surface and present. Self-heals
     /// `Lost`/`Outdated` by reconfiguring (frame skipped); other errors are
-    /// returned. No-op without an attached preview.
+    /// returned. No-op without an attached preview. Returns whether a frame
+    /// was submitted.
     ///
     /// The caller builds `uniforms` for `input`: a leg's own masters with
     /// the warp off for `Leg` (the per-leg groups bind a dummy LUT, so a
@@ -700,9 +708,9 @@ impl GpuContext {
         extra: PreviewExtraUniforms,
         write_uniforms: bool,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
-    ) -> Result<(), AcquireError> {
+    ) -> Result<bool, AcquireError> {
         let Some(pv) = self.preview.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
         if write_uniforms {
             if input != PreviewInput::Program {
@@ -714,7 +722,7 @@ impl GpuContext {
                 .write_buffer(&pv.extra_buffer, 0, bytemuck::bytes_of(&extra));
         }
         let Some(frame) = Self::acquire_preview(pv, &self.device)? else {
-            return Ok(());
+            return Ok(false);
         };
         let mut encoder = self
             .device
@@ -724,7 +732,7 @@ impl GpuContext {
         Self::encode_preview_pass(pv, &mut encoder, frame.view(), PreviewDraw::View(input), timestamp_writes);
         self.queue.submit(std::iter::once(encoder.finish()));
         frame.present(&self.queue);
-        Ok(())
+        Ok(true)
     }
 
     /// Studio file preview (P1): upload `source`'s frame at `playhead_sec`
