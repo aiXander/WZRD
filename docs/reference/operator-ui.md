@@ -995,6 +995,12 @@ warns when a lock-in would ignore tweaks not run yet.
   `nativeUnderlay()`. The JPEG `preview` channel is demand-gated like
   every streaming channel (next bullet); never hold it by default — that
   kept the JPEG readback and the design leg running in every room.
+- **The webview measures its own frames** (`api/frameMonitor.ts`, started
+  from `main.tsx`, invisible, every build): rAF intervals in a fixed typed
+  ring plus main-thread stalls (50 ms timer drift), sent once a second as
+  `perf.ui_report` and read back as `perf.snapshot`'s `ui.webview`
+  ([render-engine.md](render-engine.md) §2.9 "Frame-watch"). Paused while
+  the document is hidden. Not an operator action, so not in `actions.ts`.
 - **Telemetry is demand-driven and batched** (`api/telemetryDemand.ts`,
   shell `engine.rs::ChannelDemand` + `telemetry_loop`). Sticky channels
   (`deck`, `masters`, `fps`, `hot_reload`, `changes`, `alignment`, …) and

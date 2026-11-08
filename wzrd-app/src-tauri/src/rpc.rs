@@ -324,6 +324,14 @@ pub fn alignment_set_test_pattern(state: State<AppState>, pattern: String) -> Re
     )
 }
 
+/// Frame-watch: the webview's 1 Hz frame stats (`frameMonitor.ts`), echoed
+/// into `perf.snapshot` as `ui.webview`. Inline (one mutex store), so a plain
+/// command.
+#[tauri::command]
+pub fn perf_ui_report(state: State<AppState>, webview: Value) -> Result<Value, String> {
+    state.request("perf.ui_report", json!({ "webview": webview }), DEFAULT_TIMEOUT)
+}
+
 #[tauri::command]
 pub fn wgsl_validate(state: State<AppState>, source: String) -> Result<Value, String> {
     state.request(
