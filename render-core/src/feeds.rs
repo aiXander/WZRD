@@ -535,6 +535,24 @@ impl Feeds {
 
     /// The pipeline GC's list: playing, cued and in-flight cues, or a pass skips on
     /// a cache miss, or a cue builds with a compile on the render thread.
+    /// Robustness: a feed nothing plays, cues or reads any more gives its
+    /// canvas-sized target back (they used to live for the engine's life, one
+    /// per feed name ever used). Runs with the pipeline GC, after plan swaps.
+    pub fn gc_targets(&mut self, gpu: &mut GpuContext) {
+        let before = self.feeds.len();
+        self.feeds.retain(|_, f| {
+            let idle = f.playing.is_none() && f.cued.is_none() && f.cueing.is_none() && f.going.is_none() && !f.clear_target;
+            // Held by this feed and the GPU context's table only: no plan reads it.
+            let unread = f.target.as_ref().is_some_and(|t| Arc::strong_count(t) <= 2);
+            !(idle && unread)
+        });
+        if self.feeds.len() != before {
+            log::debug!("feed GC: freed {} idle feed target(s)", before - self.feeds.len());
+            self.dirty = true;
+        }
+        gpu.gc_feed_targets();
+    }
+
     pub fn keep_pipelines(&self, keep: &mut HashSet<String>) {
         for feed in self.feeds.values() {
             for piece in feed.playing.iter().chain(&feed.cued) {

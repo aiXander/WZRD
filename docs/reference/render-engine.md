@@ -172,11 +172,12 @@ agents.
   (`FilePreview`, `FileOpening`, `cmd_preview_file`, `poll_file_preview`, `present_file_preview`), `gpu/preview.rs`
   (`PreviewOut`, `PreviewDraw`, `render_preview_file`,
   `FilePreviewUniforms::contain`).
-- **Crash containment:** the render loop runs under
-  `catch_unwind`; a render-thread panic (incl. wgpu's fatal-by-default
-  validation panic after device loss) kills the engine but not the
-  webview; `engine:status {running:false, last_error}` is emitted. Session
-  sidecar + scene file stay byte-identical (atomic writes). Measured
+- **Crash containment:** GPU errors don't panic any more (§2.14). The
+  render loop still runs under `catch_unwind`; a render-thread panic or a
+  lost GPU device ends that engine but not the webview, emits
+  `engine:status {running:false, last_error}`, and the shell **restarts it
+  by itself** (`recovery.rs`, crash-loop guard in §2.14). Session sidecar +
+  scene file stay byte-identical (atomic writes). Measured
   relaunch-to-first-presented-frame: **~160–290 ms** (dev build) — the
   ≤20 s contract has ~two orders of magnitude of margin.
 - **Clean teardown:** every exit path funnels through
@@ -199,9 +200,9 @@ agents.
   OUTPUT pill — see [operator-ui.md](operator-ui.md) "Projector output".
   Hidden = occluded = offscreen frames, so nothing here changed.
 - **Env knobs:** `WZRD_OUTPUT=window|display:<idx>` (or the older
-  `WZRD_DISPLAY=<idx>`) → output on at boot; `WZRD_SPIKE=panic|device_loss` → deliberate
-  render-thread crash ~5 s after launch, once per process (test hook,
-  never in a show).
+  `WZRD_DISPLAY=<idx>`) → output on at boot; `WZRD_SPIKE=panic|device_loss|validation|validation_design`
+  → a deliberate fault ~5 s after launch, once per process (test hook,
+  never in a show; what each should do: §2.14).
 - **Known warts:** (1) after an engine crash, SIGTERM is a no-op (the
   signal-hook flag's poller is dead) — quit via Cmd+Q/window close, which
   still works; (2) the `Stage.tsx` slot assumes a
@@ -2316,7 +2317,7 @@ renders at a fraction of the canvas; `--no-cost` skips the cost window.
 
 **Why it runs in this order:**
 
-1. **Pre-flight, before the render device exists.** Every layer and stage resolves (selector, effect, params), then each shader goes through naga (parse + validate, line-mapped, collecting every broken layer in one reply), then through a shadow device (`warm::Precompiler`), whose error scope catches what naga passes and the pipeline layout refuses. A bad shader on the render device would panic with no report. `build_effect_pipeline` only parses, so this is the one place a validation error gets a line.
+1. **Pre-flight, before the render device exists.** Every layer and stage resolves (selector, effect, params), then each shader goes through naga (parse + validate, line-mapped, collecting every broken layer in one reply), then through a shadow device (`warm::Precompiler`), whose error scope catches what naga passes and the pipeline layout refuses. On the render device a bad shader is only a refused compile with wgpu's message (§2.14), and any GPU error during the run makes `still.json` fail. `build_effect_pipeline` only parses, so this is the one place a validation error gets a line.
 2. **Stills, with the clock held.** The speed master at 0 stops the clock, and `Transport::seek` puts it at each moment. A verdict takes two frames: the frame that sees the jump reads it as a huge playhead step, and `is_current`'s tolerance scales with step, so it would call a stale frame current. Then a few settle frames, because `clips_ready` allows a frame up to 4 off the playhead. Moments may be in any order. A `clip.energy` dial waits for its curve, without a warning if it never comes.
 3. **GPU cost, with the clock running and the preview off**, so the number is what the scene costs on a wall: the composite, stages and final pass, no preview blit. **The median, not p95, deliberately:** on the wall Mac the projector's own frames share the one GPU and can land in a pass's span, and a p95 would charge those to the piece and refuse good ones (reasoned, not yet measured on a running wall).
 
@@ -2346,6 +2347,36 @@ A general image overlay: a QR code, a logo. It exists because the only layer ble
 - PNG alpha is straight, and it's treated as such; a soft edge mixes over the picture rather than adding.
 
 Bench: scenario `overlay` (§2.10).
+
+### 2.14 Staying up: GPU errors, crashes, logs
+
+wgpu's default error handler panics, so one bad bind group or one agent shader that parses but fails on the device used to kill the render thread mid-show (the recorded case: a memory stage with a stage slotted under it, fixed and pinned by `a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart`). Now an error costs the smallest unit that holds it, and is always loud.
+
+| Where it happens | What it costs | Code |
+| --- | --- | --- |
+| Outside any scope (resource creation, workers) | Logged (≤ 1 full line/s), counted; wgpu invalidates only that resource | `gpu_guard::install` on every engine device |
+| A user pipeline compile on the render device | That compile is an `Err`; the invalid pipeline never enters the cache | `GpuContext::compile_user_pipeline` |
+| A plan build | The build is an `Err`, so the caller keeps the previous plan (swap-on-success) | `PassPlan::build_inner` |
+| A frame | Normal frames: one encoder + scope over encode → submit. An error = wgpu ran none of the submit, so the frame isn't presented (the wall holds the last one, never garbage) and the next 300 frames **isolate** | `core/gpu_frame.rs` |
+| A leg, while isolating | Each part (setup, live, design, final) gets its own encoder + scope; the refused part is left out of the one submit. A refused leg's plan is **rejected**: it stops drawing (its composite holds the last good frame), retried every 5 s while isolating, cleared by any replacement plan | `guarded_leg`, `PassPlan::gpu_rejected_at` |
+| Device lost (driver reset, GPU timeout) | Flag the host polls (`Core::gpu_lost`): the app restarts the engine, headless saves and exits, the bench fails | `gpu_guard`, `engine.rs`, `app.rs` |
+
+**Loud, not silent:** every error lands in `perf.snapshot` / the `perf` channel as `errors {gpu_validation, gpu_other, frames_dropped, plans_rejected, devices_lost, last}` (process-wide counters; the bench report carries the same block, a clean run is all zero) and on sticky `hot_reload` with `target: "gpu"`, `ok: false` (a rejection at once, other errors at most every 2 s), which the UI toasts. `--still` turns any GPU error into a failed `still.json`.
+
+**Strict mode:** `cfg(test)` and `WZRD_STRICT_GPU=1` keep the panic at the bad call, so tests still fail loudly; a test of the non-panicking path calls `GpuGuard::set_strict(false)`. Pinned by `core.rs::the_frame_guard_contains_gpu_errors` (one dropped frame for a one-off error, a rejected design plan while live keeps drawing, a replacement plan drawing again, a device-refused shader as an error).
+
+**Crashes (the app, `recovery.rs`):** a render-thread panic or device loss restarts the engine automatically through the same path as the Restart button, with an `engine:crash` toast. Crash-loop guard over 60 s: the 2nd crash restarts **without** the design draft (moved aside to `.wzrd/design.scene.crashed.json`, `Core::set_restore_design_draft`), the 3rd gives up and leaves the banner. A stop the host asked for never restarts.
+
+**Logs:** the app tees every Debug-log line (info+, GPU stack warn+) into `~/WZRD/logs/wzrd-<launch date>.log` (newest 10 kept, 50 MB cap each), and a panic hook writes every panic on any thread with its thread name and backtrace (`applog.rs`). A decoder-thread panic still freezes its clip (no per-clip error yet); the log is where it shows.
+
+**Thread QoS (macOS, no-op elsewhere):** `render_core::set_thread_qos` puts the app's render thread at `USER_INTERACTIVE`. QoS is **not inherited**: a spawned pthread starts at `DEFAULT` (0x15) whatever its creator runs at, so clip decoders sit at `DEFAULT` until `video.rs` sets its own. Only a process's main thread starts at `USER_INTERACTIVE`, which is why the bench (its frame loop is the main thread) can't measure this: check it in the app.
+
+**Spikes** (`WZRD_SPIKE`, once per process, ~5 s after launch): `panic` and `device_loss` should come back on their own within a second; `validation` drops one frame and the engine stays up; `validation_design` freezes the design leg (the wall plays on) until the next design edit.
+
+**Traps:**
+- **A dropped frame loses what it encoded.** The warp bake is re-armed (`redo_warp_bake`); a `fn prepare` bake tile encoded in that frame is lost, so a bake running during an error burst can show a hole until it is redone.
+- **Error scopes are thread-local.** Only render-thread work is scoped; a worker's GPU error goes to the uncaptured handler (logged, counted, nothing dropped).
+- **Feed targets are freed when nothing uses them** (no piece plays, cues or waits on the feed and no plan reads it), at the pipeline GC after a plan swap (`Feeds::gc_targets`).
 
 ## 3. The 2026-07 pass — what was wrong and what changed
 
