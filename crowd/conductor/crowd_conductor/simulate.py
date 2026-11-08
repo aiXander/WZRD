@@ -14,6 +14,7 @@ import shutil
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +81,7 @@ SIM_AGENT = {
     "makers": 2, "horizon": 4, "max_maker_min": 15, "cue_lead_s": 15, "caps": {"layers": 12, "clips": 8, "gpu_ms": 8},
     "tools": ["show_info", "nano_banana", "texture_flow"], "budget": {"gig_usd": 100, "piece_usd": 5},
     "model": "fake",
+    "fresh": {"linger_x": 2.0, "every": 3, "window_min": 15.0, "cut_in_s": 20.0},
 }
 
 
@@ -364,8 +366,14 @@ def _verify(rig: _Rig, plan: list[dict], marks: dict, report: Report) -> None:
                  if by_id[other]["started_seq"] < by_id[t["piece"]]["started_seq"]
                  and submitted[other] < t["started_at"] - 2 and first_turn[other] > t["started_at"]]
     check("ready pieces reach the wall in started order", not overtaken, overtaken[:4])
-    short = [t["piece"] for t in turns if t["ended_by"] == "next" and t["ended_at"] - t["started_at"] < SIM_AGENT["turn_s"]]
-    check("every piece gets a full turn before a timed change", not short, short)
+    timed = [(t, after) for t, after in pairwise(turns) if t["ended_by"] == "next"]
+    short = [t["piece"] for t, _ in timed if t["kind"] == "new" and t["ended_at"] - t["started_at"] < SIM_AGENT["turn_s"]]
+    check("every new piece gets a full turn before a timed change", not short, short)
+    # A replay ends early only for a new piece (`fresh.cut_in_s`), never below the cut-in floor.
+    cut = [(t["piece"], after["piece"]) for t, after in timed if t["kind"] == "replay"
+           and t["ended_at"] - t["started_at"] < SIM_AGENT["turn_s"]
+           and (after["kind"] != "new" or t["ended_at"] - t["started_at"] < SIM_AGENT["fresh"]["cut_in_s"])]
+    check("a replay is cut short only for a new piece", not cut, cut[:4])
     replays = [t for t in turns if t["kind"] == "replay"]
     check("the wall ran dry and replayed", replays, f"{len(replays)} replays of {len(turns)} turns")
     if marks.get("removed"):

@@ -96,6 +96,8 @@ class Rig:
         self.hub = FakeHub(show="show", show_dir=str(write_fixture_show(root / "show")))
         self.maker = HandMaker()
         self.agent = copy.deepcopy(SIM_AGENT)
+        # The plain fixed cycle; tests of the new-piece rules turn them on (`fresh_on`).
+        self.agent["fresh"] = {"linger_x": 1.0, "every": 0, "window_min": 0.0, "cut_in_s": 0.0}
         self.paths = GigPaths(root / "data" / "sim")
         self.c: Conductor = None  # type: ignore[assignment]
         self._engine_task: asyncio.Task | None = None
@@ -160,6 +162,10 @@ class Rig:
         await self.reader_on_wall()
         result = await self.c.actions.dispatch("start")
         assert result["ok"], result
+
+    def fresh_on(self, linger_x: float = 2.0, every: int = 3, window_min: float = 15.0, cut_in_s: float = 20.0) -> None:
+        for key, value in {"linger_x": linger_x, "every": every, "window_min": window_min, "cut_in_s": cut_in_s}.items():
+            self.c.settings.set(f"fresh.{key}", value)
 
     async def turn(self, seconds: float) -> None:
         """Move the clock and let the scheduler act, then any cue it started land."""

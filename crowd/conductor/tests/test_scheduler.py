@@ -268,3 +268,40 @@ async def test_a_message_the_client_cant_read_doesnt_end_it(rig):
     await rig.reader_on_wall()
     assert (await rig.c.actions.dispatch("start"))["ok"]
     assert rig.c.engine.connected
+
+
+# -- a new piece gets the floor -----------------------------------------------------------------------------------------
+async def test_a_new_piece_lingers_while_nothing_else_new_waits(rig):
+    await rig.started_with("a")
+    rig.fresh_on()
+    assert rig.c.scheduler.time_left() == 120.0
+    assert rig.c.scheduler.turn_note() == "linger"
+
+
+async def test_another_new_piece_ends_the_linger_after_a_normal_turn(rig):
+    await rig.started_with("a")
+    rig.fresh_on()
+    await rig.turn(30)
+    rig.ready_piece("b")
+    await rig.turn(1)
+    assert rig.c.scheduler.time_left() == 29.0, "back to its normal 60 s: it already had half"
+    await rig.turn(15)  # inside the cue lead
+    await rig.turn(14)
+    assert rig.gos() == ["a", "b"]
+
+
+async def test_a_new_piece_cuts_a_replay_short(rig):
+    await rig.started_with("a", "b")
+    await rig.turn(60)
+    await rig.turn(1)  # b
+    await rig.turn(60)
+    await rig.turn(1)  # a, replay
+    rig.fresh_on(linger_x=1.0)
+    rig.ready_piece("new")
+    await rig.turn(1)
+    assert rig.c.scheduler.turn_note() == "cut"
+    assert rig.c.scheduler.time_left() == 19.0, "the cut-in floor: 20 s into the replay"
+    await rig.turn(5)  # inside the cue lead
+    assert rig.cues()[-1] == "new"
+    await rig.turn(14)
+    assert rig.gos()[-1] == "new"

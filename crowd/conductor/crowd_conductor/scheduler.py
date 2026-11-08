@@ -48,6 +48,9 @@ class Scheduler:
         self._generation = 0  # bumped by KILL
         self._overlay_due = False
         self._feeds_due = False
+        # How far into the turn on the wall (its clock) a new piece first stood waiting behind it; None: none waits.
+        # Memory only: after a restart it counts from the restart, a few seconds later at most.
+        self._contested_at: float | None = None
         self.overlay_error: str | None = None  # the engine refused the last overlay.set
 
     # -- what the engine tells us -----------------------------------------------------------------------------------
@@ -94,23 +97,65 @@ class Scheduler:
     def pieces(self) -> list[wall.Piece]:
         return [wall.Piece(idea=p["idea"], state=p["state"], started_seq=p["started_seq"], turn_s=p["turn_s"],
                            replays=p["replays"], last_played_at=p["last_played_at"],
-                           deprioritized=p["deprioritized"], removed=p["removed"])
+                           deprioritized=p["deprioritized"], removed=p["removed"],
+                           first_played_at=p["first_played_at"])
                 for p in self.c.store.wall_pieces()]
 
     def play_next(self) -> list[str]:
         return list(self.c.store.get("play_next", []))
 
     def next_id(self) -> str | None:
-        return wall.next_piece(self.pieces(), self.on_wall(), self.play_next())
+        return wall.next_piece(self.pieces(), self.on_wall(), self.play_next(), now=self.c.clock.now(),
+                               fresh=self.c.settings.current().fresh)
+
+    def new_waiting(self) -> bool:
+        """A new piece is ready and hasn't been on the wall: someone is probably standing there for it."""
+        return bool(wall.unplayed_order(self.pieces()))
 
     def turn_len(self, idea: str | None) -> float:
+        """A piece's normal turn; for the piece on the wall, this turn's: a new piece lingers while nothing else
+        new waits, and a turn with a new piece waiting behind it ends early, at a loop's end."""
         s = self.c.settings.current()
         piece = self.c.store.piece(idea) if idea else None
         if piece is None:
             return wall.turn_length(None, s.turn_s, s.turn_range_s)
-        return wall.turn_length(piece["turn_s"], s.turn_s, s.turn_range_s, piece["operator_turn_s"],
-                                loop_s=piece["loop_s"], operator_loops=piece["operator_loops"],
-                                tail_s=turn_tail_s(s.fade_s))
+
+        def length(stretch: float = 1.0) -> float:
+            return wall.turn_length(piece["turn_s"], s.turn_s, s.turn_range_s, piece["operator_turn_s"],
+                                    loop_s=piece["loop_s"], operator_loops=piece["operator_loops"],
+                                    tail_s=turn_tail_s(s.fade_s), stretch=stretch)
+
+        normal = length()
+        turn = self.c.store.open_turn()
+        if not turn or turn["piece"] != idea:
+            return normal
+        tail = turn_tail_s(s.fade_s) if piece["loop_s"] else 0.0
+        if turn["kind"] == "new":
+            full = length(s.fresh.linger_x)
+            if self._contested_at is None or full <= normal:
+                return full
+            # Lingering, and another new piece landed: back to a normal turn, or the next loop end past it.
+            return wall.contested_length(full, normal, self._contested_at, s.cue_lead_s, loop_s=piece["loop_s"],
+                                         tail_s=tail)
+        if self._contested_at is None or s.fresh.cut_in_s <= 0:
+            return normal
+        return wall.contested_length(normal, s.fresh.cut_in_s, self._contested_at, s.cue_lead_s,
+                                     loop_s=piece["loop_s"], tail_s=tail)
+
+    def turn_note(self) -> str | None:
+        """Why the turn on the wall isn't its normal length, for the Console: "linger" or "cut"."""
+        on = self.on_wall()
+        if not on:
+            return None
+        piece = self.c.store.piece(on)
+        if piece is None:
+            return None
+        now_len = self.turn_len(on)
+        s = self.c.settings.current()
+        normal = wall.turn_length(piece["turn_s"], s.turn_s, s.turn_range_s, piece["operator_turn_s"],
+                                  loop_s=piece["loop_s"], operator_loops=piece["operator_loops"],
+                                  tail_s=turn_tail_s(s.fade_s))
+        return "linger" if now_len > normal + 1e-6 else "cut" if now_len < normal - 1e-6 else None
 
     def time_left(self) -> float | None:
         on = self.on_wall()
@@ -156,6 +201,11 @@ class Scheduler:
                 if advanced != elapsed:
                     self.c.store.set("turn_elapsed", advanced)
                     elapsed = advanced
+            if not (on and self.new_waiting()):
+                self._contested_at = None
+            elif self._contested_at is None:
+                self._contested_at = elapsed
+                self.c.events.emit("new_waiting", on_wall=on, at_s=round(elapsed, 1))
             decision = wall.decide(wall.WallState(
                 armed=armed, started=self.started, hold=hold, reading=self.reading, on_wall=on, elapsed_s=elapsed,
                 turn_s=self.turn_len(on), cue_lead_s=self.c.settings.current().cue_lead_s, next_id=self.next_id(),
@@ -233,6 +283,7 @@ class Scheduler:
         now = self.c.clock.now()
         kind = store.begin_turn(id, now, ended_by)
         store.set("turn_elapsed", 0.0)
+        self._contested_at = None
         self._last = now
         self._drop_play_next(id)
         self.playing, self.cued = id, None

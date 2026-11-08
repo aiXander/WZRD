@@ -232,10 +232,11 @@ class Store:
         self.db.execute("UPDATE pieces SET loop_s=? WHERE idea=?", (loop_s, idea))
 
     def wall_pieces(self) -> list[dict]:
-        """Every submitted piece with the idea fields the wall logic needs."""
+        """Every submitted piece with the idea fields the wall logic needs, and when its first turn began."""
         rows = self.db.execute(
-            "SELECT p.*, i.state, i.started_seq, i.title, i.nickname FROM pieces p JOIN ideas i ON i.id = p.idea "
-            "WHERE p.submitted_at IS NOT NULL").fetchall()
+            "SELECT p.*, i.state, i.started_seq, i.title, i.nickname, "
+            "(SELECT MIN(t.started_at) FROM turns t WHERE t.piece = p.idea AND t.kind = 'new') AS first_played_at "
+            "FROM pieces p JOIN ideas i ON i.id = p.idea WHERE p.submitted_at IS NOT NULL").fetchall()
         return [_piece(r) for r in rows]
 
     # -- turns ------------------------------------------------------------------------------------------------------

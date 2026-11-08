@@ -4,14 +4,17 @@ import pytest
 
 from crowd_conductor.wall import (
     Cue,
+    Fresh,
     Go,
     Piece,
     WallState,
     advance,
+    contested_length,
     decide,
     loops_for,
     next_piece,
     replay_order,
+    spotlight,
     turn_length,
 )
 
@@ -141,3 +144,65 @@ BASE = {"armed": True, "started": True, "hold": False, "reading": True, "on_wall
 )
 def test_decide(name, overrides, expected):
     assert decide(WallState(**{**BASE, **overrides})) == expected
+
+
+# -- a new piece gets the floor (wall.Fresh) --------------------------------------------------------------------------
+FRESH = Fresh(linger_x=2.0, every=3, window_s=900.0, cut_in_s=20.0)
+
+
+def shown(id, first, last=None, **kw):
+    return Piece(id, "played", started_seq=1, first_played_at=first, last_played_at=last or first, **kw)
+
+
+def test_the_spotlight_is_the_newest_piece_shown_within_the_window():
+    pieces = [shown("old", 0.0), shown("newer", 100.0), Piece("unshown", "ready", started_seq=9)]
+    assert spotlight(pieces, 200.0, FRESH) == "newer"
+    assert spotlight(pieces, 1000.0, FRESH) is None, "past the window: the plain cycle"
+    assert spotlight(pieces, 200.0, Fresh()) is None, "switched off"
+
+
+def test_a_switched_off_newest_piece_gives_the_spotlight_to_nobody():
+    assert spotlight([shown("old", 0.0), shown("newer", 100.0, removed=True)], 200.0, FRESH) is None
+
+
+def test_the_newest_piece_comes_back_every_third_turn_then_the_cycle_resumes():
+    pieces = {i: shown(i, float(n), float(n)) for n, i in enumerate(["a", "b", "c", "d"])}
+    pieces["s"] = shown("s", 10.0, 10.0)
+    on, order = "s", []
+    for t in range(11, 20):
+        on = next_piece(list(pieces.values()), on, now=float(t), fresh=FRESH)
+        p = pieces[on]
+        pieces[on] = Piece(on, "played", started_seq=1, first_played_at=p.first_played_at, last_played_at=float(t))
+        order.append(on)
+    assert order == ["a", "b", "s", "c", "d", "s", "a", "b", "s"]
+    on, later = "s", []
+    for t in range(2000, 2005):  # the window is over: s waits its turn like every other piece
+        on = next_piece(list(pieces.values()), on, now=float(t), fresh=FRESH)
+        p = pieces[on]
+        pieces[on] = Piece(on, "played", started_seq=1, first_played_at=p.first_played_at, last_played_at=float(t))
+        later.append(on)
+    assert later == ["c", "d", "a", "b", "s"]
+
+
+def test_a_new_piece_still_goes_ahead_of_the_spotlight():
+    pieces = [shown("a", 0.0), shown("b", 1.0), shown("s", 5.0, 5.0), Piece("new", "ready", started_seq=9)]
+    assert next_piece(pieces, "b", now=10.0, fresh=FRESH) == "new"
+
+
+def test_a_lingering_first_turn_is_whole_loops_of_twice_the_target_but_not_an_operators_count():
+    assert turn_length(None, 60.0, (30.0, 120.0), loop_s=20.0, stretch=2.0) == 120.0
+    assert turn_length(None, 60.0, (30.0, 120.0), loop_s=20.0, operator_loops=2, stretch=2.0) == 40.0
+    assert turn_length(None, 60.0, (30.0, 120.0), 45.0, stretch=2.0) == 45.0
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "expected"),
+    [("ends at the first loop end past the floor", (60.0, 20.0, 0.0, 15.0, 7.0), 21.0),
+     ("and past the moment the new piece can be cued", (60.0, 20.0, 30.0, 15.0, 7.0), 49.0),
+     ("never later than the full turn", (60.0, 20.0, 55.0, 15.0, 7.0), 60.0),
+     ("no clip: plain seconds", (60.0, 20.0, 10.0, 15.0, None), 25.0)],
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+def test_contested_length(name, args, expected):
+    full, floor, contested, lead, loop = args
+    assert contested_length(full, floor, contested, lead, loop_s=loop) == expected

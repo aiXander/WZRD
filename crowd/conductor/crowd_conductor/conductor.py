@@ -365,6 +365,7 @@ class Conductor:
             "rate_limits": store.get("rate_limits", {}),
             "wall": {"now": card(on) if on else None, "replay": bool(turn and turn["kind"] == "replay"),
                      "time_left_s": sched.time_left(), "turn_s": sched.turn_len(on) if on else None,
+                     "turn_note": sched.turn_note(),
                      "clock": self._turn_clock(on), "reading": sched.reading, "playing": sched.playing,
                      "cued": sched.cued, "first_piece_ready": sched.first_piece_ready(),
                      "next": card(next_id) if next_id else None, "killed_at": store.get("killed_at")},

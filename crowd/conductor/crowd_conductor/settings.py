@@ -15,6 +15,7 @@ import yaml
 
 from .paths import gigs_dir
 from .store import Store
+from .wall import Fresh
 
 _REQUIRED = ("show", "turn_s", "turn_range_s", "fade_s", "qr", "makers", "horizon", "max_maker_min", "cue_lead_s",
              "caps", "tools", "budget", "model")
@@ -23,6 +24,10 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")  # `claude --effort`; leave 
 # Per piece, told to the Maker on its LIMITS line (not enforced): distinct keyframes and video renders, and how often
 # each one may be rendered again when it comes out wrong. A gig file without `renders:` gets these.
 DEFAULT_RENDERS = {"keyframes": 5, "videos": 4, "keyframe_rerolls": 1, "video_rerolls": 0}
+# How a new piece gets the floor (`wall.Fresh`): its first turn twice the normal length while nothing else new waits,
+# then every 3rd turn for 15 minutes or until a newer piece plays; a new piece waiting cuts a replay short after 20 s.
+# A gig file without `fresh:` gets these.
+DEFAULT_FRESH = {"linger_x": 2.0, "every": 3, "window_min": 15.0, "cut_in_s": 20.0}
 
 
 @dataclass(frozen=True)
@@ -69,6 +74,7 @@ class Agent:
     model: str
     effort: str | None
     renders: dict
+    fresh: Fresh
     raw: dict
 
 
@@ -111,6 +117,9 @@ class Settings:
         renders = gig.agent.setdefault("renders", {})  # in place: a seed without them gets the defaults, settable live
         for key, value in DEFAULT_RENDERS.items():
             renders.setdefault(key, value)
+        fresh = gig.agent.setdefault("fresh", {})
+        for key, value in DEFAULT_FRESH.items():
+            fresh.setdefault(key, value)
         self.gig = gig
         self.store = store
 
@@ -132,7 +141,11 @@ class Settings:
             horizon=int(merged["horizon"]), max_maker_min=float(merged["max_maker_min"]),
             cue_lead_s=float(merged["cue_lead_s"]), caps=merged["caps"], tools=list(merged["tools"]),
             budget=merged["budget"], model=str(merged["model"]),
-            effort=merged.get("effort"), renders={k: int(v) for k, v in merged["renders"].items()}, raw=merged)
+            effort=merged.get("effort"), renders={k: int(v) for k, v in merged["renders"].items()},
+            fresh=Fresh(linger_x=max(1.0, float(merged["fresh"]["linger_x"])), every=int(merged["fresh"]["every"]),
+                        window_s=float(merged["fresh"]["window_min"]) * 60.0,
+                        cut_in_s=float(merged["fresh"]["cut_in_s"])),
+            raw=merged)
 
     def set(self, key: str, value: Any) -> Any:
         """One override (`set {key, value}`). Dotted keys reach inside: `budget.piece_usd`."""
@@ -147,8 +160,10 @@ class Settings:
             raise ValueError("turn_range_s takes [min, max] with 0 < min <= max")
         if key == "effort" and coerced not in EFFORTS:
             raise ValueError(f"effort takes one of {', '.join(EFFORTS)}")
-        if key.startswith("renders.") and coerced != int(coerced):
+        if (key.startswith("renders.") or key == "fresh.every") and coerced != int(coerced):
             raise ValueError(f"{key} takes a whole number")
+        if key == "fresh.linger_x" and coerced < 1:
+            raise ValueError("fresh.linger_x takes 1 (off) or more")
         if key == "turn_s" and coerced <= 0:
             raise ValueError("turn_s must be above 0")
         self.store.set(OVERRIDES_KEY, {**self.overrides(), key: coerced})

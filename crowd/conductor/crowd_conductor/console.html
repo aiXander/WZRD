@@ -329,6 +329,7 @@ td.n, th.n { text-align: right; font-family: var(--num); padding-right: 0; white
 <div id="more">
   <details id="d-qr"><summary><h2>QR code on the wall</h2><span id="sum-qr"></span></summary><div class="panel" id="qr"></div></details>
   <details id="d-timing"><summary><h2>Timing and Makers</h2><span id="sum-timing"></span></summary><div class="panel" id="timing"></div></details>
+  <details id="d-fresh"><summary><h2>New pieces first</h2><span id="sum-fresh"></span></summary><div class="panel" id="fresh"></div></details>
   <details id="d-gig"><summary><h2>Phones and regions</h2><span id="sum-gig"></span></summary><div class="panel" id="gig"></div></details>
   <details id="preflight"><summary><h2>Preflight checks</h2><span id="sum-preflight"></span></summary><div class="panel" id="checks"></div></details>
   <details id="d-money"><summary><h2>Money</h2><span id="sum-money"></span></summary><div class="panel" id="money"></div></details>
@@ -571,6 +572,10 @@ const CLOCK_WHY = {
   disarmed: "Auto-play is off: this piece keeps looping until you Skip.",
   engine_down: "The engine isn't connected. If it's still running it holds this piece.",
 };
+const TURN_NOTE = {
+  linger: "New piece: it stays longer while nothing else new is ready, so the people who sent it get a good look.",
+  cut: "A new piece is ready: this turn ends early, at the end of a loop, so its people don't wait.",
+};
 function renderLive(s) {
   const w = s.wall, c = w.now;
   const pct = w.turn_s ? (w.time_left_s / w.turn_s * 100) : 0;
@@ -595,6 +600,7 @@ function renderLive(s) {
           ${btn("Skip", "skip", {}, {cls: "big", disabled: !nx, title: nx ? "Play the next piece now" : "Nothing else is ready"})}
         </div>
         ${CLOCK_WHY[w.clock] ? `<div class="why">${esc(CLOCK_WHY[w.clock])}${fix ? `<div>${fix}</div>` : ""}</div>` : ""}
+        ${w.turn_note ? `<div class="why">${esc(TURN_NOTE[w.turn_note])}</div>` : ""}
         ${c.active === false ? `<div class="why">Switched off: it leaves the wall when this turn ends and won't come back. Skip takes it off now.</div>` : ""}
         <label class="thisturn">This piece stays ${turnInput(c, w.turn_s)}${c.loop_s ? "" : " a turn"}</label>
         ${s.armed ? `<p class="armline">Auto-play on: turns advance by themselves. ${btn("Turn off", "disarm", {}, {cls: "small ghost"})}</p>` : ""}
@@ -759,6 +765,17 @@ function renderMore(s) {
     ${setting("Rerolls per video", "renders.video_rerolls", a.renders.video_rerolls, 'step="1"')}
     ${setting("Budget per piece, $", "budget.piece_usd", a.budget.piece_usd)}
     ${setting("Budget for the night, $", "budget.gig_usd", a.budget.gig_usd)}`);
+
+  const f = a.fresh;
+  summary("sum-fresh", f.every > 0 && f.window_min > 0
+    ? `first turn ×${f.linger_x} · every ${f.every}${f.every === 1 ? "st" : f.every === 2 ? "nd" : f.every === 3 ? "rd" : "th"} turn for ${f.window_min} min · cuts in after ${f.cut_in_s ? f.cut_in_s + " s" : "never"}`
+    : `first turn ×${f.linger_x} · plain cycle after`);
+  patch($("fresh"), `
+    <p class="url">A new piece goes on the wall first: whoever sent it is probably standing there. These say how long it gets the floor; then every piece loops in turn again. Set the last three to 0 and the first to 1 for a plain cycle.</p>
+    ${setting("First turn, times the normal length, while nothing else new is ready (1: off)", "fresh.linger_x", f.linger_x, 'min="1" step="0.25"')}
+    ${setting("Then the newest piece comes back every N turns (0: off)", "fresh.every", f.every, 'step="1"')}
+    ${setting("... for this many minutes, or until a newer piece plays", "fresh.window_min", f.window_min)}
+    ${setting("A ready new piece cuts a replay short after, s, at a loop's end (0: never)", "fresh.cut_in_s", f.cut_in_s)}`);
 
   const toClose = s.waiting.length;
   const sf = s.surface;
