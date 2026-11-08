@@ -111,6 +111,20 @@ export type PerfPayload = {
   cpu: Record<string, PerfPct>;
   frame: { interval: PerfPct; work: PerfPct; unaccounted: PerfPct; monitor: PerfPct };
   dropped: { window: number; total: number };
+  /** Frame-watch: native-preview present rate/regularity over the last
+   *  ≤ 150 presents (`late` = interval > 1.5× the gate's target); null
+   *  while the preview isn't presenting. */
+  preview?: {
+    hz_target: number | null;
+    hz: number | null;
+    presents: number;
+    interval: PerfPct;
+    late: number;
+    gaps_100ms: number;
+    presents_total: number;
+    late_total: number;
+    gaps_100ms_total: number;
+  } | null;
   /** PM2 GPU timestamps; null when off (`--gpu-timing 0` / `WZRD_GPU_TIMING=0`)
    *  or the adapter lacks timestamp queries. Sampled 1 frame in `every`. */
   gpu: PerfGpu | null;
@@ -374,6 +388,20 @@ export const sceneLoad = (jsonText: string) =>
   invoke<unknown>('scene_load', { jsonText });
 export const wgslValidate = (source: string) =>
   invoke<WgslValidateResult>('wgsl_validate', { source });
+
+/** Frame-watch: the webview's 1 Hz frame stats (`frameMonitor.ts`). */
+export type UiWebviewReport = {
+  fps: number;
+  interval: PerfPct;
+  over_25ms: number;
+  over_50ms: number;
+  over_100ms: number;
+  stall_max_ms: number;
+  stalls_over_50ms: number;
+  visible: DocumentVisibilityState;
+};
+export const perfUiReport = (webview: UiWebviewReport) =>
+  invoke<{ ok: boolean }>('perf_ui_report', { webview });
 /** §5.6 — which leg a control write targets (the deck toggle's position). */
 export type LegName = 'live' | 'design';
 

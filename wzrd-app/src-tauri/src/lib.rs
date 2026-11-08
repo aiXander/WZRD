@@ -403,6 +403,7 @@ pub fn run() {
             rpc::alignment_reset,
             rpc::alignment_set_test_pattern,
             rpc::wgsl_validate,
+            rpc::perf_ui_report,
             rpc::effect_upsert,
             rpc::effect_remove,
             rpc::effect_thumbnail,
