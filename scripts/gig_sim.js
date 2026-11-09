@@ -1,3 +1,5 @@
+// fallow-ignore-file unused-file
+// fallow-ignore-file unresolved-import
 // Installed into the running app's webview by scripts/gig_sim.py (devport
 // webview_eval): `window.__gig`, a thin handle on the operator's own actions
 // (state/actions.ts, state/decks.ts) so a simulated gig drives exactly the
