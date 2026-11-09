@@ -3310,6 +3310,7 @@ mod tests {
 
         // A new draft replaces the rejected plan and draws.
         core.apply_design_scene(scene_json("b"), "scene", Actor::Ui, None);
+        settle(&mut core);
         let errs = n(&errors(), "gpu_validation");
         let (_, design0) = core.composites_rendered();
         let t0 = Instant::now();
