@@ -45,6 +45,10 @@ tungstenite = "0.21"
 # for decks' migration and Relink — must match the hub's `identity.fingerprint`.
 sha1_smol = "1"
 
+[target.'cfg(unix)'.dependencies]
+# applog.rs: local time for the log file's name and line stamps (localtime_r).
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # NSWindow.occlusionState polling — tao has no Occluded event (collapse
 # Step 2 spike result), so the render thread polls AppKit directly.
@@ -67,3 +71,14 @@ opt-level = 2
 
 [profile.dev.package.render-core]
 opt-level = 1
+
+# Debug assertions stay on in dev, except where they tax every frame: objc2
+# (0.5 and 0.6; the cfg sits inside the crate) checks every `msg_send`'s
+# method signature, and wgpu-hal's Metal backend sends hundreds per frame;
+# wgpu-core keeps a lock trace (a backtrace capture under RUST_BACKTRACE) on
+# every snatch lock. Shows still run release (`pnpm show`).
+[profile.dev.package.objc2]
+debug-assertions = false
+
+[profile.dev.package.wgpu-core]
+debug-assertions = false

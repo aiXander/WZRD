@@ -135,6 +135,9 @@ struct Slot {
     probe_timed: u8,
     /// Probe frames run this frame, timed or not.
     probe_total: u16,
+    /// Probe GPU time the probe timed itself (its own timestamps, read back
+    /// late) and credited to this frame, in ticks.
+    probe_extra: u64,
 }
 
 pub struct GpuTimer {
@@ -186,6 +189,7 @@ impl GpuTimer {
             written: 0,
             probe_timed: 0,
             probe_total: 0,
+            probe_extra: 0,
         });
         let mut timer = Self {
             sets,
@@ -317,7 +321,7 @@ impl GpuTimer {
             self.free(i);
         }
         if let Some(i) = self.cur.take() {
-            if self.slots[i].written != 0 {
+            if self.slots[i].written != 0 || self.slots[i].probe_extra != 0 {
                 self.slots[i].state = SlotState::AwaitResolve;
             } else {
                 self.free(i);
@@ -348,6 +352,7 @@ impl GpuTimer {
         s.written = 0;
         s.probe_timed = 0;
         s.probe_total = 0;
+        s.probe_extra = 0;
     }
 
     /// Mapped readback → one [`GpuFrame`] of tick deltas.
@@ -361,7 +366,24 @@ impl GpuTimer {
             let end = u64::from_le_bytes(data[at + 8..at + 16].try_into().ok()?);
             sane(begin, end, self.period_ns).then_some((begin, end))
         };
-        collect_frame(slot.written, slot.probe_timed, slot.probe_total, pair_ticks)
+        let mut frame = collect_frame(slot.written, slot.probe_timed, slot.probe_total, pair_ticks);
+        if slot.probe_extra > 0 {
+            let extra = slot.probe_extra.min(u32::MAX as u64) as u32;
+            frame.ticks[GpuPass::Probe as usize] = frame.ticks[GpuPass::Probe as usize].saturating_add(extra);
+            frame.ran |= 1 << GpuPass::Probe as u8;
+            frame.total = frame.total.saturating_add(extra);
+        }
+        frame
+    }
+
+    /// The pre-flight probe times its own frames (every one, with its own query
+    /// sets, read back a frame or more later): credit `ns` of probe GPU time to
+    /// the frame being recorded, if it's sampled, so `perf.gpu.probe` and
+    /// `total` still see it.
+    pub fn note_probe_ns(&mut self, ns: u64) {
+        let Some(i) = self.cur else { return };
+        let ticks = (ns as f64 / self.period_ns.max(1e-3) as f64) as u64;
+        self.slots[i].probe_extra = self.slots[i].probe_extra.saturating_add(ticks);
     }
 }
 

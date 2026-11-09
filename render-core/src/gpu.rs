@@ -780,6 +780,8 @@ pub struct GpuContext {
     pub surface_config: wgpu::SurfaceConfiguration,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// The device's error + device-lost handling ([`crate::gpu_guard`]).
+    pub guard: std::sync::Arc<crate::gpu_guard::GpuGuard>,
     /// Whether the device was created with `TEXTURE_COMPRESSION_BC` (HAP
     /// clips need it; stills don't).
     pub bc_supported: bool,
@@ -984,6 +986,9 @@ impl GpuContext {
             )
             .await
             .context("requesting wgpu device")?;
+        // Before anything else touches the device: a validation error must
+        // log and count, never panic the render thread (§2.14).
+        let guard = crate::gpu_guard::install(&device);
 
         let (output, surface_config) = match surface {
             Some(surface) => {
@@ -1083,6 +1088,7 @@ impl GpuContext {
             surface_config,
             device,
             queue,
+            guard,
             bc_supported,
             timestamps_supported,
             preview: None,
@@ -1139,6 +1145,12 @@ impl GpuContext {
         let target = Arc::new(Mutex::new(crate::video::ImageSource::stage_output(self)));
         self.feed_targets.insert(name.to_string(), Arc::clone(&target));
         target
+    }
+
+    /// Free feed targets nothing holds but this table (no feed writes them, no
+    /// plan reads them): `Feeds::gc_targets` calls it once it let go of its own.
+    pub fn gc_feed_targets(&mut self) {
+        self.feed_targets.retain(|_, t| Arc::strong_count(t) > 1);
     }
 
     /// Keep the wall bundle in step with the pack's photos + depth map: inline in a
@@ -1376,6 +1388,11 @@ impl GpuContext {
         self.warp.needs_bake.get()
     }
 
+    /// A frame the GPU rejected may have carried the LUT bake: bake again.
+    pub fn redo_warp_bake(&self) {
+        self.warp.needs_bake.set(true);
+    }
+
     pub fn write_warp_uniforms(&self, uniforms: &WarpBakeUniforms) {
         self.queue
             .write_buffer(&self.warp.buffer, 0, bytemuck::bytes_of(uniforms));
@@ -1514,8 +1531,17 @@ impl GpuContext {
     /// **Holds wgpu's device-wide Metal lock for the whole compile**: call it
     /// on a shader the background compiler already prepared (`warm.rs`), or
     /// the render thread stalls.
+    ///
+    /// Under a validation scope: a shader that parses but the device refuses
+    /// is an `Err` here, never an invalid pipeline in the cache (§2.14).
     pub fn compile_user_pipeline(&self, pipeline_key: &str, wgsl: &EffectSource) -> Result<EffectPipeline> {
-        build_effect_pipeline(&self.device, &self.layer_pipeline_layout, pipeline_key, wgsl)
+        let (built, error) = crate::gpu_guard::scope(&self.device, || {
+            build_effect_pipeline(&self.device, &self.layer_pipeline_layout, pipeline_key, wgsl)
+        });
+        match error {
+            Some(e) => Err(anyhow::anyhow!("the GPU rejected the shader: {}", self.guard.scoped("pipeline compile", e))),
+            None => built,
+        }
     }
 }
 

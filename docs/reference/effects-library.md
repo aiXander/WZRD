@@ -675,6 +675,37 @@ Light model, cost table and tested code: skill `shader-craft`
 - **Every dial declares `min`/`max`/`default` (+ `step`, `unit`)** — the
   UI's knobs and the MOD ranges read them through `effect.describe`.
   Mode/toggle dials are floats with `step: 1`.
+- **Cheaper without changing the look** (the 2026-11-08 pass; prove each with an `fx_still`
+  A/B of raw floats, before/after, and price it with `render-core --still`'s `gpu_ms`):
+  - *Return before the taps.* An early-out on `mask` / the box goes above any loop whose
+    result no derivative needs (`neon`: 2.9 → 1.0 ms on a region); with a `dpdx`/`fwidth`,
+    right after it (`surfaceWarp`). Reads only a dial value needs sit behind that dial
+    (`surfaceWarp` skips its wall divisor at `compensate` 0).
+  - *Constants of the loop index in a `const` table* helped `aura` (−0.5 ms) but slowed
+    `oilPaint` (+1.1 ms, reverted): copying the table into a local array to index it can cost
+    more than the transcendentals the compiler was already folding. Measure; don't assume.
+    Same for keeping a 3×3's offsets in an array for a second pass: `stainedGlass` ±0,
+    `rootNetwork` slower (both reverted).
+  - *Hash a cell once.* Several time-shifted copies of one field share one cell loop
+    (`forestSpores`' trail, 7.9 → 3.1 ms), and only the rows a spore can reach get visited.
+    Finite differences of value noise a small step apart share the cell's corner hashes when
+    all points fall in it (`lightTrails`, `surfaceWarp` Trip), else the old reads: same numbers.
+  - *Pixel-invariant work in `fn tick`* (`laserScan`'s beams: 16 beams 3.8 → 3.3 ms, the
+    default 7 about even, as the slots pass costs ≈ 0.1 ms of frame). A tick runs only while
+    time moves and sees the first region's params, so it writes the inputs it used into spare
+    `w` lanes and `effect()` uses the slots only when they all match its own, else computes
+    per pixel as before: a paused dial ride or a second region stays exact. Tried on
+    `noisePath`'s walk and reverted: 10.9 → 10.7 ms, its cost is the per-pixel span loop.
+  - *Static wall terms go in `fn prepare`* (`reactionDiffusion`, `inkBleed`, `surfaceFluid`,
+    `pixelDrip`): bake the dial-free part, apply the dial after the read (`reactionDiffusion`
+    memory 2.3 → 1.6 ms, `inkBleed` 2.6 → 1.6). Baking `surfaceWarp`'s edge lumas bought
+    nothing over its identical fixes (early-out, skipped divisor, shared Trip hashes: 5.8 →
+    4.2 ms in Ripple), so it has no bake. Cost of the trick: a layer whose bake isn't
+    cached yet stays dark for the bake's tiles (≈ 10 frames at 1376×768 for a few-tap bake)
+    and then fades in, and a bake is f16 read bilinearly, so at a half-scale memory or a
+    displaced uv it is near, not exact: `reactionDiffusion` 43–57 dB (a chaotic sim, same
+    pattern), `pixelDrip` 32–42 dB (single pixels of its thresholded lines flip; same look). Skipped for `glyphs`' `equalize` probes: they read the clip, whose frame a
+    slot key can't see.
 - **Photosensitivity (calm pieces only).** The flash check below is for smooth,
   soothing or ambient effects: those may not flash above 3 large flashes/s at default
   dials. Glitch, strobe and breakcore generators flash on purpose and skip it

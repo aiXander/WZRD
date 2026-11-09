@@ -27,7 +27,7 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 
 | Doc (`docs/reference/`) | Open when |
 | --- | --- |
-| `render-engine.md` | touching `render-core/` or the engine glue in `wzrd-app/`. Contracts: `scene.json` + stages (§2.1), pack (§2.2), RPC + telemetry (§2.3), WGSL inputs incl. clips, surface reads, memory, slots and bakes (§2.4), design/live legs (§2.6), agent authoring (§2.7), alignment warp (§2.8), perf (§2.9–2.10), feeds (§2.11), `--still` (§2.12), overlay (§2.13); module map (§1); macOS/portability lines + native preview (§1b); rejected approaches (§7). |
+| `render-engine.md` | touching `render-core/` or the engine glue in `wzrd-app/`. Contracts: `scene.json` + stages (§2.1), pack (§2.2), RPC + telemetry (§2.3), WGSL inputs incl. clips, surface reads, memory, slots and bakes (§2.4), design/live legs (§2.6), agent authoring (§2.7), alignment warp (§2.8), perf (§2.9–2.10), feeds (§2.11), `--still` (§2.12), overlay (§2.13), staying up: GPU errors, crash restart, `~/WZRD/logs` (§2.14); module map (§1); macOS/portability lines + native preview (§1b); rejected approaches (§7). |
 | `operator-ui.md` | touching `wzrd-app/src/` or the shell's `src-tauri/` modules: rooms (Studio/Show/Align/Debug), the aim (fire/cue), FX stack + effect picker, mixer, decks, show-setup wizard, OUTPUT switch, project switcher, hub client, browser bridge, traps. |
 | `mcp-server.md` | touching `wzrd_mcp/` or its skills: registration stack, skills + job map, the hub, media library + render records, projects + locked canvas, named assets + conditioning maps, recipes, prompt templates, trash, how to add a tool or skill. |
 | `textureflow.md` | the `texture_flow` tool, a TextureFlow arg, the render queue (`tf_queue.py`, `/api/tf/*`), the Modal/local backend switch, swapping the Modal app. |
@@ -160,6 +160,7 @@ WZRD_SCENE=../render-core/examples/phase3_smoke.scene.json pnpm tauri dev
 #   WZRD_SCENE optional (else the most recent project). Same UI in a browser at localhost:1420 for scripted tests.
 #   Output window starts OFF: WZRD_OUTPUT=window | display:<idx> turns it on at boot (AFK/fps runs need it).
 #   The audio server starts at boot, no page (WZRD_AUDIO=0 opts out); the TopBar Audio lamp opens its page. WZRD_PREVIEW=window: old preview fallback.
+pnpm show                                 # a show/gig: release build (no bundle), then runs it; args + env pass through. Never play a show on tauri dev.
 
 # Audio feature server (separate repo, OSC → :9000)
 cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server --open

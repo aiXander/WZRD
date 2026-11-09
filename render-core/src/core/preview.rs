@@ -77,6 +77,23 @@ impl Default for PreviewParams {
 /// played into the native preview while `PreviewParams::file` is set. Its
 /// own decode thread (a clip) and playhead (wall clock since open, looping);
 /// it never touches either leg. Dropping it ends the decode thread.
+/// What the design leg does this frame ([`Core::design_demand`]): `render`
+/// its composite, or only `feed` its clips their playhead (never both).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct DesignDemand {
+    pub(super) render: bool,
+    pub(super) feed: bool,
+}
+
+/// A `preview.file` open in flight on its own thread
+/// ([`Core::poll_file_preview`] lands it).
+pub(super) struct FileOpening {
+    path: PathBuf,
+    rx: crossbeam_channel::Receiver<Vec<Result<ImageSource>>>,
+    reply: crossbeam_channel::Sender<Result<serde_json::Value, String>>,
+    started: Instant,
+}
+
 pub(super) struct FilePreview {
     pub(super) path: PathBuf,
     pub(super) source: ImageSource,
@@ -158,30 +175,37 @@ fn wall_reflectance(
 impl Core {
     /// §5.6 — is anything consuming the design composite this frame? Both
     /// legs tick every frame (cheap; keeps transport/pick state coherent),
-    /// but design's render passes only run on demand: every frame while the
-    /// native preview shows DESIGN or a promote is pending/ramping (both
-    /// composites must be current while the final pass lerps); and on
-    /// `jpeg_wants` frames only when the JPEG `preview` stream (~15 Hz) is
-    /// the sole consumer — rendering it every frame for a thumbnail sampled
-    /// every ~66 ms was most of a design-leg GPU frame wasted.
-    pub(super) fn design_demand(&self, jpeg_subscribed: bool) -> bool {
+    /// but design's render passes only run on demand: every frame while a
+    /// promote is pending/ramping (both composites must be current while the
+    /// final pass lerps); otherwise only on the frames its consumers sample
+    /// it — the native preview's (`preview_due`, the UI's 30 Hz) and the
+    /// JPEG `preview` stream's capture frames (~15 Hz). In between, a leg
+    /// drawing clips is **fed**: its clips get the frame's playhead, so the
+    /// decoders prefetch along the per-frame stride and the next render
+    /// finds its frame ready (`PassPlan::feed_clips`). A leg reading a feed
+    /// stays per-frame while consumed: the feed's own clips aren't fed.
+    pub(super) fn design_demand(&self, jpeg_subscribed: bool) -> DesignDemand {
+        let idle = DesignDemand::default();
         if !self.two_leg {
-            return false;
+            return idle;
         }
         let Some(plan) = self.design.as_ref().and_then(|d| d.plan.as_ref()) else {
-            return false;
+            return idle;
         };
-        matches!(
-            self.promote,
-            PromotePhase::Pending { .. } | PromotePhase::Ramping { .. }
-        ) || (self.preview_visible
+        if matches!(self.promote, PromotePhase::Pending { .. } | PromotePhase::Ramping { .. }) {
+            return DesignDemand { render: true, feed: false };
+        }
+        let preview = self.preview_visible
             && !self.preview_params.program
             && !self.preview_params.file
-            && self.preview_leg() == Leg::Design
-            // Only the preview consumes it, so it renders at the preview's
-            // rate; a clip leg stays per-frame for its decoders' prefetch.
-            && (self.preview_due || plan.draws_clips()))
-            || self.jpeg_wants(jpeg_subscribed, plan)
+            && self.preview_leg() == Leg::Design;
+        let every = plan.draws_feeds();
+        let render = (preview && (self.preview_due || every))
+            || (jpeg_subscribed && (self.preview.capture_due() || every));
+        DesignDemand {
+            render,
+            feed: !render && (preview || jpeg_subscribed) && plan.draws_clips(),
+        }
     }
 
     /// Occluded path only — is anything consuming the **live** composite?
@@ -198,10 +222,11 @@ impl Core {
                 && self.plan.as_ref().is_some_and(|p| self.jpeg_wants(jpeg_subscribed, p)))
     }
 
-    /// Does the JPEG `preview` stream need `plan` (the leg it samples)
-    /// rendered this frame? Only on capture frames (subscriber, interval up,
-    /// nothing in flight) — except a plan drawing clips renders every frame
-    /// while subscribed, since its decoders need a per-frame playhead.
+    /// Single-leg (occluded) path: does the JPEG `preview` stream need `plan`
+    /// (the leg it samples) rendered this frame? Only on capture frames
+    /// (subscriber, interval up, nothing in flight) — except a plan drawing
+    /// clips renders every frame while subscribed, since its decoders need a
+    /// per-frame playhead (the design leg is fed instead: `design_demand`).
     pub(super) fn jpeg_wants(&self, subscribed: bool, plan: &PassPlan) -> bool {
         subscribed && (plan.draws_clips() || self.preview.capture_due())
     }
@@ -233,6 +258,7 @@ impl Core {
             .ok_or_else(|| anyhow::anyhow!("attach_preview_surface before init_gpu"))?;
         gpu.attach_preview(target, width, height)?;
         self.last_preview_uniforms = None;
+        self.perf.preview_reset();
         self.load_preview_photos();
         Ok(())
     }
@@ -306,6 +332,7 @@ impl Core {
     /// leg only the preview consumes.
     pub fn set_preview_max_hz(&mut self, hz: u32) {
         self.preview_gate.set_hz(hz);
+        self.perf.set_preview_hz(hz);
     }
 
     /// Host-reported: present the preview surface each frame while true.
@@ -318,10 +345,16 @@ impl Core {
         // counts: a hidden non-file config also arrives transiently (a
         // React remount, a page reload), on a different channel than
         // `preview.file`, and must not close a file that is about to show.
-        if visible && !self.preview_params.file && self.file_preview.take().is_some() {
-            log::info!("file preview closed (a leg view took the slot)");
+        if visible && !self.preview_params.file {
+            if let Some(old) = self.file_opening.take() {
+                let _ = old.reply.send(Err("file preview closed (a leg view took the slot)".into()));
+            }
+            if self.file_preview.take().is_some() {
+                log::info!("file preview closed (a leg view took the slot)");
+            }
         }
         if self.preview_visible != visible {
+            self.perf.preview_reset();
             log::info!(
                 "native preview {}",
                 if visible { "presenting" } else { "paused (slot hidden or window occluded)" }
@@ -353,23 +386,69 @@ impl Core {
         Ok(())
     }
 
-    /// `preview.file {path | null}` (studio plan P1): open one HAP clip (or
-    /// a PNG/JPEG still) outside any scene for the Studio monitor, or close
-    /// it. Relative paths resolve against the scene dir. Shown only while
-    /// the slot's `PreviewParams::file` is set; never touches a leg.
-    pub fn cmd_preview_file(&mut self, path: Option<String>) -> Result<serde_json::Value, String> {
+    /// `preview.file {path | null}` (studio plan P1): open one HAP/DXV clip
+    /// (or a PNG/JPEG still) outside any scene for the Studio monitor, or
+    /// close it. Relative paths resolve against the scene dir. Shown only
+    /// while the slot's `PreviewParams::file` is set; never touches a leg.
+    ///
+    /// The open (file read, first-frame decode or whole-still decode, GPU
+    /// creation) runs on its own thread, never the render thread: the reply
+    /// goes out from [`Self::poll_file_preview`] once it lands, and the
+    /// previous file shows until then. Latest wins: a newer `preview.file`
+    /// (or a close) answers a pending one with a "superseded" error.
+    pub fn cmd_preview_file(&mut self, path: Option<String>, reply: crossbeam_channel::Sender<Result<serde_json::Value, String>>) {
+        if let Some(old) = self.file_opening.take() {
+            let _ = old.reply.send(Err(format!("superseded by a newer preview.file ({})", old.path.display())));
+        }
         let Some(raw) = path else {
             if let Some(old) = self.file_preview.take() {
                 log::info!("file preview closed ({})", old.path.display());
             }
-            return Ok(serde_json::json!({ "path": null }));
+            let _ = reply.send(Ok(serde_json::json!({ "path": null })));
+            return;
         };
-        let gpu = self.gpu.as_ref().ok_or("no GPU context")?;
+        let Some(gpu) = self.gpu.as_ref() else {
+            let _ = reply.send(Err("no GPU context".into()));
+            return;
+        };
         let path = scene_dir(&self.scene_path).join(&raw);
-        // Drop the previous stream first: its thread ends on disconnect.
-        self.file_preview = None;
         let started = Instant::now();
-        let source = ImageSource::open(gpu, &path, 0.0, crate::video::ClipWindow::FULL).map_err(|e| format!("{e:#}"))?;
+        let job = vec![(path.clone(), 0.0, crate::video::ClipWindow::FULL)];
+        match ImageSource::spawn_open_many(gpu, job) {
+            Some(rx) => self.file_opening = Some(FileOpening { path, rx, reply, started }),
+            // No thread: open in line, the old cost.
+            None => {
+                let opened = ImageSource::open(gpu, &path, 0.0, crate::video::ClipWindow::FULL);
+                let _ = reply.send(self.land_file_preview(path, opened, started));
+            }
+        }
+    }
+
+    /// Per `poll_inbound`: land a `preview.file` open that finished.
+    pub(super) fn poll_file_preview(&mut self) {
+        use crossbeam_channel::TryRecvError;
+        let Some(opening) = self.file_opening.as_ref() else { return };
+        let opened = match opening.rx.try_recv() {
+            Ok(mut results) if !results.is_empty() => results.swap_remove(0),
+            Ok(_) | Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("opening the file panicked")),
+            Err(TryRecvError::Empty) => return,
+        };
+        let FileOpening { path, reply, started, .. } = self.file_opening.take().expect("checked above");
+        let _ = reply.send(self.land_file_preview(path, opened, started));
+    }
+
+    /// Show an opened file (or drop the previous one on a failed open, as a
+    /// bad file always did) and build the `preview.file` reply.
+    fn land_file_preview(
+        &mut self,
+        path: PathBuf,
+        opened: Result<ImageSource>,
+        started: Instant,
+    ) -> Result<serde_json::Value, String> {
+        // The previous stream goes either way: its thread ends on disconnect.
+        self.file_preview = None;
+        let gpu = self.gpu.as_ref().ok_or("no GPU context")?;
+        let source = opened.map_err(|e| format!("{e:#}"))?;
         let bind_group = gpu
             .file_preview_bind_group(source.view())
             .ok_or("no native preview attached")?;
@@ -423,10 +502,14 @@ impl Core {
             ),
             None => (None, 0.0),
         };
+        let on_surface = gpu.preview_is_surface();
         match gpu.render_preview_file(file, playhead, write, ts) {
             Ok(true) => {
                 if let Some(f) = self.file_preview.as_mut() {
                     f.source.after_submit();
+                }
+                if on_surface {
+                    self.perf.note_preview_present();
                 }
             }
             Ok(false) => {}
@@ -466,8 +549,10 @@ impl Core {
         });
         self.last_preview_uniforms = Some((input, uniforms, extra));
         let ts = self.gpu_timer.as_mut().and_then(|t| t.writes(GpuPass::Preview));
-        if let Err(e) = gpu.render_preview(input, uniforms, extra, write, ts) {
-            log::warn!("preview present failed: {e:?}");
+        match gpu.render_preview(input, uniforms, extra, write, ts) {
+            Ok(true) if gpu.preview_is_surface() => self.perf.note_preview_present(),
+            Ok(_) => {}
+            Err(e) => log::warn!("preview present failed: {e:?}"),
         }
     }
 
@@ -585,10 +670,23 @@ impl Core {
         );
     }
 
-    /// Does the native preview present this frame? The Studio file monitor is
-    /// exempt from the UI rate: a clip judged there must play at its own.
+    /// Does the native preview present this frame? Only a view of the design
+    /// leg keeps the UI rate cap, because there the cap also paces the design
+    /// leg's render (§2.6). A view of the wall (the live leg or the program
+    /// pass) is one blit of a leg that renders anyway, so it presents every
+    /// projector frame: measured free on the M2 in the gig's topology (fey,
+    /// 10 layers + 5 master FX: 0 output drops at either rate, same GPU and
+    /// CPU), and a 30 Hz cap made a 24 fps clip step 67/33/33/33 ms on the
+    /// operator's monitor. The Studio file monitor plays at its own rate.
     pub(super) fn preview_is_due(&mut self) -> bool {
-        self.preview_visible && (self.preview_params.file || self.preview_gate.due(Instant::now()))
+        if !self.preview_visible {
+            return false;
+        }
+        let p = self.preview_params;
+        if p.file || p.program || self.preview_leg() == Leg::Live {
+            return true;
+        }
+        self.preview_gate.due(Instant::now())
     }
 
     /// Did the composite the JPEG stream samples render this frame? Design

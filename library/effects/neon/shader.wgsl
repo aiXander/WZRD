@@ -4,7 +4,7 @@
 // Tubes are a few contour lines of a wide blur of the clip's brightness: a
 // heavy blur makes the contours long smooth bends with no crumbs, which is what
 // glass tubing looks like. Distance to the nearest contour is measured in pixels
-// (field / its own fwidth, taken before any branch), so every tube holds its
+// (field / its own slope, least squares on the blur's taps), so every tube holds its
 // width: a white-hot core, a coloured sheath, and a halo that decays to a floor
 // so it never lights the wall as a rectangle. Colour comes from the contour's
 // level (a 4-colour palette), the clip, or one tint. Tubes buzz on their own
@@ -92,6 +92,9 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let colour_mode = round(f_param(9u));
     let gain = f_param(10u);
 
+    // Off the mask or the clip's box nothing lights: return before the 15-tap disc (no
+    // derivative follows, the slope comes from the taps).
+    if (mask <= 0.0 || !in_box(uv)) { return vec4<f32>(0.0); }
     let res = max(state.resolution.xy, vec2<f32>(1.0));
     let p = uv * res;
     // 15 taps on a golden-angle disc of radius 2 × blur: even coverage, so a
@@ -114,7 +117,6 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let wsum = 15.0;
     // Σ o oᵀ = (7.5 / 2) I on this disc, in units of rad
     grad = grad / (3.75 * rad);
-    if (mask <= 0.0 || !in_box(uv)) { return vec4<f32>(0.0); }
     let g = acc / wsum;
     var v = clamp((g - blacks) / max(1.0 - blacks, 1e-3), 0.0, 1.0);
     var slope = length(grad) * levels / max(1.0 - blacks, 1e-3);

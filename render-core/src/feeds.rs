@@ -33,7 +33,7 @@ use crossbeam_channel::Sender;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::compositor::{resolve_effect_def, Carry, PassPlan, LAYER_BYPASS, LAYER_MUTE, LAYER_OPACITY, RETIRED_LAYER_PINS};
+use crate::compositor::{resolve_effect_def, Carry, ImageOpens, PassPlan, LAYER_BYPASS, LAYER_MUTE, LAYER_OPACITY, RETIRED_LAYER_PINS};
 use crate::drivers::{ClipFade, ClipFadeSpec, FrameContext, ParamOverrides};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot, LayerEffect};
 use crate::gpu::GpuContext;
@@ -42,7 +42,7 @@ use crate::pack::LoadedPack;
 use crate::perf::GpuPass;
 use crate::scene::{resolve_selector, EffectRef, LayerSpec, SceneFile};
 use crate::telemetry::Bus;
-use crate::video::{ClipWindow, ImageSource};
+use crate::video::ImageSource;
 
 /// A compile on the real device taking this long means the shadow device's work
 /// didn't reach the OS shader cache (it normally takes about 0.5 ms).
@@ -160,38 +160,6 @@ impl FeedKnobs {
     }
 }
 
-/// A piece's clips being opened on a worker: (run entry, result) once done. Build on
-/// the render thread would hold a frame for all of them (`feed-cue` bench).
-struct Opening {
-    index: Vec<usize>,
-    rx: crossbeam_channel::Receiver<Vec<Result<ImageSource>>>,
-    done: Option<Vec<(usize, Result<ImageSource>)>>,
-}
-
-impl Opening {
-    fn start(gpu: &GpuContext, jobs: Vec<(usize, (PathBuf, f64, ClipWindow))>) -> Option<Self> {
-        let (index, jobs): (Vec<usize>, Vec<_>) = jobs.into_iter().unzip();
-        let rx = ImageSource::spawn_open_many(gpu, jobs)?;
-        Some(Self { index, rx, done: None })
-    }
-
-    /// Finished, or gone: a worker that died leaves `done` empty and the build opens
-    /// in line, the old cost.
-    fn poll(&mut self) -> bool {
-        use crossbeam_channel::TryRecvError;
-        if self.done.is_some() {
-            return true;
-        }
-        let results = match self.rx.try_recv() {
-            Ok(results) => results,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Vec::new(),
-        };
-        self.done = Some(std::mem::take(&mut self.index).into_iter().zip(results).collect());
-        true
-    }
-}
-
 /// A `feed.cue` waiting for its shaders and clips.
 struct PendingCue {
     id: String,
@@ -206,7 +174,9 @@ struct PendingCue {
     dials: Dials,
     waiting: HashSet<String>,
     error: Option<String>,
-    opening: Option<Opening>,
+    /// A piece's clips opening on a worker: build on the render thread would hold
+    /// a frame for all of them (`feed-cue` bench).
+    opening: Option<ImageOpens>,
     reply: Reply,
     started: Instant,
 }
@@ -297,7 +267,7 @@ impl Feeds {
         for (key, wgsl) in &new {
             precompiler.submit(key, wgsl);
         }
-        let opening = Opening::start(gpu, crate::compositor::fresh_image_jobs(&scene, pack, registry, &cue.dir));
+        let opening = ImageOpens::start(gpu, crate::compositor::fresh_image_jobs(&scene, pack, registry, &cue.dir));
         let pending = PendingCue {
             id: cue.id,
             dir: cue.dir,
@@ -337,7 +307,7 @@ impl Feeds {
             return false;
         };
         let cue = feed.cueing.as_mut().expect("found above");
-        if cue.error.is_none() && !cue.opening.as_mut().is_none_or(Opening::poll) {
+        if cue.error.is_none() && !cue.opening.as_mut().is_none_or(ImageOpens::poll) {
             return false;
         }
         let mut cue = feed.cueing.take().expect("found above");
@@ -535,6 +505,24 @@ impl Feeds {
 
     /// The pipeline GC's list: playing, cued and in-flight cues, or a pass skips on
     /// a cache miss, or a cue builds with a compile on the render thread.
+    /// Robustness: a feed nothing plays, cues or reads any more gives its
+    /// canvas-sized target back (they used to live for the engine's life, one
+    /// per feed name ever used). Runs with the pipeline GC, after plan swaps.
+    pub fn gc_targets(&mut self, gpu: &mut GpuContext) {
+        let before = self.feeds.len();
+        self.feeds.retain(|_, f| {
+            let idle = f.playing.is_none() && f.cued.is_none() && f.cueing.is_none() && f.going.is_none() && !f.clear_target;
+            // Held by this feed and the GPU context's table only: no plan reads it.
+            let unread = f.target.as_ref().is_some_and(|t| Arc::strong_count(t) <= 2);
+            !(idle && unread)
+        });
+        if self.feeds.len() != before {
+            log::debug!("feed GC: freed {} idle feed target(s)", before - self.feeds.len());
+            self.dirty = true;
+        }
+        gpu.gc_feed_targets();
+    }
+
     pub fn keep_pipelines(&self, keep: &mut HashSet<String>) {
         for feed in self.feeds.values() {
             for piece in feed.playing.iter().chain(&feed.cued) {
@@ -737,7 +725,7 @@ fn build_piece(
             log::warn!("pipeline {key} took {ms:.1} ms on the render thread: the precompile missed the shader cache");
         }
     }
-    let opened = cue.opening.as_mut().and_then(|o| o.done.take());
+    let opened = cue.opening.as_mut().and_then(ImageOpens::take_done);
     let plan = match opened {
         Some(opened) => PassPlan::build_opened(gpu, pack, &cue.scene, registry, &cue.dir, opened)?,
         None => PassPlan::build(gpu, pack, &cue.scene, registry, &cue.dir, Carry::Fresh)?,

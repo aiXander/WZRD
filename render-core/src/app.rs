@@ -104,6 +104,10 @@ impl ApplicationHandler for WinitHost {
             event_loop.exit();
             return;
         }
+        // The probe's refuse limit and slack check follow the display's frame period.
+        if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
+            self.core.set_output_refresh_hz(mhz as f64 / 1000.0);
+        }
         self.window = Some(window);
     }
 
@@ -156,6 +160,14 @@ impl ApplicationHandler for WinitHost {
         self.core.poll_inbound();
         if self.core.exit_requested() {
             // SIGTERM/SIGINT path — Core already snapshotted the session.
+            event_loop.exit();
+            return;
+        }
+        if let Some(lost) = self.core.gpu_lost() {
+            // §2.14: nothing renders on a lost device; headless has no host to
+            // restart it, so save what can be saved and stop.
+            log::error!("GPU device lost ({lost}) — exiting");
+            self.core.on_exit();
             event_loop.exit();
             return;
         }

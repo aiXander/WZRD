@@ -651,9 +651,11 @@ pub fn dispatch(
                 limit_ms: Option<f32>,
             }
             let p: Params = params(raw)?;
-            ctx.probe_thresholds
-                .set(p.a_ms, p.b_ms, p.limit_ms.unwrap_or(ctx.probe_thresholds.limit_ms()))
-                .map_err(|e| RpcError::message(format!("{e:#}")))?;
+            match p.limit_ms {
+                Some(limit) => ctx.probe_thresholds.set(p.a_ms, p.b_ms, limit),
+                None => ctx.probe_thresholds.set_bands(p.a_ms, p.b_ms),
+            }
+            .map_err(|e| RpcError::message(format!("{e:#}")))?;
             session::touch(&ctx.session_dirty);
             Ok(serde_json::to_value(ctx.probe_thresholds.snapshot()).expect("thresholds"))
         }
@@ -908,6 +910,10 @@ pub fn dispatch(
         // the channel carries) and the spike-capture trigger. Inline: both
         // are plain shared reads/writes, never a render-thread hop.
         "perf.snapshot" => ctx.perf.snapshot().map_err(RpcError::message),
+
+        // Frame-watch: the webview's own frame stats (~1 Hz), echoed into
+        // `perf.snapshot` as `ui.webview`. Inline: one mutex store.
+        "perf.ui_report" => ctx.perf.ui_report(raw).map_err(RpcError::message),
 
         "perf.setTrigger" => {
             #[derive(Deserialize)]
@@ -1316,7 +1322,7 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
             core.cmd_preview_snapshot(width, reply);
         }
         Command::PreviewFile { path, reply } => {
-            let _ = reply.send(core.cmd_preview_file(path));
+            core.cmd_preview_file(path, reply);
         }
         Command::OverlaySet { patch, image, reply } => {
             let _ = reply.send(core.cmd_overlay_set(patch, image));
@@ -1325,7 +1331,8 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
             let _ = reply.send(core.cmd_live_set_param(&layer, &param, value));
         }
         Command::LiveLoad { json, reply } => {
-            let _ = reply.send(core.cmd_live_load(json));
+            // Replies when the plan lands: new clips open off the render thread.
+            core.cmd_live_load(json, reply);
         }
         Command::Transport {
             bpm,

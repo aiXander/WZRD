@@ -195,6 +195,13 @@ pub fn run(args: StillArgs) -> ! {
             if let Err(e) = render(&args, &out, &mut report, &mut engine) {
                 report.errors.push(StillError::general(format!("{e:#}")));
             }
+            // §2.14: the engine survives GPU errors, so a still must not pass
+            // over them — they used to panic the run.
+            let gpu_errors = crate::gpu_guard::error_count();
+            if gpu_errors > 0 {
+                let last = crate::gpu_guard::last_message().unwrap_or_default();
+                report.errors.push(StillError::general(format!("{gpu_errors} GPU error(s); last: {last}")));
+            }
             report.ok = report.errors.is_empty();
             let written = serde_json::to_string_pretty(&report)
                 .map_err(anyhow::Error::from)

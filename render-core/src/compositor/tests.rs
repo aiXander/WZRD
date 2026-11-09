@@ -292,6 +292,69 @@ fn a_restart_clip_starts_at_its_in_point_and_stays_inside_its_trim() {
     assert!((d.images[0].playhead(7.5) - c.images[0].playhead(7.5)).abs() < 1e-6);
 }
 
+/// A fire's draft copy runs in phase with the wall (video audit #4): the wall
+/// fires a `restart` clip at 7 s, the draft copy is built 0.2 s later on the
+/// design leg, which had another clip there. With the wall's plan as the phase
+/// source the copy joins the wall's position instead of starting at its in
+/// point, so the next TAKE doesn't step the wall back. Its images, opened off
+/// the render thread first, are the streams the build uses.
+#[test]
+fn a_fires_draft_copy_runs_in_phase_with_the_wall() {
+    let Some(mut gpu) = test_gpu() else {
+        eprintln!("no BC-capable adapter — skipping");
+        return;
+    };
+    let pack = test_pack();
+    let registry = EffectRegistry::new(None);
+    let (audio, sliders, overrides) = (AudioFeatures::new(), SliderBank::new(), ParamOverrides::new());
+    let ctx = |t: f32| FrameContext {
+        elapsed_sec: t,
+        bpm: 120.0,
+        beat_offset: 0.0,
+        audio: &audio,
+        sliders: &sliders,
+        audio_listen: 1.0,
+    };
+    let dir = Path::new("/");
+    let restart = r#""rate":1,"restart":true"#;
+    let position = |plan: &mut PassPlan| plan.clip_transport("c", None, None).expect("a clip").position_sec;
+
+    // Live: hap.mov plays, then the fire swaps in hap_q.mov at 7 s.
+    let mut live_old = PassPlan::build(&mut gpu, &pack, &clip_scene("hap.mov", 1.0), &registry, dir, Carry::Fresh).unwrap();
+    live_old.tick(&gpu, &ctx(7.0), &overrides, true);
+    let mut live = PassPlan::build(&mut gpu, &pack, &clip_scene_with("hap_q.mov", restart), &registry, dir, Carry::Replace(&live_old)).unwrap();
+    live.tick(&gpu, &ctx(7.2), &overrides, true);
+    assert!((position(&mut live) - 0.2).abs() < 1e-6, "the fire restarts: {}", position(&mut live));
+
+    // Design still plays hap.mov; the draft copy lands at 7.2 s.
+    let mut design = PassPlan::build(&mut gpu, &pack, &clip_scene("hap.mov", 1.0), &registry, dir, Carry::Fresh).unwrap();
+    design.tick(&gpu, &ctx(7.2), &overrides, true);
+    let copy_scene = clip_scene_with("hap_q.mov", restart);
+
+    // Without a phase source (the old behaviour) the copy trails the wall by 0.2 s.
+    let mut alone = PassPlan::build(&mut gpu, &pack, &copy_scene, &registry, dir, Carry::Replace(&design)).unwrap();
+    assert!(position(&mut alone).abs() < 1e-6, "{}", position(&mut alone));
+
+    // With the wall's plan: opened off-thread at the wall's position, built on it.
+    let jobs = image_jobs_for(&copy_scene, &pack, &registry, dir, Carry::Replace(&design), Some(&live), 0.0);
+    assert_eq!(jobs.len(), 1, "the new clip is the only open");
+    assert!((jobs[0].1 .1 - 0.2).abs() < 1e-6, "opens on the wall's frame: {}", jobs[0].1 .1);
+    let opened = ImageOpens::start(&gpu, jobs).expect("open thread").wait();
+    let extras = BuildExtras { opened, phase: Some(&live) };
+    let mut copy = PassPlan::build_with(&mut gpu, &pack, &copy_scene, &registry, dir, Carry::Replace(&design), extras).unwrap();
+    assert!(copy.images[0].current, "the opened stream holds the playhead frame");
+    copy.tick(&gpu, &ctx(7.2), &overrides, true);
+    assert!((position(&mut copy) - position(&mut live)).abs() < 1e-6, "in phase: {} vs {}", position(&mut copy), position(&mut live));
+    live.tick(&gpu, &ctx(7.7), &overrides, true);
+    copy.tick(&gpu, &ctx(7.7), &overrides, true);
+    assert!((position(&mut copy) - position(&mut live)).abs() < 1e-6, "and stays so");
+
+    // A clip design already plays keeps its own stream and position: the phase
+    // source is only for a clip new to the leg.
+    let same = PassPlan::build_with(&mut gpu, &pack, &clip_scene("hap.mov", 1.0), &registry, dir, Carry::Replace(&design), BuildExtras { opened: None, phase: Some(&live) }).unwrap();
+    assert!(Arc::ptr_eq(&design.images[0].source, &same.images[0].source));
+}
+
 /// The clip-continuity rule (`Carry`): a same-leg rebuild hands the very
 /// stream on, a rate edit holds the position, a cross-leg mirror opens
 /// its own stream at the same position.

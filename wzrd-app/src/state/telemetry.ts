@@ -77,6 +77,10 @@ export function ingestTelemetry(frames: TelemetryFrame[]) {
   // The engine is the authority; `ingestAlignment` keeps facets with an unacknowledged local drag.
   if (b.alignment) ingestAlignment(b.alignment);
   for (const entry of b.changes) resyncChange(entry);
+  // §2.14: the engine survived a GPU error (it emits these at most every 2 s).
+  for (const r of b.reloads) {
+    if (r.target === 'gpu' && !r.ok) useStore.getState().toast(r.message ?? 'GPU error — the engine kept running', 'warn');
+  }
 }
 
 /** The log (oldest first) and reload history (newest first), each capped, copied once per batch. */

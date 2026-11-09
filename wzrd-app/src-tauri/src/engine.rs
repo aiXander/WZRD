@@ -31,7 +31,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -74,6 +74,7 @@ const INLINE_METHODS: &[&str] = &[
     "wgsl.validate",
     "perf.snapshot",
     "perf.setTrigger",
+    "perf.ui_report",
     "telemetry.channels",
     "param.set",
     "param.list",
@@ -86,7 +87,13 @@ pub struct EngineStatus {
     pub running: bool,
     pub ws_addr: Option<String>,
     pub last_error: Option<String>,
+    /// `"debug"` (`pnpm tauri dev`: debug assertions, React's dev build) or
+    /// `"release"` (`pnpm show`). Shows run release.
+    pub build: &'static str,
 }
+
+/// The shell's build profile, as `EngineStatus::build` reports it.
+pub const BUILD_PROFILE: &str = if cfg!(debug_assertions) { "debug" } else { "release" };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TelemetryFrameOut {
@@ -623,9 +630,23 @@ impl EngineHandle {
                 .unwrap_or(render_core::DEFAULT_GPU_TIMING),
         };
         let mut core = Core::new(&cli).context("initialising engine core")?;
-        core.set_preview_max_hz(UI_REFRESH_HZ);
+        let hz = preview_hz();
+        if hz != UI_REFRESH_HZ {
+            log::info!("native preview cap {hz} Hz from WZRD_UI_HZ (0 = every frame)");
+        }
+        core.set_preview_max_hz(hz);
+        // Crash-loop guard (`recovery.rs`): a second crash within a minute
+        // boots without the design draft.
+        if crate::recovery::take_skip_design_restore() {
+            core.set_restore_design_draft(false);
+        }
         let (ctx, cmd_tx) = core.control_channel();
         log_bus(&ctx.bus);
+        // After `log_bus`, so the Debug room's log shows it too. The gig of
+        // 2026-11-07 ran this build: debug assertions, the engine at opt 1,
+        // React's dev build under StrictMode, a relaunch on any shell edit.
+        #[cfg(debug_assertions)]
+        log::warn!("debug build: shows should run `pnpm show` (release build, React production)");
 
         let window = windows.engine.clone();
         let canvas = (core.pack().atlas_width, core.pack().atlas_height);
@@ -748,7 +769,16 @@ impl EngineHandle {
 
     /// Issue a §3.11 request. Inline methods dispatch on the calling
     /// thread; queued (state-mutating) methods run on a helper thread so
-    /// the timeout holds even if the render thread is wedged.
+    /// the timeout holds even if the render thread is wedged
+    /// (`rpc::dispatch` waits on the reply with no timeout of its own).
+    ///
+    /// Helpers are capped at [`MAX_RPC_HELPERS`]: a wedged render thread
+    /// strands every helper it hasn't answered, so past the cap a queued call
+    /// fails at once instead of piling up threads.
+    ///
+    /// A queued call should never come from the main thread (`rpc.rs` makes
+    /// those commands `async`): one that does and waits longer than
+    /// [`MAIN_THREAD_WARN`] is logged, since that wait froze the whole UI.
     pub fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         let req = JsonRpcRequest {
             jsonrpc: Some("2.0".into()),
@@ -763,21 +793,40 @@ impl EngineHandle {
             return rpc::dispatch(&self.inner.ctx, &self.inner.cmd_tx, &req, &mut actor)
                 .map_err(|e| anyhow!(e.message));
         }
+        let started = Instant::now();
+        let Some(slot) = HelperSlot::take() else {
+            bail!("engine busy: {MAX_RPC_HELPERS} calls already waiting on the render thread (method={method})");
+        };
         let ctx = self.inner.ctx.clone();
         let cmd_tx = self.inner.cmd_tx.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         thread::Builder::new()
             .name("engine-rpc".into())
             .spawn(move || {
+                let _slot = slot; // freed once the reply (or a dead engine) ends the wait
                 let mut actor = rpc::Actor::Ui;
                 let _ = tx.send(rpc::dispatch(&ctx, &cmd_tx, &req, &mut actor));
             })
             .context("spawning rpc helper thread")?;
-        match rx.recv_timeout(timeout) {
+        let reply = rx.recv_timeout(timeout);
+        let waited = started.elapsed();
+        if waited > MAIN_THREAD_WARN && thread::current().name() == Some("main") {
+            log::warn!(
+                "{method} waited {:.1} ms on the render thread from the main thread (the UI froze meanwhile: make its command async)",
+                waited.as_secs_f64() * 1000.0
+            );
+        }
+        match reply {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) => Err(anyhow!(e.message)),
             Err(_) => bail!("engine RPC timeout after {timeout:?} (method={method})"),
         }
+    }
+
+    /// Identity of this engine instance (recovery checks that the engine it
+    /// restarts is still the session's).
+    pub fn instance_id(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
     }
 
     fn send_preview_cfg(&self, cfg: PreviewCfg) {
@@ -804,6 +853,7 @@ impl EngineHandle {
                 .lock()
                 .expect("last error lock")
                 .clone(),
+            build: BUILD_PROFILE,
         }
     }
 
@@ -822,10 +872,54 @@ impl EngineHandle {
     }
 }
 
-/// How often the operator's screen updates: the native preview and telemetry
-/// batches. The projector output is not tied to it. 30 divides a 60 Hz display
-/// evenly and matches 30 fps clips, so the preview advances one frame per update.
+/// Swapchain validation errors in a row (~0.5 s at 60 Hz) after which the
+/// render loop treats the device as lost and restarts the engine.
+const SWAPCHAIN_ERRORS_LOST: u32 = 30;
+
+/// Telemetry batches' rate, and the native preview's cap while it shows the
+/// draft (design) leg — there the cap also paces the design leg's render. A
+/// view of the wall presents every projector frame (`Core::preview_is_due`).
 const UI_REFRESH_HZ: u32 = 30;
+
+/// The draft view's preview cap: `WZRD_UI_HZ` (`0` = every projector frame),
+/// else [`UI_REFRESH_HZ`]; telemetry batches stay at [`UI_REFRESH_HZ`].
+fn preview_hz() -> u32 {
+    match std::env::var("WZRD_UI_HZ").ok().map(|v| v.trim().parse::<u32>()) {
+        None => UI_REFRESH_HZ,
+        Some(Ok(hz)) => hz,
+        Some(Err(_)) => {
+            log::warn!("WZRD_UI_HZ is not a whole number of Hz; keeping {UI_REFRESH_HZ}");
+            UI_REFRESH_HZ
+        }
+    }
+}
+
+/// Most `engine-rpc` helper threads alive at once (`EngineHandle::request`).
+/// Far above a healthy load (each lives about a frame), so only a wedged
+/// render thread reaches it.
+const MAX_RPC_HELPERS: usize = 32;
+static RPC_HELPERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A queued call waiting longer than this on the main thread gets a warning.
+const MAIN_THREAD_WARN: Duration = Duration::from_millis(2);
+
+/// One of the [`MAX_RPC_HELPERS`] helper slots, released on drop.
+struct HelperSlot;
+
+impl HelperSlot {
+    fn take() -> Option<Self> {
+        RPC_HELPERS
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_RPC_HELPERS).then_some(n + 1))
+            .ok()
+            .map(|_| HelperSlot)
+    }
+}
+
+impl Drop for HelperSlot {
+    fn drop(&mut self) {
+        RPC_HELPERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn render_thread(
@@ -839,6 +933,9 @@ fn render_thread(
     #[cfg(target_os = "macos")] preview_occlusion: Option<OcclusionProbe>,
     launch: Instant,
 ) {
+    // A frame is due every vsync: keep this thread on the P-cores and ahead
+    // of the hub, the webview and decode work when the machine is busy.
+    render_core::set_thread_qos(render_core::ThreadQos::UserInteractive);
     let spike = if SPIKE_FIRED.load(Ordering::Relaxed) {
         String::new()
     } else {
@@ -855,17 +952,28 @@ fn render_thread(
     // state each frame.
     let mut preview_wanted = false;
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    // `Ok(Some(why))`: the GPU device was lost — handled like a panic.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<String> {
+        // Consecutive swapchain validation failures. wgpu's device-lost
+        // callback does not fire on every loss (a `device.destroy()` on Metal
+        // never reports it), so a swapchain that keeps failing is treated as
+        // a lost device and goes through the same automatic restart.
+        let mut swapchain_errors: u32 = 0;
         loop {
             if stop.load(Ordering::Relaxed) {
                 core.on_exit();
-                break;
+                break None;
             }
             core.poll_inbound();
             if core.exit_requested() {
                 // SIGTERM/SIGINT — Core already snapshotted the session.
                 app.exit(0);
-                break;
+                break None;
+            }
+            if let Some(lost) = core.gpu_lost() {
+                // Every GPU call is a no-op from here; save what's on the CPU.
+                core.on_exit();
+                break Some(format!("GPU device lost ({lost})"));
             }
             if let Some((w, h)) = sizes.pending.lock().expect("size lock").take() {
                 core.resize(w, h);
@@ -907,6 +1015,10 @@ fn render_thread(
                 match spike.as_str() {
                     "panic" => panic!("deliberate Step-2 spike panic (WZRD_SPIKE=panic)"),
                     "device_loss" => core.spike_force_device_loss(),
+                    // One invalid command in the live leg: one dropped frame.
+                    "validation" => core.spike_gpu_validation(false),
+                    // An invalid design plan: the design leg freezes, the wall plays on.
+                    "validation_design" => core.spike_gpu_validation(true),
                     other => log::warn!("unknown WZRD_SPIKE value {other:?} — ignoring"),
                 }
             }
@@ -917,6 +1029,7 @@ fn render_thread(
             }
             match core.redraw() {
                 Ok(()) => {
+                    swapchain_errors = 0;
                     if !presented_first {
                         presented_first = true;
                         log::info!(
@@ -934,23 +1047,38 @@ fn render_thread(
                 }
                 Err(AcquireError::Occluded) => {}
                 Err(AcquireError::Validation) => {
-                    log::error!("swapchain validation error, skipping frame");
+                    swapchain_errors += 1;
+                    if swapchain_errors == 1 {
+                        log::error!("swapchain validation error, skipping frame");
+                    }
+                    if swapchain_errors >= SWAPCHAIN_ERRORS_LOST {
+                        core.on_exit();
+                        break Some(format!(
+                            "GPU device lost ({swapchain_errors} swapchain validation errors in a row)"
+                        ));
+                    }
                 }
             }
         }
     }));
 
-    if let Err(payload) = result {
-        let msg = payload
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown panic".into());
+    let crash = match result {
+        Ok(lost) => lost,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".into());
+            Some(format!("render thread panicked: {msg}"))
+        }
+    };
+    if let Some(msg) = &crash {
         log::error!(
-            "engine render thread panicked: {msg} — webview stays up; \
-             session/scene state on disk is unaffected (atomic writes)"
+            "engine {msg} — webview stays up; session/scene state on disk is \
+             unaffected (atomic writes)"
         );
-        *inner.last_error.lock().expect("last error lock") = Some(msg);
+        *inner.last_error.lock().expect("last error lock") = Some(msg.clone());
     }
     inner.alive.store(false, Ordering::Relaxed);
     let _ = app.emit(
@@ -962,6 +1090,10 @@ fn render_thread(
         }),
     );
     log::info!("engine render thread exiting");
+    // Not after a requested stop: that's a shutdown or switch in progress.
+    if let Some(msg) = crash.filter(|_| !inner.stop.load(Ordering::Relaxed)) {
+        crate::recovery::engine_crashed(&app, Arc::as_ptr(&inner) as usize, &msg);
+    }
 }
 
 /// Bus subscription → batched `engine:telemetry` Tauri events + sticky
@@ -1226,5 +1358,15 @@ mod tests {
         ];
         assert_eq!(batch_json(&batch), serde_json::to_string(&batch).unwrap());
         assert_eq!(batch_json(&[]), "[]");
+    }
+
+    /// A wedged render thread strands at most `MAX_RPC_HELPERS` helpers; a
+    /// finished one frees its slot.
+    #[test]
+    fn rpc_helpers_are_capped() {
+        let held: Vec<_> = (0..MAX_RPC_HELPERS).map(|_| HelperSlot::take().expect("slot")).collect();
+        assert!(HelperSlot::take().is_none());
+        drop(held);
+        assert!(HelperSlot::take().is_some());
     }
 }

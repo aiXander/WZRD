@@ -32,9 +32,9 @@ pub(super) struct NewPipeline {
     pub(super) memory: crate::effects::MemoryShape,
 }
 
-/// Where a design apply with new pipelines stands. Neither stage blocks the
-/// render thread: the compile runs on the shadow device (`warm.rs`), the probe
-/// a few ms per frame.
+/// Where a design apply stands. No stage blocks the render thread: the compile
+/// runs on the shadow device (`warm.rs`), the probe a few ms per frame, the
+/// clip and still opens on a worker.
 pub(super) enum ApplyStage {
     Compiling {
         new: Vec<NewPipeline>,
@@ -42,6 +42,9 @@ pub(super) enum ApplyStage {
         error: Option<String>,
     },
     Probing(ProbeSession),
+    /// Cleared (or had nothing to clear): the images it brings in are opening;
+    /// the plan builds when they land. `report` is the probe's verdict, if one ran.
+    Opening { opens: ImageOpens, report: Option<ProbeReport> },
 }
 
 impl PendingDesignApply {
@@ -50,6 +53,7 @@ impl PendingDesignApply {
         keys.iter().all(|k| match &self.stage {
             ApplyStage::Compiling { new, .. } => new.iter().any(|n| n.key == *k),
             ApplyStage::Probing(s) => s.probed().any(|(key, _)| key == *k),
+            ApplyStage::Opening { .. } => false,
         })
     }
 }
@@ -365,7 +369,7 @@ impl Core {
             .inputs
             .iter()
             .filter_map(|i| match i {
-                InputSlot::Scalar { name, meta, .. } => Some((name.as_str(), meta.max)),
+                InputSlot::Scalar { name, meta, default } => Some((name.as_str(), probe::pinned_dial(meta, *default))),
                 _ => None,
             })
             .collect();
@@ -510,6 +514,17 @@ impl Core {
             self.step_warm();
             return;
         };
+        if let ApplyStage::Opening { opens, .. } = &mut pending.stage {
+            if !opens.poll() {
+                self.pending_apply = Some(pending);
+                return;
+            }
+            let PendingDesignApply { scene, raw, target_label, actor, reply, started, stage } = pending;
+            let ApplyStage::Opening { mut opens, report } = stage else { unreachable!("matched above") };
+            self.note_open_latency(opens.age());
+            self.land_design_apply(scene, raw, &target_label, actor, reply, report, started, opens.take_done());
+            return;
+        }
         let session = match &mut pending.stage {
             ApplyStage::Compiling { waiting, error, .. } => {
                 if let Some(msg) = error.take() {
@@ -522,12 +537,13 @@ impl Core {
                 }
                 let new = match &mut pending.stage {
                     ApplyStage::Compiling { new, .. } => std::mem::take(new),
-                    ApplyStage::Probing(_) => unreachable!("matched above"),
+                    _ => unreachable!("matched above"),
                 };
                 self.start_design_probe(pending, new);
                 return;
             }
             ApplyStage::Probing(session) => session,
+            ApplyStage::Opening { .. } => unreachable!("landed above"),
         };
         let Some(gpu) = self.gpu.as_ref() else {
             self.pending_apply = Some(pending);
@@ -777,11 +793,10 @@ impl Core {
         }
     }
 
-    /// Build + swap a probe-cleared (or pipeline-neutral) scene into the
-    /// design leg. Live is untouched by construction. §5.10: records the
-    /// mutation in the change ring, mirrors agent-authored scenes to
-    /// `.wzrd/scene_agent_latest.json`, and stamps reply + hot_reload with
-    /// `{epoch, rev, actor}`.
+    /// Swap a probe-cleared (or pipeline-neutral) scene into the design leg.
+    /// The images its build brings in (a cue's clip, a still) open off the render
+    /// thread first, as an [`ApplyStage::Opening`] apply (latest wins, like any
+    /// other); design keeps its plan until they land. Nothing to open: it lands now.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_design_apply(
         &mut self,
@@ -793,6 +808,54 @@ impl Core {
         probe_report: Option<ProbeReport>,
         started: Instant,
     ) {
+        let opens = {
+            let Self { gpu, pack, registry, scene_path, design, take, plan: live, open_lead_sec, .. } = self;
+            // The carry the build will land with (`land_design_apply`), parking included.
+            let design_plan = design.as_ref().and_then(|d| d.plan.as_ref());
+            let carry = match (design_plan, legs::candidate(take)) {
+                (Some(own), None) if take.is_some() => Carry::Mirror(own),
+                (Some(own), _) => Carry::Replace(own),
+                (None, Some(parked)) => Carry::Mirror(parked),
+                (None, None) => live.as_ref().map_or(Carry::Fresh, Carry::Mirror),
+            };
+            gpu.as_ref().and_then(|gpu| {
+                let dir = scene_dir(scene_path);
+                let jobs = image_jobs_for(&scene, pack, registry, dir, carry, live.as_ref(), *open_lead_sec);
+                ImageOpens::start(gpu, jobs)
+            })
+        };
+        match opens {
+            Some(opens) => {
+                self.pending_apply = Some(PendingDesignApply {
+                    scene,
+                    raw,
+                    target_label: target_label.to_string(),
+                    actor,
+                    reply,
+                    started,
+                    stage: ApplyStage::Opening { opens, report: probe_report },
+                });
+            }
+            None => self.land_design_apply(scene, raw, target_label, actor, reply, probe_report, started, None),
+        }
+    }
+
+    /// Build + swap into the design leg. Live is untouched by construction.
+    /// §5.10: records the mutation in the change ring, mirrors agent-authored
+    /// scenes to `.wzrd/scene_agent_latest.json`, and stamps reply + hot_reload
+    /// with `{epoch, rev, actor}`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn land_design_apply(
+        &mut self,
+        scene: SceneFile,
+        raw: String,
+        target_label: &str,
+        actor: Actor,
+        reply: Option<crossbeam_channel::Sender<Result<serde_json::Value, String>>>,
+        probe_report: Option<ProbeReport>,
+        started: Instant,
+        opened: Option<Vec<(usize, Result<ImageSource>)>>,
+    ) {
         let build = {
             let Self {
                 gpu,
@@ -802,6 +865,7 @@ impl Core {
                 design,
                 clip_fade,
                 take,
+                plan: live,
                 ..
             } = self;
             let gpu = gpu.as_mut().expect("apply_design_scene checked gpu");
@@ -813,14 +877,19 @@ impl Core {
             // — an edit never reopens, blanks or jumps them — and a clip it
             // changes **cuts**: the draft is the operator's view, not the crowd's,
             // so a cue shows at once. The clip-fade master is the wall's
-            // (`live.load`); a TAKE still crossfades over the TAKE fade.
+            // (`live.load`); a TAKE still crossfades over the TAKE fade. With no
+            // plan of its own (design's copy of the wall still opening), design
+            // copies live's. A clip new to design that the wall plays already
+            // starts at the wall's position (`phase`): a fire's draft copy runs in
+            // phase with it, so the next TAKE doesn't step the wall back.
             let carry = match (design.as_ref().and_then(|d| d.plan.as_ref()), legs::candidate(take)) {
                 (Some(prev), _) => Carry::Replace(prev),
                 (None, Some(parked)) => Carry::Mirror(parked),
-                (None, None) => Carry::Fresh,
+                (None, None) => live.as_ref().map_or(Carry::Fresh, Carry::Mirror),
             };
             let dir = scene_dir(scene_path);
-            let built = PassPlan::build(gpu, pack, &scene, registry, dir, carry).map(|mut plan| {
+            let extras = BuildExtras { opened, phase: live.as_ref() };
+            let built = PassPlan::build_with(gpu, pack, &scene, registry, dir, carry, extras).map(|mut plan| {
                 if let Some(prev) = design.as_mut().and_then(|d| d.plan.as_mut()) {
                     let cut = crate::drivers::ClipFadeSpec { seconds: 0.0, ..clip_fade.spec() };
                     plan.begin_clip_fades(gpu, pack, registry, dir, prev, cut);
@@ -846,6 +915,8 @@ impl Core {
                 let design = self.design.as_mut().expect("two-leg checked");
                 design.scene = scene;
                 design.plan = Some(plan);
+                // A copy of live still opening would land an older scene on top.
+                self.design_mirror = None;
                 design.raw = raw.clone();
                 design.autosave_dirty_at = Some(Instant::now());
                 // The design leg's clock follows the design scene's tempo

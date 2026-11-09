@@ -159,20 +159,25 @@ agents.
   hidden non-file config: those arrive transiently (React StrictMode's dev
   double-mount, a page reload) on the preview-cfg channel, which the render
   thread drains *after* the command queue — dropping there closed a file
-  `preview.file` had just opened. Open cost lands on the render
-  thread (first-frame decode + staging alloc, ≈ 3–8 ms once per pick —
-  one frame, inside budget). Cost is charged to `Stage::PreviewPresent` /
+  `preview.file` had just opened. **The open runs off the render thread**
+  (`ImageSource::spawn_open_many`, the feeds pattern: first-frame decode, a
+  whole PNG decode, staging alloc): the reply goes out from
+  `Core::poll_file_preview` in a later `poll_inbound`, the previous file
+  shows until then, and latest wins — a newer `preview.file`, a close, or a
+  leg view taking the slot answers a pending open with an error (the
+  Studio monitor ignores replies it no longer waits for). Cost is charged to `Stage::PreviewPresent` /
   `GpuPass::Preview`; bench: `studio-preview` (§2.10), which attaches an
   **offscreen preview target** (`GpuContext::attach_preview_offscreen`) so
   a windowless run pays the same upload + blit. Code: `core/preview.rs`
-  (`FilePreview`, `cmd_preview_file`, `present_file_preview`), `gpu/preview.rs`
+  (`FilePreview`, `FileOpening`, `cmd_preview_file`, `poll_file_preview`, `present_file_preview`), `gpu/preview.rs`
   (`PreviewOut`, `PreviewDraw`, `render_preview_file`,
   `FilePreviewUniforms::contain`).
-- **Crash containment:** the render loop runs under
-  `catch_unwind`; a render-thread panic (incl. wgpu's fatal-by-default
-  validation panic after device loss) kills the engine but not the
-  webview; `engine:status {running:false, last_error}` is emitted. Session
-  sidecar + scene file stay byte-identical (atomic writes). Measured
+- **Crash containment:** GPU errors don't panic any more (§2.14). The
+  render loop still runs under `catch_unwind`; a render-thread panic or a
+  lost GPU device ends that engine but not the webview, emits
+  `engine:status {running:false, last_error}`, and the shell **restarts it
+  by itself** (`recovery.rs`, crash-loop guard in §2.14). Session sidecar +
+  scene file stay byte-identical (atomic writes). Measured
   relaunch-to-first-presented-frame: **~160–290 ms** (dev build) — the
   ≤20 s contract has ~two orders of magnitude of margin.
 - **Clean teardown:** every exit path funnels through
@@ -195,9 +200,9 @@ agents.
   OUTPUT pill — see [operator-ui.md](operator-ui.md) "Projector output".
   Hidden = occluded = offscreen frames, so nothing here changed.
 - **Env knobs:** `WZRD_OUTPUT=window|display:<idx>` (or the older
-  `WZRD_DISPLAY=<idx>`) → output on at boot; `WZRD_SPIKE=panic|device_loss` → deliberate
-  render-thread crash ~5 s after launch, once per process (test hook,
-  never in a show).
+  `WZRD_DISPLAY=<idx>`) → output on at boot; `WZRD_SPIKE=panic|device_loss|validation|validation_design`
+  → a deliberate fault ~5 s after launch, once per process (test hook,
+  never in a show; what each should do: §2.14).
 - **Known warts:** (1) after an engine crash, SIGTERM is a no-op (the
   signal-hook flag's poller is dead) — quit via Cmd+Q/window close, which
   still works; (2) the `Stage.tsx` slot assumes a
@@ -270,7 +275,7 @@ not "fix" it to alpha blending.
 | `overlay.rs` | §2.13 `overlay.set`: settings, patching, image decode, the rect (`final_pass.wgsl` `over_overlay` draws it). |
 | `gpu_timing.rs` | §2.9 PM2 `GpuTimer`: per-slot timestamp query sets, a 4-slot resolve/readback ring (resolved in the *next* frame's encoder, collected once `map_async` fired), sampling stride, pass-charging math (`collect_frame`). `MapFlag` is the non-blocking map flag it shares with `prepare.rs`'s tile timer. Tests: a real-device round trip and the `Rig` that `perf_overhead` drives. |
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |
-| `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames, overhead-calibrated full-res p95 prediction, pessimistic driver values), three-band verdict + JPEG thumbnail. |
+| `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics + the frame-budget limit, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames on GPU timestamps or the wall clock, overhead-calibrated full-res prediction, pessimistic driver values, capped waits), three-band verdict + non-blocking JPEG thumbnail. |
 | `memory.rs` | A layer's memory (§2.4 "Memory"): the `Rgba16Float` ping-pong pair (`texture_pair` / `clear_pair`), and the rect math (layer box → texture at a scale, region box → update scissor); also a layer's slots (`Slots`, §2.4 "Slots"). `color_pass` is the crate's one-target stored render-pass helper. Who owns, carries and clears them is `PassPlan`'s. |
 | `prepare.rs` | Bakes (§2.4 "Bakes"): the engine-wide cache of `fn prepare` results (`Bakes`, weak refs keyed by `BakeKey`), one GPU-timed tile per frame, the mip chain, and the purity check on naga's call graph (`impurities`). |
 | `compositor/mod.rs` | `PassPlan`, scene → ordered layer passes: the types, per-frame `tick` (driver eval → uniforms, §5.2 pick re-rolls), `PlanUniforms` (the one uniform buffer and the only stage/canvas/atlas bind-group branch), the layer flags (`@opacity`/`@mute`/`@solo`/`@bypass`, plus `RETIRED_LAYER_PINS`), `driver_rows()`, and the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
@@ -285,7 +290,7 @@ not "fix" it to alpha blending.
 | `session.rs` | §5.3 session sidecar: `SessionFile` load/save, `session_path` (`session.json` next to the scene), the shared dirty stamp the debounced write keys off. `write_atomic` is the shared temp+rename writer (session, design autosave, agent mirror, effect thumbnail). |
 | `effects.rs` | Effect registry: built-ins (`tint`, `hueCycle`, `flash`, `wobble`, `videoClip`), project-local + inline WGSL, mtime-based rescan; the `image` input slot + the C5 `ImageParam` parse (§2.4). |
 | `dxv.rs` | DXV3 DXT1 frame → raw BC1 blocks (no new crates). A port of FFmpeg's `dxv.c`, so this one file stays LGPL 2.1+ with its attribution: if WZRD ever goes closed-source, rewrite this file alone against its tests. Layout rule and traps: §2.4. |
-| `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`), a chain stage's output (§2.1) or a clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), `decode_frame` routing HAP / DXV, per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. `read_frame` + `check_decoded` are the one frame path (open, decode thread, tests). Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
+| `video.rs` | Image inputs (§2.4): `ImageSource` = a still (PNG/JPEG → `Rgba8UnormSrgb`), a chain stage's output (§2.1) or a clip stream — MOV sample-table reader, HAP frame decode (snappy / raw / chunked), `decode_frame` routing HAP / DXV, per-stream decode thread + 4-slot `MAP_WRITE` staging ring, stateless playhead. `read_frame` + `check_decoded` are the one frame path (open, decode thread, tests). **Nothing is allocated from an unchecked file field** (a failed allocation aborts the process, past any thread guard; agents drop half-written clips into decks): every table count is bounded by its box, a uniform `stsz` by the file, samples must lie inside the file and fit `max_sample_bytes` (2 B/px + 1 MB), clips cap at 16384 px, `moov` at 256 MB, and a snappy length above the frame's blocks is refused before `resize` — all errors (crafted-file tests: `video::tests::a_*`). Fixtures + decode tests: `render-core/tests/fixtures/*.mov`. |
 | `scene.rs` | `scene.json` parser + selector resolution. |
 | `feeds.rs` | Feeds (§2.11): named pictures rendered outside either leg, `feed.cue` / `feed.go` / `feed.get`, the `feeds` channel. The target table is on `GpuContext` (`feed_target`); the swap is `PassPlan::take_over`. |
 | `feather.rs` | Edge fade (§2.2): atlas slice layout, the fade ramp, the background bake; `closed_depth` (seam closing) also feeds `surface.rs`'s region distance. |
@@ -461,7 +466,13 @@ effect input of type `image` takes an object, never a driver:
   The operator's pause / scrub (`clip.transport`, §3) sits on top: a paused
   clip's raw playhead is frozen instead of computed from the clock.
   `restart` only sets the offset of a clip that has no predecessor, so a rebuild
-  or TAKE never restarts it.
+  or TAKE never restarts it. On the design leg the wall's plan is the **phase
+  source** (`BuildExtras::phase`): a clip new to design that live already plays
+  (same layer + file) starts at live's position, not its in point. A fire's draft
+  copy lands ≥150 ms after the wall's (`sceneCommit.ts` debounce); without this
+  it trailed the wall and the next TAKE stepped the wall back
+  (`compositor::tests::a_fires_draft_copy_runs_in_phase_with_the_wall`). Live
+  never takes design's phase, so a fire still restarts.
 - **Clip continuity (2026-10-12) — no edit restarts a playing clip.**
   Every plan build says what it inherits (`compositor::Carry`):
   `Replace(old)` for a same-leg rebuild (any design `scene.load`, effect
@@ -694,15 +705,15 @@ Rules an edit must keep:
 | `scene.getState {leg?}` | inline | Last-good scene JSON. §5.6: `leg: "design"` (default — reads follow design) \| `"live"`. Reply carries `{epoch, rev}` so read-modify-write callers can CAS, plus `scene_dir` (what clip paths resolve against — the MCP lists `<scene_dir>/generated/*.mov` from it). |
 | `scene.load {json, base_rev?}` | queued | Parse + plan rebuild **on the design leg** (§2.6); new pipelines are probe-gated, so the reply can carry a `probe` report. `base_rev` (§2.7): rejected with "design moved to rev N … re-read and retry" when the design rev moved since the caller's read. On error the previous design plan keeps rendering; live is never touched. A clip that fails to open doesn't fail the load: the reply adds `warnings` (§2.1). Headless single-leg: applies to live as before. |
 | `scene.reload` | queued | Re-read from disk (same design-leg routing). |
-| `live.load {json}` | queued | A wall edit (a fired clip, any edit aimed at the wall): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink), but a changed one fades over the clip-fade master where design cuts; the wall's tempo is kept. Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every wall edit onto the draft. Two-leg only. No MCP verb. |
+| `live.load {json}` | queued | A wall edit (a fired clip, any edit aimed at the wall): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink), but a changed one fades over the clip-fade master where design cuts; the wall's tempo is kept. New clips open off the render thread: the wall plays on and the reply comes when the plan lands (a newer `live.load` supersedes a pending one; one that lands after a TAKE fade started is refused). Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every wall edit onto the draft. Two-leg only. No MCP verb. |
 | `live.setParam {layer, param, value}` | queued | The modulation editor aimed at the wall: swap one scalar (a number or driver object) on the live plan in place (`PassPlan::set_scalar`), and in the live scene JSON so `scene.getState` and `pull` see it. No rebuild, so clips and frame time don't notice; the uniform slot is the same whatever drives it. Two-leg only. No MCP verb: the agent never touches live. |
 | `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the §5.4 crossfade-time master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Sends design as it stood at the first press (§2.6: later design edits stay on design). Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
 | `pull` | queued | §2.6 — hard-copy live's scene back into design. Rejected mid-ramp; cancels a pending promote + any in-flight probe apply. |
 | `preview.setSource {source}` | queued | §2.6 — `"live"` \| `"design"`: which composite the native preview blits (when the slot doesn't pin one). |
 | `preview.file {path \| null}` | queued | Studio monitor (§1b "Studio file preview"): open one clip `.mov` or PNG/JPEG still (absolute, or relative to the scene dir) for a slot whose params set `file`; `null` closes it. Never touches a leg. Reply `{path, kind: clip\|still, width, height, fps?, frames?, duration_s?, open_ms}`; a non-HAP / unreadable file is an error naming why. |
 | `preview.snapshot {width?}` | queued | JPEG of **exactly what the native preview slot shows** (its `PreviewParams`: program view, photo blend, dim — or the file preview), rendered offscreen; default width = slot drawable capped at 1024. Reply `{encoding, width, height, data_b64, params, leg (`file` in Studio), file?, slot_px}`. Errors when no slot is visible. The agent's way to verify the underlay — webview screenshots can't see it. |
-| `probe.setThresholds {a_ms, b_ms, limit_ms?}` | inline | §2.6 cost bands, A < B < limit, ms of predicted full-res p95. Sidecar-persisted (venue state). |
-| `probe.getThresholds` | inline | Current `{a_ms, b_ms}`. |
+| `probe.setThresholds {a_ms, b_ms, limit_ms?}` | inline | §2.6 cost bands, A < B < limit, ms of predicted full-res GPU time. No `limit_ms` (or the automatic one echoed back) keeps the limit automatic (two output frames). Sidecar-persisted (venue state). |
+| `probe.getThresholds` | inline | Current `{a_ms, b_ms, limit_ms, limit_auto}`. |
 | `effect.upsert {name, wgsl, descriptor?}` | queued | §2.7 verdict-in-reply: naga-validates **before** touching disk (bad WGSL → line-mapped diagnostics in the reply, nothing written), then writes `effects/<name>/`, rescans the registry (so the watcher echo of the self-write dedupes to nothing), and re-applies the design scene — the reply defers through the §2.6 probe and carries verdict + thumbnail + `{epoch, rev}` when the scene binds the effect. |
 | `effect.remove {name}` | queued | Deletes `effects/<name>/` (name must be `[A-Za-z0-9_-]`). The registry **keeps the old definition resolvable until restart** (a scene still naming it keeps building, the live leg never goes dark) but drops it from the `effect.describe` catalog (`EffectRegistry::gone`, recomputed on every rescan from the folder names actually listed — not `Path::exists`, which a case-insensitive disk fools). |
 | `effect.rename {from, to}` | queued | Renames the folder (both names `[A-Za-z0-9_-]`; refuses a taken name, built-ins included; a case-only rename is allowed). Same keep-resolvable semantics as remove: the **caller** rewrites the design layers (the webview does it through `sceneCommit`); live is never rewritten — the UI refuses while live plays it. |
@@ -714,6 +725,7 @@ Rules an edit must keep:
 | `feed.get` | queued | Every feed, as the channel. |
 | `telemetry.channels` | inline | The list of live channel names (`telemetry::ALL_CHANNELS`). |
 | `perf.snapshot` | inline | §2.9 — the latest `perf` aggregate (same object as the channel). Errors when started with `--perf off` or before the first aggregate (~0.5 s). |
+| `perf.ui_report {webview: {...}}` | inline | §2.9 frame-watch — the webview's 1 Hz frame stats (`wzrd-app/src/api/frameMonitor.ts`); stored with its arrival time and echoed by `perf.snapshot` as `ui.webview` (+ `age_ms`; `null` after 3 s). Loose check: `webview` must be an object of ≤ 32 keys / 4 KB, fields uninterpreted. Returns `{ok}`. |
 | `perf.setTrigger {ms}` | inline | §2.9 — spike-capture threshold in ms of frame interval, (0, 10000]; default 2× budget = 33.3. Runtime-only. Returns `{ok, trigger_ms}`. |
 | `param.set {name, value, leg?}` | **inline** | Writes the target leg's `SliderBank` (§2.6 — `leg` default `"design"`; the UI passes the room's leg); bound `ui.slider` params update next frame. **No rebuild, no disk write — this is the live knob path.** |
 | `param.set {layer, param, value, leg?}` | **inline** | §5.5 override form — pins any *scalar* param on a layer (const or driver output alike) in the target leg's override table; `value: null` clears. Same zero-rebuild property; survives plan rebuilds as long as a scalar param with that name exists (the carry-forward rule). |
@@ -1152,7 +1164,20 @@ touching it:
   no frame-0 flash). `PassPlan::build` opens every clip it doesn't carry
   over **in parallel** before its layer loop (`open_new_images` →
   `ImageSource::open_many`, workers ≤ core count; warnings stay in layer
-  order) — seven 1080p clips ≈ 3–5 ms instead of ≈ 8 ms serial. The floor
+  order) — seven 1080p clips ≈ 3–5 ms instead of ≈ 8 ms serial. **The show
+  paths never open on the render thread:** a fire (`live.load`), a design apply
+  that brings in a clip or still, design's copy after a TAKE and a pull list
+  their opens (`image_jobs_for`, under the carry the build will land with), open
+  them on a worker (`ImageOpens` → `spawn_open_many`) at the playhead each
+  stream will have when the build lands (a running estimate of the open
+  latency, `Core::open_lead_sec`; opened at the job's playhead instead, every
+  fired clip started a frame or two stale in `fire-draft`), and build with them
+  (`PassPlan::build_with`) in a later `poll_inbound`, before acquire. The leg
+  keeps playing its old plan meanwhile; the reply goes out at the landing; latest
+  wins per leg (a newer fire / apply drops a pending one and its opens). A slot
+  the landing carry hands on, or one missing, falls back to the carry or an
+  inline open, so a carry that changed in between costs time, never a wrong
+  image. An edit that opens nothing (a dial) still builds at once. The floor
   is the four `mapped_at_creation` staging buffers per clip (~1.3 ms,
   fresh-memory faults); a staging pool would remove it. Each tick
   the plan checks `is_current` — the texture is within
@@ -1208,7 +1233,7 @@ and every scene played from that directory shares the physical setup):
   "wallCorrection": 0.0,             // the Wall correction master (0..1), engine-wide; Python reads it as the show's default
   "params": { "flash_base": 0.35 },  // SliderBank snapshot, by slider name
   "overrides": { "wobble_demo": { "amp": 0.05 } },  // §5.5 per-layer scalar overrides
-  "probeThresholds": { "a_ms": 8.0, "b_ms": 14.0 }  // §2.6 probe bands — venue state
+  "gpuCostThresholds": { "a_ms": 1.2, "b_ms": 4.0, "limit_ms": 33.3, "limit_auto": true }  // §2.6 probe bands — venue state
 }
 ```
 
@@ -1269,12 +1294,15 @@ and every scene played from that directory shares the physical setup):
 - The eventual "show file" (playlist + scenes + session) composes these;
   don't build the umbrella before the §5.6 auto-pilot playlist exists.
 
-**UI rate.** In the app the native preview runs at 30 Hz
+**UI rate.** In the app a native preview of the **design** leg runs at 30 Hz
 (`Core::set_preview_max_hz`, via `drivers::RateGate`) and telemetry batches at the
-same rate (`UI_REFRESH_HZ` in `engine.rs`). 30 rather than 24: it lands on every
+same rate (`UI_REFRESH_HZ` in `engine.rs`); a view of the **wall** (live leg or
+program pass) presents every projector frame (`Core::preview_is_due`): one blit of
+a leg that renders anyway, measured free in the gig's topology, while a 30 Hz cap
+stepped a 24 fps clip 67/33/33/33 ms on the operator's monitor. 30 rather than 24: it lands on every
 second refresh of a 60 Hz display (24 alternates 2 and 3) and a 30 fps clip shows
 each frame once. A design leg only the preview consumes renders at the preview's
-rate unless it draws clips. That is the real saving: GPU busy fell from 36 to 26 %
+rate, clips or not (a clip leg is fed between renders, §2.6). That is the real saving: GPU busy fell from 36 to 26 %
 at 24 Hz on the smoke scene with a DESIGN monitor. A LIVE monitor saves
 about nothing on the GPU, since its blit is ~0.3 % (bench; WindowServer's share
 isn't visible there). The Studio file monitor is exempt: a clip judged there must
@@ -1312,18 +1340,31 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
 - **Both legs tick every frame** (shared transport/audio bus — bar-quantized
   promotes land in sync; §5.2 picks are stateless hashes, so the legs pick
   identically). Design's **render passes are demand-gated** (`Core::
-  design_demand`, evaluated *before* the tick): every frame when the native
-  preview shows design (the stage's PREVIEW view pinning
-  `source: design` — never the program view) or a promote is
-  pending/ramping; when ≥1 `preview` subscriber is the **only** consumer,
-  only on JPEG capture frames (`PreviewSampler::capture_due`: interval up,
-  nothing in flight — ~15 Hz), unless the design plan draws a clip
-  (`PassPlan::draws_clips`), which then renders every frame (a ~4-frame
-  playhead stride makes the decoders' prefetch miss → stale frames). A
+  design_demand`, evaluated *before* the tick): every frame while a promote
+  is pending/ramping (the final pass lerps both composites); otherwise only
+  on the frames a consumer samples it — the native preview showing design
+  (the stage's PREVIEW view pinning `source: design`, never the program
+  view) on its `preview_due` frames (the app's 30 Hz), and a `preview`
+  subscriber on JPEG capture frames (`PreviewSampler::capture_due`:
+  interval up, nothing in flight, ~15 Hz). **Between those frames a
+  clip-drawing design leg is fed, not rendered** (`DesignDemand::feed` →
+  `PassPlan::feed_clips` → `ImageSource::feed`): each drawn clip gets the
+  frame's playhead exactly as `encode_upload` would — the `Want` goes out,
+  so the stride `prefetch_step` learns stays the per-frame one (a sparse,
+  ~4-frame render stride made the prefetch miss → stale frames, which is
+  why a clip leg used to render every frame) — ready frames that can't
+  show any more are recycled, the best one stays queued, and nothing is
+  copied or composited; `after_submit_legs` re-maps what it recycled.
+  Decode work is today's (it follows the playhead, not the render rate);
+  the copy, the stages and the composite run at the consumer's rate. A
+  design plan **reading a feed** (`PassPlan::draws_feeds`) still renders
+  every frame while consumed: the feed's own clips aren't fed. A
   stream capture only kicks off on a frame whose source composite was
   rendered (`capture_preview_jpeg(subscribed, fresh)`). An unrendered leg
   still ticks (clock, picks, faders, clip readiness) but skips its uniform
-  upload and `after_submit`. An idle design leg costs zero GPU — in the app
+  upload (shader memories step only on rendered frames, as on a clip-free
+  leg). Bench: `preview-design-clips` (four DXV clips, DESIGN monitor at
+  30 Hz: design 30/s). An idle design leg costs zero GPU — in the app
   too, since the shell stopped subscribing to `preview` by default
   (2026-10-12).
 - **Per-plan uniform buffer.** A `PassPlan` owns one uniform buffer: slot 0
@@ -1344,9 +1385,16 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
 - **Promote = crossfade, then pointer swap.** The final pass
   samples both composites and lerps by a `mix` uniform ramped over
   `fade_ms` (wall time). On completion live **adopts design's already-built
-  plan** (zero rebuild on the projector leg) and design rebuilds from the
-  same scene JSON (pipelines cache-hit — buffers/bind groups only; clips
-  reopen at live's playheads via `Carry::Mirror`). **Clip gate:** every
+  plan** (zero rebuild on the projector leg) and design rebuilds a copy from the
+  same scene JSON on its own streams (`Carry::Mirror` at live's playheads;
+  `legs.rs::DesignMirror`). Its clips start opening when the fade starts, at the
+  playheads they'll have when it lands, and the build runs in the next
+  `poll_inbound`, never in the landing frame (the build used to reopen every
+  clip there, ≈13 ms after acquire: a dropped wall frame at the end of every
+  TAKE). Until it lands design has no plan: a TAKE meanwhile is refused as
+  "preparing", and a draft edit builds as a `Mirror` of live. Sharing the open
+  streams across legs was rejected: one texture, two playheads (a design-only
+  speed, a design `clip.transport` pause) would fight over it. **Clip gate:** every
   ramp starts `gated` — `mix` holds at 0 until `PassPlan::clips_ready()`
   (every clip design draws is current), bounded by `PROMOTE_CLIP_GATE`
   (250 ms, then it takes anyway with a warning). Normally 1–2 frames after
@@ -1364,7 +1412,7 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   editable and previewing live throughout). `cmd_promote` takes a
   `legs.rs::TakeSnapshot` of design's knobs, masters and pins, plus live's to
   compare against (µs: no plan build at the press). The plan stays design's own
-  until the first draft apply after the press: `finish_design_apply` then parks
+  until the first draft apply after the press: `land_design_apply` then parks
   design's plan, scene and raw as the TAKE's `candidate` and builds the edit
   with `Carry::Mirror` from it (never `Replace`: that shares clip streams,
   memories and slots with the plan it replaces, which must then be dropped). So
@@ -1383,8 +1431,8 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   stage outputs; the candidate is ticked and drawn only during the fade.
   Accepted: during the fade (FADE master, default 0.5 s) the design monitor
   shows the candidate, since both share the one design composite; the first
-  edit after a press reopens design's clips and restarts its memories
-  (`Mirror`). Not covered: runtime verbs on design (`clip.transport`,
+  edit after a press reopens design's clips (off the render thread, like any
+  apply's opens) and restarts its memories (`Mirror`). Not covered: runtime verbs on design (`clip.transport`,
   `layer.clearMemory`) act on design's own plan, so before the first edit they
   reach the candidate; a design-only `transport.set` reaches live through the
   clock adoption; a Live-room `live.load` during a pending TAKE is overwritten
@@ -1418,53 +1466,82 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   occluded): a test must never cost the audience a frame. A cold effect clicked
   with the output on still takes the ~1 s probe, interleaved, UI responsive.
   Results live in `<scene_dir>/.wzrd/probe_verdicts.json`, stamped with GPU,
-  canvas and shader wrapper. **Each shader's cost is stored apart from the
-  floor**, the floor as the lowest ever seen: it's wall-clock time that swings
-  with load (1.4 ms quiet, 8.4 ms during a build), and storing their sum flagged
-  every effect yellow for good. Only passes are saved; a red is re-measured, so
-  one noisy reading can't block an effect permanently. A saved verdict reaches
-  `hot_reload`/the reply as a `probe` with no thumbnail. Agent-authored shaders
-  (`effect.upsert`) are deliberately not warmed: binding one must run the probe
-  so the author gets its thumbnail.
+  canvas, probe clock (`gpu` / `wall`: they read ~3× apart) and the shader
+  wrapper's *code* (comments and layout stripped, `warm.rs::wgsl_code`; any code
+  edit to the prelude still clears every verdict). **Each shader's cost is stored
+  apart from the floor**, the floor as the lowest ever seen: on the wall clock it
+  swings with load (1.4 ms quiet, 8.4 ms during a build), and storing their sum
+  flagged every effect yellow for good. Only passes are saved; a red is
+  re-measured, so one noisy reading can't block an effect permanently. A saved
+  verdict reaches `hot_reload`/the reply as a `probe` with no thumbnail.
+  Agent-authored shaders (`effect.upsert`) are deliberately not warmed: binding
+  one must run the probe so the author gets its thumbnail.
 - **Pre-flight probe** (`probe.rs`): any pipeline *new to the cache*
   entering design — via `scene.load`, watcher reload, or upsert — is first
   rendered ~60 frames at **half** pack resolution to a scratch target,
-  interleaved with live frames (~3.5 ms budget per loop iteration, never a
-  stall). Predicted full-res p95 = `overhead + (measured − overhead) × 4`,
-  where `overhead` is a once-per-boot calibration run of a trivial shader
-  (naive scaling multiplies fixed per-frame cost by the pixel ratio and
-  flags fine shaders red). Each probe frame is timed on the wall clock, so
-  it first **drains the queue** (else the live frame still on the GPU lands
-  in the sample, ×4) and **batches draws**: warmup doubles draws per frame
-  (≤ 32) while a frame stays under 2 ms, and the delta above `overhead` is
-  divided by the draw count. Before both (fixed 2026-10-25) a cheap shader's
-  real cost (µs) drowned in ~1 ms timer steps × 4, and the probe refused
-  library effects at random (`kaleido` measured below the empty shader,
-  `waveWarp`/`hueShift` read red); now they reproduce at 1.4–2.1 ms green
-  run to run, and only genuinely heavy noise shaders (`silk` ≈ 6.4 ms) rank
-  high. Probe uniforms are **pessimistic**: `audio.*`
-  pinned to 1.0, scalars at descriptor `max` where declared — "worst case
-  at this venue", not "cost right now".
+  interleaved with live frames. Predicted full-res cost =
+  `overhead + (measured − overhead) × 4`, where `overhead` is a calibration run
+  of a trivial shader (naive scaling multiplies fixed per-frame cost by the
+  pixel ratio and flags fine shaders red). **It never costs the wall a frame**
+  (`probe-load` bench: `inbound.probe` p95 ≪ 1 ms, nothing dropped):
+  - **GPU clock** where the device has `TIMESTAMP_QUERY` (the app, NVIDIA): the
+    session's own query pairs, read back by `map_async` on later iterations; the
+    render thread never waits. Frames go out while their expected GPU ms fit the
+    step budget (3.5 ms; warm-up 8 ms); a frame of unknown cost only onto an empty
+    probe queue, so a runaway shader has one frame in flight. **A sample spans the
+    end of a one-pixel fence pass to the end of the effect pass, never a begin
+    stamp**: the frame queues behind the live one, and on Apple's TBDR GPU a begin
+    stamp fires while the live frame's fragments still run (begin → end read 6 ms
+    for `hueShift`, every library effect orange). The verdict is the **median**:
+    other processes' GPU work only adds time (p95 swung `hueShift` 0.09 ↔ 2 ms with
+    the app and other agents on the GPU).
+  - **Wall clock** without timestamps: drain, submit, wait, at most the frames
+    that fit the step after the live present; warmup batches draws (≤ 32) while a
+    frame stays under 2 ms and divides by the count (a cheap shader's µs drown in
+    the ~1 ms timer otherwise), verdict = p95. It reads ~3× the GPU clock, against
+    the same thresholds: more conservative.
+  - The host runs a slice only if its expected cost (render-thread ms on the wall
+    clock, GPU ms with timestamps) fits what the last frame left of the frame
+    budget, at most 3 skips in a row (`Core::probe_has_slack`). A single draw
+    over 4 ms at half res (a whole 60 Hz frame at full) is judged on 2 + 8 frames.
+  - **Every wait is capped at 250 ms** (`probe::WAIT_TIMEOUT`; the memory
+    readback `read_memory` at 2 s): a frame or bake tile still on the GPU past it
+    is a red verdict ("one frame took over 250 ms") and nothing new goes to the
+    GPU until it passes a marker submit. The wall still freezes while the GPU
+    runs the runaway frame itself (no preemption); recovery is §5.11's job.
+  - The verdict thumbnail is a non-blocking readback finished on a later step.
+
+  Probe uniforms are **pessimistic**: `audio.*` pinned to 1.0, continuous dials
+  at descriptor `max` — "worst case at this venue", not "cost right now" — but
+  a **mode dial (`ui.options`) at its default** (`probe::pinned_dial`): its last
+  option is arbitrary (fey's store had surfaceWarp at 23.5 ms, probed in Trip, in a
+  show that only played Ripple), and a
+  saved verdict must not depend on which layer probed first.
   **Each effect is judged alone, never against what is already running**: the
   gate decides whether it may load at all, and the band is a cue the operator
-  weighs against the live fps. Against sidecar thresholds A < B < limit (default
-  3 / 8 / 33.3 ms, `costThresholds`; the old `probeThresholds` key held an 8/14
-  gate in every show's file and is ignored): green, yellow and **orange enter
-  design** (orange flagged); **red is refused** — it can't hold 30 fps even
-  alone — and the previous design plan stays. `effect.describe` carries each
-  catalog effect's `cost_band` + `cost_ms` from its saved verdict (absent until
-  measured; built-ins are green, never probed). A clip effect is probed with a
-  bound 1×1 image, or `sample_image` returns before its texture read and it
-  rates falsely cheap; that prices the reads' arithmetic, not clip memory traffic.
-  **Probe readings swing with GPU load**, and a saved verdict is never re-measured,
-  so an effect first measured on a busy machine keeps a high cue until edited or
-  until `.wzrd/probe_verdicts.json` is deleted. Probe ms also read about 3× a
-  shader's uncapped GPU time, from the half-res wall-clock scaling.
-  Result rides `hot_reload`
-  (`probe` field, incl. a JPEG thumbnail) so the authoring agent
-  self-corrects on performance and look. Known residual risk: an
-  in-process probe can't contain a shader that *hangs* the device — that's
-  §5.11's recovery contract.
+  weighs against the live fps. Against sidecar thresholds A < B < limit
+  (`gpuCostThresholds`; `costThresholds` held the wall-clock bands and
+  `probeThresholds` an older gate, both ignored): green, yellow and **orange
+  enter design** (orange flagged); **red is refused** — it can't hold half the
+  output's refresh even alone — and the previous design plan stays. Defaults
+  **1.2 / 4.0 ms**, re-derived so every bundled example and library effect kept
+  its wall-clock 3 / 8 band (M2, half-res GPU median ×4: bloom/drift/vbars/
+  kaleido ≈ 0.1–0.3, contours/flow_noise ≈ 1.2–1.9, silk ≈ 2.4). Readings still
+  swing with what else runs on the GPU (`reactionDiffusion` 1.1 ↔ 7.1 ms across
+  two `probe-load` runs), and a saved verdict keeps the reading it got. The
+  **limit is automatic: two output frames** (33.3 ms at 60 Hz; the winit host
+  reports the monitor's refresh, `Core::set_output_refresh_hz`) until the
+  operator sets one; a set that echoes the automatic value keeps it automatic.
+  The bands A/B are the operator's cue, a product choice, so they stay fixed.
+  `effect.describe` carries each catalog effect's `cost_band` + `cost_ms` from
+  its saved verdict (absent until measured; built-ins are green, never probed).
+  A clip effect is probed with a bound 1×1 image, or `sample_image` returns
+  before its texture read and it rates falsely cheap; that prices the reads'
+  arithmetic, not clip memory traffic. A saved verdict is never re-measured: one
+  measured on a busy machine keeps its cue until edited or until
+  `.wzrd/probe_verdicts.json` is deleted. Result rides `hot_reload` (`probe`
+  field, incl. a JPEG thumbnail) so the authoring agent self-corrects on
+  performance and look.
 - **Design-leg autosave**: every applied design edit debounce-writes the
   draft to `<scene_dir>/.wzrd/design.scene.json` (atomic, gitignored);
   at boot a draft that differs from `scene.json` is restored into the
@@ -1843,6 +1920,22 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
   the preview readback buffer; swapchains estimated at 3 images) — not a
   create-site counter, so a leaked resource shows in the counts, not the MB.
 - **Dropped:** presented frames with interval > 1.5× budget (window + total).
+  This *is* the output's "late" count; there is no separate `frame.late`.
+- **Frame-watch: what the operator's screen gets.** The output numbers say
+  nothing about the laptop UI. `perf.preview` = native-preview present
+  intervals on the **surface path only** (the bench's offscreen preview never
+  presents): `{hz_target (the gate, null = ungated), hz, presents, interval
+  {p50,p95,max}, late, gaps_100ms}` over the last ≤ 150 presents (~5 s at the
+  app's 30 Hz `UI_REFRESH_HZ`), plus monotonic `presents_total`, `late_total`,
+  `gaps_100ms_total` for diffing. `late` = interval > 1.5× the gate's target
+  (ungated: the 60 Hz budget). `null` when nothing presented in the last 1 s.
+  Visibility changes and a new surface reset the clock, so a hidden stretch
+  is never one long interval (`preview_intervals_judge_late_against_the_gate_and_count_gaps`).
+  `perf.snapshot` (not the channel) also carries `ui.webview`, the webview's
+  own `perf.ui_report` (§2.3): `{fps, interval {p50,p95,max}, over_25ms,
+  over_50ms, over_100ms, stall_max_ms, stalls_over_50ms, visible, age_ms}`
+  per 1 s window — rAF intervals plus main-thread stalls as a 50 ms timer's
+  drift (WKWebView has no longtask API). Reader: `scripts/frame_watch.py` (§2.10).
 - **Spikes:** interval > `trigger_ms` (default 33.3) after the first 60
   frames freezes that frame ± 5 neighbours (stages + `ran: {cmds, reloads,
   probe_steps, clip_opens, rev}`) → sticky `perf_spike` + one `warn` log
@@ -1890,8 +1983,9 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
     pass costs 0.09 ms. The **preview blit** (own submit, queued right
     behind the main one, samples its composite) is charged from the main
     span's end and adds only that to `total` — raw, it read p50 8 ms in the
-    app. `probe` is raw: the timed probe frames' mean × every probe frame
-    that ran (≤ 8 timed per engine frame).
+    app. `probe` is the pre-flight probe's own GPU samples (it times every
+    frame with its own queries, §2.6), credited to the sampled frame they land in
+    (`GpuTimer::note_probe_ns`).
   - **A timed frame runs alone on the GPU.** Otherwise its first pass's
     span counts the previous frame's tail (the app read `composite.live`
     p95 14.4 ms, `gpu.total` p95 29.8 ms — negative headroom at a steady
@@ -2018,6 +2112,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `clips-7-dxv` | the same seven on DXV: its unpack costs about 1.5× Snappy's | uncapped |
 | `fabric-7` | the gig layout: seven small regions (synthetic `perf/packs/fabric7`) × library waveWarp/edgeGlow on HAP clips — the §2.4 region scissor | uncapped |
 | `take-crossfade` | clip-set swap TAKE every 2 s (scene.load → promote 400 ms) | paced |
+| `probe-load` | `take-crossfade`'s legs while each scene.load brings an effect never measured (library + bundled, cheap to heavy; `perf/scenes/probe-load/`): the pre-flight probe on the wall, `inbound.probe` p95 < 1 ms, nothing dropped; the bench log carries each verdict | paced |
 | `clip-fade` | the whole clip set changes on design every 2 s, fading 1 s in luma mode: 14 decoders at the peak | paced |
 | `ui-rate` | smoke + a DESIGN preview at 30 Hz: live 60/s, design 30/s (`gate.composite_hz`) | paced |
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |
@@ -2026,7 +2121,8 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe. Its scene folder pins a four-effect catalog (`perf/scenes/effect-clicks/effects/`, links into `library/effects`): each warm-up test takes ~1 s, so the full library (63 effects) is still warming at 8 ms a frame inside the measured window | paced |
 | `edit-churn` | 300 × `effect.upsert` + 300 × `scene.load`, single leg: resource counts flat, rebuild ms | uncapped |
 | `preview-remote` | a `preview` subscriber as design's only consumer (JPEG readback; design renders on capture frames only) | uncapped |
-| `preview-clips` | `clips-7` + a `preview` subscriber: a clip-drawing design leg stays per-frame, **stale = 0**, JPEG ≈ 15 Hz | paced |
+| `preview-clips` | `clips-7` + a `preview` subscriber: a clip-drawing design leg renders on capture frames and is fed between them, **stale = 0**, JPEG ≈ 15 Hz | paced |
+| `preview-design-clips` | four 1080p DXV clips on both legs + a DESIGN preview at 30 Hz (working a cue): design renders 30/s and is fed between (`gate.composite_hz`), stale tracked | paced |
 | `prepare-preview` | smoke + the stage's PREVIEW offscreen slot on the wall photo, dark↔lit at 0.5: no `photo_bake` after warmup, `preview` at a plain photo's cost | uncapped |
 | `studio-preview` | `clips-7` on LIVE + the Studio monitor (offscreen 960×540 slot, `file: true`) playing an 8th 1080p HAP clip via `preview.file`: LIVE 60 fps, **stale = 0**, no design leg | paced |
 | `stage-source` | one full-canvas chain stage read back by the layer's effect: the price of a generator through an effect | uncapped |
@@ -2133,6 +2229,15 @@ spread up to ~40 % run to run even on a quiet machine, and the baseline
 keeps the best of 3, which is why a FAIL gets its second look before anyone
 acts on it. Findings it surfaced are §4 #12.
 
+**`scripts/frame_watch.py`** — the live-app counterpart: no bench, no
+lock, read-only. Polls `perf.snapshot` on `:9123` at 1 Hz and logs the
+operator-facing numbers (output interval + drops, GPU, native-preview
+present rate / late, the webview's fps / stalls, process CPU/RSS/GPU-MB,
+§2.9 "Frame-watch") as JSONL, phase-labelled from the last line of a
+`--marks` file a driver script appends to, then prints a per-phase summary:
+`uv run scripts/frame_watch.py --seconds 120 --out fw.jsonl --marks fw.marks`
+(`--summary fw.jsonl` re-prints it).
+
 ### 2.11 Feeds: a picture rendered outside either leg
 
 A **feed** is a small `PassPlan` of its own that draws a whole piece (a set of scene
@@ -2188,8 +2293,9 @@ anything. Cost: `tick.feeds`, GPU pass `feeds`; a cue's render-thread half lands
 - **`id: null` clears the target,** or KILL freezes the last frame (`cue_go_and_kill_show_on_the_wall`).
 - **A piece can't read a feed.** Drawing into a texture while sampling it is device-fatal, and
   `Feeds::encode` holds the target's lock over the plan. Refused at cue.
-- **A reader counts as `draws_clips`:** the feed's decoders need a per-frame playhead, so a
-  design leg holding one renders every frame while something shows it.
+- **A reader counts as `draws_clips` and `draws_feeds`:** the feed's decoders need a
+  per-frame playhead and only a render reaches them (`feed_clips` doesn't), so a design leg
+  holding one renders every frame while something shows it.
 - **A `go` nobody can see is a cut.** A fade's gate needs the new clips to show a frame, and
   they only decode while rendered, so a faded go under a muted reader would hold the old
   piece until the fader came back (`a_muted_reader_costs_nothing_and_stops_reading`).
@@ -2271,7 +2377,7 @@ renders at a fraction of the canvas; `--no-cost` skips the cost window.
 
 **Why it runs in this order:**
 
-1. **Pre-flight, before the render device exists.** Every layer and stage resolves (selector, effect, params), then each shader goes through naga (parse + validate, line-mapped, collecting every broken layer in one reply), then through a shadow device (`warm::Precompiler`), whose error scope catches what naga passes and the pipeline layout refuses. A bad shader on the render device would panic with no report. `build_effect_pipeline` only parses, so this is the one place a validation error gets a line.
+1. **Pre-flight, before the render device exists.** Every layer and stage resolves (selector, effect, params), then each shader goes through naga (parse + validate, line-mapped, collecting every broken layer in one reply), then through a shadow device (`warm::Precompiler`), whose error scope catches what naga passes and the pipeline layout refuses. On the render device a bad shader is only a refused compile with wgpu's message (§2.14), and any GPU error during the run makes `still.json` fail. `build_effect_pipeline` only parses, so this is the one place a validation error gets a line.
 2. **Stills, with the clock held.** The speed master at 0 stops the clock, and `Transport::seek` puts it at each moment. A verdict takes two frames: the frame that sees the jump reads it as a huge playhead step, and `is_current`'s tolerance scales with step, so it would call a stale frame current. Then a few settle frames, because `clips_ready` allows a frame up to 4 off the playhead. Moments may be in any order. A `clip.energy` dial waits for its curve, without a warning if it never comes.
 3. **GPU cost, with the clock running and the preview off**, so the number is what the scene costs on a wall: the composite, stages and final pass, no preview blit. **The median, not p95, deliberately:** on the wall Mac the projector's own frames share the one GPU and can land in a pass's span, and a p95 would charge those to the piece and refuse good ones (reasoned, not yet measured on a running wall).
 
@@ -2301,6 +2407,36 @@ A general image overlay: a QR code, a logo. It exists because the only layer ble
 - PNG alpha is straight, and it's treated as such; a soft edge mixes over the picture rather than adding.
 
 Bench: scenario `overlay` (§2.10).
+
+### 2.14 Staying up: GPU errors, crashes, logs
+
+wgpu's default error handler panics, so one bad bind group or one agent shader that parses but fails on the device used to kill the render thread mid-show (the recorded case: a memory stage with a stage slotted under it, fixed and pinned by `a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart`). Now an error costs the smallest unit that holds it, and is always loud.
+
+| Where it happens | What it costs | Code |
+| --- | --- | --- |
+| Outside any scope (resource creation, workers) | Logged (≤ 1 full line/s), counted; wgpu invalidates only that resource | `gpu_guard::install` on every engine device |
+| A user pipeline compile on the render device | That compile is an `Err`; the invalid pipeline never enters the cache | `GpuContext::compile_user_pipeline` |
+| A plan build | The build is an `Err`, so the caller keeps the previous plan (swap-on-success) | `PassPlan::build_inner` |
+| A frame | Normal frames: one encoder + scope over encode → submit. An error = wgpu ran none of the submit, so the frame isn't presented (the wall holds the last one, never garbage) and the next 300 frames **isolate** | `core/gpu_frame.rs` |
+| A leg, while isolating | Each part (setup, live, design, final) gets its own encoder + scope; the refused part is left out of the one submit. A refused leg's plan is **rejected**: it stops drawing (its composite holds the last good frame), retried every 5 s while isolating, cleared by any replacement plan | `guarded_leg`, `PassPlan::gpu_rejected_at` |
+| Device lost (driver reset, GPU timeout) | Flag the host polls (`Core::gpu_lost`): the app restarts the engine, headless saves and exits, the bench fails. wgpu's lost callback doesn't fire for every loss (a Metal `device.destroy()` never reports it), so the app also treats 30 swapchain validation errors in a row (`SWAPCHAIN_ERRORS_LOST`, ~0.5 s) as lost: verified on screen 2026-11-09, back in ~0.4 s | `gpu_guard`, `engine.rs`, `app.rs` |
+
+**Loud, not silent:** every error lands in `perf.snapshot` / the `perf` channel as `errors {gpu_validation, gpu_other, frames_dropped, plans_rejected, devices_lost, last}` (process-wide counters; the bench report carries the same block, a clean run is all zero) and on sticky `hot_reload` with `target: "gpu"`, `ok: false` (a rejection at once, other errors at most every 2 s), which the UI toasts. `--still` turns any GPU error into a failed `still.json`.
+
+**Strict mode:** `cfg(test)` and `WZRD_STRICT_GPU=1` keep the panic at the bad call, so tests still fail loudly; a test of the non-panicking path calls `GpuGuard::set_strict(false)`. Pinned by `core.rs::the_frame_guard_contains_gpu_errors` (one dropped frame for a one-off error, a rejected design plan while live keeps drawing, a replacement plan drawing again, a device-refused shader as an error).
+
+**Crashes (the app, `recovery.rs`):** a render-thread panic or device loss restarts the engine automatically through the same path as the Restart button, with an `engine:crash` toast. Crash-loop guard over 60 s: the 2nd crash restarts **without** the design draft (moved aside to `.wzrd/design.scene.crashed.json`, `Core::set_restore_design_draft`), the 3rd gives up and leaves the banner. A stop the host asked for never restarts.
+
+**Logs:** the app tees every Debug-log line (info+, GPU stack warn+) into `~/WZRD/logs/wzrd-<launch date>.log` (newest 10 kept, 50 MB cap each), and a panic hook writes every panic on any thread with its thread name and backtrace (`applog.rs`). A decoder-thread panic still freezes its clip (no per-clip error yet); the log is where it shows.
+
+**Thread QoS (macOS, no-op elsewhere):** `render_core::set_thread_qos` puts the app's render thread at `USER_INTERACTIVE`. QoS is **not inherited**: a spawned pthread starts at `DEFAULT` (0x15) whatever its creator runs at, so clip decoders sit at `DEFAULT` until `video.rs` sets its own. Only a process's main thread starts at `USER_INTERACTIVE`, which is why the bench (its frame loop is the main thread) can't measure this: check it in the app.
+
+**Spikes** (`WZRD_SPIKE`, once per process, ~5 s after launch): `panic` and `device_loss` should come back on their own within a second; `validation` drops one frame and the engine stays up; `validation_design` freezes the design leg (the wall plays on) until the next design edit.
+
+**Traps:**
+- **A dropped frame loses what it encoded.** The warp bake is re-armed (`redo_warp_bake`); a `fn prepare` bake tile encoded in that frame is lost, so a bake running during an error burst can show a hole until it is redone.
+- **Error scopes are thread-local.** Only render-thread work is scoped; a worker's GPU error goes to the uncaptured handler (logged, counted, nothing dropped).
+- **Feed targets are freed when nothing uses them** (no piece plays, cues or waits on the feed and no plan reads it), at the pipeline GC after a plan swap (`Feeds::gc_targets`).
 
 ## 3. The 2026-07 pass — what was wrong and what changed
 

@@ -67,6 +67,35 @@ uncapped ones and are the closer stand-in for a show.
   A tile of frames (`select='not(mod(n\,8))',tile=6x2`) is the fastest way to
   *see* whether something faded or cut.
 
+## Gig realism: projector topology, a played set, the UI's frame rate (2026-11-08)
+
+- **Measure in the gig's topology, not side by side.** With the output
+  window on the laptop screen next to the main window, the main window's
+  compositing (native preview underlay + transparent webview) starves the
+  output's drawable: ~5 dropped frames/s that vanish when the main window is
+  minimized — an artefact, not the gig. Make a second display with
+  `scripts/virtual_display.m` (1080p60, extends the desktop) and launch with
+  `WZRD_OUTPUT=display:1`, main window full-size on the laptop. Restore
+  `output.display` in the app's settings.json afterwards.
+- **Hide other apps** (`set visible of every process … to false`) and raise
+  both WZRD windows before a run; a covered output window paces at 30 Hz.
+- **`scripts/frame_watch.py`** polls `perf.snapshot` at 1 Hz: output
+  interval/drops, GPU, the native preview's present rate (`pv_*`) and the
+  webview's own rAF rate (`wv_*`, from `api/frameMonitor.ts`). `--marks
+  <file>` splits the summary per phase (last line of the file = phase).
+- **`scripts/gig_sim.py`** plays a set through the operator's own actions
+  (fire, cue, TAKE, new layers, FX stacks, master FX, deck/room switches,
+  dial rides; phases add load), writing the phase into `<out>/marks` for
+  frame_watch. Debug build only (dev port). Same `--seed` → same tiles, so
+  two runs are comparable; correlate drop bursts with `<out>/actions.jsonl`
+  and the `[webview] gig …` lines in the app log to name the tile.
+- **Busy machine = a gig with agents working.** Two background
+  `ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=60 -c:v libx264 -f null -`
+  encodes took fey-heavy from ~3 to 14–35 drops/min. Interleave A/B runs.
+- **Drop bursts are content.** Spikes whose worst stage is `acquire` are the
+  GPU (or the compositor) running late, not render-thread work; look for the
+  tile fired just before (2026-11-08: `noisePath` at 10.9 ms, fired + cued).
+
 ## Driving the app unattended
 
 - Helpers: `source scripts/appenv.sh` (here) gives `js`, `room`, `rpc`,

@@ -27,6 +27,7 @@ pub mod effects;
 pub mod feather;
 pub mod feeds;
 pub mod gpu;
+pub mod gpu_guard;
 pub mod gpu_timing;
 pub mod memory;
 pub mod prepare;
@@ -163,6 +164,42 @@ pub fn hold_latency_critical_assertion() {
     // Held for the process lifetime — never end the activity.
     std::mem::forget(token);
     log::info!("macOS App Nap / timer coalescing disabled (latency-critical assertion)");
+}
+
+/// A thread's macOS quality-of-service class (`pthread_set_qos_class_self_np`):
+/// it decides P- vs E-core placement and how far the scheduler lets other work
+/// preempt it. A no-op elsewhere (Linux keeps the default policy).
+#[derive(Clone, Copy, Debug)]
+pub enum ThreadQos {
+    /// The render thread: a frame is due every vsync.
+    UserInteractive,
+    /// Work a frame waits on soon (clip decoders).
+    UserInitiated,
+}
+
+/// Set the calling thread's QoS class ([`ThreadQos`]). Not inherited: a
+/// pthread starts at `QOS_CLASS_DEFAULT` whatever its creator runs at (only a
+/// process's main thread starts at `USER_INTERACTIVE`), so each thread that
+/// matters sets its own.
+pub fn set_thread_qos(qos: ThreadQos) {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        // <sys/qos.h>
+        let class = match qos {
+            ThreadQos::UserInteractive => 0x21,
+            ThreadQos::UserInitiated => 0x19,
+        };
+        // SAFETY: changes only the calling thread's QoS; takes no pointers.
+        let rc = unsafe { pthread_set_qos_class_self_np(class, 0) };
+        if rc != 0 {
+            log::warn!("could not set thread QoS {qos:?} (errno {rc})");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = qos;
 }
 
 /// Run the engine with the provided CLI args. Blocks until the event loop
