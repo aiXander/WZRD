@@ -187,6 +187,36 @@ conventions"). What the sweep left:
   0.598).
 - **Clip settings Speed at 0× loses Reverse** (a rate of 0 has no sign).
 
+## Perf sweep 2026-11-08: follow-ups
+
+Context: the overnight sweep after the fey gig (measured in the gig's
+topology — output fullscreen on a second display, see the afk-session skill's
+`measurement.md`). What it left open:
+
+- **Inherited failing tests** (fail before the sweep too):
+  `compositor::tests::surface_reads_match_their_sources`,
+  `core::tests::a_design_clip_change_follows_the_clip_fade_master`,
+  `effects::tests::every_library_effect_has_the_surface_map_trio` (mossBloom
+  has no `map` dial). Find whether each is a stale test or a real bug.
+- **Decoder threads run at DEFAULT QoS** and a decoder panic freezes its clip
+  silently (logged by the panic hook since the sweep). `video.rs` should call
+  `render_core::set_thread_qos(UserInitiated)` at decoder spawn and turn a
+  decoder panic into a stopped clip with an error.
+- **The app never tells the engine the projector's refresh**
+  (`Core::set_output_refresh_hz`; the winit host does): the probe's refuse
+  limit assumes 60 Hz on a 50 Hz or 120 Hz output. Needs a path from
+  `output.rs` (it knows `refresh_hz`) into the render thread.
+- **Probe refuse limit is 2 output frames of honest GPU time** (the old
+  wall-clock gate refused at ~16 ms GPU). If "won't hold 60 Hz" should refuse,
+  `LIMIT_FRAMES = 1` in `probe.rs` — Xander's call.
+- **Side-by-side windows starve the output.** With the output window on the
+  same screen as the main window, the main window's compositing (native preview
+  underlay + transparent webview) costs the output ~5 frames/s (minimizing the
+  main window → ~0). Irrelevant with a projector; matters for a laptop-only
+  rehearsal. Not investigated further.
+- **`render-engine.md` is ~34k words** (budget ~1.5k/doc): needs a
+  split/prune pass into map + context.
+
 ## Open bug: a layer goes dark and won't take fires until the app restarts
 
 Seen once (show `fey`, LIVE room, two-leg deck). Not reproduced, cause unknown; fixed by

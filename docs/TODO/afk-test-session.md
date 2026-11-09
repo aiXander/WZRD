@@ -93,6 +93,7 @@ point is one sitting.
 | B30 | row header ■ stop, aim outline, N fx jump | ≈ 4 min | ■ fades out over CLIP on both legs (cut only on a 2+ effect chain, expected); outline red on the wall, cyan on a cue; N fx opens the stack scrolled to the dials |
 | B31 | row header: rename, lights chip, drag to reorder | ≈ 5 min | a rename on the wall sticks everywhere and survives a restart; the lights chip edits the target on the wall; a row drag reorders without arming TAKE and ⌘Z puts it back |
 | B32 | tile top on a LIVE clip retriggers; the cue-side stop | ≈ 4 min | the top of a LIVE tile restarts the clip on the wall (no stop, no black frame), the draft runs on; the row header ■ aimed at the cue cues a stop that TAKE fades out; auto-pilot doesn't step on a retrigger |
+| B33 | perf sweep 2026-11-08 | ≈ 12 min | the virtual-display numbers hold on a real HDMI projector (played set ≤ 0.5 drops/s, release steady ≤ 2/min); fires, TAKEs, bake effects and cold probes show no hitch on the wall |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -487,7 +488,7 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 
 **Pass criteria:** for both effects in `q1/run.json`: `live.interval_p95` ≤ 17.5 ms and `live.dropped` ≤ q2's `live.dropped` + 2 (same for `live+design`). A fail → set `PROJECTOR_FRAME_LATENCY` back to 2 in `gpu.rs`, note the numbers in §4 #9 of render-engine.md, and tell Xander the shorter queue costs frames on this Mac.
 
-**Results:** _(filled by the runner)_
+**Results:** 2026-11-09 (sweep, not this block's procedure): fey with 10 layers + 5 master FX on a virtual 1080p60 display. Quiet: queue 1 → 3 drops/min, queue 2 → 1/min. Under two background x264 encodes: queue 1 → 14–35/min, queue 2 → 13–23/min (after the sweep's fixes, queue 1 → 3–26/min). Interleaved, 60 s each. Inconclusive: the queue barely matters next to GPU content. Kept at 1; run the block's own procedure to settle it.
 
 **After the run:** a pass → delete this block and its row (the decision already sits in render-engine.md §4 #9); a fail → as above.
 
@@ -681,6 +682,31 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Results:** _(filled by the runner)_
 
 **After the run:** a pass → delete this block and its row; a fail → the step and symptom in `docs/TODO/backlog.md`, and tell Xander.
+
+### B33 — perf sweep 2026-11-08: confirm on the real projector
+
+**Owner:** the overnight perf sweep (results in the backlog's "Perf sweep 2026-11-08" section; method in `.claude/skills/afk-session/measurement.md` "Gig realism"). **Duration:** ≈ 12 min.
+
+**Why here:** the sweep measured the gig topology on a *virtual* 1080p60 display (`scripts/virtual_display.m`), which WindowServer composites like any display. A real HDMI projector has its own scanout; only it confirms the numbers.
+
+**Preconditions:** the EPSON (or any) projector on HDMI, `projects/fey` (or a copy), a debug build (`gig_sim.py` needs the dev port) and a release build (`pnpm gig`).
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    # 1. debug build, the played set: same seed as the sweep
+    cd wzrd-app && WZRD_SCENE=../projects/fey/scene.json WZRD_OUTPUT=display:1 pnpm tauri dev &   # main window full-size on the laptop
+    uv run scripts/frame_watch.py --marks test_results/gig/marks --out test_results/gig/frames.jsonl &
+    uv run scripts/gig_sim.py --out test_results/gig --phases idle,soak --scale 0.5
+    # 2. release build, 60 s steady: pnpm gig with the same env, frame_watch --seconds 60
+    # 3. in the release build, by hand on the wall: fire a 2816-wide DXV clip, TAKE it, fire
+    #    reactionDiffusion / inkBleed / surfaceFluid (first fire of a bake effect), click an
+    #    effect never probed on this show (its first click probes it)
+
+**Pass criteria:** soak drops ≤ ~0.5/s with no burst ≥ 10 in one second (sweep: 33–79 drops in 150 s on the virtual display); release steady ≤ 2 drops/min; preview `pv_p95` ≈ 17 ms on a wall view. By eye: no black frame on fire/TAKE, the design monitor never blanks after a TAKE, a bake effect is dark for at most ~10 frames on its first fire, a cold effect's probe click shows no hitch.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a pass → delete this block and its row. A fail → note the numbers in the backlog's sweep section and name the tile from `actions.jsonl` (the recipe in measurement.md).
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 
