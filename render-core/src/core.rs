@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::alignment::{self, AlignmentDoc, AlignmentState};
-use crate::compositor::{resolve_effect_def, Carry, PassPlan};
+use crate::compositor::{image_jobs_for, resolve_effect_def, BuildExtras, Carry, ImageOpens, PassPlan};
 use crate::drivers::{ClipFade, Crossfade, Masters, ParamOverrides, RateGate, SliderBank, Transport, WallCorrection};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot};
 use crate::feeds::{self, Feeds};
@@ -68,7 +68,7 @@ pub use design_apply::EffectWarm;
 pub use legs::Quantize;
 pub use preview::{PreviewParams, PreviewSource};
 use design_apply::{ApplyStage, PendingDesignApply, WarmState, WARM_HOLD_PREFIX};
-use legs::{PromotePhase, TakeSnapshot};
+use legs::{DesignMirror, PendingLiveLoad, PromotePhase, TakeSnapshot};
 use gpu_frame::{FrameEncoder, Part};
 use preview::{FileOpening, FilePreview};
 
@@ -104,6 +104,15 @@ pub struct Core {
     promote: PromotePhase,
     /// What the TAKE in flight sends: design as it stood at the press.
     take: Option<TakeSnapshot>,
+    /// A `live.load` whose new clips are opening off the render thread (at most
+    /// one: a newer fire supersedes it). The wall plays on meanwhile.
+    pending_live: Option<PendingLiveLoad>,
+    /// Design's plan being rebuilt as a copy of live (after a TAKE, a pull), its
+    /// clips opening off the render thread.
+    design_mirror: Option<DesignMirror>,
+    /// How long off-thread opens take to land (a running estimate): the lead a
+    /// build's opens aim their playheads by, so a stream starts on its frame.
+    open_lead_sec: f64,
     /// Live→design crossfade position (0..1) fed into the final pass.
     mix: f32,
     /// Which composite the native preview samples (LIVE ⇄ DESIGN toggle).
@@ -571,6 +580,9 @@ impl Core {
             live_scene_state,
             promote: PromotePhase::Idle,
             take: None,
+            pending_live: None,
+            design_mirror: None,
+            open_lead_sec: legs::OPEN_LEAD_START_SEC,
             mix: 0.0,
             preview_source: Leg::Design,
             last_deck_emit: Instant::now(),
@@ -843,17 +855,24 @@ impl Core {
     /// single-leg (headless) reloads; two-leg mutations go through
     /// [`Core::apply_design_scene`] instead.
     fn rebuild_plan(&mut self) -> Result<()> {
+        self.rebuild_plan_opened(None)
+    }
+
+    /// [`Self::rebuild_plan`] with the new images opened already (a fire,
+    /// `legs.rs`), as listed under the same carry.
+    fn rebuild_plan_opened(&mut self, opened: Option<Vec<(usize, Result<ImageSource>)>>) -> Result<()> {
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(());
         };
         let started = Instant::now();
-        match PassPlan::build(
+        match PassPlan::build_with(
             gpu,
             &self.pack,
             &self.scene,
             &self.registry,
             scene_dir(&self.scene_path),
             self.plan.as_ref().map_or(Carry::Fresh, Carry::Replace),
+            BuildExtras { opened, phase: None },
         ) {
             Ok(mut plan) => {
                 if let Some(prev) = &mut self.plan {
@@ -2080,6 +2099,9 @@ impl Core {
         self.poll_feather_bake();
         self.poll_surface();
         self.poll_file_preview();
+        // Fires and design mirrors whose clips finished opening build here,
+        // before acquire, in the vsync slack.
+        self.land_opens();
         let span = self.perf.lap(Stage::InboundCmds, span);
 
         let changes = self
@@ -2755,6 +2777,22 @@ fn timer_writes(timer: &mut Option<GpuTimer>, pass: GpuPass) -> Option<wgpu::Ren
 mod tests {
     use super::*;
 
+    /// Land every apply, fire and design copy whose images are opening off the
+    /// render thread (a test has no frame loop to wait across).
+    fn settle(core: &mut Core) {
+        let t0 = Instant::now();
+        loop {
+            core.step_probe();
+            core.land_opens();
+            let opening = matches!(core.pending_apply, Some(PendingDesignApply { stage: ApplyStage::Opening { .. }, .. }));
+            if !opening && core.pending_live.is_none() && !core.design_mirror.as_ref().is_some_and(|m| m.due) {
+                return;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(5), "images never finished opening");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// The effect picker's cost dot reads these fields. An effect is rated from
     /// its own saved verdict, stays unrated until measured, and a built-in is green.
     #[test]
@@ -3001,15 +3039,18 @@ mod tests {
         }
         let bytes = |core: &Core| core.design.as_ref().unwrap().plan.as_ref().unwrap().image_gpu_bytes();
         core.apply_design_scene(scene_json("a"), "scene", Actor::Ui, None);
+        settle(&mut core);
         let one_clip = bytes(&core);
         assert!(one_clip > 0);
 
         core.clip_fade.set_seconds(1000.0);
         core.apply_design_scene(scene_json("b"), "scene", Actor::Ui, None);
+        settle(&mut core);
         assert_eq!(bytes(&core), 2 * one_clip, "the outgoing clip plays on beside the new one");
 
         core.clip_fade.set_seconds(0.0);
         core.apply_design_scene(scene_json("c"), "scene", Actor::Ui, None);
+        settle(&mut core);
         assert_eq!(bytes(&core), one_clip, "0 s is a cut");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -3079,6 +3120,7 @@ mod tests {
 
         // The press: design holds b, a pin, a knob and a master of its own.
         core.apply_design_scene(scene_json("b"), "scene", Actor::Ui, None);
+        settle(&mut core);
         core.design_overrides.set("c", "gain", 0.5);
         core.design_sliders.set("k", 0.25);
         core.design_masters.set("brightness", 0.8).unwrap();
@@ -3089,6 +3131,7 @@ mod tests {
         // The wait: draft edits after the press land on design at once…
         let (tx, rx) = crossbeam_channel::bounded(1);
         core.apply_design_scene(scene_json("c"), "scene", Actor::Agent, Some(tx));
+        settle(&mut core);
         assert!(rx.try_recv().unwrap().is_ok(), "the reply doesn't wait for the TAKE");
         assert_eq!(design_raw(&core), scene_json("c"), "design stays editable");
         assert!(legs::candidate(&core.take).is_some(), "the press's plan is parked for the TAKE");
@@ -3133,6 +3176,7 @@ mod tests {
         core.cmd_promote(400.0, Quantize::Now).unwrap();
         core.redraw().unwrap();
         core.apply_design_scene(scene_json("a"), "scene", Actor::Ui, None);
+        settle(&mut core);
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_millis(200) {
             core.redraw().unwrap();
@@ -3147,6 +3191,7 @@ mod tests {
         // A PULL cancels a pending TAKE and drops what it parked.
         core.cmd_promote(0.0, Quantize::Bar).unwrap();
         core.apply_design_scene(scene_json("a"), "scene", Actor::Ui, None);
+        settle(&mut core);
         core.cmd_pull(Actor::Ui).unwrap();
         assert!(core.take.is_none());
         assert_eq!(design_raw(&core), scene_json("c"), "design is the wall again");
@@ -3265,6 +3310,7 @@ mod tests {
 
         // A new draft replaces the rejected plan and draws.
         core.apply_design_scene(scene_json("b"), "scene", Actor::Ui, None);
+        settle(&mut core);
         let errs = n(&errors(), "gpu_validation");
         let (_, design0) = core.composites_rendered();
         let t0 = Instant::now();

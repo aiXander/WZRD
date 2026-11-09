@@ -1331,7 +1331,8 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
             let _ = reply.send(core.cmd_live_set_param(&layer, &param, value));
         }
         Command::LiveLoad { json, reply } => {
-            let _ = reply.send(core.cmd_live_load(json));
+            // Replies when the plan lands: new clips open off the render thread.
+            core.cmd_live_load(json, reply);
         }
         Command::Transport {
             bpm,

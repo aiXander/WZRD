@@ -466,7 +466,13 @@ effect input of type `image` takes an object, never a driver:
   The operator's pause / scrub (`clip.transport`, §3) sits on top: a paused
   clip's raw playhead is frozen instead of computed from the clock.
   `restart` only sets the offset of a clip that has no predecessor, so a rebuild
-  or TAKE never restarts it.
+  or TAKE never restarts it. On the design leg the wall's plan is the **phase
+  source** (`BuildExtras::phase`): a clip new to design that live already plays
+  (same layer + file) starts at live's position, not its in point. A fire's draft
+  copy lands ≥150 ms after the wall's (`sceneCommit.ts` debounce); without this
+  it trailed the wall and the next TAKE stepped the wall back
+  (`compositor::tests::a_fires_draft_copy_runs_in_phase_with_the_wall`). Live
+  never takes design's phase, so a fire still restarts.
 - **Clip continuity (2026-10-12) — no edit restarts a playing clip.**
   Every plan build says what it inherits (`compositor::Carry`):
   `Replace(old)` for a same-leg rebuild (any design `scene.load`, effect
@@ -699,7 +705,7 @@ Rules an edit must keep:
 | `scene.getState {leg?}` | inline | Last-good scene JSON. §5.6: `leg: "design"` (default — reads follow design) \| `"live"`. Reply carries `{epoch, rev}` so read-modify-write callers can CAS, plus `scene_dir` (what clip paths resolve against — the MCP lists `<scene_dir>/generated/*.mov` from it). |
 | `scene.load {json, base_rev?}` | queued | Parse + plan rebuild **on the design leg** (§2.6); new pipelines are probe-gated, so the reply can carry a `probe` report. `base_rev` (§2.7): rejected with "design moved to rev N … re-read and retry" when the design rev moved since the caller's read. On error the previous design plan keeps rendering; live is never touched. A clip that fails to open doesn't fail the load: the reply adds `warnings` (§2.1). Headless single-leg: applies to live as before. |
 | `scene.reload` | queued | Re-read from disk (same design-leg routing). |
-| `live.load {json}` | queued | A wall edit (a fired clip, any edit aimed at the wall): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink), but a changed one fades over the clip-fade master where design cuts; the wall's tempo is kept. Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every wall edit onto the draft. Two-leg only. No MCP verb. |
+| `live.load {json}` | queued | A wall edit (a fired clip, any edit aimed at the wall): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink), but a changed one fades over the clip-fade master where design cuts; the wall's tempo is kept. New clips open off the render thread: the wall plays on and the reply comes when the plan lands (a newer `live.load` supersedes a pending one; one that lands after a TAKE fade started is refused). Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every wall edit onto the draft. Two-leg only. No MCP verb. |
 | `live.setParam {layer, param, value}` | queued | The modulation editor aimed at the wall: swap one scalar (a number or driver object) on the live plan in place (`PassPlan::set_scalar`), and in the live scene JSON so `scene.getState` and `pull` see it. No rebuild, so clips and frame time don't notice; the uniform slot is the same whatever drives it. Two-leg only. No MCP verb: the agent never touches live. |
 | `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the §5.4 crossfade-time master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Sends design as it stood at the first press (§2.6: later design edits stay on design). Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
 | `pull` | queued | §2.6 — hard-copy live's scene back into design. Rejected mid-ramp; cancels a pending promote + any in-flight probe apply. |
@@ -1158,7 +1164,20 @@ touching it:
   no frame-0 flash). `PassPlan::build` opens every clip it doesn't carry
   over **in parallel** before its layer loop (`open_new_images` →
   `ImageSource::open_many`, workers ≤ core count; warnings stay in layer
-  order) — seven 1080p clips ≈ 3–5 ms instead of ≈ 8 ms serial. The floor
+  order) — seven 1080p clips ≈ 3–5 ms instead of ≈ 8 ms serial. **The show
+  paths never open on the render thread:** a fire (`live.load`), a design apply
+  that brings in a clip or still, design's copy after a TAKE and a pull list
+  their opens (`image_jobs_for`, under the carry the build will land with), open
+  them on a worker (`ImageOpens` → `spawn_open_many`) at the playhead each
+  stream will have when the build lands (a running estimate of the open
+  latency, `Core::open_lead_sec`; opened at the job's playhead instead, every
+  fired clip started a frame or two stale in `fire-draft`), and build with them
+  (`PassPlan::build_with`) in a later `poll_inbound`, before acquire. The leg
+  keeps playing its old plan meanwhile; the reply goes out at the landing; latest
+  wins per leg (a newer fire / apply drops a pending one and its opens). A slot
+  the landing carry hands on, or one missing, falls back to the carry or an
+  inline open, so a carry that changed in between costs time, never a wrong
+  image. An edit that opens nothing (a dial) still builds at once. The floor
   is the four `mapped_at_creation` staging buffers per clip (~1.3 ms,
   fresh-memory faults); a staging pool would remove it. Each tick
   the plan checks `is_current` — the texture is within
@@ -1363,9 +1382,16 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
 - **Promote = crossfade, then pointer swap.** The final pass
   samples both composites and lerps by a `mix` uniform ramped over
   `fade_ms` (wall time). On completion live **adopts design's already-built
-  plan** (zero rebuild on the projector leg) and design rebuilds from the
-  same scene JSON (pipelines cache-hit — buffers/bind groups only; clips
-  reopen at live's playheads via `Carry::Mirror`). **Clip gate:** every
+  plan** (zero rebuild on the projector leg) and design rebuilds a copy from the
+  same scene JSON on its own streams (`Carry::Mirror` at live's playheads;
+  `legs.rs::DesignMirror`). Its clips start opening when the fade starts, at the
+  playheads they'll have when it lands, and the build runs in the next
+  `poll_inbound`, never in the landing frame (the build used to reopen every
+  clip there, ≈13 ms after acquire: a dropped wall frame at the end of every
+  TAKE). Until it lands design has no plan: a TAKE meanwhile is refused as
+  "preparing", and a draft edit builds as a `Mirror` of live. Sharing the open
+  streams across legs was rejected: one texture, two playheads (a design-only
+  speed, a design `clip.transport` pause) would fight over it. **Clip gate:** every
   ramp starts `gated` — `mix` holds at 0 until `PassPlan::clips_ready()`
   (every clip design draws is current), bounded by `PROMOTE_CLIP_GATE`
   (250 ms, then it takes anyway with a warning). Normally 1–2 frames after
@@ -1383,7 +1409,7 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   editable and previewing live throughout). `cmd_promote` takes a
   `legs.rs::TakeSnapshot` of design's knobs, masters and pins, plus live's to
   compare against (µs: no plan build at the press). The plan stays design's own
-  until the first draft apply after the press: `finish_design_apply` then parks
+  until the first draft apply after the press: `land_design_apply` then parks
   design's plan, scene and raw as the TAKE's `candidate` and builds the edit
   with `Carry::Mirror` from it (never `Replace`: that shares clip streams,
   memories and slots with the plan it replaces, which must then be dropped). So
@@ -1402,8 +1428,8 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   stage outputs; the candidate is ticked and drawn only during the fade.
   Accepted: during the fade (FADE master, default 0.5 s) the design monitor
   shows the candidate, since both share the one design composite; the first
-  edit after a press reopens design's clips and restarts its memories
-  (`Mirror`). Not covered: runtime verbs on design (`clip.transport`,
+  edit after a press reopens design's clips (off the render thread, like any
+  apply's opens) and restarts its memories (`Mirror`). Not covered: runtime verbs on design (`clip.transport`,
   `layer.clearMemory`) act on design's own plan, so before the first edit they
   reach the candidate; a design-only `transport.set` reaches live through the
   clock adoption; a Live-room `live.load` during a pending TAKE is overwritten

@@ -28,6 +28,15 @@ pub(super) fn run_order(scene: &SceneFile) -> Vec<RunLayer> {
     out
 }
 
+/// What a [`PassPlan::build_with`] takes besides its carry.
+#[derive(Default)]
+pub struct BuildExtras<'p> {
+    /// Images opened already, as (run entry, result).
+    pub opened: Option<Vec<(usize, Result<ImageSource>)>>,
+    /// The other leg's plan: a clip new to this leg starts where that leg's copy is.
+    pub phase: Option<&'p PassPlan>,
+}
+
 impl PassPlan {
     /// Build a fresh plan. `gpu` is `&mut` because new user-authored effects
     /// trigger pipeline compilation into the cache.
@@ -46,7 +55,7 @@ impl PassPlan {
         scene_dir: &Path,
         carry: Carry<'_>,
     ) -> Result<Self> {
-        Self::build_inner(gpu, pack, scene, registry, scene_dir, carry, None)
+        Self::build_with(gpu, pack, scene, registry, scene_dir, carry, BuildExtras::default())
     }
 
     /// A [`Carry::Fresh`] build whose images [`fresh_image_jobs`] listed and the
@@ -59,23 +68,30 @@ impl PassPlan {
         scene_dir: &Path,
         opened: Vec<(usize, Result<ImageSource>)>,
     ) -> Result<Self> {
-        Self::build_inner(gpu, pack, scene, registry, scene_dir, Carry::Fresh, Some(opened))
+        let extras = BuildExtras { opened: Some(opened), phase: None };
+        Self::build_with(gpu, pack, scene, registry, scene_dir, Carry::Fresh, extras)
     }
 
+    /// [`Self::build`] with what the caller brings: images it opened off the
+    /// render thread (listed by [`image_jobs_for`] under the same carry; a slot
+    /// the carry now hands on, or one missing, falls back to the carry or an
+    /// inline open), and the other leg's plan a new clip takes its phase from
+    /// (see `image_target`).
+    ///
     /// Every resource the build creates is under one validation scope: a plan
     /// the device refuses (a bind group, texture or pipeline it can't make) is
     /// an `Err`, so the caller keeps the previous plan (§2.14).
-    fn build_inner(
+    pub fn build_with(
         gpu: &mut GpuContext,
         pack: &LoadedPack,
         scene: &SceneFile,
         registry: &EffectRegistry,
         scene_dir: &Path,
         carry: Carry<'_>,
-        opened: Option<Vec<(usize, Result<ImageSource>)>>,
+        extras: BuildExtras<'_>,
     ) -> Result<Self> {
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let built = Self::build_unscoped(gpu, pack, scene, registry, scene_dir, carry, opened);
+        let built = Self::build_unscoped(gpu, pack, scene, registry, scene_dir, carry, extras);
         let Some(e) = crate::gpu_guard::ready(scope.pop()).flatten() else { return built };
         let message = gpu.guard.scoped("plan build", e);
         built?;
@@ -90,8 +106,9 @@ impl PassPlan {
         registry: &EffectRegistry,
         scene_dir: &Path,
         carry: Carry<'_>,
-        opened: Option<Vec<(usize, Result<ImageSource>)>>,
+        extras: BuildExtras<'_>,
     ) -> Result<Self> {
+        let BuildExtras { opened, phase } = extras;
         let clock_sec = carry.plan().map_or(0.0, |p| p.clock_sec);
         // Before any bind group exists: they capture the surface textures' views.
         // A changed photo or depth map re-bakes (inline here, on a worker in `Core`).
@@ -120,11 +137,13 @@ impl PassPlan {
         // parallel (per layer index; the loop below takes them in order,
         // so warnings stay deterministic).
         let mut opened: Vec<Option<Result<ImageSource>>> = match opened {
-            None => open_new_images(gpu, scene, pack, registry, scene_dir, carry, clock_sec),
+            None => open_new_images(gpu, scene, pack, registry, scene_dir, carry, phase),
             Some(done) => {
                 let mut slots: Vec<_> = run.iter().map(|_| None).collect();
                 for (bi, r) in done {
-                    slots[bi] = Some(r);
+                    if let Some(slot) = slots.get_mut(bi) {
+                        *slot = Some(r);
+                    }
                 }
                 slots
             }
@@ -221,7 +240,7 @@ impl PassPlan {
             let image = image_param.as_ref().filter(|p| p.feed.is_none()).and_then(|param| {
                 let path = scene_dir.join(&param.clip);
                 let (prev, offset_sec, raw_playhead) =
-                    image_target(carry, &layer.id, &path, param, clock_sec);
+                    image_target(carry, phase, &layer.id, &path, param, clock_sec, 0.0);
                 let source = match (carry, prev) {
                     (Carry::Replace(_), Some(i)) => Ok(Arc::clone(&i.source)),
                     _ => opened[bi]

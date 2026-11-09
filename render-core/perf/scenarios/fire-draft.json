@@ -1,0 +1,47 @@
+{
+  "description": "Two legs at 60 Hz (paced): every 2 s a fire as the app sends it: live.load swaps 4 of the 7 clips on the wall (a cut), and its draft copy scene.load lands on design 9 frames (150 ms) later. Guards the clip opens of a fire and a cue staying off the render thread (frame.work max, dropped).",
+  "scene": "../scenes/clips7.scene.json",
+  "warmup_frames": 60,
+  "frames": 480,
+  "timeline": [
+    {
+      "at_frame": 0,
+      "method": "master.set",
+      "params": { "name": "clipFade", "value": 0.0 }
+    },
+    {
+      "at_frame": 30,
+      "every_frames": 120,
+      "count": 4,
+      "method": "live.load",
+      "params": {
+        "json": {
+          "$alt": [
+            { "$scene": "../scenes/clips7-b.scene.json" },
+            { "$scene": "../scenes/clips7.scene.json" }
+          ]
+        }
+      }
+    },
+    {
+      "at_frame": 39,
+      "every_frames": 120,
+      "count": 4,
+      "method": "scene.load",
+      "params": {
+        "json": {
+          "$alt": [
+            { "$scene": "../scenes/clips7-b.scene.json" },
+            { "$scene": "../scenes/clips7.scene.json" }
+          ]
+        }
+      }
+    }
+  ],
+  "gate": {
+    "stale": "track",
+    "media": "clips",
+    "gpu": false
+  },
+  "paced": true
+}
