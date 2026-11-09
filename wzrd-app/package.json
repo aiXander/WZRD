@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "check:deck-rows": "node scripts/check_deck_rows.ts",
     "tauri": "PATH=\"$HOME/.cargo/bin:$PATH\" tauri",
-    "show": "pnpm tauri build --no-bundle && exec ./src-tauri/target/release/wzrd-app"
+    "gig": "pnpm tauri build --no-bundle && exec ./src-tauri/target/release/wzrd-app"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.6.0",

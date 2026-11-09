@@ -76,7 +76,7 @@ opt-level = 1
 # (0.5 and 0.6; the cfg sits inside the crate) checks every `msg_send`'s
 # method signature, and wgpu-hal's Metal backend sends hundreds per frame;
 # wgpu-core keeps a lock trace (a backtrace capture under RUST_BACKTRACE) on
-# every snatch lock. Shows still run release (`pnpm show`).
+# every snatch lock. Shows still run release (`pnpm gig`).
 [profile.dev.package.objc2]
 debug-assertions = false
 

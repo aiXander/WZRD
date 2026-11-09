@@ -88,7 +88,7 @@ pub struct EngineStatus {
     pub ws_addr: Option<String>,
     pub last_error: Option<String>,
     /// `"debug"` (`pnpm tauri dev`: debug assertions, React's dev build) or
-    /// `"release"` (`pnpm show`). Shows run release.
+    /// `"release"` (`pnpm gig`). Shows run release.
     pub build: &'static str,
 }
 
@@ -646,7 +646,7 @@ impl EngineHandle {
         // 2026-11-07 ran this build: debug assertions, the engine at opt 1,
         // React's dev build under StrictMode, a relaunch on any shell edit.
         #[cfg(debug_assertions)]
-        log::warn!("debug build: shows should run `pnpm show` (release build, React production)");
+        log::warn!("debug build: shows should run `pnpm gig` (release build, React production)");
 
         let window = windows.engine.clone();
         let canvas = (core.pack().atlas_width, core.pack().atlas_height);

@@ -57,7 +57,7 @@ type EngineStatus = {
   running: boolean;
   ws_addr: string | null;
   last_error: string | null;
-  /** The shell's build: `debug` (`pnpm tauri dev`) or `release` (`pnpm show`). Absent on the browser seat. */
+  /** The shell's build: `debug` (`pnpm tauri dev`) or `release` (`pnpm gig`). Absent on the browser seat. */
   build?: 'debug' | 'release';
 };
 

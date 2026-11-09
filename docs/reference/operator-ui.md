@@ -1118,12 +1118,12 @@ and nothing reaches the engine until a commit. The engine's `preview.snapshot` R
 what the native slot shows; `screencapture -l <windowid>` grabs the real
 window (underlay included) even when it is covered.
 
-## Show build: `pnpm show`
+## Show build: `pnpm gig`
 
 **Shows run a release build**, never `pnpm tauri dev` (the gig of 2026-11-07 ran
 dev: debug assertions everywhere, render-core at opt 1, React's dev build under
 StrictMode rendering twice, and a relaunch or reload on any agent's edit).
-`cd wzrd-app && pnpm show [--scene …]` runs `tauri build --no-bundle` (opt 3,
+`cd wzrd-app && pnpm gig [--scene …]` runs `tauri build --no-bundle` (opt 3,
 `dist/` embedded) and execs `src-tauri/target/release/wzrd-app` with the args;
 env vars (`WZRD_OUTPUT`, `WZRD_UI_HZ`…) work as in dev. Build from a tree with no
 in-flight TS error (`tsc -b` runs first). What differs from dev: no devport
