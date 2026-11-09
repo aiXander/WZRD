@@ -872,6 +872,10 @@ impl EngineHandle {
     }
 }
 
+/// Swapchain validation errors in a row (~0.5 s at 60 Hz) after which the
+/// render loop treats the device as lost and restarts the engine.
+const SWAPCHAIN_ERRORS_LOST: u32 = 30;
+
 /// How often the operator's screen updates: the native preview (by default)
 /// and telemetry batches. The projector output is not tied to it. 30 divides a
 /// 60 Hz display evenly and matches 30 fps clips, so the preview advances one
@@ -952,6 +956,11 @@ fn render_thread(
 
     // `Ok(Some(why))`: the GPU device was lost — handled like a panic.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<String> {
+        // Consecutive swapchain validation failures. wgpu's device-lost
+        // callback does not fire on every loss (a `device.destroy()` on Metal
+        // never reports it), so a swapchain that keeps failing is treated as
+        // a lost device and goes through the same automatic restart.
+        let mut swapchain_errors: u32 = 0;
         loop {
             if stop.load(Ordering::Relaxed) {
                 core.on_exit();
@@ -1022,6 +1031,7 @@ fn render_thread(
             }
             match core.redraw() {
                 Ok(()) => {
+                    swapchain_errors = 0;
                     if !presented_first {
                         presented_first = true;
                         log::info!(
@@ -1039,7 +1049,16 @@ fn render_thread(
                 }
                 Err(AcquireError::Occluded) => {}
                 Err(AcquireError::Validation) => {
-                    log::error!("swapchain validation error, skipping frame");
+                    swapchain_errors += 1;
+                    if swapchain_errors == 1 {
+                        log::error!("swapchain validation error, skipping frame");
+                    }
+                    if swapchain_errors >= SWAPCHAIN_ERRORS_LOST {
+                        core.on_exit();
+                        break Some(format!(
+                            "GPU device lost ({swapchain_errors} swapchain validation errors in a row)"
+                        ));
+                    }
                 }
             }
         }
