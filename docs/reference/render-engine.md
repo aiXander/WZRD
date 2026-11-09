@@ -1167,7 +1167,10 @@ touching it:
   paths never open on the render thread:** a fire (`live.load`), a design apply
   that brings in a clip or still, design's copy after a TAKE and a pull list
   their opens (`image_jobs_for`, under the carry the build will land with), open
-  them on a worker (`ImageOpens` → `spawn_open_many`) and build with them
+  them on a worker (`ImageOpens` → `spawn_open_many`) at the playhead each
+  stream will have when the build lands (a running estimate of the open
+  latency, `Core::open_lead_sec`; opened at the job's playhead instead, every
+  fired clip started a frame or two stale in `fire-draft`), and build with them
   (`PassPlan::build_with`) in a later `poll_inbound`, before acquire. The leg
   keeps playing its old plan meanwhile; the reply goes out at the landing; latest
   wins per leg (a newer fire / apply drops a pending one and its opens). A slot
