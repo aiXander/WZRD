@@ -649,43 +649,10 @@ struct TimingSlot {
     px: u64,
 }
 
-/// One render pass, submitted and waited on, and its GPU time in ms when the adapter
-/// has timestamp queries (else `None`: the caller falls back to the wall clock). The
-/// probe prices a `prepare` with it: a wall clock over a small tile reads mostly the
-/// submit and the GPU waking up, which swung one shader's price 60 ms ↔ 2.4 s.
-pub(crate) fn timed_pass_blocking(
-    gpu: &GpuContext,
-    label: &str,
-    encode: impl FnOnce(&mut wgpu::CommandEncoder, Option<wgpu::RenderPassTimestampWrites<'_>>),
-) -> Option<f64> {
-    let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) });
-    if !gpu.timestamps_supported {
-        encode(&mut encoder, None);
-        gpu.queue.submit([encoder.finish()]);
-        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-        return None;
-    }
-    let set = gpu.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some(label), ty: wgpu::QueryType::Timestamp, count: 2 });
-    let buffer = |usage, label| gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false });
-    let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, "timed pass resolve");
-    let readback = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, "timed pass readback");
-    encode(
-        &mut encoder,
-        Some(wgpu::RenderPassTimestampWrites { query_set: &set, beginning_of_pass_write_index: Some(0), end_of_pass_write_index: Some(1) }),
-    );
-    encoder.resolve_query_set(&set, 0..2, &resolve, 0);
-    encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, 16);
-    gpu.queue.submit([encoder.finish()]);
-    readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-    let ms = pair_ms(&readback.slice(..).get_mapped_range().ok()?, gpu.queue.get_timestamp_period() as f64);
-    readback.unmap();
-    ms
-}
-
 /// A resolved begin/end timestamp pair (16 bytes) in ms; `None` for an unwritten
-/// or wrapped pair, which isn't a measurement.
-fn pair_ms(pair: &[u8], period_ns: f64) -> Option<f64> {
+/// or wrapped pair, which isn't a measurement. The probe's frame timer reads its
+/// pairs with it too.
+pub(crate) fn pair_ms(pair: &[u8], period_ns: f64) -> Option<f64> {
     let t = |k: usize| u64::from_le_bytes(pair[k * 8..k * 8 + 8].try_into().expect("8 bytes"));
     let ms = t(1).saturating_sub(t(0)) as f64 * period_ns / 1e6;
     (ms > 0.0 && ms < 10_000.0).then_some(ms)

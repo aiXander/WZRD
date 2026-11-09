@@ -1,0 +1,60 @@
+{
+  "description": "take-crossfade's two legs at 60 Hz (seven clips, paced) while every 2 s a scene.load onto design brings a pipeline the engine has never measured (a library or bundled effect over one region, cheap to heavy, surfaceWarp's mode dial included), then a promote with a 400 ms fade. The pre-flight probe runs on each load (fresh verdict store): guards perf-monitor \u00a75, the probe never costs the wall a frame (inbound.probe well under a ms, nothing dropped). The bench log carries each verdict.",
+  "scene": "../scenes/probe-load/live.scene.json",
+  "warmup_frames": 60,
+  "frames": 1080,
+  "timeline": [
+    {
+      "at_frame": 30,
+      "every_frames": 120,
+      "count": 8,
+      "method": "scene.load",
+      "params": {
+        "json": {
+          "$alt": [
+            {
+              "$scene": "../scenes/probe-load/with-kaleido.scene.json"
+            },
+            {
+              "$scene": "../scenes/probe-load/with-waveWarp.scene.json"
+            },
+            {
+              "$scene": "../scenes/probe-load/with-rays.scene.json"
+            },
+            {
+              "$scene": "../scenes/probe-load/with-forestSpores.scene.json"
+            },
+            {
+              "$scene": "../scenes/probe-load/with-reactionDiffusion.scene.json"
+            },
+            {
+              "$scene": "../scenes/probe-load/with-surfaceWarp.scene.json"
+            },
+            {
+              "$scene": "../scenes/probe-load/with-silk.scene.json"
+            },
+            {
+              "$scene": "../scenes/probe-load/with-flow_noise.scene.json"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "at_frame": 100,
+      "every_frames": 120,
+      "count": 8,
+      "method": "promote",
+      "params": {
+        "fade_ms": 400,
+        "quantize": "now"
+      }
+    }
+  ],
+  "gate": {
+    "stale": "track",
+    "media": "clips",
+    "gpu": false
+  },
+  "paced": true
+}

@@ -60,6 +60,7 @@ use crate::Cli;
 use crate::ws;
 
 mod design_apply;
+mod gpu_frame;
 mod legs;
 mod preview;
 
@@ -68,6 +69,7 @@ pub use legs::Quantize;
 pub use preview::{PreviewParams, PreviewSource};
 use design_apply::{ApplyStage, PendingDesignApply, WarmState, WARM_HOLD_PREFIX};
 use legs::{DesignMirror, PendingLiveLoad, PromotePhase, TakeSnapshot};
+use gpu_frame::{FrameEncoder, Part};
 use preview::{FileOpening, FilePreview};
 
 /// §5.6 design leg — the AI/operator scratchpad. `None` on single-leg
@@ -125,6 +127,8 @@ pub struct Core {
     probe_thresholds: Arc<ProbeThresholds>,
     probe_overhead_ms: Option<f32>,
     pending_apply: Option<PendingDesignApply>,
+    /// Probe steps skipped in a row for want of slack (`probe_has_slack`).
+    probe_skips: u8,
     /// Pictures rendered outside either leg, read by ordinary layers (`feeds.rs`).
     feeds: Feeds,
     /// The edge-fade bake running off-thread, and whether another edit came in
@@ -222,6 +226,11 @@ pub struct Core {
     /// Composites rendered, per leg (the bench reports these as rates).
     composites_live: u64,
     composites_design: u64,
+    /// §2.14 frame guard: frames left that encode per part (after an error).
+    gpu_isolate_frames: u32,
+    /// `gpu_guard::error_count()` last surfaced on `hot_reload`, and when.
+    gpu_errors_seen: u64,
+    gpu_errors_surfaced_at: Option<Instant>,
 
     /// §5.5 **live-leg** per-layer scalar overrides, shared with the WS
     /// server (`param.set {layer, param, value}`).
@@ -250,6 +259,9 @@ pub struct Core {
     /// runner turns it off for a scratch scene sitting inside a show folder
     /// (`set_persist`), so a test run can't replace that show's draft.
     persist: bool,
+    /// Boot offers the crash-saved design draft back (§5.6). The app's
+    /// crash-loop guard turns it off for a restart (§2.14).
+    restore_design_draft: bool,
 
     /// §5.14 alignment layer — engine-wide (not per leg), shared with the WS
     /// surface so a headless camera script drives the same state the Align
@@ -576,6 +588,7 @@ impl Core {
             last_deck_emit: Instant::now(),
             probe_thresholds,
             probe_overhead_ms: None,
+            probe_skips: 0,
             pending_apply: None,
             feeds,
             feather_job: None,
@@ -616,6 +629,10 @@ impl Core {
             preview_due: false,
             composites_live: 0,
             composites_design: 0,
+            gpu_isolate_frames: 0,
+            // Process-wide counter: a restarted engine reports only its own.
+            gpu_errors_seen: crate::gpu_guard::error_count(),
+            gpu_errors_surfaced_at: None,
             overrides,
             design_sliders,
             design_masters,
@@ -625,6 +642,7 @@ impl Core {
             session_calibration,
             scene_calib_warned: false,
             persist: true,
+            restore_design_draft: true,
             alignment,
             alignment_path,
             overlay: Default::default(),
@@ -720,6 +738,7 @@ impl Core {
                 &gpu.adapter_info().name,
                 gpu.composite_width,
                 gpu.composite_height,
+                if gpu.timestamps_supported { "gpu" } else { "wall" },
             ));
         }
         let mut gpu = gpu;
@@ -778,6 +797,17 @@ impl Core {
             // eat the draft.
             let autosave = design_autosave_path(&self.scene_path);
             match std::fs::read_to_string(&autosave) {
+                Ok(draft) if draft != raw && self.persist && !self.restore_design_draft => {
+                    // §2.14 crash-loop guard: the draft may be what crashed us.
+                    // Keep it beside, out of the next boot's way.
+                    let kept = autosave.with_file_name("design.scene.crashed.json");
+                    let moved = std::fs::rename(&autosave, &kept);
+                    log::warn!(
+                        "not restoring the design draft after repeated crashes — design starts as \
+                         live; the draft is {}",
+                        if moved.is_ok() { format!("kept at {}", kept.display()) } else { format!("still at {}", autosave.display()) }
+                    );
+                }
                 Ok(draft) if draft != raw && self.persist => {
                     log::info!(
                         "restoring design draft from {} (differs from scene.json)",
@@ -1410,6 +1440,7 @@ impl Core {
             keep.extend(session.keys().map(String::from));
         }
         keep.extend(warm.untested.iter().map(|i| format!("{WARM_HOLD_PREFIX}{}", i.key)));
+        feeds.gc_targets(gpu);
         let before = gpu.pipeline_cache.len();
         gpu.pipeline_cache.retain(|k, _| keep.contains(k));
         let dropped = before - gpu.pipeline_cache.len();
@@ -1732,53 +1763,11 @@ impl Core {
         let design_demand = self.design_demand(jpeg_subscribed);
         self.tick_legs(true, design_demand.render);
 
-        let gpu = self.gpu.as_ref().expect("checked above");
-        let plan = self.plan.as_mut().expect("promote keeps a live plan");
-        let span = self.perf.begin();
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("frame encoder"),
-            });
-        // Perf PM2: the previous frame's timestamps resolve here — every
-        // pass of that frame has been submitted by now.
-        if let Some(t) = self.gpu_timer.as_mut() {
-            t.encode_resolve(&mut encoder);
-        }
-        // 0) §5.14 warp bake — edit-triggered, not per frame, and encoded
-        //    into this same encoder so it costs no extra submit. The dirty
-        //    flags are consumed *after* the swapchain frame is in hand, so a
-        //    `AcquireError` bail-out can't swallow a pending rebake.
-        encode_warp_bake_if_dirty(gpu, &self.alignment, &mut encoder, &mut self.gpu_timer);
-        // shader-memory P2: one bake tile for the whole engine (≤ 2 ms of GPU).
-        gpu.bakes.encode_step(gpu, &mut encoder, &mut self.gpu_timer);
-        // Feeds first: both legs' readers sample what this draws.
-        self.feeds.encode(gpu, &mut encoder, &mut self.gpu_timer);
-        // 1) Live leg → live composite (clip uploads first, same encoder).
-        encode_leg(plan, gpu, &mut encoder, &gpu.composite_view, &mut self.gpu_timer, GpuPass::CompositeLive);
-        self.composites_live += 1;
-        // 2) Design leg → design composite, only on the frames something
-        //    samples it; between them a clip leg is fed its playhead. An idle
-        //    design leg asks its clips for nothing, so they decode nothing.
-        let mut design_rendered = false;
-        let mut design_fed = false;
-        if design_demand.render {
-            let slot = legs::design_slot(&self.promote, &mut self.take, &mut self.design);
-            if let (Some(p), Some(view)) = (slot, gpu.design_view.as_ref()) {
-                encode_leg(p, gpu, &mut encoder, view, &mut self.gpu_timer, GpuPass::CompositeDesign);
-                design_rendered = true;
-                self.composites_design += 1;
-            }
-        } else if design_demand.feed {
-            if let Some(p) = legs::design_slot(&self.promote, &mut self.take, &mut self.design) {
-                p.feed_clips();
-                design_fed = true;
-            }
-        }
-        // 3) Final pass: live × design lerped by the promote mix → masters
-        //    → alignment warp → swapchain. Brightness/saturation refresh per
+        // 3) Final pass uniforms: live × design lerped by the promote mix →
+        //    masters → alignment warp. Brightness/saturation refresh per
         //    presented frame so a master move lands next frame.
         let final_uniforms = self.final_pass_uniforms();
+        let gpu = self.gpu.as_ref().expect("checked above");
         if !self
             .last_final_uniforms
             .is_some_and(|u| bytemuck::bytes_of(&u) == bytemuck::bytes_of(&final_uniforms))
@@ -1786,8 +1775,61 @@ impl Core {
             gpu.write_final_pass(&final_uniforms);
             self.last_final_uniforms = Some(final_uniforms);
         }
-        gpu.encode_final(&mut encoder, frame.view(), timer_writes(&mut self.gpu_timer, GpuPass::Final));
-        let commands = encoder.finish();
+        let isolate = self.gpu_frame_isolating();
+        let gpu = self.gpu.as_ref().expect("checked above");
+        let plan = self.plan.as_mut().expect("promote keeps a live plan");
+        let span = self.perf.begin();
+        // §2.14 frame guard: one encoder + scope normally, one per part while
+        // isolating a GPU error.
+        let mut fe = FrameEncoder::new(gpu, isolate, "frame encoder");
+        let timer = &mut self.gpu_timer;
+        let (alignment, feeds) = (&self.alignment, &mut self.feeds);
+        let _ = fe.part(Part::Pre, |encoder| {
+            // Perf PM2: the previous frame's timestamps resolve here — every
+            // pass of that frame has been submitted by now.
+            if let Some(t) = timer.as_mut() {
+                t.encode_resolve(encoder);
+            }
+            // 0) §5.14 warp bake — edit-triggered, not per frame, and encoded
+            //    into this frame's commands so it costs no extra submit. The
+            //    dirty flags are consumed *after* the swapchain frame is in
+            //    hand, so a `AcquireError` bail-out can't swallow a pending
+            //    rebake (a dropped frame re-arms it below).
+            encode_warp_bake_if_dirty(gpu, alignment, encoder, timer);
+            // shader-memory P2: one bake tile for the whole engine (≤ 2 ms of GPU).
+            gpu.bakes.encode_step(gpu, encoder, timer);
+            // Feeds first: both legs' readers sample what this draws.
+            feeds.encode(gpu, encoder, timer);
+        });
+        // 1) Live leg → live composite (clip uploads first, same encoder).
+        let live = gpu_frame::guarded_leg(&mut fe, Part::Live, plan, &gpu.composite_view, timer, GpuPass::CompositeLive);
+        if live.drawn {
+            self.composites_live += 1;
+        }
+        // 2) Design leg → design composite, only on the frames something
+        //    samples it; between them a clip leg is fed its playhead. An idle
+        //    design leg asks its clips for nothing, so they decode nothing.
+        let mut design = gpu_frame::LegOutcome::default();
+        let mut design_fed = false;
+        if design_demand.render {
+            let slot = legs::design_slot(&self.promote, &mut self.take, &mut self.design);
+            if let (Some(p), Some(view)) = (slot, gpu.design_view.as_ref()) {
+                design = gpu_frame::guarded_leg(&mut fe, Part::Design, p, view, timer, GpuPass::CompositeDesign);
+                if design.drawn {
+                    self.composites_design += 1;
+                }
+            }
+        } else if design_demand.feed {
+            if let Some(p) = legs::design_slot(&self.promote, &mut self.take, &mut self.design) {
+                p.feed_clips();
+                design_fed = true;
+            }
+        }
+        // 3) Final pass → swapchain.
+        let final_ok = fe
+            .part(Part::Final, |encoder| gpu.encode_final(encoder, frame.view(), timer_writes(timer, GpuPass::Final)))
+            .is_ok();
+        let finished = fe.finish();
         let span = self.perf.lap(Stage::Encode, span);
         // A GPU-timed frame runs alone on the GPU (window only — offscreen
         // drained in `acquire`). A wait, so it's charged to `acquire`.
@@ -1796,13 +1838,25 @@ impl Core {
         } else {
             span
         };
-        let submitted = gpu.queue.submit(std::iter::once(commands));
+        let submitted = finished.submit();
         gpu.bakes.after_submit();
         let span = self.perf.lap(Stage::Submit, span);
-        gpu.present(frame, submitted);
+        if submitted.dropped || !final_ok {
+            // Nothing of this frame ran (or nothing reached the drawable):
+            // the wall keeps the last presented frame instead of garbage.
+            drop(frame);
+            gpu.redo_warp_bake();
+            crate::gpu_guard::note_frame_dropped();
+        } else {
+            gpu.present(frame, submitted.index);
+        }
+        if submitted.isolate {
+            self.gpu_isolate_frames = gpu_frame::ISOLATE_FRAMES;
+        }
         let span = self.perf.lap(Stage::Present, span);
         self.perf.after_submit();
-        self.after_submit_legs(true, design_rendered || design_fed);
+        self.after_submit_legs(live.encoded, design.encoded || design_fed);
+        self.note_gpu_outcomes(&live, &design);
         if let Some(t) = self.gpu_timer.as_mut() {
             t.after_submit(&mut self.perf);
         }
@@ -1819,7 +1873,7 @@ impl Core {
         // §6.4 demand-gated capture: the JPEG readback path only runs
         // when someone actually subscribes to the `preview` channel
         // (remote WS clients; the webview's Prepare canvas underlay).
-        let fresh = self.jpeg_source_fresh(true, design_rendered);
+        let fresh = self.jpeg_source_fresh(live.drawn, design.drawn);
         self.capture_preview_jpeg(jpeg_subscribed, fresh);
         self.perf.end(Stage::PreviewJpeg, span);
         self.perf.end_frame(true, self.changes.rev());
@@ -1843,38 +1897,43 @@ impl Core {
         let design_demand = self.design_demand(jpeg_subscribed);
         let live_demand = self.live_demand_occluded(jpeg_subscribed);
         self.tick_legs(live_demand, design_demand.render);
-        let mut design_rendered = false;
+        let isolate = self.gpu_frame_isolating();
+        let mut live = gpu_frame::LegOutcome::default();
+        let mut design = gpu_frame::LegOutcome::default();
         let mut design_fed = false;
         let span = self.perf.begin();
         {
             let gpu = self.gpu.as_ref().expect("checked above");
             let plan = self.plan.as_mut().expect("checked above");
-            let mut encoder = gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("offscreen frame encoder"),
-                });
-            if let Some(t) = self.gpu_timer.as_mut() {
-                t.encode_resolve(&mut encoder);
-            }
+            // Same timed-frame isolation as `redraw` (no vsync here, so the
+            // wait is all GPU tail).
+            let timed = self.gpu_timer.as_ref().is_some_and(GpuTimer::recording);
+            let mut fe = FrameEncoder::new(gpu, isolate, "offscreen frame encoder");
+            let timer = &mut self.gpu_timer;
+            let (alignment, feeds) = (&self.alignment, &mut self.feeds);
             // The program-view preview (Align) reads the warp LUT, so alignment
             // edits must rebake it even while the projector is buried.
-            if self.preview_visible && self.preview_params.program {
-                encode_warp_bake_if_dirty(gpu, &self.alignment, &mut encoder, &mut self.gpu_timer);
-            }
-            // Bakes move on whatever the output does: a buried projector still has a wall.
-            gpu.bakes.encode_step(gpu, &mut encoder, &mut self.gpu_timer);
-            self.feeds.encode(gpu, &mut encoder, &mut self.gpu_timer);
+            let warp = self.preview_visible && self.preview_params.program;
+            let _ = fe.part(Part::Pre, |encoder| {
+                if let Some(t) = timer.as_mut() {
+                    t.encode_resolve(encoder);
+                }
+                if warp {
+                    encode_warp_bake_if_dirty(gpu, alignment, encoder, timer);
+                }
+                // Bakes move on whatever the output does: a buried projector still has a wall.
+                gpu.bakes.encode_step(gpu, encoder, timer);
+                feeds.encode(gpu, encoder, timer);
+            });
             // Nothing presents the live composite while buried: it renders
             // only for a preview / JPEG consumer (`live_demand_occluded`).
             if live_demand {
-                encode_leg(plan, gpu, &mut encoder, &gpu.composite_view, &mut self.gpu_timer, GpuPass::CompositeLive);
+                live = gpu_frame::guarded_leg(&mut fe, Part::Live, plan, &gpu.composite_view, timer, GpuPass::CompositeLive);
             }
             if design_demand.render {
                 let slot = legs::design_slot(&self.promote, &mut self.take, &mut self.design);
                 if let (Some(p), Some(view)) = (slot, gpu.design_view.as_ref()) {
-                    encode_leg(p, gpu, &mut encoder, view, &mut self.gpu_timer, GpuPass::CompositeDesign);
-                    design_rendered = true;
+                    design = gpu_frame::guarded_leg(&mut fe, Part::Design, p, view, timer, GpuPass::CompositeDesign);
                 }
             } else if design_demand.feed {
                 if let Some(p) = legs::design_slot(&self.promote, &mut self.take, &mut self.design) {
@@ -1882,23 +1941,28 @@ impl Core {
                     design_fed = true;
                 }
             }
-            let commands = encoder.finish();
+            let finished = fe.finish();
             let span = self.perf.lap(Stage::Encode, span);
-            // Same timed-frame isolation as `redraw` (no vsync here, so the
-            // wait is all GPU tail).
-            let timed = self.gpu_timer.as_ref().is_some_and(GpuTimer::recording);
             let span = if gpu.drain_before_timed_submit(timed) {
                 self.perf.lap(Stage::Acquire, span)
             } else {
                 span
             };
-            gpu.queue.submit(std::iter::once(commands));
+            let submitted = finished.submit();
             gpu.bakes.after_submit();
+            if submitted.dropped {
+                gpu.redo_warp_bake();
+                crate::gpu_guard::note_frame_dropped();
+            }
+            if submitted.isolate {
+                self.gpu_isolate_frames = gpu_frame::ISOLATE_FRAMES;
+            }
             self.perf.end(Stage::Submit, span);
         }
         let span = self.perf.begin();
         self.perf.after_submit();
-        self.after_submit_legs(live_demand, design_rendered || design_fed);
+        self.after_submit_legs(live.encoded, design.encoded || design_fed);
+        self.note_gpu_outcomes(&live, &design);
         if let Some(t) = self.gpu_timer.as_mut() {
             t.after_submit(&mut self.perf);
         }
@@ -1913,7 +1977,7 @@ impl Core {
         let counts = self.frame_counts();
         self.fps.mark(&self.bus, counts, false);
         let span = self.perf.lap(Stage::Telemetry, span);
-        let fresh = self.jpeg_source_fresh(live_demand, design_rendered);
+        let fresh = self.jpeg_source_fresh(live.drawn, design.drawn);
         self.capture_preview_jpeg(jpeg_subscribed, fresh);
         self.perf.end(Stage::PreviewJpeg, span);
         self.perf.end_frame(false, self.changes.rev());
@@ -2057,10 +2121,14 @@ impl Core {
 
         // §5.6 pre-flight probe: run a few ms of probe frames between live
         // frames while an apply is waiting on its verdict.
-        if matches!(self.pending_apply, Some(PendingDesignApply { stage: ApplyStage::Probing(_), .. })) {
-            self.perf.note_probe_step();
+        // At most one slice per iteration, and none while the last frame left
+        // no room for it (perf-monitor §5).
+        if self.probe_has_slack() {
+            if matches!(self.pending_apply, Some(PendingDesignApply { stage: ApplyStage::Probing(_), .. })) {
+                self.perf.note_probe_step();
+            }
+            self.step_probe();
         }
-        self.step_probe();
         self.step_feed_cues();
         let span = self.perf.lap(Stage::InboundProbe, span);
 
@@ -2194,6 +2262,12 @@ impl Core {
         self.persist = on;
     }
 
+    /// Whether boot offers the crash-saved design draft back (default on).
+    /// Set before `init_gpu`.
+    pub fn set_restore_design_draft(&mut self, on: bool) {
+        self.restore_design_draft = on;
+    }
+
     /// Host-initiated shutdown hook (window close). Persists the session
     /// sidecar so knobs/masters survive to the next run.
     pub fn on_exit(&mut self) {
@@ -2311,10 +2385,99 @@ impl Core {
         (self.rpc_ctx.clone(), self.cmd_tx.clone())
     }
 
+    /// Runtime-spike hook (`WZRD_SPIKE=validation` / `validation_design`): one
+    /// deliberately invalid command in the live leg's next frame (the frame
+    /// guard drops one frame, the engine stays up), or in every frame of the
+    /// design plan until it is replaced (the guard rejects it: the design leg
+    /// holds its last frame, the wall plays on). Never in a show.
+    pub fn spike_gpu_validation(&mut self, design: bool) {
+        let plan = if design {
+            self.design.as_mut().and_then(|d| d.plan.as_mut())
+        } else {
+            self.plan.as_mut()
+        };
+        match plan {
+            Some(p) => {
+                log::warn!("SPIKE: invalid GPU command in the {} leg", if design { "design" } else { "live" });
+                p.spike_invalid = if design { u32::MAX } else { 1 };
+            }
+            None => log::warn!("SPIKE: no plan on that leg — nothing injected"),
+        }
+    }
+
+    /// The GPU device is gone (§2.14): the host restarts the engine (the app)
+    /// or exits (headless). Every later GPU call is a no-op.
+    pub fn gpu_lost(&self) -> Option<String> {
+        self.gpu.as_ref()?.guard.lost()
+    }
+
+    /// The frame guard's error handling (tests switch strict mode off).
+    pub fn gpu_guard(&self) -> Option<&crate::gpu_guard::GpuGuard> {
+        self.gpu.as_ref().map(|g| &*g.guard)
+    }
+
+    /// §2.14: does this frame encode per part? After an error for
+    /// `ISOLATE_FRAMES`, and while any plan it may draw is rejected.
+    fn gpu_frame_isolating(&mut self) -> bool {
+        if self.gpu_isolate_frames > 0 {
+            self.gpu_isolate_frames -= 1;
+            return true;
+        }
+        gpu_frame::rejected(self.plan.as_ref())
+            || gpu_frame::rejected(self.design.as_ref().and_then(|d| d.plan.as_ref()))
+            || gpu_frame::rejected(legs::candidate(&self.take))
+    }
+
+    /// Say what the frame guard did: a newly rejected leg, a recovered one,
+    /// and (at most every 2 s) any other GPU error, all on `hot_reload`
+    /// (target `"gpu"`), so a swallowed error is never a silent one.
+    fn note_gpu_outcomes(&mut self, live: &gpu_frame::LegOutcome, design: &gpu_frame::LegOutcome) {
+        for (leg, outcome) in [("live", live), ("design", design)] {
+            if let Some(message) = &outcome.rejected {
+                log::error!(
+                    "{leg} leg: the GPU refused this plan's commands — the leg holds its last good \
+                     frame and retries every {} s: {message}",
+                    gpu_frame::RETRY.as_secs()
+                );
+                self.emit_hot(
+                    "gpu",
+                    false,
+                    0.0,
+                    Some(format!("{leg} leg frozen: the GPU refused its plan — {message}")),
+                    None,
+                    Actor::System,
+                );
+                self.gpu_errors_seen = crate::gpu_guard::error_count();
+                self.gpu_errors_surfaced_at = Some(Instant::now());
+            }
+            if outcome.recovered {
+                log::info!("{leg} leg: the GPU accepts its plan again");
+            }
+        }
+        let count = crate::gpu_guard::error_count();
+        if count == self.gpu_errors_seen
+            || self.gpu_errors_surfaced_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        let new = count - self.gpu_errors_seen;
+        self.gpu_errors_seen = count;
+        self.gpu_errors_surfaced_at = Some(Instant::now());
+        let last = crate::gpu_guard::last_message().unwrap_or_default();
+        self.emit_hot(
+            "gpu",
+            false,
+            0.0,
+            Some(format!("{new} GPU error(s), the engine kept running — {last}")),
+            None,
+            Actor::System,
+        );
+    }
+
     /// Step-2 runtime-spike hook: forcibly destroy the wgpu device to
-    /// simulate a mid-show device loss. Subsequent GPU work errors out (the
-    /// default uncaptured-error handler panics on the render thread) —
-    /// used to prove crash containment + state integrity, never in a show.
+    /// simulate a mid-show device loss. The device-lost callback flags it
+    /// ([`Self::gpu_lost`]) and the host restarts the engine — used to prove
+    /// crash containment + state integrity, never in a show.
     pub fn spike_force_device_loss(&self) {
         if let Some(gpu) = self.gpu.as_ref() {
             log::warn!("SPIKE: forcing wgpu device destroy (simulated device loss)");
@@ -2411,6 +2574,42 @@ impl Core {
     ///
     /// Blocks (sleeps) until the frame budget has elapsed since the previous
     /// call; the host then requests/renders the next frame.
+    /// Whether this iteration may run a probe slice. A slice whose expected cost
+    /// (the render thread's time on the wall clock, the GPU's with timestamps)
+    /// doesn't fit what the last frame left of the output's budget waits a
+    /// frame, at most [`probe::MAX_PROBE_SKIPS`] in a row so a heavy probe still ends.
+    /// No session in flight, no perf record or no estimate yet: run.
+    fn probe_has_slack(&mut self) -> bool {
+        let session = match &self.pending_apply {
+            Some(PendingDesignApply { stage: ApplyStage::Probing(s), .. }) => Some(s),
+            Some(_) => None,
+            None => self.warm.session.as_ref(),
+        };
+        let Some((cost_ms, on_gpu)) = session.and_then(|s| s.next_step_cost()) else {
+            self.probe_skips = 0;
+            return true;
+        };
+        let budget_ms = self.probe_thresholds.frame_budget_ms();
+        let used_ms = if on_gpu { self.perf.gpu_without_probe_latest_ms() } else { self.perf.last_work_without_probe_ms() };
+        let Some(used_ms) = used_ms else { return true };
+        if cost_ms <= budget_ms - used_ms || self.probe_skips >= probe::MAX_PROBE_SKIPS {
+            self.probe_skips = 0;
+            true
+        } else {
+            self.probe_skips += 1;
+            false
+        }
+    }
+
+    /// The output display's refresh rate, when the host knows it: the probe's
+    /// refuse limit (two frames, while the operator hasn't set one) and its slack
+    /// check follow the frame period instead of assuming 60 Hz.
+    pub fn set_output_refresh_hz(&self, hz: f64) {
+        if hz.is_finite() && hz > 0.0 {
+            self.probe_thresholds.set_frame_budget_ms((1000.0 / hz) as f32);
+        }
+    }
+
     pub fn pace_frame(&mut self) {
         let budget = if self.occluded {
             // Nothing reaches the wall, so a leg preview's rate can pace the loop.
@@ -2558,6 +2757,14 @@ fn encode_leg(
     plan.encode_uploads(gpu, encoder);
     plan.encode_stages(gpu, encoder, timer);
     plan.encode_picture(gpu, encoder, view, timer, pass);
+    if plan.spike_invalid > 0 {
+        // `WZRD_SPIKE=validation`: an unaligned clear — a validation error
+        // that invalidates this encoder, like a real bad bind group would.
+        if plan.spike_invalid != u32::MAX {
+            plan.spike_invalid -= 1;
+        }
+        encoder.clear_buffer(&gpu.final_buffer, 1, None);
+    }
 }
 
 /// Perf PM2: this frame's `timestamp_writes` for `pass`, if GPU timing is
@@ -2623,9 +2830,9 @@ mod tests {
             EffectKind::User { pipeline_key, .. } => pipeline_key,
             _ => unreachable!("{name} is a project effect"),
         };
-        let costs = [(key("light"), 1.0), (key("heavy"), 11.0)];
-        let mut store = VerdictStore::open(&dir, "test-gpu", 1920, 1080);
-        store.record(1.0, costs);
+        let costs = [(key("light"), 0.25), (key("heavy"), 4.875)];
+        let mut store = VerdictStore::open(&dir, "test-gpu", 1920, 1080, "gpu");
+        store.record(0.125, costs);
         core.verdicts = Some(store);
 
         let all = core.describe_effects(None).unwrap();
@@ -2634,7 +2841,7 @@ mod tests {
             effects.iter().find(|e| e["name"] == name).unwrap().clone()
         };
         assert_eq!(of("light")["cost_band"], "green");
-        assert_eq!(of("light")["cost_ms"], 2.0);
+        assert_eq!(of("light")["cost_ms"], 0.375);
         assert_eq!(of("heavy")["cost_band"], "orange");
         assert!(of("unmeasured").get("cost_band").is_none());
         assert_eq!(of("tint")["cost_band"], "green");
@@ -2988,6 +3195,138 @@ mod tests {
         core.cmd_pull(Actor::Ui).unwrap();
         assert!(core.take.is_none());
         assert_eq!(design_raw(&core), scene_json("c"), "design is the wall again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// §2.14: a GPU validation error never panics the render thread. A bad
+    /// command in the live leg drops one frame; a design plan the GPU keeps
+    /// refusing is rejected (its leg holds its last frame) while the wall plays
+    /// on; a replacement plan draws again; a shader the device refuses is an
+    /// error, never a cached pipeline.
+    #[test]
+    fn the_frame_guard_contains_gpu_errors() {
+        let dir = std::env::temp_dir().join(format!("wzrd-frame-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // a red, b green (the offscreen output is BGRA: red reads at byte 2).
+        for (name, colour) in [("a", [255, 0, 0, 255]), ("b", [0, 255, 0, 255])] {
+            image::RgbaImage::from_pixel(8, 8, image::Rgba(colour)).save(dir.join(format!("{name}.png"))).unwrap();
+        }
+        let pack = dir.join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        image::GrayImage::from_pixel(64, 32, image::Luma([255])).save(pack.join("a.png")).unwrap();
+        std::fs::write(
+            pack.join("pack.json"),
+            r#"{"version":1,"projector_resolution":[64,32],"regions":[{"id":"a","mask":"a.png"}]}"#,
+        )
+        .unwrap();
+        let scene_json = |clip: &str| {
+            serde_json::json!({
+                "version": 1,
+                "pack": "pack",
+                "layers": [{
+                    "id": "c",
+                    "select": { "region": "a" },
+                    "effect": "videoClip",
+                    "params": { "image": { "clip": format!("{clip}.png") } },
+                }],
+            })
+            .to_string()
+        };
+        let scene = dir.join("scene.json");
+        std::fs::write(&scene, scene_json("a")).unwrap();
+        let cli = Cli {
+            pack: None,
+            scene,
+            effects: None,
+            display: None,
+            windowed: false,
+            no_osc: true,
+            osc_addr: "127.0.0.1:9000".parse().unwrap(),
+            ws_addr: None,
+            frame_cap_hz: 0,
+            perf: Default::default(),
+            gpu_timing: 0,
+        };
+        let mut core = Core::with_topology(&cli, true).unwrap();
+        core.set_persist(false);
+        if core.init_gpu_offscreen(64, 32, None).is_err() {
+            eprintln!("no adapter — skipping");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        }
+        core.gpu_guard().unwrap().set_strict(false);
+        let errors = || crate::gpu_guard::json();
+        let n = |v: &serde_json::Value, k: &str| v[k].as_u64().unwrap();
+        let wall_red = |core: &Core| {
+            let px = core.gpu.as_ref().unwrap().read_offscreen_output();
+            let at = (16 * 64 + 32) * 4;
+            let ok = px[at + 2] > 100 && px[at + 1] < 30;
+            if !ok {
+                eprintln!("wall pixel (BGRA) {:?}", &px[at..at + 4]);
+            }
+            ok
+        };
+        core.clip_fade.set_seconds(0.0);
+        // Masters from a stray session.json must not dim what's read back.
+        core.masters.set("brightness", 1.0).unwrap();
+        core.masters.set("saturation", 1.0).unwrap();
+        let t0 = Instant::now();
+        while !wall_red(&core) {
+            assert!(t0.elapsed() < Duration::from_secs(5), "the wall never played clip a");
+            core.redraw().unwrap();
+        }
+        let before = errors();
+
+        // One bad command in the live leg: that frame is dropped, nothing else.
+        core.spike_gpu_validation(false);
+        core.redraw().unwrap();
+        let after = errors();
+        assert_eq!(n(&after, "frames_dropped"), n(&before, "frames_dropped") + 1);
+        assert!(n(&after, "gpu_validation") > n(&before, "gpu_validation"));
+        assert!(core.gpu_isolate_frames > 0, "the next frames isolate");
+        for _ in 0..3 {
+            core.redraw().unwrap();
+        }
+        assert!(core.plan.as_ref().unwrap().gpu_rejected_at.is_none(), "a one-off error rejects no plan");
+        assert!(wall_red(&core), "the wall is back");
+
+        // A design plan the GPU keeps refusing: rejected, the wall plays on.
+        core.set_preview_params(PreviewParams { source: Some(PreviewSource::Design), ..Default::default() });
+        core.set_preview_visible(true);
+        core.spike_gpu_validation(true);
+        let dropped = n(&errors(), "frames_dropped");
+        let (live0, _) = core.composites_rendered();
+        let t0 = Instant::now();
+        while core.design.as_ref().unwrap().plan.as_ref().unwrap().gpu_rejected_at.is_none() {
+            assert!(t0.elapsed() < Duration::from_secs(5), "the design leg never drew");
+            core.redraw().unwrap();
+        }
+        for _ in 0..5 {
+            core.redraw().unwrap();
+        }
+        assert_eq!(n(&errors(), "frames_dropped"), dropped, "isolating: the design leg's part drops, not the frame");
+        assert!(core.composites_rendered().0 > live0, "live keeps drawing");
+        assert!(wall_red(&core), "the wall still plays");
+
+        // A new draft replaces the rejected plan and draws.
+        core.apply_design_scene(scene_json("b"), "scene", Actor::Ui, None);
+        let errs = n(&errors(), "gpu_validation");
+        let (_, design0) = core.composites_rendered();
+        let t0 = Instant::now();
+        while core.composites_rendered().1 == design0 {
+            assert!(t0.elapsed() < Duration::from_secs(5), "the new design plan never drew");
+            core.redraw().unwrap();
+        }
+        assert!(core.design.as_ref().unwrap().plan.as_ref().unwrap().gpu_rejected_at.is_none());
+        assert_eq!(n(&errors(), "gpu_validation"), errs, "the replacement draws cleanly");
+
+        // A shader that parses but the device refuses (a binding the pipeline
+        // layout doesn't have) is an error, not a cached pipeline.
+        let gpu = core.gpu.as_ref().unwrap();
+        let bad = crate::gpu::EffectSource::new(
+            "@group(0) @binding(99) var<uniform> stray: vec4<f32>;\nfn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {\n  return stray * mask;\n}\n",
+        );
+        assert!(gpu.compile_user_pipeline("guard-test-bad", &bad).is_err(), "the device refuses it");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

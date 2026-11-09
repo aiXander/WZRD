@@ -77,7 +77,29 @@ impl PassPlan {
     /// the carry now hands on, or one missing, falls back to the carry or an
     /// inline open), and the other leg's plan a new clip takes its phase from
     /// (see `image_target`).
+    ///
+    /// Every resource the build creates is under one validation scope: a plan
+    /// the device refuses (a bind group, texture or pipeline it can't make) is
+    /// an `Err`, so the caller keeps the previous plan (§2.14).
     pub fn build_with(
+        gpu: &mut GpuContext,
+        pack: &LoadedPack,
+        scene: &SceneFile,
+        registry: &EffectRegistry,
+        scene_dir: &Path,
+        carry: Carry<'_>,
+        extras: BuildExtras<'_>,
+    ) -> Result<Self> {
+        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let built = Self::build_unscoped(gpu, pack, scene, registry, scene_dir, carry, extras);
+        let Some(e) = crate::gpu_guard::ready(scope.pop()).flatten() else { return built };
+        let message = gpu.guard.scoped("plan build", e);
+        built?;
+        crate::gpu_guard::note_plan_rejected();
+        Err(anyhow!("the GPU rejected the plan: {message}"))
+    }
+
+    fn build_unscoped(
         gpu: &mut GpuContext,
         pack: &LoadedPack,
         scene: &SceneFile,
@@ -586,6 +608,8 @@ impl PassPlan {
             post_input,
             drawn,
             uniforms,
+            gpu_rejected_at: None,
+            spike_invalid: 0,
         };
         // A carried memory binds from the start (a new one on its first draw), and so
         // do the slots (made with the plan or carried).
