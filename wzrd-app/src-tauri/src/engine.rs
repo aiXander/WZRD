@@ -876,15 +876,13 @@ impl EngineHandle {
 /// render loop treats the device as lost and restarts the engine.
 const SWAPCHAIN_ERRORS_LOST: u32 = 30;
 
-/// How often the operator's screen updates: the native preview (by default)
-/// and telemetry batches. The projector output is not tied to it. 30 divides a
-/// 60 Hz display evenly and matches 30 fps clips, so the preview advances one
-/// frame per update (a 24 fps clip shows 67/33/33/33 ms on the monitor, though).
+/// Telemetry batches' rate, and the native preview's cap while it shows the
+/// draft (design) leg — there the cap also paces the design leg's render. A
+/// view of the wall presents every projector frame (`Core::preview_is_due`).
 const UI_REFRESH_HZ: u32 = 30;
 
-/// The native preview's present cap: `WZRD_UI_HZ` (`0` = every projector
-/// frame), else [`UI_REFRESH_HZ`]. A switch for the on-screen 30-vs-60 A/B;
-/// telemetry batches stay at [`UI_REFRESH_HZ`] either way.
+/// The draft view's preview cap: `WZRD_UI_HZ` (`0` = every projector frame),
+/// else [`UI_REFRESH_HZ`]; telemetry batches stay at [`UI_REFRESH_HZ`].
 fn preview_hz() -> u32 {
     match std::env::var("WZRD_UI_HZ").ok().map(|v| v.trim().parse::<u32>()) {
         None => UI_REFRESH_HZ,

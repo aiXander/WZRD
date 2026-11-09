@@ -670,10 +670,23 @@ impl Core {
         );
     }
 
-    /// Does the native preview present this frame? The Studio file monitor is
-    /// exempt from the UI rate: a clip judged there must play at its own.
+    /// Does the native preview present this frame? Only a view of the design
+    /// leg keeps the UI rate cap, because there the cap also paces the design
+    /// leg's render (§2.6). A view of the wall (the live leg or the program
+    /// pass) is one blit of a leg that renders anyway, so it presents every
+    /// projector frame: measured free on the M2 in the gig's topology (fey,
+    /// 10 layers + 5 master FX: 0 output drops at either rate, same GPU and
+    /// CPU), and a 30 Hz cap made a 24 fps clip step 67/33/33/33 ms on the
+    /// operator's monitor. The Studio file monitor plays at its own rate.
     pub(super) fn preview_is_due(&mut self) -> bool {
-        self.preview_visible && (self.preview_params.file || self.preview_gate.due(Instant::now()))
+        if !self.preview_visible {
+            return false;
+        }
+        let p = self.preview_params;
+        if p.file || p.program || self.preview_leg() == Leg::Live {
+            return true;
+        }
+        self.preview_gate.due(Instant::now())
     }
 
     /// Did the composite the JPEG stream samples render this frame? Design

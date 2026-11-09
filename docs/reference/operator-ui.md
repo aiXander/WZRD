@@ -266,15 +266,12 @@ crash (render-engine.md §2.14).
 
 ## UI refresh rate
 
-The UI refreshes at 30 Hz: native preview and telemetry batches
-(`UI_REFRESH_HZ` in `engine.rs`);
-CSS animations stay at display rate. Why and what it saves:
-[render-engine.md](render-engine.md) §2.5. **`WZRD_UI_HZ=<hz>`** (read at
-engine boot; `0` = every projector frame) overrides the native preview's cap
-only, for the on-screen 30-vs-60 A/B: at 30 a 24 fps clip shows
-67/33/33/33 ms on the monitor while the wall's 3:2 stays even. Telemetry
-stays at 30. A clip leg renders every frame anyway (`plan.draws_clips()`), so
-the cap saves a render only on a clip-less design leg.
+The native preview presents every projector frame while it shows the wall,
+and 30 Hz while it shows the draft (where the cap also paces the design leg's
+render); telemetry batches run at 30 Hz (`UI_REFRESH_HZ` in `engine.rs`); CSS
+animations stay at display rate. Why: [render-engine.md](render-engine.md) §2.5.
+**`WZRD_UI_HZ=<hz>`** (read at engine boot; `0` = every frame) sets the draft
+view's cap.
 
 ## Projector output — the OUTPUT pill (2026-10-15)
 

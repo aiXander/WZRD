@@ -1294,9 +1294,12 @@ and every scene played from that directory shares the physical setup):
 - The eventual "show file" (playlist + scenes + session) composes these;
   don't build the umbrella before the §5.6 auto-pilot playlist exists.
 
-**UI rate.** In the app the native preview runs at 30 Hz
+**UI rate.** In the app a native preview of the **design** leg runs at 30 Hz
 (`Core::set_preview_max_hz`, via `drivers::RateGate`) and telemetry batches at the
-same rate (`UI_REFRESH_HZ` in `engine.rs`). 30 rather than 24: it lands on every
+same rate (`UI_REFRESH_HZ` in `engine.rs`); a view of the **wall** (live leg or
+program pass) presents every projector frame (`Core::preview_is_due`): one blit of
+a leg that renders anyway, measured free in the gig's topology, while a 30 Hz cap
+stepped a 24 fps clip 67/33/33/33 ms on the operator's monitor. 30 rather than 24: it lands on every
 second refresh of a 60 Hz display (24 alternates 2 and 3) and a 30 fps clip shows
 each frame once. A design leg only the preview consumes renders at the preview's
 rate, clips or not (a clip leg is fed between renders, §2.6). That is the real saving: GPU busy fell from 36 to 26 %
