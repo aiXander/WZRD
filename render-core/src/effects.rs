@@ -1461,7 +1461,9 @@ mod tests {
     fn every_library_memory_effect_has_a_decay_dial() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../library/effects");
         let registry = EffectRegistry::new(Some(dir));
-        let memory: Vec<&EffectDef> = registry.user_effects().filter(|d| d.memory).collect();
+        // noisePath's memory is a per-frame scratch table (its span tiles, rewritten whole
+        // every frame), not a picture that fades: nothing to decay.
+        let memory: Vec<&EffectDef> = registry.user_effects().filter(|d| d.memory && d.name != "noisePath").collect();
         assert!(memory.len() >= 3, "lightTrails, echo, inkBleed: {}", memory.len());
         for def in memory {
             let decay = def.inputs.iter().find_map(|i| match i {

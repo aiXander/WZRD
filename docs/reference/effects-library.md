@@ -421,9 +421,11 @@ the same windows), "max" with every cost dial at its max.
   built once a frame and binned** (2026-11-09): `fn tick` walks it into the 64 slots, `fn update`
   (memory at ¼) writes per 8 px tile a bitmask of the span pairs that can reach it, and each
   pixel visits only those, with the same per-pixel cull, so the light is the same (fx_still
-  PSNR ≥ 76 dB, the only diffs `grain` flips of 1–2 px). fey's dials 10.5 → 2.7 ms GPU, max
-  blur/width/size 17.9 → 6.5, default 9.4 → 2.3. A layer on several regions (each its own
-  path) still walks per pixel, as does any frame whose slots are stale (`slots_key`).
+  PSNR ≥ 132 dB over 17 cases: times, dials, all four map modes). Full canvas, GPU incl. the
+  slots + memory passes: fey's dials 11.2 → 2.8 ms, default 11.3 → 2.4, max blur/width/size
+  15.6 → 8.4. A layer on several regions (each its own path) still walks per pixel (≈ 8 %
+  dearer than before: the tiled branch's registers), as does any frame whose slots are
+  stale (`slots_key` in slot 0's w: a dial ridden while paused, a TAKE's first frame).
 - **`asciiWorld` / `asciiContour` draw from tables packed by `scripts/ascii_pack.py`** (the 5×7
   font and the text-drawn sprites, shared by both): edit the drawings there and re-run it; it
   rewrites the block between the `generated` markers in both shaders. **The tables are
@@ -614,7 +616,8 @@ Light model, cost table and tested code: skill `shader-craft`
 - **Every effect with memory has a `decay` dial** (K15), 0..1: 0 = gone next frame, 1 = never
   fades. Map it the one shared way, retention per second = `decay⁴`
   (`select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0)`), so the fader means the same in every
-  effect and at any frame rate. Pinned by `every_library_memory_effect_has_a_decay_dial`.
+  effect and at any frame rate. Pinned by `every_library_memory_effect_has_a_decay_dial`
+  (exempt: `noisePath`, whose memory is a per-frame scratch table, not a picture).
 - **Every effect carries the surface-map trio** (the operator's ask, 2026-11-04: pick any of
   the show's conditioning maps live, choose how it acts, ride one strength fader). Three
   float dials, last among the floats, under one `Surface` heading:
@@ -696,6 +699,10 @@ Light model, cost table and tested code: skill `shader-craft`
     `w` lanes and `effect()` uses the slots only when they all match its own, else computes
     per pixel as before: a paused dial ride or a second region stays exact. Tried on
     `noisePath`'s walk and reverted: 10.9 → 10.7 ms, its cost is the per-pixel span loop.
+  - *A per-pixel loop over many items: bin them into tiles* (`noisePath` 11.2 → 2.8 ms; per
+    pixel, 64 slot reads alone cost ≈ 7 ms): `tick` builds the items, `update` (memory at ¼,
+    texel = tile, packed in a corner so idle SIMD groups stay idle) writes each tile's item
+    bitmask (8 bits per f16 channel), each pixel visits only its set bits.
   - *Static wall terms go in `fn prepare`* (`reactionDiffusion`, `inkBleed`, `surfaceFluid`,
     `pixelDrip`): bake the dial-free part, apply the dial after the read (`reactionDiffusion`
     memory 2.3 → 1.6 ms, `inkBleed` 2.6 → 1.6). Baking `surfaceWarp`'s edge lumas bought

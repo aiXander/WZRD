@@ -12,7 +12,7 @@
 // area: the original's expected hit count. `grain` rounds that count stochastically, which
 // brings back its Monte-Carlo speckle. On one region the path is walked once a frame
 // (`tick`) and binned into screen tiles (`update`), so a pixel visits only the spans near
-// it (~10.5 → ~2.7 ms at fey's dials); a layer on several regions walks it per pixel.
+// it (~11 → ~2.8 ms at fey's dials); a layer on several regions walks it per pixel.
 // Changed: the original's path is cyclic noise; when every pixel rebuilt the whole path,
 // cyclic noise at 32 points measured ~18 ms for the full canvas on the M2 (most of a 60 fps
 // frame). The path is now a random walk with momentum and a pull to the centre (a hash per
