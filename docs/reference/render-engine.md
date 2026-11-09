@@ -1495,8 +1495,10 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   enter design** (orange flagged); **red is refused** — it can't hold half the
   output's refresh even alone — and the previous design plan stays. Defaults
   **1.2 / 4.0 ms**, re-derived so every bundled example and library effect kept
-  its wall-clock 3 / 8 band (M2, half-res GPU median ×4: hueShift/kaleido/
-  waveWarp ≈ 0.2–0.3, silk ≈ 2.4, forestSpores ≈ 2.9, surfaceWarp ≈ 5). The
+  its wall-clock 3 / 8 band (M2, half-res GPU median ×4: bloom/drift/vbars/
+  kaleido ≈ 0.1–0.3, contours/flow_noise ≈ 1.2–1.9, silk ≈ 2.4). Readings still
+  swing with what else runs on the GPU (`reactionDiffusion` 1.1 ↔ 7.1 ms across
+  two `probe-load` runs), and a saved verdict keeps the reading it got. The
   **limit is automatic: two output frames** (33.3 ms at 60 Hz; the winit host
   reports the monitor's refresh, `Core::set_output_refresh_hz`) until the
   operator sets one; a set that echoes the automatic value keeps it automatic.
@@ -1505,8 +1507,8 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   its saved verdict (absent until measured; built-ins are green, never probed).
   A clip effect is probed with a bound 1×1 image, or `sample_image` returns
   before its texture read and it rates falsely cheap; that prices the reads'
-  arithmetic, not clip memory traffic. A saved verdict is never re-measured, so
-  one measured on a busy machine keeps its cue until edited or until
+  arithmetic, not clip memory traffic. A saved verdict is never re-measured: one
+  measured on a busy machine keeps its cue until edited or until
   `.wzrd/probe_verdicts.json` is deleted. Result rides `hot_reload` (`probe`
   field, incl. a JPEG thumbnail) so the authoring agent self-corrects on
   performance and look.

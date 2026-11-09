@@ -188,8 +188,8 @@ impl Default for ProbeThresholdsSnapshot {
     fn default() -> Self {
         // GPU ms (timestamps), re-derived on the M2 so every bundled example and
         // library effect keeps the band it had under the wall-clock 3 / 8 ms
-        // (render-engine.md §2.6): cheap effects read 0.1–1.1 ms (green), the
-        // noise/memory ones 1.2–3 ms (yellow), surfaceWarp ≈ 5 ms (orange).
+        // (render-engine.md §2.6): bloom/drift/vbars 0.1–0.2 ms (green),
+        // contours/flow_noise/silk 1.2–2.5 ms (yellow).
         Self { a_ms: DEFAULT_A_MS, b_ms: DEFAULT_B_MS, limit_ms: LIMIT_FRAMES * DEFAULT_FRAME_BUDGET_MS, limit_auto: true }
     }
 }
