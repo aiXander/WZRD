@@ -118,6 +118,8 @@ pub struct Core {
     probe_thresholds: Arc<ProbeThresholds>,
     probe_overhead_ms: Option<f32>,
     pending_apply: Option<PendingDesignApply>,
+    /// Probe steps skipped in a row for want of slack (`probe_has_slack`).
+    probe_skips: u8,
     /// Pictures rendered outside either leg, read by ordinary layers (`feeds.rs`).
     feeds: Feeds,
     /// The edge-fade bake running off-thread, and whether another edit came in
@@ -574,6 +576,7 @@ impl Core {
             last_deck_emit: Instant::now(),
             probe_thresholds,
             probe_overhead_ms: None,
+            probe_skips: 0,
             pending_apply: None,
             feeds,
             feather_job: None,
@@ -723,6 +726,7 @@ impl Core {
                 &gpu.adapter_info().name,
                 gpu.composite_width,
                 gpu.composite_height,
+                if gpu.timestamps_supported { "gpu" } else { "wall" },
             ));
         }
         let mut gpu = gpu;
@@ -2095,10 +2099,14 @@ impl Core {
 
         // §5.6 pre-flight probe: run a few ms of probe frames between live
         // frames while an apply is waiting on its verdict.
-        if matches!(self.pending_apply, Some(PendingDesignApply { stage: ApplyStage::Probing(_), .. })) {
-            self.perf.note_probe_step();
+        // At most one slice per iteration, and none while the last frame left
+        // no room for it (perf-monitor §5).
+        if self.probe_has_slack() {
+            if matches!(self.pending_apply, Some(PendingDesignApply { stage: ApplyStage::Probing(_), .. })) {
+                self.perf.note_probe_step();
+            }
+            self.step_probe();
         }
-        self.step_probe();
         self.step_feed_cues();
         let span = self.perf.lap(Stage::InboundProbe, span);
 
@@ -2544,6 +2552,42 @@ impl Core {
     ///
     /// Blocks (sleeps) until the frame budget has elapsed since the previous
     /// call; the host then requests/renders the next frame.
+    /// Whether this iteration may run a probe slice. A slice whose expected cost
+    /// (the render thread's time on the wall clock, the GPU's with timestamps)
+    /// doesn't fit what the last frame left of the output's budget waits a
+    /// frame, at most [`probe::MAX_PROBE_SKIPS`] in a row so a heavy probe still ends.
+    /// No session in flight, no perf record or no estimate yet: run.
+    fn probe_has_slack(&mut self) -> bool {
+        let session = match &self.pending_apply {
+            Some(PendingDesignApply { stage: ApplyStage::Probing(s), .. }) => Some(s),
+            Some(_) => None,
+            None => self.warm.session.as_ref(),
+        };
+        let Some((cost_ms, on_gpu)) = session.and_then(|s| s.next_step_cost()) else {
+            self.probe_skips = 0;
+            return true;
+        };
+        let budget_ms = self.probe_thresholds.frame_budget_ms();
+        let used_ms = if on_gpu { self.perf.gpu_without_probe_latest_ms() } else { self.perf.last_work_without_probe_ms() };
+        let Some(used_ms) = used_ms else { return true };
+        if cost_ms <= budget_ms - used_ms || self.probe_skips >= probe::MAX_PROBE_SKIPS {
+            self.probe_skips = 0;
+            true
+        } else {
+            self.probe_skips += 1;
+            false
+        }
+    }
+
+    /// The output display's refresh rate, when the host knows it: the probe's
+    /// refuse limit (two frames, while the operator hasn't set one) and its slack
+    /// check follow the frame period instead of assuming 60 Hz.
+    pub fn set_output_refresh_hz(&self, hz: f64) {
+        if hz.is_finite() && hz > 0.0 {
+            self.probe_thresholds.set_frame_budget_ms((1000.0 / hz) as f32);
+        }
+    }
+
     pub fn pace_frame(&mut self) {
         let budget = if self.occluded {
             // Nothing reaches the wall, so a leg preview's rate can pace the loop.
@@ -2748,9 +2792,9 @@ mod tests {
             EffectKind::User { pipeline_key, .. } => pipeline_key,
             _ => unreachable!("{name} is a project effect"),
         };
-        let costs = [(key("light"), 1.0), (key("heavy"), 11.0)];
-        let mut store = VerdictStore::open(&dir, "test-gpu", 1920, 1080);
-        store.record(1.0, costs);
+        let costs = [(key("light"), 0.25), (key("heavy"), 4.875)];
+        let mut store = VerdictStore::open(&dir, "test-gpu", 1920, 1080, "gpu");
+        store.record(0.125, costs);
         core.verdicts = Some(store);
 
         let all = core.describe_effects(None).unwrap();
@@ -2759,7 +2803,7 @@ mod tests {
             effects.iter().find(|e| e["name"] == name).unwrap().clone()
         };
         assert_eq!(of("light")["cost_band"], "green");
-        assert_eq!(of("light")["cost_ms"], 2.0);
+        assert_eq!(of("light")["cost_ms"], 0.375);
         assert_eq!(of("heavy")["cost_band"], "orange");
         assert!(of("unmeasured").get("cost_band").is_none());
         assert_eq!(of("tint")["cost_band"], "green");

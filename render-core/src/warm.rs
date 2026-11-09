@@ -140,12 +140,15 @@ fn run(jobs: Receiver<Job>, done: Sender<Compiled>) {
     }
 }
 
-const VERDICTS_VERSION: u32 = 3;
+/// 4 (2026-11-08): verdicts became GPU time (timestamps) instead of wall clock,
+/// ~3× lower; every older file is stale.
+const VERDICTS_VERSION: u32 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct VerdictFile {
     version: u32,
-    /// Predictions only hold for this GPU, canvas and engine shader wrapper.
+    /// Predictions only hold for this GPU, canvas, probe clock and engine
+    /// shader wrapper (its code: comments and layout don't count).
     stamp: String,
     floor_ms: f32,
     cost_ms: HashMap<String, f32>,
@@ -169,10 +172,11 @@ pub struct VerdictStore {
 }
 
 impl VerdictStore {
-    pub fn open(scene_dir: &std::path::Path, adapter: &str, width: u32, height: u32) -> Self {
+    /// `clock`: what the probe times with (`"gpu"` timestamps or `"wall"`); the
+    /// two read about 3× apart, so one's verdicts never stand for the other's.
+    pub fn open(scene_dir: &std::path::Path, adapter: &str, width: u32, height: u32, clock: &str) -> Self {
         let path = scene_dir.join(".wzrd").join("probe_verdicts.json");
-        let wrapper = compose_shader("");
-        let stamp = format!("{adapter}|{width}x{height}|{:016x}", fnv1a(&wrapper));
+        let stamp = format!("{adapter}|{width}x{height}|{clock}|{:016x}", fnv1a(&wgsl_code(&compose_shader(""))));
         let saved = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<VerdictFile>(&raw).ok())
@@ -213,6 +217,39 @@ fn write_atomic(path: &std::path::Path, file: &VerdictFile) -> anyhow::Result<()
     Ok(())
 }
 
+/// WGSL with its comments and layout stripped: what the shader runs, so a
+/// prelude comment or reflow keeps every saved verdict. (Any code change still
+/// clears them, cost-relevant or not — telling the two apart isn't cheap.)
+fn wgsl_code(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut depth = 0u32;
+    let mut rest = src;
+    while !rest.is_empty() {
+        if depth == 0 && rest.starts_with("//") {
+            rest = rest.find('\n').map_or("", |i| &rest[i..]);
+        } else if rest.starts_with("/*") {
+            depth += 1;
+            rest = &rest[2..];
+        } else if depth > 0 && rest.starts_with("*/") {
+            depth -= 1;
+            rest = &rest[2..];
+        } else {
+            let c = rest.chars().next().expect("non-empty");
+            if depth == 0 {
+                if c.is_whitespace() {
+                    if !out.ends_with(' ') {
+                        out.push(' ');
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out.trim().to_string()
+}
+
 fn fnv1a(s: &str) -> u64 {
     s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
@@ -227,12 +264,14 @@ mod tests {
     fn verdicts_survive_a_reopen_but_not_a_different_gpu_or_canvas() {
         let dir = std::env::temp_dir().join(format!("wzrd-verdicts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut store = VerdictStore::open(&dir, "gpu-a", 1920, 1080);
+        let mut store = VerdictStore::open(&dir, "gpu-a", 1920, 1080, "gpu");
         store.record(1.5, [("file:x#1".to_string(), 2.0)]);
 
-        assert_eq!(VerdictStore::open(&dir, "gpu-a", 1920, 1080).predicted_ms("file:x#1"), Some(3.5));
-        assert_eq!(VerdictStore::open(&dir, "gpu-b", 1920, 1080).predicted_ms("file:x#1"), None);
-        assert_eq!(VerdictStore::open(&dir, "gpu-a", 1280, 720).predicted_ms("file:x#1"), None);
+        assert_eq!(VerdictStore::open(&dir, "gpu-a", 1920, 1080, "gpu").predicted_ms("file:x#1"), Some(3.5));
+        assert_eq!(VerdictStore::open(&dir, "gpu-b", 1920, 1080, "gpu").predicted_ms("file:x#1"), None);
+        assert_eq!(VerdictStore::open(&dir, "gpu-a", 1280, 720, "gpu").predicted_ms("file:x#1"), None);
+        // Wall-clock verdicts read ~3× GPU time: never mixed.
+        assert_eq!(VerdictStore::open(&dir, "gpu-a", 1920, 1080, "wall").predicted_ms("file:x#1"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -242,12 +281,21 @@ mod tests {
     fn a_floor_measured_under_load_does_not_inflate_saved_predictions() {
         let dir = std::env::temp_dir().join(format!("wzrd-floor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut store = VerdictStore::open(&dir, "gpu", 1920, 1080);
+        let mut store = VerdictStore::open(&dir, "gpu", 1920, 1080, "gpu");
         store.record(1.5, [("a".to_string(), 0.5)]);
         store.record(8.4, [("b".to_string(), 0.5)]);
 
         assert_eq!(store.predicted_ms("a"), Some(2.0));
         assert_eq!(store.predicted_ms("b"), Some(2.0));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A comment or reflow in the engine's wrapper keeps the saved verdicts; code doesn't.
+    #[test]
+    fn the_stamp_ignores_comments_and_layout() {
+        let a = "fn f() -> f32 {\n    // cost: none\n    return 1.0; /* nested /* c */ */\n}\n";
+        let b = "fn f() -> f32 { return 1.0; }";
+        assert_eq!(wgsl_code(a), wgsl_code(b));
+        assert_ne!(wgsl_code(b), wgsl_code("fn f() -> f32 { return 2.0; }"));
     }
 }

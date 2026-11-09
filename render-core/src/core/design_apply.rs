@@ -365,7 +365,7 @@ impl Core {
             .inputs
             .iter()
             .filter_map(|i| match i {
-                InputSlot::Scalar { name, meta, .. } => Some((name.as_str(), meta.max)),
+                InputSlot::Scalar { name, meta, default } => Some((name.as_str(), probe::pinned_dial(meta, *default))),
                 _ => None,
             })
             .collect();

@@ -651,9 +651,11 @@ pub fn dispatch(
                 limit_ms: Option<f32>,
             }
             let p: Params = params(raw)?;
-            ctx.probe_thresholds
-                .set(p.a_ms, p.b_ms, p.limit_ms.unwrap_or(ctx.probe_thresholds.limit_ms()))
-                .map_err(|e| RpcError::message(format!("{e:#}")))?;
+            match p.limit_ms {
+                Some(limit) => ctx.probe_thresholds.set(p.a_ms, p.b_ms, limit),
+                None => ctx.probe_thresholds.set_bands(p.a_ms, p.b_ms),
+            }
+            .map_err(|e| RpcError::message(format!("{e:#}")))?;
             session::touch(&ctx.session_dirty);
             Ok(serde_json::to_value(ctx.probe_thresholds.snapshot()).expect("thresholds"))
         }

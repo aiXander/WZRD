@@ -104,6 +104,10 @@ impl ApplicationHandler for WinitHost {
             event_loop.exit();
             return;
         }
+        // The probe's refuse limit and slack check follow the display's frame period.
+        if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
+            self.core.set_output_refresh_hz(mhz as f64 / 1000.0);
+        }
         self.window = Some(window);
     }
 

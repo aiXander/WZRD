@@ -275,7 +275,7 @@ not "fix" it to alpha blending.
 | `overlay.rs` | §2.13 `overlay.set`: settings, patching, image decode, the rect (`final_pass.wgsl` `over_overlay` draws it). |
 | `gpu_timing.rs` | §2.9 PM2 `GpuTimer`: per-slot timestamp query sets, a 4-slot resolve/readback ring (resolved in the *next* frame's encoder, collected once `map_async` fired), sampling stride, pass-charging math (`collect_frame`). `MapFlag` is the non-blocking map flag it shares with `prepare.rs`'s tile timer. Tests: a real-device round trip and the `Rig` that `perf_overhead` drives. |
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |
-| `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames, overhead-calibrated full-res p95 prediction, pessimistic driver values), three-band verdict + JPEG thumbnail. |
+| `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics + the frame-budget limit, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames on GPU timestamps or the wall clock, overhead-calibrated full-res prediction, pessimistic driver values, capped waits), three-band verdict + non-blocking JPEG thumbnail. |
 | `memory.rs` | A layer's memory (§2.4 "Memory"): the `Rgba16Float` ping-pong pair (`texture_pair` / `clear_pair`), and the rect math (layer box → texture at a scale, region box → update scissor); also a layer's slots (`Slots`, §2.4 "Slots"). `color_pass` is the crate's one-target stored render-pass helper. Who owns, carries and clears them is `PassPlan`'s. |
 | `prepare.rs` | Bakes (§2.4 "Bakes"): the engine-wide cache of `fn prepare` results (`Bakes`, weak refs keyed by `BakeKey`), one GPU-timed tile per frame, the mip chain, and the purity check on naga's call graph (`impurities`). |
 | `compositor/mod.rs` | `PassPlan`, scene → ordered layer passes: the types, per-frame `tick` (driver eval → uniforms, §5.2 pick re-rolls), `PlanUniforms` (the one uniform buffer and the only stage/canvas/atlas bind-group branch), the layer flags (`@opacity`/`@mute`/`@solo`/`@bypass`, plus `RETIRED_LAYER_PINS`), `driver_rows()`, and the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
@@ -706,8 +706,8 @@ Rules an edit must keep:
 | `preview.setSource {source}` | queued | §2.6 — `"live"` \| `"design"`: which composite the native preview blits (when the slot doesn't pin one). |
 | `preview.file {path \| null}` | queued | Studio monitor (§1b "Studio file preview"): open one clip `.mov` or PNG/JPEG still (absolute, or relative to the scene dir) for a slot whose params set `file`; `null` closes it. Never touches a leg. Reply `{path, kind: clip\|still, width, height, fps?, frames?, duration_s?, open_ms}`; a non-HAP / unreadable file is an error naming why. |
 | `preview.snapshot {width?}` | queued | JPEG of **exactly what the native preview slot shows** (its `PreviewParams`: program view, photo blend, dim — or the file preview), rendered offscreen; default width = slot drawable capped at 1024. Reply `{encoding, width, height, data_b64, params, leg (`file` in Studio), file?, slot_px}`. Errors when no slot is visible. The agent's way to verify the underlay — webview screenshots can't see it. |
-| `probe.setThresholds {a_ms, b_ms, limit_ms?}` | inline | §2.6 cost bands, A < B < limit, ms of predicted full-res p95. Sidecar-persisted (venue state). |
-| `probe.getThresholds` | inline | Current `{a_ms, b_ms}`. |
+| `probe.setThresholds {a_ms, b_ms, limit_ms?}` | inline | §2.6 cost bands, A < B < limit, ms of predicted full-res GPU time. No `limit_ms` (or the automatic one echoed back) keeps the limit automatic (two output frames). Sidecar-persisted (venue state). |
+| `probe.getThresholds` | inline | Current `{a_ms, b_ms, limit_ms, limit_auto}`. |
 | `effect.upsert {name, wgsl, descriptor?}` | queued | §2.7 verdict-in-reply: naga-validates **before** touching disk (bad WGSL → line-mapped diagnostics in the reply, nothing written), then writes `effects/<name>/`, rescans the registry (so the watcher echo of the self-write dedupes to nothing), and re-applies the design scene — the reply defers through the §2.6 probe and carries verdict + thumbnail + `{epoch, rev}` when the scene binds the effect. |
 | `effect.remove {name}` | queued | Deletes `effects/<name>/` (name must be `[A-Za-z0-9_-]`). The registry **keeps the old definition resolvable until restart** (a scene still naming it keeps building, the live leg never goes dark) but drops it from the `effect.describe` catalog (`EffectRegistry::gone`, recomputed on every rescan from the folder names actually listed — not `Path::exists`, which a case-insensitive disk fools). |
 | `effect.rename {from, to}` | queued | Renames the folder (both names `[A-Za-z0-9_-]`; refuses a taken name, built-ins included; a case-only rename is allowed). Same keep-resolvable semantics as remove: the **caller** rewrites the design layers (the webview does it through `sceneCommit`); live is never rewritten — the UI refuses while live plays it. |
@@ -1214,7 +1214,7 @@ and every scene played from that directory shares the physical setup):
   "wallCorrection": 0.0,             // the Wall correction master (0..1), engine-wide; Python reads it as the show's default
   "params": { "flash_base": 0.35 },  // SliderBank snapshot, by slider name
   "overrides": { "wobble_demo": { "amp": 0.05 } },  // §5.5 per-layer scalar overrides
-  "probeThresholds": { "a_ms": 8.0, "b_ms": 14.0 }  // §2.6 probe bands — venue state
+  "gpuCostThresholds": { "a_ms": 1.2, "b_ms": 4.0, "limit_ms": 33.3, "limit_auto": true }  // §2.6 probe bands — venue state
 }
 ```
 
@@ -1437,53 +1437,82 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
   occluded): a test must never cost the audience a frame. A cold effect clicked
   with the output on still takes the ~1 s probe, interleaved, UI responsive.
   Results live in `<scene_dir>/.wzrd/probe_verdicts.json`, stamped with GPU,
-  canvas and shader wrapper. **Each shader's cost is stored apart from the
-  floor**, the floor as the lowest ever seen: it's wall-clock time that swings
-  with load (1.4 ms quiet, 8.4 ms during a build), and storing their sum flagged
-  every effect yellow for good. Only passes are saved; a red is re-measured, so
-  one noisy reading can't block an effect permanently. A saved verdict reaches
-  `hot_reload`/the reply as a `probe` with no thumbnail. Agent-authored shaders
-  (`effect.upsert`) are deliberately not warmed: binding one must run the probe
-  so the author gets its thumbnail.
+  canvas, probe clock (`gpu` / `wall`: they read ~3× apart) and the shader
+  wrapper's *code* (comments and layout stripped, `warm.rs::wgsl_code`; any code
+  edit to the prelude still clears every verdict). **Each shader's cost is stored
+  apart from the floor**, the floor as the lowest ever seen: on the wall clock it
+  swings with load (1.4 ms quiet, 8.4 ms during a build), and storing their sum
+  flagged every effect yellow for good. Only passes are saved; a red is
+  re-measured, so one noisy reading can't block an effect permanently. A saved
+  verdict reaches `hot_reload`/the reply as a `probe` with no thumbnail.
+  Agent-authored shaders (`effect.upsert`) are deliberately not warmed: binding
+  one must run the probe so the author gets its thumbnail.
 - **Pre-flight probe** (`probe.rs`): any pipeline *new to the cache*
   entering design — via `scene.load`, watcher reload, or upsert — is first
   rendered ~60 frames at **half** pack resolution to a scratch target,
-  interleaved with live frames (~3.5 ms budget per loop iteration, never a
-  stall). Predicted full-res p95 = `overhead + (measured − overhead) × 4`,
-  where `overhead` is a once-per-boot calibration run of a trivial shader
-  (naive scaling multiplies fixed per-frame cost by the pixel ratio and
-  flags fine shaders red). Each probe frame is timed on the wall clock, so
-  it first **drains the queue** (else the live frame still on the GPU lands
-  in the sample, ×4) and **batches draws**: warmup doubles draws per frame
-  (≤ 32) while a frame stays under 2 ms, and the delta above `overhead` is
-  divided by the draw count. Before both (fixed 2026-10-25) a cheap shader's
-  real cost (µs) drowned in ~1 ms timer steps × 4, and the probe refused
-  library effects at random (`kaleido` measured below the empty shader,
-  `waveWarp`/`hueShift` read red); now they reproduce at 1.4–2.1 ms green
-  run to run, and only genuinely heavy noise shaders (`silk` ≈ 6.4 ms) rank
-  high. Probe uniforms are **pessimistic**: `audio.*`
-  pinned to 1.0, scalars at descriptor `max` where declared — "worst case
-  at this venue", not "cost right now".
+  interleaved with live frames. Predicted full-res cost =
+  `overhead + (measured − overhead) × 4`, where `overhead` is a calibration run
+  of a trivial shader (naive scaling multiplies fixed per-frame cost by the
+  pixel ratio and flags fine shaders red). **It never costs the wall a frame**
+  (`probe-load` bench: `inbound.probe` p95 ≪ 1 ms, nothing dropped):
+  - **GPU clock** where the device has `TIMESTAMP_QUERY` (the app, NVIDIA): the
+    session's own query pairs, read back by `map_async` on later iterations; the
+    render thread never waits. Frames go out while their expected GPU ms fit the
+    step budget (3.5 ms; warm-up 8 ms); a frame of unknown cost only onto an empty
+    probe queue, so a runaway shader has one frame in flight. **A sample spans the
+    end of a one-pixel fence pass to the end of the effect pass, never a begin
+    stamp**: the frame queues behind the live one, and on Apple's TBDR GPU a begin
+    stamp fires while the live frame's fragments still run (begin → end read 6 ms
+    for `hueShift`, every library effect orange). The verdict is the **median**:
+    other processes' GPU work only adds time (p95 swung `hueShift` 0.09 ↔ 2 ms with
+    the app and other agents on the GPU).
+  - **Wall clock** without timestamps: drain, submit, wait, at most the frames
+    that fit the step after the live present; warmup batches draws (≤ 32) while a
+    frame stays under 2 ms and divides by the count (a cheap shader's µs drown in
+    the ~1 ms timer otherwise), verdict = p95. It reads ~3× the GPU clock, against
+    the same thresholds: more conservative.
+  - The host runs a slice only if its expected cost (render-thread ms on the wall
+    clock, GPU ms with timestamps) fits what the last frame left of the frame
+    budget, at most 3 skips in a row (`Core::probe_has_slack`). A single draw
+    over 4 ms at half res (a whole 60 Hz frame at full) is judged on 2 + 8 frames.
+  - **Every wait is capped at 250 ms** (`probe::WAIT_TIMEOUT`; the memory
+    readback `read_memory` at 2 s): a frame or bake tile still on the GPU past it
+    is a red verdict ("one frame took over 250 ms") and nothing new goes to the
+    GPU until it passes a marker submit. The wall still freezes while the GPU
+    runs the runaway frame itself (no preemption); recovery is §5.11's job.
+  - The verdict thumbnail is a non-blocking readback finished on a later step.
+
+  Probe uniforms are **pessimistic**: `audio.*` pinned to 1.0, continuous dials
+  at descriptor `max` — "worst case at this venue", not "cost right now" — but
+  a **mode dial (`ui.options`) at its default** (`probe::pinned_dial`): its last
+  option is arbitrary (fey's store had surfaceWarp at 23.5 ms, probed in Trip, in a
+  show that only played Ripple), and a
+  saved verdict must not depend on which layer probed first.
   **Each effect is judged alone, never against what is already running**: the
   gate decides whether it may load at all, and the band is a cue the operator
-  weighs against the live fps. Against sidecar thresholds A < B < limit (default
-  3 / 8 / 33.3 ms, `costThresholds`; the old `probeThresholds` key held an 8/14
-  gate in every show's file and is ignored): green, yellow and **orange enter
-  design** (orange flagged); **red is refused** — it can't hold 30 fps even
-  alone — and the previous design plan stays. `effect.describe` carries each
-  catalog effect's `cost_band` + `cost_ms` from its saved verdict (absent until
-  measured; built-ins are green, never probed). A clip effect is probed with a
-  bound 1×1 image, or `sample_image` returns before its texture read and it
-  rates falsely cheap; that prices the reads' arithmetic, not clip memory traffic.
-  **Probe readings swing with GPU load**, and a saved verdict is never re-measured,
-  so an effect first measured on a busy machine keeps a high cue until edited or
-  until `.wzrd/probe_verdicts.json` is deleted. Probe ms also read about 3× a
-  shader's uncapped GPU time, from the half-res wall-clock scaling.
-  Result rides `hot_reload`
-  (`probe` field, incl. a JPEG thumbnail) so the authoring agent
-  self-corrects on performance and look. Known residual risk: an
-  in-process probe can't contain a shader that *hangs* the device — that's
-  §5.11's recovery contract.
+  weighs against the live fps. Against sidecar thresholds A < B < limit
+  (`gpuCostThresholds`; `costThresholds` held the wall-clock bands and
+  `probeThresholds` an older gate, both ignored): green, yellow and **orange
+  enter design** (orange flagged); **red is refused** — it can't hold half the
+  output's refresh even alone — and the previous design plan stays. Defaults
+  **1.2 / 4.0 ms**, re-derived so every bundled example and library effect kept
+  its wall-clock 3 / 8 band (M2, half-res GPU median ×4: bloom/drift/vbars/
+  kaleido ≈ 0.1–0.3, contours/flow_noise ≈ 1.2–1.9, silk ≈ 2.4). Readings still
+  swing with what else runs on the GPU (`reactionDiffusion` 1.1 ↔ 7.1 ms across
+  two `probe-load` runs), and a saved verdict keeps the reading it got. The
+  **limit is automatic: two output frames** (33.3 ms at 60 Hz; the winit host
+  reports the monitor's refresh, `Core::set_output_refresh_hz`) until the
+  operator sets one; a set that echoes the automatic value keeps it automatic.
+  The bands A/B are the operator's cue, a product choice, so they stay fixed.
+  `effect.describe` carries each catalog effect's `cost_band` + `cost_ms` from
+  its saved verdict (absent until measured; built-ins are green, never probed).
+  A clip effect is probed with a bound 1×1 image, or `sample_image` returns
+  before its texture read and it rates falsely cheap; that prices the reads'
+  arithmetic, not clip memory traffic. A saved verdict is never re-measured: one
+  measured on a busy machine keeps its cue until edited or until
+  `.wzrd/probe_verdicts.json` is deleted. Result rides `hot_reload` (`probe`
+  field, incl. a JPEG thumbnail) so the authoring agent self-corrects on
+  performance and look.
 - **Design-leg autosave**: every applied design edit debounce-writes the
   draft to `<scene_dir>/.wzrd/design.scene.json` (atomic, gitignored);
   at boot a draft that differs from `scene.json` is restored into the
@@ -1925,8 +1954,9 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
     pass costs 0.09 ms. The **preview blit** (own submit, queued right
     behind the main one, samples its composite) is charged from the main
     span's end and adds only that to `total` — raw, it read p50 8 ms in the
-    app. `probe` is raw: the timed probe frames' mean × every probe frame
-    that ran (≤ 8 timed per engine frame).
+    app. `probe` is the pre-flight probe's own GPU samples (it times every
+    frame with its own queries, §2.6), credited to the sampled frame they land in
+    (`GpuTimer::note_probe_ns`).
   - **A timed frame runs alone on the GPU.** Otherwise its first pass's
     span counts the previous frame's tail (the app read `composite.live`
     p95 14.4 ms, `gpu.total` p95 29.8 ms — negative headroom at a steady
@@ -2053,6 +2083,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `clips-7-dxv` | the same seven on DXV: its unpack costs about 1.5× Snappy's | uncapped |
 | `fabric-7` | the gig layout: seven small regions (synthetic `perf/packs/fabric7`) × library waveWarp/edgeGlow on HAP clips — the §2.4 region scissor | uncapped |
 | `take-crossfade` | clip-set swap TAKE every 2 s (scene.load → promote 400 ms) | paced |
+| `probe-load` | `take-crossfade`'s legs while each scene.load brings an effect never measured (library + bundled, cheap to heavy; `perf/scenes/probe-load/`): the pre-flight probe on the wall, `inbound.probe` p95 < 1 ms, nothing dropped; the bench log carries each verdict | paced |
 | `clip-fade` | the whole clip set changes on design every 2 s, fading 1 s in luma mode: 14 decoders at the peak | paced |
 | `ui-rate` | smoke + a DESIGN preview at 30 Hz: live 60/s, design 30/s (`gate.composite_hz`) | paced |
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |

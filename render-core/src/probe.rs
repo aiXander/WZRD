@@ -9,24 +9,37 @@
 //! pack resolution, measures p95 frame time, and scales it up to a predicted
 //! full-res p95 (fragment cost scales with pixel count).
 //!
-//! Two amendments baked in (2026-07-12 design review):
+//! **Two clocks.** Where the device has `TIMESTAMP_QUERY` a probe frame is
+//! timed on the GPU: begin/end timestamps around its passes, in the session's
+//! own query sets, read back with `map_async` on later loop iterations, so the
+//! render thread never waits on the GPU and the live frame's work never lands
+//! in a sample (perf-monitor §5, 2026-11-08). Without timestamps it is timed on
+//! the wall clock: drain, submit, wait — at most the frames that fit the step
+//! budget, after the live frame was presented. Every wait is bounded
+//! ([`WAIT_TIMEOUT`]): a frame that doesn't finish in time is a red verdict,
+//! never a frozen wall.
 //!
-//! - **Overhead calibration.** At reduced res a probe frame is dominated by
-//!   fixed per-frame cost (encode, submit, scheduling); naively multiplying
-//!   that by the pixel ratio predicts red for shaders that are fine. The
-//!   first session probes a trivial shader to measure the fixed floor, then
+//! Amendments baked in (2026-07-12 design review):
+//!
+//! - **Overhead calibration.** At reduced res a probe frame carries a fixed
+//!   per-frame cost (wall clock: encode, submit, scheduling; GPU: the pass's
+//!   clear and store); naively multiplying that by the pixel ratio predicts red
+//!   for shaders that are fine. The first session probes a trivial shader to
+//!   measure the fixed floor, then
 //!   `predicted = overhead + (measured − overhead) × full_px/probe_px`.
 //!   Half res (4× ratio) keeps the correction small — quarter res was
 //!   rejected because a 16× ratio amplifies calibration error.
 //! - **Pessimistic driver values.** A shader whose cost scales with an
 //!   audio-driven param probes cheap in silence and blows the budget on the
-//!   first drop. Probe uniforms pin `audio.*` to 1.0 and take scalar params
-//!   at their descriptor `max` where one exists (current value otherwise) —
-//!   the probe answers "worst case at this venue", not "cost right now".
+//!   first drop. Probe uniforms pin `audio.*` to 1.0 and take continuous
+//!   dials at their descriptor `max` where one exists (current value
+//!   otherwise); a mode dial (`ui.options`) sits at its default, because its
+//!   last option is arbitrary, not the worst ([`pinned_dial`]) — the probe
+//!   answers "worst case at this venue", not "cost right now".
 //!
-//! Two more (2026-10-25, after the probe refused cheap library effects at
-//! random — `kaleido` measured *below* the empty calibration shader while
-//! `waveWarp` read red): a probe frame is timed on the wall clock, so
+//! Two more for the wall clock (2026-10-25, after the probe refused cheap
+//! library effects at random — `kaleido` measured *below* the empty
+//! calibration shader while `waveWarp` read red):
 //!
 //! - **Drain before timing.** The live leg's frame is usually still on the
 //!   GPU queue when a probe frame is submitted; without a drain, its cost
@@ -35,23 +48,26 @@
 //!   far below the ~1 ms granularity of submit → wait wall time. Warmup
 //!   doubles the draws per measured frame (up to `MAX_DRAWS`) while a frame
 //!   stays under `BATCH_TARGET`, and finalize divides by that count, so
-//!   timer noise shrinks by the same factor. Heavy shaders stay at 1–2
-//!   draws, so a probe frame never costs the live output more than about
-//!   twice the target.
+//!   timer noise shrinks by the same factor. GPU timestamps resolve µs, so
+//!   that path always draws once.
 //!
 //! Verdict: each shader is judged alone, never against what else is running.
 //! Three thresholds A < B < limit (predicted full-res p95, ms) give the cost
 //! cue the operator reads: green (< A), yellow (A..B), orange (B..=limit), all
 //! allowed in; whether a heavy one fits tonight is the operator's call, against
-//! the live fps. Red (> limit) can't hold 30 fps even alone and is refused
-//! entry, the only hard gate. Thresholds are venue state: they live in the §5.3
-//! session sidecar, not scene.json, set via `probe.setThresholds`.
+//! the live fps. Red (> limit) can't hold half the output's refresh even alone
+//! (30 fps at 60 Hz) and is refused entry, the only hard gate. Thresholds are
+//! venue state: they live in the §5.3 session sidecar, not scene.json, set via
+//! `probe.setThresholds`; the limit tracks the output's frame budget until the
+//! operator sets one.
 //!
 //! Probe frames are **sequenced between live frames** (`ProbeSession::step`
-//! consumes a few ms of budget per render-loop iteration), so a probe burst
-//! costs the live output a few ms/frame, never a stall. Known residual
-//! risk: an in-process probe cannot contain a shader that *hangs* the GPU
-//! device — that class is the §5.11 recovery contract's job.
+//! runs per render-loop iteration), so a probe burst costs the live output a
+//! bounded slice per frame, never a stall. A shader heavy enough to cost a
+//! frame on its own gets a short run ([`HEAVY_SAMPLES`]). Known residual risk:
+//! an in-process probe cannot contain a shader that *hangs* the GPU device —
+//! the wait cap only keeps the render thread from waiting on it; recovery is
+//! the §5.11 contract's job.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -63,6 +79,7 @@ use wgpu::util::DeviceExt;
 
 use crate::drivers::{DriverSpec, ScalarValue, SliderBank};
 use crate::gpu::{FrameStateGpu, GpuContext, LayerParamsGpu, COMPOSITE_FORMAT};
+use crate::gpu_timing::{MapFlag, Mapped};
 
 /// Pipeline-cache key of the trivial calibration shader. Never evicted by
 /// the §5.6 pipeline GC (it's in the retain set alongside the built-ins).
@@ -86,21 +103,64 @@ const PROBE_FRAMES: u32 = 60;
 const PROBE_WARMUP: u32 = 8;
 const CALIBRATION_FRAMES: u32 = 40;
 
-/// Draw batching (see the module doc): warmup doubles a probed item's
-/// draws per frame while a frame's wall time stays under `BATCH_TARGET`.
-/// Calibration always draws once — it measures the per-frame floor.
+/// A shader whose single draw costs more than this above the floor at half
+/// resolution (≈ 4× that, a whole 60 Hz frame, at full resolution) is heavy
+/// whatever the thresholds: it is judged on `HEAVY_SAMPLES` frames after
+/// `HEAVY_WARMUP`, so a heavy probe costs the wall about ten frames, not sixty.
+const HEAVY_FRAME_MS: f32 = 4.0;
+const HEAVY_WARMUP: u32 = 2;
+const HEAVY_SAMPLES: u32 = 8;
+
+/// Draw batching (wall clock only, see the module doc): warmup doubles a
+/// probed item's draws per frame while a frame's wall time stays under
+/// `BATCH_TARGET`. Calibration always draws once — it measures the floor.
 const MAX_DRAWS: u32 = 32;
 const BATCH_TARGET: Duration = Duration::from_micros(2000);
 
-/// Per-iteration probe budget — how much render-loop time a `step` call may
-/// consume before yielding back to the live frame.
+/// Per-iteration probe budget: with timestamps, the GPU ms of probe frames in
+/// flight at once (one frame of unknown cost always may go); on the wall clock,
+/// a frame starts only if the step's time so far plus the last frame's cost fits.
 pub const STEP_BUDGET: Duration = Duration::from_micros(3500);
 /// The same for the background warm-up (`Core::step_warm`), which only tests
 /// while the projector output isn't on screen, so it can take more of a frame
 /// and finish sooner. The preview keeps its frames.
 pub const WARM_STEP_BUDGET: Duration = Duration::from_micros(8000);
 
+/// Iterations in a row the host may hold a probe slice back for want of slack
+/// (`Core::probe_has_slack`) before it runs one anyway, so a probe that never
+/// fits still finishes — at most one frame in this many pays for it.
+pub const MAX_PROBE_SKIPS: u8 = 3;
+
+/// The longest the render thread waits on the GPU for a probe frame, a bake
+/// tile or a readback (robustness audit #4). Past it the frame is a red
+/// verdict ("one frame > 250 ms") and the probe stops feeding the GPU until
+/// it drains: the wall keeps whatever the GPU still gives it instead of
+/// freezing on an agent's runaway loop.
+pub const WAIT_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Wait for the GPU's submitted work, at most [`WAIT_TIMEOUT`]. False on a
+/// timeout (or a lost device): the caller treats the work as unfinished.
+pub(crate) fn wait_bounded(device: &wgpu::Device) -> bool {
+    device
+        .poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(WAIT_TIMEOUT) })
+        .is_ok_and(|s| s.wait_finished())
+}
+
+/// True once the GPU has finished `marker` (a zero-length wait: never blocks).
+fn passed(device: &wgpu::Device, marker: wgpu::SubmissionIndex) -> bool {
+    device
+        .poll(wgpu::PollType::Wait { submission_index: Some(marker), timeout: Some(Duration::ZERO) })
+        .is_ok_and(|s| s.wait_finished())
+}
+
 // ---------- thresholds ----------
+
+/// The output's frame budget the engine assumes until the host reports the
+/// display's refresh (`Core::set_output_refresh_hz`).
+const DEFAULT_FRAME_BUDGET_MS: f32 = (1000.0 / crate::perf::BUDGET_HZ) as f32;
+/// Red = a predicted frame longer than this many output frames (2 = can't hold
+/// half the refresh, 30 fps at 60 Hz) while no operator limit is set.
+const LIMIT_FRAMES: f32 = 2.0;
 
 /// Operator thresholds A < B < limit (ms of predicted full-res p95). Atomics so the
 /// WS thread writes inline (`probe.setThresholds`) and the render thread
@@ -108,23 +168,34 @@ pub const WARM_STEP_BUDGET: Duration = Duration::from_micros(8000);
 pub struct ProbeThresholds {
     a_ms: AtomicU32,
     b_ms: AtomicU32,
+    /// The operator's limit; 0 = automatic ([`LIMIT_FRAMES`] × the frame budget).
     limit_ms: AtomicU32,
+    frame_budget_ms: AtomicU32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ProbeThresholdsSnapshot {
     pub a_ms: f32,
     pub b_ms: f32,
+    /// The refuse limit in effect.
     pub limit_ms: f32,
+    /// True while the limit follows the output's frame budget (no operator limit).
+    #[serde(default)]
+    pub limit_auto: bool,
 }
 
 impl Default for ProbeThresholdsSnapshot {
     fn default() -> Self {
-        // Library effects read 1.6–2.2 ms, of which ~1.6 is the fixed floor, so
-        // green is "stacks freely". The limit is a whole 30 fps frame.
-        Self { a_ms: 3.0, b_ms: 8.0, limit_ms: 33.3 }
+        // GPU ms (timestamps), re-derived on the M2 so every bundled example and
+        // library effect keeps the band it had under the wall-clock 3 / 8 ms
+        // (render-engine.md §2.6): bloom/drift/vbars 0.1–0.2 ms (green),
+        // contours/flow_noise/silk 1.2–2.5 ms (yellow).
+        Self { a_ms: DEFAULT_A_MS, b_ms: DEFAULT_B_MS, limit_ms: LIMIT_FRAMES * DEFAULT_FRAME_BUDGET_MS, limit_auto: true }
     }
 }
+
+const DEFAULT_A_MS: f32 = 1.2;
+const DEFAULT_B_MS: f32 = 4.0;
 
 impl ProbeThresholds {
     pub fn new() -> Arc<Self> {
@@ -132,28 +203,64 @@ impl ProbeThresholds {
         Arc::new(Self {
             a_ms: AtomicU32::new(d.a_ms.to_bits()),
             b_ms: AtomicU32::new(d.b_ms.to_bits()),
-            limit_ms: AtomicU32::new(d.limit_ms.to_bits()),
+            limit_ms: AtomicU32::new(0.0f32.to_bits()),
+            frame_budget_ms: AtomicU32::new(DEFAULT_FRAME_BUDGET_MS.to_bits()),
         })
     }
 
     /// Validate + store. Fails loudly on non-finite / non-positive / out of order.
+    /// A `limit_ms` equal to the automatic limit keeps it automatic (the Debug
+    /// panel sends back the limit it was shown).
     pub fn set(&self, a_ms: f32, b_ms: f32, limit_ms: f32) -> Result<()> {
-        if !a_ms.is_finite() || !b_ms.is_finite() || !limit_ms.is_finite() {
+        let keep_auto = self.limit_auto() && (limit_ms - self.auto_limit_ms()).abs() < 0.05;
+        self.store(a_ms, b_ms, (!keep_auto).then_some(limit_ms))
+    }
+
+    /// A and B; the limit stays as it is (automatic or the operator's).
+    pub fn set_bands(&self, a_ms: f32, b_ms: f32) -> Result<()> {
+        let explicit = f32::from_bits(self.limit_ms.load(Ordering::Relaxed));
+        self.store(a_ms, b_ms, (explicit > 0.0).then_some(explicit))
+    }
+
+    /// `limit_ms: None` = automatic.
+    fn store(&self, a_ms: f32, b_ms: f32, limit_ms: Option<f32>) -> Result<()> {
+        let limit = limit_ms.unwrap_or_else(|| self.auto_limit_ms());
+        if !a_ms.is_finite() || !b_ms.is_finite() || !limit.is_finite() {
             bail!("thresholds must be finite");
         }
-        if a_ms <= 0.0 || b_ms <= 0.0 || limit_ms > 1000.0 {
+        if a_ms <= 0.0 || b_ms <= 0.0 || limit > 1000.0 {
             bail!("thresholds must be in (0, 1000] ms");
         }
         if a_ms >= b_ms {
             bail!("threshold A ({a_ms} ms) must be below B ({b_ms} ms)");
         }
-        if b_ms >= limit_ms {
-            bail!("threshold B ({b_ms} ms) must be below the limit ({limit_ms} ms)");
+        if b_ms >= limit {
+            bail!("threshold B ({b_ms} ms) must be below the limit ({limit} ms)");
         }
         self.a_ms.store(a_ms.to_bits(), Ordering::Relaxed);
         self.b_ms.store(b_ms.to_bits(), Ordering::Relaxed);
-        self.limit_ms.store(limit_ms.to_bits(), Ordering::Relaxed);
+        self.limit_ms.store(limit_ms.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
         Ok(())
+    }
+
+    /// The output's frame period (the host knows the display's refresh). The
+    /// automatic limit follows it; an operator limit doesn't.
+    pub fn set_frame_budget_ms(&self, ms: f32) {
+        if ms.is_finite() && (1.0..=100.0).contains(&ms) {
+            self.frame_budget_ms.store(ms.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn frame_budget_ms(&self) -> f32 {
+        f32::from_bits(self.frame_budget_ms.load(Ordering::Relaxed))
+    }
+
+    fn auto_limit_ms(&self) -> f32 {
+        LIMIT_FRAMES * self.frame_budget_ms()
+    }
+
+    fn limit_auto(&self) -> bool {
+        f32::from_bits(self.limit_ms.load(Ordering::Relaxed)) <= 0.0
     }
 
     pub fn a_ms(&self) -> f32 {
@@ -164,7 +271,14 @@ impl ProbeThresholds {
     }
 
     pub fn limit_ms(&self) -> f32 {
-        f32::from_bits(self.limit_ms.load(Ordering::Relaxed))
+        let explicit = f32::from_bits(self.limit_ms.load(Ordering::Relaxed));
+        // B can sit above a shrunken automatic limit (a faster display): the
+        // limit never drops under B, so the bands stay ordered.
+        if explicit > 0.0 {
+            explicit
+        } else {
+            self.auto_limit_ms().max(self.b_ms())
+        }
     }
 
     pub fn snapshot(&self) -> ProbeThresholdsSnapshot {
@@ -172,6 +286,7 @@ impl ProbeThresholds {
             a_ms: self.a_ms(),
             b_ms: self.b_ms(),
             limit_ms: self.limit_ms(),
+            limit_auto: self.limit_auto(),
         }
     }
 
@@ -179,10 +294,11 @@ impl ProbeThresholds {
         Band::classify(predicted_ms, self.a_ms(), self.b_ms(), self.limit_ms())
     }
 
-    /// Restore from the session sidecar (validated through `set`; a
+    /// Restore from the session sidecar (validated through `store`; a
     /// hand-edited file can't smuggle a wrong order in).
     pub fn restore(&self, snap: &ProbeThresholdsSnapshot) {
-        if let Err(e) = self.set(snap.a_ms, snap.b_ms, snap.limit_ms) {
+        let limit = (!snap.limit_auto).then_some(snap.limit_ms);
+        if let Err(e) = self.store(snap.a_ms, snap.b_ms, limit) {
             log::warn!("ignoring probe thresholds from session sidecar: {e}");
         }
     }
@@ -273,8 +389,8 @@ pub struct ProbeItemSpec {
     /// shader-memory K13: a memory effect's steps and scale (its descriptor's), so
     /// the probe prices every step at its size.
     pub memory: crate::effects::MemoryShape,
-    /// Read back a JPEG for the verdict (a blocking readback; the background
-    /// warm-up has no reader for it, so it skips the cost).
+    /// Read back a JPEG for the verdict (the background warm-up has no reader
+    /// for it, so it skips the cost).
     pub thumbnail: bool,
 }
 
@@ -285,10 +401,17 @@ struct ProbeItem {
     calibration: bool,
     thumbnail: bool,
     frames_total: u32,
+    /// Frames handed to the GPU / measured (or lost) so far.
+    frames_submitted: u32,
     frames_done: u32,
-    /// Draws per measured frame — grown during warmup, then fixed.
+    /// Draws per measured frame — grown during warmup on the wall clock, then fixed.
     draws: u32,
+    /// Every frame's time in arrival order (warmup included; `p95` skips it).
     samples: Vec<f32>,
+    /// A single draw costs a frame at full resolution: judged on a short run.
+    heavy: bool,
+    /// A frame or tile outlived [`WAIT_TIMEOUT`]: red, nothing more is sent.
+    timed_out: bool,
     bind_group: wgpu::BindGroup,
     /// shader-memory K7: an effect with `update` is priced with it. Its update runs
     /// over the whole probe canvas (the pessimistic box) into this pair, once per
@@ -304,7 +427,71 @@ struct ProbeItem {
     /// Kept alive for the bind group.
     _layer_buffer: wgpu::Buffer,
     p95_ms: Option<f32>,
+    thumb: Thumb,
     thumbnail_b64: Option<String>,
+}
+
+impl ProbeItem {
+    /// Frames this item needs (fewer once it reads heavy).
+    fn needed(&self) -> u32 {
+        if self.heavy {
+            (HEAVY_WARMUP + HEAVY_SAMPLES).min(self.frames_total)
+        } else {
+            self.frames_total
+        }
+    }
+
+    fn warmup(&self) -> u32 {
+        if self.heavy {
+            HEAVY_WARMUP
+        } else {
+            PROBE_WARMUP
+        }
+    }
+
+    /// One measured frame (`ms` for `draws` draws). Batching (wall clock only)
+    /// and the heavy cut-off look at it.
+    fn note_frame(&mut self, ms: f32, floor_ms: f32, batching: bool) {
+        let warming = self.frames_done < PROBE_WARMUP;
+        self.samples.push(ms);
+        self.frames_done += 1;
+        if self.calibration {
+            return;
+        }
+        if self.draws == 1 && ms - floor_ms > HEAVY_FRAME_MS {
+            self.heavy = true;
+        }
+        if batching && warming && self.draws < MAX_DRAWS && ms < floor_ms + BATCH_TARGET.as_secs_f32() * 1000.0 {
+            self.draws *= 2;
+        }
+    }
+
+    /// The frame outlived the wait cap: the verdict is red, from the time it took.
+    fn note_timeout(&mut self, waited: Duration) {
+        log::warn!(
+            "probe [{}]: one frame took over {} ms — refusing it, and the probe stops feeding the GPU until it drains",
+            self.label,
+            WAIT_TIMEOUT.as_millis()
+        );
+        self.timed_out = true;
+        self.draws = 1;
+        self.p95_ms = Some((waited.as_secs_f32() * 1000.0).max(WAIT_TIMEOUT.as_secs_f32() * 1000.0));
+        if let Some(prep) = self.prepare.as_mut() {
+            prep.samples = PREPARE_SAMPLES;
+        }
+    }
+
+    /// The last measured frame's cost per frame, if any (what the next one will take).
+    fn last_ms(&self) -> Option<f32> {
+        self.samples.last().copied()
+    }
+}
+
+/// An item's verdict picture, read back without blocking.
+enum Thumb {
+    NotYet,
+    Reading(Readback),
+    Done,
 }
 
 /// An in-flight probe run: renders items' frames in small per-iteration
@@ -324,6 +511,13 @@ pub struct ProbeSession {
     /// machine the floor alone can pass `BATCH_TARGET`, a cheap shader would
     /// never batch, and its timer noise would be scaled by the pixel ratio.
     floor_ms: f32,
+    /// GPU timestamps (`None`: the wall clock).
+    stamps: Option<Stamps>,
+    /// A frame outlived the wait cap (or a drain did): nothing new goes to the GPU
+    /// until it has passed this marker submit.
+    wedged: Option<wgpu::SubmissionIndex>,
+    /// Render-thread time the last `step` took (the host's slack check).
+    last_step: Duration,
 }
 
 impl ProbeSession {
@@ -408,6 +602,9 @@ impl ProbeSession {
             ratio,
             frame_buf,
             floor_ms,
+            stamps: gpu.timestamps_supported.then(|| Stamps::new(&gpu.device, &gpu.queue)),
+            wedged: None,
+            last_step: Duration::ZERO,
         }
     }
 
@@ -476,15 +673,19 @@ impl ProbeSession {
             } else {
                 PROBE_FRAMES
             },
+            frames_submitted: 0,
             frames_done: 0,
             draws: 1,
             samples: Vec::with_capacity(PROBE_FRAMES as usize),
+            heavy: false,
+            timed_out: false,
             bind_group,
             memory,
             slots,
-            prepare: has_prepare.then_some(ProbePrepare { tile_px: PREPARE_FIRST_PX, best_ns: None, samples: 0 }),
+            prepare: has_prepare.then_some(ProbePrepare { tile_px: PREPARE_FIRST_PX, best_ns: None, samples: 0, in_flight: false }),
             _layer_buffer: layer_buffer,
             p95_ms: None,
+            thumb: Thumb::NotYet,
             thumbnail_b64: None,
         }
     }
@@ -503,108 +704,322 @@ impl ProbeSession {
             .map(|i| (i.key.as_str(), i.cache_key.as_str()))
     }
 
-    /// Run probe frames until the per-iteration budget is spent. Returns
-    /// true once every item has finished (call `finalize` then). `timer`
-    /// (perf PM2) puts timestamps on the probe passes for `perf.gpu.probe`.
+    /// What the next `step` is expected to cost, for the host's slack check:
+    /// `(ms, on_gpu)`. With timestamps a step costs the render thread next to
+    /// nothing, so it is the GPU ms of the frame it would send; on the wall
+    /// clock, the render-thread time the last step took. `None` = unknown.
+    pub fn next_step_cost(&self) -> Option<(f32, bool)> {
+        if self.stamps.is_some() {
+            return Some((self.items.get(self.current)?.last_ms()?, true));
+        }
+        (self.last_step > Duration::ZERO).then(|| (self.last_step.as_secs_f32() * 1000.0, false))
+    }
+
+    /// Advance the probe by one slice. Returns true once every item has finished
+    /// (call `finalize` then). Never waits on the GPU with timestamps; on the wall
+    /// clock each wait is capped at [`WAIT_TIMEOUT`]. `timer` (perf PM2) is credited
+    /// with the probe's GPU time for `perf.gpu.probe`.
     pub fn step(
         &mut self,
         gpu: &GpuContext,
         mut timer: Option<&mut crate::gpu_timing::GpuTimer>,
         budget: Duration,
     ) -> bool {
-        let slice_start = Instant::now();
-        while slice_start.elapsed() < budget {
-            let Some(item) = self.items.get_mut(self.current) else {
-                return true;
-            };
-            if item.frames_done >= item.frames_total {
-                if item.p95_ms.is_none() {
-                    item.p95_ms = Some(p95(&item.samples));
-                    if item.calibration {
-                        self.floor_ms = item.p95_ms.unwrap_or(self.floor_ms);
+        let started = Instant::now();
+        // Non-blocking: fires the callbacks of maps whose work has finished.
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        if self.stamps.is_some() {
+            self.collect(gpu, timer.as_deref_mut());
+        }
+        if let Some(marker) = self.wedged.clone() {
+            // Nothing new goes to the GPU until it is past the stuck work; what's
+            // already decided still finishes.
+            if passed(&gpu.device, marker) {
+                self.wedged = None;
+            }
+        }
+        while let Some(item) = self.items.get_mut(self.current) {
+            if item.p95_ms.is_none() {
+                if item.frames_done < item.needed() && !item.timed_out {
+                    if self.wedged.is_some() {
+                        break;
                     }
-                    if item.thumbnail {
-                        // The pipeline blends additively, so a batched frame is
-                        // `draws`× too bright: re-render one draw for the picture.
-                        if item.draws > 1 {
-                            if let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) {
-                                draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, item.memory.as_ref(), item.slots.as_ref(), 1, None);
-                            }
-                        }
-                        item.thumbnail_b64 = read_thumbnail(
-                            gpu,
-                            &self.target_texture,
-                            self.probe_w,
-                            self.probe_h,
-                        );
+                    // Frames still to measure: send what fits, then yield.
+                    if self.stamps.is_some() {
+                        self.send_stamped_frames(gpu, budget);
+                        break;
                     }
+                    if !self.wall_frame(gpu, started, budget) {
+                        break;
+                    }
+                    continue;
                 }
-                // shader-memory P2: then its bake, one timed tile per iteration.
-                let pipeline = gpu.pipeline_cache.get(&item.cache_key).and_then(|p| p.prepare.as_ref());
-                match (item.prepare.as_mut().filter(|p| p.samples < PREPARE_SAMPLES), pipeline) {
-                    (Some(prep), Some(pipeline)) => {
-                        let rows = ((prep.tile_px / self.probe_w as u64) as u32).clamp(1, self.probe_h);
-                        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-                        let t0 = Instant::now();
-                        // GPU time where the adapter has timestamps (no floor to take off).
-                        let (ms, floor) = match draw_prepare(gpu, &self.target_view, pipeline, &item.bind_group, [self.probe_w, rows]) {
-                            Some(gpu_ms) => (gpu_ms, 0.0),
-                            None => (t0.elapsed().as_secs_f64() * 1000.0, self.floor_ms as f64),
-                        };
-                        if ms < floor + PREPARE_READABLE_MS && rows < self.probe_h {
-                            // Too small to read above the frame's fixed floor: four times the pixels.
-                            prep.tile_px *= 4;
-                        } else {
-                            let ns = (ms - floor).max(0.0) * 1e6 / (rows as f64 * self.probe_w as f64);
-                            prep.best_ns = Some(prep.best_ns.map_or(ns, |b| b.min(ns)));
-                            prep.samples += 1;
-                        }
-                    }
-                    _ => self.current += 1,
+                let item = &mut self.items[self.current];
+                if !item.timed_out {
+                    let warmup = item.warmup().min(item.samples.len() as u32) as usize;
+                    // GPU time only grows under contention (another app's or
+                    // agent's work interleaves on the GPU), so the median is the
+                    // shader's cost; the wall clock keeps the p95 its bands were
+                    // tuned on.
+                    let q = if self.stamps.is_some() { 0.5 } else { 0.95 };
+                    item.p95_ms = Some(quantile(&item.samples[warmup..], q));
+                }
+                if item.calibration {
+                    self.floor_ms = item.p95_ms.unwrap_or(self.floor_ms);
                 }
                 continue;
             }
-            let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) else {
-                // Should be unreachable (the caller compiled before probing);
-                // treat as a zero-cost item rather than wedging the session.
-                log::warn!("probe: pipeline {} vanished from cache — skipping", item.cache_key);
-                item.frames_done = item.frames_total;
-                continue;
-            };
+            if !self.step_thumbnail(gpu) {
+                break;
+            }
+            match self.step_prepare(gpu, started, budget) {
+                Some(true) => continue,
+                Some(false) => break,
+                None => self.current += 1,
+            }
+        }
+        self.last_step = started.elapsed();
+        self.current >= self.items.len()
+    }
 
-            // One measured probe frame: write the (animated) pessimistic
-            // frame state, drain whatever the live leg left on the queue (or
-            // its cost lands in this sample), render, then block until the
-            // GPU drains. The blocking wait is the measurement — it's
-            // bounded by the very frame cost we're probing, and `step`
-            // yields between frames.
+    /// Timestamps: send the current item's frames while the GPU ms in flight fit
+    /// the budget. A frame of unknown cost goes only onto an empty queue, so a
+    /// runaway shader has one frame in flight, never a train of them.
+    fn send_stamped_frames(&mut self, gpu: &GpuContext, budget: Duration) {
+        let budget_ms = budget.as_secs_f32() * 1000.0;
+        let Some(stamps) = self.stamps.as_mut() else { return };
+        let item = &mut self.items[self.current];
+        let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) else {
+            // Should be unreachable (the caller compiled before probing);
+            // treat as a zero-cost item rather than wedging the session.
+            log::warn!("probe: pipeline {} vanished from cache — skipping", item.cache_key);
+            item.frames_done = item.frames_total;
+            return;
+        };
+        while item.frames_submitted < item.needed() {
+            let est = item.last_ms();
+            let in_flight = stamps.in_flight_ms();
+            if stamps.busy() > 0 && est.is_none_or(|ms| in_flight + ms > budget_ms) {
+                return;
+            }
+            let Some(slot) = stamps.free_slot() else { return };
             gpu.queue.write_buffer(
                 &self.frame_buf,
                 0,
-                bytemuck::bytes_of(&pessimistic_frame_state(
-                    item.frames_done,
-                    self.probe_w,
-                    self.probe_h,
-                )),
+                bytemuck::bytes_of(&pessimistic_frame_state(item.frames_submitted, self.probe_w, self.probe_h)),
             );
-            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-            let t0 = Instant::now();
-            let writes = timer
-                .as_deref_mut()
-                .and_then(|t| t.writes(crate::perf::GpuPass::Probe));
-            draw_frame(gpu, &self.target_view, pipeline, &item.bind_group, item.memory.as_ref(), item.slots.as_ref(), item.draws, writes);
-            let elapsed = t0.elapsed();
-            if item.frames_done >= PROBE_WARMUP {
-                item.samples.push(elapsed.as_secs_f32() * 1000.0);
-            } else if !item.calibration
-                && item.draws < MAX_DRAWS
-                && elapsed.as_secs_f32() * 1000.0 < self.floor_ms + BATCH_TARGET.as_secs_f32() * 1000.0
-            {
-                item.draws *= 2;
-            }
-            item.frames_done += 1;
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("probe frame encoder") });
+            encode_frame(
+                &mut encoder,
+                &self.target_view,
+                pipeline,
+                &item.bind_group,
+                item.memory.as_ref(),
+                item.slots.as_ref(),
+                1,
+                Some(&stamps.slots[slot].set),
+            );
+            stamps.encode_resolve(&mut encoder, slot);
+            gpu.queue.submit(std::iter::once(encoder.finish()));
+            stamps.sent(slot, InFlight { item: self.current, what: Use::Frame, submitted: Instant::now(), est_ms: est.unwrap_or(0.0) });
+            item.frames_submitted += 1;
         }
-        self.current >= self.items.len()
+    }
+
+    /// Wall clock: one measured frame if it fits the step (drain, submit, wait,
+    /// each wait capped). False = yield to the live frame.
+    fn wall_frame(&mut self, gpu: &GpuContext, started: Instant, budget: Duration) -> bool {
+        let item = &mut self.items[self.current];
+        let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) else {
+            log::warn!("probe: pipeline {} vanished from cache — skipping", item.cache_key);
+            item.frames_done = item.frames_total;
+            return true;
+        };
+        // At least one frame per step; another only if it fits what's left.
+        let last = item.last_ms().map_or(Duration::ZERO, |ms| Duration::from_secs_f32(ms / 1000.0));
+        if started.elapsed() > Duration::from_micros(300) && started.elapsed() + last > budget {
+            return false;
+        }
+        // Write the (animated) pessimistic frame state, drain whatever the live
+        // leg left on the queue (or its cost lands in this sample), render, then
+        // wait for the GPU. The wait is the measurement.
+        gpu.queue.write_buffer(
+            &self.frame_buf,
+            0,
+            bytemuck::bytes_of(&pessimistic_frame_state(item.frames_done, self.probe_w, self.probe_h)),
+        );
+        if !wait_bounded(&gpu.device) {
+            // The live leg (or an earlier probe frame) still has the GPU: not this
+            // shader's sample. Try again next iteration.
+            self.wedged = Some(gpu.queue.submit(std::iter::empty()));
+            return false;
+        }
+        let t0 = Instant::now();
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("probe frame encoder") });
+        encode_frame(&mut encoder, &self.target_view, pipeline, &item.bind_group, item.memory.as_ref(), item.slots.as_ref(), item.draws, None);
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        item.frames_submitted += 1;
+        if !wait_bounded(&gpu.device) {
+            item.note_timeout(t0.elapsed());
+            self.wedged = Some(gpu.queue.submit(std::iter::empty()));
+            return false;
+        }
+        item.note_frame(t0.elapsed().as_secs_f32() * 1000.0, self.floor_ms, true);
+        true
+    }
+
+    /// The current item's thumbnail: started once its frames are done, read on a
+    /// later iteration. True when there's nothing (more) to wait for.
+    fn step_thumbnail(&mut self, gpu: &GpuContext) -> bool {
+        let item = &mut self.items[self.current];
+        if !item.thumbnail || item.timed_out {
+            return true;
+        }
+        match &item.thumb {
+            Thumb::Done => true,
+            Thumb::NotYet if self.wedged.is_some() => false,
+            Thumb::NotYet => {
+                // The pipeline blends additively, so a batched frame is
+                // `draws`× too bright: re-render one draw for the picture.
+                let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("probe thumbnail encoder") });
+                if item.draws > 1 {
+                    if let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) {
+                        encode_frame(&mut encoder, &self.target_view, pipeline, &item.bind_group, item.memory.as_ref(), item.slots.as_ref(), 1, None);
+                    }
+                }
+                item.thumb = Thumb::Reading(Readback::start(gpu, encoder, &self.target_texture, [0, 0, self.probe_w, self.probe_h]));
+                false
+            }
+            Thumb::Reading(rb) => match rb.poll() {
+                Mapped::Pending if rb.started.elapsed() < WAIT_TIMEOUT => false,
+                Mapped::Ready => {
+                    use base64::Engine;
+                    item.thumbnail_b64 = rb.jpeg(160).map(|(jpeg, _, _)| base64::engine::general_purpose::STANDARD.encode(jpeg));
+                    item.thumb = Thumb::Done;
+                    true
+                }
+                _ => {
+                    item.thumb = Thumb::Done;
+                    true
+                }
+            },
+        }
+    }
+
+    /// shader-memory P2: the current item's bake, one timed tile at a time.
+    /// `Some(true)` = a tile ran and another may follow this step, `Some(false)` =
+    /// yield, `None` = the item is finished.
+    fn step_prepare(&mut self, gpu: &GpuContext, started: Instant, budget: Duration) -> Option<bool> {
+        let item = &mut self.items[self.current];
+        let pipeline = gpu.pipeline_cache.get(&item.cache_key).and_then(|p| p.prepare.as_ref());
+        let (Some(prep), Some(pipeline)) = (item.prepare.as_mut().filter(|p| p.samples < PREPARE_SAMPLES), pipeline) else {
+            return None;
+        };
+        if prep.in_flight || self.wedged.is_some() {
+            return Some(false);
+        }
+        let rows = ((prep.tile_px / self.probe_w as u64) as u32).clamp(1, self.probe_h);
+        if let Some(stamps) = self.stamps.as_mut() {
+            // GPU time, read back on a later iteration (no floor to take off).
+            if stamps.busy() > 0 {
+                return Some(false);
+            }
+            let Some(slot) = stamps.free_slot() else { return Some(false) };
+            let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("probe prepare encoder") });
+            let set = &stamps.slots[slot].set;
+            encode_prepare(
+                &mut encoder,
+                &self.target_view,
+                pipeline,
+                &item.bind_group,
+                [self.probe_w, rows],
+                Some(set),
+            );
+            stamps.encode_resolve(&mut encoder, slot);
+            gpu.queue.submit(std::iter::once(encoder.finish()));
+            stamps.sent(slot, InFlight { item: self.current, what: Use::Prepare { rows }, submitted: Instant::now(), est_ms: 0.0 });
+            prep.in_flight = true;
+            return Some(false);
+        }
+        if started.elapsed() > Duration::from_micros(300) && started.elapsed() > budget {
+            return Some(false);
+        }
+        if !wait_bounded(&gpu.device) {
+            self.wedged = Some(gpu.queue.submit(std::iter::empty()));
+            return Some(false);
+        }
+        let t0 = Instant::now();
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("probe prepare encoder") });
+        encode_prepare(&mut encoder, &self.target_view, pipeline, &item.bind_group, [self.probe_w, rows], None);
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        if !wait_bounded(&gpu.device) {
+            prep.note_timeout(rows, self.probe_w);
+            self.wedged = Some(gpu.queue.submit(std::iter::empty()));
+            return Some(false);
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        prep.note_tile(ms, self.floor_ms as f64, rows, self.probe_w, self.probe_h);
+        Some(true)
+    }
+
+    /// Timestamps: hand finished readbacks to their items; a frame still on the
+    /// GPU past the wait cap turns its item red.
+    fn collect(&mut self, gpu: &GpuContext, mut timer: Option<&mut crate::gpu_timing::GpuTimer>) {
+        let Some(stamps) = self.stamps.as_mut() else { return };
+        for slot in 0..stamps.slots.len() {
+            let Some(flight) = stamps.slots[slot].busy else { continue };
+            let ms = match stamps.slots[slot].map.poll() {
+                Mapped::Pending => {
+                    let waited = flight.submitted.elapsed();
+                    if waited > WAIT_TIMEOUT && flight.item != ABANDONED {
+                        if let Some(item) = self.items.get_mut(flight.item) {
+                            match flight.what {
+                                Use::Frame if item.p95_ms.is_none() => item.note_timeout(waited),
+                                Use::Frame => {}
+                                Use::Prepare { rows } => {
+                                    if let Some(prep) = item.prepare.as_mut() {
+                                        prep.in_flight = false;
+                                        prep.note_timeout(rows, self.probe_w);
+                                    }
+                                }
+                            }
+                        }
+                        // Still on the GPU: the slot stays taken (and the session
+                        // sends nothing) until it lands, but nothing reads it.
+                        stamps.slots[slot].busy = Some(InFlight { item: ABANDONED, ..flight });
+                        self.wedged = Some(gpu.queue.submit(std::iter::empty()));
+                    }
+                    continue;
+                }
+                Mapped::Ready => stamps.read(slot),
+                Mapped::Failed => None,
+            };
+            stamps.release(slot);
+            if let (Some(ms), Some(t)) = (ms, timer.as_deref_mut()) {
+                t.note_probe_ns((ms * 1e6) as u64);
+            }
+            let Some(item) = self.items.get_mut(flight.item) else { continue };
+            if item.timed_out {
+                continue;
+            }
+            match flight.what {
+                // A lost readback still counts as a frame, or the item never ends.
+                Use::Frame if item.p95_ms.is_none() => match ms {
+                    Some(ms) => item.note_frame(ms as f32, self.floor_ms, false),
+                    None => item.frames_done += 1,
+                },
+                Use::Frame => {}
+                Use::Prepare { rows } => {
+                    if let Some(prep) = item.prepare.as_mut() {
+                        prep.in_flight = false;
+                        match ms {
+                            Some(ms) => prep.note_tile(ms, 0.0, rows, self.probe_w, self.probe_h),
+                            None => prep.samples += 1,
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Compute verdicts. `stored_overhead_ms` is the caller's remembered
@@ -627,10 +1042,13 @@ impl ProbeSession {
             worst_band = worst_band.max(band);
             worst_predicted = worst_predicted.max(predicted);
             log::info!(
-                "probe [{}]: measured p95 {:.2} ms for {} draw(s) @ half res → predicted {:.2} ms full res ({})",
+                "probe [{}]: measured {:.3} ms (min {:.3}) for {} draw(s) @ half res ({}{}) → predicted {:.2} ms full res ({})",
                 item.label,
                 measured,
+                item.samples.iter().copied().fold(f32::INFINITY, f32::min),
                 item.draws,
+                if self.stamps.is_some() { "gpu" } else { "wall" },
+                if item.heavy { ", heavy: short run" } else { "" },
                 predicted,
                 band.as_str()
             );
@@ -661,6 +1079,115 @@ impl ProbeSession {
     }
 }
 
+// ---------- GPU timestamps ----------
+
+/// Readback slots: a frame's begin/end pair each. Enough for a cheap shader's
+/// frames to fill a step budget.
+const STAMP_SLOTS: usize = 8;
+
+#[derive(Debug, Clone, Copy)]
+enum Use {
+    Frame,
+    Prepare { rows: u32 },
+}
+
+/// [`InFlight::item`] of a slot that outlived the wait cap: its result is ignored.
+const ABANDONED: usize = usize::MAX;
+
+#[derive(Debug, Clone, Copy)]
+struct InFlight {
+    item: usize,
+    what: Use,
+    submitted: Instant,
+    /// Expected GPU ms (the item's last frame; 0 = unknown).
+    est_ms: f32,
+}
+
+struct StampSlot {
+    set: wgpu::QuerySet,
+    readback: wgpu::Buffer,
+    map: MapFlag,
+    busy: Option<InFlight>,
+}
+
+/// The session's own timestamp queries (the `GpuTimer` pattern in
+/// `gpu_timing.rs`, but every probe frame timed, not one frame in 30): one
+/// query pair + readback per slot, resolved in the frame's own encoder, mapped
+/// after its submit, read on a later step.
+struct Stamps {
+    slots: Vec<StampSlot>,
+    resolve: wgpu::Buffer,
+    period_ns: f64,
+}
+
+impl Stamps {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let slots = (0..STAMP_SLOTS)
+            .map(|i| StampSlot {
+                set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some(&format!("probe timestamps {i}")),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: 2,
+                }),
+                readback: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(&format!("probe timestamp readback {i}")),
+                    size: 16,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                map: MapFlag::default(),
+                busy: None,
+            })
+            .collect();
+        let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probe timestamp resolve"),
+            size: wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT * STAMP_SLOTS as u64,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        Self { slots, resolve, period_ns: queue.get_timestamp_period() as f64 }
+    }
+
+    fn free_slot(&self) -> Option<usize> {
+        self.slots.iter().position(|s| s.busy.is_none())
+    }
+
+    fn busy(&self) -> usize {
+        self.slots.iter().filter(|s| s.busy.is_some()).count()
+    }
+
+    fn in_flight_ms(&self) -> f32 {
+        self.slots.iter().filter_map(|s| s.busy).map(|f| f.est_ms).sum()
+    }
+
+    fn encode_resolve(&self, encoder: &mut wgpu::CommandEncoder, slot: usize) {
+        let at = slot as u64 * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
+        encoder.resolve_query_set(&self.slots[slot].set, 0..2, &self.resolve, at);
+        encoder.copy_buffer_to_buffer(&self.resolve, at, &self.slots[slot].readback, 0, 16);
+    }
+
+    /// After the submit that carried the slot's passes: start its readback.
+    fn sent(&mut self, slot: usize, flight: InFlight) {
+        let s = &mut self.slots[slot];
+        s.map.request(&s.readback);
+        s.busy = Some(flight);
+    }
+
+    /// The mapped pair in ms (`None`: unwritten or garbage).
+    fn read(&self, slot: usize) -> Option<f64> {
+        let s = &self.slots[slot];
+        let ms = s.readback.slice(..).get_mapped_range().ok().and_then(|pair| crate::prepare::pair_ms(&pair, self.period_ns));
+        s.readback.unmap();
+        ms
+    }
+
+    fn release(&mut self, slot: usize) {
+        self.slots[slot].busy = None;
+    }
+}
+
+// ---------- uniforms ----------
+
 /// Worst-case FrameState for probe frames: audio pinned to 1.0 (a shader
 /// that scales work with signal probes at full blast), clock phases animated
 /// across frames so time-dependent branches execute.
@@ -686,8 +1213,24 @@ fn pessimistic_frame_state(frame_idx: u32, w: u32, h: u32) -> FrameStateGpu {
     }
 }
 
-/// Pessimistic scalar for a probed param: descriptor `max` when declared,
-/// otherwise the current value evaluated with audio pinned to 1.0.
+/// The value a probed dial is pinned at, before any layer value (shaders.md
+/// E1): a mode dial (`ui.options`) at its descriptor default — its *last*
+/// option is an arbitrary pick, not the worst case (surfaceWarp probed in Trip
+/// read 23 ms in a show that only ever played Ripple), and the saved verdict
+/// must not depend on whichever layer probed first; a continuous dial at its
+/// descriptor `max` ("worst case at this venue"). `None` = no pin: the
+/// layer's value, audio pinned ([`pessimistic_scalar`]).
+pub fn pinned_dial(meta: &crate::effects::ScalarMeta, default: f32) -> Option<f32> {
+    let mode = meta.ui.as_ref().and_then(|u| u.get("options")).is_some_and(|o| o.is_array());
+    if mode {
+        Some(default)
+    } else {
+        meta.max
+    }
+}
+
+/// Pessimistic scalar for a probed param: its pin ([`pinned_dial`]) when it
+/// has one, otherwise the current value evaluated with audio pinned to 1.0.
 pub fn pessimistic_scalar(
     value: &ScalarValue,
     meta_max: Option<f32>,
@@ -725,6 +1268,8 @@ fn predict(overhead_ms: f32, measured_ms: f32, draws: u32, ratio: f32) -> f32 {
     overhead_ms + (measured_ms - overhead_ms).max(0.0) / draws.max(1) as f32 * ratio
 }
 
+// ---------- prepare ----------
+
 /// shader-memory P2: a `prepare` is priced on growing tiles from this many pixels (at
 /// half resolution), ×4 until a tile reads [`PREPARE_READABLE_MS`] of GPU time (wall
 /// clock above the frame's floor without timestamp queries) or covers the probe canvas,
@@ -739,17 +1284,45 @@ struct ProbePrepare {
     tile_px: u64,
     best_ns: Option<f64>,
     samples: u32,
+    /// A timestamped tile is on the GPU (its readback lands on a later step).
+    in_flight: bool,
 }
 
-/// One timed tile of a bake: `[w, rows]` from the top of the probe target.
-fn draw_prepare(
-    gpu: &GpuContext,
+impl ProbePrepare {
+    /// One timed tile of `rows` × `w`: too small to read above `floor` grows the
+    /// tile ×4, else it's a sample.
+    fn note_tile(&mut self, ms: f64, floor: f64, rows: u32, w: u32, probe_h: u32) {
+        if ms < floor + PREPARE_READABLE_MS && rows < probe_h {
+            // Too small to read above the frame's fixed floor: four times the pixels.
+            self.tile_px *= 4;
+        } else {
+            let ns = (ms - floor).max(0.0) * 1e6 / (rows as f64 * w as f64);
+            self.best_ns = Some(self.best_ns.map_or(ns, |b| b.min(ns)));
+            self.samples += 1;
+        }
+    }
+
+    /// A tile outlived the wait cap: priced at the cap, which refuses the bake.
+    fn note_timeout(&mut self, rows: u32, w: u32) {
+        let ns = WAIT_TIMEOUT.as_secs_f64() * 1e9 / (rows as f64 * w as f64);
+        self.best_ns = Some(ns);
+        self.samples = PREPARE_SAMPLES;
+    }
+}
+
+/// One bake tile: `[w, rows]` from the top of the probe target.
+fn encode_prepare(
+    encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     pipeline: &wgpu::RenderPipeline,
     bind_group: &wgpu::BindGroup,
     [w, rows]: [u32; 2],
-) -> Option<f64> {
-    crate::prepare::timed_pass_blocking(gpu, "probe prepare encoder", |encoder, timestamp_writes| {
+    stamps: Option<&wgpu::QuerySet>,
+) {
+    // With stamps: a one-pixel fence first, timed end → end like a frame
+    // ([`encode_frame`] says why).
+    let passes: &[(u32, u32, Option<u32>)] = if stamps.is_some() { &[(1, 1, Some(0)), (w, rows, Some(1))] } else { &[(w, rows, None)] };
+    for &(pw, ph, end) in passes {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("probe prepare tile"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -761,16 +1334,21 @@ fn draw_prepare(
             depth_stencil_attachment: None,
             occlusion_query_set: None,
             multiview_mask: None,
-            timestamp_writes,
+            timestamp_writes: stamps.zip(end).map(|(set, i)| wgpu::RenderPassTimestampWrites {
+                query_set: set,
+                beginning_of_pass_write_index: None,
+                end_of_pass_write_index: Some(i),
+            }),
         });
         pass.set_pipeline(pipeline);
-        pass.set_scissor_rect(0, 0, w, rows);
+        pass.set_scissor_rect(0, 0, pw, ph);
         pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
-    })
+    }
 }
 
-/// Submit one probe frame of `draws` fullscreen draws (cleared first).
+// ---------- frames ----------
+
 /// A probe item's memory: the texture pair and, per texture, the bind group that
 /// reads the *other* one (what an update renders through).
 struct ProbeMemory {
@@ -780,27 +1358,59 @@ struct ProbeMemory {
     steps: u32,
 }
 
+/// Encode one probe frame of `draws` fullscreen draws (cleared first), after its
+/// ticks and memory updates. `stamps`: query 0 at the end of a one-pixel *fence*
+/// pass encoded first, query 1 at the end of the effect pass; the sample is the
+/// span between the two ends.
+///
+/// Why not the first pass's begin stamp: the frame queues behind the live frame,
+/// and on a tile-based GPU (Apple) a pass's begin stamp fires when its vertex
+/// stage starts, while the live frame's fragments still run. Measured on the M2
+/// with a two-leg scene: `hueShift` read 6 ms at half res begin → end, every
+/// library effect orange. A pass's *end* stamp fires when its fragments finish,
+/// and fragments run in order, so the fence's end marks the moment the GPU is the
+/// probe's (the `GpuTimer`'s "charged from the previous pass's end", gpu_timing.rs).
 #[allow(clippy::too_many_arguments)]
-fn draw_frame(
-    gpu: &GpuContext,
+fn encode_frame(
+    encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
     pipeline: &crate::gpu::EffectPipeline,
     bind_group: &wgpu::BindGroup,
     memory: Option<&ProbeMemory>,
     slots: Option<&crate::memory::Slots>,
     draws: u32,
-    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    stamps: Option<&wgpu::QuerySet>,
 ) {
-    let mut encoder = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("probe frame encoder"),
+    if let Some(set) = stamps {
+        // One fragment of the effect itself: a pass with no draw gets no
+        // end-of-fragment sample on Metal.
+        let mut fence = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("probe fence"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+            timestamp_writes: Some(wgpu::RenderPassTimestampWrites {
+                query_set: set,
+                beginning_of_pass_write_index: None,
+                end_of_pass_write_index: Some(0),
+            }),
         });
+        fence.set_pipeline(pipeline);
+        fence.set_bind_group(0, bind_group, &[]);
+        fence.set_scissor_rect(0, 0, 1, 1);
+        fence.draw(0..3, 0..1);
+    }
     // K12: one tick per draw, before the updates, as a frame runs it.
     if let (Some(slots), Some(tick)) = (slots, pipeline.tick.as_ref()) {
         for _ in 0..draws {
             // The bind group reads texture 0; cost, not content, is the point.
-            slots.encode_tick(&mut encoder, 1, tick, bind_group, None);
+            slots.encode_tick(encoder, 1, tick, bind_group, None);
         }
     }
     // `steps` full-canvas updates per draw (K13), ping-ponging (the effect then reads
@@ -826,116 +1436,132 @@ fn draw_frame(
             pass.draw(0..3, 0..1);
         }
     }
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("probe pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-            timestamp_writes,
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, bind_group, &[]);
-        for _ in 0..draws {
-            pass.draw(0..3, 0..1);
-        }
+    let timestamp_writes = stamps.map(|set| wgpu::RenderPassTimestampWrites {
+        query_set: set,
+        beginning_of_pass_write_index: None,
+        end_of_pass_write_index: Some(1),
+    });
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("probe pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+        timestamp_writes,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bind_group, &[]);
+    for _ in 0..draws {
+        pass.draw(0..3, 0..1);
     }
-    gpu.queue.submit(std::iter::once(encoder.finish()));
-    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
 }
 
-fn p95(samples: &[f32]) -> f32 {
+/// The `q` quantile (0..1) of `samples`, nearest-rank; 0 for none.
+fn quantile(samples: &[f32], q: f32) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
     let mut v = samples.to_vec();
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let idx = ((v.len() as f32) * 0.95).clamp(0.0, (v.len() - 1) as f32) as usize;
+    let idx = ((v.len() as f32) * q).clamp(0.0, (v.len() - 1) as f32) as usize;
     v[idx]
 }
 
-/// Blocking readback of the probe target's last frame → 160-px JPEG. Runs
-/// once per probed pipeline at session end; the wait is a handful of ms on
-/// a texture this small.
-fn read_thumbnail(
-    gpu: &GpuContext,
-    texture: &wgpu::Texture,
+// ---------- readback ----------
+
+/// A texture rect copied into a mappable buffer, mapped without blocking: the
+/// verdict thumbnail starts one at session end and reads it a step later.
+struct Readback {
+    buffer: wgpu::Buffer,
+    map: MapFlag,
+    bytes_per_row: u32,
     w: u32,
     h: u32,
-) -> Option<String> {
-    let (jpeg, _, _) = read_jpeg(gpu, texture, [0, 0, w, h], 160)?;
-    use base64::Engine;
-    Some(base64::engine::general_purpose::STANDARD.encode(jpeg))
+    started: Instant,
 }
 
-/// Blocking readback of `rect` (`[x, y, w, h]`) of a composite-format
-/// texture → a JPEG at most `target_w` wide. Returns the bytes and size.
+impl Readback {
+    /// Copy `rect` (`[x, y, w, h]`) of a composite-format texture at the end of
+    /// `encoder`, submit it and start the map.
+    fn start(gpu: &GpuContext, mut encoder: wgpu::CommandEncoder, texture: &wgpu::Texture, rect: [u32; 4]) -> Self {
+        let [x, y, w, h] = rect;
+        let bytes_per_row = (w * 8).div_ceil(256) * 256;
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probe thumbnail readback"),
+            size: (bytes_per_row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        let map = MapFlag::default();
+        map.request(&buffer);
+        Self { buffer, map, bytes_per_row, w, h, started: Instant::now() }
+    }
+
+    fn poll(&self) -> Mapped {
+        self.map.poll()
+    }
+
+    /// The mapped pixels → a JPEG at most `target_w` wide, with its size. Call once mapped.
+    fn jpeg(&self, target_w: u32) -> Option<(Vec<u8>, u32, u32)> {
+        let jpeg = {
+            let data = self.buffer.slice(..).get_mapped_range().ok()?;
+            crate::telemetry::encode_jpeg_thumbnail(&data, self.w, self.h, self.bytes_per_row, target_w).ok()
+        };
+        self.buffer.unmap();
+        jpeg
+    }
+}
+
+/// Readback of `rect` (`[x, y, w, h]`) of a composite-format texture → a JPEG
+/// at most `target_w` wide, with its size. Blocks, at most [`WAIT_TIMEOUT`]
+/// (`effect.snapshot`: an operator's one-off, not a per-frame path).
 pub(crate) fn read_jpeg(
     gpu: &GpuContext,
     texture: &wgpu::Texture,
     rect: [u32; 4],
     target_w: u32,
 ) -> Option<(Vec<u8>, u32, u32)> {
-    let [x, y, w, h] = rect;
-    let bytes_per_row = ((w * 8 + 255) / 256) * 256;
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("probe thumbnail readback"),
-        size: (bytes_per_row * h) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut enc = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("probe thumbnail encoder"),
-        });
-    enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d { x, y, z: 0 },
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row),
-                rows_per_image: Some(h),
-            },
-        },
-        wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-    );
-    gpu.queue.submit(std::iter::once(enc.finish()));
-    let (tx, rx) = crossbeam_channel::bounded(1);
-    buffer.slice(..).map_async(wgpu::MapMode::Read, move |res| {
-        let _ = tx.send(res.is_ok());
-    });
-    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-    if !rx.try_recv().unwrap_or(false) {
+    let encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("probe thumbnail encoder") });
+    let rb = Readback::start(gpu, encoder, texture, rect);
+    if !wait_bounded(&gpu.device) {
         return None;
     }
-    let jpeg = {
-        let data = buffer.slice(..).get_mapped_range().expect("buffer is mapped");
-        crate::telemetry::encode_jpeg_thumbnail(&data, w, h, bytes_per_row, target_w).ok()
-    };
-    buffer.unmap();
-    jpeg
+    let _ = gpu.device.poll(wgpu::PollType::Poll);
+    if rb.poll() != Mapped::Ready {
+        return None;
+    }
+    rb.jpeg(target_w)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -944,9 +1570,9 @@ mod tests {
     #[test]
     fn thresholds_validate_and_clamp() {
         let t = ProbeThresholds::new();
-        assert_eq!(t.a_ms(), 3.0);
-        assert_eq!(t.b_ms(), 8.0);
-        assert_eq!(t.limit_ms(), 33.3);
+        assert_eq!(t.a_ms(), DEFAULT_A_MS);
+        assert_eq!(t.b_ms(), DEFAULT_B_MS);
+        assert!((t.limit_ms() - 33.33).abs() < 0.01);
         assert!(t.set(4.0, 10.0, 20.0).is_ok());
         assert_eq!(t.a_ms(), 4.0);
         assert!(t.set(10.0, 4.0, 20.0).is_err()); // A must be < B
@@ -956,6 +1582,49 @@ mod tests {
         // Failed sets leave the previous values intact.
         assert_eq!(t.a_ms(), 4.0);
         assert_eq!(t.b_ms(), 10.0);
+    }
+
+    /// Red = two output frames: the automatic limit follows the display's refresh,
+    /// an operator's limit stays put, and the Debug panel echoing the automatic
+    /// limit back doesn't pin it.
+    #[test]
+    fn the_refuse_limit_tracks_the_frame_budget_until_the_operator_sets_one() {
+        let t = ProbeThresholds::new();
+        assert!(t.snapshot().limit_auto);
+        t.set_frame_budget_ms(1000.0 / 120.0);
+        assert!((t.limit_ms() - 16.67).abs() < 0.01);
+        let shown = t.limit_ms();
+        t.set(1.5, 3.0, shown).unwrap();
+        assert!(t.snapshot().limit_auto, "echoing the shown limit keeps it automatic");
+        t.set(1.5, 3.0, 25.0).unwrap();
+        t.set_frame_budget_ms(1000.0 / 60.0);
+        assert_eq!(t.limit_ms(), 25.0);
+        assert!(!t.snapshot().limit_auto);
+        // A sidecar round trip keeps the mode.
+        let back = ProbeThresholds::new();
+        back.restore(&t.snapshot());
+        assert_eq!(back.limit_ms(), 25.0);
+        let auto = ProbeThresholds::new();
+        back.restore(&auto.snapshot());
+        assert!(back.snapshot().limit_auto);
+    }
+
+    /// shaders.md E1: a mode dial is probed at its default, a continuous one at its max.
+    #[test]
+    fn mode_dials_pin_at_their_default_continuous_dials_at_max() {
+        let meta = |ui: Option<serde_json::Value>| crate::effects::ScalarMeta {
+            min: Some(0.0),
+            max: Some(12.0),
+            step: Some(1.0),
+            unit: None,
+            widget: None,
+            ui,
+            integrate: None,
+        };
+        let mode = meta(Some(serde_json::json!({ "options": ["A", "B", "Trip"], "section": "Warp" })));
+        assert_eq!(pinned_dial(&mode, 5.0), Some(5.0));
+        assert_eq!(pinned_dial(&meta(Some(serde_json::json!({ "section": "Warp" }))), 5.0), Some(12.0));
+        assert_eq!(pinned_dial(&meta(None), 5.0), Some(12.0));
     }
 
     #[test]
@@ -1020,7 +1689,8 @@ mod tests {
     #[test]
     fn p95_of_samples() {
         let v: Vec<f32> = (1..=100).map(|i| i as f32).collect();
-        assert_eq!(p95(&v), 96.0);
-        assert_eq!(p95(&[]), 0.0);
+        assert_eq!(quantile(&v, 0.95), 96.0);
+        assert_eq!(quantile(&v, 0.5), 51.0);
+        assert_eq!(quantile(&[], 0.95), 0.0);
     }
 }
