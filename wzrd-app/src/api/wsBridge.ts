@@ -115,7 +115,6 @@ const SHELL_COMMANDS = new Set([
   'decks_write',
   'deck_place',
   'deck_slots',
-  'library_incoming',
   'relink_missing',
   'output_state',
   'output_displays',

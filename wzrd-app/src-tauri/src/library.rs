@@ -391,23 +391,6 @@ pub fn file_row(path: &str) -> Result<Option<(String, String)>, String> {
     }
 }
 
-/// The newest playable renders made for `project` (D1's incoming strip).
-pub fn recent_for_project(project: &str, limit: u32) -> Result<Vec<Value>, String> {
-    let Some(conn) = open_db()? else { return Ok(Vec::new()) };
-    // 'hap': a database the hub hasn't migrated yet (schema v4 renamed the variant).
-    let sql = format!(
-        "{ITEM_SELECT} WHERE r.project = ?1 AND f.variant IN ('playable', 'hap') AND f.missing = 0
-         ORDER BY f.mtime DESC LIMIT ?2"
-    );
-    let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-    let rows: Vec<Value> = stmt
-        .query_map(rusqlite::params![project, limit], item_from_row)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .collect();
-    Ok(rows)
-}
-
 // ---------------------------------------------------------------------------
 // File access scope (asset protocol + devport `/file`)
 // ---------------------------------------------------------------------------

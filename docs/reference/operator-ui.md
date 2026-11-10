@@ -360,8 +360,7 @@ another show's folder plays without a copy. One deck is shown at a time;
   record footer; a paid one shows the estimate and needs a second click) and files
   the jobs into this deck and row through `add_to_deck`'s job ids. The selected
   tiles + last clicked tile (`useDecks.cursor`) are mirrored to the hub for agents
-  ("this one"). There is no INCOMING strip any more (renders belong in Studio; the
-  shell's `library_incoming` command is unused). Drag a
+  ("this one"). There is no INCOMING strip any more (renders belong in Studio). Drag a
   slot to another row / slot to re-file (all deck drags — slot,
   deck tab — are pointer drags, `ui/media/pathDrag.ts`). **Onto a tile** (`ClipGrid.tsx::useTileDrop`):
   its middle half swaps the two (`tradeSlots`; a multi-selection inserts instead), its left /
@@ -472,8 +471,7 @@ another show's folder plays without a copy. One deck is shown at a time;
   App-level). An engine restart or show switch resets the clocks without
   a signal (it blanks the live scene, which isn't "left the wall").
 - Commands: `decks_read`, `decks_write`, `deck_slots {paths}` (id + fp for
-  new slots), `library_items {paths}` (thumbs/labels for slots),
-  `library_incoming {project, limit}` (unused since the strip went); all have devport twins.
+  new slots), `library_items {paths}` (thumbs/labels for slots); all have devport twins.
   `wzrd-app/scripts/fixture_projects.py` writes a "Main" deck directly.
 
 ## Studio + the hub (studio plan A1/A2, 2026-10-15)

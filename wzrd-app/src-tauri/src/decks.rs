@@ -291,12 +291,6 @@ fn slots_for<'a>(paths: impl Iterator<Item = &'a str>) -> Value {
     Value::Array(paths.map(|p| slot_for(Path::new(p))).collect())
 }
 
-/// D1's incoming strip: the newest playable renders made for `project`.
-#[tauri::command]
-pub async fn library_incoming(project: String, limit: Option<u32>) -> Result<Value, String> {
-    blocking(move || library::recent_for_project(&project, limit.unwrap_or(24)).map(Value::Array)).await
-}
-
 /// Devport twins (browser bridge).
 pub fn devport_dispatch(cmd: &str, a: &Value, state: &AppState) -> Option<Result<Value, String>> {
     let dir = || state.session().scene_dir();
@@ -311,11 +305,6 @@ pub fn devport_dispatch(cmd: &str, a: &Value, state: &AppState) -> Option<Result
             a["replaceSuffix"].as_str(),
         ),
         "deck_slots" => Ok(slots_for(a["paths"].as_array().into_iter().flatten().filter_map(Value::as_str))),
-        "library_incoming" => library::recent_for_project(
-            a["project"].as_str().unwrap_or_default(),
-            a.get("limit").and_then(Value::as_u64).unwrap_or(24) as u32,
-        )
-        .map(Value::Array),
         _ => return None,
     })
 }

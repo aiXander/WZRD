@@ -459,7 +459,6 @@ pub fn run() {
             decks::decks_write,
             decks::deck_place,
             decks::deck_slots,
-            decks::library_incoming,
         ])
         .on_window_event(|window, event| {
             // The engine window has its own handler (engine.rs); closing the
