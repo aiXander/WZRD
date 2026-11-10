@@ -250,12 +250,6 @@ impl AudioFeatures {
         (stamp != 0).then(|| self.now_ms().saturating_sub(stamp))
     }
 
-    /// `/audio/meta`-reported sample rate. `0` until the audio server sends
-    /// one. Diagnostic-only; not used in render math.
-    pub fn sample_rate(&self) -> u32 {
-        self.sample_rate.load(Ordering::Relaxed)
-    }
-
     fn now_ms(&self) -> u64 {
         self.start.elapsed().as_millis() as u64
     }
