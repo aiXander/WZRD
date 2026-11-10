@@ -24,9 +24,9 @@
 //! needs. Only a show that plays its own folder (a `.local` marker, the test
 //! scenes) keeps its effects in the snapshot. A snapshot from before that
 //! carries `effects/` still restores; its effect files are written back only
-//! into such a show. A restore never deletes: looks and effects made since the
-//! snapshot stay. It first keeps what it replaces in
-//! `.wzrd/autosave.before-restore.json` (by hand: nothing reads that back).
+//! into such a show. A restore never deletes: files made since the snapshot
+//! stay (an old snapshot that names `looks/` files still writes them back).
+//! It first keeps what it replaces in `.wzrd/autosave.before-restore.json` (by hand: nothing reads that back).
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -98,11 +98,6 @@ fn collect(scene_path: &Path, live: Option<String>) -> Result<Snapshot, String> 
     let mut files = BTreeMap::new();
     for f in ROOT_FILES {
         add_file(&mut files, dir, (*f).to_string());
-    }
-    for look in names(&dir.join("looks")) {
-        if look.ends_with(".json") {
-            add_file(&mut files, dir, format!("looks/{look}"));
-        }
     }
     if effects_home::plays_own(scene_path) {
         for fx in names(&dir.join(EFFECTS)) {
@@ -315,7 +310,6 @@ mod tests {
         put(&dir, "scene.json", r#"{"v":"file"}"#);
         put(&dir, DRAFT, r#"{"v":"design"}"#);
         put(&dir, "session.json", r#"{"v":1}"#);
-        put(&dir, "looks/drop.json", r#"{"v":1}"#);
         put(&dir, "effects/glow/shader.wgsl", "// v1");
         put(&dir, "effects/glow/descriptor.json", r#"{"v":1}"#);
         put(&dir, "packs/p/identity.json", r#"{"v":1}"#);
@@ -336,7 +330,7 @@ mod tests {
         put(&dir, DRAFT, r#"{"v":"later"}"#);
         put(&dir, "session.json", r#"{"v":2}"#);
         put(&dir, "effects/glow/shader.wgsl", "// v2");
-        put(&dir, "looks/new.json", r#"{"v":1}"#);
+        put(&dir, "packs/new/identity.json", r#"{"v":1}"#);
 
         apply(&read_snapshot(&dir.join(SNAPSHOT)).unwrap(), &scene).unwrap();
 
@@ -345,7 +339,7 @@ mod tests {
         assert_eq!(get(&dir, "session.json"), r#"{"v":1}"#);
         assert_eq!(get(&dir, "effects/glow/shader.wgsl"), "// v2", "not in the snapshot, so untouched");
         assert_eq!(get(&dir, "packs/p/identity.json"), r#"{"v":1}"#);
-        assert!(dir.join("looks/new.json").is_file(), "a restore never deletes");
+        assert!(dir.join("packs/new/identity.json").is_file(), "a restore never deletes");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

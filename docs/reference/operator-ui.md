@@ -211,7 +211,7 @@ crash (render-engine.md §2.14).
   `actions.ts::saveProjectAs` settles scene commits + `session.save`, then
   `fork.rs::project_save_as` copies the show into a **sibling folder**:
   every root `*.json` (scene files, session, alignment, decks, ui_layout,
-  project), `packs/`, `looks/` and the design draft
+  project), `packs/` and the design draft
   `.wzrd/design.scene.json`; `effects/` only for a show that plays its own
   (`effects_home::plays_own`, a `.local` marker: the test scenes), since every
   other show plays `~/WZRD/effects`; media (`generated/`, …) are **not** copied —
@@ -248,12 +248,11 @@ crash (render-engine.md §2.14).
   crash-looping show can't reach the menu: then copy from the file by hand.
 - **Relink missing (studio D3)** — project menu button (shows the missing
   count) or click a ⚠ deck slot. `relink.rs::relink_missing {scene}` looks
-  at every deck slot, every `"clip"` in the design scene the UI passes and
-  in `looks/*.json`; per missing file: same render id (same extension) in
+  at every deck slot, every `"clip"` in the design scene the UI passes; per missing file: same render id (same extension) in
   `library.db` → same fingerprint → a walk of the library roots + the
   projects root (stat everything, fingerprint only size matches) → for a
   file the library never saw (no id/fp), its file name. It rewrites
-  `decks.json` (under the decks write lock) and the looks itself; the
+  `decks.json` (under the decks write lock) itself; the
   scene map comes back to the UI and goes through `sceneCommit` (the one
   scene-write path), so LIVE picks it up on the next TAKE. The folders the
   files turned up in are then listed through the hub (indexing them), so
@@ -969,7 +968,7 @@ warns when a lock-in would ignore tweaks not run yet.
   The check parses and canonicalises both scenes, so only `DeckPanel::useDraftDiffers`
   runs it (TAKE and the stage), memoised per leg: a fader drag re-keys one leg. Same rule for
   the row headers' tags (`Show.tsx::rowTags`): computed per layer structure, not per render.
-- **Looks are gone** (saved scenes, their strip, GO, the looks-walking auto-pilot, the shell's `looks_*` commands). Old shows' `looks/` folders stay on disk unread; autosave, fork and relink still carry them so a show stays whole. Row auto-pilot replaced theirs ("Clip decks").
+- **Looks are gone** (saved scenes, their strip, GO, the looks-walking auto-pilot, the shell's `looks_*` commands). Old shows' `looks/` folders stay on disk, untouched: since 2026-11-10 autosave, fork (Save as…) and relink no longer carry them (an old autosave snapshot that names them still writes them back). Row auto-pilot replaced theirs ("Clip decks").
 - **Shared mask assets** (`state/masks.ts`): each region's mask is loaded
   once → tinted overlay, 256-px pick map, silhouette thumbnail (the region
   glyphs in every list) + the pack's `surface.png` for the map's photo mode.

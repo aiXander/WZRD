@@ -2,8 +2,8 @@
 //! the show at their new place. On demand only — never a background scan.
 //!
 //! What it looks at: every slot in `decks.json`, every `"clip"` in the
-//! design scene the UI passes in (the scene on screen, not a stale file)
-//! and in `looks/*.json`. A path that isn't on disk is "missing"; its
+//! design scene the UI passes in (the scene on screen, not a stale file).
+//! A path that isn't on disk is "missing"; its
 //! render id + fingerprint come from the slot, else from the library's
 //! `files` row for the old path (the hub keeps rows of files that vanished).
 //!
@@ -30,7 +30,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 
-use crate::files::{map_clips, read_json, write_json_atomic};
+use crate::files::map_clips;
 use crate::{blocking, decks, library, projects, AppState};
 
 /// Directories the walk never enters (besides dot-folders).
@@ -57,16 +57,6 @@ fn ext(p: &str) -> String {
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase()
-}
-
-fn look_files(scene_dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(scene_dir.join("looks"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
-        .collect()
 }
 
 /// Walk `root` for files whose size is wanted; fingerprint those and match.
@@ -143,12 +133,8 @@ pub fn run(scene_dir: &Path, roots: &[PathBuf], scene: Option<&str>) -> Result<V
     if let Some(v) = scene_v.as_mut() {
         collect(v);
     }
-    let looks: Vec<(PathBuf, Value)> = look_files(scene_dir).into_iter().filter_map(|p| read_json(&p).map(|v| (p, v))).collect();
-    for (_, v) in &looks {
-        collect(&mut v.clone());
-    }
     if want.is_empty() {
-        return Ok(json!({ "missing": 0, "found": 0, "not_found": [], "scene": {}, "decks": 0, "looks": 0 }));
+        return Ok(json!({ "missing": 0, "found": 0, "not_found": [], "scene": {}, "decks": 0 }));
     }
 
     // 2. Library lookups (render id, then fingerprint).
@@ -212,7 +198,7 @@ pub fn run(scene_dir: &Path, roots: &[PathBuf], scene: Option<&str>) -> Result<V
         }
     }
 
-    // 4. Rewrite decks + looks; hand the scene map back.
+    // 4. Rewrite decks; hand the scene map back.
     let mut deck_slots = 0;
     for deck in doc["decks"].as_array_mut().into_iter().flatten() {
         for slot in deck.get_mut("rows").and_then(Value::as_object_mut).into_iter().flat_map(|r| r.values_mut()).filter_map(Value::as_array_mut).flatten() {
@@ -228,13 +214,6 @@ pub fn run(scene_dir: &Path, roots: &[PathBuf], scene: Option<&str>) -> Result<V
         decks::write_in(scene_dir, &doc, None)?;
     }
     let remap = |c: &str| found.get(resolve(scene_dir, c).to_string_lossy().as_ref()).cloned();
-    let mut look_n = 0;
-    for (path, mut v) in looks {
-        if map_clips(&mut v, &mut |c| remap(c)) > 0 {
-            write_json_atomic(&path, &v)?;
-            look_n += 1;
-        }
-    }
     let mut scene_map = serde_json::Map::new();
     if let Some(v) = scene_v.as_mut() {
         map_clips(v, &mut |c| {
@@ -254,11 +233,10 @@ pub fn run(scene_dir: &Path, roots: &[PathBuf], scene: Option<&str>) -> Result<V
     dirs.sort();
     dirs.dedup();
     log::info!(
-        "relink: {} missing, {} found ({} deck slots, {} looks, {} scene clips) in {} ms",
+        "relink: {} missing, {} found ({} deck slots, {} scene clips) in {} ms",
         want.len(),
         found.len(),
         deck_slots,
-        look_n,
         scene_map.len(),
         t0.elapsed().as_millis()
     );
@@ -268,7 +246,6 @@ pub fn run(scene_dir: &Path, roots: &[PathBuf], scene: Option<&str>) -> Result<V
         "not_found": not_found,
         "scene": scene_map,
         "decks": deck_slots,
-        "looks": look_n,
         "dirs": dirs,
         "ms": t0.elapsed().as_millis() as u64,
     }))
@@ -310,7 +287,7 @@ mod tests {
         let show = root.join("show");
         let clips = root.join("lib/clips");
         std::fs::create_dir_all(&clips).unwrap();
-        std::fs::create_dir_all(show.join("looks")).unwrap();
+        std::fs::create_dir_all(&show).unwrap();
         std::fs::write(clips.join("a.mov"), b"aaaa-clip").unwrap();
         std::fs::write(clips.join("b.mov"), b"bb-clip").unwrap();
         let a = clips.join("a.mov").to_string_lossy().into_owned();
@@ -320,13 +297,11 @@ mod tests {
             "_unassigned": [{"path": a, "id": null, "fp": fa}, null]}}]});
         std::fs::write(show.join("decks.json"), doc.to_string()).unwrap();
         let fb = decks::fingerprint(&clips.join("b.mov")).unwrap();
-        // b is known only by fingerprint through a look (no library row in
-        // this test) — so put it in a deck slot of a second deck too.
+        // b is known only by fingerprint (no library row in this test), so
+        // it sits in a deck slot of a second deck.
         let mut doc2 = doc.clone();
         doc2["decks"].as_array_mut().unwrap().push(json!({"name": "B", "rows": {"_unassigned": [{"path": b, "id": null, "fp": fb}]}}));
         std::fs::write(show.join("decks.json"), doc2.to_string()).unwrap();
-        let look = json!({"bindings": [{"params": {"image": {"clip": a}}}]});
-        std::fs::write(show.join("looks/l.json"), look.to_string()).unwrap();
         std::fs::write(clips.join("c.mov"), b"c-clip, never indexed").unwrap();
         let c = clips.join("c.mov").to_string_lossy().into_owned();
         let scene = json!({"layers": [{"params": {"image": {"clip": b}}}, {"params": {"image": {"clip": "gone/x.mov"}}},
@@ -341,12 +316,9 @@ mod tests {
         assert_eq!(r["missing"], json!(4));
         assert_eq!(r["scene"][&c], json!(root.join("lib/moved/c.mov").to_string_lossy()), "by name");
         assert_eq!(r["decks"], json!(2));
-        assert_eq!(r["looks"], json!(1));
         assert_eq!(r["scene"][&b], json!(nb));
         let d: Value = serde_json::from_str(&std::fs::read_to_string(show.join("decks.json")).unwrap()).unwrap();
         assert_eq!(d["decks"][0]["rows"]["_unassigned"][0]["path"], json!(na));
-        let l: Value = serde_json::from_str(&std::fs::read_to_string(show.join("looks/l.json")).unwrap()).unwrap();
-        assert_eq!(l["bindings"][0]["params"]["image"]["clip"], json!(na));
         // Nothing left to do on a second run (the unknown scene clip stays reported).
         let r2 = run(&show, &[root.join("lib")], Some(&scene.to_string().replace(&b, &nb).replace(&c, "/nowhere/c2.mov"))).unwrap();
         assert_eq!(r2["missing"], json!(2)); // gone/x.mov + c2.mov: no file by that name anywhere

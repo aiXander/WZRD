@@ -248,7 +248,7 @@ function RelinkButton() {
         await relinkMissing();
         setBusy(false);
       }}
-      title="Find clips whose file moved (same render id, same fingerprint, then a walk of the library roots) and fix the decks, looks and scene"
+      title="Find clips whose file moved (same render id, same fingerprint, then a walk of the library roots) and fix the decks and scene"
     >
       {busy ? 'Searching…' : `Relink missing${n ? ` (${n})` : ''}`}
     </Btn>
@@ -294,7 +294,7 @@ function SaveAs({ busy, setBusy, onDone }: { busy: boolean; setBusy: (b: boolean
   return (
     <div className="flex items-center gap-2 mt-2 pt-2 border-t border-line">
       {name == null ? (
-        <Btn size="sm" disabled={busy} onClick={() => setName(`${project.dir.split('/').pop()}-copy`)} title="Fork this show (scene, effects, decks, looks, session, alignment, pack — clips stay referenced) and open the copy. Everything else saves itself.">
+        <Btn size="sm" disabled={busy} onClick={() => setName(`${project.dir.split('/').pop()}-copy`)} title="Fork this show (scene, effects, decks, session, alignment, pack — clips stay referenced) and open the copy. Everything else saves itself.">
           Save as…
         </Btn>
       ) : (
@@ -322,7 +322,7 @@ function SaveAs({ busy, setBusy, onDone }: { busy: boolean; setBusy: (b: boolean
 }
 
 const SNAPSHOT_HELP =
-  'A snapshot of this show every 2 minutes while it changes: the scene on the wall, the design scene, session, alignment, decks, looks and effects. Restoring rolls back to it and restarts the engine; media and anything newer that it doesn’t name stay as they are.';
+  'A snapshot of this show every 2 minutes while it changes: the scene on the wall, the design scene, session, alignment, decks and effects. Restoring rolls back to it and restarts the engine; media and anything newer that it doesn’t name stay as they are.';
 
 /** Rolling back replaces the show, so it takes two clicks: arm, then confirm. */
 function RestoreButton({ label, onDone }: { label: string; onDone?: () => void }) {
@@ -401,7 +401,7 @@ export function EngineDownBanner() {
       <Dot tone="bad" />
       <span className="font-semibold">Engine stopped</span>
       <span className="text-fg2 truncate flex-1" title={engineError ?? undefined}>
-        {engineError ?? 'The render thread exited.'} — scene, looks, session and alignment on disk are intact.
+        {engineError ?? 'The render thread exited.'} — scene, session and alignment on disk are intact.
       </span>
       <BannerRestore project={project.scene_path} />
       <Btn

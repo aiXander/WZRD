@@ -12,12 +12,11 @@ export default defineConfig({
     // The conditioning-map catalog is compiled in from the repo's library/
     // (state/conditioningMaps.ts), outside this package root.
     fs: { allow: ['.', '../library/conditioning_maps.json'] },
-    // The engine rewrites scene/session/alignment sidecars, relink and autosave
-    // still carry old shows' looks/, the MCP drops clips into generated/ — none of that is source;
+    // The engine rewrites scene/session/alignment sidecars, the MCP drops clips
+    // into generated/ — none of that is source;
     // don't full-reload on it.
     watch: {
       ignored: [
-        '**/looks/**',
         '**/.wzrd/**',
         '**/*.scene.json',
         '**/session.json',

@@ -1594,13 +1594,12 @@ type RelinkReply = {
   /** Old `image.clip` string → new absolute path, for the design scene. */
   scene: Record<string, string>;
   decks: number;
-  looks: number;
   /** Folders the files were found in (indexed by the hub afterwards). */
   dirs: string[];
 };
 
 /** Find moved clips (render id → fingerprint → a size walk of the roots;
- *  `relink.rs`), rewrite decks + looks in the shell, and the design scene
+ *  `relink.rs`), rewrite decks in the shell, and the design scene
  *  here through sceneCommit. The wall's LIVE leg picks the new paths up
  *  on the next TAKE. */
 export async function relinkMissing(): Promise<void> {

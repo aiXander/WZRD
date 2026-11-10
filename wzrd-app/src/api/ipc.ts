@@ -616,7 +616,7 @@ export const engineRestart = () => invoke<ProjectInfo>('engine_restart');
 /** Move a closed show's folder to the Trash. */
 export const projectDelete = (scenePath: string) => invoke<void>('project_delete', { scenePath });
 /** Fork the open show into a sibling folder `name` and open the fork
- *  (studio D2): scene, effects, decks, looks, session, alignment, pack;
+ *  (studio D2): scene, effects, decks, session, alignment, pack;
  *  clips stay referenced. */
 export const projectSaveAs = (name: string) => invoke<ProjectInfo>('project_save_as', { name });
 

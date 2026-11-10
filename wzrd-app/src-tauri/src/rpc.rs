@@ -538,5 +538,4 @@ pub fn read_mask_png_in(state: &AppState, mask_path: String) -> Result<String, S
 }
 
 // Looks (saved scenes in `<scene_dir>/looks/`) were removed with the one Show room
-// (2026-11): their files stay on disk, nothing reads them. Autosave and relink still
-// carry them along so an old show stays whole.
+// (2026-11): their files stay on disk, untouched; nothing reads, copies or relinks them.

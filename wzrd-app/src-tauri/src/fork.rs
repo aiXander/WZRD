@@ -4,14 +4,14 @@
 //!
 //! What a fork carries: every JSON file at the show's root (scene files,
 //! `session.json`, `alignment.json`, `decks.json`, `ui_layout.json`,
-//! `project.json`), `packs/`, `looks/` and the engine's design draft
+//! `project.json`), `packs/` and the engine's design draft
 //! (`.wzrd/design.scene.json`). `effects/` only when the show plays its own
 //! folder (a `.local` marker): every other show plays the shared
 //! `~/WZRD/effects`, which already holds what that folder could seed. What it
 //! doesn't: media (`generated/`, `surfaces/`, …) — clips stay where they are
 //! and are **referenced**: a
 //! relative `"clip"` value anywhere in the copied JSON (C5 layers in the
-//! scene, looks and the draft) is rewritten to the absolute path in the
+//! scene and the draft) is rewritten to the absolute path in the
 //! original show, so both shows play the same files. `decks.json` slots are
 //! absolute already (L6).
 //!
@@ -29,7 +29,7 @@ use crate::files::{map_clips, DESIGN_DRAFT as DRAFT};
 use crate::{effects_home, projects, AppState};
 
 /// Folders copied whole (relative `clip`s inside their JSON rewritten).
-const DIRS: &[&str] = &["packs", "looks"];
+const DIRS: &[&str] = &["packs"];
 /// Copied too, when the show plays it (`effects_home::plays_own`).
 const EFFECTS: &str = "effects";
 
@@ -166,7 +166,6 @@ mod tests {
         let src = root.join("show");
         std::fs::create_dir_all(src.join("generated")).unwrap();
         std::fs::create_dir_all(src.join("effects/glow")).unwrap();
-        std::fs::create_dir_all(src.join("looks")).unwrap();
         std::fs::create_dir_all(src.join(".wzrd")).unwrap();
         std::fs::write(src.join("generated/a.mov"), b"clip").unwrap();
         std::fs::write(src.join("effects/glow/shader.wgsl"), b"// fx").unwrap();
@@ -174,8 +173,8 @@ mod tests {
             {"id": "c", "params": {"image": {"clip": "generated/a.mov"}}},
             {"id": "d", "params": {"image": {"clip": "/abs/b.mov"}}}]});
         std::fs::write(src.join("show.scene.json"), scene.to_string()).unwrap();
-        // A look saved before the rename keeps the old key.
-        std::fs::write(src.join("looks/drop.json"), json!({"bindings": scene["layers"]}).to_string()).unwrap();
+        // A scene file saved before the bindings → layers rename keeps the old key.
+        std::fs::write(src.join("old.scene.json"), json!({"bindings": scene["layers"]}).to_string()).unwrap();
         std::fs::write(src.join("decks.json"), r#"{"schema":1}"#).unwrap();
         std::fs::write(src.join(".wzrd/design.scene.json"), scene.to_string()).unwrap();
         std::fs::write(src.join(".wzrd/scene_agent_latest.json"), "{}").unwrap();
@@ -183,7 +182,7 @@ mod tests {
         let dest = root.join("fork");
         fork(&src, &dest, false).unwrap();
         let abs = src.join("generated/a.mov").to_string_lossy().into_owned();
-        for (f, key) in [("show.scene.json", "layers"), ("looks/drop.json", "bindings"), (".wzrd/design.scene.json", "layers")] {
+        for (f, key) in [("show.scene.json", "layers"), ("old.scene.json", "bindings"), (".wzrd/design.scene.json", "layers")] {
             let v: Value = serde_json::from_str(&std::fs::read_to_string(dest.join(f)).unwrap()).unwrap();
             assert_eq!(v[key][0]["params"]["image"]["clip"], json!(abs), "{f}");
             assert_eq!(v[key][1]["params"]["image"]["clip"], json!("/abs/b.mov"), "{f}");
