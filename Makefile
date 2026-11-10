@@ -1,6 +1,7 @@
 # Shortcuts for long commands. `make help` lists them.
 
 GIG ?= chateau-2026-11
+# Same value as crowd_conductor/sync.py PRODUCTION_WEB_URL and crowd/web/scripts/deployment.mjs — keep in step.
 CROWD_WEB_URL ?= https://wzrd-crowd.vercel.app
 CROWD_TOKEN = $$(grep '^CROWD_CONDUCTOR_TOKEN=' ../web/.env.local | cut -d= -f2- | tr -d '"')
 
