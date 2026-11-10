@@ -2999,12 +2999,14 @@ fn surface_reads_match_their_sources() {
     assert!((near_edge - lin(220)).abs() < 0.04 * lin(220), "blur took in the sky: {near_edge} vs {}", lin(220));
 
     // `surface_albedo` = the wall model's `wall_albedo` of the lit crop: reflectance
-    // over the wall's luminance under the regions (contrast 1, cap 2.5).
+    // over the wall's luminance under the regions (contrast and cap from the wall dials).
     let wall_luma = gpu.surface.flags().bundle.wall_luma;
     assert!((wall_luma - (lin(150) + lin(220)) / 2.0).abs() < 0.03, "wall luma {wall_luma}");
+    let d = gpu.wall_dials(); // levels = [black, albedo_max, contrast, gamma]
     let (_, b) = build(&mut gpu, 1, 0);
     for (x, v) in [(8, 150u8), (24, 220)] {
-        let want = (lin(v) / wall_luma).clamp(0.0, 2.5);
+        let r = lin(v) / wall_luma; // a grey: its luminance is r itself
+        let want = (r * r.powf(d.levels[2] - 1.0)).clamp(0.0, d.levels[1]);
         assert!((px(&b, x, 16)[0] - want).abs() < 0.01 * want.max(1.0), "albedo at {x}: {:?} vs {want}", px(&b, x, 16));
     }
 
