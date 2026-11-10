@@ -1019,7 +1019,7 @@ impl Core {
         Ok(())
     }
 
-    /// `scene.load` / `scene.reload` entry point (render thread). Two-leg:
+    /// `scene.load` entry point (render thread). Two-leg:
     /// route at the design leg, deferring the reply through the probe when
     /// new pipelines are involved. Single-leg: the pre-two-deck live apply.
     ///
@@ -1130,37 +1130,6 @@ impl Core {
             "epoch": self.changes.epoch(),
             "rev": rev,
         })));
-    }
-
-    /// Post-`effect.rename` bookkeeping: rescan (the old name drops out of
-    /// the catalog but stays resolvable, so a scene still naming it keeps
-    /// building until the caller rewrites its layers) + change-ring entry.
-    pub fn after_effect_rename(
-        &mut self,
-        from: &str,
-        to: &str,
-        actor: Actor,
-        reply: crossbeam_channel::Sender<Result<serde_json::Value, String>>,
-    ) {
-        let _ = self.registry.rescan_disk();
-        let rev = self.changes.record(
-            &self.bus,
-            actor.as_str(),
-            "effects",
-            format!("effect {from:?} renamed to {to:?}"),
-        );
-        let _ = reply.send(Ok(serde_json::json!({
-            "ok": true,
-            "from": from,
-            "to": to,
-            "epoch": self.changes.epoch(),
-            "rev": rev,
-        })));
-    }
-
-    /// The effect is in the catalog (built-in, or a project effect on disk).
-    pub fn effect_listed(&self, name: &str) -> bool {
-        self.registry.is_listed(name)
     }
 
     /// `effect.thumbnail` — render one layer of the design leg (the
@@ -1489,10 +1458,6 @@ impl Core {
 
     pub fn scene(&self) -> &SceneFile {
         &self.scene
-    }
-
-    pub fn scene_path(&self) -> &std::path::Path {
-        &self.scene_path
     }
 
     pub fn pack(&self) -> &LoadedPack {

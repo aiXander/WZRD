@@ -976,12 +976,6 @@ impl EffectRegistry {
         })
     }
 
-    /// The effect exists and is listed in the catalog (not a built-in
-    /// shadowed away, not a project effect whose folder left disk).
-    pub fn is_listed(&self, name: &str) -> bool {
-        self.effects.contains_key(name) && !self.gone.contains(name)
-    }
-
     pub fn resolve_named(&self, name: &str) -> Result<EffectDef> {
         self.effects
             .get(name)
@@ -1826,12 +1820,11 @@ mod tests {
         let names = listed(&r);
         assert!(!names.contains(&"glow".to_string()) && names.contains(&"halo".to_string()));
         assert!(r.resolve_named("glow").is_ok(), "a scene still naming it keeps building");
-        assert!(!r.is_listed("glow") && r.is_listed("halo"));
 
         // Undo: the folder comes back and is listed again.
         fs::rename(dir.join("halo"), dir.join("glow")).unwrap();
         r.rescan_disk();
-        assert!(r.is_listed("glow"));
+        assert!(listed(&r).contains(&"glow".to_string()));
         let _ = fs::remove_dir_all(&dir);
     }
 

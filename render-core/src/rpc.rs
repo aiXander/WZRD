@@ -111,13 +111,6 @@ pub enum Command {
         actor: Actor,
         reply: Sender<Result<Value, String>>,
     },
-    /// Reload the scene from `scene_path` (same path the engine was started
-    /// with). Useful when the UI saved to disk and wants an explicit
-    /// reload trigger without waiting on the file watcher debounce.
-    SceneReload {
-        actor: Actor,
-        reply: Sender<Result<Value, String>>,
-    },
     /// Write `wgsl` to the user-effects directory under `name/shader.wgsl`,
     /// optionally write a `descriptor.json`, then re-scan the registry and
     /// re-apply the design scene so the new pipeline is probed — §5.10
@@ -133,15 +126,6 @@ pub enum Command {
     /// Remove a project-local effect directory and invalidate its pipeline.
     EffectRemove {
         name: String,
-        actor: Actor,
-        reply: Sender<Result<Value, String>>,
-    },
-    /// Rename a project-local effect's folder. Scenes still naming `from`
-    /// keep building (the registry keeps the old definition until restart);
-    /// the caller rewrites its layers.
-    EffectRename {
-        from: String,
-        to: String,
         actor: Actor,
         reply: Sender<Result<Value, String>>,
     },
@@ -272,10 +256,8 @@ impl Command {
     pub fn kind(&self) -> &'static str {
         match self {
             Command::SceneLoad { .. } => "scene.load",
-            Command::SceneReload { .. } => "scene.reload",
             Command::EffectUpsert { .. } => "effect.upsert",
             Command::EffectRemove { .. } => "effect.remove",
-            Command::EffectRename { .. } => "effect.rename",
             Command::EffectThumbnail { .. } => "effect.thumbnail",
             Command::IdentitySet { .. } => "identity.setGroups",
             Command::EffectDescribe { .. } => "effect.describe",
@@ -1108,11 +1090,6 @@ pub fn dispatch(
             })
         }
 
-        "scene.reload" => {
-            let actor = *actor;
-            queue(cmd_tx, |reply| Command::SceneReload { actor, reply })
-        }
-
         "effect.upsert" => {
             #[derive(Deserialize)]
             struct Params {
@@ -1152,17 +1129,6 @@ pub fn dispatch(
             let p: Params = params(raw)?;
             let actor = *actor;
             queue(cmd_tx, |reply| Command::EffectRemove { name: p.name, actor, reply })
-        }
-
-        "effect.rename" => {
-            #[derive(Deserialize)]
-            struct Params {
-                from: String,
-                to: String,
-            }
-            let p: Params = params(raw)?;
-            let actor = *actor;
-            queue(cmd_tx, |reply| Command::EffectRename { from: p.from, to: p.to, actor, reply })
         }
 
         "effect.thumbnail" => {
@@ -1205,14 +1171,6 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
             // deferred through a probe session (new pipelines are probed
             // before they may enter design). §5.10: base_rev CAS first.
             core.scene_load_rpc(json, base_rev, actor, reply);
-        }
-        Command::SceneReload { actor, reply } => {
-            match std::fs::read_to_string(core.scene_path()) {
-                Ok(raw) => core.scene_load_rpc(raw, None, actor, reply),
-                Err(e) => {
-                    let _ = reply.send(Err(format!("read scene file: {e}")));
-                }
-            }
         }
         Command::EffectUpsert {
             name,
@@ -1270,14 +1228,6 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
                 Ok(()) => {
                     core.after_effect_remove(&name, actor, reply);
                 }
-                Err(e) => {
-                    let _ = reply.send(Err(format!("{e:#}")));
-                }
-            }
-        }
-        Command::EffectRename { from, to, actor, reply } => {
-            match rename_effect(core, &from, &to) {
-                Ok(()) => core.after_effect_rename(&from, &to, actor, reply),
                 Err(e) => {
                     let _ = reply.send(Err(format!("{e:#}")));
                 }
@@ -1407,27 +1357,6 @@ pub fn check_effect_name(name: &str) -> Result<()> {
     } else {
         Err(anyhow!("invalid effect name {name:?} — use letters, digits, _ or -"))
     }
-}
-
-fn rename_effect(core: &mut Core, from: &str, to: &str) -> Result<()> {
-    check_effect_name(from)?;
-    check_effect_name(to)?;
-    let dir = core
-        .effects_dir()
-        .ok_or_else(|| anyhow!("no effects directory bound — re-run with --effects"))?
-        .to_path_buf();
-    let src = dir.join(from);
-    let dst = dir.join(to);
-    if !src.join("shader.wgsl").is_file() {
-        return Err(anyhow!("no project effect {from:?}"));
-    }
-    // Case-only renames are the same folder on a case-insensitive disk.
-    let same_folder = from.eq_ignore_ascii_case(to);
-    if !same_folder && (dst.exists() || core.effect_listed(to)) {
-        return Err(anyhow!("an effect named {to:?} already exists"));
-    }
-    std::fs::rename(&src, &dst)?;
-    Ok(())
 }
 
 // ---------- WGSL diagnostics ----------
