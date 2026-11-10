@@ -548,6 +548,8 @@ impl AlignmentState {
             "output": [w, h],
             "points_max": MAX_POINTS,
             "test_pattern": self.test_pattern().as_str(),
+            // Always true: `apply_patch` refuses a doc that fails to solve, so
+            // only solved docs are ever held. Kept for external clients.
             "solve_ok": true,
         })
     }

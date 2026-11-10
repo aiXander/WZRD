@@ -256,6 +256,7 @@ export type AlignmentDoc = {
   edge_fade?: number;
   points_max: number;
   test_pattern: 'none' | 'grid' | 'border' | 'corners' | 'white';
+  /** Always true (alignment.rs::to_json: a doc that fails to solve is refused, never held); nothing in the app reads it. */
   solve_ok: boolean;
 };
 
