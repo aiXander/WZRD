@@ -22,7 +22,7 @@ import { JobTile } from './JobTile';
 import { Lightbox } from './Lightbox';
 import { MediaTile } from './MediaTile';
 import { NamePrompt } from './NamePrompt';
-import { softDelete } from './trash';
+import { TRASH_MINUTES, softDelete } from './trash';
 import { baseName, sameDir, toMediaRef, type MediaRef } from './types';
 
 const POLL_MS = 2000;
@@ -146,7 +146,7 @@ export function MediaGallery({
         </Btn>
       )}
       {allowDelete && canWrite && (
-        <Btn size="sm" tone="danger" onClick={() => del(ref)} title="Delete (to the trash — restorable for 30 min)">
+        <Btn size="sm" tone="danger" onClick={() => del(ref)} title={`Delete (to the trash — restorable for ${TRASH_MINUTES} min)`}>
           Delete
         </Btn>
       )}

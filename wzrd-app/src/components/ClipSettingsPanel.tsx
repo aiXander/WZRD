@@ -32,6 +32,7 @@ import { copyPaths } from '../ui/media/copyPath';
 import { Popover } from '../ui/Popover';
 import { Btn, Seg } from '../ui/primitives';
 import { RangeFader } from '../ui/RangeFader';
+import { TRASH_MINUTES } from '../ui/media/trash';
 
 const SPEEDS: [number, string][] = [
   [0.25, '¼×'],
@@ -452,7 +453,7 @@ export function ClipSettingsPanel({
           <Btn
             size="xs"
             tone="danger"
-            title="Delete the file itself (the .mov, optionally its .mp4) to the 30-min trash"
+            title={`Delete the file itself (the .mov, optionally its .mp4) to the ${TRASH_MINUTES}-min trash`}
             onClick={() => {
               onClose();
               onDeleteFromDisk();

@@ -10,7 +10,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { libraryItems } from '../api/hub';
 import { dropSlots, useDecks, type Slot } from '../state/decks';
 import { Modal } from '../ui/media/Modal';
-import { softDelete } from '../ui/media/trash';
+import { TRASH_MINUTES, softDelete } from '../ui/media/trash';
 import { Btn } from '../ui/primitives';
 
 type OnDisk = { path: string; size: number | null };
@@ -126,7 +126,7 @@ export function DeleteFromDiskDialog({ slot, onClose }: { slot: NonNullable<Slot
       height="auto"
       footer={
         <>
-          <div className="text-[10px] text-fg4">Trash, restorable for 30 min (Undo on the toast)</div>
+          <div className="text-[10px] text-fg4">Trash, restorable for {TRASH_MINUTES} min (Undo on the toast)</div>
           <div className="flex-1" />
           <Btn onClick={onClose} title="Esc">
             Cancel

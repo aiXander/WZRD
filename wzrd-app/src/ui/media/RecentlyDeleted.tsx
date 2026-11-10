@@ -12,7 +12,7 @@ import { useStore } from '../../state/store';
 import { short } from '../../state/studio';
 import { Popover } from '../Popover';
 import { Btn } from '../primitives';
-import { trashChanged, useTrash } from './trash';
+import { TRASH_MINUTES, trashChanged, useTrash } from './trash';
 
 const POLL_MS = 5000;
 
@@ -91,7 +91,7 @@ export function RecentlyDeleted({ className = '' }: { className?: string }) {
         ref={btn}
         disabled={!up}
         onClick={() => setOpen((v) => !v)}
-        title={up ? 'Recently deleted — restorable for 30 min' : 'The trash needs the content hub'}
+        title={up ? `Recently deleted — restorable for ${TRASH_MINUTES} min` : 'The trash needs the content hub'}
         className={
           'h-6 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 ' +
           (open ? 'bg-raised text-fg border-line2' : 'bg-panel2 text-fg2 border-line hover:text-fg hover:border-line2') +
@@ -130,7 +130,7 @@ export function RecentlyDeleted({ className = '' }: { className?: string }) {
           ) : !items ? (
             <div className="text-[11px] text-fg3">Loading…</div>
           ) : !n ? (
-            <div className="text-[11px] text-fg3">Nothing deleted in the last 30 min.</div>
+            <div className="text-[11px] text-fg3">Nothing deleted in the last {TRASH_MINUTES} min.</div>
           ) : (
             <div className="flex flex-col gap-1 max-h-[360px] overflow-y-auto -mx-1 px-1">
               {items.map((it) => (

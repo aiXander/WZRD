@@ -9,6 +9,10 @@ import { deleteFiles } from '../../api/hub';
 import { trashRestore } from '../../api/project';
 import { useStore } from '../../state/store';
 
+/** How long the hub keeps a deleted file restorable, for the UI's wording. Mirror of
+ *  `wzrd_mcp/library.py` `TRASH_TTL_S` (1800 s) — keep in step. */
+export const TRASH_MINUTES = 30;
+
 export const useTrash = create<{ version: number }>(() => ({ version: 0 }));
 export const trashChanged = () => useTrash.setState((s) => ({ version: s.version + 1 }));
 
@@ -46,7 +50,7 @@ export async function softDelete(paths: string[], after?: () => void, { siblings
   if (!paths.length) return false;
   try {
     const r = (await deleteFiles(paths, siblings)) as { trashed?: Trashed } | null;
-    undoToast(`Moved ${plural(paths.length)} to the trash — restorable for 30 min`, r?.trashed, after);
+    undoToast(`Moved ${plural(paths.length)} to the trash — restorable for ${TRASH_MINUTES} min`, r?.trashed, after);
     return true;
   } catch (e) {
     useStore.getState().toast(`Delete failed: ${e}`, 'bad');

@@ -38,6 +38,7 @@ import { JobTile } from '../../ui/media/JobTile';
 import { RecentlyDeleted } from '../../ui/media/RecentlyDeleted';
 import { copyPaths } from '../../ui/media/copyPath';
 import { startPathDrag } from '../../ui/media/pathDrag';
+import { TRASH_MINUTES } from '../../ui/media/trash';
 import { sameDir } from '../../ui/media/types';
 import { GRID_ID } from './gridColumns';
 
@@ -90,7 +91,7 @@ export function MediaGrid() {
       </header>
       {deleteArmed > 1 && (
         <div className="px-3 py-1 text-[11px] bg-bad/15 text-bad border-b border-bad/40">
-          Press ⌫ again to move {deleteArmed} files to the trash (restorable for 30 min; labels and settings are kept).
+          Press ⌫ again to move {deleteArmed} files to the trash (restorable for {TRASH_MINUTES} min; labels and settings are kept).
         </div>
       )}
       {listError && <div className="px-3 py-1 text-[11px] text-bad">{listError}</div>}
@@ -494,7 +495,7 @@ function DeleteScored() {
         await deleteScoredHere(armed.range, false);
         setArmed(null);
       }}
-      title="Move the media files to the trash (restorable for 30 min); their records, labels and settings stay"
+      title={`Move the media files to the trash (restorable for ${TRASH_MINUTES} min); their records, labels and settings stay`}
     >
       Delete {armed.count} file{armed.count === 1 ? '' : 's'}?
     </Btn>

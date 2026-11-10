@@ -6,6 +6,7 @@
 
 import { memo, useEffect, useState } from 'react';
 import { mediaUrl } from '../../api/hub';
+import { TRASH_MINUTES } from './trash';
 import { baseName, kindOf, thumbOf, type MediaRef } from './types';
 
 export const MediaTile = memo(function MediaTile({
@@ -91,7 +92,7 @@ export const MediaTile = memo(function MediaTile({
               </TileBtn>
             )}
             {onDelete && (
-              <TileBtn title="Delete (to the trash — restorable for 30 min)" danger onClick={() => onDelete()}>
+              <TileBtn title={`Delete (to the trash — restorable for ${TRASH_MINUTES} min)`} danger onClick={() => onDelete()}>
                 ✕
               </TileBtn>
             )}

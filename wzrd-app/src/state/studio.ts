@@ -29,7 +29,7 @@ import {
   type Root,
   type Selection,
 } from '../api/hub';
-import { softDelete, undoToast } from '../ui/media/trash';
+import { TRASH_MINUTES, softDelete, undoToast } from '../ui/media/trash';
 import { hubUp, showName, useHub } from './hub';
 import { useStore } from './store';
 
@@ -438,7 +438,7 @@ export async function deleteScoredHere(range: ScoreRange, dryRun: boolean) {
     if (!dryRun) {
       const n = r.deleted?.length ?? r.count ?? 0;
       undoToast(
-        `Moved ${n} file${n === 1 ? '' : 's'} scored ${scoreRangeLabel(range)} to the trash — restorable for 30 min`,
+        `Moved ${n} file${n === 1 ? '' : 's'} scored ${scoreRangeLabel(range)} to the trash — restorable for ${TRASH_MINUTES} min`,
         (r as { trashed?: { id: string; path: string }[] }).trashed,
         refreshListing
       );

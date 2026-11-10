@@ -37,7 +37,7 @@ import { KeyPrompt, type PromptKind } from '../components/studio/KeyPrompt';
 import { Lightbox } from '../ui/media/Lightbox';
 import { modalOpen } from '../ui/media/modalState';
 import { isTypingTarget } from '../ui/typingTarget';
-import { softDelete } from '../ui/media/trash';
+import { TRASH_MINUTES, softDelete } from '../ui/media/trash';
 import { toMediaRef } from '../ui/media/types';
 import { Btn, Seg } from '../ui/primitives';
 import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
@@ -267,7 +267,7 @@ function StudioLightbox() {
             useStudio.setState((s) => ({ lightbox: next?.path ?? null, monitor: s.monitor === ref.path ? null : s.monitor }));
             softDelete([ref.path], refreshListing).then(refreshListing);
           }}
-          title="Delete (to the trash — restorable for 30 min)"
+          title={`Delete (to the trash — restorable for ${TRASH_MINUTES} min)`}
         >
           Delete
         </Btn>
