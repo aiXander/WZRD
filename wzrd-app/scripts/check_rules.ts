@@ -119,6 +119,20 @@ pin('sceneJsonFor', ([liveSceneJson, sceneJson, leg]: [string, string, 'live' | 
   [['w', '', 'design'], ''],
 ]);
 
+// effectUsers: what the effect delete guard refuses on (effectLibrary.ts::deleteEffect),
+// a layer's own effect, a chain stage or a master effect, read through parseScene so an
+// old file's `bindings` count too.
+const usersOf = (json: object) => scene.effectUsers(scene.parseScene(JSON.stringify(json)), 'glow');
+pin('effectUsers', usersOf, [
+  [{ layers: [{ id: 'a', effect: 'glow' }, { id: 'b', effect: 'blur' }] }, { layers: ['a'], master: false }],
+  [{ layers: [{ id: 'a', effect: 'blur', stages: [{ id: 's', effect: 'glow' }] }] }, { layers: ['a'], master: false }],
+  [{ layers: [{ id: 'a', effect: 'glow', stages: [{ id: 's', effect: 'glow' }] }] }, { layers: ['a'], master: false }],
+  [{ layers: [{ id: 'a', effect: 'blur' }], post: [{ id: 'p', effect: 'glow' }] }, { layers: [], master: true }],
+  [{ bindings: [{ id: 'old', select: { tag: 'x' }, effect: 'glow' }] }, { layers: ['old'], master: false }],
+  [{ layers: [{ id: 'a', effect: { inline: true, name: 'glow' } }] }, { layers: [], master: false }],
+  [{}, { layers: [], master: false }],
+]);
+
 // isActiveJob: a hub job still at work (rendering or waiting in its lane).
 pin('isActiveJob', (status: string) => jobStatus.isActiveJob({ status }), [
   ['queued', true],

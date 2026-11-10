@@ -14,7 +14,7 @@
 // so it can't break a link, in this show or another, on the wall or not. Agents read
 // `labels` too (`wzrd_mcp/engine_tools.py`), so the operator's name is the one they
 // can use when asking for a change. Delete acts on the folder and refuses while
-// the LIVE leg plays the effect.
+// either leg runs the effect (a layer, a chain stage or a master effect).
 
 import { generatorSlotCount, layerName } from './decks';
 import { useEffect, useState } from 'react';
@@ -32,7 +32,7 @@ import {
   readEffect,
   type LegName,
 } from '../api/ipc';
-import { effectName, findLayerOrStage, isDriver, parseScene, prettify, type Layer } from './scene';
+import { effectName, effectUsers, findLayerOrStage, isDriver, parseScene, prettify, type Layer } from './scene';
 import { useStore, type Catalog, type Store } from './store';
 
 export type EffectGroup = { id: string; name: string; collapsed?: boolean; effects: string[] };
@@ -277,10 +277,19 @@ function layersUsing(json: string, name: string): string[] {
   return (parseScene(json)?.layers ?? []).filter((b: Layer) => b.effect === name).map((b) => b.id);
 }
 
-function liveBlock(name: string): boolean {
-  const live = layersUsing(useStore.getState().liveSceneJson, name);
-  if (!live.length) return false;
-  toast(`${displayName(name)} is playing on LIVE — change it once it's off the wall`, 'warn');
+/** Delete refuses while either leg runs the effect anywhere: a layer's own effect, a
+ *  chain stage or a master effect. The toast says what holds it. */
+function inUse(name: string): boolean {
+  const st = useStore.getState();
+  const live = effectUsers(parseScene(st.liveSceneJson), name);
+  if (live.layers.length || live.master) {
+    toast(`${displayName(name)} is playing on LIVE — change it once it's off the wall`, 'warn');
+    return true;
+  }
+  const draft = effectUsers(parseScene(st.sceneJson), name);
+  const holders = [...draft.layers.map((id) => layerName(id)), ...(draft.master ? ['the master FX'] : [])];
+  if (!holders.length) return false;
+  toast(`${displayName(name)} is on ${holders.join(', ')} — take it off there first`, 'warn');
   return true;
 }
 
@@ -304,12 +313,7 @@ export function renameEffect(id: string, display: string) {
 }
 
 export async function deleteEffect(name: string) {
-  if (liveBlock(name)) return;
-  const used = layersUsing(useStore.getState().sceneJson, name);
-  if (used.length) {
-    toast(`${displayName(name)} lights ${used.map((id) => layerName(id)).join(', ')} — give ${used.length === 1 ? 'that layer' : 'those layers'} another effect first`, 'warn');
-    return;
-  }
+  if (inUse(name)) return;
   let saved: { wgsl: string; descriptor: string | null } | null = null;
   try {
     saved = await readEffect(name);

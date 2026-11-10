@@ -274,6 +274,15 @@ export function findLayerOrStage(scene: Scene | null | undefined, id: string): L
   return scene?.post?.find((p) => p.id === id) ?? null;
 }
 
+/** What runs effect `name` in a scene: the layers whose own effect or one of whose
+ *  chain stages is it (each layer once), and whether a master effect is it. */
+export function effectUsers(scene: Scene | null | undefined, name: string): { layers: string[]; master: boolean } {
+  return {
+    layers: (scene?.layers ?? []).filter((b) => [b, ...(b.stages ?? [])].some((x) => x.effect === name)).map((b) => b.id),
+    master: (scene?.post ?? []).some((p) => p.effect === name),
+  };
+}
+
 /** Every id a scene uses (layers, stages, master effects): one space, so a new id
  *  must be free of all of them. */
 export const sceneIds = (scene: Scene | null | undefined): string[] => [
