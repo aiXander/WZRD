@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from . import wall
 from .dispatcher import MAKER_FAILURE
 from .engine import FEED, EngineDown, EngineError
+from .store import WITHDRAWABLE
 
 if TYPE_CHECKING:
     from .conductor import Conductor
@@ -19,7 +20,6 @@ GIG_STATES = ("before", "open", "paused", "closed")  # twin: GIG_STATES in crowd
 # crowd/web/src/db/schema.ts, which sets it for a gig the web creates.
 GIG_START = "before"
 READER_ID = "feed_crowd"
-_BEFORE_WALL = ("waiting", "making", "ready")
 _MADE = ("ready", "on_wall", "played")  # what the Console's piece library lists
 TURN_LIMITS_S = (5.0, 3600.0)  # an operator's turn length for one piece
 
@@ -123,7 +123,7 @@ class Actions:
         """Before the wall: stops its run, cancels its jobs, tells the person. After: out of the replay list."""
         row = self._idea(idea)
         store = self.c.store
-        if row["state"] in _BEFORE_WALL:
+        if row["state"] in WITHDRAWABLE:
             store.transition(idea, "failed", note="This idea was removed.")
             self.c.dispatcher.stop(idea)
             await self.c.ledger.cancel_jobs(idea)

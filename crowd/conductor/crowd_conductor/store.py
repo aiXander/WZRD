@@ -55,7 +55,8 @@ TRANSITIONS: dict[str, set[str]] = {
     "withdrawn": set(),
     "expired": set(),
 }
-# Before the wall. Twin: the web's NOT_WITHDRAWABLE (crowd/web/src/lib/contract.ts), which is every other state.
+# Before the wall: a phone may withdraw it, and the operator's remove stops its run. Twin: the web's NOT_WITHDRAWABLE
+# (crowd/web/src/lib/contract.ts), which is every other state.
 WITHDRAWABLE = ("waiting", "making", "ready")
 
 
