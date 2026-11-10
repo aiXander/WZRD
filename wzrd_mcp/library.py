@@ -470,6 +470,8 @@ def _item(row: sqlite3.Row) -> dict:
         "size": row["size"], "mtime": row["mtime"], "kind": row["kind"], "codec": row["codec"],
         "w": row["w"], "h": row["h"], "frames": row["frames"], "fps": row["fps"],
         "duration_s": row["duration_s"], "missing": bool(row["missing"]),
+        # mirror of wzrd-app/src-tauri/src/library.rs (the item row's "playable"); the engine
+        # (render-core video.rs) is the source of truth — keep in step
         "playable": row["codec"] in ("hap", "dxv") or row["kind"] == "image",
         "wzrd": row["rkind"] == "wzrd", "tool": row["tool"], "created": row["created"],
         "project": row["project"], "region": row["region"],

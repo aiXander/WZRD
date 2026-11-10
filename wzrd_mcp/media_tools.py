@@ -30,7 +30,6 @@ from . import identity, jobs, library, project
 from .file_io import resolve_input_async
 from .server import tool
 
-_VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif"}
 _MAX_ITEMS = 6
 _MAX_FRAMES = 12
 _SHADER_SPAN = 10.0     # s: a shader's default moments spread over this
@@ -276,6 +275,7 @@ async def view_media(
     """
     from PIL import Image as PILImage
 
+    from wzrd.utils import VIDEO_EXTS
     from wzrd.wall_model import simulate_frames
 
     from . import stills
@@ -299,7 +299,7 @@ async def view_media(
         local = await resolve_input_async(ref)
         if Path(local).is_dir():  # a refusal, not a crash in the feedback inbox
             raise ToolError(f"{ref} is a folder: pass its images or videos, up to {_MAX_ITEMS} per call")
-        if Path(local).suffix.lower() in _VIDEO_EXTS:
+        if Path(local).suffix.lower() in VIDEO_EXTS:
             return await asyncio.to_thread(_video_look, local, at, frames)
         return await asyncio.to_thread(_image_look, local)
 
