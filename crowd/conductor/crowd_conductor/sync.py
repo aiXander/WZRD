@@ -27,6 +27,9 @@ if TYPE_CHECKING:
 SYNC_EVERY_S = 2.0
 MAX_IMAGE_BYTES = 25 * 1024 * 1024  # the upload token caps at 10 MB; this is only a guard on the download
 DEFAULT_MAKE_S = 300.0  # the ETA's making time before tonight has measured one
+# The deployed phone page, for the dev scripts. The Conductor itself only ever reads CROWD_WEB_URL.
+# Same value in crowd/web/scripts/deployment.mjs and the root Makefile — keep in step.
+PRODUCTION_WEB_URL = "https://wzrd-crowd.vercel.app"
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # an idea id becomes a folder name
 
 

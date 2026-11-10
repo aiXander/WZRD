@@ -50,10 +50,9 @@ from crowd_conductor.fakes import FakeCloud, FakeEngine, FakeHub, write_fixture_
 from crowd_conductor.paths import GigPaths
 from crowd_conductor.settings import Gig
 from crowd_conductor.simulate import SIM_AGENT, FakeMaker
-from crowd_conductor.sync import CloudClient
+from crowd_conductor.sync import PRODUCTION_WEB_URL, CloudClient
 
 SLUG = "dev"
-WEB_URL = "https://wzrd-crowd.vercel.app"
 NAMES = ["Violet Moth", "Quiet Otter", "Brass Heron", "Night Lynx", "Salt Fox", "Paper Crane"]
 PROMPTS = ["a tiger walks along the east tower and stops to look at us", "the clock melts slowly, in time with the kick",
            "every window is a different moon", "<b>forest fire</b> climbing the walls, then rain puts it out",
@@ -99,7 +98,7 @@ async def run(args: argparse.Namespace) -> None:
               folder=root)
     c = Conductor(gig, GigPaths(root / "data" / SLUG), maker_factory=lambda c: FakeMaker(c, args.make_s, add_job),
                   engine_url=args.engine or engine.url, hub_url=hub.url,
-                  cloud=CloudClient(cloud.url, cloud.token), web_url=WEB_URL, port=args.port)
+                  cloud=CloudClient(cloud.url, cloud.token), web_url=PRODUCTION_WEB_URL, port=args.port)
     preflight.register(c, real_claude=False)
     numbers = itertools.count(1)
 
