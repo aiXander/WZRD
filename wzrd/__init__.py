@@ -2,8 +2,8 @@
 WZRD - VJ Projection Mapping Utilities
 
 A toolkit for processing images and videos for projection mapping,
-including image darkening, background subtraction for creature extraction,
-island segmentation, and projection surface detection.
+including image darkening, background subtraction (the light the projector
+sends), colour-region segmentation, and projection surface detection.
 
 Example usage:
     from wzrd import darken_image, subtract_background, detect_projection_area, align_images
@@ -11,8 +11,8 @@ Example usage:
     # Darken an image for projection (gradient-weighted histogram equalization)
     darkened = darken_image(my_image, max_brightness=0.20)
 
-    # Extract creature from generated frame
-    creature, mask, info = subtract_background(generated, background)
+    # The light to project: what a generated frame adds over the surface
+    light, mask, info = subtract_background(generated, background)
 
     # Detect projection surface from a photo
     cropped, info = detect_projection_area("photo_of_projection.jpg", margin=0.02)

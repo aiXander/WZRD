@@ -1,6 +1,7 @@
 """Glyph sets for the `glyphs` clip effect (library/effects/glyphs).
 
-Each glyph is drawn as 5 rows of 5 ('#' = ink) and packed to a u32, bit (x + 5y).
+A glyph is a 5×5 bitmap packed to a u32, bit (x + 5y): drawn as 5 rows of 5 ('#' = ink)
+for the parsed sets, written as the packed integers for the others (Blocks, Dots, …).
 Writes `glyph_count` + `glyph_at` as WGSL to the path given; paste them over the
 same two functions in shader.wgsl. A set's index is saved in shows: append new
 sets (and their name to the descriptor's `set` options), never reorder.

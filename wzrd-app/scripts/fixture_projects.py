@@ -1,5 +1,5 @@
-"""Build two throwaway projects for testing the app's project switcher (A1)
-and clip grid / decks (A2, D1) without the MCP: `<root>/fixture-a` and `fixture-b`.
+"""Build two throwaway projects for testing the app's project switcher
+and clip decks without the MCP: `<root>/fixture-a` and `fixture-b`.
 
 Each is a render-core scene directory (`scene.json` + `packs/main/`, the
 example pack from `python test.py pack`) with a few clips in

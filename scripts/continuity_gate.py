@@ -11,7 +11,7 @@ gate). See docs/reference/render-engine.md §2.1 "Clip continuity".
 Analysis: a **transient** is a frame unlike both neighbours while the
 neighbours resemble each other — a black frame, or a flash of a wrong clip
 frame, inserted into continuous playback. Score per frame:
-min(d(i-1,i), d(i,i+1)) / d(i-1,i+1), with d = mean abs luma difference;
+min(d(i-1,i), d(i,i+1)) / (d(i-1,i+1) + 0.5), with d = mean abs luma difference;
 normal motion scores ≈ 0.5, a 30 fps clip's duplicate frames 0, a loop seam
 or real cut is a single step (low score). Pass = no frame scores > 3.
 

@@ -190,12 +190,12 @@ def warp_perspective_crop(
 
     # Compute output dimensions from the quadrilateral if not specified
     if output_size is None:
-        # Width: average of top and bottom edge lengths
+        # Width: the longer of the top and bottom edges
         width_top = np.linalg.norm(corners[1] - corners[0])
         width_bottom = np.linalg.norm(corners[2] - corners[3])
         width = int(max(width_top, width_bottom))
 
-        # Height: average of left and right edge lengths
+        # Height: the longer of the left and right edges
         height_left = np.linalg.norm(corners[3] - corners[0])
         height_right = np.linalg.norm(corners[2] - corners[1])
         height = int(max(height_left, height_right))
@@ -314,7 +314,7 @@ def detect_projection_from_array(
     # Store original detected corners (for preview)
     corners_detected = corners.copy()
 
-    # Apply margin for the crop (clamped to image bounds); manual = as given
+    # Apply margin for the crop (not clamped to the image); manual = as given
     corners_for_crop = corners.copy() if manual else apply_margin_to_corners(corners, margin)
 
     # Debug: show both detected and margin-adjusted corners

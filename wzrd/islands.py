@@ -1,8 +1,10 @@
 """
-Island extraction from color-segmented images.
+Regions from a colour-segmented image, and the edits on them.
 
-Functions to find and crop connected components (islands) from
-color-segmented images, where each distinct color represents a separate region.
+Extract (`extract_color_regions`: colours found by greedy clustering in CIELAB,
+each connected component of a colour one region), edit (`edit_regions`: merge,
+split, fill holes, remove, restore, assign, paint), compact a run (`compact_run`) and read a built pack's
+regions back as a run (`regions_from_pack`).
 """
 
 import cv2
@@ -434,11 +436,11 @@ def extract_color_regions(
     connected component of each detected color becomes its own output region.
 
     Primary outputs per region:
-        ``region_mask_NNN_color_RRGGBB.png`` — full-resolution binary mask
+        ``region_mask_NNN_color_RRGGBB.webp`` — full-resolution binary mask
         (white pixels = this region, at source image resolution).
 
     Secondary aid outputs per region:
-        ``region_crop_NNN_color_RRGGBB.png`` — tight crop of the mask,
+        ``region_crop_NNN_color_RRGGBB.webp`` — tight crop of the mask,
         rescaled to ``output_min_size``.
 
     Args:

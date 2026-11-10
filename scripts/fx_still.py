@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["wgpu>=0.20", "numpy", "pillow"]
 # ///
-"""Render library clip effects on still frames, offscreen: no engine, no window, no screen.
+"""Render library effects (clip effects and generators) on still frames, offscreen: no engine, no window, no screen.
 
 Composes `MAP_* constants + effect_prelude + wall_model + shader.wgsl + effect_main`
 exactly as the engine does (`gpu/effect_shader.rs::compose_shader`) and draws one full-canvas region

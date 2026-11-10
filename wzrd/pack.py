@@ -525,7 +525,7 @@ def build_pack(
     return pack
 
 
-DEPTH_FILE = "depth.png"  # render-core/src/compositor.rs::DEPTH_FILE
+DEPTH_FILE = "depth.png"  # mirror of render-core/src/surface.rs::DEPTH_FILE
 
 
 def attach_depth(pack_dir: PathLike, depth: PathLike, size: Optional[Tuple[int, int]] = None) -> Path:
