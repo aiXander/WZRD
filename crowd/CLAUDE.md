@@ -18,7 +18,7 @@ Crowd is an **add-on** to WZRD: during a show the audience sends ideas from a ph
 | `conductor/` | Local uv project, one asyncio process: wall logic, Makers, Gate, Console at `127.0.0.1:8790` | No imports from `wzrd` or `wzrd_mcp`: only HTTP, WS and MCP |
 | `web/` | Next.js phone page, standalone pnpm app | `GET state` must never touch a cookie, or the CDN stops caching it and every phone hits the database |
 | `agent/` | `maker.md` (the Maker's instructions) + `hand-phase.md` (tuning runbook) | Every word costs every Maker, on a shared Max window |
-| `gigs/<slug>/` | `gig.yaml` (seed settings) + `brief.md` (the night's direction, re-read per Maker) | The folder name is the public URL slug, and this repo is public |
+| `gigs/<slug>/` | `gig.yaml` (seed settings) + `brief.md` (the night's direction, re-read per Maker) | The folder name is the public URL slug. The GitHub repo is private, but treat everything committed as public: no secrets, and a slug in git tells every reader how to reach the page |
 
 ## The rules
 
