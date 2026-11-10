@@ -225,7 +225,7 @@ def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg
             pin = project.active_show() or project.NO_SHOW_PIN
         tokens = [(project.call_project, project.call_project.set(pin))]
         if assets.has_refs(kwargs):
-            # G3: `asset:<name>` -> its file, against this call's project, so
+            # `asset:<name>` -> its file, against this call's project, so
             # the body and the render record see real paths.
             try:
                 kwargs = assets.expand_args(kwargs)
@@ -284,7 +284,7 @@ def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg
                 try:
                     library.check_dest(dest)
                     tokens.append((library.current_dest, library.current_dest.set(dest)))
-                    # Pin the folder now (S1): a wait=false job finishing after the
+                    # Pin the folder now: a wait=false job finishing after the
                     # Studio target changed still lands where it was started.
                     library.current_dest.set(str(library.dest_dir()))
                 except (ValueError, ToolError) as exc:

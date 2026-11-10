@@ -3,11 +3,11 @@
 Venue tools write into a show's folder and return absolute local paths, which
 `file_io.resolve_input()` accepts as inputs, so tools chain path to path.
 
-Layout — the fixed folder map (`LAYOUT`, show-setup G4; created lazily)::
+Layout — the fixed folder map (`LAYOUT`; created lazily)::
 
     projects/<name>/
-      project.json        locked canvas (C1; absent = legacy project)
-      assets.json         named assets (`assets.py`, A1) — the hub writes it
+      project.json        locked canvas (absent = legacy project)
+      assets.json         named assets (`assets.py`) — the hub writes it
       scene.json          engine entry point (authored by the engine/UI)
       captures/           raw venue photos (import_photos)
       surfaces/           rectify_surface runs (<run>_lit/_surface/_ambient.png)
@@ -17,7 +17,7 @@ Layout — the fixed folder map (`LAYOUT`, show-setup G4; created lazily)::
       generated/          dest="project" generator outputs, subtraction stills
       video/              processed video (subtract / reproject / simulate)
       packs/<pack>/       packs (pack.json + masks/ + references/)
-      prompts/<kind>/     this show's prompt templates (`prompts.py`, P1)
+      prompts/<kind>/     this show's prompt templates (`prompts.py`)
 
 `packs/` sits next to `scene.json` deliberately: render-core resolves a scene's
 `pack` relative to the scene file, so a project folder *is* a scene directory.
@@ -65,7 +65,7 @@ PROMPTS = "prompts"
 EFFECTS = "effects"
 CONDITIONING = "conditioning"  # wzrd.conditioning.FOLDER
 
-#: The fixed folder map (G4): folder -> what goes there. Returned by
+#: The fixed folder map: folder -> what goes there. Returned by
 #: `describe()` (set_project, show_info, /api/project) so the UI and an
 #: agent file things the same way.
 LAYOUT: dict[str, str] = {
@@ -217,7 +217,7 @@ def save_surface_reading(reading: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# project.json — the locked canvas (C1, D7). Its old `spend_cap_usd` is
+# project.json — the locked canvas. Its old `spend_cap_usd` is
 # ignored: the cap is daily and global now (`jobs.py`).
 # ---------------------------------------------------------------------------
 PROJECT_FILE = "project.json"
@@ -305,7 +305,7 @@ def _has_content(root: Path) -> bool:
 
 
 def lock_canvas(value: str) -> tuple[int, int]:
-    """Set the active project's canvas once (C1). Same value again is a no-op;
+    """Set the active project's canvas once. Same value again is a no-op;
     a different one, or a canvas for a project that already holds files
     without one (legacy), is an error."""
     size = parse_canvas(value)

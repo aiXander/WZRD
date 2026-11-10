@@ -1,4 +1,4 @@
-"""Render jobs and the daily spend cap (Studio S15, S17; `jobs` table, L3).
+"""Render jobs and the daily spend cap (`jobs` table).
 
 Every call of a tool registered with `render=True` is one job row: started
 by `logged_tool`, finished with its outputs and recorded cost. A job whose
@@ -7,7 +7,7 @@ daily and global: today's (local midnight on) `est_usd` over all jobs —
 running ones count with their pre-estimate, so a parallel batch can't
 overshoot.
 
-`wait=false` (H2): `logged_tool` runs the body as an asyncio task in this
+`wait=false`: `logged_tool` runs the body as an asyncio task in this
 process and replies as soon as the call is **submitted** — the tool passed
 its checks (`check_spend`, or an explicit `submitted()`) — or finishes,
 whichever comes first. A tool that starts a remote call registers it with
@@ -280,7 +280,7 @@ def eta(tool: str, key: Optional[str]) -> Optional[float]:
 
 
 # ---------------------------------------------------------------------------
-# Daily spend cap (S15)
+# Daily spend cap
 # ---------------------------------------------------------------------------
 def today_start() -> float:
     now = datetime.now().astimezone()
@@ -337,7 +337,7 @@ def estimate(tool: str, args: dict, count: int = 1) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Detached jobs + cancel (S17)
+# Detached jobs + cancel
 # ---------------------------------------------------------------------------
 def submitted() -> None:
     """The running call passed its checks: a `wait=false` caller may return now."""

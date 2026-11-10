@@ -1,4 +1,4 @@
-"""The hub: one long-lived HTTP process the app and every Claude session share (Studio L4).
+"""The hub: one long-lived HTTP process the app and every Claude session share.
 
 `python -m wzrd_mcp` serves `/mcp` (agents) and `/api/*` (the app's JSON)
 from one Starlette app on 127.0.0.1:8787. This module owns the parts that
@@ -14,8 +14,8 @@ make it a *hub*:
 - **`/api/*`** — JSON routes over `library.py` / `jobs.py` / `assets.py` /
   `prompts.py`, and the tool modules the app drives (render queue, clips,
   show setup). Errors are `{error}` with 400 (bad request) or
-  500. Destructive operations (delete) exist only here, never as MCP tools
-  (S13); deletes are soft (the trash, flushed by a hub thread after 30 min).
+  500. Destructive operations (delete) exist only here, never as MCP tools;
+  deletes are soft (the trash, flushed by a hub thread after 30 min).
 """
 
 from __future__ import annotations
@@ -316,7 +316,7 @@ async def _tags(request, body):
     return {"tags": await _thread(library.all_tags)}
 
 
-# -- selection (L5) ---------------------------------------------------------
+# -- selection ---------------------------------------------------------
 @api("/api/selection", ("GET", "PUT", "POST"))
 async def _selection(request, body):
     if request.method in ("PUT", "POST"):
@@ -403,7 +403,7 @@ async def _estimate(request, body):
 
 @api("/api/render", ("POST",))
 async def _render(request, body):
-    """Start `count` render jobs from the app (S16): each is the MCP tool
+    """Start `count` render jobs from the app: each is the MCP tool
     called with `wait=false`, recorded `by: "app"`, on the top-level `project`
     if given. Errors before submit (bad args, spend cap, unknown region) come
     back as 400."""
@@ -570,7 +570,7 @@ async def _textureflow_spec(request, body):
     return tf_spec.public()
 
 
-# -- show setup: project info + named assets (A1) ----------------------------
+# -- show setup: project info + named assets ----------------------------
 def _show(name: Optional[str]) -> str:
     return project.slugify(name) if name else project.active_project()
 
@@ -618,7 +618,7 @@ async def _region_inputs(request, body):
     return await _thread(provenance.region_inputs, request.query_params["region"], _show(_q(request, "project")))
 
 
-# -- any non-render tool, synchronously (G8) ---------------------------------
+# -- any non-render tool, synchronously ---------------------------------
 @api("/api/tool", ("POST",))
 async def _tool(request, body):
     return await run_tool(body["tool"], dict(body.get("args") or {}), body.get("project"))
@@ -648,7 +648,7 @@ async def run_tool(name: str, args: dict, show: Optional[str] = None):
     return {"content": texts}
 
 
-# -- prompt templates (P1) ---------------------------------------------------
+# -- prompt templates ---------------------------------------------------
 @api("/api/prompts", ("GET", "POST"))
 async def _prompts(request, body):
     from . import prompts
@@ -661,7 +661,7 @@ async def _prompts(request, body):
                                      _show(_q(request, "project")))}
 
 
-# -- trash (T1) --------------------------------------------------------------
+# -- trash --------------------------------------------------------------
 @api("/api/trash")
 async def _trash(request, body):
     return await _thread(library.trash_list)
@@ -683,7 +683,7 @@ TRASH_SWEEP_S = 60.0
 
 def start_trash_flusher() -> None:
     """Flush trash older than `library.TRASH_TTL_S`: overdue entries now, then
-    every `TRASH_SWEEP_S` (G6)."""
+    every `TRASH_SWEEP_S`."""
     def sweep() -> None:
         while True:
             try:

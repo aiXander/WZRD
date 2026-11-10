@@ -1,6 +1,6 @@
 """Render records, the daily spend cap, and `region=` lookup.
 
-Studio contract L2 (replacing the gig's C2 `.meta.json` sidecars): every media
+The render-record contract (replacing `.meta.json` sidecars): every media
 file a tool call creates gets a **render id** and a creation record, embedded
 in the file itself as the `wzrd` tag (`identity.write_tag`) and stored as a
 `renders` + `files` row in `library.db`. Labels live in the database, keyed by
@@ -22,7 +22,7 @@ always win.
 
 `est_usd` is keyed per output so a multi-output call is counted once, on the
 file that cost the money. `variant_of` marks a playable clip made from a source in the
-same call (or by `make_playable`): it shares the source's render id (S8).
+same call (or by `make_playable`): it shares the source's render id.
 
 Old sidecars are still read (`legacy_sidecar`) wherever a record is looked
 up, and absorbed into the database when their folder is indexed.
@@ -46,14 +46,14 @@ from . import identity, jobs, library, project
 from .compat import pack_regions
 from .deck_rows import GROUP_PREFIX
 
-SIDECAR_SUFFIX = ".meta.json"  # legacy (gig C2), read-only now
-THUMB_SUFFIX = ".thumb.jpg"  # legacy clip preview beside a .mov (gig C3), read-only now
+SIDECAR_SUFFIX = ".meta.json"  # legacy, read-only now
+THUMB_SUFFIX = ".thumb.jpg"  # legacy clip preview beside a .mov, read-only now
 RECORD_SCHEMA = identity.TAG_SCHEMA
 _NO_RECORD = {"save_recipe"}  # writes into library/recipes — not renders
 
 
 # ---------------------------------------------------------------------------
-# Records (L2)
+# Records
 # ---------------------------------------------------------------------------
 def sidecar_path(path: str | Path) -> Path:
     return Path(f"{path}{SIDECAR_SUFFIX}")
@@ -216,7 +216,7 @@ def record_outputs(tool: str, client_args: dict, result: dict, since: float,
 
 
 # ---------------------------------------------------------------------------
-# Spend cap (S15): daily, global, summed from the jobs table — see jobs.py
+# Spend cap: daily, global, summed from the jobs table — see jobs.py
 # ---------------------------------------------------------------------------
 def check_spend(est_usd: float, allow_over_cap: bool) -> None:
     jobs.check_spend(est_usd, allow_over_cap)
@@ -262,7 +262,7 @@ def _identity(pack_dir: Path) -> dict:
 
 
 def _placement_box(region: dict) -> Optional[list[int]]:
-    """The region's padded `source_box` (C4) when valid, else its `bbox`: the same
+    """The region's padded `source_box` when valid, else its `bbox`: the same
     fallback the engine uses to place a clip in that region."""
     box = region.get("source_box")
     return box if box and box[2] > box[0] and box[3] > box[1] else region.get("bbox")

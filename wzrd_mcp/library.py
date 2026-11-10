@@ -1,20 +1,20 @@
-"""The media library: `~/WZRD/media` + extra roots, and `library.db` (Studio L1, L3).
+"""The media library: `~/WZRD/media` + extra roots, and `library.db`.
 
 Every file WZRD makes lands in the library home (`media_root()`, override
-`WZRD_MEDIA_ROOT`): in the Studio *target folder* (L5) when one is set, else
+`WZRD_MEDIA_ROOT`): in the Studio *target folder* when one is set, else
 `inbox/`. Extra roots (`~/Visuals`, a project's `generated/`) are indexed in
 place and never moved. Identity travels in the file (`identity.py`); this
 module keeps what's known about each file and render in SQLite:
 
-- `renders` — one row per render id: the L2 creation record plus the labels
-  (`score`, `tags`, `agent_tags`, `notes`), implicit `signals` (S6) and
+- `renders` — one row per render id: the creation record plus the labels
+  (`score`, `tags`, `agent_tags`, `notes`), implicit `signals` and
   `purged`. A foreign file (no tag) gets `fp_<fingerprint>` as its id.
 - `files` — one row per path, "last seen here": render id, fingerprint, probe,
   `missing`. A path is never an identity.
 - `jobs` — render-tagged tool calls (`jobs.py`), and the daily spend.
-- `roots`, `selection` (L5), `settings` (the daily cap). The home and the
-  projects root (`project.projects_root()`, show-setup G9) are always roots.
-- `trash` — soft-deleted files (show-setup T1): `delete` moves a file into a
+- `roots`, `selection`, `settings` (the daily cap). The home and the
+  projects root (`project.projects_root()`) are always roots.
+- `trash` — soft-deleted files: `delete` moves a file into a
   hidden trash folder; `trash_flush` unlinks it after `TRASH_TTL_S` (a hub
   thread), `trash_restore` puts it back.
 
@@ -50,10 +50,10 @@ INBOX = "inbox"
 WZRD_DIR = ".wzrd"
 TRASH_DIR = "trash"  # <media_root>/.wzrd/trash/<id>/<name>
 TRASH_BESIDE = ".wzrd-trash"  # <parent>/.wzrd-trash/<id>/<name> on another device
-TRASH_TTL_S = 1800.0  # a deleted file is flushed for good after 30 min (show-setup G6)
+TRASH_TTL_S = 1800.0  # a deleted file is flushed for good after 30 min
 
 # ---------------------------------------------------------------------------
-# Paths (L1)
+# Paths
 # ---------------------------------------------------------------------------
 
 
@@ -102,7 +102,7 @@ def thumb_path(render_id: str) -> Path:
 # Database
 # ---------------------------------------------------------------------------
 _MIGRATIONS: list[str] = [
-    # v1 — Studio H1
+    # v1 — Studio
     """
     CREATE TABLE renders (
         id          TEXT PRIMARY KEY,      -- r_<ulid> (tagged render) | fp_<fingerprint> (foreign file)
@@ -180,7 +180,7 @@ _MIGRATIONS: list[str] = [
         value       TEXT NOT NULL          -- JSON
     );
     """,
-    # v2 — show setup T1: soft delete
+    # v2 — soft delete
     """
     CREATE TABLE trash (
         id          TEXT PRIMARY KEY,      -- t_<ulid>
@@ -286,7 +286,7 @@ def dumps(value: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Settings, roots, selection (L5)
+# Settings, roots, selection
 # ---------------------------------------------------------------------------
 def get_setting(key: str, default: Any = None) -> Any:
     row = query_one("SELECT value FROM settings WHERE key=?", (key,))
@@ -300,7 +300,7 @@ def set_setting(key: str, value: Any) -> None:
 
 
 def ensure_projects_root() -> None:
-    """The projects root is always a root (G9) — re-added if it went missing
+    """The projects root is always a root — re-added if it went missing
     (e.g. `WZRD_PROJECTS_ROOT` changed since the database was opened)."""
     with tx() as c:
         c.execute("INSERT OR IGNORE INTO roots(path, home, added) VALUES (?, 0, ?)",
@@ -342,7 +342,7 @@ def root_of(path: str | Path) -> Optional[str]:
     return None
 
 
-#: `deck` (show-room D12) is the operator's pick in the show's deck, mirrored by the app:
+#: `deck` is the operator's pick in the show's deck, mirrored by the app:
 #: {project, deck, tiles: [{path, row, generator?}] (the selected tiles), cursor: the last tile clicked | None}.
 EMPTY_SELECTION = {"styles": [], "items": [], "target": None, "project": None, "deck": None}
 
@@ -375,14 +375,14 @@ def set_selection(patch: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Where new renders land (S1, S14)
+# Where new renders land
 # ---------------------------------------------------------------------------
 #: A generator call's `dest=` (None/"library" | "project" | an absolute folder).
 current_dest: ContextVar[Optional[str]] = ContextVar("wzrd_dest", default=None)
 
 
 def target_dir() -> Path:
-    """The Studio target folder (L5) if it exists, else the library's inbox/."""
+    """The Studio target folder if it exists, else the library's inbox/."""
     t = selection().get("target")
     if t and Path(t).is_dir():
         return Path(t)
@@ -485,10 +485,10 @@ def _item(row: sqlite3.Row) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Indexing (S3: on open, plus "Index this folder")
+# Indexing (on open, plus "Index this folder")
 # ---------------------------------------------------------------------------
 def _legacy_record(path: Path) -> Optional[dict]:
-    """A pre-Studio `<file>.meta.json` sidecar (gig C2), absorbed on first index."""
+    """A pre-Studio `<file>.meta.json` sidecar, absorbed on first index."""
     side = Path(f"{path}.meta.json")
     try:
         meta = json.loads(side.read_text())
@@ -512,7 +512,7 @@ def _variant(value: Optional[str]) -> str:
 
 
 def upsert_render(c: sqlite3.Connection, record: dict, kind: str = "wzrd") -> None:
-    """Insert a render row from its L2 record; an existing row keeps its labels.
+    """Insert a render row from its record; an existing row keeps its labels.
     A playable variant's record never replaces its master's (a clip made from a
     DXV leaves the DXV's foreign row as it is)."""
     playable = _variant(record.get("variant")) == PLAYABLE
@@ -691,7 +691,7 @@ def _scan(folder: Path) -> tuple[list[os.DirEntry], list[os.DirEntry]]:
 
 
 def list_folder(folder: str) -> dict:
-    """One folder of the library: subfolders + items. Indexes on open (S3):
+    """One folder of the library: subfolders + items. Indexes on open:
     unknown or changed files are queued and show as `pending` until the next
     listing; files that vanished get `missing = 1` (their records stay)."""
     d = Path(folder).expanduser().resolve()
@@ -799,7 +799,7 @@ def label(refs: list[str], *, score: Any = ..., tags: Optional[list[str]] = None
 
 
 def add_signal(ref: str, kind: str, seconds: Optional[float] = None) -> dict:
-    """S6 implicit signals: `deck_add` (count), `played` (count + seconds live)."""
+    """Implicit signals: `deck_add` (count), `played` (count + seconds live)."""
     if kind not in ("deck_add", "played"):
         raise ValueError("signal kind must be 'deck_add' or 'played'")
     rid = resolve_id(ref)
@@ -822,7 +822,7 @@ def all_tags() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Move / delete (S7: delete = media gone, record kept; never refused)
+# Move / delete (delete = media gone, record kept; never refused)
 # ---------------------------------------------------------------------------
 def _siblings(path: Path) -> list[Path]:
     """The other files of the same render in the same folder with the same stem
@@ -875,7 +875,7 @@ def move(paths: list[str], dest_dir: str, siblings: bool = True) -> list[dict]:
 
 
 def _trash_home(src: Path, tid: str) -> Path:
-    """Where a deleted file waits (T1): the media root's `.wzrd/trash/` when on
+    """Where a deleted file waits: the media root's `.wzrd/trash/` when on
     the same device (a rename), else a hidden `.wzrd-trash/` beside it."""
     try:
         same = src.stat().st_dev == wzrd_dir().stat().st_dev
@@ -886,7 +886,7 @@ def _trash_home(src: Path, tid: str) -> Path:
 
 
 def delete(paths: list[str], siblings: bool = True) -> dict:
-    """Soft-delete media files (T1): each moves to the trash, restorable for
+    """Soft-delete media files: each moves to the trash, restorable for
     `TRASH_TTL_S`, then flushed. Records stay; a render is `purged` once a
     flush leaves it no file. Not refused because a show uses a file (its slot warns
     on its own); a path that isn't a file refuses the whole batch before anything moves."""
@@ -910,7 +910,7 @@ def delete(paths: list[str], siblings: bool = True) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Trash (T1)
+# Trash
 # ---------------------------------------------------------------------------
 def trash_list() -> dict:
     """Restorable deleted files, newest first."""
@@ -1005,7 +1005,7 @@ def trash_flush(ids: Optional[list[str]] = None, older_than_s: Optional[float] =
 
 def purge(folder: str, max_score: int, recursive: bool = False, dry_run: bool = False,
           min_score: int = 0) -> dict:
-    """S5 bulk delete: media in *folder* scored *min_score* ≤ score ≤ *max_score*
+    """Bulk delete: media in *folder* scored *min_score* ≤ score ≤ *max_score*
     (Studio's score range filter; unrated files are never touched)."""
     d = str(Path(folder).expanduser().resolve())
     where = "(f.dir=? OR f.dir LIKE ?)" if recursive else "f.dir=?"
