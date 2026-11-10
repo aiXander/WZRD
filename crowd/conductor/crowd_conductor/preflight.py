@@ -99,18 +99,24 @@ async def key_accepted(name: str, value: str) -> tuple[bool | None, str]:
     return None, f"the service answered HTTP {reply.status_code}"
 
 
-def _key_check(name: str, env: str, tools: tuple[str, ...]) -> Check:
-    add_it = f"Add {env} to {ENV_FILE}, then restart the hub from its lamp: a running hub keeps its old keys."
+def _key_check(name: str, envs: tuple[str, ...], tools: tuple[str, ...]) -> Check:
+    """*envs* in the hub's own order: the first one .env sets is the key the hub sends. One without a free probe in
+    KEY_PROBES only has to be set."""
+    wanted = " or ".join(envs)
+    add_it = f"Add {wanted} to {ENV_FILE}, then restart the hub from its lamp: a running hub keeps its old keys."
 
     @keep_pass(KEY_PASS_S)
     async def check(c: Conductor) -> dict:
         needed = [t for t in c.settings.current().tools if t.startswith(tools)]
         if not needed:
             return result(name, True, "no tool in this gig needs it")
-        value = read_env(ENV_FILE).get(env)
-        if not value:
-            return result(name, False, f"{env} isn't in .env; {needed[0]} would fail", add_it)
-        accepted, why = await key_accepted(env, value)
+        found = read_env(ENV_FILE)
+        env = next((e for e in envs if found.get(e)), None)
+        if env is None:
+            return result(name, False, f"{wanted} isn't in .env; {needed[0]} would fail", add_it)
+        if env not in KEY_PROBES:
+            return result(name, True, f"{env} is set; not tried (no free call takes it), so the first render tells.")
+        accepted, why = await key_accepted(env, found[env])
         if accepted is None:
             return result(name, False, f"{env} is set; {why}", "Check the venue internet.")
         return result(name, accepted, f"{env}: {why}. Doesn't prove there's credit on the account.",
@@ -205,9 +211,10 @@ async def check_benches(c: Conductor) -> dict:
 
 def register(c: Conductor, *, real_claude: bool = True) -> None:
     c.preflight_checks.extend([
-        _key_check("fal_key", "FAL_KEY", ("kling",)),
-        _key_check("pika_key", "PIKA_API_KEY", ("pika",)),
-        _key_check("gemini_key", "GEMINI_API_KEY", ("nano_banana",)),
+        _key_check("fal_key", ("FAL_KEY",), ("kling",)),
+        _key_check("pika_key", ("PIKA_API_KEY",), ("pika",)),
+        # wzrd_mcp/google_tools.py::_client: the Gemini API key first, Vertex as the fallback.
+        _key_check("gemini_key", ("GEMINI_API_KEY", "VERTEX_API_KEY"), ("nano_banana",)),
         check_audio,
         keep_pass(CLAUDE_PASS_S)(check_claude) if real_claude else skip_claude,
         check_home_gpu,

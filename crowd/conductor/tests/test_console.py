@@ -225,7 +225,8 @@ class KeyService(HttpFake):
 
     def routes(self) -> list[Route]:
         async def probe(request) -> Response:
-            good = request.headers.get("authorization") == "Key good" or request.headers.get("x-api-key") == "good"
+            good = "good" in (request.headers.get("authorization"), request.headers.get("x-api-key"),
+                              request.headers.get("x-goog-api-key")) or request.headers.get("authorization") == "Key good"
             return JSONResponse({}) if good else Response(status_code=self.bad_status)
         return [Route("/probe", probe)]
 
@@ -265,6 +266,29 @@ async def test_video_key(rig, env_file, monkeypatch, tool, key, check, env, stat
         await service.stop()
     assert row["ok"] is ok and fixes.format(key=key) in row["fix"]
     assert "good" not in row["detail"] and "wrong" not in row["detail"]
+
+
+# The hub's Google client (wzrd_mcp/google_tools.py::_client) takes GEMINI_API_KEY, else VERTEX_API_KEY.
+@pytest.mark.parametrize(("env", "ok", "says", "fixes"), [
+    ("OTHER=1\n", False, "", "Add GEMINI_API_KEY or VERTEX_API_KEY"),
+    ("GEMINI_API_KEY=good\n", True, "GEMINI_API_KEY", ""),
+    ("GEMINI_API_KEY=wrong\n", False, "", "Replace GEMINI_API_KEY"),
+    ("VERTEX_API_KEY=vtx-secret\n", True, "VERTEX_API_KEY is set", ""),  # no free probe takes it: not tried
+    ("GEMINI_API_KEY=wrong\nVERTEX_API_KEY=vtx-secret\n", False, "", "Replace GEMINI_API_KEY"),  # the hub sends Gemini's
+])
+async def test_google_key_is_the_one_the_hub_sends(rig, env_file, monkeypatch, env, ok, says, fixes):
+    rig.agent["tools"] = ["nano_banana"]
+    env_file.write_text(env)
+    service = KeyService()
+    await service.start()
+    _, header, form = preflight.KEY_PROBES["GEMINI_API_KEY"]
+    monkeypatch.setitem(preflight.KEY_PROBES, "GEMINI_API_KEY", (f"{service.url}/probe", header, form))
+    try:
+        row = (await checks_named(rig, "gemini_key"))["gemini_key"]
+    finally:
+        await service.stop()
+    assert row["ok"] is ok and fixes in row["fix"] and says in row["detail"], row
+    assert not any(v in row["detail"] for v in ("good", "wrong", "vtx-secret"))
 
 
 async def test_a_key_no_tool_needs_passes(rig, env_file):
