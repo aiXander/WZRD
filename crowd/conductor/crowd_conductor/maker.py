@@ -35,7 +35,6 @@ if TYPE_CHECKING:
 
 AGENT_DIR = Path(__file__).resolve().parents[2] / "agent"
 HUB_MCP = "http://127.0.0.1:8787/mcp"
-DEFAULT_MODEL = "claude-opus-5-5"
 CROWD_TOOLS = ("crowd_status", "crowd_layer", "crowd_preview", "crowd_submit", "crowd_wait")
 RENDER_TOOLS = ("nano_banana", "pika_h3_image_to_video", "kling_v25_image_to_video", "texture_flow")
 TOOL_PREFIXES = ("mcp__wzrd__", "mcp__crowd__")
@@ -430,7 +429,7 @@ def build_maker(c: Conductor) -> RealMaker:
 
 
 # -- preflight --------------------------------------------------------------------------------------------------------
-async def check_claude(model: str = DEFAULT_MODEL, claude: str | None = None, hub_url: str | None = None,
+async def check_claude(model: str, claude: str | None = None, hub_url: str | None = None,
                        effort: str | None = None) -> dict:
     """One real one-word run with exactly the production flags. It's the only proof the login and the flags still work,
     since `--bare` may become the default for `-p` in a CLI update. Without a Conductor there's no crowd server to
