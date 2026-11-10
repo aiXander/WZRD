@@ -164,7 +164,8 @@ fn generic_displays(app: &AppHandle) -> Vec<DisplayInfo> {
 }
 
 /// Point the output somewhere. Main thread only (window placement); sync
-/// Tauri commands and the devport dispatcher qualify.
+/// Tauri commands and the devport dispatcher qualify. It accepts the display
+/// holding the operator UI: only the webview's display list disables that one.
 pub fn set_target(app: &AppHandle, target: &str, display: Option<&str>) -> Result<OutputState, String> {
     let out = app.state::<Output>();
     let windows = app.state::<AppState>().windows.clone();

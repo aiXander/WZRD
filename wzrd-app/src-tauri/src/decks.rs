@@ -1,5 +1,4 @@
-//! Clip decks (studio plan D1, contract L6): `<project>/decks.json`, which
-//! replaces the gig's `clipgrid.json`.
+//! Clip decks: `<project>/decks.json`, which replaces the gig's `clipgrid.json`.
 //!
 //! ```json
 //! {"schema": 1, "active": "Intro",
@@ -10,12 +9,14 @@
 //!
 //! Slots reference library files **in place, by absolute path** — nothing
 //! is copied; `id` (render id) and `fp` (content fingerprint) are what
-//! Relink (D3) matches on when a path goes missing. Only the app writes it
+//! Relink matches on when a path goes missing. The app writes it
 //! (`decks_write`, atomically: temp + rename), with a compare-and-swap on
 //! the file's mtime so one seat (the webview, the browser seat) never
-//! overwrites another's edit — the loser re-reads and re-applies.
+//! overwrites another's edit — the loser re-reads and re-applies. Relink
+//! rewrites paths through the same `write_in`; the hub's `add_to_deck`
+//! (`wzrd_mcp/shelf_tools.py`) appends to it from its own process.
 //!
-//! **Rows are layers** (show-room D4): a row key is `layer:<layer id>` (or
+//! **Rows are layers**: a row key is `layer:<layer id>` (or
 //! `_unassigned`), and `doc.layers[id].select` keeps what each layer lights, so a
 //! removed layer's row stays with its clips. Older files key rows by target
 //! (`<region>`, `group:<id>`, `_canvas`); the webview maps those onto layer rows on
@@ -112,13 +113,13 @@ fn migrate(scene_dir: &Path) -> Value {
     json!({ "schema": 1, "active": "Main", "decks": [{ "name": "Main", "rows": rows }] })
 }
 
-/// Paths of every slot in `doc` whose file doesn't exist.
 /// A generator slot runs a shader from the show's `effects/`: its `path` is an
 /// identity (`generator:<id>`), not a file, so nothing can go missing or relink.
 pub fn is_generator(slot: &Value) -> bool {
     slot.get("generator").is_some_and(Value::is_string)
 }
 
+/// Paths of every slot in `doc` whose file doesn't exist.
 fn missing_paths(doc: &Value) -> Vec<String> {
     let mut out = Vec::new();
     for deck in doc["decks"].as_array().into_iter().flatten() {

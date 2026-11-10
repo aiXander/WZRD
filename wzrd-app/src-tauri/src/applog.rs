@@ -4,7 +4,8 @@
 //! its thread name and a backtrace. A gig night used to leave no evidence: the
 //! webview keeps 2,000 lines and stderr goes nowhere in a Finder launch.
 //!
-//! - One file per day (local time), appended across launches.
+//! - One file per launch date (local time), named once at launch and appended
+//!   across launches that day; a session running past midnight keeps its file.
 //! - A file stops growing at [`MAX_BYTES`] (one notice line says so); the
 //!   newest [`KEEP`] files are kept, older ones are deleted at launch.
 //! - Writes go straight to the file (no buffer to lose in a crash); at Info
