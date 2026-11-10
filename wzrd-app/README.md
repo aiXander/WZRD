@@ -11,11 +11,11 @@ The headless agent path
 is purely additive.
 
 Since the §5.6 two-deck landing (2026-07-12) the shell drives a **two-leg**
-engine: every structural edit made here lands on the *design* leg (the
-projector keeps playing the live leg untouched), and **the aim decides the
-leg**: a tile's top FIREs on the wall, its bottom strip CUEs on the draft, and
-the aimed leg is the one the FX stack's dials drive (cyan on a cue, red on the
-wall). Masters deliberately write both legs. **TAKE**
+engine, and **the aim decides the leg**: a tile's top FIREs on the wall, its
+bottom strip CUEs on the draft, and the aimed leg is the one the FX stack's
+dials drive (cyan on a cue, red on the wall). A structural edit on a cue lands
+on the *design* leg only (the projector keeps playing the live leg untouched
+until TAKE); one on the wall plays at once and is written to the draft too. Masters deliberately write both legs. **TAKE**
 (engine verb `promote`) crossfades the projector onto the
 design content (bar-quantized by default) and copies the design tuning
 live — what you previewed is what the crowd gets. **CLEAR** resets the draft
@@ -111,7 +111,7 @@ component demands them (`src/api/telemetryDemand.ts` →
 | `audio` | 30 Hz (when present) | no consumer demands it today |
 | `transport` | 30 Hz | top-bar beat lamps + BPM; the row auto-pilot's 8-bar steps |
 | `drivers` | 10 Hz | live values inside the dials (modulated params) + Debug |
-| `masters` | on change | the masters panel |
+| `masters` | on change | the masters panel, the deck panel's TAKE crossfade |
 | `connectivity` | ad-hoc | Debug connectivity |
 | `log` | ad-hoc | Debug log stream |
 | `deck` | transitions + ~10 Hz while a fade ramps | TAKE progress, the two-leg state |
