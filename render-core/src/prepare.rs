@@ -296,14 +296,11 @@ enum Stage {
 
 struct Progress {
     stage: Stage,
-    /// The last tile's pixels (growth limit).
-    last_px: u64,
     /// This bake's latest timed tile `(pixels, ms)`: what sizes the next one.
     last_timed: Option<(u64, f64)>,
     /// The best (lowest) ns per pixel of its timed tiles big enough to fill the GPU
     /// ([`THROUGHPUT_PX`]): what a runtime refusal reads (noise only adds time).
     best: Option<f64>,
-    samples: u32,
     /// Measured GPU ms over the tiles timed so far, and tiles run.
     spent_ms: f64,
     tiles: u32,
@@ -340,10 +337,6 @@ impl Bake {
         self.progress.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn key(&self) -> &BakeKey {
-        &self.key
-    }
-
     /// The whole mip chain, for binding 9.
     pub fn view(&self) -> &wgpu::TextureView {
         &self.view
@@ -351,10 +344,6 @@ impl Bake {
 
     pub fn pipeline(&self) -> &wgpu::RenderPipeline {
         &self.pipeline
-    }
-
-    pub fn identity(&self) -> RegionIdentity {
-        self.identity
     }
 
     pub fn is_done(&self) -> bool {
@@ -394,7 +383,6 @@ impl Bake {
     /// One timed tile into the record.
     fn record(p: &mut Progress, px: u64, ms: f64) {
         p.last_timed = Some((px, ms));
-        p.samples += 1;
         if px >= THROUGHPUT_PX {
             let ns = ms * 1e6 / px as f64;
             p.best = Some(p.best.map_or(ns, |m| m.min(ns)));
@@ -816,10 +804,8 @@ impl Bakes {
             prior,
             progress: Mutex::new(Progress {
                 stage: Stage::Tiles { next: 0, col: 0 },
-                last_px: 0,
                 last_timed: None,
                 best: None,
-                samples: 0,
                 spent_ms: 0.0,
                 tiles: 0,
             }),
@@ -907,7 +893,6 @@ impl Bakes {
                     slot.px = px;
                 }
                 let mut p = bake.progress();
-                p.last_px = px;
                 p.tiles += 1;
                 if matches!(p.stage, Stage::Tiles { .. }) {
                     p.stage = after_tile(rect, bake.key.size());
@@ -970,7 +955,6 @@ impl Bakes {
                     {
                         let mut p = bake.progress();
                         p.tiles += 1;
-                        p.last_px = (rect[2] - rect[0]) as u64 * (rect[3] - rect[1]) as u64;
                         if matches!(p.stage, Stage::Tiles { .. }) {
                             p.stage = after_tile(rect, (w, h));
                         }
