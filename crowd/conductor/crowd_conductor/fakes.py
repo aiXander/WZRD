@@ -22,6 +22,8 @@ from starlette.routing import Route
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
+from .store import WITHDRAWABLE
+
 
 def _free_socket() -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -302,7 +304,9 @@ class FakeCloud(HttpFake):
         if "banned" in body:
             self.banned = body["banned"]
         reply = {"new_ideas": [i for k, i in self.ideas.items() if k not in self.states and k not in self.withdrawn],
-                 "withdrawn": [k for k in self.withdrawn if (self.states.get(k) or {}).get("state") != "withdrawn"],
+                 # Until the Conductor answers: `withdrawn`, or a state past `ready` (too late, the piece stays).
+                 "withdrawn": [k for k in self.withdrawn if k not in self.states
+                               or self.states[k]["state"] in WITHDRAWABLE],
                  "gig": {"state": self.gig["state"]}}
         if self.drop_replies > 0:
             self.drop_replies -= 1

@@ -165,6 +165,13 @@ const idea3 = (await reset.json()).id;
 await sync({ updates: [{ id: idea3, state: "on_wall" }] });
 const late = await b(`/api/g/${GIG}/ideas/${idea3}`, { method: "DELETE" });
 check("withdraw refused once on_wall", late.status === 409 && (await late.json()).code === "too_late");
+// The race a phone can't see: withdrawn while `ready`, as the Conductor put it on the wall. Its state answers.
+const f = phone();
+const idea4 = (await (await send(f, "withdrawn as it goes on the wall")).json()).id;
+await sync({ updates: [{ id: idea4, state: "ready" }] });
+check("withdraw works while ready", (await f(`/api/g/${GIG}/ideas/${idea4}`, { method: "DELETE" })).status === 200);
+const raced = await sync({ updates: [{ id: idea4, state: "on_wall" }] });
+check("a too-late withdrawal stops once the Conductor answers with its state", !raced.withdrawn.includes(idea4));
 
 // --- max_waiting
 const d = phone();

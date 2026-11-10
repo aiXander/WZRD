@@ -132,6 +132,27 @@ async def test_withdrawn_comes_through_sync(rig):
     assert rig.cloud.states["a"]["state"] == "withdrawn"
 
 
+async def test_a_withdrawal_of_an_idea_that_never_arrived_is_answered(rig):
+    # Withdrawn on the phone before a sync brought it: the cloud never offers it as new, and asks for an answer
+    # on every sync until it gets one.
+    rig.cloud.add_idea("a", "dev", "p", 1.0)
+    rig.cloud.withdrawn.add("a")
+    bodies = []
+    real = rig.c.cloud.sync
+
+    async def spy(body):
+        bodies.append(body)
+        return await real(body)
+
+    rig.c.cloud.sync = spy
+    await rig.c.sync.once()
+    await rig.c.sync.once()
+    assert rig.cloud.states["a"]["state"] == "withdrawn"
+    assert rig.c.store.idea("a") is None, "nothing to make or show"
+    await rig.c.sync.once()
+    assert bodies[-1]["updates"] == [], "answered once, not every sync"
+
+
 async def test_gig_state_and_bans_are_sent_only_when_changed(rig):
     bodies = []
     real = rig.c.cloud.sync

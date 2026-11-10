@@ -26,9 +26,9 @@ from .ledger import Ledger
 from .paths import GigPaths
 from .scheduler import Scheduler
 from .settings import Gig, Settings
-from .store import Store
+from .store import WITHDRAWABLE, Store
 from .surface import NoPack, SurfaceKit, build_kit, make_qr, surface_stamp
-from .sync import CloudClient, CloudDown, Sync
+from .sync import UNSEEN_WITHDRAWN, CloudClient, CloudDown, Sync
 
 ENGINE_URL = "ws://127.0.0.1:9123"
 HUB_URL = "http://127.0.0.1:8787"
@@ -211,9 +211,17 @@ class Conductor:
                     self.store.transition(idea["id"], "expired", note="The night ended before this one was made.")
 
     async def withdraw(self, id: str) -> None:
-        """The person withdrew: any state before `on_wall`. Too late after that."""
+        """The person withdrew: any state before `on_wall`. Too late after that: the piece keeps its state, and that
+        state, already on its way to the cloud, is the answer (the web stops asking once an idea is past `ready`).
+        An idea withdrawn before a sync brought it here is answered `withdrawn` all the same, or the web would ask
+        all night."""
         idea = self.store.idea(id)
-        if idea is None or idea["state"] not in ("waiting", "making", "ready"):
+        if idea is None:
+            unseen = self.store.get(UNSEEN_WITHDRAWN, [])
+            if id not in unseen:
+                self.store.set(UNSEEN_WITHDRAWN, [*unseen, id])
+            return
+        if idea["state"] not in WITHDRAWABLE:
             return
         self.store.transition(id, "withdrawn")
         self.dispatcher.stop(id)

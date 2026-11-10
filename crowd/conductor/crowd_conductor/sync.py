@@ -31,6 +31,8 @@ DEFAULT_MAKE_S = 300.0  # the ETA's making time before tonight has measured one
 # Same value in crowd/web/scripts/deployment.mjs and the root Makefile — keep in step.
 PRODUCTION_WEB_URL = "https://wzrd-crowd.vercel.app"
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # an idea id becomes a folder name
+# kv: ids the cloud said were withdrawn but never sent us; each goes out once as state `withdrawn`.
+UNSEEN_WITHDRAWN = "unseen_withdrawn"
 
 
 class CloudDown(Exception):
@@ -206,9 +208,11 @@ class Sync:
         await c.push_surface()
         store = c.store
         unsent = store.unsent()
+        unseen = store.get(UNSEEN_WITHDRAWN, [])
         body: dict[str, Any] = {
             "gig": c.gig.slug,
-            "updates": [{k: u[k] for k in ("id", "state", "note", "stills", "title")} for u in unsent],
+            "updates": [{k: u[k] for k in ("id", "state", "note", "stills", "title")} for u in unsent]
+                       + [{"id": id, "state": "withdrawn", "note": None, "stills": [], "title": None} for id in unseen],
             "snapshot": self.snapshot(c.clock.now()),
         }
         pending_state = store.get("pending_gig_state")
@@ -229,6 +233,8 @@ class Sync:
             c.events.emit("cloud_online")
         self.ok, self.last_error, self.last_ok_at = True, None, c.clock.now()
         store.mark_sent({u["id"]: u["rev"] for u in unsent})
+        if unseen:
+            store.set(UNSEEN_WITHDRAWN, [id for id in store.get(UNSEEN_WITHDRAWN, []) if id not in unseen])
         if store.get("pending_gig_state") == pending_state:
             store.delete("pending_gig_state")
         if pending_banned and store.get("banned", []) == body["banned"]:

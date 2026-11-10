@@ -71,7 +71,7 @@ The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
   (or Skip). The seconds (`pieces.operator_turn_s`, verb `set_turn`, 5 to 3600) beat the piece's own `turn_s` hint and are
   not clamped to `turn_range_s`: the hint is the Maker's guess, the operator's number is a decision. It applies to the turn
   on the wall at once. Remove stays for ideas not yet on the wall, where it also tells the person.
-- **Sync has no cursor.** An idea with no `idea_state` row is re-sent until acknowledged, so a lost response can't lose one.
+- **Sync has no cursor.** An idea with no `idea_state` row is re-sent until acknowledged, so a lost response can't lose one. A withdrawal is re-sent the same way until the Conductor answers: `withdrawn`, or, for a withdraw that lost the race to the wall, the idea's own state past `ready` (the piece stays where it is). An idea withdrawn before any sync brought it is answered `withdrawn` from a kv list (`sync.py::UNSEEN_WITHDRAWN`) without becoming an idea. Pinned by `test_a_withdrawal_of_an_idea_that_never_arrived_is_answered` and the race check in `scripts/check-guards.mjs`.
 
 ## Contract details beyond the plan
 

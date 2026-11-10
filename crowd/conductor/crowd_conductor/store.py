@@ -55,6 +55,8 @@ TRANSITIONS: dict[str, set[str]] = {
     "withdrawn": set(),
     "expired": set(),
 }
+# Before the wall. Twin: the web's NOT_WITHDRAWABLE (crowd/web/src/lib/contract.ts), which is every other state.
+WITHDRAWABLE = ("waiting", "making", "ready")
 
 
 def _idea(row: sqlite3.Row) -> dict:

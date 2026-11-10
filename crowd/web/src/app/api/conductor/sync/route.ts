@@ -1,7 +1,7 @@
-import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import { db, gigs, ideas, ideaState } from "@/db";
 import { refuseWithoutToken } from "@/lib/conductor-auth";
-import { GIG_STATES, type GigState, type Snapshot } from "@/lib/contract";
+import { GIG_STATES, NOT_WITHDRAWABLE, type GigState, type Snapshot } from "@/lib/contract";
 
 interface Update {
   id: string;
@@ -107,7 +107,8 @@ export async function POST(req: Request) {
     .where(and(eq(ideas.gig, slug), isNull(ideaState.id), isNull(ideas.withdrawnAt)))
     .orderBy(asc(ideas.createdAt));
 
-  // Repeated until the Conductor answers with state `withdrawn`, whether or not it ever saw the idea.
+  // Repeated until the Conductor answers, whether or not it ever saw the idea: `withdrawn`, or a state past
+  // `ready` when the withdraw came too late (the piece stays on the wall).
   const gone = await db
     .select({ id: ideas.id })
     .from(ideas)
@@ -116,7 +117,7 @@ export async function POST(req: Request) {
       and(
         eq(ideas.gig, slug),
         isNotNull(ideas.withdrawnAt),
-        or(isNull(ideaState.id), ne(ideaState.state, "withdrawn")),
+        or(isNull(ideaState.id), notInArray(ideaState.state, NOT_WITHDRAWABLE)),
       ),
     );
 
