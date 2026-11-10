@@ -354,7 +354,7 @@ another show's folder plays without a copy. One deck is shown at a time;
   "Agent shelves"); they never remove, reorder, switch the shown tab or play. Their
   slots carry **`new: true`**: an amber dot on the tile, "· N" on the deck tab
   (`ClipGrid.tsx::NewCount`), cleared by the first click that plays it, cue or fire
-  (`decks.ts::markSeen`, also from a Generators card). The row auto-pilot (below)
+  (`decks.ts::markSeen`, also from a Generators card). The row auto-pilot (above)
   skips NEW tiles, so nothing an agent files plays without a human act. **"More like this ×N"** in a
   clip's settings panel re-runs its render (`state/moreLike.ts`, shared with Studio's
   record footer; a paid one shows the estimate and needs a second click) and files
