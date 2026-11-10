@@ -1263,8 +1263,9 @@ async def upsert_effect(
       the Generators tab and plays from a deck slot like a clip.
     Skill live-engine has the details.
 
-    `name` is the shader's fixed id. For a new shader pick a readable, specific one; a
-    taken id is refused, because the library is shared and writing over a shader would
+    `name` is the shader's fixed id and folder name: 1-64 ASCII letters, digits, `_` or `-`
+    (e.g. "emberRain" or "ember_rain"; "ember.rain" or "Ember Rain" is refused). For a new
+    shader pick a readable, specific one; a taken id is refused, because the library is shared and writing over a shader would
     change it in every show. To change an existing one, including your next iteration
     of one you just made, pass update=True. The operator may have given a shader a
     display name and will call it that; get_scene_context(scope=["effects"]) lists
