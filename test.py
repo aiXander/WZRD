@@ -451,8 +451,7 @@ def test_region_edits():
     from wzrd_mcp import project
     from wzrd_mcp.tools import _repoint_scene
 
-    saved = os.environ.get("WZRD_PROJECTS_ROOT")
-    os.environ["WZRD_PROJECTS_ROOT"] = os.path.join(out_dir, "projects")
+    env = _Env(WZRD_PROJECTS_ROOT=os.path.join(out_dir, "projects"))
     token = project.call_project.set("show")
     try:
         root = project.project_dir()
@@ -475,10 +474,7 @@ def test_region_edits():
             assert "bindings" not in repointed and repointed["layers"] == [{"id": "b", "select": {"region": "wall"}}], repointed
     finally:
         project.call_project.reset(token)
-        if saved is None:
-            os.environ.pop("WZRD_PROJECTS_ROOT", None)
-        else:
-            os.environ["WZRD_PROJECTS_ROOT"] = saved
+        env.restore()
 
 
 def test_pack():
@@ -758,9 +754,7 @@ def test_growth():
     assert growth.territory_greys(3) == [85, 170, 255]
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_growth_"))
-    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
     show, canvas = "growth-t", (1376, 768)
     masks = {}
     for name, box in (("a", (100, 100, 699, 599)), ("b", (800, 200, 1199, 499))):
@@ -840,8 +834,7 @@ def test_growth():
     try:
         asyncio.run(run())
     finally:
-        for k, v in saved.items():
-            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        env.restore()
 
 
 def _walker_sheet(n=4, gap=True):
@@ -909,7 +902,7 @@ def test_walker():
                             speed=120, hidden_rush=1.0, stats=st))
     tr = st["track"]
     assert tr[0]["visible"] is None, "off the canvas is not hidden"
-    v = {e["t"]: e["visible"] for e in tr}
+    v = {e["t"]: e["visible"] for e in tr}  # noqa: F841 -- never read; an assert on it may be missing
     behind = [e for e in tr if 330 < e["x"] < 370]
     assert behind and max(e["visible"] for e in behind) < 0.01, "walked over the block instead of behind it"
     open_ = [e["visible"] for e in tr if (60 < e["x"] < 260) or (440 < e["x"] < 600)]
@@ -930,9 +923,7 @@ def test_walker():
 
     # The tool on a synthetic show: a pack with a depth map, one region.
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_walker_"))
-    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
     show, canvas = "walker-t", (1376, 768)
     mask = np.zeros((canvas[1], canvas[0]), np.uint8)
     mask[200:700, 500:900] = 255
@@ -976,8 +967,7 @@ def test_walker():
     try:
         asyncio.run(run())
     finally:
-        for k, v in saved.items():
-            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        env.restore()
 
 
 def test_detect():
@@ -1423,9 +1413,7 @@ def test_mcp():
     from wzrd_mcp.server import APP_ONLY, mcp
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_mcp_"))
-    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
 
     async def run():
         async with Client(mcp) as c:
@@ -1498,8 +1486,7 @@ def test_mcp():
     try:
         asyncio.run(run())
     finally:
-        for k, v in saved.items():
-            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        env.restore()
     _show_setup()
     _active_show()
     _agent_shelves()
@@ -1763,14 +1750,9 @@ def test_textureflow():
 
     _require(TEST_DAY_IMAGE)
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_tf_"))
-    env_keys = ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT", "TEXTUREFLOW_BACKEND", "TEXTUREFLOW_APP",
-                "WZRD_MODAL_ENV", "TEXTUREFLOW_LOCAL_URL", "TEXTUREFLOW_LOCAL_TOKEN", "WZRD_RECIPES_ROOT",
-                "TEXTUREFLOW_LOCAL_SSH", "TEXTUREFLOW_MODAL_SLOTS")
-    saved_env = {k: os.environ.get(k) for k in env_keys}
-    for k in env_keys[2:]:
-        os.environ.pop(k, None)
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    unset = ("TEXTUREFLOW_BACKEND", "TEXTUREFLOW_APP", "WZRD_MODAL_ENV", "TEXTUREFLOW_LOCAL_URL",
+             "TEXTUREFLOW_LOCAL_TOKEN", "WZRD_RECIPES_ROOT", "TEXTUREFLOW_LOCAL_SSH", "TEXTUREFLOW_MODAL_SLOTS")
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"), **dict.fromkeys(unset))
     saved_modal = (modal.Cls.from_name, modal.Function.from_name, modal.Dict.from_name)
     mp4 = tmp / "tiny.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=8", "-t", "1",
@@ -2495,11 +2477,7 @@ def test_textureflow():
         tf_spec._current = loaded
         modal.Cls.from_name, modal.Function.from_name, modal.Dict.from_name = saved_modal
         tf_spec._latest = None
-        for k, v in saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        env.restore()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -2527,9 +2505,7 @@ def _show_setup():
 
     _require(TEST_NIGHT_IMAGE, TEST_DAY_IMAGE)
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_setup_"))
-    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
     show = "setup-t"
 
     async def call(tool, args):  # as the app's wizard does: /api/tool
@@ -2616,11 +2592,7 @@ def _show_setup():
         assert library.trash_flush([tid]) == {"flushed": 1} and not library.trash_list()["items"]
         assert not surf.exists() and library.render(rid)["purged"]
     finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        env.restore()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -2698,12 +2670,8 @@ def _agent_shelves():
     from wzrd_mcp import jobs, library, project, shelf_tools
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_shelf_"))
-    keys = ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT", "WZRD_PROJECT", "WZRD_EFFECTS_ROOT")
-    saved = {k: os.environ.get(k) for k in keys}
-    os.environ.pop("WZRD_PROJECT", None)
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
-    os.environ["WZRD_EFFECTS_ROOT"] = str(tmp / "effects")
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"), WZRD_PROJECT=None,
+               WZRD_EFFECTS_ROOT=str(tmp / "effects"))
     show = project.set_project("shelf")
     project.call_project.set(None)
     stills = []
@@ -2879,8 +2847,7 @@ def _agent_shelves():
         asyncio.run(run())
     finally:
         library.set_selection({"deck": None})
-        for k, v in saved.items():
-            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        env.restore()
 
 
 def _active_show():
@@ -2904,11 +2871,7 @@ def _active_show():
     from wzrd_mcp import assets, engine_tools, google_tools, jobs, library, project
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_show_"))
-    keys = ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT", "WZRD_PROJECT")
-    saved = {k: os.environ.get(k) for k in keys}
-    os.environ.pop("WZRD_PROJECT", None)
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"), WZRD_PROJECT=None)
     for show in ("a", "b", "headless"):
         project.set_project(show)
     project.call_project.set(None)  # set_project pins its show for the rest of a call; here that's this context
@@ -3136,8 +3099,7 @@ def _active_show():
         asyncio.run(run())
     finally:
         google_tools._client, google_tools._generate_one = orig
-        for k, v in saved.items():
-            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        env.restore()
     print("  no project on /mcp; refusal, not projects/default; replies name the show; jobs stay pinned")
 
 
@@ -3191,9 +3153,7 @@ def test_groups():
     assert '  r "Front windows": ' in named and "  t" not in named, named
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_groups_"))
-    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
     show = "groups-t"
     canvas = (1376, 768)
     masks = {}
@@ -3315,11 +3275,7 @@ def test_groups():
     try:
         asyncio.run(run())
     finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        env.restore()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -3341,14 +3297,8 @@ def test_netwait():
     from PIL import Image
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_net_"))
-    keys = ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT", "WZRD_PROJECT", "GEMINI_API_KEY",
-            "GOOGLE_GEMINI_BASE_URL", "FAL_KEY")
-    saved = {k: os.environ.get(k) for k in keys}
-    os.environ.pop("WZRD_PROJECT", None)
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
-    os.environ["GEMINI_API_KEY"] = "test"
-    os.environ["FAL_KEY"] = "test"
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"), WZRD_PROJECT=None,
+               GEMINI_API_KEY="test", FAL_KEY="test", also=("GOOGLE_GEMINI_BASE_URL",))
 
     from wzrd_mcp.server import mcp  # first: it registers the tool modules in their working order
     from wzrd_mcp import fal_tools, google_tools, jobs, netwait
@@ -3464,8 +3414,7 @@ def test_netwait():
         netwait.through_outages, netwait.PROBE_EVERY_S, netwait.MAX_BACKOFF_S, netwait.is_up = orig[:4]
         google_tools._ATTEMPT_TIMEOUT_MS, fal_tools.fal_client.submit = orig[4:]
         google_tools._client.cache_clear()
-        for k, v in saved.items():
-            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        env.restore()
     print("  outage → waits → re-sends → file lands; Kling polls its job, never re-submits")
 
 
@@ -3481,9 +3430,7 @@ def test_clip_import():
     from wzrd_mcp import jobs, library, media_tools
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_import_", dir=_result_dir("clip_import")))
-    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
     drop = tmp / "drop"
     drop.mkdir()
 
@@ -3644,11 +3591,7 @@ def test_clip_import():
     try:
         asyncio.run(run())
     finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        env.restore()
 
 
 def test_clip_smooth():
@@ -3666,9 +3609,7 @@ def test_clip_smooth():
     if not available()[0]:
         raise _Skip(available()[1])
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_smooth_", dir=_result_dir("clip_smooth")))
-    saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
-    os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
-    os.environ["WZRD_PROJECTS_ROOT"] = str(tmp / "projects")
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
     w, h = 320, 180
     clip = tmp / "cut.mov"  # one second of moving test pattern, then a hard cut to a flat colour
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=24:d=1",
@@ -3750,11 +3691,7 @@ def test_clip_smooth():
         except ValueError as exc:
             assert "alpha" in str(exc), exc
     finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        env.restore()
 
 
 def test_perf_gate():
@@ -3875,6 +3812,35 @@ def _require(*paths):
     for p in paths:
         if not os.path.isfile(p):
             raise _MissingFile(f"required input file not found: {p}")
+
+
+class _Env:
+    """Point env vars at a test's temp dirs, then put back exactly the keys it named (unset ones are unset again).
+
+    `name=value` sets a key, `name=None` unsets it; `also` names keys the test sets later, restored the same way.
+    Use as `with _Env(...):`, or `env = _Env(...)` with `env.restore()` in the test's own `finally`.
+    """
+
+    def __init__(self, also=(), **values):
+        self.saved = {k: os.environ.get(k) for k in (*values, *also)}
+        for k, v in values.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def restore(self):
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.restore()
 
 
 def _result_dir(test_name):
