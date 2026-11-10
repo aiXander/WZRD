@@ -64,9 +64,9 @@ and an edit reaches shows already played. The operator chose this knowingly ("fo
 ## Catalog (93 on disk)
 
 Not every effect has a row: a few are described in prose, and the descriptor's `brief` and
-`description` are the source. Every effect has a `gain` dial (0–2), and every one except
-`mossBloom` (one `field` map picker instead) carries the surface-map trio (`map`, `map_mode`,
-`map_amount`; "Authoring conventions"), last among its visible float dials: which modes each offers is in its descriptor's
+`description` are the source. Every effect has a `gain` dial (0–2) and carries the surface-map trio (`map`, `map_mode`,
+`map_amount`; "Authoring conventions"; an extra `field` growth picker sits beside it where an
+effect has one), last among its visible float dials: which modes each offers is in its descriptor's
 `map_mode` options. "Audio" is the dial to put an
 `audio.*` driver on (with a `range`, render-engine.md §2.1). Defaults look
 right with no audio (`--no-osc`).
@@ -532,7 +532,7 @@ so they go dark on a show without those maps.
 | `glitchCanopy` | turbulence vines stretched vertical (trunks + twigs), pink pixel canopy popping in each region's top; torn pieces pixelate and swap colours; chromatic `split` | `kick` |
 | `glitchMoss` | the wall's lines as green circuitry with packets crawling along them; pink rings of pixel moss march outward from them (`reach`, `rings`) | `kick` |
 | `glitchTree` | `count` fractal trees per region (mirror-fold recursion, `depth` levels) grow, sway, blossom pink at the tips, then dissolve pixel by pixel; one cycle per tree per 1/`speed` s | `kick` |
-| `mossBloom` | 1-bit Bayer moss spreading in a growth map's order (`field`, default slot 15, `growth_show_1`, a show-only map) behind a pink front, held, then wiped by a second front | `kick` (fronts) |
+| `mossBloom` | 1-bit Bayer moss spreading in a growth map's order (`field`, default slot 15, `growth_show_1`, a show-only map) behind a pink front, held, then wiped by a second front; Mask / Reveal trio (added 2026-11-10, identical at `map_amount` 0) | `kick` (fronts) |
 | `pixelDrip` | the wall's lines pixel-sorted downward in 6 taps per column; columns slip long on the beat | `kick` |
 | `canopyScan` | vaporwave: 3 parallax pine treelines as neon rims with scanline fill over a slit pink sun; region frame (one sun per region) | `kick` (sun) |
 | `rootNetwork` | noise-warped Voronoi roots with pulses travelling out from pink nodes; glitched cells flip pink | `kick` |
@@ -626,7 +626,7 @@ Light model, cost table and tested code: skill `shader-craft`
   (`select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0)`), so the fader means the same in every
   effect and at any frame rate. Pinned by `every_library_memory_effect_has_a_decay_dial`
   (exempt: `noisePath`, whose memory is a per-frame scratch table, not a picture).
-- **Every effect carries the surface-map trio** (except `mossBloom`, which has one `field` map picker; the operator's ask, 2026-11-04: pick any of
+- **Every effect carries the surface-map trio** (pinned by `every_library_effect_has_the_surface_map_trio`; the operator's ask, 2026-11-04: pick any of
   the show's conditioning maps live, choose how it acts, ride one strength fader). Three
   float dials, last among the visible floats (`snowfall` has a hidden `gust` after them), under one `Surface` heading:
   ```json

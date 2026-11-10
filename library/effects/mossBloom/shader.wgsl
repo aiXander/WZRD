@@ -65,5 +65,12 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let moss = mix(green, pink, torn);
     var col = moss * bit * lit * mix(1.3, 0.7, age)
             + pink * (front + back) * (0.35 + 0.9 * bit) * (1.6 + kick);
+
+    let amount = f_param(11u);
+    if (amount > 0.0) {
+        let m = conditioning_field(u32(f_param(9u) + 0.5), uv, 0.004);
+        if (u32(f_param(10u) + 0.5) == 0u) { col *= mix(1.0, m, amount); }
+        else { col *= smoothstep(amount - 0.1, amount, m); }
+    }
     return out(soft_clip(col), mask) * gain;
 }
