@@ -236,17 +236,15 @@ async def _run_fal_tool(
     tool_name: str,
     endpoint: str,
     fal_args: dict,
-    output_type: str,
     response_info: dict,
     ctx: Optional[Context] = None,
 ) -> dict:
-    """Subscribe to a FAL endpoint and download the result into the project.
+    """Subscribe to a FAL endpoint and download the resulting video into the project.
 
     Args:
         tool_name: Name for logging.
         endpoint: FAL endpoint path (e.g. "fal-ai/kling-video/v3/...").
         fal_args: Arguments dict sent to FAL.
-        output_type: "video" (single .mp4) or "images" (one or more .jpg).
         response_info: Extra metadata included in the response "info" dict.
         ctx: Optional MCP context for progress reporting.
     """
@@ -254,19 +252,12 @@ async def _run_fal_tool(
 
     urls = _extract_urls(result)
     if not urls:
-        raise ToolError(f"No {output_type} URL(s) in FAL response")
+        raise ToolError("No video URL(s) in FAL response")
 
-    if output_type == "video":
-        log_progress(tool_name, "Downloading video from FAL...")
-        dest = library.output_path(tool_name, ".mp4")
-        path = await _download(urls[0], dest, tool_name)
-        return {"output_video": path, "info": response_info}
-
-    log_progress(tool_name, f"Downloading {len(urls)} image(s) from FAL...")
-    paths = list(await asyncio.gather(*[
-        _download(u, library.output_path(tool_name, ".jpg"), tool_name) for u in urls
-    ]))
-    return {"output_images": paths, "info": {**response_info, "num_images": len(paths)}}
+    log_progress(tool_name, "Downloading video from FAL...")
+    dest = library.output_path(tool_name, ".mp4")
+    path = await _download(urls[0], dest, tool_name)
+    return {"output_video": path, "info": response_info}
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +310,7 @@ async def kling_v25_image_to_video(
 
     endpoint = "fal-ai/kling-video/v2.5-turbo/pro/image-to-video"
     result = await _run_fal_tool(
-        "kling_v25_image_to_video", endpoint, fal_args, output_type="video",
+        "kling_v25_image_to_video", endpoint, fal_args,
         response_info={"duration": duration}, ctx=ctx,
     )
     return await attach_clip(_with_cost(result, usd, endpoint, region_info), "output_video", playable)
@@ -382,7 +373,7 @@ async def kling_v3_image_to_video(
 
     endpoint = "fal-ai/kling-video/v3/standard/image-to-video"
     result = await _run_fal_tool(
-        "kling_v3_image_to_video", endpoint, fal_args, output_type="video",
+        "kling_v3_image_to_video", endpoint, fal_args,
         response_info={"duration": duration, "aspect_ratio": aspect_ratio}, ctx=ctx,
     )
     return await attach_clip(_with_cost(result, usd, endpoint, region_info), "output_video", playable)
