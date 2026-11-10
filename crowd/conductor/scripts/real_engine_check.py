@@ -24,7 +24,6 @@ from PIL import Image
 from crowd_conductor import actions as A
 from crowd_conductor.clock import Clock
 from crowd_conductor.engine import EngineClient, EngineError
-from crowd_conductor.sync import PRODUCTION_WEB_URL
 
 fails = []
 
@@ -112,6 +111,8 @@ async def run(url, root):
     check(F.red_on(F.LEFT)(await wall()), "failed cues left the piece playing")
     # QR through overlay_set, as a Conductor would generate it
     qr = root / "qr.png"
+    from crowd_conductor.sync import PRODUCTION_WEB_URL
+
     segno.make(f"{PRODUCTION_WEB_URL}/g/test", error="m").save(qr, scale=10, border=4)
     r = await c.overlay_set(on=True, image=str(qr), x=0.55, y=0.1, size=0.3, opacity=1.0)
     check(r is not None, "overlay_set accepted", r)
