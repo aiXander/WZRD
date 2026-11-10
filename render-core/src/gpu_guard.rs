@@ -123,7 +123,7 @@ impl GpuGuard {
             log::error!("GPU {kind} error in {context}{more} — the engine keeps running: {full}");
         }
         *LAST.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some(Last { message: message.clone(), at_ms: wall_ms(), context });
+            Some(Last { message: message.clone(), at_ms: crate::session::now_ms(), context });
         message
     }
 
@@ -206,11 +206,6 @@ pub fn scope<T>(device: &wgpu::Device, f: impl FnOnce() -> T) -> (T, Option<wgpu
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let out = f();
     (out, ready(scope.pop()).flatten())
-}
-
-fn wall_ms() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 #[cfg(test)]

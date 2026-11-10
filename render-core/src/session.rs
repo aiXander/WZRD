@@ -129,7 +129,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Millis since the UNIX epoch — the currency of the shared dirty stamp.
+/// Millis since the UNIX epoch (0 if the clock reads before it) — the
+/// currency of the shared dirty stamp, and the wall-clock stamp telemetry,
+/// perf and the GPU guard put on what they report.
 pub fn now_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()

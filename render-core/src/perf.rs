@@ -525,14 +525,6 @@ fn mono_us() -> u64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_micros() as u64 + 1
 }
 
-fn wall_ms() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 /// Process-wide switch for the side-thread probes (clip decode timing,
 /// thread CPU, telemetry byte counts). Set by `Core::new` from `--perf`.
 static ENABLED: AtomicBool = AtomicBool::new(true);
@@ -970,7 +962,7 @@ impl Perf {
             len: 0,
             at: 0,
             trigger_ms: self.shared.trigger_ms(),
-            ts_ms: wall_ms(),
+            ts_ms: crate::session::now_ms(),
         };
         let oldest = after + SPIKE_NEIGHBOURS;
         for back in (0..=oldest).rev() {
@@ -1511,7 +1503,7 @@ impl ThreadCpu {
                     let wall = now.duration_since(t0).as_nanos().max(1) as f64;
                     let pct = (cpu.saturating_sub(cpu0) as f64 / wall * 100.0).clamp(0.0, 400.0);
                     self.slot.pct_x100.store((pct * 100.0) as u32, Ordering::Relaxed);
-                    self.slot.sampled_ms.store(wall_ms(), Ordering::Relaxed);
+                    self.slot.sampled_ms.store(crate::session::now_ms(), Ordering::Relaxed);
                     self.last = Some((cpu, now));
                 }
             }
@@ -1521,7 +1513,7 @@ impl ThreadCpu {
 }
 
 fn thread_rows() -> Value {
-    let now = wall_ms();
+    let now = crate::session::now_ms();
     let Ok(mut reg) = thread_registry().lock() else { return json!([]) };
     reg.retain(|w| w.strong_count() > 0);
     let rows: Vec<Value> = reg

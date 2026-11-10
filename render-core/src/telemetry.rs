@@ -22,6 +22,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::gpu::GpuContext;
+use crate::session::now_ms;
 
 /// Logical names of all live telemetry channels. Used by `telemetry.subscribe`
 /// to validate the requested channel list and by the bus to filter emission.
@@ -1078,14 +1079,6 @@ pub(crate) fn encode_jpeg_thumbnail(
         encoder.encode(&rgb, target_w, target_h, image::ExtendedColorType::Rgb8)?;
     }
     Ok((jpeg, target_w, target_h))
-}
-
-fn now_ms() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
