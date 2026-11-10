@@ -10,8 +10,9 @@
 
 import { useRef, useState } from 'react';
 import { cancelJob, type Job } from '../api/hub';
+import { isActiveJob } from '../api/jobStatus';
 import { refreshJobs, useHub } from '../state/hub';
-import { aggregatePct, jobBackend, setQueueOpen, useQueue } from '../state/renderQueue';
+import { aggregatePct, inQueue, jobBackend, setQueueOpen, useQueue } from '../state/renderQueue';
 import { useStore } from '../state/store';
 import { RenderQueue } from './studio/RenderQueue';
 import { Btn } from '../ui/primitives';
@@ -35,7 +36,7 @@ export function JobsPill() {
   const anchor = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   if (!up || route !== 'studio') return null;
-  const active = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
+  const active = jobs.filter(isActiveJob);
   const count = (b: 'modal' | 'local', st: Job['status']) =>
     active.filter((j) => j.tool === 'texture_flow' && jobBackend(j) === b && j.status === st).length;
   const lanes = (['modal', 'local'] as const)
@@ -44,7 +45,7 @@ export function JobsPill() {
   const other = active.filter((j) => j.tool !== 'texture_flow' && j.status === 'running').length;
   const pct = aggregatePct(active);
   // TextureFlow jobs in a lane show as cards above; the list is everything else.
-  const history = jobs.filter((j) => !(j.tool === 'texture_flow' && (j.status === 'running' || j.status === 'queued')));
+  const history = jobs.filter((j) => !inQueue(j));
   const spendTone = spend?.over ? 'text-bad' : spend?.warn ? 'text-amber' : 'text-fg2';
   return (
     <>
@@ -145,7 +146,7 @@ function JobRow({ job }: { job: Job }) {
           </span>
         )}
         {job.est_usd > 0 && <span className="num text-[10px] text-fg3">${job.est_usd.toFixed(2)}</span>}
-        {(job.status === 'running' || job.status === 'queued') && (
+        {isActiveJob(job) && (
           <Btn
             size="xs"
             tone="danger"

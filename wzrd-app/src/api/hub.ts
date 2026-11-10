@@ -12,6 +12,7 @@
 
 import { convertFileSrc } from '@tauri-apps/api/core';
 import type { UnlistenFn } from '@tauri-apps/api/event';
+import type { JobStatus } from './jobStatus';
 import { IN_TAURI, call, listenEvent } from './transport';
 
 export type HubStatus = {
@@ -136,8 +137,7 @@ export type JobProgress = {
 export type Job = {
   job: string;
   tool: string;
-  /** `queued` = parked in the hub's lane for its backend, not sent yet. */
-  status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'lost';
+  status: JobStatus;
   by: 'agent' | 'app';
   args: Record<string, any>;
   started: number;

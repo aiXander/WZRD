@@ -12,6 +12,7 @@
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
+import { isActiveJob } from '../api/jobStatus';
 import { IN_TAURI } from '../api/transport';
 import { useStore } from './store';
 import {
@@ -139,7 +140,7 @@ async function feedLoop() {
         continue;
       }
       const st = useHub.getState();
-      const running = st.jobs.some((j) => j.status === 'running' || j.status === 'queued');
+      const running = st.jobs.some(isActiveJob);
       try {
         // While something runs or waits, poll briefly so elapsed / ETA tick.
         const feed = await jobsFeed(st.jobsVersion ?? undefined, running ? 2 : 20);

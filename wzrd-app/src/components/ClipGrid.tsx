@@ -47,6 +47,7 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
 import type { PackInfo } from '../api/ipc';
+import { isActiveJob } from '../api/jobStatus';
 import { clipsOfLayers, generatorEffect, isGeneratorPath } from '../state/clips';
 import { aimLayer, aimRow, cueSlot, dropEffectOnRow, fireSlot, replaceLastChainEffect, setAim, stopRow } from '../state/actions';
 import {
@@ -852,7 +853,7 @@ function fileState(missing: boolean, conversion: Job | undefined, hasSource: boo
   // A job that just finished counts until the deck poll (2 s) sees its file.
   const justDone = conversion?.status === 'done' && Date.now() / 1000 - (conversion.ended ?? 0) < 5;
   if (!missing) return { file: 'ok', justDone };
-  if (conversion?.status === 'running' || conversion?.status === 'queued' || justDone) return { file: 'converting', justDone };
+  if ((!!conversion && isActiveJob(conversion)) || justDone) return { file: 'converting', justDone };
   if (conversion && conversion.status !== 'done' && hasSource) return { file: 'failed', justDone };
   return { file: 'missing', justDone };
 }

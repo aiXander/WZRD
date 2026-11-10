@@ -41,6 +41,7 @@ import { useEffect } from 'react';
 import { create } from 'zustand';
 import { call } from '../api/transport';
 import { hubCall, listFolder, putSelection, type LibraryItem } from '../api/hub';
+import { isActiveJob } from '../api/jobStatus';
 import { ensureHub, hubUp, refreshJobs, showName } from './hub';
 import {
   applyClipSettings,
@@ -1013,7 +1014,7 @@ export async function smoothClip(slot: NonNullable<Slot>, factor: number) {
       for (;;) {
         await new Promise((done) => window.setTimeout(done, JOB_POLL_MS));
         const job = await hubCall<{ status: string; error: string | null }>('GET', `/api/jobs/item?job=${r.job}`);
-        if (job.status === 'running' || job.status === 'queued') continue;
+        if (isActiveJob(job)) continue;
         if (job.status === 'cancelled') return;
         if (job.status !== 'done') return toast(`Smoothing failed: ${job.error ?? job.status}`, 'bad');
         break;

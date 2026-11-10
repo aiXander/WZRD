@@ -1,6 +1,6 @@
 // Pins the app's small pure rules that used to be copied across modules (needsClip,
-// the target helpers, sceneJsonFor): `node scripts/check_rules.ts` (node ≥ 22.18 strips the types).
-// Same pattern as check_deck_rows.ts. The app has no UI tests, so a rule merged into
+// the target helpers, sceneJsonFor, isActiveJob): `node scripts/check_rules.ts`
+// (node ≥ 22.18 strips the types). Same pattern as check_deck_rows.ts. The app has no UI tests, so a rule merged into
 // one definition gets its outputs pinned here first.
 import { register } from 'node:module';
 
@@ -16,6 +16,7 @@ register(
     ),
 );
 const scene = await import('../src/state/scene.ts');
+const jobStatus = await import('../src/api/jobStatus.ts');
 
 let bad = 0;
 let n = 0;
@@ -101,6 +102,17 @@ pin('sceneJsonFor', ([liveSceneJson, sceneJson, leg]: [string, string, 'live' | 
   [['', 'd', 'design'], 'd'],
   [['w', 'd', 'design'], 'd'],
   [['w', '', 'design'], ''],
+]);
+
+// isActiveJob: a hub job still at work (rendering or waiting in its lane).
+pin('isActiveJob', (status: string) => jobStatus.isActiveJob({ status }), [
+  ['queued', true],
+  ['running', true],
+  ['done', false],
+  ['failed', false],
+  ['cancelled', false],
+  ['lost', false],
+  ['', false],
 ]);
 
 if (bad) process.exit(1);

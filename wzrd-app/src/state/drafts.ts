@@ -14,6 +14,7 @@
 
 import { create } from 'zustand';
 import { libraryRecord, startRender, type LibraryItem, type RenderRecord, type TfBrief } from '../api/hub';
+import { isActiveJob } from '../api/jobStatus';
 import { refreshJobs, useHub } from './hub';
 import { useStore } from './store';
 
@@ -78,7 +79,7 @@ function upscaling(requestId: string | null | undefined): boolean {
   if (!requestId) return false;
   return useHub
     .getState()
-    .jobs.some((j) => (j.status === 'queued' || j.status === 'running') && j.args?.finish_from === requestId);
+    .jobs.some((j) => isActiveJob(j) && j.args?.finish_from === requestId);
 }
 
 /** Finish one draft from its record: Upscale while its bundle lives, else re-draft. */

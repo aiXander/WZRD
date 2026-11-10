@@ -14,6 +14,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { libraryRecord, startRender, type LibraryItem, type RenderRecord } from '../../api/hub';
+import { isActiveJob } from '../../api/jobStatus';
 import { activeDeck, addToDeck, useDecks } from '../../state/decks';
 import { refreshJobs, useHub } from '../../state/hub';
 import { finishDraft, hoursLeft } from '../../state/drafts';
@@ -237,7 +238,7 @@ function FinishDraft({ rec }: { rec: RenderRecord }) {
   const left = hoursLeft(tf.draft?.expires_at);
   const live = !!tf.request_id && left > 0;
   const pending = useHub((s) =>
-    s.jobs.some((j) => (j.status === 'queued' || j.status === 'running') && j.args?.finish_from === tf.request_id)
+    s.jobs.some((j) => isActiveJob(j) && j.args?.finish_from === tf.request_id)
   );
   const run = async () => {
     setBusy(true);

@@ -11,6 +11,7 @@
 // downloading → saving over its `dur` seconds, then leaves the queue.
 
 import type { ForeignJob, Job, JobProgress, LocalLane, LocalState, QueueEntry, TfBackend, TfBackends } from './hub';
+import { isActiveJob } from './jobStatus';
 
 type Call = <T>(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown) => Promise<T>;
 
@@ -97,7 +98,7 @@ async function fillImages(real: Call) {
 }
 
 function lane(b: TfBackend) {
-  return jobs.filter((j) => j.backend === b && (j.status === 'queued' || j.status === 'running'));
+  return jobs.filter((j) => j.backend === b && isActiveJob(j));
 }
 const queued = (b: TfBackend) => lane(b).filter((j) => j.status === 'queued').sort((a, c) => a.rank - c.rank);
 const running = (b: TfBackend) => lane(b).filter((j) => j.status === 'running');
@@ -192,7 +193,7 @@ function toJob(j: MockJob): Job {
     const busy = running(j.backend).reduce((s, r) => s + Math.max(0, r.dur - (t - (r.runStart ?? t))), 0);
     waitAhead = (busy + q.slice(0, pos).reduce((s, r) => s + r.dur, 0)) / SLOTS[j.backend];
   }
-  const p = j.status === 'queued' || j.status === 'running' ? progressOf(j, waitAhead) : null;
+  const p = isActiveJob(j) ? progressOf(j, waitAhead) : null;
   return {
     job: j.id,
     tool: 'texture_flow',

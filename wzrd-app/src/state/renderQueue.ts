@@ -33,6 +33,7 @@ import {
   type TfBackends,
   type TfQueue,
 } from '../api/hub';
+import { isActiveJob } from '../api/jobStatus';
 import { hubUp, refreshJobs, useHub } from './hub';
 import { useStore } from './store';
 
@@ -112,7 +113,8 @@ export function jobBackend(j: Job): TfBackend {
   return b === 'local' ? 'local' : 'modal';
 }
 
-const inQueue = (j: Job) => j.tool === 'texture_flow' && (j.status === 'queued' || j.status === 'running');
+/** A texture_flow job still in its lane (rendering or waiting). */
+export const inQueue = (j: Job) => j.tool === 'texture_flow' && isActiveJob(j);
 
 /** Fallback for hubs without `/api/tf/queue`: running first, then queued by `lane_pos`. */
 function laneOf(jobs: Job[], backend: TfBackend): Job[] {

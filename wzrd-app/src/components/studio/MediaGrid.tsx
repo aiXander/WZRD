@@ -16,9 +16,10 @@
 
 import { memo, useEffect, useRef, useState } from 'react';
 import { mediaUrl, startRender, type LibraryItem, type TfBrief } from '../../api/hub';
+import { isActiveJob } from '../../api/jobStatus';
 import { refreshJobs, useHub } from '../../state/hub';
 import { briefOf, hoursLeft, isDraft, loadBriefs, upscaleDrafts, useDrafts } from '../../state/drafts';
-import { setQueueOpen, useQueue } from '../../state/renderQueue';
+import { inQueue, setQueueOpen, useQueue } from '../../state/renderQueue';
 import { useStore } from '../../state/store';
 import {
   clickItem,
@@ -60,7 +61,7 @@ export function MediaGrid() {
   const briefs = useDrafts((s) => s.briefs);
   // Finishes in flight, by the draft's request id (the tile shows "↑").
   const finishing = new Set(
-    jobs.filter((j) => (j.status === 'queued' || j.status === 'running') && j.args?.finish_from).map((j) => String(j.args.finish_from))
+    jobs.filter((j) => isActiveJob(j) && j.args?.finish_from).map((j) => String(j.args.finish_from))
   );
 
   useEffect(() => {
@@ -370,7 +371,7 @@ function UpscaleSelected() {
 function QueueToggle() {
   const open = useQueue((s) => s.open);
   const n = useHub((s) =>
-    s.jobs.filter((j) => j.tool === 'texture_flow' && (j.status === 'queued' || j.status === 'running')).length
+    s.jobs.filter(inQueue).length
   );
   return (
     <Btn size="sm" tone="ghost" active={open} onClick={() => setQueueOpen(!open)} title="Show / hide the render queue (Modal + Local lanes)">
