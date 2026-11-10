@@ -181,8 +181,9 @@ export type LogLine = {
   message: string;
   ts_ms: number;
 };
+/** Mirror of render-core/src/telemetry.rs `Connectivity`, cells the app reads only
+ *  (the engine also sends `osc`; the Debug room shows audio freshness instead). */
 export type Connectivity = {
-  osc: { status: string; detail: string | null };
   file_watcher: { status: string; detail: string | null };
   ws: { status: string; detail: string | null };
 };
