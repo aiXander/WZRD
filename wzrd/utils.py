@@ -269,25 +269,6 @@ def aspect_ratios_match(ar1: float, ar2: float, tolerance: float = ASPECT_RATIO_
     return abs(ar1 - ar2) / max(ar1, ar2) <= tolerance
 
 
-def get_closest_standard_aspect(aspect: float) -> Tuple[str, float]:
-    """
-    Find the closest standard aspect ratio.
-
-    Returns:
-        Tuple of (aspect_name, aspect_value)
-    """
-    closest_name = None
-    closest_diff = float('inf')
-
-    for name, value in ASPECT_RATIOS.items():
-        diff = abs(aspect - value)
-        if diff < closest_diff:
-            closest_diff = diff
-            closest_name = name
-
-    return closest_name, ASPECT_RATIOS[closest_name]
-
-
 def center_crop_to_aspect(
     image: Image.Image,
     target_aspect: float
@@ -417,38 +398,6 @@ def conform_to_size(
     return cropped.resize(tuple(size), Image.Resampling.LANCZOS)
 
 
-def resize_to_base_resolution(
-    image: Image.Image,
-    base_resolution: int = DEFAULT_BASE_RESOLUTION,
-    resample: Image.Resampling = Image.Resampling.LANCZOS
-) -> Image.Image:
-    """
-    Resize image so max dimension equals base_resolution, maintaining aspect ratio.
-
-    Args:
-        image: PIL Image to resize
-        base_resolution: Target max dimension
-        resample: PIL resampling method
-
-    Returns:
-        Resized PIL Image
-    """
-    width, height = image.size
-    max_dim = max(width, height)
-
-    if max_dim == base_resolution:
-        return image
-
-    scale = base_resolution / max_dim
-    new_width = int(width * scale)
-    new_height = int(height * scale)
-    # Ensure even dimensions (required for video codecs)
-    new_width -= new_width % 2
-    new_height -= new_height % 2
-
-    return image.resize((new_width, new_height), resample)
-
-
 def normalize_image(
     image: Image.Image,
     target_aspect: float,
@@ -532,80 +481,6 @@ def align_to_reference(
     if uncrop['offset'] != (0, 0):
         info['padded'] = uncrop['offset']
     return result, info
-
-
-def align_array_to_reference(
-    array: np.ndarray,
-    reference_size: Tuple[int, int],
-    tolerance: float = ASPECT_RATIO_TOLERANCE
-) -> Tuple[np.ndarray, dict]:
-    """
-    Align a numpy array (HWC format) to match reference dimensions.
-
-    Args:
-        array: NumPy array in HWC format
-        reference_size: Target (width, height)
-        tolerance: Aspect ratio tolerance
-
-    Returns:
-        Tuple of (aligned_array, info_dict)
-    """
-    # Convert to PIL for processing
-    image = Image.fromarray(array.astype(np.uint8))
-
-    # Create a dummy reference image for alignment
-    ref_image = Image.new('RGB', reference_size)
-
-    aligned, info = align_to_reference(image, ref_image, tolerance)
-
-    return np.array(aligned), info
-
-
-def load_and_normalize(
-    path: Union[str, Path],
-    target_aspect: Optional[float] = None,
-    base_resolution: Optional[int] = None
-) -> Image.Image:
-    """
-    Load an image and optionally normalize it.
-
-    Args:
-        path: Path to image file
-        target_aspect: If provided, crop to this aspect ratio
-        base_resolution: If provided, resize to this max dimension
-
-    Returns:
-        PIL Image (RGB)
-    """
-    image = Image.open(path).convert('RGB')
-
-    if target_aspect is not None:
-        image = center_crop_to_aspect(image, target_aspect)
-
-    if base_resolution is not None:
-        image = resize_to_base_resolution(image, base_resolution)
-
-    return image
-
-
-def load_and_align(
-    path: Union[str, Path],
-    reference: Image.Image,
-    tolerance: float = ASPECT_RATIO_TOLERANCE
-) -> Tuple[Image.Image, dict]:
-    """
-    Load an image and align it to a reference.
-
-    Args:
-        path: Path to image file
-        reference: Reference image to match
-        tolerance: Aspect ratio tolerance
-
-    Returns:
-        Tuple of (aligned_image, info_dict)
-    """
-    image = Image.open(path).convert('RGB')
-    return align_to_reference(image, reference, tolerance)
 
 
 def compute_target_dimensions(

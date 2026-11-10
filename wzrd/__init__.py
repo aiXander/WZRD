@@ -41,17 +41,12 @@ from .utils import (
     parse_aspect_ratio,
     get_aspect_ratio,
     aspect_ratios_match,
-    get_closest_standard_aspect,
     compute_target_dimensions,
     ASPECT_RATIOS,
     # Image operations
     center_crop_to_aspect,
-    resize_to_base_resolution,
     normalize_image,
     align_to_reference,
-    align_array_to_reference,
-    load_and_normalize,
-    load_and_align,
     # Constants
     DEFAULT_BASE_RESOLUTION,
     ASPECT_RATIO_TOLERANCE,
@@ -73,13 +68,7 @@ __all__ = [
     'get_video_info',
     'iter_video_frames',
     # Islands (lazy)
-    'find_islands',
-    'crop_island',
-    'crop_islands',
-    'save_islands',
-    'crop_islands_file',
     'extract_color_regions',
-    'reassemble_regions',
     # Projection detection (lazy)
     'detect_projection_area',
     'detect_projection_from_array',
@@ -99,16 +88,11 @@ __all__ = [
     'parse_aspect_ratio',
     'get_aspect_ratio',
     'aspect_ratios_match',
-    'get_closest_standard_aspect',
     'compute_target_dimensions',
     'ASPECT_RATIOS',
     'center_crop_to_aspect',
-    'resize_to_base_resolution',
     'normalize_image',
     'align_to_reference',
-    'align_array_to_reference',
-    'load_and_normalize',
-    'load_and_align',
     'DEFAULT_BASE_RESOLUTION',
     'ASPECT_RATIO_TOLERANCE',
 ]
@@ -122,8 +106,7 @@ def __getattr__(name):
     if name in ('align_images', 'align_images_file', 'AlignmentResult'):
         from . import align
         return getattr(align, name)
-    if name in ('find_islands', 'crop_island', 'crop_islands', 'save_islands',
-                'crop_islands_file', 'extract_color_regions', 'reassemble_regions'):
+    if name == 'extract_color_regions':
         from . import islands
         return getattr(islands, name)
     if name in ('WallModel', 'simulate'):
