@@ -1491,6 +1491,7 @@ def test_mcp():
     _active_show()
     _agent_shelves()
     _pika_balance()
+    _spend_counts_real_money()
     _deck_row_vectors()
     _app_rules()
     _memory_film()
@@ -2651,6 +2652,54 @@ def _app_rules():
     assert node, "node is needed for the app's rule checks"
     r = subprocess.run([node, "scripts/check_rules.ts"], cwd=app, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr or r.stdout
+
+
+def _spend_counts_real_money():
+    """The daily cap counts what a render really cost (jobs.py docstring): a failed or cancelled job
+    the provider never got is $0, one it got keeps its pre-estimate (it may have billed)."""
+    import asyncio
+    import tempfile
+    from pathlib import Path
+
+    from fastmcp.exceptions import ToolError
+    from wzrd_mcp import jobs, provenance
+    from wzrd_mcp._log import logged_tool
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_spend_"))
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"), WZRD_PROJECT=None)
+
+    async def fails_before_submit():
+        provenance.check_spend(1.0, False)
+        raise ToolError("the input was refused")
+
+    async def fails_after_submit():
+        provenance.check_spend(1.0, False)
+        jobs.set_remote(jobs.remote_ref("fal", "ep", "r1"))
+        raise ToolError("the render failed")
+
+    async def cancelled_while_waiting():
+        provenance.check_spend(1.0, False)
+        await asyncio.sleep(60)  # e.g. queued for a TextureFlow lane slot
+
+    async def run():
+        costs = {}
+        for fn in (fails_before_submit, fails_after_submit):
+            try:
+                await logged_tool(fn, render=True)()
+                raise AssertionError(f"{fn.__name__} succeeded")
+            except ToolError:
+                pass
+            costs[fn.__name__] = jobs.recent(1)[0]["est_usd"]
+        job = (await logged_tool(cancelled_while_waiting, render=True)(wait=False))["job"]
+        await jobs.cancel(job)
+        costs["cancelled_while_waiting"] = jobs.get(job)["est_usd"]
+        assert costs == {"fails_before_submit": 0.0, "fails_after_submit": 1.0, "cancelled_while_waiting": 0.0}, costs
+        assert jobs.spent_today() == 1.0, jobs.spent_today()
+
+    try:
+        asyncio.run(run())
+    finally:
+        env.restore()
 
 
 def _pika_balance():

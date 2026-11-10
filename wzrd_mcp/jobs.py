@@ -4,8 +4,16 @@ Every call of a tool registered with `render=True` is one job row: started
 by `logged_tool`, finished with its outputs and recorded cost. A job whose
 process died before `ended` was written reads **lost**. The spend cap is
 daily and global: today's (local midnight on) `est_usd` over all jobs —
-running ones count with their pre-estimate, so a parallel batch can't
-overshoot.
+running (and lost) ones count with their pre-estimate, so a parallel batch
+can't overshoot.
+
+What a finished job counts is the money as closely as the hub can know it
+(`finish`): a done job its recorded cost; a failed or cancelled one $0 if
+the provider never got the call (no remote handle was registered: refused,
+queued, or failed before the submit), else its pre-estimate (the provider
+may have billed the work it did, and the hub can't tell). A tool that learns
+real charges as they happen (`charge`: Nano Banana's usage per response,
+filtered ones included) counts at least those, whichever way it ends.
 
 `wait=false`: `logged_tool` runs the body as an asyncio task in this
 process and replies as soon as the call is **submitted** — the tool passed
@@ -60,6 +68,8 @@ ESTIMATORS: dict[str, Callable[[dict], float]] = {}
 
 # In-process runtime of detached / cancellable jobs.
 _tasks: dict[str, asyncio.Task] = {}
+# job → USD its provider reported charging so far (`charge`).
+_charged: dict[str, float] = {}
 _cancellers: dict[str, Callable[[], Awaitable[Any]]] = {}
 _submitted: dict[str, asyncio.Event] = {}
 # job → when each of its waits began (a `num_images=4` call waits up to four times over).
@@ -116,17 +126,32 @@ def update(job: str, **fields: Any) -> None:
     _bump()
 
 
+def charge(usd: float) -> None:
+    """The running job's provider charged *usd* (a call it answered, even without a usable output)."""
+    if job := current_job.get():
+        _charged[job] = _charged.get(job, 0.0) + float(usd)
+
+
 def finish(job: str, *, ok: bool, error: Optional[str] = None, outputs: Optional[list[str]] = None,
            est_usd: Optional[float] = None, cancelled: bool = False) -> None:
+    """End *job*. Its cost for the cap (module docstring): done → *est_usd* (the recorded cost, else
+    the pre-estimate); failed or cancelled → the pre-estimate if a remote call was registered, else $0;
+    either way at least what `charge` reported."""
     now = time.time()
+    charged = _charged.pop(job, None)
     with library.tx() as c:
-        row = c.execute("SELECT started, est_usd FROM jobs WHERE id=?", (job,)).fetchone()
+        row = c.execute("SELECT started, est_usd, remote FROM jobs WHERE id=?", (job,)).fetchone()
         if not row:
             return
+        if ok:
+            cost = float(est_usd if est_usd is not None else row["est_usd"])
+        else:  # never reached the provider: nothing was billed
+            cost = float(row["est_usd"]) if row["remote"] else 0.0
+        if charged is not None:
+            cost = max(cost, charged)
         c.execute(
             "UPDATE jobs SET ended=?, ok=?, error=?, outputs=?, est_usd=?, duration_s=?, cancelled=? WHERE id=?",
-            (now, int(ok), error, library.dumps(outputs or []),
-             round(float(est_usd if est_usd is not None else row["est_usd"]), 4),
+            (now, int(ok), error, library.dumps(outputs or []), round(cost, 4),
              round(now - row["started"], 2), int(cancelled), job),
         )
     _bump()
@@ -393,6 +418,7 @@ async def detach(job: str, body: Callable[[], Awaitable[Any]], dest: Optional[st
 
 def forget(job: str) -> None:
     _tasks.pop(job, None)
+    _charged.pop(job, None)
     _cancellers.pop(job, None)
     _submitted.pop(job, None)
 

@@ -739,7 +739,10 @@ them — and `find_renders`, the score-aware render search — were removed;
 **Spend cap** (`jobs.py`): daily and global, default $20/day
 (`settings.daily_cap_usd`; set in the app through `/api/spend`). Today = local midnight on, the sum of `est_usd` over
 `jobs` — a running job counts with its pre-estimate (`check_spend` writes
-it onto the job), so a parallel batch can't overshoot. Paid tools call
+it onto the job), so a parallel batch can't overshoot. A failed or cancelled
+job counts $0 if no remote call was registered (refused, still queued), else
+its pre-estimate, since the provider may have billed (the rule:
+`jobs.py`'s docstring; pinned by `test.py mcp`). Paid tools call
 `provenance.check_spend(<pre-estimate>, allow_over_cap)` before the remote
 call; their result carries `spend: "$x of $cap today"` and a warning from
 80 %. Pre-estimates vs recorded cost: Nano Banana tier price × images
