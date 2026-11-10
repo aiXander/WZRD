@@ -9,7 +9,7 @@
 //! running. Packets flow when the server is up; atomics freeze when it's
 //! down. Restart in either direction is invisible to the rest of the
 //! engine — the only side-effect is a single watchdog log line per
-//! fresh ↔ stale transition (see `audio_refactor_plan.md` §3.1).
+//! fresh ↔ stale transition (the watchdog in the recv loop).
 //! Dropping the `OscListener` stops the thread and releases the port, so an
 //! embedding host can tear one engine down and boot another in-process.
 
@@ -27,7 +27,7 @@ use anyhow::{Context, Result};
 /// f32 fields stored as `AtomicU32` bit patterns so the render thread can
 /// load them without locks.
 pub struct AudioFeatures {
-    /// From `/audio/meta`; diagnostic only (not used in render math today).
+    /// From `/audio/meta`; only logged when it changes (not used in render math).
     sample_rate: AtomicU32,
     /// `/audio/lmh` args — already auto-scaled by the server into ~[0, 1].
     /// Indexed by [`AudioBand`], like `onsets_ms`.
@@ -289,9 +289,8 @@ impl AudioBand {
     }
 }
 
-/// Owns the recv thread. Dropped when the engine shuts down. The thread
-/// itself runs the OS event loop on UDP recv and never exits during normal
-/// operation — we rely on process exit to clean it up.
+/// Owns the recv thread, which loops on UDP recv until this is dropped:
+/// dropping it (engine shutdown) stops and joins the thread.
 pub struct OscListener {
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
