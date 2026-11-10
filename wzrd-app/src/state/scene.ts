@@ -3,6 +3,7 @@
 
 import type { PackInfo, Region } from '../api/ipc';
 import type { EffectInput } from './store';
+import { CANVAS_TARGET, groupTarget, targetGroup } from './deckRows';
 
 export type Layer = {
   id: string;
@@ -180,36 +181,15 @@ export function layersOnGroup(sceneJson: string, id: string): string[] {
 
 // ---------- targets ----------
 //
-// One string says what a render or a deck row is for: a region id, or
-// `group:<id>` (region ids can't hold a `:`). A group as a target always means
-// the group as one surface, so its selector carries `merge: true`.
+// A region id, `group:<id>` or `_canvas`: the helpers are defined in deckRows.ts
+// (the module node runs against the hub's vectors) and re-exported here.
 
-const GROUP_PREFIX = 'group:';
-/** The whole frame, no region mask (the engine's `{ canvas: true }`): the deck's
- *  "Full frame" row, for calibration content like the projector-alignment clip. */
-export const CANVAS_TARGET = '_canvas';
-export const groupTarget = (id: string) => GROUP_PREFIX + id;
-/** The group id of a target, or null for a region. */
-export const targetGroup = (target: string) => (target.startsWith(GROUP_PREFIX) ? target.slice(GROUP_PREFIX.length) : null);
-
-/** The selector a target plays through. */
-export function selectForTarget(target: string): { region: string } | { group: string; merge: true } | { canvas: true } {
-  if (target === CANVAS_TARGET) return { canvas: true };
-  const group = targetGroup(target);
-  return group != null ? { group, merge: true } : { region: target };
-}
+export { CANVAS_TARGET, groupTarget, selectForTarget, targetGroup, targetOfSelect } from './deckRows';
 
 /** An effect that needs a clip handed to it changes a picture; any other makes
  *  its own (a generator): that one lives in the deck, not the effect picker. */
 export function needsClip(entry: { inputs: EffectInput[] } | undefined): boolean {
   return entry?.inputs.some((i) => i.type === 'image' && i.default == null) ?? false;
-}
-
-/** The target a selector is exactly, or null (a plain group, `all`, …). */
-export function targetOfSelect(select: any): string | null {
-  if (select?.canvas === true) return CANVAS_TARGET;
-  if (typeof select?.region === 'string') return select.region;
-  return typeof select?.group === 'string' && select.merge === true ? groupTarget(select.group) : null;
 }
 
 /** The deck row a selector sits on, however a group's members light: `each` and

@@ -21,8 +21,37 @@
 
 export const UNASSIGNED = '_unassigned';
 const LAYER_ROW = 'layer:';
-const CANVAS = '_canvas';
-const GROUP = 'group:';
+
+// ---------- targets ----------
+//
+// One string says what a render or a deck row is for: a region id, or
+// `group:<id>` (region ids can't hold a `:`). A group as a target always means
+// the group as one surface, so its selector carries `merge: true`. They live here,
+// in the module node can run, and `scene.ts` re-exports them for the app.
+// Mirrors: `wzrd_mcp/deck_rows.py` (covered by the vectors) and the shell's
+// `src-tauri/src/decks.rs::row_for` `exact` (not covered) — keep in step.
+
+const GROUP_PREFIX = 'group:';
+/** The whole frame, no region mask (the engine's `{ canvas: true }`): the deck's
+ *  "Full frame" row, for calibration content like the projector-alignment clip. */
+export const CANVAS_TARGET = '_canvas';
+export const groupTarget = (id: string) => GROUP_PREFIX + id;
+/** The group id of a target, or null for a region. */
+export const targetGroup = (target: string) => (target.startsWith(GROUP_PREFIX) ? target.slice(GROUP_PREFIX.length) : null);
+
+/** The selector a target plays through. */
+export function selectForTarget(target: string): { region: string } | { group: string; merge: true } | { canvas: true } {
+  if (target === CANVAS_TARGET) return { canvas: true };
+  const group = targetGroup(target);
+  return group != null ? { group, merge: true } : { region: target };
+}
+
+/** The target a selector is exactly, or null (a plain group, `all`, …). */
+export function targetOfSelect(select: any): string | null {
+  if (select?.canvas === true) return CANVAS_TARGET;
+  if (typeof select?.region === 'string') return select.region;
+  return typeof select?.group === 'string' && select.merge === true ? groupTarget(select.group) : null;
+}
 
 export const layerRow = (id: string) => LAYER_ROW + id;
 /** The layer id of a row key, or null (Unassigned, an old target key). */
@@ -43,19 +72,6 @@ export type SceneRow = { id: string; select: any; clips?: boolean };
 
 type DocLike = { decks: { rows: Record<string, unknown[]> }[]; layers?: Record<string, RowInfo> };
 
-/** The target a selector lights exactly (`scene.ts::targetOfSelect`), or null. */
-function exactTarget(select: any): string | null {
-  if (select?.canvas === true) return CANVAS;
-  if (typeof select?.region === 'string') return select.region;
-  return typeof select?.group === 'string' && select.merge === true ? GROUP + select.group : null;
-}
-
-/** The selector a target plays through (`scene.ts::selectForTarget`). */
-function selectFor(target: string): any {
-  if (target === CANVAS) return { canvas: true };
-  return target.startsWith(GROUP) ? { group: target.slice(GROUP.length), merge: true } : { region: target };
-}
-
 /** A free id from `base` (`scene.ts` re-exports it as `uniqueId`): this module stands alone. */
 export function freeId(base: string, taken: Set<string>): string {
   const clean = base.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || 'layer';
@@ -66,11 +82,11 @@ export function freeId(base: string, taken: Set<string>): string {
 /** Where a render made for `target` is filed. `targets`: the show's (null = don't check). */
 export function fileRow(target: string | null | undefined, rows: KnownRow[], targets: string[] | null): { row: string; create?: { layer: string; select: any } } {
   if (!target || target === UNASSIGNED || (targets && !targets.includes(target))) return { row: UNASSIGNED };
-  const on = (dormant: boolean) => rows.find((r) => r.dormant === dormant && r.clips !== false && exactTarget(r.select) === target);
+  const on = (dormant: boolean) => rows.find((r) => r.dormant === dormant && r.clips !== false && targetOfSelect(r.select) === target);
   const hit = on(false) ?? on(true);
   if (hit) return { row: layerRow(hit.layer) };
   const layer = freeId(`clip_${target}`, new Set(rows.map((r) => r.layer)));
-  return { row: layerRow(layer), create: { layer, select: selectFor(target) } };
+  return { row: layerRow(layer), create: { layer, select: selectForTarget(target) } };
 }
 
 /** The rows a filing sees: the scenes' layers, then the dormant rows `doc.layers` keeps. */
