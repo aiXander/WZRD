@@ -8,7 +8,7 @@ Crowd is an **add-on** to WZRD: during a show the audience sends ideas from a ph
 
 - **Live:** `crowd/web` deploys to production `wzrd-crowd.vercel.app` on any git push touching it, with its own Neon
   project and Blob store (never Zwerm's database: motherbrain's `.env` points at live prod). Ask before changing production data or env.
-- **Paid or shared:** a real Maker (`real_maker_check.py`, `crowd conduct` with real ideas) spends Pika and Google money (the gig's `tools:` in `gig.yaml`) and the shared Max window. Ask before a real run. Nothing but the operator's own arm + Start reaches the wall.
+- **Paid or shared:** a real Maker (`real_maker_check.py`, `crowd conduct` with real ideas) spends Pika, Google and Modal (`texture_flow`) money, whichever of them the gig's `tools:` in `gig.yaml` turns on, and the shared Max window. Ask before a real run. Nothing but the operator's own arm + Start reaches the wall.
 - **Free to run:** unit tests, `crowd simulate --fake-maker` and `console_dev.py` (fakes, temp data root), `real_engine_check.py`, `real_gate_check.py` (windowless, own port). Never send to the app's :9123.
 
 ## Layout
