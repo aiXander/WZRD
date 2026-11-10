@@ -2,10 +2,13 @@
 
 import asyncio
 import io
+import re
+from pathlib import Path
 
 from conftest import until
 from PIL import Image
 
+from crowd_conductor.actions import GIG_START
 from crowd_conductor.sync import build_snapshot, iso, reencode_image
 
 
@@ -178,7 +181,15 @@ async def test_a_new_gig_starts_before_until_the_operator_opens_it(rig):
     # offline or before the first sync.
     assert rig.c.gig_state() == "before"
     await rig.c.sync.once()
-    assert rig.c.gig_state() == "before" and rig.cloud.gig["state"] == "before"
+    assert rig.c.gig_state() == "before"
+
+
+def test_the_conductor_starts_a_gig_in_the_state_the_web_creates_it_in():
+    # The fake cloud starts from GIG_START itself, so only the web's own schema can catch the two drifting apart.
+    schema = (Path(__file__).resolve().parents[2] / "web" / "src" / "db" / "schema.ts").read_text()
+    found = re.search(r'state: text\("state"\)\.notNull\(\)\.default\("(\w+)"\)', schema)
+    assert found, "the gigs.state column's default moved in crowd/web/src/db/schema.ts"
+    assert found[1] == GIG_START
 
 
 async def test_the_clouds_gig_state_is_adopted_unless_ours_is_on_its_way(rig):
