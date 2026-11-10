@@ -2,7 +2,7 @@
 
 During a show, people scan a QR code and send an **idea** from a phone page with no login. A local **Conductor** runs one fresh AI agent, a **Maker**, per idea to compose a **piece**: a set of scene layers plus assets. Pieces take turns on the wall through an engine **feed**, shown by one ordinary scene layer, the **reader**. Three parts talk over HTTP, WebSocket and MCP only: `crowd/web` (Vercel), `crowd/conductor` (this Mac) and the engine (generic feeds, overlay, `--still`, documented in [render-engine.md](render-engine.md) §2.11–§2.13). Off means the Conductor isn't running and no scene has a reader; there is no build flag.
 
-Vocabulary: **gig** (one event, one folder), **turn** (a piece's time on the wall), **wall queue**, **Gate** (coded checks at hand-in), **Console** (the operator's local page). Avoided on purpose in docs and anything the operator reads: slot, lane, stage, job, which already mean something here (a few code names still say lane or job: `conductor.py`'s and `app.py`'s docstrings, `settings.py`, `console.py::jobs`). Open work: [crowd-live-gigs.md](../TODO/crowd-live-gigs.md).
+Vocabulary: **gig** (one event, one folder), **turn** (a piece's time on the wall), **wall queue**, **Gate** (coded checks at hand-in), **Console** (the operator's local page). Avoided on purpose in docs and anything the operator reads: slot, lane, stage, job, which already mean something here (a few code names still say lane or job: `settings.py`'s "Maker lane", `console.py::jobs`, the hub client's `jobs`, `ledger.cancel_jobs`). Open work: [crowd-live-gigs.md](../TODO/crowd-live-gigs.md).
 
 ## Where the code lives
 
