@@ -1,5 +1,5 @@
-// The wall under the preview: two sliders per room (Design, Live), each
-// remembered per machine, so a room tuned to match
+// The wall under the preview: two sliders per stage view (PREVIEW = `design`,
+// WALL = `live`), each remembered per machine, so a view tuned to match
 // the real wall doesn't disturb a monitor showing pure projector output. The
 // engine turns them into a physical approximation of the real wall
 // (`PreviewParams.surface` / `surface_lit` → `projected_on_surface` in

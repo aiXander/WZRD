@@ -4,10 +4,10 @@
 //   [ TAKE ] CLEAR   crossfade the wall to the draft over FADE, on the bar
 //   FADE · BAR/NOW
 //
-// TAKE fires everything cued (show-room D2). It arms (pulses red) whenever the
+// TAKE fires everything cued. It arms (pulses red) whenever the
 // draft holds something the crowd hasn't seen yet — the one deliberately loud
 // control (spec: "committing to the crowd should feel like a decision") — and its
-// hover lists every row it will fire, an agent's included (decision 7). CLEAR
+// hover lists every row it will fire, an agent's included. CLEAR
 // (was PULL) drops every cue. A fired tile needs neither: it is on the wall at
 // once. No hard CUT anywhere (Xander, 2026-11-03): FADE at the far left is the
 // fastest change.

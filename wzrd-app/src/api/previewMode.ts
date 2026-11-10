@@ -3,7 +3,7 @@
 //   underlay — a GPU view under a transparent page; `<NativeSlot>` shows the
 //              native image in every room and HTML draws over it.
 //   window   — `WZRD_PREVIEW=window`: the old child window above the page.
-//              Only the Live monitor is native; Design/Align draw the JPEG.
+//              Only the stage's WALL view is native; PREVIEW and Align draw the JPEG.
 //   none     — plain browser (dev bridge): the JPEG everywhere.
 
 import { previewModeGet, previewSetSlot } from './ipc';

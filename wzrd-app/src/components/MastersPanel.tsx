@@ -1,7 +1,7 @@
 // Masters — the operator's final stage, invisible to the AI. Written to both
 // legs at once (actions.setMaster) so a TAKE never makes them jump, which is
 // why this panel has no leg colour: it's always "the room". A fixed bank at the
-// top of the Show room's side column (show-room D7), folding to a title bar.
+// top of the Show room's side column, folding to a title bar.
 // Blackout / flash / freeze have no buttons, only their keys (B, hold F, Z).
 
 import { BRIGHTNESS_MAX, setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';

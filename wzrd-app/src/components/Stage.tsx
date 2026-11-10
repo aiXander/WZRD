@@ -5,7 +5,7 @@
 // frame's colour change.
 //
 //   PREVIEW  the draft (the wall + your cues), on the photographed wall. Regions are
-//            tinted (a per-view switch) and clicking one aims the inspector.
+//            tinted (a per-view switch) and clicking one aims the FX stack.
 //   WALL     the wall itself. Regions are off by default; on, a click aims the dials.
 //
 // The picture: the native preview under the page (`<NativeSlot>`, lossless, full

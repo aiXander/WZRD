@@ -3,7 +3,7 @@
 // ~one flex rule plus a pointer drag — less than adapting a percentage-
 // based split library to it.
 //
-//   <Split id="perform.cols" dir="row">
+//   <Split id="show.cols" dir="row">
 //     <Pane id="main" fill min={480} label="Stage">…</Pane>
 //     <Pane id="side" size="316px" min={260} label="Deck">…</Pane>
 //   </Split>

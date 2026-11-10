@@ -6,7 +6,8 @@
 // than re-solving — one solver, one answer, no drift between what the canvas
 // shows and what the projector does.
 //
-// Only `makeWarp` and `warpGrid` are exported: the primitives below are the
+// Only `makeWarp`, `warpGrid` and the canvas's two boundary helpers
+// (`boundarySamples`, `snapToBoundary`) are exported: the primitives below are the
 // same maths as `alignment.rs`, and there must be exactly one place in the UI
 // that assembles them or the canvas starts disagreeing with the projector.
 //

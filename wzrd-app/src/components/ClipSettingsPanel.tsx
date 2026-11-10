@@ -1,7 +1,7 @@
 // A deck clip's own settings, opened by right-clicking its slot: what Resolume
 // shows on a clip. Fit and frame (how it is resized), speed + direction + loop
 // mode, trim, what a trigger does, a transform, its level. Every change lands
-// in the slot at once and, when the clip plays on DESIGN, in the layer too
+// in the slot at once and, when the clip plays on the draft, in the layer too
 // (`decks.ts::updateClipSettings`); the wall follows at TAKE as usual.
 // "More like this ×N" re-runs the render that made it, filed back into this
 // deck and row as NEW (`state/moreLike.ts`); a paid one shows its cost first.

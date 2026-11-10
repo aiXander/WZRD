@@ -1202,16 +1202,12 @@ export function moveLayer(id: string, before: string | null) {
 }
 
 /** Clear every selection (layer, region, group, ⇧-click set) — Esc in
- *  Prepare, the inspector's ×, a click on the empty map. */
+ *  the Show room, the side panel's ×, a click on the empty map. */
 export function clearSelection() {
   useStore.setState({ selectedLayerId: null, selectedRegionId: null, selectedGroupId: null, regionSet: [] });
 }
 
-// ---------- layer delete (design scene edits) ----------
-//
-// Deleting a layer is one click/key (the ▸ details, a row header's right-click,
-// Delete/⌫ on a cue); ⌘Z takes it back like any draft edit (`history.ts`). Its deck
-// row stays, dormant, with its clips.
+// ---------- region labels (the pack's `identity.json`) ----------
 
 /** Name a region. The engine saves it to the pack's `identity.json`; the
  *  region's id (what layers, decks and renders point at) never changes. */
@@ -1276,12 +1272,12 @@ async function sendEdgeFades() {
   }
 }
 
-// ---------- groups (the pack's `identity.json`; the engine is its only writer) ----------
+// ---------- groups (the pack's `identity.json`; the app writes it only through the engine) ----------
 //
 // A group is a named set of regions; layers, renders and deck rows can target
 // it. Member edits only re-resolve DESIGN: the wall's plan keeps its old members
 // until TAKE. Rename and delete reach layers by name, so they refuse while LIVE
-// names the group. Saved looks are not rewritten (same as an effect rename).
+// names the group. Old shows' `looks/` files are not rewritten (same as an effect rename).
 
 /** ⇧-click on a region, map or list: edits the selected group's members,
  *  else builds the set "Group N regions…" turns into a group. */
@@ -1360,7 +1356,7 @@ function groupOnLive(id: string): boolean {
 
 /** Rename a group: the new id exists first, then DESIGN moves onto it, then the
  *  old id goes — the engine refuses a design selector naming a missing group.
- *  Deck rows follow; render records and saved looks keep the old name. */
+ *  Deck rows follow; render records and old `looks/` files keep the old name. */
 export async function renameGroup(from: string, to: string): Promise<void> {
   const st = useStore.getState();
   const group = st.pack?.groups.find((g) => g.id === from);
@@ -1425,7 +1421,13 @@ export async function deleteGroup(id: string, layersEntry: number | null = null)
   });
 }
 
-/** Delete a layer. Every path (a row's right-click, the inspector, Delete/⌫) asks
+// ---------- layer delete (design scene edits) ----------
+//
+// Deleting a layer is one click/key (the ▸ details, a row header's right-click,
+// Delete/⌫ on a cue); ⌘Z takes it back like any draft edit (`history.ts`). Its deck
+// row stays, dormant, with its clips.
+
+/** Delete a layer. Every path (a row's right-click, the side panel, Delete/⌫) asks
  *  first (`ui/ConfirmDialog.tsx`). A layer in the draft leaves the draft (the wall keeps
  *  it until TAKE; its row stays, dormant, with its clips; ⌘Z restores it). A dormant
  *  row (in neither leg) leaves the decks with its clips (`decks.ts::forgetDormantRow`). */
@@ -1826,7 +1828,8 @@ export function setBpm(bpm: number) {
     transportSet({ bpm: b }).catch(warn('transport.set'));
   });
   // scene.json is what a cold boot reads — persist the tempo there too
-  // (design leg; live already has it from transport.set).
+  // (design leg; live already has it from transport.set). A draft commit, so a
+  // tempo change is an undo entry too.
   throttled('bpm-scene', 600, () => {
     commitDraftMutation((scene) => {
       scene.transport = { ...(scene.transport ?? {}), bpm: b };

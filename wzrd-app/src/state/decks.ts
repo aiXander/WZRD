@@ -11,8 +11,8 @@
 //   decks never changes what plays (S19).
 // - Slots reference library files in place by absolute path (+ render id
 //   + fingerprint, which Relink matches on). Nothing is copied.
-// - Click a slot = play it on the room's leg (`clips.ts::playSlot`, through
-//   sceneCommit): Design = the draft (T takes it live), Live = the wall at once.
+// - Click a slot = play it on a leg (`clips.ts::playSlot`, through
+//   sceneCommit): CUE = the draft (TAKE sends it), FIRE = the wall at once.
 // - A slot that changes row takes what it plays along (`followRefiled`, in
 //   `editDecks`, so no edit can forget it).
 // - Only the app writes it: whole-doc writes with a compare-and-swap on the

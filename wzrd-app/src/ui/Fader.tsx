@@ -1,4 +1,5 @@
-// The one continuous control in the app — a Resolume-style value bar.
+// The app's continuous control — a Resolume-style value bar (some Studio and setup
+// sliders are still native range inputs or `RangeFader`, without its keyboard nudge).
 //
 //   horizontal: label left, value right, both *inside* the bar (dense param
 //               lists read like a mixing desk, not a form)
@@ -12,8 +13,9 @@
 //
 // No mouse wheel, on purpose (operator feedback 2026-10-14): a wheel over a
 // fader must scroll the panel it sits in — a scroll through the layer mixer
-// used to nudge every fader the pointer crossed. The value path is
-// `onChange` → an action in state/actions.ts, never DOM-only, so a
+// used to nudge every fader the pointer crossed. On the desk the value
+// path is `onChange` → an action in state/actions.ts, never DOM-only (Studio's
+// panels feed local state), so a
 // hardware controller (MIDI, docs/TODO/midi-controller.md) drives the same
 // actions without touching this component.
 //

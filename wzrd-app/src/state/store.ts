@@ -259,8 +259,9 @@ export interface Store {
   showHelp: boolean;
   setShowHelp: (v: boolean) => void;
 
-  // telemetry — sticky/best-effort latest. Written only by `state/telemetry.ts`
-  // (one store write per batch), so these have no setters.
+  // telemetry — sticky/best-effort latest. Written by `state/telemetry.ts` (one
+  // store write per batch); `hotReload` also has a setter, for `sceneCommit.ts`'s
+  // failed-commit report.
   fps: FpsPayload | null;
 
   audioFresh: AudioFreshness | null;

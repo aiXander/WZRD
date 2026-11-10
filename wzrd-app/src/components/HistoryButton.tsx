@@ -1,5 +1,5 @@
-// The Design stage's ↶ Undo + its history list (state/history.ts): draft scene
-// edits and Design pins / mixer moves. The list is
+// The Show room's ↶ Undo + its history list (state/history.ts): draft scene
+// edits and the draft's pins / mixer moves. The list is
 // newest on top: applied entries, then the undone ones (dimmed, redo-able), and
 // a click on any row jumps the draft to just after it.
 

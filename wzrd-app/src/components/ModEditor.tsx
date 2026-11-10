@@ -1,8 +1,8 @@
 // The modulation editor for one scalar param: the chip on the row (source +
 // shape glyph + rate at a glance) and the popover behind it — a live scope, the
 // source picker (Audio / Clip / Clock), shape + rate for clocks, decay for hits,
-// invert, remove. It works in both rooms: the actions write to the leg the room
-// plays. The Audio list is whatever the audio server broadcasts (`modSources`).
+// invert, remove. It works on either leg: the actions write to the leg it's
+// given (the aim). The Audio list is whatever the audio server broadcasts (`modSources`).
 //
 // Perf: the scope draws on a canvas from a store subscription + rAF, only
 // while the popover is open on a driven param — it never re-renders React per
@@ -347,7 +347,7 @@ function Section({ label, right, children }: { label: string; right?: React.Reac
 // ---------- scope ----------
 
 const SCOPE_WINDOW_MS = 4000;
-/** The UI's refresh rate (30 Hz, like the telemetry that feeds this scope). */
+/** The scope's redraw rate (30 Hz; the `drivers` samples feeding it arrive at ~10 Hz). */
 const UI_FRAME_MS = 1000 / 30;
 
 /** The last 4 s of the param's actual value, normalised rest (bottom) →

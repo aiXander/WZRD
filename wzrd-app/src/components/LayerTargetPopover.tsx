@@ -1,4 +1,4 @@
-// "+ New layer" (show-room D5) and a layer's "lights: …": one popover. A name, the
+// "+ New layer" and a layer's "lights: …": one popover. A name, the
 // regions as a checklist (all ticked for a new layer), All / None, the show's groups
 // as one-click presets, and once more than one is ticked how it lights them (as one
 // surface, each separately, one at a time: everything a layer's target can say). Clicking regions on the stage while it is open ticks them too

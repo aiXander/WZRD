@@ -15,11 +15,11 @@ import { Btn } from '../ui/primitives';
 import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
 import { EdgeFade } from './EdgeFade';
 
-const DETAILS_KEY = 'wzrd.inspector.details';
+const DETAILS_KEY = 'wzrd.inspector.details'; // the storage key keeps the panel's old name
 
 type MenuItem = { label: string; title?: string; danger?: boolean; onClick: () => void };
 
-/** The inspector's one header row, with `details` folded under it (no ▸ when there
+/** The side panel's one header row, with `details` folded under it (no ▸ when there
  *  are none). The fold is one per-machine setting, so it stays put from target to target. */
 function HeaderBar({
   lead,

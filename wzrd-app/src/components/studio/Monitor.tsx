@@ -4,7 +4,9 @@
 //   (`preview.file`, P1) — no leg renders for it, LIVE is untouched.
 // - mp4 / webm → the webview's <video> (WebKit decodes H.264 in hardware).
 // - stills → <img>.
-// - DXV and anything else → its thumbnail + "Make playable to preview".
+// - HAP / DXV DXT1 (`codec` hap | dxv) → the native slot under the webview
+//   (`preview.file`), or the thumbnail where there is no underlay.
+// - anything else (a `dxv_other`, …) → its thumbnail + "Make playable to preview".
 // Closing (unmount, or nothing selected) releases the engine's decode
 // thread: `preview.file null`, and the slot leaving file mode drops it too.
 

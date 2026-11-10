@@ -1,4 +1,4 @@
-// The FX stack (show-room-redesign D6): the side panel's Effects view of the picked
+// The FX stack: the side panel's Effects view of the picked
 // layer. On top, always in view, the chain as a compact list in signal order: a source
 // row (the clip, or the generator the chain starts from), then one row per effect, the
 // last being the layer's own; each effect with a bypass toggle (the `@bypass` pin: zero
@@ -483,10 +483,6 @@ export function EntryTools({
   );
 }
 
-/** One chain entry in the list: click it for its dials underneath. `step` tags its
- *  place ("Source", "FX 1"…) in a fixed column, so every row reads as a step of the
- *  same stack; the picked row is lit with a bar on its left edge. Also the master
- *  effects' row (`MasterEffects.tsx`). */
 /** The strength slider's fill: grey when off, warming into the leg's colour as it rises. */
 function strengthColor(strength: number): string {
   return `color-mix(in oklab, rgb(var(--deck)) ${Math.round(25 + 75 * strength)}%, rgb(var(--fg) / 0.35))`;
@@ -502,6 +498,10 @@ function strengthWash(strength: number): React.CSSProperties | undefined {
   };
 }
 
+/** One chain entry in the list: click it for its dials underneath. `step` tags its
+ *  place ("Source", "FX 1"…) in a fixed column, so every row reads as a step of the
+ *  same stack; the picked row is lit with a bar on its left edge. Also the master
+ *  effects' row (`MasterEffects.tsx`). */
 export function Row({
   step,
   name,

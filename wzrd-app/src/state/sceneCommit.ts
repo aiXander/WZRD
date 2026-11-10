@@ -160,7 +160,9 @@ export function adoptAgentScene(): Promise<void> {
 }
 
 /**
- * Before the engine re-roots (project switch / restart): push + persist any
+ * Before the engine re-roots (project switch / restart), and before any act
+ * that needs the engine to hold the latest draft (a layer aimed away, a group
+ * rename or delete, relink, show setup): push + persist any
  * edit still in flight, so the old project's last change lands in its own
  * scene.json instead of being lost — or worse, written into the next one.
  * A rejected push is dropped, same rule as always: disk stays last-good.

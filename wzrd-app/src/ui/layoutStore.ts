@@ -99,7 +99,7 @@ export function setLayoutLocked(locked: boolean) {
   update((d) => ({ ...d, locked }));
 }
 
-/** Back to the room defaults. `prefix` (a room, e.g. "perform") limits it
+/** Back to the room defaults. `prefix` (a room, e.g. "show" or "studio") limits it
  *  to the splits whose id starts with `prefix.`; the lock is kept. */
 export function resetLayout(prefix?: string) {
   const hit = (k: string) => !prefix || k.startsWith(prefix + '.');

@@ -3,7 +3,8 @@
 // (`layer.stages[]` then the layer's own `effect`, render-engine.md §2.1); this module
 // reads that into a card list and writes an edited list back, so every FX-stack edit
 // (remove, move, bypass, duplicate, replace) is "edit a list" instead of a case per
-// position. Pure: no store, no commits (`actions.ts` does those).
+// position. No store writes, no commits (`actions.ts` does those); it imports
+// `clips.ts` for `isGeneratorLayer`, which pulls in the store, so node can't load it alone.
 //
 // The rules the write keeps:
 // - **The layer's id stays the chain's top.** Whatever effect ends up last runs under

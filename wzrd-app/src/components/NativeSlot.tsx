@@ -1,5 +1,5 @@
 // A hole in the page the native GPU preview shows through
-// (docs/TODO/native-preview-underlay.md §4.3). The slot measures its own
+// (render-engine.md §1b, the native preview). The slot measures its own
 // rect and pushes it, with what to show (`params`), to the shell, which
 // places the engine's preview view exactly there — *beneath* the
 // transparent webview, so `children` (mask outlines, the warp grid,
@@ -10,7 +10,7 @@
 // dev-only check walks the ancestors on mount and outlines offenders red.
 //
 // Outside the underlay (plain browser, or `WZRD_PREVIEW=window` for every
-// slot but the Live monitor) the caller renders its own JPEG fallback as
+// slot but the stage's WALL view) the caller renders its own JPEG fallback as
 // `children`; the slot then pushes nothing.
 
 import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
@@ -30,7 +30,7 @@ export function NativeSlot({
   id?: 'main' | 'studio';
   params?: PreviewParams;
   /** Push this slot to the shell. Defaults to "the underlay is active";
-   *  the Live monitor also passes true in `window` mode (the child window). */
+   *  the stage's WALL view also passes true in `window` mode (the child window). */
   native?: boolean;
   className?: string;
   style?: CSSProperties;
@@ -44,7 +44,7 @@ export function NativeSlot({
   const pushNow = useRef<((force?: boolean) => void) | null>(null);
 
   // New params only re-send: hiding the slot first would blink the image on
-  // every slider step and every Design ⇄ Live switch.
+  // every slider step and every PREVIEW ⇄ WALL switch.
   useEffect(() => pushNow.current?.(true), [paramsKey]);
 
   useEffect(() => {

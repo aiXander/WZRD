@@ -1,13 +1,13 @@
-// The deck grid (studio plan D1; was gig A2's clip grid). Resolume's clip
+// The deck grid. Resolume's clip
 // stacks: deck tabs on top (one deck shown at a time — switching never
-// changes what plays), then **one row per layer** (show-room D4: the layers on the
+// changes what plays), then **one row per layer** (the layers on the
 // wall ∪ in the draft, then dormant rows, then Unassigned; `decks.ts::deckRows`),
 // whose slots are the active deck's clips, library files referenced in place, and
 // "+ New layer" under the last row (`LayerTargetPopover.tsx`).
 //
 // A row is a radio group: its layer plays at most one clip per leg, into its FX
 // chain (`state/clips.ts`). A tile has two
-// click zones (show-room D2, Resolume's): the top ~75 % FIRES it on the wall now
+// click zones (Resolume's): the top ~75 % FIRES it on the wall now
 // (mirrored onto the draft), the bottom strip, or ⌥-click anywhere, CUES it in the
 // draft only (TAKE sends it), and the stage shows PREVIEW. The top on a tile the
 // wall plays stops it there; the strip never removes: on a tile the draft plays
@@ -18,11 +18,11 @@
 // Rows are independent: two layers on one region are two rows, each playing its own
 // clip at once, and their light adds.
 // A cue = cyan ring, on the wall = red top bar, the tile cursor (last clicked or
-// arrowed onto, D11) = white outline. Drag a slot onto a row /
+// arrowed onto) = white outline. Drag a slot onto a row /
 // slot to file it there — a playing slot keeps
 // playing, on its new row (state/decks.ts::followRefiled); ✕ on hover removes
 // it from the deck (the file stays). A slot whose file is gone shows ⚠ —
-// click it (or "Relink missing" in the project menu) to find it again (D3).
+// click it (or "Relink missing" in the project menu) to find it again.
 //
 // Finder files dropped on a row (or a slot of it) import there: anything not
 // playable converts to a clip beside its source, a batch fills consecutive slots.

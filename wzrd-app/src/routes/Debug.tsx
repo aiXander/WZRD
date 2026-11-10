@@ -1,8 +1,6 @@
-// Debug route — vertical stack of collapsible panels.
-//
-// Phase 4.2 scope: connectivity, render stats, driver bus snapshot,
-// hot-reload events, log stream, pack & scene state. Cut-without-touching:
-// the route is self-contained and can be gated behind a flag in release.
+// The Debug room — a vertical stack of collapsible panels: connectivity, render
+// stats, driver bus snapshot, hot-reload events, log stream, pack & scene state.
+// Self-contained (no flag gates it; it opens from the ⚙ menu or ⌘4).
 //
 // The page I'll stare at most while iterating on shaders, per the spec.
 

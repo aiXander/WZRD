@@ -16,7 +16,7 @@
 // backend), ✕ cancel. Lane header: the backend's lamp + state, counts, time
 // to clear, and Start while the desktop's job service is down; the Modal
 // lane's header holds the parallel-GPUs stepper (`ModalSlots`, also in the
-// Render panel) — hidden on a hub without `POST /api/tf/modal`.
+// Render panel) — hidden when the hub sends no `max_slots` or one below 2.
 
 import { useEffect, useRef, useState } from 'react';
 import { listRecipes, mediaUrl, type ForeignJob, type Job, type QueueEntry, type TfBackend } from '../../api/hub';

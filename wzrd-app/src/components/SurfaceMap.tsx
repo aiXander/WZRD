@@ -5,7 +5,7 @@
 // With the native underlay the engine composites the backdrop (full-rate,
 // lossless — `PreviewParams.surface`) under the page, and this canvas only draws
 // the region overlays, cleared transparent. Without it (browser,
-// `WZRD_PREVIEW=window`) the Design room's canvas paints the photo and the ~15 fps
+// `WZRD_PREVIEW=window`) the stage's PREVIEW canvas paints the photo and the ~15 fps
 // JPEG feed itself (`paint`).
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -38,7 +38,7 @@ export function SurfaceMap({
   /** The wall simulation, for the `paint` fallback only. */
   surface: number;
   litAmount: number;
-  /** The Design room: selections show and a click on a dark region can light it. */
+  /** The draft (PREVIEW) view: selections show and a click on a dark region can light it. */
   authoring: boolean;
 }) {
   const pack = useStore((s) => s.pack);

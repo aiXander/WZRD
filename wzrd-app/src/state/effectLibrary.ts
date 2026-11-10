@@ -9,7 +9,7 @@
 // agent authors lands until the operator files it. Built-ins nobody filed sit
 // in a fixed "Built-in" section.
 //
-// A shader's id (its folder name) never changes once it exists: scenes, looks and
+// A shader's id (its folder name) never changes once it exists: scenes and
 // every show's decks link to it. Rename only sets the display name in `labels`,
 // so it can't break a link, in this show or another, on the wall or not. Agents read
 // `labels` too (`wzrd_mcp/engine_tools.py`), so the operator's name is the one they
@@ -438,7 +438,7 @@ const autoTried = new Set<string>();
 
 /** Give every project effect a design layer shows, and that has no
  *  thumbnail yet, one — once it has had a moment to animate. Called on
- *  scene/catalog changes while Prepare is open. */
+ *  scene/catalog changes while the stage shows PREVIEW (the draft). */
 function scheduleAutoThumbs() {
   const st = useStore.getState();
   const { thumbs, docFor } = useEffectLibrary.getState();
@@ -456,7 +456,7 @@ function scheduleAutoThumbs() {
   }
 }
 
-/** Mount where design layers are authored (Prepare): runs the auto-capture. */
+/** Mounted while the stage shows PREVIEW (`routes/Show.tsx::AutoThumbs`): runs the auto-capture. */
 export function useAutoThumbs() {
   const sceneJson = useStore((s) => s.sceneJson);
   const catalog = useStore((s) => s.catalog);

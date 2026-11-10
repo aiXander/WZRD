@@ -1,4 +1,4 @@
-// §5.14 alignment canvas — drag the light onto the wall.
+// The alignment canvas (render-engine.md §2.8) — drag the light onto the wall.
 //
 // The view is *dest* space padded ~20% on every side, because handles are
 // routinely dragged off-screen: the projector rectangle sits in the middle

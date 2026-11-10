@@ -1,12 +1,12 @@
 // Mixer pieces the deck's row headers (`LayerRowHeader.tsx`), the feed pieces and the
 // dials share: a layer's silhouette, a group's, and the feed pieces' M key. (The
-// separate Layers tab they came from merged into the deck's rows, show-room D4.)
+// file holds no mixer any more: the old Layers tab merged into the deck's rows.)
 
 import type { PackInfo } from '../api/ipc';
 import { getMask, useMaskVersion } from '../state/masks';
 import { hueForIndex, regionsOf, type Layer } from '../state/scene';
 
-/** The layer's silhouette, each region in its own colour (as on the Clips rows). */
+/** The layer's silhouette, each region in its own colour (as on the deck's row headers). */
 export function RegionGlyph({
   layer,
   pack,

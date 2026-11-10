@@ -1,8 +1,8 @@
-// The Code window (Prepare's modal): one Monaco editor over the project's plain files —
+// The Code window (a modal over the Show room): one Monaco editor over the project's plain files —
 // scene.json + every effects/<name>/shader.wgsl, one tab (and one Monaco
 // model, so undo never crosses files) each.
 //
-// Saving is per file and explicit: ⌘S inside the drawer or the Save button
+// Saving is per file and explicit: ⌘S inside the window or the Save button
 // saves the *open tab*, never the whole project.
 //   - scene.json → `commitSceneNow` (the one scene commit path: engine
 //     `scene.load` first, disk only after the engine accepted it).
@@ -14,7 +14,7 @@
 //
 // ⌘S routing (trap): the editor's own `addCommand` handles it while the text
 // has focus — Monaco stops the event there, and shortcuts.ts ignores keys
-// from `.monaco-editor` anyway. With focus elsewhere in the drawer (a tab,
+// from `.monaco-editor` anyway. With focus elsewhere in the window (a tab,
 // the Save button) the root's onKeyDown takes it and stops propagation, so
 // the global "save design" ⌘S never fires from in here. `addCommand` is
 // registered once at mount, so it calls through `saveRef` — a closure
@@ -327,9 +327,8 @@ export function MonacoPanel() {
   );
 }
 
-// Hand-rolled Monarch grammar for WGSL. Covers keywords + the engine prelude
-// types (`FrameState`, `LayerParams`, `sample_mask`, `f_param`, `c_param`)
-// so the operator's eye lands on the right things.
+// Hand-rolled Monarch grammar for WGSL: keywords, types, comments, strings,
+// numbers and brackets. The engine prelude's names get no special colour.
 const WGSL_GRAMMAR: mLanguages.IMonarchLanguage = {
   defaultToken: '',
   keywords: [

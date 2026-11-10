@@ -1,4 +1,6 @@
-// Thin wrappers around Tauri's invoke() for every engine command. Keeping
+// Thin wrappers around Tauri's invoke() for most engine and shell commands (the
+// deck, output and relink commands are called through `transport.call` in their
+// state modules, `decks.ts` / `output.ts`). Keeping
 // the surface small + typed means the rest of the front-end doesn't import
 // '@tauri-apps/api/core' directly — handy if we ever swap transport.
 
@@ -481,12 +483,13 @@ export const feedParamSet = (feed: string, layer: string, param: string, value: 
  *  One lane per layer + param: a drag's queued moves collapse into the newest. */
 export const liveSetParam = (layer: string, param: string, value: unknown) =>
   serial<unknown>(`live_set_param\0${layer}\0${param}`, 'live_set_param', { layer, param, value });
-/** The Live room's scene edit, straight onto the wall (no TAKE). Rejects with
+/** A scene edit straight onto the wall (no TAKE). Rejects with
  *  `needs_probe: …` when the scene needs a shader the draft hasn't tested. */
 export const liveLoad = (json: string) => invoke<unknown>('live_load', { json });
 /**
- * §5.4 masters — brightness | speed | saturation | audioListen.
- * §5.6: per-leg; the deck toggle picks which leg your faders drive.
+ * Masters: the per-leg ones (`Masters` in the store; `actions.ts::setMaster` writes
+ * both legs) and the engine-wide ones with no leg (`crossfade`, `clipFade`,
+ * `clipFadeMode`, `wallCorrection`).
  */
 export const masterSet = (name: string, value: number, leg?: LegName) =>
   invoke<unknown>('master_set', { name, value, leg: leg ?? null });

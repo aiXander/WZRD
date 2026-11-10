@@ -1,4 +1,4 @@
-// The one effect picker popover (show-room decision 21): FX | Generators tabs over
+// The one effect picker popover: FX | Generators tabs over
 // the curated cards (`EffectPicker`). It serves "+ Add effect" in the FX stack, the
 // source card's Replace (a clip ↔ a generator), a deck row's ✦ and the master effects.
 // A pick applies at once and the picker stays open, so the operator can cycle the

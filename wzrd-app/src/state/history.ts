@@ -8,9 +8,9 @@
 //   text before and after; undo commits the old text again, no inverse per
 //   action. An agent's edit (the reverse-sync in telemetry.ts) is an entry too, so
 //   undo walks back in true order instead of wiping it silently.
-// - Pins: `actions.ts::pin` reports each Design-leg write with its old value;
+// - Pins: `actions.ts::pin` reports each draft-leg write with its old value;
 //   undo writes the old values back. Only the keys an entry touched, so a pin
-//   changed outside the history (TAKE clearing solo, a PULL) isn't reverted.
+//   changed outside the history (TAKE clearing solo, a CLEAR) isn't reverted.
 // - Merging: everything recorded in one task (one click) joins one entry; a
 //   drag on one dial or slider merges while it keeps moving (sliding window).
 //

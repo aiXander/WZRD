@@ -1,9 +1,9 @@
-// A deck row's header (show-room D4): the row is a layer, so this is that layer's
+// A deck row's header: the row is a layer, so this is that layer's
 // mixer strip, merged in from the old Layers tab. Name + silhouette, a CUED / NEW /
 // EDITED / STOPS tag when the draft's copy differs from the wall's (AGENT when an
 // agent made the difference), ↺ (clear memory, memory effects only) and the FX count
 // (the chain's names on hover; click = jump to its FX stack, `FxStack.tsx::revealFx`),
-// "lights: …" (the target popover), the row auto-pilot (Off / Next / Random, D9), then
+// "lights: …" (the target popover), the row auto-pilot (Off / Next / Random), then
 // ■ (stop what the row plays, faded over the CLIP master) and the opacity fader, on the
 // aimed leg like every mixer control. The selected row's outline is the aim's colour.
 //

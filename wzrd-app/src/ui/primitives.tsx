@@ -1,5 +1,6 @@
-// Small shared building blocks. Everything visual in the app composes these
-// plus <Fader>, so spacing, type and colour stay one system.
+// Small shared building blocks. New UI composes these plus <Fader>, so spacing,
+// type and colour stay one system (some older Studio and setup controls are still
+// hand-rolled: native range inputs, local buttons).
 
 import { useEffect, useRef } from 'react';
 

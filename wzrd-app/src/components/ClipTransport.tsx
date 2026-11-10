@@ -1,6 +1,6 @@
 // The clip a layer plays, as a small transport: play/pause, a scrub bar over
-// the whole clip (outside the trim dimmed) and the time. Acts on the leg your
-// hands are on, like a pin: the Design room moves the draft, Live the wall.
+// the whole clip (outside the trim dimmed) and the time. Acts on the leg it's
+// given (`leg`), like a pin: the cue moves the draft, the wall the wall.
 //
 // Runtime only: the engine holds the pause (`clip.transport`) and the scene
 // never does. A pause lasts through edits and TAKE, until resumed, an engine
@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react';
 import { clipTransport, type ClipTransportState, type LegName } from '../api/ipc';
 import { clipPause, clipSeek, clipTransportBusy } from '../state/actions';
 
-/** Position poll while the inspector shows the clip (a queued engine read, < 1 frame). */
+/** Position poll while the FX stack shows the clip (a queued engine read, < 1 frame). */
 const POLL_MS = 80;
 
 function clock(sec: number): string {
@@ -27,7 +27,7 @@ export function ClipTransport({ layerId, leg, clip }: { layerId: string; leg: Le
   const bar = useRef<HTMLDivElement | null>(null);
   const scrub = useRef<{ resume: boolean } | null>(null);
   const alive = useRef(true);
-  // Bumped per layer / room: a write still in flight from the last one is ignored.
+  // Bumped per layer / leg: a write still in flight from the last one is ignored.
   const gen = useRef(0);
 
   useEffect(() => {

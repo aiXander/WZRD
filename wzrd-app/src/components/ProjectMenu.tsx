@@ -1,9 +1,9 @@
-// A1 — project switcher + engine recovery (gig plan D13).
+// The project switcher + engine recovery.
 //
 // A project is a folder with a scene.json under the projects root; recent
 // scenes (anywhere on disk) come first. Opening one re-roots the in-process
-// engine on that folder — its own pack, effects, looks, alignment and
-// session (masters, knobs) — in a few hundred ms. The projector goes dark
+// engine on that folder — its own pack, alignment and session (masters,
+// knobs; effects are the one shared library) — in a few hundred ms. The projector goes dark
 // for that moment, so opening takes two clicks: arm, then confirm.
 
 import { useEffect, useRef, useState } from 'react';
@@ -233,7 +233,7 @@ function ProjectList({
   );
 }
 
-/** D3: find clips that moved and point the show at them. Shows the count
+/** Relink: find clips that moved and point the show at them. Shows the count
  *  of missing deck slots when there are any. */
 function RelinkButton() {
   const n = useDecks((s) => s.missing.size);
@@ -278,7 +278,7 @@ function ShowSetupRow({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** "Save as…" (S21): everything autosaves; this forks the show into a
+/** "Save as…": everything autosaves; this forks the show into a
  *  sibling folder (clips referenced, not copied) and opens the fork. */
 function SaveAs({ busy, setBusy, onDone }: { busy: boolean; setBusy: (b: boolean) => void; onDone: () => void }) {
   const project = useStore((s) => s.project);

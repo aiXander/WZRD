@@ -9,8 +9,8 @@ import { useStore } from '../state/store';
 import { NamePrompt } from '../ui/media/NamePrompt';
 import { Btn } from '../ui/primitives';
 
-/** "Group N regions…": names the ⇧-clicked set. In the inspector (the room's "what
- *  can I do with this" panel) and floating on the map, where the picking happens. */
+/** "Group N regions…": names the ⇧-clicked set. In the Show room's side panel when
+ *  regions are picked and nothing is aimed, and floating on the map, where the picking happens. */
 export function GroupButton({ wide }: { wide?: boolean }) {
   const n = useStore((s) => s.regionSet.length);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);

@@ -1,11 +1,11 @@
-// The jobs pill (studio plan A2, S15; render queue plan U3): running /
+// The jobs pill: running /
 // queued renders per TextureFlow backend (M = Modal, L = the desktop GPU;
 // other tools count under Modal's side as "other"), a thin aggregate
 // progress bar along its bottom, and today's spend against the daily cap,
 // in the TopBar — Studio only: rendering stays out of the show rooms. Click: the render queue's two lanes
 // (`studio/RenderQueue.tsx`, compact) + "Open in Studio", then the recent
-// jobs with their args, and Cancel for a running one (H2's
-// `/api/jobs/cancel`). Studio holds the job feed; the queue poll runs only
+// jobs with their args, and Cancel for a running one
+// (`/api/jobs/cancel`). Studio holds the job feed; the queue poll runs only
 // while the popover is open.
 
 import { useRef, useState } from 'react';

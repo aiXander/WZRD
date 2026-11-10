@@ -1,4 +1,4 @@
-// The curated shader cards, one component for two tabs. `kind` says which: "effects" (the inspector, shaders
+// The curated shader cards, one component for two tabs. `kind` says which: "effects" (shaders
 // that change a clip) or "generators" (shaders that make their own picture; both tabs of `PickerPopover.tsx`). What a shader
 // declares decides its tab (`needsClip`), so nothing files it by hand. Structured: a "New" section (shaders
 // no group lists yet — where agent-authored ones land), the operator's
@@ -6,7 +6,7 @@
 // Rename / Update thumbnail / Make current settings default / Move to / Delete, a group header for Rename /
 // Delete. Cards drag within and between sections, onto "+ Group" to start one, or
 // onto a deck row to put them on that target (the same as clicking the row, then
-// the card; Show's `dropEffect`). A group's header drags to reorder groups.
+// the card; `actions.ts::dropEffectOnRow`). A group's header drags to reorder groups.
 // One library for every show. State + disk: state/effectLibrary.ts.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -214,7 +214,7 @@ export function EffectPicker({
 
   return (
     <div className="flex flex-col gap-2">
-      {/* Sticky: the picker scrolls inside the inspector. Pulled over the scroller's top padding so cards can't peek above it. */}
+      {/* Sticky: the picker scrolls inside its popover. Pulled over the scroller's top padding so cards can't peek above it. */}
       <div className="sticky -top-2 z-10 -mt-2 flex items-center gap-1.5 bg-panel pb-1 pt-2">
         <div className="relative min-w-0 flex-1">
           <input

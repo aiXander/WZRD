@@ -1,5 +1,6 @@
 // The dials of one effect (the FX stack's cards, `FxStack.tsx`) — every dial it
-// declares, with the effect's own ranges (descriptor min/max), never guessed ones.
+// declares, with the effect's own ranges (descriptor min/max; `dialRules.ts::rangeFor` guesses
+// one only when the descriptor leaves it out).
 //
 // Each scalar is one of:
 //   still      a fader. Dragging *pins* it on the leg your hands are on
@@ -141,8 +142,8 @@ export function OptionPicker({ input, value, onChange }: { input: EffectInput; v
   );
 }
 
-/** A stepped dial's value + its write: Design writes the scene (dropping a pin that
- *  came over from the wall), Live pins, like the faders. */
+/** A stepped dial's value + its write: on the draft it writes the scene (dropping a pin
+ *  that came over from the wall), on the wall it pins, like the faders. */
 function useSteppedDial(layer: Layer, input: EffectInput, leg: LegName): [number, (v: number) => void] {
   const pinned = useStore((s) => s.overrides[leg][layer.id]?.[input.name]);
   const set = (v: number) => {
@@ -323,7 +324,7 @@ function plainClipName(layer: Layer): string | null {
   return typeof clip === 'string' && clip ? clip.split('/').pop()! : null;
 }
 
-/** A clip input (C5): shows what plays; clips are picked in the clip decks. Read-only,
+/** A clip input: shows what plays; clips are picked in the clip decks. Read-only,
  *  so it can't put a key beside a reader's `feed`, which must stand alone. */
 export function ImageRow({
   value,

@@ -1,4 +1,4 @@
-// The hub's health lamp (studio plan A1) — sits with the rig's other lamps
+// The hub's health lamp — sits with the rig's other lamps
 // in the TopBar. Green = attached; amber = starting; red = down (click:
 // start it) or port 8787 held by something that isn't a WZRD hub. The
 // popover says why and offers Restart hub.
