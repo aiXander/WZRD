@@ -47,9 +47,11 @@ folder: what the app saves edits tracked files, and the "does not reach" rule be
   neither depend on the operator's library nor add to it.
 - **Headless has no library of its own:** `render-core --scene x` reads `<scene_dir>/effects/`
   unless given `--effects ~/WZRD/effects`. `fx_gate.py` copies each effect from
-  `library/effects/` into its scratch project at run time, and the perf scenes link into
-  `library/effects` (`render-core/perf/scenes/*/effects`), so gate and bench results follow
-  edits to the repo folder.
+  `library/effects/` into its scratch project at run time, so gate results follow edits to
+  the repo folder. The perf scenes (`render-core/perf/scenes/*/effects`) are mixed: `fabric7`
+  links the whole of `library/effects` and `effect-clicks` / `probe-load` link one effect each,
+  so their bench results follow library edits; `feed`, `memory`, `slots` and `surface` keep
+  their own copies (some of library effects, such as `waveWarp`, `caustics`), which don't.
 
 ### Why one folder
 
@@ -638,7 +640,8 @@ Light model, cost table and tested code: skill `shader-craft`
     colour-coded maps to a scalar). Default: the map that suits the effect among those every
     show has (`edges_canny`, `lineart_xdog`, `surface_soft`, `surface_pale`,
     `regions_*`, `surface_reflectance`); depth maps are absent without a depth map. An extra
-    `field` picker (`scanBloom`, `outlineRelay`, `mossBloom`) defaults to a show-only growth slot.
+    `field` picker defaults to a growth map: a show-only slot for `scanBloom`, `outlineRelay`
+    and `mossBloom`, the built-in `growth_wall` for `growthBloom` and `growthReveal`.
   - **`map_amount` 0 is the effect as it was, bit for bit, and costs nothing**: every map
     read sits inside `if (amount > 0.0) { … }` on the uniform dial, so `map_amount` 0 runs
     no extra tap (`easedBars`, `ledGrid` and `grainLight` ship it above 0). 1 = the mode at full strength. **Every mode is continuous at 0** (a
