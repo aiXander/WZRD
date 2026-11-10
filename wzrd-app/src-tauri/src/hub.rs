@@ -503,8 +503,8 @@ fn hub_path(current: Option<std::ffi::OsString>) -> std::ffi::OsString {
     std::env::join_paths(dirs).unwrap_or(current)
 }
 
-/// Launch `uv run --directory <repo> --extra mcp --extra engine --extra
-/// islands python -m wzrd_mcp` in its own process
+/// Launch `uv run --directory <repo> --extra mcp --extra engine python -m
+/// wzrd_mcp` in its own process
 /// group (so app quit / Ctrl-C doesn't take it down), stdin closed, output
 /// appended to `.wzrd/hub.log`. A reaper thread waits on it so an exit
 /// while the app runs leaves no zombie; after the app quits, launchd
@@ -525,7 +525,7 @@ fn spawn_detached() -> Result<(), String> {
     // The extras: a plain `uv run` on a fresh venv lacks fastmcp.
     cmd.args(["run", "--directory"])
         .arg(&repo)
-        .args(["--extra", "mcp", "--extra", "engine", "--extra", "islands"])
+        .args(["--extra", "mcp", "--extra", "engine"])
         .args(["python", "-m", "wzrd_mcp"])
         .env("PATH", hub_path(std::env::var_os("PATH")))
         .current_dir(&repo)

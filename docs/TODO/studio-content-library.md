@@ -107,7 +107,7 @@ library and render records". Deltas from the pinned text: the record's
 fingerprint = `<size>-<sha1(first + last 1 MiB)[:20]>`; `library.db` adds
 a `settings` table (`daily_cap_usd`) and denormalised columns; the hub's
 idle check ignores a client's open `GET /mcp` stream; the app spawns it
-with `--extra mcp --extra engine --extra islands`. `/api` names follow the
+with `--extra mcp --extra engine`. `/api` names follow the
 app agent's list (`library/delete_scored`, `move {paths, dest}`).
 
 **L6 landed with D1 (2026-10-15)** — `<project>/decks.json` (`{"schema":1,

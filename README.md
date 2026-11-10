@@ -15,10 +15,9 @@ Three parts:
 ## 0. Install (one-time)
 
 ```bash
-uv sync --extra islands --extra mcp --extra engine   # everything
+uv sync --extra mcp --extra engine   # everything
 # minimal alternatives: uv sync                (base toolkit)
-#                       (the `islands` extra installs scikit-learn, which nothing imports now; the app's hub spawn still names it)
-# plain pip fallback:   pip install -e ".[islands,mcp,engine]"
+# plain pip fallback:   pip install -e ".[mcp,engine]"
 
 uv run python test.py pack   # builds test_results/layerpack/pack/ — the pack the sample scene points at
 ```
@@ -246,8 +245,8 @@ Desktop talks to **local** servers over **stdio**: it spawns the process itself,
 
 ```bash
 cd /path/to/WZRD
-uv sync --extra mcp --extra engine --extra islands
-# mcp = required · engine = pins websockets for the live-authoring tools · islands = scikit-learn, unused now but named by the app's hub spawn
+uv sync --extra mcp --extra engine
+# mcp = required · engine = pins websockets for the live-authoring tools
 ```
 
 ### 2. Smoke-test the stdio transport

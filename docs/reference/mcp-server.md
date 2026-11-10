@@ -594,8 +594,8 @@ survives a hub restart: its next call re-initialises transparently. It exits aft
 `--idle-exit` s (default 3600) with no request, no in-flight call and no
 running job; the long-lived `GET /mcp` stream a connected client holds open
 doesn't count (`hub.Activity`). The app spawns it detached
-(`<abs uv> run --directory <repo> --extra mcp --extra engine --extra islands
-python -m wzrd_mcp`); Claude Code attaches with
+(`<abs uv> run --directory <repo> --extra mcp --extra engine python -m
+wzrd_mcp`); Claude Code attaches with
 `claude mcp add --transport http wzrd http://127.0.0.1:8787/mcp`. A
 `--stdio` server shares the database (WAL) but its jobs die with it.
 **Local only, no key** (`hub.LocalOnly`, outermost in `hub.asgi_app`): the threat
