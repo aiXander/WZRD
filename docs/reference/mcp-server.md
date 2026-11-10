@@ -952,7 +952,7 @@ returning issue shows up as a regression.
 | `feedback.py` | the agent feedback inbox: `report_feedback`, `record_crash` (called from `_log.py`) |
 | `local_tools.py` | `capture_camera_snapshot` (off by default) |
 | `file_io.py` | input resolution (URL / path → a local file, photos upright) |
-| `__init__.py`, `__main__.py` | `~/.eve` load on import; the entry point (`.env` load, hub or `--stdio`) |
+| `__init__.py`, `__main__.py` | the env load on import (process env, then `.env`, then `~/.eve`); the entry point (hub or `--stdio`) |
 
 ## Adding things
 

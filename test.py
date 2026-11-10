@@ -1493,6 +1493,7 @@ def test_mcp():
     _pika_balance()
     _spend_counts_real_money()
     _hub_local_only()
+    _env_order()
     _deck_row_vectors()
     _app_rules()
     _memory_film()
@@ -2780,6 +2781,32 @@ def _hub_local_only():
         asyncio.run(run())
     finally:
         env.restore()
+
+
+def _env_order():
+    """Importing wzrd_mcp fills the environment as: the process's own keys, then the repo's .env, then
+    ~/.eve. Runs the package's __init__.py from a temp copy beside a temp .env, with a fake HOME."""
+    import json
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_envorder_"))
+    (tmp / "repo" / "wzrd_mcp").mkdir(parents=True)
+    shutil.copy(Path(__file__).parent / "wzrd_mcp" / "__init__.py", tmp / "repo" / "wzrd_mcp" / "__init__.py")
+    keys = ("WZRD_T_ORDER_A", "WZRD_T_ORDER_B", "WZRD_T_ORDER_C")
+    (tmp / "repo" / ".env").write_text("WZRD_T_ORDER_A=dot\nWZRD_T_ORDER_B=dot\n")
+    (tmp / "home").mkdir()
+    (tmp / "home" / ".eve").write_text("".join(f"{k}=eve\n" for k in keys))
+    env = {k: v for k, v in os.environ.items() if k not in keys}
+    env.update(HOME=str(tmp / "home"), WZRD_T_ORDER_A="proc")
+    code = f"import json, os, wzrd_mcp; print(json.dumps({{k: os.environ.get(k) for k in {keys!r}}}))"
+    r = subprocess.run([sys.executable, "-c", code], cwd=tmp / "repo", env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout.strip().splitlines()[-1])
+    assert got == {"WZRD_T_ORDER_A": "proc", "WZRD_T_ORDER_B": "dot", "WZRD_T_ORDER_C": "eve"}, got
 
 
 def _pika_balance():
