@@ -27,18 +27,9 @@ export default {
         feed: v('feed'),
         ok: v('ok'),
         bad: v('bad'),
-        low: v('low'),
-        mid: v('mid'),
-        high: v('high'),
-        // Legacy palette — still used by the Align canvas + Debug internals.
+        // Legacy: index.html's <body> still paints `bg-ink-900`.
         ink: {
           900: '#08090b',
-          800: '#0f1115',
-          700: '#161922',
-          600: '#1f2330',
-          500: '#2a2f3e',
-          400: '#3a4054',
-          300: '#525a73',
         },
         accent: {
           green: '#3ee08f',
@@ -62,10 +53,8 @@ export default {
       },
       fontSize: {
         '2xs': ['10px', '12px'],
-        xxs: ['9px', '11px'],
       },
       boxShadow: {
-        deck: '0 0 0 1px rgb(var(--deck) / 0.55), 0 0 24px -6px rgb(var(--deck) / 0.55)',
         inset: 'inset 0 1px 0 rgb(255 255 255 / 0.04)',
       },
       // Only opacity/transform animate (compositor-only). An infinite

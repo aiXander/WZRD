@@ -28,9 +28,6 @@
   --feed: 196 255 64;
   --ok: 62 224 143;
   --bad: 255 74 82;
-  --low: 255 122 69;
-  --mid: 255 212 71;
-  --high: 155 225 93;
 
   --deck: var(--design);
   color-scheme: dark;
@@ -55,17 +52,6 @@ body,
   -webkit-font-smoothing: antialiased;
   user-select: none;
   -webkit-user-select: none;
-}
-
-/* Native preview underlay (api/previewMode.ts): the page is see-through so
-   the GPU view beneath the webview shows wherever nothing paints. The native
-   window background is the same --bg, so nothing else changes. Any ancestor
-   of a <NativeSlot> that paints a background hides the preview — the dev
-   check in NativeSlot.tsx flags it. */
-:root[data-underlay],
-:root[data-underlay] body,
-:root[data-underlay] #root {
-  background: transparent;
 }
 
 /* Native preview underlay (api/previewMode.ts): the page is see-through so
@@ -112,7 +98,6 @@ body,
 /* Text fields and code stay selectable. */
 input,
 textarea,
-.selectable,
 .monaco-editor {
   user-select: text;
   -webkit-user-select: text;
@@ -169,24 +154,6 @@ button:focus-visible,
   background-image: linear-gradient(rgb(255 255 255 / 0.025) 1px, transparent 1px),
     linear-gradient(90deg, rgb(255 255 255 / 0.025) 1px, transparent 1px);
   background-size: 16px 16px;
-}
-
-/* Legacy pill (Align/Debug internals). */
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  background: rgb(var(--panel-2));
-  border: 1px solid rgb(var(--line-2));
-}
-.pill .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
 }
 
 select {
