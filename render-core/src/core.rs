@@ -2988,8 +2988,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The draft cuts on a clip change whatever the clip-fade master says (it is
+    /// the operator's view); the wall's own clip change (`live.load`) fades over it.
     #[test]
-    fn a_design_clip_change_follows_the_clip_fade_master() {
+    fn a_design_clip_change_cuts_whatever_the_clip_fade_master() {
         let dir = std::env::temp_dir().join(format!("wzrd-clip-fade-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (name, colour) in [("a", [255, 0, 0, 255]), ("b", [0, 0, 255, 255]), ("c", [0, 255, 0, 255])] {
@@ -3046,12 +3048,17 @@ mod tests {
         core.clip_fade.set_seconds(1000.0);
         core.apply_design_scene(scene_json("b"), "scene", Actor::Ui, None);
         settle(&mut core);
-        assert_eq!(bytes(&core), 2 * one_clip, "the outgoing clip plays on beside the new one");
+        assert_eq!(bytes(&core), one_clip, "the draft cuts: the clip-fade master is the wall's");
 
-        core.clip_fade.set_seconds(0.0);
-        core.apply_design_scene(scene_json("c"), "scene", Actor::Ui, None);
+        // The wall: a live.load clip change keeps the outgoing clip over the master.
+        let live_bytes = |core: &Core| core.plan.as_ref().unwrap().image_gpu_bytes();
+        assert_eq!(live_bytes(&core), one_clip);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        core.cmd_live_load(scene_json("c"), tx);
         settle(&mut core);
-        assert_eq!(bytes(&core), one_clip, "0 s is a cut");
+        let reply = rx.try_recv().expect("live.load replied");
+        assert!(reply.is_ok(), "{reply:?}");
+        assert_eq!(live_bytes(&core), 2 * one_clip, "the wall's outgoing clip plays on beside the new one");
         std::fs::remove_dir_all(&dir).ok();
     }
 
