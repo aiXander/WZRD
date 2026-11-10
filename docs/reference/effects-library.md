@@ -1,6 +1,7 @@
-# Effects library — clip effects for the live set
+# Effects library — clip effects and generators for the live set
 
-The library of reusable clip effects (gig plan C6/F1). Every show in the app runs on
+The library of reusable effects: clip effects (an `image` input a clip feeds) and
+generators (their own picture; `needsClip` decides which), 49 + 44 today. Every show in the app runs on
 one copy of it, `~/WZRD/effects`: shaders, thumbnails, saved defaults and the picker's
 groups, so the Effects tab reads the same in every project. The engine side (how an
 `image` input, `sample_image` and clip decode work) is
@@ -13,14 +14,19 @@ the catalog, the authoring conventions every effect follows, and how the gates a
 library/effects/<name>/
   shader.wgsl        # fn effect(uv, mask) -> premultiplied vec4
   descriptor.json    # inputs with min/max/default/step; + "brief" (one line, see Authoring conventions) + "description" (the operator's effect search matches it: write the words someone would search for), "audio" (the engine reads neither)
-  preview.jpg        # 640×480, a real frame of the effect on a generated clip
+  preview.jpg        # a real frame of the effect (most 640×480, some 320 px wide; a few effects have none)
 library/effects/library.json   # the picker's groups a fresh machine starts with
+library/effects/agent_groups.json   # agents' picker groups (`file_effects`; only the hub writes it)
 ```
+
+The running library also holds `.seeded.json` (below).
 
 **`library/effects/` is what ships; `~/WZRD/effects` (`WZRD_EFFECTS_ROOT`) is what runs.**
 `wzrd-app/src-tauri/src/effects_home.rs` fills the second from the first before each
 engine boot and hands it to the engine as `Cli::effects`, so rename, delete, defaults,
-`upsert_effect` and thumbnails all act on it with no other code knowing.
+`upsert_effect` and thumbnails all act on it with no other code knowing. **On Xander's Mac
+`~/WZRD/effects` is a symlink to this repo's `library/effects`**, so there the two are one
+folder: what the app saves edits tracked files, and the "does not reach" rule below doesn't apply.
 
 - **A new effect** in `library/effects/` reaches the running library on the next boot, in
   the picker's "New" section. File it in `library.json` too, though that only decides a
@@ -40,8 +46,10 @@ engine boot and hands it to the engine as `Cli::effects`, so rename, delete, def
   Test scenes need this (`fixture_projects.py`, `render-core/examples/effects`): they must
   neither depend on the operator's library nor add to it.
 - **Headless has no library of its own:** `render-core --scene x` reads `<scene_dir>/effects/`
-  unless given `--effects ~/WZRD/effects`. `render-core --bench` and `fx_gate.py` keep
-  their own copies, so gate results don't move with the operator's edits.
+  unless given `--effects ~/WZRD/effects`. `fx_gate.py` copies each effect from
+  `library/effects/` into its scratch project at run time, and the perf scenes link into
+  `library/effects` (`render-core/perf/scenes/*/effects`), so gate and bench results follow
+  edits to the repo folder.
 
 ### Why one folder
 
@@ -51,10 +59,12 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (71)
+## Catalog (93 on disk)
 
-Every effect has a `gain` dial (0–2) and ends with the surface-map trio (`map`, `map_mode`,
-`map_amount`; "Authoring conventions"): which modes each offers is in its descriptor's
+Not every effect has a row: a few are described in prose, and the descriptor's `brief` and
+`description` are the source. Every effect has a `gain` dial (0–2), and every one except
+`mossBloom` (one `field` map picker instead) carries the surface-map trio (`map`, `map_mode`,
+`map_amount`; "Authoring conventions"), last among its visible float dials: which modes each offers is in its descriptor's
 `map_mode` options. "Audio" is the dial to put an
 `audio.*` driver on (with a `range`, render-engine.md §2.1). Defaults look
 right with no audio (`--no-osc`).
@@ -345,12 +355,12 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 - **Retired dials stay declared, hidden** (`"widget": "hidden"`, the shader ignores them):
   `tint` (it swamped the wall's colours), and `stagger`, `comp_blur`, `hue`, `saturation`,
   `contrast`, `black` (cut as unused; the output grade is now `gain` only, no tone curve). The
-  six sit last in the descriptor so live dials keep compact slots. Silent trap: the engine
+  six sit just before the surface-map trio in the descriptor so live dials keep compact slots. Silent trap: the engine
   refuses a param the descriptor doesn't declare, so deleting an input outright turns every
   show saved with it dark (`kasbah_test2` still sets `saturation`/`contrast`/`black`).
 - **`edges` skips the divisor**, or dividing would cancel what it amplified. The ring is
   fixed (2–5 px at 1376×768). The engine has 32 float slots (`MAX_SCALAR_PARAMS`); this
-  effect uses 29, 6 of them retired.
+  effect uses all 32, 6 of them retired.
 - **`light_at_rest` 0 is WZRD's additive idea:** only what the warp changed gets light,
   and a still wall stays dark. Needs ambient light on the wall to read.
 - **A hit is stateless.** Progress is `1 − envelope`, and `pow(onset, 1/decay)` stretches
@@ -362,7 +372,7 @@ Ripple, Liquid, Slices, Blocks, Parallax, Trip) under one
 - Flash rate (`check_flash`, offscreen, 30 fps): 0.5/s at the defaults and at Beat 8/bar,
   dark at rest, big amount, 120 and 140 BPM. The warp moves detail, not large areas of light.
 
-**Generators** (11, own picker group) make their own picture: no clip input, played from a
+**Generators** (own picker group, 8 in `library.json`; this table also lists generators filed elsewhere) make their own picture: no clip input, played from a
 deck slot (skill `live-engine`, "Generators"). ms: composite GPU of one layer over all four
 kasbah regions (≈ the whole 1376×768 canvas) via `render-core --still`, audio pinned at
 peak, on a machine shared with other agents. Rows marked † are the ISF ports measured on
@@ -373,9 +383,7 @@ the same windows), "max" with every cost dial at its max.
 |---|---|---|---|
 | `phoenixFire` | a wall of fire climbing the region: coals → flames → white-hot blaze, lava veins, sparks; `energy`/`warmth` take a `clip.energy` driver | `audio` | 3.3 |
 | `caustics` | pool caustics: a Voronoi edge net (F2 − F1) through a turbulence warp, a deeper rotated net, slanted light shafts that light the net; canvas space, one water body across regions | `ripple` (kick ring that refracts the net) | 3.6 |
-| `warpStars` | hyperspace: 3 layers of one-star-per-wedge round each region's centroid (`x`/`y` move it), radius 1/(1 − z), streaks stretch as they near | `audio` (kick stretches streaks) | 0.8 |
 | `asciiWorld` | monochrome ASCII line-art world per region (after wibandwob.com's *Mutualism*): staggered tiles each type in a thing (bit table, crenellated ghost, triangle / stepped / cup critter, ray-sun with a face, marching dotted oval, ▓▒░ meter on the 3 bands), hold `rebuild` bars, erase; water + a walking critter along the bottom, flyers trailing `~~~~`, twinkling sky; everything moves a cell at a time | `audio` (kick ring of `* .` from the centroid, meter rows, star lift) | 1.5–2.1 |
-| `orbiters` | comets with momentum orbit each region's centre, overshoot and fall back with tapered tails; state lives in slots (`fn tick`, render-engine.md §2.4 "Slots"): slot `i` belongs to region `i % region_count`, physics in the region's own 0..1 box. Clear reseeds them | `kick` (flings the swarm outward, gravity pulls it home) | — |
 | `solarFlare` † | a sun on black from a polar filament fbm (nimitz "Flaring" via mojovideotech's CosmicFlare): white-hot core, corona, rays drifting out to exact black at `reach`; Sun / Eclipse (black disc + corona) / Starburst; Oklch `temperature` red dwarf → blue giant; `rake` lights relief facets facing the sun (normals), `catch` glints rays on canny edges | `gain` (kick swells the core + flare ring) | 2.3 (max 4.9) |
 | `jewelVortex` † | jewelled whirlpool (chunderfpv "jvr2"): power-law spiral arms with beads travelling along them, `morph` tight coil ↔ loose arms, 7 Oklch palettes; `relief` bends the radius into the deepest point, `glint` flashes beads on facets facing an orbiting light | `gain` (kick bead ring, mid twist) | 1.2 (max 1.9) |
 | `lavaFlow` † | lava-lamp / marbled filaments: an iterated cosine domain warp read as glowing contours; Contours / Liquid / Marble; 6 palettes; `grain` runs the contours along the wall's lines (`surface_flow`), `relief` makes them topographic (depth) | `amplitude` (low swells the big folds) | 2.8 (max 4.7) |
@@ -441,7 +449,7 @@ the same windows), "max" with every cost dial at its max.
   `caustics`' `speed` is integrated (`i_param`, seconds) so a ride bends the water; the
   wrap still holds because the integral grows like time.
 
-**Patterns** (7, own picker group): geometric generators ported from ISF shaders (†, measured
+**Patterns** (own picker group, 8 in `library.json`): geometric generators ported from ISF shaders (†, measured
 as above). All have `frame` Region / Canvas and the trio.
 
 | Effect | What it does | Audio dial | ms |
@@ -501,8 +509,8 @@ same memory.
 | `regionStutter` (clip, memory) | per region (regions_color) freeze-frames on steps, offset + RGB split + rim | regions_color | 0.28 + 0.13 memory |
 | `clipShatter` (clip) | the clip shatters into Voronoi shards near the outlines, per-channel offsets, cracks | regions_outline | 0.93 |
 
-**Forest glitch** (4 generators, own picker group): neon green + hot pink (two colour dials),
-sharing one `glitch_uv` (row tears + jumped macroblocks re-chopped `rate` times per beat; torn
+**Forest glitch** (3 generators, in no picker group, so they sit in the picker's New section): neon green + hot pink (two colour dials),
+each with its own copy of `glitch_uv` (the 6 copies across this set and the next have 4 different bodies; row tears + jumped macroblocks re-chopped `rate` times per beat; torn
 pieces swap the two colours) and a built-in `kick`. Mask / Reveal trio only. Not probed (no
 design layer was free); by the cost table all are hashes + ≤ 5 noise calls, expected green.
 
@@ -511,20 +519,18 @@ design layer was free); by the cost table all are hashes + ≤ 5 noise calls, ex
 | `forestMycelium` | two gyroid nets through turbulence: green hyphae with nutrient pulses, pink spore nodes where they cross, patches breathing in and out; kick ring from the centroid | `kick` |
 | `forestRings` | tree-ring cross-section following each region's shape (`region_inset` + wobble): panels and arches read as trunks; pink heartwood rings, a heart→bark front per bar; torn rows slip their rings | `kick` |
 | `forestSpores` | stateless rising motes with two ghost taps as a trail; glitched ones snap to square pixels and jump | `kick` (swells them) |
-| `forestScan` | LiDAR sweep: a jittered dot grid lights a procedural forest (trunks, canopy, ferns) in the region's frame as a pink scan line passes, fading to green; regions cascade by `region_index()`; glitch stutters the scanner back | `kick` (widens the line) |
 
-A second set in the same palette and conventions (same `glitch_uv` idea, built-in `kick`,
+A second set in the same palette and conventions (its own `glitch_uv` copies, built-in `kick`,
 Mask / Reveal trio; also unprobed, by the cost table all green except `rootNetwork`, a
-2-pass Voronoi ≈ 1.8 ms). Three read the wall's own lines (`edges_canny` + `lineart_xdog`),
+2-pass Voronoi ≈ 1.8 ms). Two read the wall's own lines (`glitchMoss`, `pixelDrip`),
 so they go dark on a show without those maps.
 
 | Effect | What it does | Audio dial |
 |---|---|---|
 | `glitchCanopy` | turbulence vines stretched vertical (trunks + twigs), pink pixel canopy popping in each region's top; torn pieces pixelate and swap colours; chromatic `split` | `kick` |
 | `glitchMoss` | the wall's lines as green circuitry with packets crawling along them; pink rings of pixel moss march outward from them (`reach`, `rings`) | `kick` |
-| `leafRain` | matrix rain of 5×5 dithered leaf glyphs, pink heads; glints on the wall's lines (`edges`); torn columns jump and turn pink | `kick` (flares heads) |
 | `glitchTree` | `count` fractal trees per region (mirror-fold recursion, `depth` levels) grow, sway, blossom pink at the tips, then dissolve pixel by pixel; one cycle per tree per 1/`speed` s | `kick` |
-| `mossBloom` | 1-bit Bayer moss spreading in a growth map's order (`field`, default `growth_wall`) behind a pink front, held, then wiped by a second front | `kick` (fronts) |
+| `mossBloom` | 1-bit Bayer moss spreading in a growth map's order (`field`, default slot 15, `growth_show_1`, a show-only map) behind a pink front, held, then wiped by a second front | `kick` (fronts) |
 | `pixelDrip` | the wall's lines pixel-sorted downward in 6 taps per column; columns slip long on the beat | `kick` |
 | `canopyScan` | vaporwave: 3 parallax pine treelines as neon rims with scanline fill over a slit pink sun; region frame (one sun per region) | `kick` (sun) |
 | `rootNetwork` | noise-warped Voronoi roots with pulses travelling out from pink nodes; glitched cells flip pink | `kick` |
@@ -618,9 +624,9 @@ Light model, cost table and tested code: skill `shader-craft`
   (`select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0)`), so the fader means the same in every
   effect and at any frame rate. Pinned by `every_library_memory_effect_has_a_decay_dial`
   (exempt: `noisePath`, whose memory is a per-frame scratch table, not a picture).
-- **Every effect carries the surface-map trio** (the operator's ask, 2026-11-04: pick any of
+- **Every effect carries the surface-map trio** (except `mossBloom`, which has one `field` map picker; the operator's ask, 2026-11-04: pick any of
   the show's conditioning maps live, choose how it acts, ride one strength fader). Three
-  float dials, last among the floats, under one `Surface` heading:
+  float dials, last among the visible floats (`snowfall` has a hidden `gust` after them), under one `Surface` heading:
   ```json
   {"name": "map", "type": "float", "default": 4, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
   {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp"]}},
@@ -631,10 +637,11 @@ Light model, cost table and tested code: skill `shader-craft`
     0..1 field: `conditioning_field(u32(f_param(N)), uv, blur)` (prelude; it folds the
     colour-coded maps to a scalar). Default: the map that suits the effect among those every
     show has (`edges_canny`, `lineart_xdog`, `surface_soft`, `surface_pale`,
-    `regions_*`, `surface_reflectance`); depth maps are absent without a depth map.
+    `regions_*`, `surface_reflectance`); depth maps are absent without a depth map. An extra
+    `field` picker (`scanBloom`, `outlineRelay`, `mossBloom`) defaults to a show-only growth slot.
   - **`map_amount` 0 is the effect as it was, bit for bit, and costs nothing**: every map
-    read sits inside `if (amount > 0.0) { … }` on the uniform dial, so default dials run
-    no extra tap. 1 = the mode at full strength. **Every mode is continuous at 0** (a
+    read sits inside `if (amount > 0.0) { … }` on the uniform dial, so `map_amount` 0 runs
+    no extra tap (`easedBars`, `ledGrid` and `grainLight` ship it above 0). 1 = the mode at full strength. **Every mode is continuous at 0** (a
     tiny `amount` looks like the effect as it was), so riding the fader up from 0 never pops.
   - **Modes share one vocabulary** so the operator learns them once; an effect offers the 2–5
     that mean something for it, `Mask` first:
@@ -788,7 +795,8 @@ per layer — M2 on battery, `projects/fx-bench`):** all 15 pass — live p95
 dropped, flashes/s ≤ 2.5 (edgeGlow; strobeGate 1.5), no region visibly cut
 at its mask box. Headroom with the design leg awake ≥ 0.86 for every
 effect (edgeGlow was 0.35 before the pass). The run's recordings were
-pruned (pre-upgrade shaders); re-run the gate for fresh ones.
+pruned (pre-upgrade shaders); re-run the gate for fresh ones. That run covered the 15 effects
+of the time; most of today's 93 have never been through the gate.
 
 **Why not record the `preview` channel (~15 fps)?** Simulated square-wave
 strobes through `check_flash` (2026-10-12): at 15 fps a 7.5 Hz strobe reads
