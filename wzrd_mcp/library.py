@@ -819,7 +819,7 @@ def all_tags() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Move / rename / delete (S7: delete = media gone, record kept; never refused)
+# Move / delete (S7: delete = media gone, record kept; never refused)
 # ---------------------------------------------------------------------------
 def _siblings(path: Path) -> list[Path]:
     """The other files of the same render in the same folder with the same stem
@@ -869,21 +869,6 @@ def move(paths: list[str], dest_dir: str, siblings: bool = True) -> list[dict]:
         _relocate(src, dst)
         moved.append({"from": str(src), "to": str(dst)})
     return moved
-
-
-def rename(path: str, name: str, siblings: bool = True) -> list[dict]:
-    """New file name (stem; the extension is kept). Siblings get the same stem."""
-    src = Path(path).expanduser().resolve()
-    stem = Path(name).stem if Path(name).suffix.lower() == src.suffix.lower() else name
-    if not stem or "/" in stem or stem.startswith("."):
-        raise ValueError(f"bad name {name!r}")
-    out = []
-    for f in _expand([str(src)], siblings):
-        dst = f.with_name(stem + f.suffix)
-        if dst != f:
-            _relocate(f, dst)
-            out.append({"from": str(f), "to": str(dst)})
-    return out
 
 
 def _trash_home(src: Path, tid: str) -> Path:

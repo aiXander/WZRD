@@ -31,7 +31,7 @@ from typing import Any, Awaitable, Callable, Iterator, Optional
 
 from fastmcp.exceptions import ToolError, ValidationError
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import JSONResponse, Response
 
 from . import jobs, library, project
 from ._log import _emit
@@ -292,11 +292,6 @@ async def _move(request, body):
     return {"moved": await _thread(library.move, body["paths"], dest, bool(body.get("siblings", True)))}
 
 
-@api("/api/library/rename", ("POST",))
-async def _rename(request, body):
-    return {"renamed": await _thread(library.rename, body["path"], body["name"], bool(body.get("siblings", True)))}
-
-
 @api("/api/library/delete", ("POST",))
 async def _delete(request, body):
     return await _thread(library.delete, body["paths"], bool(body.get("siblings", True)))
@@ -317,17 +312,6 @@ async def _signal(request, body):
 @api("/api/library/tags")
 async def _tags(request, body):
     return {"tags": await _thread(library.all_tags)}
-
-
-@api("/api/thumb")
-async def _thumb(request, body):
-    rid = _q(request, "id")
-    if not rid:
-        raise ValueError("pass ?id=<render id>")
-    path = library.thumb_path(rid)
-    if not path.is_file():
-        return JSONResponse({"error": "no thumbnail"}, status_code=404)
-    return FileResponse(path, media_type="image/jpeg")
 
 
 # -- selection (L5) ---------------------------------------------------------
