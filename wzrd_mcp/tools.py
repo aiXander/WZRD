@@ -494,7 +494,7 @@ async def load_pack_regions(segmentation: Optional[str] = None, ctx: Optional[Co
     from wzrd.islands import regions_from_pack
 
     try:
-        pack_json = provenance._pack_json()
+        pack_json = provenance.pack_json()
     except ToolError:
         return {"regions": [], "regions_dir": None, "metadata_path": None, "pack": None, "ids": [], "labels": []}
     pack_dir = pack_json.parent

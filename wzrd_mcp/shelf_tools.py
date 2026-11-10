@@ -321,7 +321,7 @@ def _job_media(outputs: list[str]) -> list[str]:
 
 
 def _set_filing(job: str, **filing) -> None:
-    jobs.update(job, filing=library._dumps(filing))
+    jobs.update(job, filing=library.dumps(filing))
 
 
 async def _file_when_done(job: str, path: Path, name: str, row: Optional[str], targets: set[str]) -> None:

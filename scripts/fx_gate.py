@@ -247,7 +247,7 @@ async def do_probe(bench: Path, fxs: list[str], out: Path):
 
 
 async def do_run(bench: Path, fxs: list[str], out: Path):
-    from wzrd.check_frames import check_flash, _video_frames
+    from wzrd.check_frames import check_flash, video_frames
 
     (bench / "effects").mkdir(exist_ok=True)
     res_path = out / "run.json"
@@ -270,7 +270,7 @@ async def do_run(bench: Path, fxs: list[str], out: Path):
             await r.call("telemetry.subscribe", {"channels": []})
             mp4 = out / f"rec_{fx}.mp4"
             record(content_rect(e.front_window(), projector_res(bench)), 8.0, mp4)
-            frames, fps = _video_frames(mp4)
+            frames, fps = video_frames(mp4)
             flash = check_flash(frames, fps)
             res[fx] = {"live": live, "live+design": both, "flash": flash,
                        "rec": {"frames": len(frames), "fps": round(fps, 2), "window": list(win)}}

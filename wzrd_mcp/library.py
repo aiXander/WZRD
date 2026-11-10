@@ -281,7 +281,7 @@ def _loads(text: Optional[str], default: Any) -> Any:
         return default
 
 
-def _dumps(value: Any) -> str:
+def dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
@@ -296,7 +296,7 @@ def get_setting(key: str, default: Any = None) -> Any:
 def set_setting(key: str, value: Any) -> None:
     with tx() as c:
         c.execute("INSERT INTO settings(key, value) VALUES (?, ?) "
-                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, _dumps(value)))
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, dumps(value)))
 
 
 def ensure_projects_root() -> None:
@@ -370,7 +370,7 @@ def set_selection(patch: dict) -> dict:
         data = {**selection(), **patch}
         c.execute("INSERT INTO selection(id, data, updated) VALUES (1, ?, ?) "
                   "ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated=excluded.updated",
-                  (_dumps(data), time.time()))
+                  (dumps(data), time.time()))
     return data
 
 
@@ -536,7 +536,7 @@ def upsert_render(c: sqlite3.Connection, record: dict, kind: str = "wzrd") -> No
              purged = 0""",
         (record["id"], kind, record.get("tool"), record.get("created"), record.get("project"),
          record.get("region"), record.get("job"), record.get("parent"),
-         _dumps(record) if kind == "wzrd" else "{}", time.time()),
+         dumps(record) if kind == "wzrd" else "{}", time.time()),
     )
 
 
@@ -783,7 +783,7 @@ def label(refs: list[str], *, score: Any = ..., tags: Optional[list[str]] = None
                 if t and t not in current:
                     current.append(t)
             current = [t for t in current if t not in set(remove_tags or [])]
-            sets, params = [f"{col}=?", "updated=?"], [_dumps(current), time.time()]
+            sets, params = [f"{col}=?", "updated=?"], [dumps(current), time.time()]
             if score is not ...:
                 sets.append("score=?")
                 params.append(score)
@@ -807,7 +807,7 @@ def add_signal(ref: str, kind: str, seconds: Optional[float] = None) -> dict:
         sig[kind] = int(sig.get(kind, 0)) + 1
         if kind == "played" and seconds:
             sig["live_s"] = round(float(sig.get("live_s", 0)) + float(seconds), 1)
-        c.execute("UPDATE renders SET signals=?, updated=? WHERE id=?", (_dumps(sig), time.time(), rid))
+        c.execute("UPDATE renders SET signals=?, updated=? WHERE id=?", (dumps(sig), time.time(), rid))
     return {"id": rid, "signals": sig}
 
 

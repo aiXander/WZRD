@@ -98,7 +98,7 @@ def start(tool: str, args: dict, *, by: str = "agent", session: Optional[str] = 
         c.execute(
             "INSERT INTO jobs(id, tool, args, by, session, pid, started, dest, size_key, project) "
             "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (job, tool, library._dumps(args), by, session, os.getpid(), time.time(), dest,
+            (job, tool, library.dumps(args), by, session, os.getpid(), time.time(), dest,
              size_key(tool, args), project),
         )
     _bump()
@@ -124,7 +124,7 @@ def finish(job: str, *, ok: bool, error: Optional[str] = None, outputs: Optional
             return
         c.execute(
             "UPDATE jobs SET ended=?, ok=?, error=?, outputs=?, est_usd=?, duration_s=?, cancelled=? WHERE id=?",
-            (now, int(ok), error, library._dumps(outputs or []),
+            (now, int(ok), error, library.dumps(outputs or []),
              round(float(est_usd if est_usd is not None else row["est_usd"]), 4),
              round(now - row["started"], 2), int(cancelled), job),
         )
@@ -137,7 +137,7 @@ def move_job(job: str, backend: str, est_usd: float) -> None:
         row = c.execute("SELECT args FROM jobs WHERE id=?", (job,)).fetchone()
         args = {**library._loads(row["args"] if row else None, {}), "backend": backend}
         c.execute("UPDATE jobs SET backend=?, est_usd=?, args=? WHERE id=?",
-                  (backend, est_usd, library._dumps(args), job))
+                  (backend, est_usd, library.dumps(args), job))
     _bump()
 
 
@@ -146,6 +146,16 @@ def adopt(job: str) -> None:
     with library.tx() as c:
         c.execute("UPDATE jobs SET pid=? WHERE id=?", (os.getpid(), job))
     _bump()
+
+
+def track(job: str, task: asyncio.Task) -> None:
+    """Run *job* as this hub's *task* (what `cancel` stops; tf_queue.adopt_all's adopted jobs)."""
+    _tasks[job] = task
+
+
+def tracked(job: str) -> bool:
+    """This hub runs *job* as a task."""
+    return job in _tasks
 
 
 def net_wait_begin() -> None:

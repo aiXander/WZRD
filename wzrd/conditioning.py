@@ -275,7 +275,7 @@ def surface_mask(s: Surface) -> Optional[np.ndarray]:
     return None if (m > 0).mean() > 0.99 else m
 
 
-def _reflectance(s: Surface) -> np.ndarray:
+def reflectance(s: Surface) -> np.ndarray:
     """How much light each spot returns, linear 0..1 (1 = the palest material in
     frame), 0 where light can't land. Cached on *s*: two maps read it."""
     if s._reflectance is not None:
@@ -300,7 +300,7 @@ def surface_reflectance(s: Surface) -> Optional[np.ndarray]:
     between materials kept. sRGB-encoded, so it looks like projected white
     would (a value^2.2 is linear). From a daylight photo, cast shadows, sunlit
     ground and sky reflections on glass read as material. None when no region can light."""
-    y = _reflectance(s)
+    y = reflectance(s)
     return srgb_encode(y) if y.any() else None
 
 
@@ -310,7 +310,7 @@ def surface_pale(s: Surface) -> Optional[np.ndarray]:
     anything returning at least 40 % of the palest material always counts (a
     near-uniform wall would otherwise be split at random), specks and small holes
     cleaned."""
-    y = _reflectance(s)
+    y = reflectance(s)
     valid = y > 0
     if not valid.any():
         return None
@@ -440,7 +440,7 @@ def growth_wall(s: Surface) -> np.ndarray:
     from . import growth
     domain = s.covered
     rng = _rng(s, "growth_wall")
-    seeds = growth.seeds_spread(domain, 5, weight=_reflectance(s), rng=rng)
+    seeds = growth.seeds_spread(domain, 5, weight=reflectance(s), rng=rng)
     seeds = growth.seed_islands(domain, seeds)
     cost = growth.cost_field(domain.shape, texture=1.0, follow=growth.steer(edges_canny(s)), follow_gain=10.0, rng=rng)
     T, _ = growth.arrival(domain, seeds, cost)

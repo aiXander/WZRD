@@ -802,13 +802,13 @@ async def adopt_all() -> list[str]:
     for row in rows:
         if jobs._alive(row["pid"]) and row["pid"] != os.getpid():
             continue  # another live process (a --stdio server) owns it
-        if row["id"] in S.entries or row["id"] in jobs._tasks:
+        if row["id"] in S.entries or jobs.tracked(row["id"]):
             continue
         from .tools import adopt_local
 
         jobs.adopt(row["id"])
         task = asyncio.get_running_loop().create_task(adopt_local(dict(row)), name=f"wzrd-adopt-{row['id']}")
-        jobs._tasks[row["id"]] = task
+        jobs.track(row["id"], task)
         adopted.append(row["id"])
     if adopted:
         _emit(f"[tf-queue] re-adopted {len(adopted)} local job(s) from a previous hub: {', '.join(adopted)}")

@@ -176,7 +176,7 @@ def _show_surfaces(lit: Optional[str], dark: Optional[str], ambient: Optional[st
                 except ValueError:
                     pass
         try:
-            pack = provenance._pack_json()
+            pack = provenance.pack_json()
             manifest = json.loads(pack.read_text())
             for role, key in (("lit", "surface_lit"), ("dark", "surface")):
                 if not chosen[role] and manifest.get(key) and (pack.parent / manifest[key]).is_file():
@@ -191,7 +191,7 @@ def _load_regions(canvas: tuple[int, int]) -> tuple[dict[str, np.ndarray], dict[
     if not project.active_show():
         return {}, {}
     try:
-        pack = provenance._pack_json()
+        pack = provenance.pack_json()
     except ToolError:
         return {}, {}
     masks, labels = {}, {}
@@ -211,7 +211,7 @@ def _load_regions(canvas: tuple[int, int]) -> tuple[dict[str, np.ndarray], dict[
 
 def _target(region: str) -> tuple[list[int], list[str]]:
     """A region clip's placement: its box, and the regions its light lands on."""
-    pack = provenance._pack_json()
+    pack = provenance.pack_json()
     members, box = provenance._target(region, pack, json.loads(pack.read_text()))
     if not box:
         raise ToolError(f"region={region!r}: the pack has no box for it")

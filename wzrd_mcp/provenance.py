@@ -181,7 +181,7 @@ def record_outputs(tool: str, client_args: dict, result: dict, since: float,
                 master = {**master, "region": prov["region"], "source_box": prov.get("source_box")}
                 with library.tx() as c:
                     c.execute("UPDATE renders SET region=?, record=? WHERE id=?",
-                              (prov["region"], library._dumps(master), rid))
+                              (prov["region"], library.dumps(master), rid))
             if not master and prov.get("region"):
                 with library.tx() as c:
                     c.execute("UPDATE renders SET region=? WHERE id=? AND region IS NULL", (prov["region"], rid))
@@ -232,7 +232,7 @@ def spend_report() -> dict:
 IDENTITY_VERSION = 1  # render-core's IDENTITY_VERSION: the engine owns <pack>/identity.json
 
 
-def _pack_json(name: Optional[str] = None) -> Path:
+def pack_json(name: Optional[str] = None) -> Path:
     from wzrd.pack import scene_pack
 
     root = project.project_dir(name)
@@ -323,7 +323,7 @@ def merged_groups(manifest: dict, identity: dict) -> list[dict]:
 def groups(name: Optional[str] = None) -> list[dict]:
     """Every group of the show's pack, each with its box. Empty without a pack."""
     try:
-        pack = _pack_json(name)
+        pack = pack_json(name)
     except ToolError:
         return []
     return merged_groups(json.loads(pack.read_text()), _identity(pack.parent))
@@ -349,7 +349,7 @@ def _target(target: str, pack: Path, manifest: dict) -> tuple[list[dict], Option
 def region_meta(target: str) -> dict:
     """`{"region": target, "source_box": [x0, y0, x1, y1]}` for a region id
     or `group:<group id>`, as a render's record stores them."""
-    pack = _pack_json()
+    pack = pack_json()
     _, box = _target(target, pack, json.loads(pack.read_text()))
     return {"region": target, "source_box": box}
 
@@ -358,7 +358,7 @@ def regions(name: Optional[str] = None) -> list[dict]:
     """Every region of the show's pack: id, label and the box its clips are
     placed in. Empty without a pack."""
     try:
-        pack = _pack_json(name)
+        pack = pack_json(name)
     except ToolError:
         return []
     labels = _identity(pack.parent).get("labels") or {}
@@ -402,7 +402,7 @@ def region_inputs(target: str, name: Optional[str] = None) -> dict:
 
     from . import assets
 
-    pack = _pack_json(name)
+    pack = pack_json(name)
     manifest = json.loads(pack.read_text())
     members, box = _target(target, pack, manifest)
     canvas = manifest.get("projector_resolution")

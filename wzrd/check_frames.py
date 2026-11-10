@@ -64,7 +64,7 @@ SHIFT_MIN_TILES = 16          # ...while at least this many remain
 # Frame access
 # ──────────────────────────────────────────────────────────────────────────────
 
-def _video_frames(path: PathLike, width: int = ANALYSIS_WIDTH) -> tuple[np.ndarray, float]:
+def video_frames(path: PathLike, width: int = ANALYSIS_WIDTH) -> tuple[np.ndarray, float]:
     """All frames as uint8 RGB (T, H, W, 3) at *width*, plus fps."""
     w0, h0, fps, _ = get_video_info(path)
     h = max(2, round(width * h0 / w0 / 2) * 2)
@@ -261,7 +261,7 @@ def check_frames(
     media = Path(media)
     checks: Dict[str, Dict] = {}
     if is_video(media):
-        frames, fps = _video_frames(media)
+        frames, fps = video_frames(media)
         if len(frames) < 2:
             raise ValueError(f"{media} has fewer than two frames")
         checks["flash"] = check_flash(frames, fps, area=flash_area, max_per_s=max_flashes_per_s)

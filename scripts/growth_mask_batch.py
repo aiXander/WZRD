@@ -244,7 +244,7 @@ def _(c, rng):
 
 @variant("palest_stone", "grow", "Five blooms on the palest stone (like growth_wall), hugging edges, then into the darker parts.")
 def _(c, rng):
-    seeds = growth.seeds_spread(c.domain, 5, weight=conditioning._reflectance(c.s), rng=rng)
+    seeds = growth.seeds_spread(c.domain, 5, weight=conditioning.reflectance(c.s), rng=rng)
     return _g(c, rng, seeds, "5 spread over the palest 30 % (reflectance)", texture=1.0, grain=3.0, follow_gain=10.0)
 
 
@@ -373,7 +373,7 @@ def _(c, rng):
 
 @variant("palest_first", "map", "surface_reflectance as the order: the palest stone lights first, dark slate and foliage last.")
 def _(c, rng):
-    return _m("surface_reflectance (linear)", "palest first", rank(-conditioning._reflectance(c.s), rng))
+    return _m("surface_reflectance (linear)", "palest first", rank(-conditioning.reflectance(c.s), rng))
 
 
 @variant("lines_outward_clean", "map", "Distance from edges_canny: every line lights first and thickens evenly into the gaps.")
@@ -410,7 +410,7 @@ def _(c, rng):
 @variant("palest_first_fingers", "combo", "Palest stone first, broken up by noise so it creeps into the stone in fingers.")
 def _(c, rng):
     return _m("surface_reflectance + fbm", "palest first, jitter 0.5",
-              rank(-conditioning._reflectance(c.s), rng, jitter=0.5, grain=4.0), jitter=0.5)
+              rank(-conditioning.reflectance(c.s), rng, jitter=0.5, grain=4.0), jitter=0.5)
 
 
 @variant("region_centres_out_organic", "combo", "Each region from its centre outward, with noisy organic rims instead of clean insets.")
@@ -421,7 +421,7 @@ def _(c, rng):
 
 @variant("palest_seeds_depth_cost", "combo", "Five blooms on the palest stone, but crossing deep (recessed) parts is slow: the front pours over the relief.")
 def _(c, rng):
-    seeds = growth.seeds_spread(c.domain, 5, weight=conditioning._reflectance(c.s), rng=rng)
+    seeds = growth.seeds_spread(c.domain, 5, weight=conditioning.reflectance(c.s), rng=rng)
     feat = growth.steer(c.map("edges_canny"))
     cost = growth.cost_field(c.shape, texture=0.7, grain=3.0, follow=feat, follow_gain=6.0, rng=rng)
     d = c.s.depth
@@ -499,7 +499,7 @@ def unit_place(c: Ctx, units: np.ndarray, by: str) -> np.ndarray:
         "near": lambda: -mean(c.s.depth), "far": lambda: mean(c.s.depth),
         "top": lambda: mean(yy), "bottom": lambda: -mean(yy), "left": lambda: mean(xx),
         "centre": lambda: np.hypot(mean(xx) - c.w / 2, (mean(yy) - c.h / 2) * 1.5),
-        "palest": lambda: -mean(conditioning._reflectance(c.s)),
+        "palest": lambda: -mean(conditioning.reflectance(c.s)),
         "small": lambda: cnt.astype(np.float64),
     }[by]()
     place = np.empty(n, np.float64)
@@ -614,19 +614,19 @@ def _(c, rng):
 
 @variant("palest_by_region", "palest", "Inside every region the palest stone lights first, all regions in sync.", batch="v2")
 def _(c, rng):
-    v = -conditioning._reflectance(c.s) + 1e-4 * growth.fbm(c.shape, 6.0, 3, rng)
+    v = -conditioning.reflectance(c.s) + 1e-4 * growth.fbm(c.shape, 6.0, 3, rng)
     t = growth.equalise(v, parts=c.labels)
     return _m("surface_reflectance per region", "palest first, regions in sync", t, equalise="per region")
 
 
 @variant("palest_broad", "palest", "Palest first, from a blurred reflectance: broad bright shapes first, less fussy than v1's palest_first.", batch="v2")
 def _(c, rng):
-    return _m("surface_reflectance blurred σ 12 px", "palest first", rank(-cv2.GaussianBlur(conditioning._reflectance(c.s), (0, 0), 12), rng))
+    return _m("surface_reflectance blurred σ 12 px", "palest first", rank(-cv2.GaussianBlur(conditioning.reflectance(c.s), (0, 0), 12), rng))
 
 
 @variant("darkest_first", "palest", "The reverse: slate, glass and foliage first, the pale stone holds out to the end.", batch="v2")
 def _(c, rng):
-    return _m("surface_reflectance", "darkest first", rank(conditioning._reflectance(c.s), rng))
+    return _m("surface_reflectance", "darkest first", rank(conditioning.reflectance(c.s), rng))
 
 
 @variant("depth_layers_climb", "depth", "Five depth layers, nearest first; inside each layer the light climbs bottom-up.", batch="v2")
@@ -722,8 +722,8 @@ def render(job: dict) -> dict:
         "prompt": f"{what}\n\n{recipe_txt}; rng_seed: {rng_seed}\nremake: uv run python scripts/growth_mask_batch.py --batch {job['batch']} --only {slug}",
     }, indent=2) + "\n")
 
-    from wzrd.check_frames import _video_frames, check_flash
-    vf, vfps = _video_frames(out / f"{stem}.mp4")
+    from wzrd.check_frames import video_frames, check_flash
+    vf, vfps = video_frames(out / f"{stem}.mp4")
     flash = check_flash(vf, vfps)
     lit_a = np.array(lit)
     return {

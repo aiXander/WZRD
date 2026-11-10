@@ -57,7 +57,7 @@ def _show_inputs() -> tuple[np.ndarray, Any]:
 
     from wzrd import walker
 
-    pack_json = provenance._pack_json()
+    pack_json = provenance.pack_json()
     pack = pack_json.parent
     manifest = json.loads(pack_json.read_text())
     size = tuple(manifest["projector_resolution"])

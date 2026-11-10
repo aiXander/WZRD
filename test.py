@@ -2839,7 +2839,7 @@ def _agent_shelves():
             # (its process died) says it filed nothing.
             late, dead = jobs.start("texture_flow", {"prompt": "late"}), jobs.start("texture_flow", {"prompt": "dead"})
             for j in (late, dead):
-                jobs.update(j, filing=library._dumps({"deck": "agent_resumed", "row": None, "show": "shelf",
+                jobs.update(j, filing=library.dumps({"deck": "agent_resumed", "row": None, "show": "shelf",
                                                       "state": "waiting"}))
             with library.tx() as db:
                 db.execute("UPDATE jobs SET pid=? WHERE id=?", (2**22 + 12345, dead))

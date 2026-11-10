@@ -58,7 +58,7 @@ def transients(frames: np.ndarray) -> list[tuple[int, float]]:
 
 
 async def run(bench: Path, out: Path) -> dict:
-    from wzrd.check_frames import _video_frames
+    from wzrd.check_frames import video_frames
 
     base = bench_scene(bench, "videoClip")
     e = Engine(bench, base, out / "continuity.log")
@@ -83,7 +83,7 @@ async def run(bench: Path, out: Path) -> dict:
         rec.join()
     finally:
         e.stop()
-    frames, fps = _video_frames(mp4)
+    frames, fps = video_frames(mp4)
     bad = transients(frames)
     return {"status": "pass" if not bad else "fail", "transients": bad, "edits": edits,
             "takes": takes, "rec": {"frames": len(frames), "fps": round(fps, 2)}}

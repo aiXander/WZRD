@@ -56,7 +56,7 @@ def _solve(domain_src: Optional[str], region: Optional[str], seeds: Union[int, l
 
     from wzrd import conditioning, growth
 
-    s = conditioning.Surface(provenance._pack_json().parent)
+    s = conditioning.Surface(provenance.pack_json().parent)
     w, h = s.size
     domain = s.covered if domain_src is None else _grey(domain_src, (w, h)) >= 0.5
     if follow:
@@ -92,7 +92,7 @@ def _solve(domain_src: Optional[str], region: Optional[str], seeds: Union[int, l
             dt = cv2.distanceTransform(np.pad(domain.astype(np.uint8), 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
             seed_pts = growth.seeds_spread(domain, k, weight=dt, rng=rng)
         elif start == "pale":
-            refl = conditioning._reflectance(s)
+            refl = conditioning.reflectance(s)
             seed_pts = growth.seeds_spread(domain, k, weight=_crop_box(refl, box) if box else refl, rng=rng)
         elif start == "spread":
             seed_pts = growth.seeds_spread(domain, k, rng=rng)
@@ -263,4 +263,4 @@ async def growth_mask(
 def _canvas() -> tuple[int, int]:
     import json
 
-    return tuple(json.loads(provenance._pack_json().read_text())["projector_resolution"])  # type: ignore[return-value]
+    return tuple(json.loads(provenance.pack_json().read_text())["projector_resolution"])  # type: ignore[return-value]
