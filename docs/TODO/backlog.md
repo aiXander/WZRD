@@ -177,8 +177,6 @@ conventions"). What the sweep left:
 - **An agent edit during a UI draft push's 150 ms debounce** is overwritten on the engine
   by the stale push (`telemetry.ts::resyncChange`); store and engine diverge until the next
   edit. Narrow; the fix is rebasing the pending push.
-- **A render-core test fails at HEAD:** `every_library_effect_has_the_surface_map_trio`
-  (`mossBloom` has no `map` dial).
 - **Clip settings Speed at 0× loses Reverse** (a rate of 0 has no sign).
 
 ## Perf sweep 2026-11-08: follow-ups
@@ -187,9 +185,6 @@ Context: the overnight sweep after the fey gig (measured in the gig's
 topology — output fullscreen on a second display, see the afk-session skill's
 `measurement.md`). What it left open:
 
-- **Inherited failing test** (fails before the sweep too):
-  `effects::tests::every_library_effect_has_the_surface_map_trio` (mossBloom
-  has no `map` dial).
 - **Decoder threads run at DEFAULT QoS** and a decoder panic freezes its clip
   silently (logged by the panic hook since the sweep). `video.rs` should call
   `render_core::set_thread_qos(UserInitiated)` at decoder spawn and turn a

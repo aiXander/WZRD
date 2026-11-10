@@ -94,6 +94,7 @@ point is one sitting.
 | B31 | row header: rename, lights chip, drag to reorder | ≈ 5 min | a rename on the wall sticks everywhere and survives a restart; the lights chip edits the target on the wall; a row drag reorders without arming TAKE and ⌘Z puts it back |
 | B32 | tile top on a LIVE clip retriggers; the cue-side stop | ≈ 4 min | the top of a LIVE tile restarts the clip on the wall (no stop, no black frame), the draft runs on; the row header ■ aimed at the cue cues a stop that TAKE fades out; auto-pilot doesn't step on a retrigger |
 | B33 | perf sweep 2026-11-08 | ≈ 12 min | the virtual-display numbers hold on a real HDMI projector (played set ≤ 0.5 drops/s, release steady ≤ 2/min); fires, TAKEs, bake effects and cold probes show no hitch on the wall |
+| B34 | level-up fixes FX2 (2026-11-10) | ≈ 5 min | the rebuilt app starts its hub without the removed `islands` install option; `mossBloom`'s new Surface dials show in the inspector and its `map_amount` ride holds 60 fps with no flash |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -707,6 +708,22 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Results:** _(filled by the runner)_
 
 **After the run:** a pass → delete this block and its row. A fail → note the numbers in the backlog's sweep section and name the tile from `actions.jsonl` (the recipe in measurement.md).
+
+### B34 — level-up fixes FX2: the hub starts from the rebuilt app; mossBloom's Surface dials on the wall
+
+**Owner:** the 2026-11-10 level-up fixes, package FX2 (engine and shell). **Duration:** ≈ 5 min.
+
+**Why here:** (1) the app's hub start command dropped `--extra islands` and `pyproject.toml` dropped the option: uv refuses an extra it doesn't know, so an app built before that change can't start the hub any more, and only a real app launch proves the new one can. (2) `mossBloom` gained the surface-map trio (`map`, `map_mode`, `map_amount`); `render-core --still` showed it byte-identical at `map_amount` 0, but the inspector and a ride on a real swapchain were not seen.
+
+**Preconditions:** `projects/fey`; no hub running (`lsof -iTCP:8787 -sTCP:LISTEN` empty, else quit the app and wait for its hub to exit or kill it); the app rebuilt on the current tree (`touch wzrd-app/src-tauri/src/lib.rs`), output on (`WZRD_OUTPUT=window`).
+
+**Commands** (repo root, wrapped in `caffeinate -dims`): start the app on `fey` (`cd wzrd-app && WZRD_SCENE=../projects/fey/scene.json WZRD_OUTPUT=window pnpm tauri dev`); after 60 s check `lsof -iTCP:8787 -sTCP:LISTEN` and the tail of `~/WZRD/media/.wzrd/hub.log` (`hub.rs::wzrd_dir`: the media root's `.wzrd/`). Then over a raw WS on :9123 (`Rpc` from `scripts/feed_ws_check.py`) put `mossBloom` on a canvas layer of the design leg, TAKE, screenshot the inspector, and record the output window at 60 fps for 12 s while sending `param.set {layer, param: "map_amount", value, leg: "live"}` from 0 to 1 in 60 steps over 6 s and back.
+
+**Pass criteria:** the hub listens on :8787 and its log has no "is not defined in the `optional-dependencies` table"; the inspector shows a Surface section with Map (thumbnails), Map mode (Mask / Reveal) and Map amount; `perf` interval p95 ≤ 17.5 ms during the ride; `wzrd.check_frames` flashes/s ≤ 2.5. Files into `test_results/afk_b34/`.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a hub that won't start is an app binary older than the fix (rebuild) or a stale `uv.lock` (`uv lock`); delete this block and its row on a pass.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 
