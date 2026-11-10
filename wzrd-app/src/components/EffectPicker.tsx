@@ -420,7 +420,7 @@ function EffectCard({
   active: boolean;
   clickHint: string;
   renaming: boolean;
-  onPick: (shift: boolean) => void;
+  onPick: () => void;
   onMenu: (e: React.MouseEvent) => void;
   onRenamed: (v: string | null) => void;
 }) {
@@ -433,8 +433,8 @@ function EffectCard({
         if (renaming) return;
         startPathDrag(e, () => ({ paths: [EFFECT_DRAG + name], thumb: null, url: thumb, label: displayName(name) }));
       }}
-      onClick={(e) => !renaming && onPick(e.shiftKey)}
-      onKeyDown={(e) => !renaming && (e.key === 'Enter' || e.key === ' ') && onPick(e.shiftKey)}
+      onClick={() => !renaming && onPick()}
+      onKeyDown={(e) => !renaming && (e.key === 'Enter' || e.key === ' ') && onPick()}
       onContextMenu={onMenu}
       title={(description ? description + '\n\n' : '') + (displayName(name) === prettify(name) ? '' : `Id: ${name}\n`) + clickHint + 'Right-click: copy for agent, rename, thumbnail, defaults, move, delete'}
       className={
