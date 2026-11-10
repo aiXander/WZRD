@@ -156,11 +156,12 @@ def _wall_correction(value: Optional[float]) -> float:
 
 
 def _save_calibration(values: dict) -> str:
+    from wzrd.utils import write_text_atomic
+
     path = project.project_dir() / CALIBRATION_FILE
-    tmp = path.with_name(f".{CALIBRATION_FILE}.tmp")
-    tmp.write_text(json.dumps({"schema": CALIBRATION_SCHEMA, "calibration": values,
-                               "updated": datetime.now().isoformat(timespec="seconds")}, indent=2) + "\n")
-    tmp.replace(path)
+    write_text_atomic(path, json.dumps({"schema": CALIBRATION_SCHEMA, "calibration": values,
+                                        "updated": datetime.now().isoformat(timespec="seconds")}, indent=2) + "\n",
+                      path.with_name(f".{CALIBRATION_FILE}.tmp"))
     return str(path)
 
 

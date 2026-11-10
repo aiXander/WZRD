@@ -283,10 +283,10 @@ def read_project_file(name: str | None = None) -> dict | None:
 
 def write_project_file(data: dict, name: str | None = None) -> None:
     """Atomic write (temp file + rename) — the app may read it any time."""
+    from wzrd.utils import write_text_atomic
+
     path = project_file(name)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    tmp.replace(path)
+    write_text_atomic(path, json.dumps(data, indent=2) + "\n", path.with_suffix(".json.tmp"))
 
 
 def canvas() -> tuple[int, int] | None:

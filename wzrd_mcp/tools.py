@@ -330,15 +330,15 @@ async def setup_state(state: Optional[dict] = None, ctx: Optional[Context] = Non
     """
     import json
 
+    from wzrd.utils import write_text_atomic
+
     root = project.project_dir()
     file = root / SETUP_STATE_FILE
     base = str(root) + os.sep
     if state is not None:
         rel = _setup_paths(state, lambda v: _SHOW_PREFIX + v[len(base):] if v.startswith(base) else v)
         file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(rel))
-        tmp.replace(file)
+        write_text_atomic(file, json.dumps(rel), file.with_suffix(".tmp"))
         return {"saved": str(file)}
     if not file.exists():
         return {"state": None, "missing": []}
@@ -1365,6 +1365,8 @@ def _repoint_scene(pack_dir: Path, pack: dict) -> Optional[str]:
     """
     import json
 
+    from wzrd.utils import write_text_atomic
+
     root = project.project_dir()
     scene = normalize_scene(json.loads((root / "scene.json").read_text()))
     ids = {region["id"] for region in pack_regions(pack)}
@@ -1383,9 +1385,7 @@ def _repoint_scene(pack_dir: Path, pack: dict) -> Optional[str]:
             continue
         doc = scene if path.name == "scene.json" else normalize_scene(json.loads(path.read_text()))
         doc["pack"] = rel
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(doc, indent=2) + "\n")
-        os.replace(tmp, path)
+        write_text_atomic(path, json.dumps(doc, indent=2) + "\n", path.with_suffix(".tmp"))
     return None
 
 

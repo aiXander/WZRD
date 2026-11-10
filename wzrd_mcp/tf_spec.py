@@ -200,6 +200,8 @@ def refresh_in_background() -> threading.Thread:
     """Fetch `spec()` of $TEXTUREFLOW_APP and cache it; never blocks the caller."""
 
     def run() -> None:
+        from wzrd.utils import write_text_atomic
+
         app, env = target()
         try:
             reply = fetch(app, env)
@@ -215,9 +217,7 @@ def refresh_in_background() -> threading.Thread:
         _latest = reply
         path = cache_path(app)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(reply, indent=1))
-        tmp.replace(path)
+        write_text_atomic(path, json.dumps(reply, indent=1), path.with_suffix(".tmp"))
         cur = current()
         if reply["spec"] != cur.spec:
             _emit(f"TextureFlow spec: {env}/{app} serves v{reply['spec'].get('version')} "

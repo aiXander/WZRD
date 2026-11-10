@@ -685,6 +685,18 @@ def extract_additive(
 
 
 # ---------------------------------------------------------------------------
+# Files written whole
+# ---------------------------------------------------------------------------
+
+def write_text_atomic(path: Union[str, Path], text: str, tmp: Union[str, Path]) -> None:
+    """Write *text* to *tmp*, then rename it over *path*: a reader (the app, the engine,
+    another process) sees the old file or the new one, never half of one. *tmp* is the
+    caller's own temp name in *path*'s folder (a rename doesn't cross filesystems)."""
+    Path(tmp).write_text(text)
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------------------
 # Video files: what a path is, its metadata, its frames
 # ---------------------------------------------------------------------------
 

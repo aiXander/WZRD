@@ -76,10 +76,11 @@ def _read(name: Optional[str] = None) -> dict:
 
 
 def _write(data: dict, name: Optional[str] = None) -> None:
+    from wzrd.utils import write_text_atomic
+
     path = assets_path(name)
-    tmp = path.with_name(f".{ASSETS_FILE}.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    tmp.replace(path)
+    write_text_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+                      path.with_name(f".{ASSETS_FILE}.tmp"))
 
 
 def _now() -> str:

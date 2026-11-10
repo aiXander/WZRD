@@ -85,6 +85,8 @@ def list_prompts(kind: Optional[str] = None, show: Optional[str] = None) -> list
 def save_prompt(kind: str, name: str, prompt: str, scope: str = "project", show: Optional[str] = None,
                 notes: Optional[str] = None, origin: Optional[str] = None) -> dict:
     """Write one template (an existing one of that scope/kind/name is replaced)."""
+    from wzrd.utils import write_text_atomic
+
     _slug(kind, "kind")
     _slug(name, "name")
     if not isinstance(prompt, str) or not prompt.strip():
@@ -97,7 +99,5 @@ def save_prompt(kind: str, name: str, prompt: str, scope: str = "project", show:
     path = folder / f"{name}.json"
     data = {"schema": SCHEMA, "kind": kind, "name": name, "prompt": prompt, "notes": notes,
             "updated": datetime.now().isoformat(timespec="seconds"), "from": origin}
-    tmp = folder / f".{name}.json.tmp"
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    tmp.replace(path)
+    write_text_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", folder / f".{name}.json.tmp")
     return _load(path, scope)  # type: ignore[return-value]

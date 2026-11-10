@@ -54,7 +54,7 @@ import cv2
 import numpy as np
 
 from .align_aids import sobel_hsv
-from .utils import srgb_decode, srgb_encode
+from .utils import srgb_decode, srgb_encode, write_text_atomic
 
 PathLike = Union[str, Path]
 FOLDER = "conditioning"
@@ -586,9 +586,7 @@ def refresh(pack_dir: PathLike, out_dir: PathLike, depth: Optional[PathLike] = N
     written = {mid: written[mid] for mid in ids}
     pack_rel = Path(os.path.relpath(Path(pack_dir).resolve(), out.resolve().parent)).as_posix()
     index = {"pack": pack_rel, "maps": ids, **({"labels": labels} if labels else {})}
-    tmp = out / f".{INDEX}.tmp"
-    tmp.write_text(json.dumps(index, indent=2) + "\n")
-    tmp.replace(out / INDEX)
+    write_text_atomic(out / INDEX, json.dumps(index, indent=2) + "\n", out / f".{INDEX}.tmp")
     return written
 
 
