@@ -247,10 +247,10 @@ pub struct Core {
     design_overrides: Arc<ParamOverrides>,
     design_transport: Transport,
 
-    /// §5.3 session sidecar path (`session.json` next to the scene) + the
-    /// calibration loaded from it. `session_calibration` takes precedence
-    /// over the deprecated scene.json field and is the only calibration the
-    /// engine ever writes back.
+    /// Session sidecar path (`session.json` next to the scene) + the legacy
+    /// calibration matrix loaded from it. `session_calibration` takes precedence
+    /// over the deprecated scene.json field as `alignment.json`'s migration
+    /// source; `save_session` writes it back unchanged (never updated).
     session_path: PathBuf,
     session_calibration: Option<[[f32; 3]; 3]>,
     scene_calib_warned: bool,
@@ -892,10 +892,11 @@ impl Core {
                     Actor::System,
                 );
                 self.transport.set_bpm(self.scene.transport.bpm);
-                // §5.14 — calibration is now the alignment layer, in
-                // `alignment.json`. Both legacy matrix fields
-                // (scene.json's and session.json's) are boot-time migration
-                // sources only: read once, never written, ignored thereafter.
+                // Calibration is now the alignment layer, in `alignment.json`.
+                // Both legacy matrix fields (scene.json's and session.json's)
+                // are boot-time migration sources only: read once and ignored
+                // thereafter. scene.json's is never written; session.json's is
+                // carried through `save_session` unchanged.
                 if self.scene.projector_calibration.is_some() && !self.scene_calib_warned {
                     log::warn!(
                         "scene.json projectorCalibration is deprecated — alignment now \
@@ -1587,7 +1588,7 @@ impl Core {
 
     /// Assemble the final-pass uniform for this frame: §5.4 masters, the
     /// §5.6 promote mix, and the §5.14 warp enable + background + test
-    /// pattern. Cheap enough to rebuild per presented frame (48 bytes).
+    /// pattern. Cheap enough to rebuild per presented frame (144 bytes).
     fn final_pass_uniforms(&self) -> FinalPassUniforms {
         let inputs = self.alignment.final_pass_inputs();
         let pattern = self.alignment.test_pattern();
@@ -1870,9 +1871,9 @@ impl Core {
         let counts = self.frame_counts();
         self.fps.mark(&self.bus, counts, true);
         let span = self.perf.lap(Stage::Telemetry, span);
-        // §6.4 demand-gated capture: the JPEG readback path only runs
-        // when someone actually subscribes to the `preview` channel
-        // (remote WS clients; the webview's Prepare canvas underlay).
+        // Demand-gated capture: the JPEG readback path only runs when
+        // someone actually subscribes to the `preview` channel (external
+        // clients: `get_preview`, the browser build, remote operators).
         let fresh = self.jpeg_source_fresh(live.drawn, design.drawn);
         self.capture_preview_jpeg(jpeg_subscribed, fresh);
         self.perf.end(Stage::PreviewJpeg, span);
@@ -1882,9 +1883,10 @@ impl Core {
 
     /// One frame with no swapchain interaction — used while occluded so the
     /// composites (and therefore the operator preview) keep updating without
-    /// the render thread blocking on the throttled window. No homography
-    /// pass runs here, so the brightness/saturation masters don't apply —
-    /// by design, the preview shows the un-mastered composite.
+    /// the render thread blocking on the throttled window. No final (projector)
+    /// pass runs here; the warp LUT still rebakes when the program-view preview
+    /// reads it, and the preview applies each leg's masters and the Wall
+    /// correction itself (`preview_uniforms`).
     pub fn render_offscreen_frame(&mut self) {
         let span = self.perf.enter();
         self.step_clocks();
@@ -2563,17 +2565,6 @@ impl Core {
         &self.audio_state
     }
 
-    /// Frame-pacing cap. macOS Metal disables vsync throttling for
-    /// occluded surfaces, so without this the render thread freewheels at
-    /// 2000+ fps and the preview readback can't keep up. Sleeping here
-    /// keeps CPU + GPU in lockstep and makes "fps drops under heavy
-    /// shaders" actually observable.
-    ///
-    /// While occluded we self-pace at ~30 Hz — enough to feed the 15 fps
-    /// preview with headroom, without burning GPU on frames nobody sees.
-    ///
-    /// Blocks (sleeps) until the frame budget has elapsed since the previous
-    /// call; the host then requests/renders the next frame.
     /// Whether this iteration may run a probe slice. A slice whose expected cost
     /// (the render thread's time on the wall clock, the GPU's with timestamps)
     /// doesn't fit what the last frame left of the output's budget waits a
@@ -2610,6 +2601,17 @@ impl Core {
         }
     }
 
+    /// Frame-pacing cap. macOS Metal disables vsync throttling for
+    /// occluded surfaces, so without this the render thread freewheels at
+    /// 2000+ fps and the preview readback can't keep up. Sleeping here
+    /// keeps CPU + GPU in lockstep and makes "fps drops under heavy
+    /// shaders" actually observable.
+    ///
+    /// While occluded we self-pace at ~30 Hz — enough to feed the 15 fps
+    /// preview with headroom, without burning GPU on frames nobody sees.
+    ///
+    /// Blocks (sleeps) until the frame budget has elapsed since the previous
+    /// call; the host then requests/renders the next frame.
     pub fn pace_frame(&mut self) {
         let budget = if self.occluded {
             // Nothing reaches the wall, so a leg preview's rate can pace the loop.

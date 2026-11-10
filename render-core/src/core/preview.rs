@@ -22,9 +22,10 @@ impl From<PreviewSource> for Leg {
     }
 }
 
-/// What the native preview view shows (docs/TODO/native-preview-underlay.md
-/// D3). One parameter block for every room — Perform, Prepare and Align
-/// differ only in values. Set by the host alongside the slot rect.
+/// What the native preview view shows. One parameter block for every view —
+/// the Show room's PREVIEW and WALL monitors, Align's program view and
+/// Studio's file preview differ only in values. Set by the host alongside the
+/// slot rect.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PreviewParams {
@@ -51,14 +52,14 @@ pub struct PreviewParams {
     /// changing how the light reflects. The mix is baked once per value into a
     /// cached texture. No such photo = dark.
     pub surface_lit: f32,
-    /// Studio file preview (studio plan P1): show the file opened with
+    /// Studio file preview: show the file opened with
     /// `preview.file` instead of any leg — the shell's `"studio"` slot sets
     /// it. Every other field is ignored, and neither leg renders for it.
     pub file: bool,
 }
 
 impl Default for PreviewParams {
-    /// Perform's monitor: the deck-toggle leg, no warp, no photo.
+    /// A plain monitor: the deck-toggle leg, no warp, no photo.
     fn default() -> Self {
         Self {
             source: None,
@@ -73,10 +74,6 @@ impl Default for PreviewParams {
     }
 }
 
-/// Studio file preview (P1): one media file opened outside any scene and
-/// played into the native preview while `PreviewParams::file` is set. Its
-/// own decode thread (a clip) and playhead (wall clock since open, looping);
-/// it never touches either leg. Dropping it ends the decode thread.
 /// What the design leg does this frame ([`Core::design_demand`]): `render`
 /// its composite, or only `feed` its clips their playhead (never both).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -94,6 +91,10 @@ pub(super) struct FileOpening {
     started: Instant,
 }
 
+/// Studio file preview: one media file opened outside any scene and
+/// played into the native preview while `PreviewParams::file` is set. Its
+/// own decode thread (a clip) and playhead (wall clock since open, looping);
+/// it never touches either leg. Dropping it ends the decode thread.
 pub(super) struct FilePreview {
     pub(super) path: PathBuf,
     pub(super) source: ImageSource,
@@ -232,7 +233,8 @@ impl Core {
     }
 
     /// The leg the native preview samples when it isn't the program view:
-    /// the slot's explicit source (Prepare pins design), else the deck
+    /// the slot's explicit source (the Show room's PREVIEW pins design, WALL
+    /// pins live), else the deck
     /// toggle. Always live on a single-leg run.
     pub(super) fn preview_leg(&self) -> Leg {
         if !self.two_leg {

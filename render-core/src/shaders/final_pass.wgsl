@@ -237,11 +237,11 @@ fn shade(uv: vec2<f32>, edge: f32) -> vec4<f32> {
     return vec4<f32>(over_overlay(rgb, uv), c.a);
 }
 
-// ---------- native preview (docs/TODO/native-preview-underlay.md D2–D4) ----------
+// ---------- native preview ----------
 //
 // Group 1 is bound only by the preview pipeline. Core Animation can only
 // alpha-over HTML on top of the native view, so any image blending a room
-// needs (Prepare's photo under the light, Align's dimmed underlay) happens
+// needs (the Show monitors' photo under the light, Align's dimmed underlay) happens
 // here, in linear light: light adds to reflected light on the real wall.
 
 struct PreviewExtra {
@@ -278,7 +278,7 @@ fn fs_preview(in: VsOut) -> @location(0) vec4<f32> {
     let light = shade(uv, edge_gain(in.uv, s));
     let w = preview.weights;
     let model = preview.surface.z > 0.5;
-    // No wall in this view (Perform's default): no photo read at all. A branch
+    // No wall in this view (the default): no photo read at all. A branch
     // on a uniform keeps the samples below in uniform control flow.
     if ((model && preview.surface.x <= 0.0) || (!model && w.y <= 0.0)) {
         return vec4<f32>(light.rgb * select(w.z, 1.0, model) * w.x, 1.0);

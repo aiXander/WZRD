@@ -364,8 +364,9 @@ impl ImageEncoding {
 pub struct FinalPassUniforms {
     /// §5.4 output masters + §5.6 promote mix + §5.14 warp enable:
     /// (brightness, saturation, mix live→design, warp). Applied in the final
-    /// pass — the composites (and therefore the operator preview) stay
-    /// un-mastered; only the projector output is scaled.
+    /// pass — the composites stay un-mastered; the projector output is
+    /// scaled here, and the operator preview applies each leg's own masters
+    /// (`core/preview.rs`).
     pub adjust: [f32; 4],
     /// §5.14 out-of-source paint, linear light.
     pub background: [f32; 4],

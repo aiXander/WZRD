@@ -5,10 +5,10 @@
 
 use super::*;
 
-/// What a preview blit samples (docs/TODO/native-preview-underlay.md D3).
+/// What a preview blit samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewInput {
-    /// One leg's composite, no warp (Perform's monitor, Prepare).
+    /// One leg's composite, no warp (the Show room's PREVIEW and WALL monitors).
     Leg(Leg),
     /// The projector's own final pass — live × design promote mix, the real
     /// warp LUT (indexed by uv), test pattern (Align).
@@ -142,7 +142,7 @@ impl PreviewFrame {
 /// final-pass math plus a preview-only group 1 (surface photo + weights).
 ///
 /// Bind groups: one per leg (dummy 1×1 LUT, warp off — the §5.6 source
-/// toggle: LIVE renders with the real masters, DESIGN un-mastered) and one
+/// toggle: each leg renders with its own masters) and one
 /// for the program view (the real LUT, which `fs_preview` indexes by uv
 /// because this target is never the LUT's size — D4).
 pub struct PreviewTarget {

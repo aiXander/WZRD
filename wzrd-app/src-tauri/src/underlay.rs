@@ -1,4 +1,4 @@
-//! Native preview underlay (docs/TODO/native-preview-underlay.md, D1): a
+//! Native preview underlay: a
 //! plain `NSView` inserted into the main window's view tree directly
 //! *below* the `WKWebView`, with a transparent webview on top. The engine's
 //! preview swapchain renders into it (a layer-hosting view whose root is our

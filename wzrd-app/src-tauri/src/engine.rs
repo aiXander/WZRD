@@ -11,7 +11,7 @@
 //! code path. The WS server itself stays alive inside Core (`--ws-addr`
 //! equivalent) for external MCP / remote-operator clients.
 //!
-//! macOS specifics (spike results in docs/TODO/single-process-collapse.md):
+//! macOS specifics:
 //! - tao has no `Occluded` event, so the render thread polls
 //!   `NSWindow.occlusionState` once per frame (a cheap AppKit property
 //!   read) to uphold the §3.1 invariant — never block on the swapchain of
