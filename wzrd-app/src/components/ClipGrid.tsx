@@ -602,6 +602,9 @@ const LayerRow = memo(function LayerRow({
 function AddGenerator({ row }: { row: string }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const trial = useRef<string | null>(null);
+  /** The layer this picker's last effect went on: the next effect swaps it there and
+   *  nowhere else (not the selected layer, which the operator may have moved). */
+  const fxLayer = useRef<string | null>(null);
   return (
     <>
       <button
@@ -619,13 +622,15 @@ function AddGenerator({ row }: { row: string }) {
           leg={{ generators: 'design' }}
           onClose={() => {
             trial.current = null; // the last one tried stays in the deck
+            fxLayer.current = null;
             setAnchor(null);
           }}
           onPick={(name, kind, again) => {
             if (kind === 'effects') {
-              const layer = useStore.getState().selectedLayerId;
-              if (again && layer) return aimLayer(replaceLastChainEffect(layer, name));
-              return dropEffectOnRow(row, name);
+              const swapOn = again ? fxLayer.current : null;
+              fxLayer.current = swapOn ? replaceLastChainEffect(swapOn, name) : dropEffectOnRow(row, name);
+              if (fxLayer.current) aimLayer(fxLayer.current);
+              return;
             }
             setAim('cue');
             void playGenerator(name, row).then((played) => {

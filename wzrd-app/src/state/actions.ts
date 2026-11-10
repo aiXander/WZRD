@@ -806,15 +806,23 @@ export function setLayerSelect(id: string, select: any) {
 
 /** An effect card dropped on a deck row: it goes on the end of that layer's chain,
  *  as "+ Add effect" would. A generator card files a slot, like a clip dropped
- *  there: it doesn't start. */
-export function dropEffectOnRow(row: string, effect: string, at?: number) {
+ *  there: it doesn't start. Returns the layer the effect went on, null when none. */
+export function dropEffectOnRow(row: string, effect: string, at?: number): string | null {
   const st = useStore.getState();
-  if (!needsClip(st.catalog[effect])) return void addGenerator(effect, row, at);
+  if (!needsClip(st.catalog[effect])) {
+    void addGenerator(effect, row, at);
+    return null;
+  }
   const layer = rowLayer(row);
-  if (!layer) return;
+  if (!layer) return null;
   const onLeg = parseScene(legSceneJson(controlLeg()))?.layers?.some((b) => b.id === layer);
-  if (!onLeg) return st.toast(`That layer isn’t ${controlLeg() === 'live' ? 'on the wall' : 'in the draft'}: play one of its clips first`, 'info');
-  aimLayer(addChainEffect(layer, effect));
+  if (!onLeg) {
+    st.toast(`That layer isn’t ${controlLeg() === 'live' ? 'on the wall' : 'in the draft'}: play one of its clips first`, 'info');
+    return null;
+  }
+  const shown = addChainEffect(layer, effect);
+  aimLayer(shown);
+  return shown;
 }
 
 /** Put another effect on a layer: what the operator moved carries over, the rest
