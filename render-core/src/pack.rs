@@ -241,8 +241,8 @@ pub struct LoadedPack {
     /// regions' slices, then the edge-faded group slices. Owns the
     /// mask bytes only until [`crate::gpu::GpuContext::new`] uploads them to
     /// the `Texture2DArray<R8>` — at that point the caller is expected to
-    /// drop the Vec (the GPU has the canonical copy). See the post-init
-    /// block in `main.rs::resumed`.
+    /// drop the Vec (the GPU has the canonical copy), as
+    /// `Core::adopt_gpu` does.
     pub mask_atlas: Vec<u8>,
     pub atlas_width: u32,
     pub atlas_height: u32,

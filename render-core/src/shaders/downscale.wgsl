@@ -1,5 +1,4 @@
-// Thumbnail downscale for the JPEG `preview` channel (docs/TODO/native-
-// preview-underlay.md D5): the linear Rgba16Float composite → a small
+// Thumbnail downscale for the JPEG `preview` channel: the linear Rgba16Float composite → a small
 // Rgba8UnormSrgb target, so only ~230 KB is read back instead of the full
 // composite, and the sRGB encode happens for free on store.
 //

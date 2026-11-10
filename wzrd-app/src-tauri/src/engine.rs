@@ -112,8 +112,7 @@ struct PreviewCfg {
     params: PreviewParams,
 }
 
-/// A `<NativeSlot>` rect from the webview (docs/TODO/native-preview-
-/// underlay.md §4.1). CSS px, viewport-relative (== AppKit points).
+/// A `<NativeSlot>` rect from the webview. CSS px, viewport-relative (== AppKit points).
 #[derive(Debug, Clone, Deserialize)]
 pub struct PreviewSlot {
     /// Slot id. `"main"` (default) shows a leg / the program view per

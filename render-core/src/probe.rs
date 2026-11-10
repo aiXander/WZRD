@@ -1213,8 +1213,7 @@ fn pessimistic_frame_state(frame_idx: u32, w: u32, h: u32) -> FrameStateGpu {
     }
 }
 
-/// The value a probed dial is pinned at, before any layer value (shaders.md
-/// E1): a mode dial (`ui.options`) at its descriptor default — its *last*
+/// The value a probed dial is pinned at, before any layer value: a mode dial (`ui.options`) at its descriptor default — its *last*
 /// option is an arbitrary pick, not the worst case (surfaceWarp probed in Trip
 /// read 23 ms in a show that only ever played Ripple), and the saved verdict
 /// must not depend on whichever layer probed first; a continuous dial at its
@@ -1609,7 +1608,7 @@ mod tests {
         assert!(back.snapshot().limit_auto);
     }
 
-    /// shaders.md E1: a mode dial is probed at its default, a continuous one at its max.
+    /// A mode dial is probed at its default, a continuous one at its max.
     #[test]
     fn mode_dials_pin_at_their_default_continuous_dials_at_max() {
         let meta = |ui: Option<serde_json::Value>| crate::effects::ScalarMeta {

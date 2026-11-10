@@ -672,8 +672,7 @@ fn percentiles(samples: &std::collections::VecDeque<f32>) -> (f32, f32, f32) {
     (pick(0.5), pick(0.95), pick(0.99))
 }
 
-/// The JPEG `preview` channel and `preview.snapshot` (docs/TODO/native-
-/// preview-underlay.md D5). In the app the native preview shows the
+/// The JPEG `preview` channel and `preview.snapshot`. In the app the native preview shows the
 /// composite directly; this path only serves external clients (MCP
 /// `get_preview`, the browser build, remote operators) and agent snapshots.
 ///

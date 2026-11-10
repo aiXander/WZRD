@@ -9,8 +9,8 @@
 // any intensity scalar into the alpha, then multiply rgb by that alpha.
 
 // Audio fields (`audio_low/mid/high`, `onset_low/mid/high`) arrive over
-// OSC from the Realtime Audio Feature Server (see audio_refactor_plan.md
-// §3.1). `audio_*` floats are already auto-scaled into ~[0, 1]; onset_*
+// OSC from the Realtime Audio Feature Server (its wire contract: that repo's
+// README; the engine side: `osc.rs`). `audio_*` floats are already auto-scaled into ~[0, 1]; onset_*
 // are decaying envelopes stamped by `/audio/onset/<band>` triggers and
 // read with `exp(-dt/τ)` on the engine side. No `audio_rms` in v1 — pick
 // a band explicitly if you want "loudness."

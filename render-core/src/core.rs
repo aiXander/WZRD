@@ -1,4 +1,4 @@
-//! Host-agnostic engine core (app-collapse Step 1).
+//! Host-agnostic engine core.
 //!
 //! `Core` owns everything the engine *is* — GPU context, pass plan, driver
 //! bus, OSC sink, effect registry, file watcher, telemetry bus, WS server —
@@ -7,8 +7,8 @@
 //! carrier) at `init_gpu` time, so the same struct can be driven by:
 //!
 //! - `WinitHost` (`app.rs`) — the standalone `render-core` binary.
-//! - A future TauriHost — the single-process collapse plan in
-//!   `docs/TODO/single-process-collapse.md` (Step 2).
+//! - The Tauri app, in-process on its render thread
+//!   (`wzrd-app/src-tauri/src/engine.rs`).
 //!
 //! State mutation stays single-writer (the render thread / whichever thread
 //! the host drives Core from); inbound IPC commands are drained at frame

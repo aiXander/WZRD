@@ -10,7 +10,7 @@
 //! Every effect — built-in or user-authored — speaks the same shader-side
 //! contract: a `fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32>` function
 //! and access to a fixed `FrameState` + `LayerParams` binding (see
-//! `shaders/effect_template.wgsl`). Built-ins compile into one shared
+//! `shaders/effect_prelude.wgsl`). Built-ins compile into one shared
 //! pipeline with an `effect_id` switch; user effects each get their own.
 
 use std::collections::{HashMap, HashSet};
@@ -33,7 +33,7 @@ pub const MAX_SCALAR_PARAMS: usize = 32;
 pub const MAX_COLOR_PARAMS: usize = 4;
 
 /// Effect-id constants for built-ins — must match the switch in
-/// `shaders/builtin.wgsl`.
+/// `shaders/builtin_effects.wgsl`.
 pub mod builtin_id {
     pub const TINT: u32 = 0;
     pub const HUE_CYCLE: u32 = 1;

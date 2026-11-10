@@ -41,8 +41,8 @@ impl PassPlan {
     /// Build a fresh plan. `gpu` is `&mut` because new user-authored effects
     /// trigger pipeline compilation into the cache.
     ///
-    /// On error the caller keeps the previous plan rendering (§3.6
-    /// swap-on-success); see `main.rs::rebuild_plan`.
+    /// On error the caller keeps the previous plan rendering (swap on
+    /// success); see `core.rs::rebuild_plan`.
     ///
     /// `scene_dir` resolves the relative clip paths of C5 `image` params;
     /// `carry` says what the plan inherits from its predecessor (clip
