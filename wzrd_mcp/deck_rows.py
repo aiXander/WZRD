@@ -16,7 +16,7 @@ from typing import Any, Optional
 UNASSIGNED = "_unassigned"
 LAYER_ROW = "layer:"
 CANVAS = "_canvas"
-_GROUP = "group:"
+GROUP_PREFIX = "group:"  # a target's group spelling; region ids can't contain ":", so the two never clash
 
 
 def layer_row(layer: str) -> str:
@@ -33,13 +33,13 @@ def exact_target(select: Any) -> Optional[str]:
         return CANVAS
     if isinstance(s.get("region"), str):
         return s["region"]
-    return _GROUP + s["group"] if isinstance(s.get("group"), str) and s.get("merge") is True else None
+    return GROUP_PREFIX + s["group"] if isinstance(s.get("group"), str) and s.get("merge") is True else None
 
 
 def select_for(target: str) -> dict:
     if target == CANVAS:
         return {"canvas": True}
-    return {"group": target[len(_GROUP):], "merge": True} if target.startswith(_GROUP) else {"region": target}
+    return {"group": target[len(GROUP_PREFIX):], "merge": True} if target.startswith(GROUP_PREFIX) else {"region": target}
 
 
 def free_id(base: str, taken: set[str]) -> str:

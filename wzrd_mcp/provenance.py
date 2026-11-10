@@ -44,6 +44,7 @@ from fastmcp.exceptions import ToolError
 
 from . import identity, jobs, library, project
 from .compat import pack_regions
+from .deck_rows import GROUP_PREFIX
 
 SIDECAR_SUFFIX = ".meta.json"  # legacy (gig C2), read-only now
 THUMB_SUFFIX = ".thumb.jpg"  # legacy clip preview beside a .mov (gig C3), read-only now
@@ -228,7 +229,6 @@ def spend_report() -> dict:
 # ---------------------------------------------------------------------------
 # region= : a target (a region id, or group:<group id>) -> its placement box
 # ---------------------------------------------------------------------------
-GROUP_PREFIX = "group:"  # region ids can't contain ":", so the two never clash
 IDENTITY_VERSION = 1  # render-core's IDENTITY_VERSION: the engine owns <pack>/identity.json
 
 

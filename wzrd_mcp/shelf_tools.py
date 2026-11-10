@@ -83,7 +83,7 @@ def _edit_json(path: Path, fresh: dict, edit) -> dict:
 
 
 def _targets() -> set[str]:
-    return ({r["id"] for r in provenance.regions()} | {f"group:{g['id']}" for g in provenance.groups()}
+    return ({r["id"] for r in provenance.regions()} | {f"{deck_rows.GROUP_PREFIX}{g['id']}" for g in provenance.groups()}
             | {CANVAS, UNASSIGNED})
 
 
@@ -165,11 +165,13 @@ def _effect_dir(name: str) -> Path:
 
 
 def _needs_clip(name: str) -> bool:
+    from .stills import needs_clip
+
     try:
         desc = json.loads((_effect_dir(name) / "descriptor.json").read_text())
     except (OSError, ValueError):
         return False
-    return any(i.get("type") == "image" and i.get("default") is None for i in desc.get("inputs") or [])
+    return needs_clip(desc.get("inputs") or [])
 
 
 # -- which deck --------------------------------------------------------------------

@@ -37,6 +37,7 @@ from pydantic import Field
 
 from . import project, stills
 from .compat import normalize_scene
+from .deck_rows import GROUP_PREFIX
 from .server import tool
 
 _ENGINE_WS = os.environ.get("WZRD_ENGINE_WS", "ws://127.0.0.1:9123")
@@ -69,7 +70,7 @@ _LAYER_SCHEMA = {
             "type": "object",
             "description": 'Exactly one of {"region": …} | {"group": …} | {"all": true}; optional "merge": true with group/all: the regions become one surface (one clip, one shader frame across them; not with pick); optional "pick": {"mode": "random_each"|"random_static", "rate": {"driver": "clock.bars", "n": 4}}.',
         },
-        "effect": {"type": "string", "description": "Effect name: built-in (tint, hueCycle, flash, wobble, videoClip) or from the shared effect library (author with upsert_effect)."},
+        "effect": {"type": "string", "description": f"Effect name: built-in ({', '.join(stills.BUILT_INS)}) or from the shared effect library (author with upsert_effect)."},
         "params": {
             "type": "object",
             "description": 'Effect inputs of the layer\'s own effect: a constant ("#ffffff", 1.2) or a driver, e.g. {"driver": "audio.onset", "band": "low", "decay": 0.15}, {"driver": "clock.bars", "n": 4, "shape": "pingpong", "range": [0.2, 1.0]} (clock shapes: pingpong/sine = smooth, saw = default ramp+jump, ramp_down, square, random), {"driver": "ui.slider", "name": "x", "default": 0.1}, {"driver": "clip.energy", "target": "region_1", "feature": "level"|"warmth", "range": [0, 1]} (the brightness, or redness, of whatever clip that region or group:<id> plays, in sync with its playhead; 0 with nothing playing there). An `image`-type input takes a clip: {"clip": "/abs/library/x.mov", "placement": "region"|"bounds"|"canvas", "fit": "contain"|"fill"|"stretch"|"original", "rate": 1.0} (an absolute path — library clips — or one relative to the scene dir; HAP .mov or a .png/.jpg still). Defaults region + contain line a render up with the surface it was made for; bounds + fill makes any other footage cover the rectangle around the target. Also: "loop": "loop"|"bounce", "in"/"out" (trim, fractions), "restart": true, "zoom", "pan": [x, y], "flip_h", "flip_v".',
@@ -539,7 +540,7 @@ def _render_clips(scene_dir: Optional[str], depth: str) -> str:
     limit = None if depth == "full" else 12
     lines = [f"clips ({len(clips)} made for this show, newest first; use the path as image.clip):"]
     for path, region, _ in clips[:limit]:
-        target = region if str(region).startswith("group:") else f"region {region}"
+        target = region if str(region).startswith(GROUP_PREFIX) else f"region {region}"
         lines.append(f"  {path}" + (f"  (made for {target})" if region else ""))
     if limit and len(clips) > limit:
         lines.append(f"  … {len(clips) - limit} older (depth='full' lists all)")
@@ -547,8 +548,8 @@ def _render_clips(scene_dir: Optional[str], depth: str) -> str:
 
 
 def _is_generator(inputs: list[dict]) -> bool:
-    """No clip-needing `image` input: it makes its own picture. The app's `needsClip` rule."""
-    return not any(i.get("type") == "image" and i.get("default") is None for i in inputs)
+    """No clip-needing `image` input: it makes its own picture."""
+    return not stills.needs_clip(inputs)
 
 
 def _library_json(key: str) -> Any:
@@ -595,7 +596,7 @@ def _name_clash(name: str, catalog: list[dict], labels: dict[str, str]) -> Optio
 #: said once in the catalog header instead of on 60 lines. `map_mode` differs per effect, so stays.
 _SHARED_DIALS = ("map", "map_amount")
 
-#: Built-ins have no descriptor on disk.
+#: Built-ins have no descriptor on disk: one brief per stills.BUILT_INS.
 _BUILTIN_BRIEFS = {
     "tint": "A flat colour fill of the target",
     "hueCycle": "The target cycling through a four-colour palette (drive phase)",

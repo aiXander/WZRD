@@ -25,7 +25,15 @@ from typing import Any, Iterable, Optional
 # and a look at one layer is about what it does, not where its fader sits.
 FADERS = ("@mute", "@solo", "@opacity")
 TIMEOUT = 75.0
-BUILT_INS = {"tint", "hueCycle", "flash", "wobble", "videoClip"}
+#: The engine's built-in effects (no descriptor on disk). Mirror of render-core/src/effects.rs,
+#: the source of truth — keep in step.
+BUILT_INS = ("tint", "hueCycle", "flash", "wobble", "videoClip")
+
+
+def needs_clip(inputs: list[dict]) -> bool:
+    """An effect needs a clip when it declares an `image` input with no default; one that
+    doesn't is a generator. The hub's copy of the app's `needsClip` rule (scene.ts)."""
+    return any(i.get("type") == "image" and i.get("default") is None for i in inputs)
 
 
 class StillFailed(Exception):
