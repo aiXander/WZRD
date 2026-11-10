@@ -70,6 +70,14 @@ class _NoImage(Exception):
         self.reason = reason
 
 
+class _NoImageError(ToolError):
+    """An image that never came: every attempt answered without one. *spent* = what those answers cost."""
+
+    def __init__(self, message: str, spent: float):
+        super().__init__(message)
+        self.spent = spent
+
+
 @functools.cache
 def _client() -> tuple[genai.Client, str]:
     """(client, backend name). Gemini API key first, Vertex as the fallback."""
@@ -169,7 +177,8 @@ async def _generate_one(
     client: genai.Client, contents: list[types.Part], config: types.GenerateContentConfig, host: str,
 ) -> tuple[types.Blob, float]:
     """One image. Content-filter misses are retried immediately (they're often
-    flaky); a network outage is waited out and the request sent again."""
+    flaky); a network outage is waited out and the request sent again. Every
+    answer is billed, a filtered one too: each is charged to the job as it comes."""
     from google.genai import errors
 
     spent = 0.0
@@ -186,14 +195,16 @@ async def _generate_one(
                     f"VERTEX_API_KEY. {exc.message}"
                 )
             raise ToolError(f"Google API error {exc.code}: {exc.message}")
-        spent += _est_usd(resp)
+        usd = _est_usd(resp)
+        spent += usd
+        jobs.charge(usd)
         try:
             return _final_image(resp), spent
         except _NoImage as exc:
             if exc.reason in _FILTER_REASONS and attempt < _FILTER_RETRIES:
                 log_progress("nano_banana", f"content filter ({exc.reason}), retrying…")
                 continue
-            raise ToolError(f"Nano Banana returned no image — {exc}")
+            raise _NoImageError(f"Nano Banana returned no image — {exc}", spent)
     raise AssertionError("unreachable")
 
 
@@ -303,7 +314,8 @@ async def nano_banana(
         "mode": "edit" if image_urls else "txt2img",
         "num_images": len(paths), "backend": backend,
         "thinking_level": thinking_level,
-        "est_usd": round(sum(usd for _, usd in ok), 4),
+        # what Google billed: the images delivered + the attempts of those that never came
+        "est_usd": round(sum(usd for _, usd in ok) + sum(getattr(e, "spent", 0.0) for e in failed), 4),
     }
     if failed:
         info["failed"] = [str(e) for e in failed]

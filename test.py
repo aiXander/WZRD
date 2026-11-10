@@ -2656,13 +2656,19 @@ def _app_rules():
 
 def _spend_counts_real_money():
     """The daily cap counts what a render really cost (jobs.py docstring): a failed or cancelled job
-    the provider never got is $0, one it got keeps its pre-estimate (it may have billed)."""
+    the provider never got is $0, one it got keeps its pre-estimate (it may have billed), and Nano
+    Banana counts every answer Google billed, a content-filtered one too. Only Google's client is faked."""
     import asyncio
+    import io
     import tempfile
     from pathlib import Path
+    from types import SimpleNamespace
 
     from fastmcp.exceptions import ToolError
-    from wzrd_mcp import jobs, provenance
+    from google.genai import types
+    from PIL import Image
+    from wzrd_mcp.server import mcp  # first: it registers the tool modules in their working order
+    from wzrd_mcp import google_tools, jobs, provenance
     from wzrd_mcp._log import logged_tool
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_spend_"))
@@ -2696,6 +2702,39 @@ def _spend_counts_real_money():
         assert costs == {"fails_before_submit": 0.0, "fails_after_submit": 1.0, "cancelled_while_waiting": 0.0}, costs
         assert jobs.spent_today() == 1.0, jobs.spent_today()
 
+        # Nano Banana: each answer bills $0.15 of input tokens. The first answer is an image, every
+        # later one is filtered (each image tries 3 times), so 1 image of 2 = 4 billed answers.
+        answers = []
+
+        async def generate_content(**kw):
+            answers.append(1)
+            if len(answers) == 1:
+                part = types.Part(inline_data=types.Blob(mime_type="image/png", data=png))
+                cand = types.Candidate(content=types.Content(role="model", parts=[part]))
+            else:
+                cand = types.Candidate(finish_reason=types.FinishReason.IMAGE_SAFETY)
+            return types.GenerateContentResponse(
+                candidates=[cand], usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=100_000))
+
+        client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
+        orig = google_tools._client
+        google_tools._client = lambda: (client, "gemini")
+        try:
+            tool = await mcp.get_tool("nano_banana")
+            await tool.run({"prompt": "x", "num_images": 2})
+            assert len(answers) == 4 and round(jobs.recent(1)[0]["est_usd"], 4) == 0.6, jobs.recent(1)[0]
+            try:  # all filtered: three billed answers, no image
+                await tool.run({"prompt": "x"})
+                raise AssertionError("a filtered image was delivered")
+            except ToolError:
+                pass
+            assert len(answers) == 7 and round(jobs.recent(1)[0]["est_usd"], 4) == 0.45, jobs.recent(1)[0]
+        finally:
+            google_tools._client = orig
+
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (200, 10, 10)).save(buf, "PNG")
+    png = buf.getvalue()
     try:
         asyncio.run(run())
     finally:

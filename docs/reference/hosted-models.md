@@ -56,7 +56,10 @@ kasbah case (share of wall pixels changed: FAL 0.12, Google 0.12–0.16).
   reported in `info.failed`. Output extension follows the mime type (Gemini
   `.jpg`, Vertex `.png`; never transcoded). `info.est_usd` is computed from
   `usage_metadata` at list price ($1.50/M input, $7.50/M text+thought, $30/M
-  image out) — Vertex is priced the same here, unverified.
+  image out) — Vertex is priced the same here, unverified. Google bills a
+  filtered answer too, so every answer is charged to the job as it comes
+  (`jobs.charge`): a filtered retry, a failed image of `num_images>1`, and a
+  call that ends with no image at all count toward the cap (`test.py mcp`).
 
 **Output size (measured 2026-10-10)** — the geometry every WZRD surface
 pipeline depends on:
