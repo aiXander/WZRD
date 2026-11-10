@@ -29,10 +29,12 @@ if TYPE_CHECKING:
 ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
 GREEN_DIR = Path.home() / ".cache" / "wzrd-perf" / "green"  # per machine: the gate's last pass per scenario
 BENCHES = ("feed-cue", "feed-go")
-# Free calls that list models. Neither proves there's credit on the account, only that the key is accepted.
+# Free calls with the key the hub's tools send (wzrd_mcp/fal_tools.py, google_tools.py, pika_tools.py::_headers). None
+# proves there's credit on the account, only that the key is accepted.
 KEY_PROBES = {
     "FAL_KEY": ("https://api.fal.ai/v1/models?limit=1", "Authorization", "Key {}"),
     "GEMINI_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", "x-goog-api-key", "{}"),
+    "PIKA_API_KEY": ("https://api.dev.pika.art/billing/balance", "X-API-Key", "{}"),
 }
 AUDIO_SAMPLE_S = 1.5
 AUDIO_SILENCE = 0.01
@@ -204,6 +206,7 @@ async def check_benches(c: Conductor) -> dict:
 def register(c: Conductor, *, real_claude: bool = True) -> None:
     c.preflight_checks.extend([
         _key_check("fal_key", "FAL_KEY", ("kling",)),
+        _key_check("pika_key", "PIKA_API_KEY", ("pika",)),
         _key_check("gemini_key", "GEMINI_API_KEY", ("nano_banana",)),
         check_audio,
         keep_pass(CLAUDE_PASS_S)(check_claude) if real_claude else skip_claude,

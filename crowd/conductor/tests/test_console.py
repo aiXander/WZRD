@@ -217,17 +217,17 @@ async def test_a_refused_overlay_shows_on_the_page(rig):
 
 # -- preflight ---------------------------------------------------------------------------------------------------------
 class KeyService(HttpFake):
-    """Answers like a provider's model list: a key it knows gets 200, anything else this status."""
+    """Answers like a provider's free probe: a key it knows gets 200, anything else this status."""
 
     def __init__(self, bad_status: int = 401) -> None:
         super().__init__()
         self.bad_status = bad_status
 
     def routes(self) -> list[Route]:
-        async def models(request) -> Response:
-            good = request.headers.get("authorization") == "Key good"
+        async def probe(request) -> Response:
+            good = request.headers.get("authorization") == "Key good" or request.headers.get("x-api-key") == "good"
             return JSONResponse({}) if good else Response(status_code=self.bad_status)
-        return [Route("/models", models)]
+        return [Route("/probe", probe)]
 
 
 @pytest.fixture
@@ -237,26 +237,33 @@ def env_file(tmp_path, monkeypatch):
     return path
 
 
+# The key each video tool's renders are made with, by the check that guards it.
+VENDORS = [("kling_v25_image_to_video", "FAL_KEY", "fal_key"),
+           ("pika_h3_image_to_video", "PIKA_API_KEY", "pika_key")]
+
+
+@pytest.mark.parametrize(("tool", "key", "check"), VENDORS)
 @pytest.mark.parametrize(("env", "status", "ok", "fixes"), [
-    ("OTHER=1\n", 401, False, "Add FAL_KEY"),
-    ("FAL_KEY=\n", 401, False, "Add FAL_KEY"),
-    ("# FAL_KEY=good\n", 401, False, "Add FAL_KEY"),
-    ("FAL_KEY=wrong\n", 401, False, "Replace FAL_KEY"),
-    ("FAL_KEY=wrong\n", 503, False, "venue internet"),
-    ("FAL_KEY=good\n", 401, True, ""),
-    ("export FAL_KEY='good'\n", 401, True, ""),
+    ("OTHER=1\n", 401, False, "Add {key}"),
+    ("{key}=\n", 401, False, "Add {key}"),
+    ("# {key}=good\n", 401, False, "Add {key}"),
+    ("{key}=wrong\n", 401, False, "Replace {key}"),
+    ("{key}=wrong\n", 503, False, "venue internet"),
+    ("{key}=good\n", 401, True, ""),
+    ("export {key}='good'\n", 401, True, ""),
 ])
-async def test_kling_key(rig, env_file, monkeypatch, env, status, ok, fixes):
-    rig.agent["tools"] = ["kling_v25_image_to_video"]
-    env_file.write_text(env)
+async def test_video_key(rig, env_file, monkeypatch, tool, key, check, env, status, ok, fixes):
+    rig.agent["tools"] = [tool]
+    env_file.write_text(env.format(key=key))
     service = KeyService(status)
     await service.start()
-    monkeypatch.setitem(preflight.KEY_PROBES, "FAL_KEY", (f"{service.url}/models", "Authorization", "Key {}"))
+    _, header, form = preflight.KEY_PROBES[key]
+    monkeypatch.setitem(preflight.KEY_PROBES, key, (f"{service.url}/probe", header, form))
     try:
-        row = (await checks_named(rig, "fal_key"))["fal_key"]
+        row = (await checks_named(rig, check))[check]
     finally:
         await service.stop()
-    assert row["ok"] is ok and fixes in row["fix"]
+    assert row["ok"] is ok and fixes.format(key=key) in row["fix"]
     assert "good" not in row["detail"] and "wrong" not in row["detail"]
 
 
