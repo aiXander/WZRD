@@ -18,6 +18,15 @@ pub const CALIBRATION_FILE: &str = "wall_model.json";
 /// (kasbah's dark surface is 20-33× dimmer in linear light).
 pub const DARK_FROM_LIT: f32 = 1.0 / 20.0;
 
+/// The wall's mean linear luminance (the albedo reference) before a lit photo
+/// is loaded: mid grey.
+pub const DEFAULT_WALL_LUMA: f32 = 0.18;
+/// [`Calibration::albedo_max`]'s default.
+pub const DEFAULT_ALBEDO_MAX: f32 = 2.5;
+/// [`Calibration::reflectance_contrast`]'s default.
+pub const DEFAULT_REFLECTANCE_CONTRAST: f32 = 1.2;
+// The three are mirrored by `scripts/fx_still.py` `WALL_DEFAULT` — keep in step.
+
 /// Every number the model assumes. None has been measured yet: the defaults are
 /// estimates, to be fitted from photos of the wall under known light.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -68,11 +77,11 @@ impl Default for Calibration {
             projector_gain: 1.0,
             room_level: 0.25,
             exposure: 1.0,
-            albedo_max: 2.5,
+            albedo_max: DEFAULT_ALBEDO_MAX,
             projector_gamma: 0.0,
             projector_white: [1.0; 3],
             black_level: 0.001,
-            reflectance_contrast: 1.2,
+            reflectance_contrast: DEFAULT_REFLECTANCE_CONTRAST,
             region_gain: BTreeMap::new(),
         }
     }

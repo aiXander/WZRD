@@ -347,7 +347,7 @@ pub fn bake_bundle(inputs: &BundleInputs) -> Result<BundleBaked> {
         loaded: lit8.is_some(),
         dark: dark.is_some(),
         depth: depth.is_some(),
-        wall_luma: lit8.as_ref().map_or(0.18, |img| crate::gpu::wall_luma(img.as_raw(), w, h, &inputs.coverage)),
+        wall_luma: lit8.as_ref().map_or(crate::wall_model::DEFAULT_WALL_LUMA, |img| crate::gpu::wall_luma(img.as_raw(), w, h, &inputs.coverage)),
     };
     let layers = vec![
         (0, mip_bytes(weighted(&lit), w, h, &f16_texel)),

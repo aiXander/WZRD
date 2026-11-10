@@ -462,7 +462,7 @@ pub(super) fn mean_linear_luma(rgba: &[u8]) -> f32 {
         sum += linear_luma(&rgba[i * 4..i * 4 + 3]) as f64;
         n += 1;
     }
-    if n == 0 { 0.18 } else { (sum / n as f64) as f32 }
+    if n == 0 { crate::wall_model::DEFAULT_WALL_LUMA } else { (sum / n as f64) as f32 }
 }
 impl GpuContext {
     /// Upload the pack's surface photo (tightly packed RGBA8, sRGB-encoded)

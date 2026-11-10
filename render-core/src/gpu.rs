@@ -141,7 +141,12 @@ impl FrameStateGpu {
             dt: 0.0,
             resolution: [width as f32, height as f32, 0.0, 0.0],
             surface_flags: [0; 4],
-            wall: [0.18, 2.5, 1.2, 0.0],
+            wall: [
+                crate::wall_model::DEFAULT_WALL_LUMA,
+                crate::wall_model::DEFAULT_ALBEDO_MAX,
+                crate::wall_model::DEFAULT_REFLECTANCE_CONTRAST,
+                0.0,
+            ],
         }
     }
 
@@ -1094,7 +1099,7 @@ impl GpuContext {
             preview: None,
             photo_texture,
             photo_view,
-            photo_wall_luma: 0.18,
+            photo_wall_luma: crate::wall_model::DEFAULT_WALL_LUMA,
             wall_dials: Default::default(),
             wall_version: 0,
             wall_room_level: crate::wall_model::Calibration::default().room_level,
