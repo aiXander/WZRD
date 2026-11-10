@@ -21,7 +21,7 @@
 
 import type { LegName } from '../api/ipc';
 import { commitDraftMutation, commitOnLeg, commitSceneMutation, editsTheWall } from './sceneCommit';
-import { PLAIN_CLIP, findLayerOrStage, inputsFor, layersAndStages, parseScene, rowOfSelect, uniqueId, type Layer, type Scene, type Stage } from './scene';
+import { PLAIN_CLIP, findLayerOrStage, inputsFor, layersAndStages, needsClip, parseScene, rowOfSelect, uniqueId, type Layer, type Scene, type Stage } from './scene';
 import { useStore } from './store';
 
 /** A deck clip's own settings (the slot's `settings`, `decks.json`). Absent
@@ -144,7 +144,7 @@ const withoutImage = (params: Record<string, any> = {}) => {
 /** An effect that processes a clip. One that reads the surface by itself isn't. */
 function takesClip(b: Layer | Stage): boolean {
   const { catalog } = useStore.getState();
-  return inputsFor(b.effect, catalog).some((i) => i.type === 'image' && i.default == null);
+  return needsClip({ inputs: inputsFor(b.effect, catalog) });
 }
 
 /** A stage that filters a clip rather than being the source (the FX stack, `state/fxChain.ts`). */
