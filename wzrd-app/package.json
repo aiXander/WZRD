@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "check:deck-rows": "node scripts/check_deck_rows.ts",
+    "check:rules": "node scripts/check_rules.ts",
     "tauri": "PATH=\"$HOME/.cargo/bin:$PATH\" tauri",
     "gig": "pnpm tauri build --no-bundle && exec ./src-tauri/target/release/wzrd-app"
   },

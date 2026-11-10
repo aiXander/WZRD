@@ -1,0 +1,95 @@
+// Pins the app's small pure rules that used to be copied across modules (needsClip,
+// the target helpers): `node scripts/check_rules.ts` (node ≥ 22.18 strips the types).
+// Same pattern as check_deck_rows.ts. The app has no UI tests, so a rule merged into
+// one definition gets its outputs pinned here first.
+import { register } from 'node:module';
+
+// The app imports its own modules without an extension (Vite resolves them); node
+// needs `.ts`, so try that for an extensionless relative import.
+register(
+  'data:text/javascript,' +
+    encodeURIComponent(
+      'export async function resolve(s, c, next) {' +
+        "  if (/^\\.\\.?\\//.test(s) && !/\\.[a-z]+$/.test(s)) { try { return await next(s + '.ts', c); } catch {} }" +
+        '  return next(s, c);' +
+        '}',
+    ),
+);
+const scene = await import('../src/state/scene.ts');
+
+let bad = 0;
+let n = 0;
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+function pin<I>(name: string, f: (x: I) => unknown, vectors: [I, unknown][]) {
+  for (const [input, want] of vectors) {
+    n++;
+    const got = f(input);
+    if (!same(got, want)) {
+      bad++;
+      console.error(`${name}(${JSON.stringify(input)})\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}`);
+    }
+  }
+}
+
+// needsClip: an effect reads a clip when one of its `image` inputs has no default.
+const I = (type: string, def?: unknown) => (def === undefined ? { name: 'x', type } : { name: 'x', type, default: def });
+pin('needsClip', (inputs: any) => scene.needsClip(inputs === undefined ? undefined : { inputs }), [
+  [undefined, false],
+  [[], false],
+  [[I('float')], false],
+  [[I('image')], true],
+  [[I('image', null)], true],
+  [[I('image', 'surface')], false],
+  [[I('float'), I('image')], true],
+  [[I('image', 'surface'), I('image')], true],
+  [[I('color'), I('image', 0)], false],
+  [[I('image', '')], false],
+  [[I('feed')], false],
+]);
+
+// Targets: a region id, `group:<id>` (a merged group) or `_canvas`.
+pin('targetOfSelect', scene.targetOfSelect, [
+  [undefined, null],
+  [null, null],
+  [{}, null],
+  [{ canvas: true }, '_canvas'],
+  [{ canvas: false, region: 'a' }, 'a'],
+  [{ region: 'a' }, 'a'],
+  [{ region: '' }, ''],
+  [{ region: 3 }, null],
+  [{ group: 'g' }, null],
+  [{ group: 'g', merge: true }, 'group:g'],
+  [{ group: 'g', merge: 'true' }, null],
+  [{ group: '', merge: true }, 'group:'],
+  [{ all: true }, null],
+  [{ canvas: true, region: 'a' }, '_canvas'],
+  [{ region: 'a', group: 'g', merge: true }, 'a'],
+  [{ group: 'g', each: true }, null],
+  ['a', null],
+]);
+pin('selectForTarget', scene.selectForTarget, [
+  ['a', { region: 'a' }],
+  ['_canvas', { canvas: true }],
+  ['group:g', { group: 'g', merge: true }],
+  ['group:', { group: '', merge: true }],
+  ['groupx', { region: 'groupx' }],
+  ['Group:g', { region: 'Group:g' }],
+  ['group:a:b', { group: 'a:b', merge: true }],
+  ['', { region: '' }],
+]);
+pin('targetGroup', scene.targetGroup, [
+  ['a', null],
+  ['_canvas', null],
+  ['group:g', 'g'],
+  ['group:', ''],
+  ['Group:g', null],
+  ['x group:g', null],
+]);
+pin('groupTarget', scene.groupTarget, [
+  ['g', 'group:g'],
+  ['', 'group:'],
+]);
+pin('CANVAS_TARGET', () => scene.CANVAS_TARGET, [[0, '_canvas']]);
+
+if (bad) process.exit(1);
+console.log(`rules: ${n} vectors ok`);
