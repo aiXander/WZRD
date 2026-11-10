@@ -95,6 +95,7 @@ point is one sitting.
 | B32 | tile top on a LIVE clip retriggers; the cue-side stop | ≈ 4 min | the top of a LIVE tile restarts the clip on the wall (no stop, no black frame), the draft runs on; the row header ■ aimed at the cue cues a stop that TAKE fades out; auto-pilot doesn't step on a retrigger |
 | B33 | perf sweep 2026-11-08 | ≈ 12 min | the virtual-display numbers hold on a real HDMI projector (played set ≤ 0.5 drops/s, release steady ≤ 2/min); fires, TAKEs, bake effects and cold probes show no hitch on the wall |
 | B34 | level-up fixes FX2 (2026-11-10) | ≈ 5 min | the rebuilt app starts its hub without the removed `islands` install option; `mossBloom`'s new Surface dials show in the inspector and its `map_amount` ride holds 60 fps with no flash |
+| B35 | level-up fixes FX3 (2026-11-10) | ≈ 10 min | FLASH + BLACKOUT in every order end where the master started; the ✦ picker swaps only on its own row's layer; Delete refuses an effect used as a stage or master effect; a refused wall edit leaves TAKE unlit |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -724,6 +725,27 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Results:** _(filled by the runner)_
 
 **After the run:** a hub that won't start is an app binary older than the fix (rebuild) or a stale `uv.lock` (`uv lock`); delete this block and its row on a pass.
+
+### B35 — level-up fixes FX3: FLASH + BLACKOUT keys, the ✦ swap, effect delete, a refused wall edit
+
+**Owner:** the 2026-11-10 level-up fixes, package FX3 (the desk). **Duration:** ≈ 10 min.
+
+**Why here:** the four fixes are pinned by node checks (`check_rules.ts`, `check_scene_commit.ts`), but the keys, the ✦ popover, the picker's Delete and TAKE's lamp were not seen in the real app. FLASH + BLACKOUT now follow "last press shows, letting go of both lands where you started"; the ✦ picker's next effect swaps only on the layer its previous pick went on; Delete refuses an effect used as a chain stage or master effect; a wall edit the engine refuses leaves TAKE unarmed.
+
+**Preconditions:** `projects/fey` with at least two rows that have a layer on the wall (fire a clip on each first); the app on the current tree, output on.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`): `cd wzrd-app && WZRD_SCENE=../projects/fey/scene.json WZRD_OUTPUT=window pnpm tauri dev`, Show room, aim at the wall. Read the wall's brightness after each step with `master.list` over a raw WS on :9123 (`Rpc` from `scripts/feed_ws_check.py`; `live.brightness`). Set the Master fader to 80 % first.
+
+1. Keys, each line from 80 %, window focused (hold = key down until the line's F-up): `B B, F-down F-up` · `B, F-down, F-up, B` · `F-down, B, B, F-up` · `B, F-down, B, F-up` · `F-down, B, F-up, B`. Expected brightness after each key, in order: `0 0.8 1.5 0.8` · `0 1.5 0 0.8` · `1.5 0 1.5 0.8` · `0 1.5 1.5 0.8` · `1.5 0 0 0.8`.
+2. ✦ swap: on row A's ✦ pick an effect (Effects tab), then click a clip on row B (selects B's layer), then pick a second effect in the still-open popover. Row A's last chain effect is the second one; row B's chain is unchanged.
+3. Delete guard (user effects only: built-ins have no Delete): on a layer, + Add two user effects (a 2-step chain), then in the picker right-click the first (stage) one → Delete: refused with a toast naming the layer. Master FX → + Add an effect, then Delete it in the picker: refused, toast names "the master FX". Remove both, Delete again: deleted (Undo in the toast restores it).
+4. Refused wall edit: with TAKE unlit and aimed at the wall, put an effect on a wall layer that the engine refuses (a user effect whose `shader.wgsl` you've broken by hand, a copy, not a shipped one). Toast "Not on the wall: …"; TAKE stays unlit; the cue side shows the layer as it was.
+
+**Pass criteria:** every brightness in step 1 matches; steps 2–4 behave as described. Screenshots of the TAKE lamp and toasts into `test_results/afk_b35/`.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a mismatch in step 1 → the key order and numbers into the backlog; delete the broken effect copy from step 4; delete this block and its row on a pass.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 
