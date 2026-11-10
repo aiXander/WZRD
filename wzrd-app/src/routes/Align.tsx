@@ -171,7 +171,7 @@ export function Align() {
         </Panel>
         <div className="flex-1" />
         <div className="px-1 text-[10px] text-fg4 leading-snug">
-          Alignment is venue state (alignment.json), not scene content — it never changes with TAKE or looks.
+          Alignment is venue state (alignment.json), not scene content — it never changes with TAKE.
         </div>
       </div>
     </div>
