@@ -221,7 +221,7 @@ export function Show() {
           {!big && (
             <Pane id="bottom" size="40%" min={160} label="Layers + clips">
               <Panel bodyClassName="min-h-0">
-                <ClipGrid header={header} draftLayers={draftLayers} liveLayers={liveLayers} after={<FeedPieces />} onEffectDrop={dropEffectOnRow} canDeleteDecks />
+                <ClipGrid header={header} draftLayers={draftLayers} liveLayers={liveLayers} after={<FeedPieces />} onEffectDrop={dropEffectOnRow} />
               </Panel>
             </Pane>
           )}

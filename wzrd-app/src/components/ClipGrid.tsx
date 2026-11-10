@@ -237,7 +237,6 @@ export function ClipGrid({
   liveLayers,
   after,
   onEffectDrop,
-  canDeleteDecks = false,
 }: {
   header: RowHeader;
   /** Both legs' layers (structure only): the rows. */
@@ -246,8 +245,6 @@ export function ClipGrid({
   after?: React.ReactNode;
   /** An effect card was dropped on a row (or a slot on it). */
   onEffectDrop?: (target: string, effect: string, at?: number) => void;
-  /** Show a deck tab's ✕ (it asks twice: no one-slip way to lose a deck mid-set). */
-  canDeleteDecks?: boolean;
 }) {
   const pack = useStore((s) => s.pack);
   // Show's live structure falls back to the draft while the wall has no scene; the
@@ -304,7 +301,7 @@ export function ClipGrid({
           Drop on a row to aim it. Here, each file goes to the row it was made for, else Unassigned.
         </div>
       )}
-      <DeckTabs canDelete={canDeleteDecks} />
+      <DeckTabs />
       <div data-drag-scroll className="flex-1 min-h-0 overflow-auto">
         {inDeck.size === 0 && (
           <div className="px-3 py-2 text-[11px] text-fg3 leading-snug">
@@ -385,7 +382,7 @@ function NewCount({ deck }: { deck: Deck }) {
   ) : null;
 }
 
-function DeckTabs({ canDelete }: { canDelete: boolean }) {
+function DeckTabs() {
   const doc = useDecks((s) => s.doc)!;
   const [editing, setEditing] = useState<string | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
@@ -427,7 +424,8 @@ function DeckTabs({ canDelete }: { canDelete: boolean }) {
               {d.name}
               <NewCount deck={d} />
             </button>
-            {canDelete && doc.decks.length > 1 && (
+            {/* A deck tab's ✕ asks twice: no one-slip way to lose a deck mid-set. */}
+            {doc.decks.length > 1 && (
               <button
                 className={
                   'pr-1.5 h-full text-[10px] ' +
