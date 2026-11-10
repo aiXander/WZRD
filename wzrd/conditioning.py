@@ -509,14 +509,14 @@ MAPS: Dict[str, tuple] = {
 
 def resolve_pack(path: PathLike) -> Path:
     """A pack folder, or a show folder (-> the pack its scene.json plays)."""
+    from .pack import scene_pack
+
     p = Path(path)
     if (p / "pack.json").is_file():
         return p
-    scene = p / "scene.json"
-    if scene.is_file():
-        pack = json.loads(scene.read_text()).get("pack")
-        if pack and (p / pack / "pack.json").is_file():
-            return p / pack
+    pack = scene_pack(p)
+    if pack and (pack / "pack.json").is_file():
+        return pack
     raise FileNotFoundError(f"{p} is neither a pack nor a show with a scene.json pack")
 
 

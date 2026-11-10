@@ -233,17 +233,17 @@ IDENTITY_VERSION = 1  # render-core's IDENTITY_VERSION: the engine owns <pack>/i
 
 
 def _pack_json(name: Optional[str] = None) -> Path:
+    from wzrd.pack import scene_pack
+
     root = project.project_dir(name)
-    scene = root / "scene.json"
-    if scene.is_file():
-        try:
-            pack = json.loads(scene.read_text()).get("pack")
-        except ValueError:
-            pack = None
-        if pack:
-            path = (root / pack / "pack.json").resolve()
-            if path.is_file():
-                return path
+    try:
+        pack = scene_pack(root)
+    except ValueError:
+        pack = None
+    if pack:
+        path = (pack / "pack.json").resolve()
+        if path.is_file():
+            return path
     packs = sorted((root / project.PACKS).glob("*/pack.json"), key=lambda p: p.stat().st_mtime)
     if not packs:
         raise ToolError(

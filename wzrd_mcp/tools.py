@@ -428,9 +428,8 @@ async def tidy_setup(
         ids: `regions`: the region ids, parallel to the run's regions.
         labels: `regions`: their labels, parallel ("" = none).
     """
-    import json
-
     from wzrd.islands import compact_run
+    from wzrd.pack import scene_pack
 
     root = project.project_dir()
     if step in ("surface", "segmentation"):
@@ -446,9 +445,8 @@ async def tidy_setup(
 
     if not regions_dir:
         raise ToolError("step='regions' needs regions_dir (the run the pack was built from)")
-    scene = root / "scene.json"
-    pack_rel = json.loads(scene.read_text()).get("pack") if scene.is_file() else None
-    pack_dir = (root / pack_rel).resolve() if pack_rel else None
+    pack_dir = scene_pack(root)
+    pack_dir = pack_dir.resolve() if pack_dir else None
     if not pack_dir or not (pack_dir / "pack.json").is_file():
         raise ToolError("scene.json names no pack: build first")
     src = Path(regions_dir).expanduser().resolve()
@@ -1336,14 +1334,13 @@ async def estimate_depth(image: str, out: Optional[str] = None, ctx: Optional[Co
 
 def _scene_pack() -> Optional[Path]:
     """The pack the show's scene.json plays (its conditioning maps come from it)."""
-    import json
+    from wzrd.pack import scene_pack
 
-    scene = project.project_dir() / "scene.json"
+    root = project.project_dir()
     try:
-        pack = json.loads(scene.read_text()).get("pack")
+        return scene_pack(root)
     except (OSError, ValueError):
         return None
-    return (project.project_dir() / pack) if pack else None
 
 
 def _carry_groups(pack_dir: Path, pack: dict, prior: list[dict]) -> None:

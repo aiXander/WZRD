@@ -564,6 +564,19 @@ def packs_from_crop(packs_root: PathLike, crop: PathLike) -> list[Path]:
     return hits
 
 
+def scene_pack(show_dir: PathLike) -> Optional[Path]:
+    """The pack folder a show's ``scene.json`` plays (``show_dir / scene["pack"]``,
+    not resolved and not checked for a ``pack.json``). None when the show has no
+    ``scene.json`` or it names no pack. A ``scene.json`` that isn't JSON raises
+    ``ValueError``; each caller decides what that means for it."""
+    show_dir = Path(show_dir)
+    scene = show_dir / "scene.json"
+    if not scene.is_file():
+        return None
+    pack = json.loads(scene.read_text()).get("pack")
+    return show_dir / pack if pack else None
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # CLI
 # ──────────────────────────────────────────────────────────────────────────────
