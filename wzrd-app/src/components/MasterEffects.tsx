@@ -96,7 +96,7 @@ export function MasterEffectsPanel({ onClose }: { onClose: () => void }) {
         {focused && (
           <>
             <DialsBar entry={focused} />
-            <Dials layer={asLayer(focused)} leg="design" structural hideImage />
+            <Dials layer={asLayer(focused)} leg="design" hideImage />
           </>
         )}
       </div>

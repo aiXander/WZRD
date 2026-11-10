@@ -46,7 +46,7 @@ import { ModChip, ModEditor } from './ModEditor';
 
 /** Every dial one effect declares, for the layer or stage running it. `hideImage`:
  *  the clip it reads shows elsewhere (the FX stack's source card). */
-export function Dials({ layer, leg, structural, hideImage }: { layer: Layer; leg: LegName; structural: boolean; hideImage?: boolean }) {
+export function Dials({ layer, leg, hideImage }: { layer: Layer; leg: LegName; hideImage?: boolean }) {
   const pack = useStore((s) => s.pack);
   const catalog = useStore((s) => s.catalog);
   const pins = useStore((s) => s.overrides[leg][layer.id]);
@@ -87,7 +87,7 @@ export function Dials({ layer, leg, structural, hideImage }: { layer: Layer; leg
               layer.stages?.length ? (
                 <ImageRow source={effectLabel(layer.stages[layer.stages.length - 1].effect)} />
               ) : input.default === 'surface' && !layer.params?.image?.feed ? (
-                <SurfaceBaseRow layer={layer} editable={structural} />
+                <SurfaceBaseRow layer={layer} />
               ) : (
                 <ImageRow
                   value={layer.params?.[input.name]}
@@ -97,7 +97,7 @@ export function Dials({ layer, leg, structural, hideImage }: { layer: Layer; leg
                 />
               )
             ) : input.type === 'color' ? (
-              <ColorRow layer={layer} input={input} editable={structural} inert={inert(input)} />
+              <ColorRow layer={layer} input={input} inert={inert(input)} />
             ) : input.ui?.picks === 'map' || input.ui?.options ? (
               <div
                 className={idle(input) ? 'opacity-50 hover:opacity-80 transition-opacity' : undefined}
@@ -300,21 +300,19 @@ function MapRow({ layer, input, leg }: { layer: Layer; input: EffectInput; leg: 
  * picks between the photos. Only a file set in the scene gets a row (a clip from an
  * agent, or Dark from the old Lit/Dark switch, which `lit_dark` 1 now replaces).
  */
-function SurfaceBaseRow({ layer, editable }: { layer: Layer; editable: boolean }) {
+function SurfaceBaseRow({ layer }: { layer: Layer }) {
   const value = layer.params?.image;
   const clip: string | null = value && typeof value === 'object' ? value.clip ?? null : null;
   if (!clip) return null;
   return (
-    <div className="flex items-center gap-2 h-[26px] min-w-0" title={editable ? undefined : 'The base image is edited in the Design room'}>
+    <div className="flex items-center gap-2 h-[26px] min-w-0">
       <span className="text-[11px] text-fg2 shrink-0 w-[72px]">Photo</span>
       <span className="num truncate flex-1 text-[11px] text-fg" title={clip}>
         {clip.split('/').pop()}
       </span>
-      {editable && (
-        <button className="text-[10px] text-fg3 hover:text-fg" onClick={() => setSceneParam(layer.id, 'image', undefined)}>
-          back to photo
-        </button>
-      )}
+      <button className="text-[10px] text-fg3 hover:text-fg" onClick={() => setSceneParam(layer.id, 'image', undefined)}>
+        back to photo
+      </button>
     </div>
   );
 }
@@ -530,7 +528,7 @@ const ScalarRow = memo(function ScalarRow({
   );
 });
 
-function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: EffectInput; editable: boolean; inert?: string }) {
+function ColorRow({ layer, input, inert }: { layer: Layer; input: EffectInput; inert?: string }) {
   const raw = layer.params?.[input.name] ?? input.default ?? '#ffffff';
   const hex = toHex(raw);
   const dark = hex.toLowerCase() === '#000000';
@@ -544,7 +542,6 @@ function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: Effe
     >
       <button
         type="button"
-        disabled={!editable}
         onClick={(e) => {
           const el = e.currentTarget;
           setPicker((p) => (p ? null : el));
@@ -552,9 +549,9 @@ function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: Effe
         className={
           'relative flex items-center gap-2 h-[26px] rounded-[5px] border bg-panel2 px-2 text-left ' +
           (picker ? 'border-fg3 ' : 'border-line ') +
-          (editable ? 'hover:border-line2 cursor-pointer' : 'opacity-70')
+          'hover:border-line2 cursor-pointer'
         }
-        title={inert ?? (editable ? 'Pick a colour' : 'This colour can’t be edited here')}
+        title={inert ?? 'Pick a colour'}
       >
         <span className="text-[11px] text-fg2 flex-1 truncate">{prettify(input.name)}</span>
         {dark && <span className="text-[9px] text-amber" title="Black adds no light on an additive surface">no light</span>}
@@ -562,7 +559,7 @@ function ColorRow({ layer, input, editable, inert }: { layer: Layer; input: Effe
         <span className="w-8 h-4 rounded-sm border border-line2" style={{ background: hex }} />
       </button>
       <div />
-      {picker && editable && (
+      {picker && (
         <ColorPicker
           anchor={picker}
           value={hex}

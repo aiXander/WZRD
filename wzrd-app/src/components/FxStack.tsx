@@ -221,7 +221,7 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
         {entry ? (
           <>
             <DialsBar layer={layer} entry={entry} leg={leg} step={`FX ${chain.fx.indexOf(entry) + 1}`} />
-            <Dials layer={asLayer(layer, entry)} leg={leg} structural hideImage />
+            <Dials layer={asLayer(layer, entry)} leg={leg} hideImage />
           </>
         ) : (
           <>
@@ -325,7 +325,7 @@ function SourceDials({ layer, chain, leg }: { layer: Layer; chain: Chain; leg: L
   const src = chain.source ?? chain.plain;
   return (
     <>
-      {src ? <Dials layer={asLayer(layer, src)} leg={leg} structural /> : <ImageRow value={chain.clip} layerId={chain.fx[0]?.id} leg={leg} />}
+      {src ? <Dials layer={asLayer(layer, src)} leg={leg} /> : <ImageRow value={chain.clip} layerId={chain.fx[0]?.id} leg={leg} />}
       {!src && chain.clip === undefined && (
         <div className="text-[11px] text-fg3 leading-snug">Dark until you click a clip in the deck. Add clips from Studio with “+ Deck”.</div>
       )}
