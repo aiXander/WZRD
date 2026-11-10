@@ -1454,6 +1454,7 @@ def test_mcp():
             library.set_selection({"project": "t"})
             r = await c.call_tool("show_info", {})
             assert len(r.content) == 1 and r.content[0].text.startswith("{")
+            _require(TEST_NIGHT_IMAGE)  # the photo checks below (and _show_setup after) need it; a fresh clone has none
             tilt = await hub.run_tool("estimate_tilt", {"photo": str(Path("test_imgs/night.jpg").resolve())})
             assert abs(tilt["angle"]) < 0.5 and tilt["confidence"] > 0, tilt
             # the feedback inbox: an agent's report and an unexpected crash, one markdown entry each
