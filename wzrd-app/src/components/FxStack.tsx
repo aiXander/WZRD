@@ -35,7 +35,7 @@ import { isGeneratorLayer } from '../state/clips';
 import { layerRow, playGenerator } from '../state/decks';
 import { effectLabel, makeSettingsDefault, useEffectNames, useUnseenNew } from '../state/effectLibrary';
 import { readChain, type Chain, type ChainEntry } from '../state/fxChain';
-import { isDriver, parseScene, selectForTarget, stageAsLayer, type Layer } from '../state/scene';
+import { isDriver, parseScene, sceneJsonFor, selectForTarget, stageAsLayer, type Layer } from '../state/scene';
 import { useControlLeg, useStore } from '../state/store';
 import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyFxRef } from '../ui/agentRef';
 import { Fader } from '../ui/Fader';
@@ -117,7 +117,7 @@ function layerReader() {
 
 function useSceneLayer(id: string | null, leg: LegName): Layer | null {
   const read = useMemo(layerReader, []);
-  return useStore((s) => read(leg === 'live' ? s.liveSceneJson || s.sceneJson : s.sceneJson, id));
+  return useStore((s) => read(sceneJsonFor(s, leg), id));
 }
 
 // ---------- which row's dials show: per layer, for the session ----------

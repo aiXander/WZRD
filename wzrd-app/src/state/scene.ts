@@ -1,7 +1,7 @@
 // Read-side helpers over the design scene + pack: parse once, name things in
 // surface-language, resolve selectors, read effect descriptors.
 
-import type { PackInfo, Region } from '../api/ipc';
+import type { LegName, PackInfo, Region } from '../api/ipc';
 import type { EffectInput } from './store';
 import { CANVAS_TARGET, groupTarget, targetGroup } from './deckRows';
 
@@ -178,6 +178,11 @@ export function selectorCovers(select: any, pack: PackInfo, region: Region): boo
 export function layersOnGroup(sceneJson: string, id: string): string[] {
   return (parseScene(sceneJson)?.layers ?? []).filter((b) => b.select?.group === id).map((b) => b.id);
 }
+
+/** One leg's scene text as the store mirrors it: the wall's for `live` (the draft's
+ *  while the wall has none yet), the draft's for `design`. */
+export const sceneJsonFor = (s: { sceneJson: string; liveSceneJson: string }, leg: LegName): string =>
+  leg === 'live' ? s.liveSceneJson || s.sceneJson : s.sceneJson;
 
 // ---------- targets ----------
 //

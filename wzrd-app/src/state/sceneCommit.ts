@@ -30,7 +30,7 @@
 //     never reorder.
 
 import { liveLoad, sceneGetState, sceneLoad, writeSceneFile } from '../api/ipc';
-import { parseScene } from './scene';
+import { parseScene, sceneJsonFor } from './scene';
 import { legOf, useStore } from './store';
 
 let pushTimer: number | null = null;
@@ -299,7 +299,7 @@ function commitToWall(mutator: (scene: any) => any, now: boolean) {
   flushFrameQueue();
   const st = useStore.getState();
   const draft = mutatedScene(mutator);
-  const wall = mutatedScene(mutator, st.liveSceneJson || st.sceneJson);
+  const wall = mutatedScene(mutator, sceneJsonFor(st, 'live'));
   if (draft != null) {
     if (now) {
       draftApply = commitSceneNow(draft);

@@ -1,5 +1,5 @@
 // Pins the app's small pure rules that used to be copied across modules (needsClip,
-// the target helpers): `node scripts/check_rules.ts` (node ≥ 22.18 strips the types).
+// the target helpers, sceneJsonFor): `node scripts/check_rules.ts` (node ≥ 22.18 strips the types).
 // Same pattern as check_deck_rows.ts. The app has no UI tests, so a rule merged into
 // one definition gets its outputs pinned here first.
 import { register } from 'node:module';
@@ -90,6 +90,18 @@ pin('groupTarget', scene.groupTarget, [
   ['', 'group:'],
 ]);
 pin('CANVAS_TARGET', () => scene.CANVAS_TARGET, [[0, '_canvas']]);
+
+// sceneJsonFor: the wall's scene for `live`, the draft's while the wall has none.
+pin('sceneJsonFor', ([liveSceneJson, sceneJson, leg]: [string, string, 'live' | 'design']) => scene.sceneJsonFor({ liveSceneJson, sceneJson }, leg), [
+  [['', '', 'live'], ''],
+  [['', 'd', 'live'], 'd'],
+  [['w', 'd', 'live'], 'w'],
+  [['w', '', 'live'], 'w'],
+  [['', '', 'design'], ''],
+  [['', 'd', 'design'], 'd'],
+  [['w', 'd', 'design'], 'd'],
+  [['w', '', 'design'], ''],
+]);
 
 if (bad) process.exit(1);
 console.log(`rules: ${n} vectors ok`);

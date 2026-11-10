@@ -34,7 +34,7 @@ import { aimLayer, clearSelection, createLayer, dropEffectOnRow, shiftPickRegion
 import { HistoryButton } from '../components/HistoryButton';
 import { isGeneratorLayer } from '../state/clips';
 import { layerName, useLayerNames } from '../state/decks';
-import { groupTarget, layerStructure, regionName, rowOfLayer, selectForTarget, selectorCovers, type Layer } from '../state/scene';
+import { groupTarget, layerStructure, regionName, rowOfLayer, sceneJsonFor, selectForTarget, selectorCovers, type Layer } from '../state/scene';
 import { useControlLeg, useStore } from '../state/store';
 import { toggleTargetRegion, useTargetPicker } from '../state/targetPicker';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
@@ -117,7 +117,7 @@ export function Show() {
   const selectedGroup = useStore((s) => (pack?.groups.some((g) => g.id === s.selectedGroupId) ? s.selectedGroupId : null));
   const setHovered = useStore((s) => s.setHoveredLayerId);
   const draftLayers = useStore((s) => designStructure(s.sceneJson));
-  const liveLayers = useStore((s) => liveStructure(s.liveSceneJson || s.sceneJson));
+  const liveLayers = useStore((s) => liveStructure(sceneJsonFor(s, 'live')));
   const leg = useControlLeg();
   const aim = useStore((s) => s.aim);
   const [codeOpen, setCodeOpen] = useState(false);

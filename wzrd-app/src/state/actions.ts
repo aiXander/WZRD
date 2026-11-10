@@ -63,6 +63,7 @@ import {
   rowOfLayer,
   rowOfSelect,
   sceneIds,
+  sceneJsonFor,
   selectForTarget,
   stageAsLayer,
   targetGroup,
@@ -902,7 +903,7 @@ function moveChainPins(leg: LegName, w: ChainWrite) {
 function editChain(id: string, edit: (c: Chain) => Chain | string): string {
   const st = useStore.getState();
   const wall = editsTheWall();
-  const room = parseScene(wall ? st.liveSceneJson || st.sceneJson : st.sceneJson);
+  const room = parseScene(sceneJsonFor(st, wall ? 'live' : 'design'));
   const layer = room?.layers?.find((b) => b.id === id);
   if (!layer) return id;
   const planned = edit(readChain(layer, st.catalog));
@@ -1003,7 +1004,7 @@ export function replaceChainEffect(layer: string, entry: string, name: string): 
  *  swap the effect that went last instead of stacking another. Returns the layer. */
 export function replaceLastChainEffect(layer: string, name: string): string {
   const st = useStore.getState();
-  const room = parseScene(editsTheWall() ? st.liveSceneJson || st.sceneJson : st.sceneJson);
+  const room = parseScene(sceneJsonFor(st, editsTheWall() ? 'live' : 'design'));
   const b = room?.layers?.find((x) => x.id === layer);
   const last = b ? readChain(b, st.catalog).fx.at(-1) : undefined;
   if (!last) return addChainEffect(layer, name);
@@ -1608,10 +1609,7 @@ export function setModTarget(layer: string, param: string, target: string) {
 }
 
 /** One leg's scene text as the store mirrors it (the wall's, before its first read, is the draft's). */
-export const legSceneJson = (leg: LegName) => {
-  const st = useStore.getState();
-  return leg === 'live' ? st.liveSceneJson || st.sceneJson : st.sceneJson;
-};
+export const legSceneJson = (leg: LegName) => sceneJsonFor(useStore.getState(), leg);
 
 /** Change what drives one dial, on the leg the room plays. `fn` returns the new
  *  param value, or undefined for no change.

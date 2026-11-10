@@ -21,7 +21,7 @@
 
 import type { LegName } from '../api/ipc';
 import { commitDraftMutation, commitOnLeg, commitSceneMutation, editsTheWall } from './sceneCommit';
-import { PLAIN_CLIP, findLayerOrStage, inputsFor, layersAndStages, needsClip, parseScene, rowOfSelect, uniqueId, type Layer, type Scene, type Stage } from './scene';
+import { PLAIN_CLIP, findLayerOrStage, inputsFor, layersAndStages, needsClip, parseScene, rowOfSelect, sceneJsonFor, uniqueId, type Layer, type Scene, type Stage } from './scene';
 import { useStore } from './store';
 
 /** A deck clip's own settings (the slot's `settings`, `decks.json`). Absent
@@ -115,7 +115,7 @@ export const playedPaths = (sceneJson: string) => new Set(Object.values(clipsByL
 /** The scene a clip click acts on: the wall when aimed there, else the draft. */
 function roomSceneJson(): string {
   const st = useStore.getState();
-  return editsTheWall() ? st.liveSceneJson || st.sceneJson : st.sceneJson;
+  return sceneJsonFor(st, editsTheWall() ? 'live' : 'design');
 }
 
 /** Does `layer` play `path` on the aimed leg (anything at all, without a path)? */
