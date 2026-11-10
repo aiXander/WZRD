@@ -18,11 +18,6 @@ Promote an item into a real plan if it grows past a few hours.
   #7 on the Artificial Analysis edit board) as a cheap draft next to
   `nano_banana` — a separate tool or a `quality` arg on the main one. Current
   model choices: [reference/hosted-models.md](../reference/hosted-models.md).
-- **Revive the cloud MCP deploy (only if wanted).** `modal_app.py` is parked:
-  in a container the project folder is ephemeral scratch. Reviving it needs a
-  durable sink — a Modal Volume mounted as `WZRD_PROJECTS_ROOT`, or
-  `file_io.upload` against a self-owned bucket. Its secret is
-  `WZRD_MODAL_SECRET` (default `wzrd-secrets`).
 - **Shader authoring with the app closed (awaiting Xander's yes).** Agent feedback
   2026-11-05 (show fey, writing the `dawnPortal` generator): with no engine on
   :9123, `upsert_effect` and `view_media(layer:/effect:/design)` all fail at their
@@ -182,9 +177,8 @@ conventions"). What the sweep left:
 - **An agent edit during a UI draft push's 150 ms debounce** is overwritten on the engine
   by the stale push (`telemetry.ts::resyncChange`); store and engine diverge until the next
   edit. Narrow; the fix is rebasing the pending push.
-- **Two render-core tests fail at HEAD:** `every_library_effect_has_the_surface_map_trio`
-  (`mossBloom` has no `map` dial) and `surface_reads_match_their_sources` (albedo 0.539 vs
-  0.598).
+- **A render-core test fails at HEAD:** `every_library_effect_has_the_surface_map_trio`
+  (`mossBloom` has no `map` dial).
 - **Clip settings Speed at 0× loses Reverse** (a rate of 0 has no sign).
 
 ## Perf sweep 2026-11-08: follow-ups
@@ -193,11 +187,9 @@ Context: the overnight sweep after the fey gig (measured in the gig's
 topology — output fullscreen on a second display, see the afk-session skill's
 `measurement.md`). What it left open:
 
-- **Inherited failing tests** (fail before the sweep too):
-  `compositor::tests::surface_reads_match_their_sources`,
-  `core::tests::a_design_clip_change_follows_the_clip_fade_master`,
+- **Inherited failing test** (fails before the sweep too):
   `effects::tests::every_library_effect_has_the_surface_map_trio` (mossBloom
-  has no `map` dial). Find whether each is a stale test or a real bug.
+  has no `map` dial).
 - **Decoder threads run at DEFAULT QoS** and a decoder panic freezes its clip
   silently (logged by the panic hook since the sweep). `video.rs` should call
   `render_core::set_thread_qos(UserInitiated)` at decoder spawn and turn a

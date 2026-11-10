@@ -22,7 +22,7 @@
    - `docs/TODO/afk-test-session.md` blocks B14 (per-layer controls through the real shell) and B15 (a feed and the QR on the real output window). Nothing has run on a real window or projector.
    - The Console on the real screen, in the dark.
    - QR scanned on the wall from the farthest spot: pale flat stone, opacity below 1 lets the piece show through the dark squares. A code scans from about 10× its width, and each module should be about 5 projector pixels or more. `size` is a fraction of canvas width, so measure the projected width. The size sliders allow one that runs off the canvas.
-   - A real iPhone: send with photos, Wake Lock while a ticket is active, Safari's WebP fallback. Test page: `https://wzrd-crowd.vercel.app/g/<slug>`, with `<slug>` from `CROWD_TEST_GIG` in the untracked `crowd/web/.env.local` (kept out of git since the repo is public), and `node scripts/fake-conductor.mjs run --gig <slug>` running from `crowd/web`, or it shows the stale banner.
+   - A real iPhone: send with photos, Wake Lock while a ticket is active, Safari's WebP fallback. Test page: `https://wzrd-crowd.vercel.app/g/<slug>`, with `<slug>` from `CROWD_TEST_GIG` in the untracked `crowd/web/.env.local` (kept out of git; the repo is private, but the slug is the only lock on the page), and `node scripts/fake-conductor.mjs run --gig <slug>` running from `crowd/web`, or it shows the stale banner.
    - `feed-go` with Maker load running (`subtract_background`, `make_playable`, `--still` all run on this Mac). Only if it misses, lower `subtract_background`'s priority.
 8. **Rehearsal on the real show,** then the show. No other agents on the Max account that night.
 
@@ -31,7 +31,7 @@
 | Decision | Default until Xander says otherwise |
 |---|---|
 | **Console Origin check.** Any web page open in the same browser could POST to `127.0.0.1:8790/api/action/*`, including KILL. Very unlikely in a trusted room; a few lines to fix. | Not built for 7 Nov. |
-| **Slug in a public repo.** `crowd/gigs/chateau-2026-11/` makes the phone page's URL findable on GitHub, with no curator in place. | Accepted for a trusted room. Rename the folder before pushing to change it. |
+| **Slug in the repo.** `crowd/gigs/chateau-2026-11/` puts the phone page's URL in git, with no curator in place; the repo is private, so only people with access can find it. | Accepted for a trusted room. Rename the folder before pushing to change it. |
 | **MiniMax H3,** a second video model. It would be an ordinary hub tool with a `hosted-models.md` entry. Third-party listings put it on FAL at about $0.08/s at 768p and $0.16/s at 1080p, against Kling's $0.07/s, with an end frame. Confirm on FAL's page, and measure speed: that, not price, looks like the reason to add it. | Not built. Add only if Kling is too slow in step 5. |
 
 ## Measurements
@@ -107,9 +107,9 @@ existing perf baselines pass without an update. Feed costs get their own new sce
   `maker.md` says what replaces them; a Maker that burns turns on denied calls means that wording needs sharpening.
 - **Accepted, no guard:** `allow_over_cap` is a render tool arg a Maker could set. The key limits are the hard stop and the
   Conductor stops a run at `piece_usd`, so a hub change isn't worth it for a trusted room. Revisit before an open public gig.
-- **Accepted, no filter:** a piece's HAP clips show up in the INCOMING strip (`library_incoming`, every playable render of
-  this show), since Makers render against the open show. In Crowd mode that strip is rarely in use, and any filter would
-  be WZRD code that knows about Crowd.
+- **Accepted, no filter:** a piece's HAP clips land in the media library with every other render of this show, since
+  Makers render against the open show (the INCOMING strip and its `library_incoming` command are gone; renders show in
+  Studio). Any filter would be WZRD code that knows about Crowd.
 - **Picking the wrong effect unbinds a reader.** `switchLayerEffect` keeps `image` across clip effects, but an effect with no
   clip input (a generator) or one with a surface default (`surfaceWarp`) drops it, and TAKE then takes the feed off the
   wall. `reading` goes false and the Console says so; "Add reader to draft" puts it back.
