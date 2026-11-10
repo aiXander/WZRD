@@ -872,7 +872,8 @@ D16: the default is what a Finder-launched app sees). Code:
   `control_input` / `diffusion_mask` belong to the region), `seed` (kept in
   `source`) and WZRD-local args. Recipes saved under the pre-v2 spec hold their
   size only in `source.size` (as `width`/`height`); `apply_recipe` fills it in as
-  the default. The size names live once in `tf_spec.OUTPUT_SIZE` (recipes and
+  the default (snapped down onto the spec's `step`, with a warning, when it's off
+  it; a size outside the spec's range is left out, with a warning). The size names live once in `tf_spec.OUTPUT_SIZE` (recipes and
   the ETA's `jobs.SIZE_ARGS` read them; `test.py textureflow` checks them
   against the spec snapshot). `prompt` = the image prompt the style
   images were made with, lifted from their own sidecars when known.

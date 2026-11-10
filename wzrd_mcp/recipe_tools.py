@@ -119,7 +119,8 @@ def apply_recipe(name: str, args: dict, warnings: Optional[list[str]] = None) ->
 
 def _legacy_size(name: str, recipe: dict, saved: dict, warnings: Optional[list[str]]) -> None:
     """A recipe saved without the output size in its args (pre-v2 spec, `width`/`height`) renders at
-    the size its `source` recorded, when the spec allows it: filled into *saved* as defaults."""
+    the size its `source` recorded, when the spec allows it: filled into *saved* as defaults. A size off
+    the spec's step (an odd width where the step is 2) is snapped down onto it, with a warning."""
     from . import tf_spec
 
     size = (recipe.get("source") or {}).get("size")
@@ -130,13 +131,17 @@ def _legacy_size(name: str, recipe: dict, saved: dict, warnings: Optional[list[s
     if not all(k in params for k in OUTPUT_SIZE):
         return
     fits = all(params[k].get("minimum", v) <= v <= params[k].get("maximum", v) for k, v in zip(OUTPUT_SIZE, size))
-    if fits:
-        saved.update(zip(OUTPUT_SIZE, size))
-    else:
+    if not fits:
         msg = f"recipe {name!r}: its saved size {size[0]}x{size[1]} is outside the spec's range — pass {OUTPUT_SIZE[0]}/{OUTPUT_SIZE[1]}"
-        log_progress("texture_flow", msg)
-        if warnings is not None:
-            warnings.append(msg)
+    else:
+        snapped = [v - (v - params[k].get("minimum", 0)) % (params[k].get("step") or 1) for k, v in zip(OUTPUT_SIZE, size)]
+        saved.update(zip(OUTPUT_SIZE, snapped))
+        if snapped == size:
+            return
+        msg = f"recipe {name!r}: its saved size {size[0]}x{size[1]} is off the spec's step — rendering at {snapped[0]}x{snapped[1]}"
+    log_progress("texture_flow", msg)
+    if warnings is not None:
+        warnings.append(msg)
 
 
 def _all_recipes() -> list[dict]:

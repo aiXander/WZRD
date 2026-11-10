@@ -2145,6 +2145,14 @@ def test_textureflow():
                 assert "cfg_scale" not in sent_r and sent_r["n_steps"] == 4, sent_r
                 assert (sent_r["output_width"], sent_r["output_height"]) == (384, 384), sent_r
                 assert "cfg_scale" in res_r["warnings"][0], res_r.get("warnings")
+                # An odd saved size is off the spec's step (2): snapped down onto it, with a warning.
+                (tmp / "recipes" / "odd-look").mkdir()
+                (tmp / "recipes" / "odd-look" / "recipe.json").write_text(json.dumps(
+                    {"schema": 1, "name": "odd-look", "images": [style], "args": {"n_steps": 4},
+                     "source": {"size": [385, 257]}}))
+                res_o = await call(c, "texture_flow", {"recipe": "odd-look", **base["draft"]})
+                assert (modal_calls[-1][1]["output_width"], modal_calls[-1][1]["output_height"]) == (384, 256)
+                assert any("384x256" in w for w in res_o.get("warnings") or []), res_o.get("warnings")
                 # A recipe saved now renders at the size it was saved with; the caller's size wins.
                 assert set(tf_spec.OUTPUT_SIZE) <= set(snap["parameters"]), "the size args left the spec"
                 sized = await call(c, "texture_flow", {"images": [style], "output_width": 640, "output_height": 360,
