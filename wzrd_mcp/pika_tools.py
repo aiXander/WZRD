@@ -150,7 +150,7 @@ async def _run_job(client: httpx.AsyncClient, path: str, body: dict, tool_name: 
             raise ToolError(_error(resp))  # request-level: auth, schema — never retry unchanged
 
         jid = job["id"]
-        jobs.set_remote(f"pika|{path}|{jid}")  # Pika has no cancel: a cancel just stops waiting
+        jobs.set_remote(jobs.remote_ref("pika", path, jid))  # Pika has no cancel: a cancel just stops waiting
         # `remaining_today` is only on the submit response (null when polled): keep it.
         free = job.get("free_generation")
         global _free_today

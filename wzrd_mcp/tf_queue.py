@@ -734,8 +734,8 @@ async def queue_view() -> dict:
         ids = [x.get("job_id") for x in server_jobs if isinstance(x, dict)]
         rows = await asyncio.to_thread(
             library.query, f"SELECT id, remote FROM jobs WHERE remote IN ({','.join('?' * len(ids))})",
-            [f"local|{i}" for i in ids]) if ids else []
-        wzrd = {r["remote"].split("|", 1)[1]: r["id"] for r in rows}
+            [jobs.remote_ref("local", i) for i in ids]) if ids else []
+        wzrd = {jobs.remote_parts(r["remote"])[1]: r["id"] for r in rows}
         for x in server_jobs:
             if not isinstance(x, dict):
                 continue

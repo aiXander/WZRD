@@ -183,6 +183,12 @@ def _col(row: Any, name: str) -> Any:
         return None
 
 
+#: A job still at work: rendering, or waiting in a TextureFlow lane (status_of's live states).
+ACTIVE = ("running", "queued")
+#: A job whose row has no end yet: at work, or lost (its process died mid-render).
+UNENDED = (*ACTIVE, "lost")
+
+
 def status_of(row: Any) -> str:
     if row["ended"] is None:
         if not _alive(row["pid"]):
@@ -206,13 +212,13 @@ def _job_dict(row: Any) -> dict:
     filing = library._loads(_col(row, "filing"), None)
     if filing:  # add_to_deck(<job id>): where its outputs go when it finishes, or why nothing went
         out["filing"] = filing
-    if st in ("running", "queued"):
+    if st in ACTIVE:
         out["elapsed_s"] = round(time.time() - row["started"], 1)
         if row["id"] in _net_waits:
             out["net_wait_s"] = round(time.time() - min(_net_waits[row["id"]]), 1)
     if row["tool"] == "texture_flow":
         out.update(_tf_fields(row, st, out["args"]))
-        if st in ("running", "queued"):
+        if st in ACTIVE:
             out["eta_s"] = (out["progress"] or {}).get("eta_s")
     elif st == "running":
         e = eta(row["tool"], row["size_key"])
@@ -225,7 +231,7 @@ def _tf_fields(row: Any, status: str, args: dict) -> dict:
     from . import tf_queue
 
     job = row["id"]
-    live = tf_queue.progress(job) if status in ("running", "queued") else None
+    live = tf_queue.progress(job) if status in ACTIVE else None
     prog = live if live is not None else library._loads(_col(row, "progress"), None)
     if prog is not None and status == "done":
         prog = {**prog, "phase": "saving", "pct": 1.0, "eta_s": 0.0}
@@ -248,7 +254,7 @@ def recent(limit: int = 50, status: Optional[str] = None) -> list[dict]:
     a running job behind ten newer finished ones still shows."""
     n = max(1, min(limit, 500))
     if status:
-        live = status in ("running", "queued", "lost")  # not ended yet: status_of tells them apart
+        live = status in UNENDED  # not ended yet: status_of tells them apart
         rows = library.query(f"SELECT * FROM jobs WHERE ended IS {'' if live else 'NOT '}NULL "
                              "ORDER BY started DESC LIMIT 500")
         return [j for j in map(_job_dict, rows) if j["status"] == status][:n]
@@ -330,9 +336,20 @@ def submitted() -> None:
         ev.set()
 
 
+def remote_ref(kind: str, *parts: Any) -> str:
+    """A job row's `remote`: `<kind>|<part>|…` (`modal|<call id>`, `fal|<endpoint>|<request id>`,
+    `pika|<path>|<id>`, `local|<server job id>`)."""
+    return "|".join(f"{p}" for p in (kind, *parts))
+
+
+def remote_parts(remote: Optional[str]) -> tuple[str, str]:
+    """(kind, the rest) of a job row's `remote`; ("", "") for none."""
+    kind, _, rest = (remote or "").partition("|")
+    return kind, rest
+
+
 def set_remote(remote: str, cancel: Optional[Callable[[], Awaitable[Any]]] = None) -> None:
-    """Record the remote call behind the running job (`modal|<call id>`,
-    `fal|<endpoint>|<request id>`) and how to cancel it."""
+    """Record the remote call behind the running job (a `remote_ref`) and how to cancel it."""
     job = current_job.get()
     if not job:
         return
@@ -372,7 +389,7 @@ def forget(job: str) -> None:
 async def _cancel_remote(remote: Optional[str]) -> Optional[str]:
     if not remote:
         return None
-    kind, _, rest = remote.partition("|")
+    kind, rest = remote_parts(remote)
     if kind == "modal":
         import modal
 
@@ -400,14 +417,14 @@ async def cancel(job: str) -> dict:
     if not row:
         raise ToolError(f"no job {job!r}")
     status = status_of(row)
-    if status not in ("running", "lost", "queued"):
+    if status not in UNENDED:
         raise ToolError(f"job {job} is {status} — nothing to cancel")
     remote = None
     try:
         canceller = _cancellers.pop(job, None)
         if canceller:
             await canceller()
-            remote = (row["remote"] or "").partition("|")[0] or "remote"
+            remote = remote_parts(row["remote"])[0] or "remote"
         else:
             remote = await _cancel_remote(row["remote"])
     except Exception as exc:  # noqa: BLE001 — still stop our side
@@ -416,7 +433,7 @@ async def cancel(job: str) -> dict:
     if task and not task.done():
         task.cancel()
         await asyncio.wait({task}, timeout=10)
-    if status_of(library.query_one("SELECT * FROM jobs WHERE id=?", (job,))) in ("running", "lost", "queued"):
+    if status_of(library.query_one("SELECT * FROM jobs WHERE id=?", (job,))) in UNENDED:
         finish(job, ok=False, error="cancelled", cancelled=True)
     return {**get(job), "remote_cancel": remote}
 

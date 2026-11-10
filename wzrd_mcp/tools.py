@@ -854,7 +854,7 @@ async def _tf_modal(args: dict, files: dict, job: Optional[str], ctx: Optional[C
         lambda: tf.render.spawn.aio(args=args, files=files, **({"progress_key": key} if key else {})),
         host=_MODAL_HOST, tool="texture_flow",
     )
-    jobs.set_remote(f"modal|{call.object_id}", call.cancel.aio)
+    jobs.set_remote(jobs.remote_ref("modal", call.object_id), call.cancel.aio)
     tf_queue.report(job, phase="starting" if key else "rendering")
     # Modal keeps rendering whatever we do: a lost connection only means asking for the result again.
     task = asyncio.ensure_future(netwait.through_outages(
@@ -1037,7 +1037,7 @@ async def adopt_local(row: dict) -> None:
     client_args = library._loads(row["args"], {})
     if "hap" in client_args:  # a job row from before the hap= → playable= rename
         client_args["playable"] = client_args.pop("hap")
-    server_id = (row["remote"] or "").split("|", 1)[1]
+    server_id = jobs.remote_parts(row["remote"])[1]  # adopt_all picks only `local|…` rows
     tokens = [(jobs.current_job, jobs.current_job.set(job)),
               (library.current_dest, library.current_dest.set(row.get("dest"))),
               (project.call_project, project.call_project.set(row.get("project") or project.NO_SHOW_PIN))]

@@ -337,7 +337,7 @@ async def _jobs(request, body):
     since = _q(request, "since")
     if since is not None:
         t = float(since)
-        rows = [j for j in rows if j["status"] in ("running", "queued") or j["started"] >= t or (j["ended"] or 0) >= t]
+        rows = [j for j in rows if j["status"] in jobs.ACTIVE or j["started"] >= t or (j["ended"] or 0) >= t]
     return {"version": jobs.version(), "now": time.time(), "jobs": rows, "spend": await _thread(jobs.spend)}
 
 

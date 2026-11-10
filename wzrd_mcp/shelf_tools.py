@@ -48,7 +48,6 @@ UNASSIGNED = deck_rows.UNASSIGNED
 AGENT_GROUPS_FILE = "agent_groups.json"
 _GENERATOR = "effect:"
 _JOB = "j_"
-_ACTIVE = ("running", "queued")
 _POLL_S = 1.0
 _lock = threading.Lock()
 _waiters: set[asyncio.Task] = set()  # job filings in flight (a reference, so they aren't collected)
@@ -327,7 +326,7 @@ async def _file_when_done(job: str, path: Path, name: str, row: Optional[str], t
     base = {"deck": name, "row": row}
     try:
         cur = await asyncio.to_thread(jobs.get, job)
-        while cur["status"] in _ACTIVE:
+        while cur["status"] in jobs.ACTIVE:
             await asyncio.sleep(_POLL_S)
             cur = await asyncio.to_thread(jobs.get, job)
         if cur["status"] != "done":
@@ -427,7 +426,7 @@ async def add_to_deck(items: list[str], deck: Optional[str] = None, topic: Optio
         except ToolError:
             skipped.append({"item": job, "reason": "no such job"})
             continue
-        if cur["status"] in _ACTIVE:
+        if cur["status"] in jobs.ACTIVE:
             later.append({"job": job, "tool": cur["tool"]})
         elif cur["status"] == "done":
             now += await asyncio.to_thread(_job_media, cur["outputs"])

@@ -91,7 +91,7 @@ async def _fal_subscribe(
                 lambda: asyncio.to_thread(fal_client.submit, endpoint, arguments=args),
                 host=_FAL_HOST, tool=tool_name or "fal",
             )
-            jobs.set_remote(f"fal|{endpoint}|{handle.request_id}",
+            jobs.set_remote(jobs.remote_ref("fal", endpoint, handle.request_id),
                             lambda: asyncio.to_thread(handle.cancel))
             # Past the submit, a lost connection never re-submits (that's a second paid job):
             # FAL keeps rendering this request, so poll it again until the network returns.

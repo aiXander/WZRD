@@ -262,7 +262,7 @@ async def collect(job_id: str, ctx: Optional[Context], job: Optional[str] = None
         ours["cancelled"] = True
         return await cancel(job_id)
 
-    jobs.set_remote(f"local|{job_id}", _cancel)
+    jobs.set_remote(jobs.remote_ref("local", job_id), _cancel)
     async with _client(url, token, httpx.Timeout(30.0, read=POLL_WAIT_S + 30.0)) as c:
         st = await with_keepalive(_wait(c, url, job_id, ctx, hooks), ctx, "TextureFlow (local)")
         if st["state"] == "cancelled":
