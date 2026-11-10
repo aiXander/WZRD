@@ -1,11 +1,11 @@
-"""WS JSON-RPC client for the engine on :9123 (D5a, D7).
+"""WS JSON-RPC client for the engine on :9123 (D5a, D7: docs/reference/crowd.md).
 
 `hello {actor: "system"}`, `telemetry.subscribe` to `feeds`, reconnect forever. Replies are correlated by id; the
 one notification we want is `telemetry.event` on channel `feeds`.
 
-**Assumed shape, built against D7 before the engine side exists:** the `feeds` payload and the `feed.get` reply are
+**The engine's shape** (render-core `feeds.rs`): the `feeds` payload and the `feed.get` reply are
 both `{"<feed name>": {"playing": id|null, "cued": id|null, "reading": bool}}`; `feed.cue` replies
-`{"ok": true, "warnings": [...]}`. `parse_feed` is the one place that reads it.
+`{"ok": true, "name", "id", "warnings": [...], "ms"}`. `parse_feed` is the one place that reads it.
 """
 
 from __future__ import annotations

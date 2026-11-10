@@ -1,6 +1,6 @@
 """The Conductor's one port, 127.0.0.1:8790: Console at `/`, its API at `/api/*`, Maker tools at `/mcp/<run token>`.
 
-`extra_routes` is how the next lanes plug in without changing this file's shape:
+`extra_routes` is how other parts plug in without changing this file's shape:
 - `console.py` passes the page at `/`, `/media/*` and `/api/log/*`; the API below is what the page polls.
 
 The Maker tools are always mounted at `/mcp` (`maker_tools.mount`): a fake Maker just never calls them.

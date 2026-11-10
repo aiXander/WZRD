@@ -1,4 +1,4 @@
-"""One gig's running daemon: wires the parts, owns the loops, and holds the state and host methods the other lanes use.
+"""One gig's running daemon: wires the parts, owns the loops, and holds the state and host methods the other parts use.
 
 - **Console seam:** `Conductor.state()` is `GET /api/state`; `Conductor.actions.dispatch(verb, params)` is
   `POST /api/action/<verb>`. Add a check to preflight with `Conductor.preflight_checks.append(async_fn)`.
