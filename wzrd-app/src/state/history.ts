@@ -21,8 +21,8 @@
 import { useSyncExternalStore } from 'react';
 import { effectLabel } from './effectLibrary';
 import { layerName } from './decks';
-import { parseScene, prettify, type Layer, type Scene } from './scene';
-import { commitSceneNow, observeCommits } from './sceneCommit';
+import { canonical, parseScene, prettify, type Layer, type Scene } from './scene';
+import { commitSceneNow, observeCommits, observeRollbacks } from './sceneCommit';
 import { useStore } from './store';
 
 export type Source = 'you' | 'agent' | 'disk';
@@ -164,6 +164,26 @@ export function recordSceneChange(fallbackBefore: string, after: string, source:
 }
 
 observeCommits((before, after) => recordSceneChange(before, after));
+
+/** A wall edit the engine refused has left the draft (`sceneCommit.ts::wallFailed`):
+ *  `fix` takes it out of every scene snapshot from entry `since` on too (the entry
+ *  that was newest when it staged, which it may have merged into), so undo can't put
+ *  it back and re-arm TAKE. An entry left with no change goes. */
+function scrubRefused(since: number, fix: (text: string) => string) {
+  const clean = (list: HistoryEntry[]) =>
+    list.filter((e) => {
+      if (e.id < since || !e.scene) return true;
+      e.scene = { before: fix(e.scene.before), after: fix(e.scene.after) };
+      return !!e.pins?.size || canonical(e.scene.before) !== canonical(e.scene.after);
+    });
+  past = clean(past);
+  future = clean(future);
+  if (openEntry && !past.includes(openEntry)) openEntry = null;
+  if (baseline != null) baseline = fix(baseline);
+  changed();
+}
+
+observeRollbacks({ mark: () => past.at(-1)?.id ?? nextId, scrub: scrubRefused });
 
 /** Called by `actions.ts::pin` for every Design-leg pin write (a dial, opacity,
  *  mute, solo); `null` = no pin. */

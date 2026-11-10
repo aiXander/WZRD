@@ -35,9 +35,14 @@
    TAKE can't undo it. `live.load` never compiles: a shader the cache hasn't
    cleared comes back `needs_probe`, the draft's probe clears it, the wall retries.
    A wall edit the engine refuses ("Not on the wall" toast) leaves both legs as they
-   were: the wall is re-read and the draft drops its copy (with any wall edit queued
-   behind it, built on it), so TAKE isn't armed with what the wall refused; a draft
-   edited meanwhile is kept (`check_scene_commit.ts`). Exceptions, each a guard against blacking out the crowd by accident: a **layer built
+   were: the wall is re-read and the draft drops its copy, so TAKE isn't armed with
+   what the wall refused. Wall edits queued behind it were built on the refused scene:
+   they never go out and leave the draft too (a wall dial dragged in that second snaps
+   back). Only what those edits changed is taken back (`scene.ts::takeBack`: each
+   place they changed gets its old value where the draft still holds theirs; layers
+   and stages by id), so every draft edit made meanwhile stays: a cue, tap tempo, a
+   mirrored master. Undo forgets the refused edit too (`history.ts::scrubRefused`), so
+   ⌘Z can't put it back (`check_scene_commit.ts`). Exceptions, each a guard against blacking out the crowd by accident: a **layer built
    with an effect is a cue** (`createLayer` with an effect aims the cue, as do a generator picked
    for a dark target and a ✦ pick; a "+ New layer" lands on the wall dark, harmless until a clip fires on its row); the ⌫ key deletes a layer only on a cue
    (`deleteLayerOnHands`; the side panel's ⋮ Delete works on the wall). Two edits
@@ -883,7 +888,8 @@ warns when a lock-in would ignore tweaks not run yet.
   before + after), **Design pins** (each touched `layer/param`'s old + new value,
   dials and the mixer's `@opacity`/`@mute`/`@solo`), or both. Scene: `sceneCommit`
   reports every commit (`observeCommits`), so **a draft write that bypasses
-  `sceneCommit` isn't undoable** — the two that do (CLEAR's `resyncDesign`, the
+  `sceneCommit` isn't undoable** (and a wall edit the engine refused is scrubbed out of
+  the recorded snapshots, `observeRollbacks`) — the two that do (CLEAR's `resyncDesign`, the
   reverse-sync of non-`ui` `changes` in `state/telemetry.ts`) call `recordSceneChange`
   themselves; an agent's edit is an `Agent:` entry, a watcher reload an
   `On disk:` one. Pins: `actions.ts::pin` calls `recordPin` for `leg === 'design'`

@@ -23,7 +23,8 @@
 //     A shader the engine hasn't tested yet is refused on the wall
 //     (`needs_probe`): the draft's probe clears it, then the wall retries.
 //     A refusal that stands (the retry's too) takes the edit back off the draft
-//     (`wallFailed`), so TAKE isn't armed with what the wall refused.
+//     (`wallFailed`), so TAKE isn't armed with what the wall refused: only the places
+//     it changed, so a draft edit made meanwhile stays; undo forgets it too.
 //     `commitDraftMutation` is the draft-only form, for edits whose wall half
 //     went another way (`live.setParam`, `transport.set`).
 //   - **A drag writes at most once per frame** (`commitSceneMutationPerFrame`):
@@ -32,7 +33,7 @@
 //     never reorder.
 
 import { liveLoad, sceneGetState, sceneLoad, writeSceneFile } from '../api/ipc';
-import { parseScene, sceneJsonFor } from './scene';
+import { canonical, parseScene, sceneJsonFor, takeBackScene } from './scene';
 import { legOf, useStore } from './store';
 
 let pushTimer: number | null = null;
@@ -41,6 +42,13 @@ let pushTimer: number | null = null;
 let commitObserver: ((before: string, after: string) => void) | null = null;
 export function observeCommits(fn: (before: string, after: string) => void) {
   commitObserver = fn;
+}
+/** history.ts again: `mark` names its newest entry when a wall edit stages; a refusal
+ *  has it `scrub` the edit out of the entries from there on, so undo can't put it back. */
+type RollbackObserver = { mark: () => number; scrub: (since: number, fix: (text: string) => string) => void };
+let rollbackObserver: RollbackObserver | null = null;
+export function observeRollbacks(o: RollbackObserver) {
+  rollbackObserver = o;
 }
 let persistTimer: number | null = null;
 let pending: string | null = null;
@@ -197,7 +205,7 @@ export function dropPendingCommits() {
   dropPendingTimers();
   pending = null;
   wallQueued = null;
-  wallBase = null;
+  wallMirrors = [];
 }
 
 function dropPendingTimers() {
@@ -304,6 +312,7 @@ function commitToWall(mutator: (scene: any) => any, now: boolean) {
   flushFrameQueue();
   const st = useStore.getState();
   const before = st.sceneJson;
+  const mark = rollbackObserver?.mark() ?? 0;
   const draft = mutatedScene(mutator);
   const wall = mutatedScene(mutator, sceneJsonFor(st, 'live'));
   if (draft != null) {
@@ -313,18 +322,21 @@ function commitToWall(mutator: (scene: any) => any, now: boolean) {
     } else commitSceneText(draft);
   }
   if (wall == null) return;
-  wallBase ??= before;
+  const seq = ++wallSeq;
+  if (draft != null) wallMirrors.push({ seq, before, after: useStore.getState().sceneJson, mark });
   st.setLiveSceneJson(wall);
-  wallQueued = { text: wall, draft: useStore.getState().sceneJson };
+  wallQueued = { text: wall, seq };
   if (!wallBusy) wallRun = drainWall();
 }
 
-/** A wall scene on its way, and the draft as the same edit left it. */
-type WallEdit = { text: string; draft: string };
+/** A wall scene on its way; `seq` orders it among the wall edits. */
+type WallEdit = { text: string; seq: number };
 let wallQueued: WallEdit | null = null;
-/** The draft before the oldest wall edit the engine hasn't taken yet: where a refusal
- *  brings the draft back, so TAKE isn't left armed with what the wall refused. */
-let wallBase: string | null = null;
+let wallSeq = 0;
+/** The draft half of every wall edit the engine hasn't taken yet, oldest first: the
+ *  draft just before and just after it (and the undo history's `mark` then). What a
+ *  refusal takes back off the draft. */
+let wallMirrors: { seq: number; before: string; after: string; mark: number }[] = [];
 let wallBusy = false;
 /** The running drain, for `settleCommits` to wait on. */
 let wallRun: Promise<void> | null = null;
@@ -343,7 +355,7 @@ async function drainWall() {
       wallLanded(edit);
     } catch (e) {
       if (!String(e).includes('needs_probe')) {
-        wallFailed(e, edit);
+        wallFailed(e);
         continue;
       }
       // The draft carries the same shader: let its probe clear it, then retry
@@ -356,7 +368,7 @@ async function drainWall() {
         await liveLoad(edit.text);
         wallLanded(edit);
       } catch (e2) {
-        wallFailed(e2, edit);
+        wallFailed(e2);
       }
     }
   }
@@ -364,18 +376,26 @@ async function drainWall() {
 }
 
 function wallLanded(edit: WallEdit) {
-  wallBase = wallQueued ? edit.draft : null;
+  wallMirrors = wallMirrors.filter((m) => m.seq > edit.seq);
 }
 
 /** A refused wall edit leaves both legs as they were: the wall is re-read, and the
- *  draft drops its copy of the edit (with any wall edit queued behind it, which was
- *  built on it). A draft edited since keeps what it holds. */
-function wallFailed(e: unknown, edit: WallEdit) {
-  const last = wallQueued ?? edit;
+ *  draft drops its copy of the edit, with any wall edit queued behind it (built on the
+ *  refused scene, so it never goes out either). Only the places those edits changed
+ *  are taken back, newest first, and only where the draft still holds their value:
+ *  every draft-only edit made meanwhile (a cue, tap tempo, a mirrored master) stays.
+ *  The undo history forgets them the same way. */
+function wallFailed(e: unknown) {
   wallQueued = null;
-  const base = wallBase;
-  wallBase = null;
-  if (base != null && useStore.getState().sceneJson === last.draft && base !== last.draft) commitSceneText(base);
+  const out = wallMirrors;
+  wallMirrors = [];
+  if (out.length) {
+    const fix = (text: string) => out.reduceRight((t, m) => takeBackScene(t, m.before, m.after) ?? t, text);
+    const now = useStore.getState().sceneJson;
+    const next = fix(now);
+    if (canonical(next) !== canonical(now)) commitSceneText(next);
+    rollbackObserver?.scrub(out[0].mark, fix);
+  }
   useStore.getState().toast(`Not on the wall: ${String(e).replace(/^needs_probe: /, '')}`, 'warn');
   void refreshLiveScene();
 }

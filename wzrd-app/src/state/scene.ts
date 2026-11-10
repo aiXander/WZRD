@@ -100,23 +100,94 @@ export function layerStructure(): (json: string) => Layer[] {
   };
 }
 
+const sortKeys = (v: any): any =>
+  Array.isArray(v)
+    ? v.map(sortKeys)
+    : v && typeof v === 'object'
+    ? Object.fromEntries(
+        Object.keys(v)
+          .sort()
+          .map((k) => [k, sortKeys(v[k])])
+      )
+    : v;
+
 /** Stable key-sorted serialization, for "is design == live?" checks. */
 export function canonical(json: string): string {
-  const sort = (v: any): any =>
-    Array.isArray(v)
-      ? v.map(sort)
-      : v && typeof v === 'object'
-      ? Object.fromEntries(
-          Object.keys(v)
-            .sort()
-            .map((k) => [k, sort(v[k])])
-        )
-      : v;
   try {
-    return JSON.stringify(sort(JSON.parse(json)));
+    return JSON.stringify(sortKeys(JSON.parse(json)));
   } catch {
     return json;
   }
+}
+
+// ---------- taking one edit back out of a scene that moved on ----------
+
+const sameValue = (a: unknown, b: unknown) => a === b || JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+/** An array whose items are all objects with distinct string ids (layers, stages). */
+const isIdList = (v: unknown): v is { id: string }[] =>
+  Array.isArray(v) && v.every((x) => isObject(x) && typeof x.id === 'string') && new Set(v.map((x) => x.id)).size === v.length;
+
+/**
+ * `current` with the edit `before` → `after` taken back: every place the edit changed
+ * gets its `before` value again where `current` still holds the edit's value; a place
+ * changed since keeps what it holds. Objects go key by key, id'd arrays (layers,
+ * stages) id by id, so other edits made meanwhile survive; any other value is one
+ * place. `undefined` = absent. (A refused wall edit, `sceneCommit.ts::wallFailed`.)
+ */
+export function takeBack(current: unknown, before: unknown, after: unknown): unknown {
+  if (sameValue(before, after)) return current;
+  if (sameValue(current, after)) return before;
+  if (isObject(current) && isObject(before) && isObject(after)) {
+    const out: Record<string, unknown> = { ...current };
+    for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const v = takeBack(current[k], before[k], after[k]);
+      if (v === undefined) delete out[k];
+      else out[k] = v;
+    }
+    return out;
+  }
+  if (isIdList(current) && isIdList(before) && isIdList(after)) return takeBackList(current, before, after);
+  return current;
+}
+
+function takeBackList(current: { id: string }[], before: { id: string }[], after: { id: string }[]) {
+  const was = new Map(before.map((x) => [x.id, x]));
+  const now = new Map(after.map((x) => [x.id, x]));
+  const out: { id: string }[] = [];
+  for (const x of current) {
+    const v = takeBack(x, was.get(x.id), now.get(x.id)) as { id: string } | undefined;
+    if (v !== undefined) out.push(v);
+  }
+  // An item the edit removed (and nothing put back since) returns after its old neighbour.
+  before.forEach((x, i) => {
+    if (now.has(x.id) || current.some((c) => c.id === x.id)) return;
+    let at = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      const k = out.findIndex((o) => o.id === before[j].id);
+      if (k >= 0) {
+        at = k + 1;
+        break;
+      }
+    }
+    out.splice(at, 0, x);
+  });
+  // A reorder the edit made, still as it left it: the old order back in the same slots.
+  const order = (list: { id: string }[]) => list.filter((x) => was.has(x.id) && now.has(x.id)).map((x) => x.id);
+  const mine = order(out);
+  if (order(before).join('\n') !== order(after).join('\n') && mine.join('\n') === order(after).join('\n')) {
+    const slots = out.flatMap((x, i) => (was.has(x.id) && now.has(x.id) ? [i] : []));
+    const items = order(before).map((id) => out.find((x) => x.id === id)!);
+    slots.forEach((s, i) => (out[s] = items[i]));
+  }
+  return out;
+}
+
+/** `takeBack` on scene texts: null when one doesn't parse. */
+export function takeBackScene(current: string, before: string, after: string): string | null {
+  const [c, b, a] = [current, before, after].map(parseScene);
+  if (!c || !b || !a) return null;
+  return JSON.stringify(takeBack(c, b, a), null, 2);
 }
 
 export function effectName(e: any): string {
