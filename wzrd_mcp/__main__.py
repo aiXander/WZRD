@@ -4,7 +4,7 @@ Usage:
     python -m wzrd_mcp                    # the hub: HTTP on 127.0.0.1:8787 (/mcp + /api)
     python -m wzrd_mcp --port 8787
     python -m wzrd_mcp --idle-exit 0      # never exit when idle (default: 3600 s)
-    python -m wzrd_mcp --host 0.0.0.0     # expose beyond this machine (no auth!)
+    python -m wzrd_mcp --host 0.0.0.0     # bind every interface (the hub still answers only loopback hosts)
     python -m wzrd_mcp --stdio            # stdio (Claude Desktop spawns this)
 
 The HTTP server is the Studio hub (`hub.py`): one per machine, guarded by
@@ -12,7 +12,9 @@ The HTTP server is the Studio hub (`hub.py`): one per machine, guarded by
 exits 0. The app spawns it; Claude Code connects with
 `claude mcp add --transport http wzrd http://127.0.0.1:8787/mcp`.
 
-The hub has no auth: nothing reads a key, so keep it on 127.0.0.1.
+The hub has no key: it answers only requests addressed to a loopback host on
+its port, and refuses browser requests from any origin but the app's
+(`hub.LocalOnly`).
 """
 
 from __future__ import annotations
@@ -99,7 +101,7 @@ def main() -> None:
     import sys
 
     from . import hub
-    from ._log import TimingMiddleware, _emit
+    from ._log import _emit
 
     running = hub.acquire_lock(args.port)
     if running:
@@ -112,8 +114,7 @@ def main() -> None:
     from . import library
     library.ensure_projects_root()
 
-    asgi_app = mcp.http_app(transport="streamable-http")
-    app = hub.Activity(TimingMiddleware(asgi_app))
+    app = hub.asgi_app(args.port)
 
     import uvicorn
 

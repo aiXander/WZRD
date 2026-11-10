@@ -194,7 +194,7 @@ extract_color_regions(image, output_dir="regions/", max_colors=6)
 Exposes the toolkit (and, locally, the engine authoring slice) to AI agents. Two transports off the same tool registry: **Streamable HTTP** at `http://localhost:8787/mcp` (Claude Code, the inspector — a plain browser request returns 406, that's normal) and **stdio** for clients that spawn the server themselves (Claude Desktop).
 
 ```bash
-uv run python -m wzrd_mcp                # the hub: HTTP on 127.0.0.1:8787 (no auth; --host to expose it)
+uv run python -m wzrd_mcp                # the hub: HTTP on 127.0.0.1:8787 (local only: loopback Host, the app's origins)
 uv run python -m wzrd_mcp --no-debug     # quieter (no per-tool logging)
 uv run python -m wzrd_mcp --port 8000    # custom port
 uv run python -m wzrd_mcp --stdio        # stdio; you rarely run this by hand — the client does

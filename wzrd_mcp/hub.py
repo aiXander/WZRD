@@ -16,6 +16,15 @@ make it a *hub*:
   show setup). Errors are `{error}` with 400 (bad request) or
   500. Destructive operations (delete) exist only here, never as MCP tools;
   deletes are soft (the trash, flushed by a hub thread after 30 min).
+- **Local only** (`LocalOnly`, outermost in `asgi_app`) — there is no key:
+  the threat is a web page in a browser on this Mac (or a DNS-rebinding
+  name) sending requests to 127.0.0.1:8787. Every request must name a
+  loopback host on the hub's port in `Host`, and a request that carries an
+  `Origin` must come from `ALLOWED_ORIGINS` (the app's webview, the Vite dev
+  server). Clients that send no `Origin` — the app's Rust proxy, MCP clients,
+  crowd's makers, scripts, curl — pass unchanged. The webview itself never
+  calls the hub (its calls go through the shell's `hub_call`), so the hub
+  sends no CORS headers.
 """
 
 from __future__ import annotations
@@ -142,6 +151,47 @@ class Activity:
                 Activity.mcp_streams -= 1
             if is_mcp:
                 Activity.last_mcp = time.time()
+
+
+#: Browser origins that may call the hub: the Tauri webview (macOS `tauri://localhost`; Windows and Linux
+#: `http(s)://tauri.localhost`) and the Vite dev server (`devUrl`, the browser seat).
+ALLOWED_ORIGINS = frozenset({"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
+                             "http://localhost:1420", "http://127.0.0.1:1420"})
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "[::1]"})
+
+
+def refusal(host: Optional[str], origin: Optional[str], port: int) -> Optional[str]:
+    """Why a request with these `Host` / `Origin` headers is refused, or None when it may pass."""
+    name, _, got_port = (host or "").lower().rpartition(":")
+    if name not in LOOPBACK_HOSTS or got_port != str(port):
+        return f"the hub answers only requests to 127.0.0.1:{port} (Host: {host!r})"
+    if origin is not None and origin.lower().rstrip("/") not in ALLOWED_ORIGINS:
+        return f"the hub refuses browser requests from {origin!r}"
+    return None
+
+
+class LocalOnly:
+    """ASGI middleware: refuses (403) every request `refusal` rejects, before anything else sees it."""
+
+    def __init__(self, app, port: int):
+        self.app, self.port = app, port
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+            reason = refusal(headers.get("host"), headers.get("origin"), self.port)
+            if reason:
+                _emit(f"[hub] refused {scope.get('method')} {scope.get('path')}: {reason}")
+                await JSONResponse({"error": reason}, status_code=403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def asgi_app(port: int):
+    """The hub's whole HTTP stack (`python -m wzrd_mcp`): local-only guard → activity → timing → /mcp + /api."""
+    from ._log import TimingMiddleware
+
+    return LocalOnly(Activity(TimingMiddleware(mcp.http_app(transport="streamable-http"))), port)
 
 
 def start_idle_watch(idle_s: float) -> None:

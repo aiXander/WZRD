@@ -8,7 +8,8 @@ library database, the render jobs and the spend cap, and serves the app's
 JSON API (`/api/*`) beside `/mcp`. Pins:
 **FastMCP 4 / MCP SDK 2.x** (`pyproject.toml` `mcp` extra). Same patterns as the motherbrain
 MCP (`~/Documents/GitHub/agent_frameworks/motherbrain/docs/reference/mcp_server.md`),
-minus everything multi-tenant: no identity, no auth (nothing reads a key).
+minus everything multi-tenant: no identity, no key; the hub only guards against other
+web pages on this Mac (next section).
 
 ## Context budget: three levels of disclosure
 
@@ -597,6 +598,16 @@ doesn't count (`hub.Activity`). The app spawns it detached
 python -m wzrd_mcp`); Claude Code attaches with
 `claude mcp add --transport http wzrd http://127.0.0.1:8787/mcp`. A
 `--stdio` server shares the database (WAL) but its jobs die with it.
+**Local only, no key** (`hub.LocalOnly`, outermost in `hub.asgi_app`): the threat
+is a web page open in a browser on this Mac, or a DNS-rebinding name, posting to
+127.0.0.1:8787 (a `text/plain` POST needs no CORS preflight, and every `/api`
+route parses any body as JSON). So a request is refused (403) unless `Host` is a
+loopback name on the hub's port, and, when it carries an `Origin`, that origin is
+the app's webview or the Vite dev server (`hub.ALLOWED_ORIGINS`). Clients that send
+no `Origin` (the shell's `hub_call`, MCP clients, crowd's makers, scripts) pass
+unchanged; the webview never calls the hub directly, so there are no CORS
+headers. A `--host 0.0.0.0` bind is still refused from other machines. Pinned
+by `test.py mcp` (`_hub_local_only`).
 
 **`/api/*`** (`hub.py`, Starlette `custom_route`s on the same app): JSON
 over `library.py` / `jobs.py` and the tool modules, errors `{error}` with 400/500.

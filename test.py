@@ -1492,6 +1492,7 @@ def test_mcp():
     _agent_shelves()
     _pika_balance()
     _spend_counts_real_money()
+    _hub_local_only()
     _deck_row_vectors()
     _app_rules()
     _memory_film()
@@ -2735,6 +2736,46 @@ def _spend_counts_real_money():
     buf = io.BytesIO()
     Image.new("RGB", (8, 8), (200, 10, 10)).save(buf, "PNG")
     png = buf.getvalue()
+    try:
+        asyncio.run(run())
+    finally:
+        env.restore()
+
+
+def _hub_local_only():
+    """The hub's HTTP stack (hub.asgi_app, what `python -m wzrd_mcp` serves) refuses what a web page on
+    this Mac could send it: a DNS-rebinding Host, or a browser Origin other than the app's. Requests
+    without an Origin (the app's Rust proxy, MCP clients, crowd, curl) pass as before."""
+    import asyncio
+    import tempfile
+    from pathlib import Path
+
+    import httpx
+    from wzrd_mcp import hub, jobs
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_guard_"))
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
+
+    async def run():
+        app = hub.asgi_app(8787)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8787") as api:
+            for host in ("127.0.0.1:8787", "localhost:8787", "[::1]:8787"):
+                r = await api.get("/api/hello", headers={"Host": host})
+                assert r.status_code == 200, (host, r.status_code, r.text)
+            for host in ("evil.example:8787", "127.0.0.1:9999", "127.0.0.1"):  # rebinding name, wrong port
+                r = await api.get("/api/hello", headers={"Host": host})
+                assert r.status_code == 403, (host, r.status_code)
+            cap = jobs.daily_cap()
+            for origin in ("https://evil.example", "null"):  # a page's simple POST (no preflight)
+                for path in ("/api/spend", "/mcp"):
+                    r = await api.post(path, content=b'{"cap_usd": 999}',
+                                       headers={"Origin": origin, "Content-Type": "text/plain"})
+                    assert r.status_code == 403, (origin, path, r.status_code)
+            assert jobs.daily_cap() == cap, "a refused request changed the cap"
+            for origin in ("tauri://localhost", "http://localhost:1420", None):
+                r = await api.post("/api/spend", json={"cap_usd": 7}, headers={"Origin": origin} if origin else {})
+                assert r.status_code == 200 and r.json()["cap_usd"] == 7, (origin, r.status_code, r.text)
+
     try:
         asyncio.run(run())
     finally:
