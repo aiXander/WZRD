@@ -1514,6 +1514,11 @@ a control surface exists (`--ws-addr` — the Tauri host always sets it);
     is a red verdict ("one frame took over 250 ms") and nothing new goes to the
     GPU until it passes a marker submit. The wall still freezes while the GPU
     runs the runaway frame itself (no preemption); recovery is §5.11's job.
+  - **It fails closed:** an item that ends with no measured frame (its pipeline
+    left the cache, or every timing readback was lost) is red, named in
+    `SessionResult::unmeasured`, and the apply is refused with "the probe could
+    not measure …", never cleared as a free green (pinned by
+    `an_unmeasured_probe_item_is_refused_not_green`).
   - The verdict thumbnail is a non-blocking readback finished on a later step.
 
   Probe uniforms are **pessimistic**: `audio.*` pinned to 1.0, continuous dials

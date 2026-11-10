@@ -601,11 +601,18 @@ impl Core {
             return;
         }
         if result.worst_band == Band::Red {
-            let msg = format!(
-                "too heavy to load: predicted {:.1} ms per frame alone, over the {:.1} ms limit",
-                result.worst_predicted_ms,
-                self.probe_thresholds.limit_ms()
-            );
+            let msg = if result.unmeasured.is_empty() {
+                format!(
+                    "too heavy to load: predicted {:.1} ms per frame alone, over the {:.1} ms limit",
+                    result.worst_predicted_ms,
+                    self.probe_thresholds.limit_ms()
+                )
+            } else {
+                format!(
+                    "not loaded: the probe could not measure {} (no frame came back), so it can't vouch for it; send it again",
+                    result.unmeasured.join(", ")
+                )
+            };
             self.refuse_design_apply(&pending.target_label, pending.actor, pending.started, msg, Some(report), pending.reply);
             // Drop the refused pipelines (nothing references them).
             self.gc_pipelines();
@@ -731,7 +738,11 @@ impl Core {
         self.note_prepare_costs(&result);
         if result.worst_band == Band::Red {
             // Stays uncleared: a click re-measures and refuses with the reason.
-            log::warn!("effect prepared but too heavy ({:.1} ms predicted)", result.worst_predicted_ms);
+            if result.unmeasured.is_empty() {
+                log::warn!("effect prepared but too heavy ({:.1} ms predicted)", result.worst_predicted_ms);
+            } else {
+                log::warn!("effect prepared but the probe could not measure {}", result.unmeasured.join(", "));
+            }
             self.gc_pipelines();
             return;
         }

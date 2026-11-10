@@ -373,6 +373,10 @@ pub struct SessionResult {
     pub worst_band: Band,
     /// Highest predicted p95 across pipelines (the headline number).
     pub worst_predicted_ms: f32,
+    /// Labels of the items no frame was measured for (their pipeline left the
+    /// cache, or every timing readback was lost). Each is red: the probe fails
+    /// closed, it never clears a shader it didn't see run.
+    pub unmeasured: Vec<String>,
 }
 
 // ---------- session ----------
@@ -412,6 +416,8 @@ struct ProbeItem {
     heavy: bool,
     /// A frame or tile outlived [`WAIT_TIMEOUT`]: red, nothing more is sent.
     timed_out: bool,
+    /// Its frames ended with no measured sample past warmup: red, reported by name.
+    unmeasured: bool,
     bind_group: wgpu::BindGroup,
     /// shader-memory K7: an effect with `update` is priced with it. Its update runs
     /// over the whole probe canvas (the pessimistic box) into this pair, once per
@@ -679,6 +685,7 @@ impl ProbeSession {
             samples: Vec::with_capacity(PROBE_FRAMES as usize),
             heavy: false,
             timed_out: false,
+            unmeasured: false,
             bind_group,
             memory,
             slots,
@@ -762,9 +769,12 @@ impl ProbeSession {
                     // shader's cost; the wall clock keeps the p95 its bands were
                     // tuned on.
                     let q = if self.stamps.is_some() { 0.5 } else { 0.95 };
-                    item.p95_ms = Some(quantile(&item.samples[warmup..], q));
+                    let measured = quantile(&item.samples[warmup..], q);
+                    item.unmeasured = measured.is_none();
+                    // 0 only ends the measuring state; `finalize` reads `unmeasured`.
+                    item.p95_ms = Some(measured.unwrap_or(0.0));
                 }
-                if item.calibration {
+                if item.calibration && !item.unmeasured {
                     self.floor_ms = item.p95_ms.unwrap_or(self.floor_ms);
                 }
                 continue;
@@ -790,8 +800,8 @@ impl ProbeSession {
         let Some(stamps) = self.stamps.as_mut() else { return };
         let item = &mut self.items[self.current];
         let Some(pipeline) = gpu.pipeline_cache.get(&item.cache_key) else {
-            // Should be unreachable (the caller compiled before probing);
-            // treat as a zero-cost item rather than wedging the session.
+            // Should be unreachable (the caller compiled before probing); end the
+            // item with no samples rather than wedging the session: it reads unmeasured.
             log::warn!("probe: pipeline {} vanished from cache — skipping", item.cache_key);
             item.frames_done = item.frames_total;
             return;
@@ -1028,17 +1038,24 @@ impl ProbeSession {
         let measured_overhead_ms = self
             .items
             .iter()
-            .find(|i| i.calibration)
+            .find(|i| i.calibration && !i.unmeasured)
             .and_then(|i| i.p95_ms);
         let overhead = measured_overhead_ms.or(stored_overhead_ms).unwrap_or(0.0);
 
         let mut verdicts = Vec::new();
         let mut worst_band = Band::Green;
         let mut worst_predicted = 0.0f32;
+        let mut unmeasured = Vec::new();
         for item in self.items.into_iter().filter(|i| !i.calibration) {
             let measured = item.p95_ms.unwrap_or(0.0);
             let predicted = predict(overhead, measured, item.draws, self.ratio);
-            let band = thresholds.band(predicted);
+            let band = if item.unmeasured {
+                log::warn!("probe [{}]: no frame could be measured — refusing it", item.label);
+                unmeasured.push(item.label.clone());
+                Band::Red
+            } else {
+                thresholds.band(predicted)
+            };
             worst_band = worst_band.max(band);
             worst_predicted = worst_predicted.max(predicted);
             log::info!(
@@ -1075,6 +1092,7 @@ impl ProbeSession {
             verdicts,
             worst_band,
             worst_predicted_ms: worst_predicted,
+            unmeasured,
         }
     }
 }
@@ -1463,15 +1481,15 @@ fn encode_frame(
     }
 }
 
-/// The `q` quantile (0..1) of `samples`, nearest-rank; 0 for none.
-fn quantile(samples: &[f32], q: f32) -> f32 {
+/// The `q` quantile (0..1) of `samples`, nearest-rank; `None` for none.
+fn quantile(samples: &[f32], q: f32) -> Option<f32> {
     if samples.is_empty() {
-        return 0.0;
+        return None;
     }
     let mut v = samples.to_vec();
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let idx = ((v.len() as f32) * q).clamp(0.0, (v.len() - 1) as f32) as usize;
-    v[idx]
+    Some(v[idx])
 }
 
 // ---------- readback ----------
@@ -1688,8 +1706,8 @@ mod tests {
     #[test]
     fn p95_of_samples() {
         let v: Vec<f32> = (1..=100).map(|i| i as f32).collect();
-        assert_eq!(quantile(&v, 0.95), 96.0);
-        assert_eq!(quantile(&v, 0.5), 51.0);
-        assert_eq!(quantile(&[], 0.95), 0.0);
+        assert_eq!(quantile(&v, 0.95), Some(96.0));
+        assert_eq!(quantile(&v, 0.5), Some(51.0));
+        assert_eq!(quantile(&[], 0.95), None);
     }
 }

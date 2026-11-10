@@ -2853,6 +2853,39 @@ fn the_probe_runs_a_tick() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The probe fails closed: an item it could not measure (here its pipeline left
+/// the cache mid-session) comes out red and named as unmeasured, never as a
+/// free green verdict that would clear an untested shader.
+#[test]
+fn an_unmeasured_probe_item_is_refused_not_green() {
+    let (dir, pack) = merge_fixture("probe-unmeasured");
+    let Ok(mut gpu) = pollster::block_on(GpuContext::new_offscreen(128, 128, None, &pack, false, false)) else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let registry = EffectRegistry::new(None);
+    let scene = memory_scene(serde_json::json!([{ "id": "p", "select": { "region": "br" }, "effect": inline_fx("return vec4<f32>(mask);", false) }]));
+    let plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
+    let key = plan.layer_passes[0].pipeline_key.clone();
+    let identity = plan.layer_passes[0].identity;
+    let spec = crate::probe::ProbeItemSpec {
+        key: key.clone(),
+        cache_key: key.clone(),
+        label: "gone".into(),
+        layer_params: LayerParamsGpu::build(0, 0, &identity, &[], &[]),
+        memory: MemoryShape::ONE,
+        thumbnail: false,
+    };
+    let mut session = crate::probe::ProbeSession::new(&gpu, 128, 128, vec![spec], false, 0.1);
+    gpu.pipeline_cache.remove(&key);
+    while !session.step(&gpu, None, std::time::Duration::from_millis(50)) {}
+    let result = session.finalize(Some(0.1), &crate::probe::ProbeThresholds::new());
+    assert_eq!(result.worst_band, crate::probe::Band::Red);
+    assert_eq!(result.verdicts[0].band, "red");
+    assert_eq!(result.unmeasured, vec!["gone".to_string()]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A layer without `tick` keeps no slots and binds the 1×1 dummy (bit-identity of
 /// every library effect against HEAD is the strong form, run with `fx_still`).
 #[test]
