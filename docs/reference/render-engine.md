@@ -1973,7 +1973,7 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
     then opens a dummy blit encoder + fill per sample
     (`wgpu-hal-22/src/metal/command.rs::enter_blit`). Live uploads therefore
     sit outside `total`; design uploads land in `composite.design`.
-  - **Never blocks.** Frame N's queries (probe, main, preview submits) are
+  - **Never blocks.** Frame N's queries (main and preview submits; the probe reads back its own) are
     resolved by frame N+1's main encoder, `map_async`ed after that submit,
     and read once the callback fired — `queue.submit`'s own maintain fires it,
     no extra `poll`. 4 slots; a sampled frame with every slot in flight is
