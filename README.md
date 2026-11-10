@@ -17,7 +17,7 @@ Three parts:
 ```bash
 uv sync --extra islands --extra mcp --extra engine   # everything
 # minimal alternatives: uv sync                (base toolkit)
-#                       uv sync --extra islands (color-region extraction)
+#                       (the `islands` extra installs scikit-learn, which nothing imports now; the app's hub spawn still names it)
 # plain pip fallback:   pip install -e ".[islands,mcp,engine]"
 
 uv run python test.py pack   # builds test_results/layerpack/pack/ — the pack the sample scene points at
@@ -38,7 +38,7 @@ cd render-core && cargo run -- --scene examples/phase3_smoke.scene.json --window
 
 | | GUI shell (`wzrd-app`) | Headless engine (`render-core`) |
 |---|---|---|
-| Gives you | Prepare/Perform/Debug routes, Monaco editor, mask overlays, layer inspector, deck (LIVE⇄DESIGN), telemetry | A single projector window, file-watcher hot-reload |
+| Gives you | Studio / Show / Align / Debug rooms, clip decks (FIRE to the wall, CUE to the draft, TAKE), FX stack, Monaco editor, show setup, telemetry | A single projector window, file-watcher hot-reload |
 | Control surface | always binds `ws://127.0.0.1:9123` | only with `--ws-addr 127.0.0.1:9123` |
 | Engine build | none — `render-core` links in as a library | `cargo run` / `cargo build --release` |
 
@@ -49,7 +49,7 @@ cd render-core && cargo run -- --scene examples/phase3_smoke.scene.json --window
 - `--pack path/to/pack/` — override the scene's `pack` field (otherwise resolved relative to the scene file).
 - `--effects dir/`, `--osc-addr`, `--ws-addr`, `--frame-cap-hz`.
 
-**Shell env vars** (it configures the engine itself, not via those flags): `WZRD_SCENE` (or `--scene`), `WZRD_DISPLAY=<idx>` for borderless-fullscreen on that monitor, `WZRD_AUDIO=0` to skip auto-starting the audio server. The shell always runs the engine **with** OSC enabled. Routes switch with `⌘1` Prepare / `⌘2` Align / `⌘3` Perform / `⌘4` Debug.
+**Shell env vars** (it configures the engine itself, not via those flags): `WZRD_SCENE` (or `--scene`), `WZRD_OUTPUT=window` or `display:<idx>` to turn the output window on at boot (it starts off; `WZRD_DISPLAY=<idx>` is the older spelling of `display:<idx>`), `WZRD_AUDIO=0` to skip auto-starting the audio server. The shell always runs the engine **with** OSC enabled. Rooms switch with `⌘0` Studio / `⌘1` Show / `⌘3` Align / `⌘4` Debug.
 
 Either way, WGSL under `<scene_dir>/effects/<name>/` and inline WGSL in the scene hot-reload the instant you save.
 
@@ -106,10 +106,10 @@ Restart the engine as often as you like in either case — the tools re-dial on 
 
 **Your seat (the Tauri UI):**
 
-- Keep the DeckBar preview toggle on **DESIGN** — that's where the agent's work shows. The projector (LIVE) is untouched.
+- The Show room's **PREVIEW** shows the draft (the design leg) — that's where the agent's work shows. The wall (LIVE) is untouched.
 - Agent edits reverse-sync into the UI automatically (layers, labels, groups) — no reload.
-- An amber **ADOPT AGENT SCENE · rN** button appears in the TopBar. Clicking it is the *only* thing that writes agent work into `scene.json`. Until then the durable copy lives at `<scene_dir>/.wzrd/scene_agent_latest.json`, rewritten on every agent apply.
-- When the design preview looks right, hit **PROMOTE** in the DeckBar. There is no agent promote tool, ever.
+- A **✦ AI edit · ADOPT** button appears in the TopBar. Clicking it is the *only* thing that writes agent work into `scene.json`. Until then the durable copy lives at `<scene_dir>/.wzrd/scene_agent_latest.json`, rewritten on every agent apply.
+- When the draft looks right, hit **TAKE** in the deck panel. There is no agent promote tool, ever.
 
 Notes: tools connect to `ws://127.0.0.1:9123` (`WZRD_ENGINE_WS` overrides). If the engine is down they return one prescriptive `engine unreachable since <time>` line instead of hanging — start it and re-ask. An effect is only probed (verdict + thumbnail) once the scene actually **binds** it. Full contract: [docs/reference/render-engine.md §2.7](docs/reference/render-engine.md).
 
@@ -124,13 +124,13 @@ cd render-core && cargo run --release -- --scene examples/phase3_smoke.scene.jso
 uv run python -m wzrd_mcp
 ```
 
-Deeper reference: [`docs/reference/render-engine.md`](docs/reference/render-engine.md) (contracts, invariants — read before touching the engine), [`render-core/README.md`](render-core/README.md) (effect/driver catalog, WGSL prelude), [`wzrd-app/README.md`](wzrd-app/README.md) (routes, telemetry channels).
+Deeper reference: [`docs/reference/render-engine.md`](docs/reference/render-engine.md) (contracts, invariants — read before touching the engine), [`render-core/README.md`](render-core/README.md) (effect/driver catalog, WGSL prelude), [`wzrd-app/README.md`](wzrd-app/README.md) (rooms, telemetry channels).
 
 ---
 
 # Offline toolkit — CLI modules
 
-Every module runs standalone via `python -m wzrd.<module>`; all parameters have sensible defaults.
+Every module except `utils`, `throw` and `depth_worker` runs standalone via `python -m wzrd.<module> --help`; all parameters have sensible defaults.
 
 ```bash
 # Find the projection area in a photo of the lit surface (color proximity + Otsu + convex hull)
@@ -149,7 +149,7 @@ python -m wzrd.subtract animation.mp4 background.png -o light.mp4 --threshold 10
 # Projector light → what the audience will see on this wall (still or video)
 python -m wzrd.wall_model light.png --lit surface_lit.png --dark surface.png -o wall.jpg
 
-# Segment into color regions via K-means + connected components (needs the `islands` extra)
+# Segment into color regions (greedy clustering in CIELAB) + connected components
 python -m wzrd.islands input.png -o regions/ --max-colors 6 --surface surface.png
 
 # Lit (+ ambient) photo → rectified lit crop, dark surface, aligned ambient
@@ -183,7 +183,7 @@ extract_color_regions(image, output_dir="regions/", max_colors=6)
 ### Tips
 
 - **Threshold:** start low (5–10), raise if background bleeds through; `--ramp` controls how soft that cutoff is.
-- **Gamma < 1.0** brightens extracted creatures (default 0.85) — useful for projection.
+- **Gamma < 1.0** brightens the extracted light (default 0.85) — useful for projection.
 - **`--blur-radius`:** larger = softer mask edges, costs performance in video mode.
 - **Color correction** is on by default (it compensates for the generator shifting the whole frame); `--no-color-correction` if it fights you.
 
@@ -191,22 +191,21 @@ extract_color_regions(image, output_dir="regions/", max_colors=6)
 
 # MCP server
 
-Exposes the toolkit (and, locally, the engine authoring slice) to AI agents. Two transports off the same tool registry: **Streamable HTTP** at `http://localhost:8787/mcp` (Claude Code, Modal, the inspector — a plain browser request returns 406, that's normal) and **stdio** for clients that spawn the server themselves (Claude Desktop).
+Exposes the toolkit (and, locally, the engine authoring slice) to AI agents. Two transports off the same tool registry: **Streamable HTTP** at `http://localhost:8787/mcp` (Claude Code, the inspector — a plain browser request returns 406, that's normal) and **stdio** for clients that spawn the server themselves (Claude Desktop).
 
 ```bash
-uv run python -m wzrd_mcp                # HTTP on 0.0.0.0:8787
+uv run python -m wzrd_mcp                # the hub: HTTP on 127.0.0.1:8787 (no auth; --host to expose it)
 uv run python -m wzrd_mcp --no-debug     # quieter (no per-tool logging)
 uv run python -m wzrd_mcp --port 8000    # custom port
 uv run python -m wzrd_mcp --stdio        # stdio; you rarely run this by hand — the client does
-
-modal deploy wzrd_mcp/modal_app.py       # cloud deployment (HTTP only) — PARKED, see below
 ```
 
-## Everything is local: project folders
+## Everything is local: the media library and show folders
 
-Tool outputs never leave this machine. Each job gets a folder under `projects/`
-(gitignored, override the root with `WZRD_PROJECTS_ROOT`), and every tool
-returns **absolute local paths** — which every tool also accepts as input, so
+Tool outputs never leave this machine. Generators write to the media library
+(`~/WZRD/media`, `WZRD_MEDIA_ROOT`; the Studio target folder, else `inbox/`).
+Shows are folders under `projects/` (gitignored, override the root with
+`WZRD_PROJECTS_ROOT`). Every tool returns **absolute local paths** — which every tool also accepts as input, so
 steps chain path-to-path:
 
 ```
@@ -215,7 +214,7 @@ projects/<name>/
   effects/            project-local WGSL   ← render-core looks here by default
   packs/<pack>/       packs (pack.json + masks/ + references/)
   surfaces/           prepared surfaces + alignment aid videos
-  generated/          model outputs (FAL, …)
+  generated/          stills from subtract_background / simulate_projection (and dest="project")
   video/              background-subtracted video
   regions/            extract_color_regions runs
   captures/           camera snapshots
@@ -227,16 +226,14 @@ with neither, project tools refuse). A project folder *is* a scene
 directory, so `build_pack` output is loadable by the engine as-is:
 `cargo run -- --scene projects/my_gig/scene.json`.
 
-Remote model calls (FAL) download their results into the project. Local paths
-handed to a FAL tool are uploaded to *FAL's own* CDN just in time, since its
-workers can't read your disk — the only outbound copy left, and an ephemeral
-one. `wzrd_mcp/file_io.py`'s S3 upload path is kept but **dormant**: no tool
-calls it, `boto3` moved to the optional `s3` extra, and it's there for the day
-it gets pointed at a self-owned bucket.
+Remote model calls download their results into the media library. Local paths
+handed to a FAL or Pika tool are uploaded to *that vendor's own* storage just in
+time, since its workers can't read your disk — the only outbound copy, and an
+ephemeral one.
 
 - **Per-tool toggles** live in `wzrd_mcp/tools_config.json` (enabled flag + timeout).
 - **Skills (progressive disclosure):** the server's always-on instructions stay short; workflows (venue run sheet, projection story, region animation, live engine) and prompt craft (Nano Banana, image→video, TextureFlow) load on demand — the agent calls `load_skill`, Claude Code also lists them as `skill://` resources and `/mcp__wzrd__<workflow>` prompts. Source: `wzrd_mcp/skills/`; design: `docs/reference/mcp-server.md`.
-- **Engine tools** (`get_scene_context`, `upsert_layer`, `upsert_effect`, `set_groups`/`set_labels`, …) need the `engine` extra → `websockets`. They only register when `websockets` is installed (toggles in `tools_config.json`), so the Modal image structurally can't carry them. Usage: [§3 above](#3-ai-scene-authoring-claude-desktop-or-claude-code--running-engine).
+- **Engine tools** (`get_scene_context`, `upsert_layer`, `upsert_effect`, `set_groups`/`set_labels`, …) always register: `websockets` comes with the `mcp` extra (toggles in `tools_config.json`). Usage: [§3 above](#3-ai-scene-authoring-claude-desktop-or-claude-code--running-engine).
 - **Claude Code:** the repo's `.mcp.json` registers it — sessions started here connect when the hub is up (start `wzrd` first, else `/mcp` → reconnect).
 - **Register in Claude Desktop:** stdio, no running server needed — [see below](#connecting-claude-desktop).
 - **Browse/test tools interactively:** `npx @modelcontextprotocol/inspector` → open http://localhost:5173, transport **Streamable HTTP**, URL `http://localhost:8787/mcp`, Connect.
@@ -250,7 +247,7 @@ Desktop talks to **local** servers over **stdio**: it spawns the process itself,
 ```bash
 cd /path/to/WZRD
 uv sync --extra mcp --extra engine --extra islands
-# mcp = required · engine = the live-authoring tools (drop for offline-only) · islands = extract_color_regions
+# mcp = required · engine = pins websockets for the live-authoring tools · islands = scikit-learn, unused now but named by the app's hub spawn
 ```
 
 ### 2. Smoke-test the stdio transport
@@ -313,7 +310,7 @@ Reasonable instinct — but for the thing you actually restart, it changes nothi
 
 So stdio is the same number of steps minus the moving parts, and you never manage the process: each Desktop launch spawns your current code. To pick up edits to tool code, try toggling `wzrd` off/on under Settings → Connectors first — ⌘Q and reopen is the guaranteed one.
 
-Keep the HTTP server for what it's genuinely better at: **Claude Code** (`claude mcp add`), the MCP **inspector**, and the **Modal** deployment. Both transports serve the identical registry, and running both at once is fine — they're separate processes with separate engine connections.
+Keep the HTTP server for what it's genuinely better at: **Claude Code** (`claude mcp add`) and the MCP **inspector**. Both transports serve the identical registry, and running both at once is fine — they're separate processes with separate engine connections.
 
 ### Troubleshooting
 
@@ -325,6 +322,6 @@ Keep the HTTP server for what it's genuinely better at: **Claude Code** (`claude
 | Wrong deps / import errors | The `--directory` arg is what makes `uv` resolve the repo's venv and load `.env`. Don't drop it. |
 | Need the actual error | `tail -n 30 -f ~/Library/Logs/Claude/mcp*.log` — `mcp-server-wzrd.log` is this server's stderr. Or reproduce outside Desktop by running the config's `command` + `args` verbatim in a terminal. |
 
-> **Don't use Settings → Connectors → Add custom connector for this.** That dialog is for *remote* servers and rejects anything not `https` ("URL must start with 'https'"), so a local `http://localhost:8787/mcp` can't go there — it's the right place for a deployed Modal URL instead. If you ever must point Desktop at an HTTP endpoint, use `npx -y mcp-remote <url> --transport http-only` as the `command`.
+> **Don't use Settings → Connectors → Add custom connector for this.** That dialog is for *remote* servers and rejects anything not `https` ("URL must start with 'https'"), so a local `http://localhost:8787/mcp` can't go there. If you ever must point Desktop at an HTTP endpoint, use `npx -y mcp-remote <url> --transport http-only` as the `command`.
 
-Environment (`.env` is loaded automatically): `GEMINI_API_KEY` for `nano_banana` (Google direct; `VERTEX_API_KEY` is the fallback), `FAL_KEY` for the kling tools, `WZRD_PROJECT` / `WZRD_PROJECTS_ROOT` to preselect where output lands, `WZRD_API_KEY` (bearer auth — only meaningful for a remote deployment). The `AWS_*` / `CLOUDFRONT_URL` vars are read by nothing on the local path any more; they only wake the dormant S3 code in `file_io.py`. See `.env.example`.
+Environment (`.env` is loaded automatically): `GEMINI_API_KEY` for `nano_banana` (Google direct; `VERTEX_API_KEY` is the fallback), `PIKA_API_KEY` for `pika_h3_image_to_video`, `FAL_KEY` for the kling tools, `WZRD_PROJECT` for the show agents work on headless, `WZRD_PROJECTS_ROOT` / `WZRD_MEDIA_ROOT` to move the show folders and the media library. See `.env.example`.
