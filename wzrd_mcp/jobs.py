@@ -32,6 +32,7 @@ from typing import Any, Awaitable, Callable, Optional
 from fastmcp.exceptions import ToolError
 
 from . import identity, library
+from .tf_spec import OUTPUT_SIZE
 
 DEFAULT_DAILY_CAP_USD = 20.0
 WARN_AT = 0.8
@@ -44,7 +45,7 @@ current_by: ContextVar[str] = ContextVar("wzrd_job_by", default="agent")
 
 #: Size args per tool: jobs with the same values share an ETA.
 SIZE_ARGS = {
-    "texture_flow": ("width", "height", "n_seconds", "use_upscale", "upscale_esrgan", "n_steps", "recipe"),
+    "texture_flow": (*OUTPUT_SIZE, "n_seconds", "use_upscale", "upscale_esrgan", "n_steps", "recipe"),
     "nano_banana": ("resolution", "num_images", "thinking_level"),
     "kling_v25_image_to_video": ("duration",),
     "kling_v3_image_to_video": ("duration", "generate_audio"),

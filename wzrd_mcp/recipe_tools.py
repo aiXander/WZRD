@@ -13,8 +13,11 @@ overrides the root; the default is what a Finder-launched app sees):
 
 `args` are the look — TextureFlow arguments minus everything that belongs to
 the target rather than the style: media (`images` lives beside it,
-`control_input` / `diffusion_mask` come from the region), `width`/`height`
-(the region's aspect) and `seed` (kept in `source` for reproduction).
+`control_input` / `diffusion_mask` come from the region) and `seed` (kept in
+`source` for reproduction). The output size stays in `args`: a recipe renders
+at the size it was saved with unless the call passes its own. Recipes saved
+under the pre-v2 spec kept their size only in `source.size` (as `width`/
+`height`); `apply_recipe` reads it from there.
 `prompt` is the image prompt the style images were made with, when known,
 so an agent can make more in the same vein.
 
@@ -42,6 +45,7 @@ from . import library, project
 from ._log import log_progress
 from .provenance import THUMB_SUFFIX, legacy_sidecar
 from .server import tool
+from .tf_spec import LEGACY_SIZE, OUTPUT_SIZE
 
 RECIPE_FILE = "recipe.json"
 RECIPE_SCHEMA = 1
@@ -49,9 +53,9 @@ PREVIEW = "preview.jpg"
 STYLE_MAX_SIDE = 768  # IP-Adapter's CLIP sees 224 px; 768 keeps detail for a human eye
 PREVIEW_WIDTH = 640
 
-#: Not part of a look: media, the target's frame, the dice, and WZRD-local args
-#: ("hap" = `playable` in calls made before its rename).
-_TARGET_ARGS = {"images", "control_input", "diffusion_mask", "width", "height", "seed",
+#: Not part of a look: media, the dice, WZRD-local args ("hap" = `playable` in calls made before its
+#: rename), and the pre-v2 size names (an old record's size goes to `source.size` instead).
+_TARGET_ARGS = {"images", "control_input", "diffusion_mask", *LEGACY_SIZE, "seed",
                 "region", "allow_over_cap", "playable", "hap", "recipe", "model"}
 
 
@@ -98,7 +102,9 @@ def apply_recipe(name: str, args: dict, warnings: Optional[list[str]] = None) ->
         log_progress("texture_flow", msg)
         if warnings is not None:
             warnings.append(msg)
-    merged = {**{k: v for k, v in saved.items() if k not in dropped}, **args}
+    saved = {k: v for k, v in saved.items() if k not in dropped}
+    _legacy_size(name, recipe, saved, warnings)
+    merged = {**saved, **args}
     merged.setdefault("images", recipe["images"])
     if not merged.get("images"):
         raise ToolError(f"recipe {name!r} has no style images — pass images=")
@@ -109,6 +115,28 @@ def apply_recipe(name: str, args: dict, warnings: Optional[list[str]] = None) ->
             f"pass control_input (the region's region_surface_image, or the dark surface)"
         )
     return merged
+
+
+def _legacy_size(name: str, recipe: dict, saved: dict, warnings: Optional[list[str]]) -> None:
+    """A recipe saved without the output size in its args (pre-v2 spec, `width`/`height`) renders at
+    the size its `source` recorded, when the spec allows it: filled into *saved* as defaults."""
+    from . import tf_spec
+
+    size = (recipe.get("source") or {}).get("size")
+    if any(k in saved for k in OUTPUT_SIZE) or not (
+            isinstance(size, list) and len(size) == 2 and all(isinstance(v, int) for v in size)):
+        return
+    params = tf_spec.current().params
+    if not all(k in params for k in OUTPUT_SIZE):
+        return
+    fits = all(params[k].get("minimum", v) <= v <= params[k].get("maximum", v) for k, v in zip(OUTPUT_SIZE, size))
+    if fits:
+        saved.update(zip(OUTPUT_SIZE, size))
+    else:
+        msg = f"recipe {name!r}: its saved size {size[0]}x{size[1]} is outside the spec's range — pass {OUTPUT_SIZE[0]}/{OUTPUT_SIZE[1]}"
+        log_progress("texture_flow", msg)
+        if warnings is not None:
+            warnings.append(msg)
 
 
 def _all_recipes() -> list[dict]:
@@ -259,7 +287,7 @@ def _save(name: str, clip: Path, when_to_use: str, notes: Optional[str], prompt:
                 "clip": str(video),
                 "project": meta.get("project") or video.parent.parent.name,
                 "seed": args.get("seed"),
-                "size": [args.get("width"), args.get("height")],
+                "size": [args.get(k, args.get(old)) for k, old in zip(OUTPUT_SIZE, LEGACY_SIZE)],
                 "region": meta.get("region"),
                 "rendered": meta.get("created"),
                 "saved": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -324,7 +352,8 @@ async def save_recipe(
 
     Reads the clip's render record (a HAP .mov shares its mp4's record),
     copies its style images (downscaled) and a preview frame, and keeps the
-    style args — not the size, seed, region or masks, which belong to the
+    style args and the output size (a later render uses that size unless it
+    passes its own) — not the seed, region or masks, which belong to the
     target. Only save on the operator's word; recipes are shared across every
     project.
 

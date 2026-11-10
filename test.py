@@ -2130,14 +2130,32 @@ def test_textureflow():
                 assert "Range 256-3840, step 2. Default 1920." in tool.inputSchema["properties"]["output_width"]["description"]
                 rdir = tmp / "recipes" / "old-look"
                 rdir.mkdir(parents=True)
+                # A pre-v2 recipe kept its size only in source.size (as width/height): it renders at it.
                 (rdir / "recipe.json").write_text(json.dumps(
-                    {"schema": 1, "name": "old-look", "images": [style], "args": {"n_steps": 4, "cfg_scale": 3}}))
+                    {"schema": 1, "name": "old-look", "images": [style], "args": {"n_steps": 4, "cfg_scale": 3},
+                     "source": {"size": [384, 384]}}))
                 os.environ["WZRD_RECIPES_ROOT"] = str(tmp / "recipes")
                 modal.Cls.from_name = FakeCls
                 res_r = await call(c, "texture_flow", {"recipe": "old-look", **base["draft"]})
                 sent_r = modal_calls[-1][1]
                 assert "cfg_scale" not in sent_r and sent_r["n_steps"] == 4, sent_r
+                assert (sent_r["output_width"], sent_r["output_height"]) == (384, 384), sent_r
                 assert "cfg_scale" in res_r["warnings"][0], res_r.get("warnings")
+                # A recipe saved now renders at the size it was saved with; the caller's size wins.
+                assert set(tf_spec.OUTPUT_SIZE) <= set(snap["parameters"]), "the size args left the spec"
+                sized = await call(c, "texture_flow", {"images": [style], "output_width": 640, "output_height": 360,
+                                                       **base["draft"]})
+                saved = await call(c, "save_recipe", {"name": "sized", "from_clip": sized["output_video"],
+                                                      "when_to_use": "test"})
+                rec_json = json.loads((Path(saved["dir"]) / "recipe.json").read_text())
+                assert rec_json["source"]["size"] == [640, 360], rec_json["source"]
+                await call(c, "texture_flow", {"recipe": "sized", **base["draft"]})
+                assert (modal_calls[-1][1]["output_width"], modal_calls[-1][1]["output_height"]) == (640, 360)
+                await call(c, "texture_flow", {"recipe": "sized", "output_width": 512, **base["draft"]})
+                assert modal_calls[-1][1]["output_width"] == 512, modal_calls[-1][1]
+                # the job's ETA group reads the output size
+                keys = {r["id"]: r["size_key"] for r in library.query("SELECT id, size_key FROM jobs")}
+                assert keys[sized["job"]] != keys[res_m["job"]], (keys[sized["job"]], keys[res_m["job"]])
                 modal.Cls.from_name = no_modal
 
                 # 10. draft → pick → finish against a spec-2.2.0 tool (the arg spec gains draft +

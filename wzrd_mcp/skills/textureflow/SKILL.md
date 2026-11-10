@@ -61,8 +61,9 @@ loose images whenever a recipe fits.
 - `list_recipes()` → name, when to use it, the look in a few words.
   `list_recipes(name=…)` → the full recipe; `view_media` its `preview`.
 - `texture_flow(recipe=<name>, …)` renders with the recipe's images and
-  settings as defaults; every argument you pass wins. Always add what
-  belongs to the target: `output_width`/`output_height` (its size),
+  settings as defaults; every argument you pass wins. A recipe renders at
+  the size it was saved with, so always add what belongs to the target:
+  `output_width`/`output_height` (its size),
   `region`, and `control_input`/`diffusion_mask` where a setup below asks
   for them. Recipes saved from a quick test carry its settings (no upscale, few
   steps) — for finals pass `use_upscale`/`upscale_esrgan`/`n_steps` explicitly.

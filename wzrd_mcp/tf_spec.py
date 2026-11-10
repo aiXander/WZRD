@@ -33,6 +33,10 @@ from ._log import _emit
 
 SNAPSHOT_PATH = Path(__file__).with_name("textureflow_spec.json")
 _TYPES = {"integer": int, "float": float, "boolean": bool, "string": str}
+#: The spec's output size args (recipes, `jobs.SIZE_ARGS`); `test.py textureflow` checks them against
+#: the snapshot. Specs before v2 called the size `width`/`height` (`LEGACY_SIZE`, in old records only).
+OUTPUT_SIZE = ("output_width", "output_height")
+LEGACY_SIZE = ("width", "height")
 
 
 @dataclass(frozen=True)

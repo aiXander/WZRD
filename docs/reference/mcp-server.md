@@ -852,10 +852,15 @@ D16: the default is what a Finder-launched app sees). Code:
 
 - **`recipe.json`**: `{schema: 1, name, when_to_use, notes, prompt, images:
   [file names beside it, or URLs], args: {…}, source: {clip, project, seed,
-  size, region, rendered, saved} | null}`. `args` is the *look* only:
-  `_TARGET_ARGS` strips media (`images` sits beside it; `control_input` /
-  `diffusion_mask` belong to the region), `width`/`height`, `seed` (kept in
-  `source`), and WZRD-local args. `prompt` = the image prompt the style
+  size, region, rendered, saved} | null}`. `args` is the look plus the output
+  size (the owner's call: a recipe renders at the size it was saved with unless
+  the caller passes one): `_TARGET_ARGS` strips media (`images` sits beside it;
+  `control_input` / `diffusion_mask` belong to the region), `seed` (kept in
+  `source`) and WZRD-local args. Recipes saved under the pre-v2 spec hold their
+  size only in `source.size` (as `width`/`height`); `apply_recipe` fills it in as
+  the default. The size names live once in `tf_spec.OUTPUT_SIZE` (recipes and
+  the ETA's `jobs.SIZE_ARGS` read them; `test.py textureflow` checks them
+  against the spec snapshot). `prompt` = the image prompt the style
   images were made with, lifted from their own sidecars when known.
 - **`save_recipe(name, from_clip, when_to_use, …)`** walks the clip's
   render record (the library database, else a legacy sidecar chain;
