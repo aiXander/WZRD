@@ -1496,6 +1496,7 @@ def test_mcp():
     _env_order()
     _deck_row_vectors()
     _app_rules()
+    _app_scene_commit()
     _memory_film()
     _view_media()
 
@@ -2653,6 +2654,21 @@ def _app_rules():
     node = shutil.which("node")
     assert node, "node is needed for the app's rule checks"
     r = subprocess.run([node, "scripts/check_rules.ts"], cwd=app, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr or r.stdout
+
+
+def _app_scene_commit():
+    """A wall edit the engine refuses leaves the draft and the wall as they were, so TAKE isn't armed
+    with it: the app's real commit path (state/sceneCommit.ts) against a faked engine, in
+    wzrd-app/scripts/check_scene_commit.ts, run by node (`pnpm check:scene-commit`)."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    app = Path(__file__).parent / "wzrd-app"
+    node = shutil.which("node")
+    assert node, "node is needed for the app's scene-commit check"
+    r = subprocess.run([node, "scripts/check_scene_commit.ts"], cwd=app, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr or r.stdout
 
 

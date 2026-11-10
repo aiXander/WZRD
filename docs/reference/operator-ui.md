@@ -34,7 +34,10 @@
    engine `live.load` (one in flight, latest wins) **and** on the draft, so a later
    TAKE can't undo it. `live.load` never compiles: a shader the cache hasn't
    cleared comes back `needs_probe`, the draft's probe clears it, the wall retries.
-   Exceptions, each a guard against blacking out the crowd by accident: a **layer built
+   A wall edit the engine refuses ("Not on the wall" toast) leaves both legs as they
+   were: the wall is re-read and the draft drops its copy (with any wall edit queued
+   behind it, built on it), so TAKE isn't armed with what the wall refused; a draft
+   edited meanwhile is kept (`check_scene_commit.ts`). Exceptions, each a guard against blacking out the crowd by accident: a **layer built
    with an effect is a cue** (`createLayer` with an effect aims the cue, as do a generator picked
    for a dark target and a ✦ pick; a "+ New layer" lands on the wall dark, harmless until a clip fires on its row); the ⌫ key deletes a layer only on a cue
    (`deleteLayerOnHands`; the side panel's ⋮ Delete works on the wall). Two edits

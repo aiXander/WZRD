@@ -22,6 +22,8 @@
 //     TAKE doesn't undo it.
 //     A shader the engine hasn't tested yet is refused on the wall
 //     (`needs_probe`): the draft's probe clears it, then the wall retries.
+//     A refusal that stands (the retry's too) takes the edit back off the draft
+//     (`wallFailed`), so TAKE isn't armed with what the wall refused.
 //     `commitDraftMutation` is the draft-only form, for edits whose wall half
 //     went another way (`live.setParam`, `transport.set`).
 //   - **A drag writes at most once per frame** (`commitSceneMutationPerFrame`):
@@ -195,6 +197,7 @@ export function dropPendingCommits() {
   dropPendingTimers();
   pending = null;
   wallQueued = null;
+  wallBase = null;
 }
 
 function dropPendingTimers() {
@@ -300,6 +303,7 @@ export function commitDraftMutation(mutator: (scene: any) => any) {
 function commitToWall(mutator: (scene: any) => any, now: boolean) {
   flushFrameQueue();
   const st = useStore.getState();
+  const before = st.sceneJson;
   const draft = mutatedScene(mutator);
   const wall = mutatedScene(mutator, sceneJsonFor(st, 'live'));
   if (draft != null) {
@@ -309,12 +313,18 @@ function commitToWall(mutator: (scene: any) => any, now: boolean) {
     } else commitSceneText(draft);
   }
   if (wall == null) return;
+  wallBase ??= before;
   st.setLiveSceneJson(wall);
-  wallQueued = wall;
+  wallQueued = { text: wall, draft: useStore.getState().sceneJson };
   if (!wallBusy) wallRun = drainWall();
 }
 
-let wallQueued: string | null = null;
+/** A wall scene on its way, and the draft as the same edit left it. */
+type WallEdit = { text: string; draft: string };
+let wallQueued: WallEdit | null = null;
+/** The draft before the oldest wall edit the engine hasn't taken yet: where a refusal
+ *  brings the draft back, so TAKE isn't left armed with what the wall refused. */
+let wallBase: string | null = null;
 let wallBusy = false;
 /** The running drain, for `settleCommits` to wait on. */
 let wallRun: Promise<void> | null = null;
@@ -326,13 +336,14 @@ let draftApply: Promise<void> | null = null;
 async function drainWall() {
   wallBusy = true;
   while (wallQueued != null) {
-    const text = wallQueued;
+    let edit: WallEdit = wallQueued;
     wallQueued = null;
     try {
-      await liveLoad(text);
+      await liveLoad(edit.text);
+      wallLanded(edit);
     } catch (e) {
       if (!String(e).includes('needs_probe')) {
-        wallFailed(e);
+        wallFailed(e, edit);
         continue;
       }
       // The draft carries the same shader: let its probe clear it, then retry
@@ -340,18 +351,31 @@ async function drainWall() {
       // retry goes out on the next turn of the loop, not dropped.
       try {
         await flushDraft();
-        const retry = wallQueued ?? text;
+        edit = wallQueued ?? edit;
         wallQueued = null;
-        await liveLoad(retry);
+        await liveLoad(edit.text);
+        wallLanded(edit);
       } catch (e2) {
-        wallFailed(e2);
+        wallFailed(e2, edit);
       }
     }
   }
   wallBusy = false;
 }
 
-function wallFailed(e: unknown) {
+function wallLanded(edit: WallEdit) {
+  wallBase = wallQueued ? edit.draft : null;
+}
+
+/** A refused wall edit leaves both legs as they were: the wall is re-read, and the
+ *  draft drops its copy of the edit (with any wall edit queued behind it, which was
+ *  built on it). A draft edited since keeps what it holds. */
+function wallFailed(e: unknown, edit: WallEdit) {
+  const last = wallQueued ?? edit;
+  wallQueued = null;
+  const base = wallBase;
+  wallBase = null;
+  if (base != null && useStore.getState().sceneJson === last.draft && base !== last.draft) commitSceneText(base);
   useStore.getState().toast(`Not on the wall: ${String(e).replace(/^needs_probe: /, '')}`, 'warn');
   void refreshLiveScene();
 }
