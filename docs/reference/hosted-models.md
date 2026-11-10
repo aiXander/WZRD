@@ -178,11 +178,12 @@ with nothing stray, on one clip per wording, so this is a lead rather than a pro
 defaults to the one nearest the start frame (a tall region keyframe stays
 tall) instead of a fixed 16:9.
 
-`fal_tools.py` plumbing: `_fal_subscribe` (submit once, poll that request
-through outages, re-submit only on rate limits and 5xx + keepalive),
+`fal_tools.py` plumbing: `_fal_subscribe` (submit, poll that request through outages + keepalive;
+a rate limit or 5xx retries the whole submit-and-poll, so a 5xx from the poll
+after a successful submit starts a second paid job),
 `_to_fal_url` (uploads local inputs to FAL's CDN just in time — FAL's workers
-can't read this disk), `_run_fal_tool` (downloads results into the project's
-`generated/`).
+can't read this disk), `_run_fal_tool` (downloads results into the media library,
+`library.output_path`).
 
 ## Video: Pika H3 Flex on the Pika API
 
@@ -190,7 +191,7 @@ Plain async REST, no SDK: presigned upload for local keyframes → submit with a
 `Idempotency-Key` → poll `/v1/media/jobs/{id}` → download. The key makes a
 `netwait` re-send after a dropped connection replay the same job instead of
 paying twice; a *failed* job also replays on its key, so `_run_job` re-submits
-retryable failures (`rate_limited`, `provider_unavailable`) with a fresh one.
+retryable failures (`rate_limited`, `provider_unavailable`, `admission_suspended`) with a fresh one.
 Pika has no cancel: a cancelled job just stops being waited on.
 
 **Source of truth is Pika's catalog, not this doc:** `https://dev.pika.art/llms.txt`
@@ -226,4 +227,4 @@ TextureFlow has.
   contender is one entry in `MODELS`. It still calls Nano Banana via FAL
   (imports `_fal_subscribe`/`_to_fal_url`), which is fine for comparisons.
 - **Google probe:** `uv run --no-project --with google-genai --with pillow
-  --with numpy python scripts/google_nb_probe.py` (~18 calls, ~$0.75).
+  --with numpy python scripts/google_nb_probe.py` (13 calls, ~$0.70).

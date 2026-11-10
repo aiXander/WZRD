@@ -2,7 +2,7 @@
 
 During a show, people scan a QR code and send an **idea** from a phone page with no login. A local **Conductor** runs one fresh AI agent, a **Maker**, per idea to compose a **piece**: a set of scene layers plus assets. Pieces take turns on the wall through an engine **feed**, shown by one ordinary scene layer, the **reader**. Three parts talk over HTTP, WebSocket and MCP only: `crowd/web` (Vercel), `crowd/conductor` (this Mac) and the engine (generic feeds, overlay, `--still`, documented in [render-engine.md](render-engine.md) §2.11–§2.13). Off means the Conductor isn't running and no scene has a reader; there is no build flag.
 
-Vocabulary: **gig** (one event, one folder), **turn** (a piece's time on the wall), **wall queue**, **Gate** (coded checks at hand-in), **Console** (the operator's local page). Avoided on purpose: slot, lane, stage, job, which already mean something here. Open work: [crowd-live-gigs.md](../TODO/crowd-live-gigs.md).
+Vocabulary: **gig** (one event, one folder), **turn** (a piece's time on the wall), **wall queue**, **Gate** (coded checks at hand-in), **Console** (the operator's local page). Avoided on purpose in docs and anything the operator reads: slot, lane, stage, job, which already mean something here (a few code names still say lane or job: `conductor.py`'s and `app.py`'s docstrings, `settings.py`, `console.py::jobs`). Open work: [crowd-live-gigs.md](../TODO/crowd-live-gigs.md).
 
 ## Where the code lives
 
@@ -29,7 +29,7 @@ Vocabulary: **gig** (one event, one folder), **turn** (a piece's time on the wal
 
 **`crowd/web/`**: `src/app/g/[slug]` the page; `src/app/api/g/[slug]/*` the audience routes; `src/app/api/conductor/*` bearer-only; `src/lib/` the shared guards and schema. **`crowd/agent/`**: `maker.md`, `hand-phase.md`.
 
-**Env.** Conductor: `CROWD_WEB_URL` (not stored anywhere: export it), `CROWD_CONDUCTOR_TOKEN` (in the untracked `crowd/web/.env.local`; the commands are in `crowd/CLAUDE.md`), `CROWD_ENGINE_URL`, `CROWD_HUB_URL`, `CROWD_DATA_ROOT`, `CROWD_GIGS_DIR`, `CROWD_CLAUDE`, `CROWD_RENDER_CORE`, `CROWD_EFFECTS_DIR`, `CROWD_TOOLS`, `CROWD_LOG`. Without a web URL and token the Conductor runs offline. Web: `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `BLOB_READ_WRITE_TOKEN`, `CROWD_COOKIE_SECRET`, `CROWD_CONDUCTOR_TOKEN`.
+**Env.** Conductor: `CROWD_WEB_URL` (not stored anywhere: export it), `CROWD_CONDUCTOR_TOKEN` (in the untracked `crowd/web/.env.local`; the commands are in `crowd/CLAUDE.md`), `CROWD_ENGINE_URL`, `CROWD_HUB_URL`, `CROWD_DATA_ROOT`, `CROWD_GIGS_DIR`, `CROWD_CLAUDE`, `CROWD_RENDER_CORE`, `CROWD_EFFECTS_DIR`, `CROWD_LOG`. (`CROWD_TOOLS` is not an env var: it is the Maker's tool list in `maker.py`.) Without a web URL and token the Conductor runs offline. Web: `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `BLOB_READ_WRITE_TOKEN`, `CROWD_COOKIE_SECRET`, `CROWD_CONDUCTOR_TOKEN`.
 
 **Provisioned:** Vercel project `wzrd-crowd` (`fra1`, git-connected, root `crowd/web`), Neon project `wzrd-crowd` (Gigabrain org, Frankfurt), public Blob store `wzrd-crowd-media`. Preview URLs are SSO-protected, so phones need the production alias. CLI deploys from `crowd/web` fail: deploy by git push.
 
@@ -94,7 +94,7 @@ The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
 - **Root `.gitignore` ignores `lib/`.** `crowd/web/.gitignore` re-includes `src/lib/`; lose that and the Vercel build fails.
 - **`arm` refuses until regions are labelled,** because preflight checks labels. Unlabelled packs need the explicit override.
 - **Double-tap race, accepted:** two simultaneous posts can both pass the cooldown. The button disables; there's no server guard.
-- **Slug = URL, and the repo is public.** A committed `crowd/gigs/<slug>/` tells anyone reading GitHub how to reach the page. Accepted for a trusted-room show; revisit with the curator work before an open public gig.
+- **Slug = URL, and committed files count as public.** The GitHub repo is private, but a committed `crowd/gigs/<slug>/` tells anyone who can read the repo how to reach the page. Accepted for a trusted-room show; revisit with the curator work before an open public gig.
 - **Check every run's first event.** An invalid `--mcp-config` entry is skipped and the run still exits cleanly, and without `--strict-mcp-config` the account's claude.ai connectors leak in. `--bare` breaks the subscription login. Pinned by `tests/test_maker_stream.py`.
 - **Infrastructure failure keeps the idea's place,** a Maker failure retries once. Submitted is success whatever else the stream says. The real usage-limit stream has never been observed; these signals come from docs, and an unrecognised `is_error` counts as infrastructure.
 - **Use `~/.local/bin/claude`, not c11's wrapper:** the wrapper injects flags inside c11 and can't find the real binary with no PATH. Don't update the CLI on show day. A Finder launch has no PATH at all, hence `CROWD_CLAUDE`.
@@ -117,5 +117,5 @@ The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
 | Claude down or Max limit hit | Ideas wait and keep their place; the wall replays. Resume on the red line tries again now. |
 | Hub's daily cap hit | Renders refused mid-show: raise it before a gig (default $20, global). |
 | TAKE of a look with no reader, or a generator or `surfaceWarp` picked on the reader | The feed stops being read and the turn clock waits. Console shows it; "Add Crowd layer to draft" puts it back. |
-| Operator opens another show | Dispatcher pauses, Console turns red. Feeds resume when the right show returns. |
+| Operator opens another show | Under a named `show:`, no Maker starts (the Console shows why) until that show returns. Under `follow`, any open show is right; only "no show open" blocks. |
 | Bad piece | Skip or KILL, one click. Switch it Off in the library so it never replays. |
