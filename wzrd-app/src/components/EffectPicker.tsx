@@ -35,6 +35,7 @@ import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyEffectRef } from '../ui/agentRef'
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { Btn, RenameField } from '../ui/primitives';
+import type { PickKind } from './PickerPopover';
 
 type Section = { id: string; name: string; effects: string[]; collapsed: boolean; fixed: boolean; accent?: boolean; agent?: boolean };
 type Menu = { x: number; y: number; items: MenuItem[] };
@@ -46,7 +47,7 @@ export function EffectPicker({
 }: {
   current: string | null;
   onPick: (name: string) => void;
-  kind?: 'effects' | 'generators';
+  kind?: PickKind;
 }) {
   const catalog = useStore((s) => s.catalog);
   const doc = useEffectLibrary((s) => s.doc);

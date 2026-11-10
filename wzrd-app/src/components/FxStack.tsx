@@ -41,7 +41,7 @@ import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyFxRef } from '../ui/agentRef';
 import { Fader } from '../ui/Fader';
 import { Popover } from '../ui/Popover';
 import { LayerHeader } from './LayerInspector';
-import { PickerPopover } from './PickerPopover';
+import { PickerPopover, type PickKind } from './PickerPopover';
 import { Dials, ImageRow } from './LayerParams';
 
 const select = (id: string) => useStore.getState().setSelectedLayerId(id);
@@ -567,12 +567,12 @@ export function AddPicker({
 }: {
   label: string;
   title: string;
-  kinds: ('effects' | 'generators')[];
-  hint: Partial<Record<'effects' | 'generators', string>>;
+  kinds: PickKind[];
+  hint: Partial<Record<PickKind, string>>;
   /** The leg picks land on (the picker's frame colour); default the aim's. */
   leg?: LegName;
   /** `again`: swap what the open picker's previous pick of this kind put in. */
-  onPick: (name: string, kind: 'effects' | 'generators', again: boolean) => void;
+  onPick: (name: string, kind: PickKind, again: boolean) => void;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const unseen = useUnseenNew();
