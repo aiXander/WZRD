@@ -840,7 +840,8 @@ function switchLayerEffect(id: string, name: string): string {
     const i = (s.layers ?? []).findIndex((x: Layer) => x.id === id);
     const b: Layer | undefined = s.layers?.[i];
     if (!b) return s;
-    const reads = needsClip(catalog[name]);
+    // `?? []`: a catalog entry without `inputs` reads no clip here (the bare rule throws on one).
+    const reads = needsClip({ inputs: catalog[name]?.inputs ?? [] });
     if (isGeneratorLayer(b.id) && reads && name !== PLAIN_CLIP) {
       const { select, ...stage } = b;
       const taken = new Set<string>(layersAndStages(s.layers).map((x) => x.id));

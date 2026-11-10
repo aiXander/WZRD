@@ -47,6 +47,21 @@ pin('needsClip', (inputs: any) => scene.needsClip(inputs === undefined ? undefin
   [[I('image', '')], false],
   [[I('feed')], false],
 ]);
+// An entry without an `inputs` array: the bare rule throws, so `switchLayerEffect` (actions.ts)
+// wraps it as `needsClip({ inputs: entry?.inputs ?? [] })`, which reads no clip.
+const thrown = (f: () => unknown) => {
+  try {
+    return f();
+  } catch (e) {
+    return (e as Error).name;
+  }
+};
+pin('needsClip(entry)', (entry: any) => thrown(() => scene.needsClip(entry)), [[{}, 'TypeError']]);
+pin('switchLayerEffect reads', (entry: any) => scene.needsClip({ inputs: entry?.inputs ?? [] }), [
+  [{}, false],
+  [undefined, false],
+  [{ inputs: [I('image')] }, true],
+]);
 
 // Targets: a region id, `group:<id>` (a merged group) or `_canvas`.
 pin('targetOfSelect', scene.targetOfSelect, [
