@@ -311,7 +311,7 @@ not "fix" it to alpha blending.
 (§2.8 — its own commit path, deliberately not `sceneCommit`) +
 `state/warpMath.ts`). **The UI's structure, rules and traps are mapped in
 [operator-ui.md](operator-ui.md)** (rooms, deck/masters/structure rules,
-layer mixer, modulation, looks, auto-pilot, browser bridge). §2.7 reverse-sync:
+layer mixer, modulation, auto-pilot, browser bridge). §2.7 reverse-sync:
 `App.tsx` handles the `changes` channel (non-`ui` actor → re-pull the
 affected facet into the store only), and the TopBar's **ADOPT AGENT SCENE**
 button (`sceneCommit.adoptAgentScene`) is the one path that persists
