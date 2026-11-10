@@ -9,7 +9,7 @@ export const gigs = pgTable("gigs", {
   public: jsonb("public").$type<GigPublic>().notNull(),
   regions: jsonb("regions").$type<Region[]>().notNull().default([]),
   mapUrl: text("map_url"),
-  state: text("state").notNull().default("before"),
+  state: text("state").notNull().default("before"), // twin: GIG_START in crowd/conductor/crowd_conductor/actions.py
   snapshot: jsonb("snapshot").$type<Snapshot>(),
   snapshotAt: timestamp("snapshot_at", { withTimezone: true }),
   banned: jsonb("banned").$type<string[]>().notNull().default([]),

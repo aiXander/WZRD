@@ -173,6 +173,14 @@ async def test_gig_state_and_bans_are_sent_only_when_changed(rig):
     assert "gig_state" not in bodies[-1] and "banned" not in bodies[-1]
 
 
+async def test_a_new_gig_starts_before_until_the_operator_opens_it(rig):
+    # The web creates a gig as `before` (crowd/web/src/db/schema.ts); the Console must not say "open" meanwhile,
+    # offline or before the first sync.
+    assert rig.c.gig_state() == "before"
+    await rig.c.sync.once()
+    assert rig.c.gig_state() == "before" and rig.cloud.gig["state"] == "before"
+
+
 async def test_the_clouds_gig_state_is_adopted_unless_ours_is_on_its_way(rig):
     rig.cloud.gig["state"] = "paused"
     await rig.c.sync.once()

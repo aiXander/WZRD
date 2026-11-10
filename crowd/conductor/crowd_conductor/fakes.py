@@ -22,6 +22,7 @@ from starlette.routing import Route
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
+from .actions import GIG_START
 from .store import WITHDRAWABLE
 
 
@@ -257,7 +258,7 @@ class FakeCloud(HttpFake):
         self.ideas: dict[str, dict] = {}
         self.states: dict[str, dict] = {}
         self.withdrawn: set[str] = set()
-        self.gig: dict[str, Any] = {"state": "open"}
+        self.gig: dict[str, Any] = {"state": GIG_START}
         self.banned: list[str] = []
         self.snapshot: dict | None = None
         self.offline = False

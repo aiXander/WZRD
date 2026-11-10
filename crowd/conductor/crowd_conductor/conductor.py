@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import quote
 
 from . import archive, loops, wall
-from .actions import Actions, scene_has_reader
+from .actions import GIG_START, Actions, scene_has_reader
 from .clock import Clock, Events, log
 from .dispatcher import Dispatcher, Maker
 from .engine import EngineClient, EngineDown, EngineError
@@ -196,7 +196,7 @@ class Conductor:
 
     # -- gig state --------------------------------------------------------------------------------------------------
     def gig_state(self) -> str:
-        return self.store.get("gig_state", "open")
+        return self.store.get("gig_state", GIG_START)
 
     async def adopt_gig_state(self, state: str) -> None:
         if state == self.gig_state():

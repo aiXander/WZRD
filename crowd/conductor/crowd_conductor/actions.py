@@ -14,7 +14,10 @@ from .engine import FEED, EngineDown, EngineError
 if TYPE_CHECKING:
     from .conductor import Conductor
 
-GIG_STATES = ("before", "open", "paused", "closed")
+GIG_STATES = ("before", "open", "paused", "closed")  # twin: GIG_STATES in crowd/web/src/lib/contract.ts
+# A gig's state until the operator opens it: phones can look but not send. Twin: the `state` column's default in
+# crowd/web/src/db/schema.ts, which sets it for a gig the web creates.
+GIG_START = "before"
 READER_ID = "feed_crowd"
 _BEFORE_WALL = ("waiting", "making", "ready")
 _MADE = ("ready", "on_wall", "played")  # what the Console's piece library lists
