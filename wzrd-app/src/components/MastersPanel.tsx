@@ -4,7 +4,8 @@
 // top of the Show room's side column, folding to a title bar.
 // Blackout / flash / freeze have no buttons, only their keys (B, hold F, Z).
 
-import { BRIGHTNESS_MAX, setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';
+import { setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';
+import { BRIGHTNESS_MAX } from '../state/brightness';
 import { useStore, type Masters } from '../state/store';
 import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
 import { MasterFader } from '../ui/MasterFader';

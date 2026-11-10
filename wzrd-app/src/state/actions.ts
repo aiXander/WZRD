@@ -42,6 +42,7 @@ import {
   type ProjectInfo,
 } from '../api/ipc';
 import { askConfirm } from '../ui/ConfirmDialog';
+import { brightnessKey, NO_BRIGHTNESS_KEYS, toggledOff, type BrightnessKey, type BrightnessKeys } from './brightness';
 import { addGenerator, dormantClips, followLayer, forgetDormantRow, layerName, markSeen, renameGroupRows, retireGroupRows, rowLayer, rowRef, setLayerLabel } from './decks';
 import { effectLabel } from './effectLibrary';
 import { newestEntryId, recordPin, recordSceneChange, resetHistory, setPinWriter, undo } from './history';
@@ -129,8 +130,8 @@ export function resetActionState() {
     window.clearTimeout(trailing[k].timer);
     delete trailing[k];
   }
-  beforeOff = {};
-  preFlash = null;
+  brightnessKeys = NO_BRIGHTNESS_KEYS;
+  speedOff = null;
   // Clip transport writes and edge fades queued for the previous show's layers / regions.
   for (const queue of clipQueues.values()) queue.length = 0;
   fadeQueued = null;
@@ -513,39 +514,26 @@ export const setClipFadeMode = (mode: number) => setEngineMaster('clipFadeMode',
 /** Wall correction, 0..1: full brightness (0) traded for the wall's true colours (1). */
 export const setWallCorrection = (strength: number) => setEngineMaster('wallCorrection', strength);
 
-/** BLACKOUT (brightness) and FREEZE (speed: stop time): a master to 0, remembering
- *  where it was; press again to bring it back. */
-let beforeOff: Partial<Record<'brightness' | 'speed', number>> = {};
-function toggleOff(name: 'brightness' | 'speed') {
+/** BLACKOUT (brightness, B) and FLASH (held F) share one memory (`brightness.ts`, where
+ *  their overlap is ruled); FREEZE (speed: stop time) toggles the same way on its own. */
+let brightnessKeys: BrightnessKeys = NO_BRIGHTNESS_KEYS;
+let speedOff: number | null = null;
+function pressBrightness(key: BrightnessKey) {
   const m = useStore.getState().masters?.live;
   if (!m) return;
-  if (m[name] > 0.001) {
-    beforeOff[name] = m[name];
-    setMaster(name, 0);
-  } else {
-    setMaster(name, beforeOff[name] ?? 1);
-    delete beforeOff[name];
-  }
+  const next = brightnessKey(brightnessKeys, m.brightness, key);
+  brightnessKeys = next.keys;
+  if (next.set != null) setMaster('brightness', next.set);
 }
-export const toggleBlackout = () => toggleOff('brightness');
-export const toggleFreeze = () => toggleOff('speed');
-
-/** The brightness master's top (150 %): the fader's range and FLASH's level. The UI's
- *  own limit: the engine accepts 0..2 (render-core/src/drivers.rs `Masters::cell`). */
-export const BRIGHTNESS_MAX = 1.5;
-
+export const toggleBlackout = () => pressBrightness('blackout');
 /** FLASH (momentary): master to full-blast (`BRIGHTNESS_MAX`) while held. */
-let preFlash: number | null = null;
-export function flash(on: boolean) {
+export const flash = (on: boolean) => pressBrightness(on ? 'flash-down' : 'flash-up');
+export function toggleFreeze() {
   const m = useStore.getState().masters?.live;
   if (!m) return;
-  if (on && preFlash == null) {
-    preFlash = m.brightness;
-    setMaster('brightness', BRIGHTNESS_MAX);
-  } else if (!on && preFlash != null) {
-    setMaster('brightness', preFlash);
-    preFlash = null;
-  }
+  const next = toggledOff(speedOff, m.speed);
+  speedOff = next.remembered;
+  setMaster('speed', next.set);
 }
 
 // ---------- layer mixer + knob pins (control leg) ----------

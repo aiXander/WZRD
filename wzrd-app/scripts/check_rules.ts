@@ -130,5 +130,38 @@ pin('isActiveJob', (status: string) => jobStatus.isActiveJob({ status }), [
   ['', false],
 ]);
 
+// BLACKOUT (B, pressed twice) and FLASH (F held, then released) in every order, from a
+// master at 0.8: the level after each key, as `actions.ts` sets it. Once both are let go
+// the master is where it started; while both are on, the last press shows.
+const brightness = await import('../src/state/brightness.ts');
+pin('brightnessKey', (keys: string) => {
+  let mem = brightness.NO_BRIGHTNESS_KEYS;
+  let level = 0.8;
+  const seen: number[] = [];
+  for (const k of keys.split(' ')) {
+    const r = brightness.brightnessKey(mem, level, k === 'B' ? 'blackout' : k === 'F' ? 'flash-down' : 'flash-up');
+    mem = r.keys;
+    if (r.set != null) level = r.set;
+    seen.push(level);
+  }
+  return seen;
+}, [
+  ['B B F f', [0, 0.8, 1.5, 0.8]],
+  ['F f B B', [1.5, 0.8, 0, 0.8]],
+  ['B F f B', [0, 1.5, 0, 0.8]],
+  ['F B B f', [1.5, 0, 1.5, 0.8]],
+  ['B F B f', [0, 1.5, 1.5, 0.8]],
+  ['F B f B', [1.5, 0, 0, 0.8]],
+  // B toggled more often under one held F; a held F's key repeat changes nothing.
+  ['F B B B f B', [1.5, 0, 1.5, 0, 0, 0.8]],
+  ['F F f f', [1.5, 1.5, 0.8, 0.8]],
+]);
+// FREEZE's toggle (speed): to 0 remembering, back; at 0 with nothing remembered, 1.
+pin('toggledOff', ([remembered, now]: [number | null, number]) => brightness.toggledOff(remembered, now), [
+  [[null, 0.8], { remembered: 0.8, set: 0 }],
+  [[0.8, 0], { remembered: null, set: 0.8 }],
+  [[null, 0], { remembered: null, set: 1 }],
+]);
+
 if (bad) process.exit(1);
 console.log(`rules: ${n} vectors ok`);

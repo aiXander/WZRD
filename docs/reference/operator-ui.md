@@ -320,8 +320,11 @@ It is engine-wide like TAKE's FADE and shares its scale (`ui/fadeTime.ts`). The
 fader is `ui/MasterFader.tsx`, a vertical `Fader`; given a `mode`, its label is the
 control (▾, the current mode in its tooltip) and opens a `ContextMenu` of the modes,
 so the mode takes no row and every track in the bank lines up. The **Master**
-(brightness) fader tops out at 150 % (`actions.ts::BRIGHTNESS_MAX`, also FLASH's
-level); a stored value above it reads as the top until the fader is moved.
+(brightness) fader tops out at 150 % (`brightness.ts::BRIGHTNESS_MAX`, also FLASH's
+level); a stored value above it reads as the top until the fader is moved. BLACKOUT
+and FLASH share one memory (`brightness.ts::brightnessKey`): while F is held, B toggles
+the level under the flash, so the last press shows and letting go of both, in any
+order, lands where the master started (every order pinned in `check_rules.ts`).
 The **Wall** fader beside it is the Wall correction master (0–100 %, engine-wide,
 saved in the show's `session.json`; `actions.ts::setWallCorrection`): what it does is
 [wall-model.md](wall-model.md) "The inverse".
