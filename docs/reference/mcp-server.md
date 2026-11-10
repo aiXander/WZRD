@@ -6,14 +6,13 @@ over streamable HTTP (`127.0.0.1:8787/mcp`), Claude Desktop over stdio. The
 HTTP process is also the **Studio hub** (next section): it owns the media
 library database, the render jobs and the spend cap, and serves the app's
 JSON API (`/api/*`) beside `/mcp`. Pins:
-**FastMCP 4 / MCP SDK 2.x** (`pyproject.toml` `mcp` extra; the parked
-`modal_app.py` image carries the same pins). Same patterns as the motherbrain
+**FastMCP 4 / MCP SDK 2.x** (`pyproject.toml` `mcp` extra). Same patterns as the motherbrain
 MCP (`~/Documents/GitHub/agent_frameworks/motherbrain/docs/reference/mcp_server.md`),
-minus everything multi-tenant: no identity, no auth on the local path.
+minus everything multi-tenant: no identity, no auth (nothing reads a key).
 
 ## Context budget: three levels of disclosure
 
-The agent carries ~25 tools, so craft knowledge stays out of the always-on
+The agent carries about 30 tools (31 agent-visible today), so craft knowledge stays out of the always-on
 context and loads on demand. This replaced the old Mastra agent's 250-line
 system prompt (`~/Documents/GitHub/mastra/src/mastra/agents/wzrd.ts`), whose
 persona, workflow and prompt formulas now live in the skills.
@@ -136,9 +135,8 @@ idempotent=, open_world=)` — never `@mcp.tool` by hand:
 The single source of per-tool `{enabled, timeout}`. A registered tool without
 an entry runs enabled at 120 s and warns at boot. Disabled tools are removed
 after import; one that survives removal **fails the boot**. Engine tools only
-register when `websockets` is installed (`.[engine]` extra), so a cloud image
-never carries them. The parked Modal image mounts `tools_config.json` and
-`skills/` explicitly — `add_local_python_source` ships `.py` files only.
+Engine tools always register: `websockets` arrives with the `mcp` extra's
+dependencies (the `engine` extra only pins it).
 
 ## Looking: one tool
 
@@ -167,7 +165,7 @@ The app is the operator's hands (show setup, browsing, scoring, curating
 decks, playing, tuning); the agent is the imagination (prompts, shaders,
 batches, learning from scores, naming regions in surface language). So a
 hands-on act the UI already does is not an agent tool (decided with Xander
-2026-10-26; the surface went from 43 to 22 tools).
+2026-10-26; that cut the agent surface roughly in half).
 
 - **App-only** — `tool(app_only=True)`: `smooth_clip` (the clip panel's Smooth), `alignment_clip` + `estimate_depth` (show setup's lock-in),
   `set_project`, `import_photos`,
@@ -562,8 +560,9 @@ and locks its canvas for that call only.
   `<project>/.wzrd/setup.json`, paths inside the show stored as `@show/<rel>` so
   a Save-as copy points at its own files, and reports the paths that are gone.
 - **Groups ride a rebuild, labels don't.** Groups live in the pack's
-  `identity.json`, never `pack.json` (a rebuild rewrites that, into a fresh
-  timestamped folder). `build_pack` copies the show's current groups into the
+  `identity.json` (a rebuild rewrites `pack.json`, into a fresh timestamped
+  folder; `build_pack` puts only the machine-made groups from region tags there,
+  and identity groups lay over them, same id replacing). `build_pack` copies the show's current groups into the
   new pack (`_carry_groups`, members that no longer exist dropped) but not
   labels: the wizard's new ones must win. A manifest group removed in the UI
   is stored as a `[]` tombstone so it stays gone. The engine refuses
@@ -599,18 +598,20 @@ python -m wzrd_mcp`); Claude Code attaches with
 `claude mcp add --transport http wzrd http://127.0.0.1:8787/mcp`. A
 `--stdio` server shares the database (WAL) but its jobs die with it.
 
-**`/api/*`** (`hub.py`, Starlette `custom_route`s on the same app): thin
-JSON over `library.py` / `jobs.py`, errors `{error}` with 400/500.
+**`/api/*`** (`hub.py`, Starlette `custom_route`s on the same app): JSON
+over `library.py` / `jobs.py` and the tool modules, errors `{error}` with 400/500.
 `hello`, `roots` (+`/remove`), `library/{list, item, index, label, move,
-rename, delete, delete_scored, signal, tags}`, `thumb?id=`, `selection`,
+delete, delete_scored, signal, tags}`, `selection`,
 `jobs` (long-poll on `version`, or `since`), `jobs/item`, `jobs/cancel`,
 `render` (`{tool, args, count, project?}` → each a `wait=false` call of the render
-tool, `by: "app"`), `clips/import` (see "Playable clips"), `estimate`, `spend`, `recipes`, the TextureFlow render
+tool, `by: "app"`), `clips/import` (see "Playable clips"), `clips/smooth`, `surface/{alignment,
+alignment/previews, depth}` (show setup's lock-in jobs), `estimate`, `spend`, `recipes`,
+`textureflow/spec`, the TextureFlow render
 queue (`tf/backends`, `tf/queue`, `tf/modal`, `tf/local`, `jobs/reorder`,
 `jobs/move` — [textureflow.md](textureflow.md) "The render queue"), and for show setup:
 `project` (`?project=` → folder map, assets, roles, canvas choices,
 `has_scene`, existing shows; with no show open, only the catalog), `project/assets` (pin / `path: null`
-unpins), `tool` (`{tool, args, project?}` → any non-render tool run synchronously,
+unpins), `project/region_inputs`, `tool` (`{tool, args, project?}` → any non-render tool run synchronously,
 its JSON back — refuses `render`-tagged tools ("use /api/render") and
 `destructiveHint` ones, so the app never needs a route per setup tool),
 `prompts` (GET/POST), `trash`, `trash/restore`, `trash/flush`. The exact
@@ -621,6 +622,7 @@ a running one for the same `out` (`_running_job`). **Routes and agent tools
 run on the hub's one event loop**, so a database read, file scan or image
 encode in a handler or tool body goes through `asyncio.to_thread` (`_thread`
 in `hub.py`): inline it stalls every other call, `/api/jobs` long-polls included.
+Two handlers still run their small SQLite work inline: `jobs/cancel` and `tf/modal`.
 Destructive operations (delete) exist **only** here, never as MCP tools: an
 agent can't delete by construction.
 
@@ -653,7 +655,8 @@ started (S1).
 
 **`library.db`** (SQLite, WAL; the migrations at the top of `library.py`
 are the schema — v1 Studio, v2 the trash, v3 the jobs' `backend` / `lane_rank` / `progress`
-(TextureFlow queue); version in `PRAGMA user_version`,
+(TextureFlow queue), v4 the `hap` → `playable` variant rename, v5 the jobs' `filing`
+(`add_to_deck` with job ids); version in `PRAGMA user_version`,
 migrations run on open). The hub writes; the app reads it `mode=ro` to
 browse while the hub is down (the Rust reader ignores `user_version`).
 
@@ -661,14 +664,14 @@ browse while the hub is down (the Rust reader ignores `user_version`).
 |---|---|---|
 | `renders` | `r_<ulid>` (a WZRD render) or `fp_<fingerprint>` (a foreign file) | the creation record (JSON), denormalised `tool/created/project/region/job/parent`, labels `score` (0–9, Xander only) / `tags` / `agent_tags` / `notes`, `signals` (deck adds, plays, live seconds), `purged`, `thumb` (abs path) |
 | `files` | absolute `path` | `dir` (abs), `render_id`, `variant` (`master`/`playable` = the clip the engine plays, whatever its codec; schema v4 renamed the old `hap`, and a file tagged before that still says `hap`, read as `playable`), `fp`, size/mtime, probe (`kind`, `codec`: a DXV is `dxv` = DXT1, plays, or `dxv_other`, `w/h/frames/fps/duration_s`), `last_seen`, `missing` |
-| `jobs` | `j_<ulid>` | render-tool calls: args, `by`, `pid`, `started`/`ended` (epoch s), `ok`, `error`, `outputs`, `est_usd`, `duration_s`, `cancelled`, `dest`, `size_key`, `remote`, `project` |
+| `jobs` | `j_<ulid>` | render-tool calls: args, `by`, `pid`, `started`/`ended` (epoch s), `ok`, `error`, `outputs`, `est_usd`, `duration_s`, `cancelled`, `dest`, `size_key`, `remote`, `project`; v3 `backend`, `lane_rank`, `progress`; v5 `filing` |
 | `roots`, `selection`, `settings` | | extra roots (home row `home=1`; the projects root is always a row too — show-setup G9, so Studio's tree and the Rust reader show every show's folders; `remove_root` refuses it); the Studio selection `{styles, items, target, project}`; `daily_cap_usd` |
 | `trash` (v2) | `t_<ulid>` | soft-deleted files: `path` (where it lived), `trash_path`, `render_id`, `size`, `deleted`, `flushed` (NULL while restorable) |
 
 **Identity lives in the file** (`identity.py`): a render's creation record
 is embedded once at creation as the `wzrd` tag — mp4/mov: format metadata
 via `ffmpeg -map 0 -c copy -movflags use_metadata_tags` (+~350 bytes, no
-re-encode; render-core's MOV reader opens tagged clips, checked by bench);
+re-encode, but a remux into a temp copy, so tagging rewrites the whole file; render-core's MOV reader opens tagged clips, checked by bench);
 png: an iTXt chunk; jpg: a COM segment `wzrd=<json>`. webp/gif/webm/heic
 carry no tag and are linked by fingerprint. **Fingerprint** =
 `<size>-<sha1(first + last 1 MiB)[:20]>`. A path is never an identity:
@@ -905,9 +908,9 @@ returning issue shows up as a regression.
 | `server.py` | FastMCP instance, `tool()` stack, config gate, module imports, instructions (preamble + `_JOB_MAP`) |
 | `skill_catalog.py` / `skill_tools.py` | skills scan + index / `load_skill`, resources provider, prompts |
 | `light_tools.py` | `check_keyframes` (one call: subtraction, misalignment and the wall view, with a `do` line per keyframe), `subtract_background`, `simulate_projection` (runs `render-core --simulate`, so it needs a built engine, not the app), `<show>/wall_model.json`, the show's Wall correction (`_saved_wall_correction`, read-only from the engine's `session.json`) — [wall-model.md](wall-model.md) |
-| `tools.py` | wzrd wrappers: the app-only setup steps (`rectify_surface`, `extract_color_regions`, `build_pack`), `texture_flow` |
+| `tools.py` | wzrd wrappers: the app-only setup steps (`rectify_surface`, `estimate_tilt`, `snap_to_light`, `extract_color_regions`, `build_pack`, `estimate_depth`), the wizard's `setup_state` + `tidy_setup`, region editing (`load_pack_regions`, `edit_regions`, `region_pieces`, `preview_fill_holes`), and `texture_flow` with its client (submit, poll, `adopt_local`) |
 | `media_tools.py` | `view_media` (the one look tool, below), `concat_videos` (→ `wzrd/concat.py`), `make_playable` / `extract_frames` + the C3 clip helpers (→ `wzrd/clips.py`), `check_frames` (→ `wzrd/check_frames.py`: numeric clip QC — flash rate, loop seam, haze, lit share, still-vs-surface shift; thresholds and their reasons in the module docstring) |
-| `google_tools.py`, `fal_tools.py` | hosted models — [hosted-models.md](hosted-models.md) |
+| `google_tools.py`, `fal_tools.py`, `pika_tools.py` | hosted models — [hosted-models.md](hosted-models.md) |
 | `engine_tools.py` | engine authoring slice — [render-engine.md](render-engine.md) §2.7 |
 | `stills.py` | a piece of the design scene (a layer, a generator alone, the whole scene) rendered offscreen by `render-core --still` from a temp folder with the show's maps + calibration; used by `view_media` and `upsert_effect`'s memory film |
 | `project.py`, `project_tools.py` | the local project folder (a render-core scene dir), `LAYOUT`, `project.json` + canvas, which project a call uses; tools `set_project`, `import_photos` (app-only), `show_info` (the agent's read of a show: canvas, regions, assets, a region's inputs) |
@@ -920,6 +923,7 @@ returning issue shows up as a regression.
 | `netwait.py` | keep a render alive through a network outage (`through_outages`) |
 | `jobs.py` | job rows, status (lost = no `ended` + dead pid), ETA, estimators, `wait=false` detach + cancel, the daily spend cap |
 | `studio_tools.py` | the agent's view of the Studio: `jobs`, `studio_selection` |
+| `shelf_tools.py`, `deck_rows.py` | agents' deliveries: `add_to_deck` (append-only into `decks.json`, with its own compare-and-swap write) and `file_effects`; `deck_rows.py` is the hub's twin of the app's `deckRows.ts` (which row a clip files into) |
 | `provenance.py` | render records for every output (`record_outputs`), legacy sidecar reads, `region=` → region/group box |
 | `growth_tools.py` | `growth_mask`: growth fields (`wzrd/growth.py`) on the open show as mask / territories / front videos for TextureFlow |
 | `walker_tools.py` | `walk_character`: a sprite sheet walks a route over the open show's canvas, hidden by nearer parts of its `packs/<pack>/depth.png`, as projector light + a DXV clip (`wzrd/walker.py`; the how and why are its docstring). Refuses a show with no depth map. The sprite is **one** sheet from one `nano_banana` call, never a call per frame: separate calls drift and the character flickers (skill `character-walk`) |
@@ -928,7 +932,8 @@ returning issue shows up as a regression.
 | `textureflow_local.py`, `tf_queue.py`, `tf_eta.py`, `tf_eta_3090_samples.json` | TextureFlow's desktop client (wire contract v1 + the additive queue routes), the render queue (Modal lane, local view, moves, SSH start, re-adoption, progress) and the stage-time ETA model + its 3090 priors — [textureflow.md](textureflow.md) |
 | `feedback.py` | the agent feedback inbox: `report_feedback`, `record_crash` (called from `_log.py`) |
 | `local_tools.py` | `capture_camera_snapshot` (off by default) |
-| `file_io.py`, `auth.py`, `modal_app.py`, `upload.py` | input resolution; parked cloud path |
+| `file_io.py` | input resolution (URL / path → a local file, photos upright) |
+| `__init__.py`, `__main__.py` | `~/.eve` load on import; the entry point (`.env` load, hub or `--stdio`) |
 
 ## Adding things
 
@@ -953,4 +958,4 @@ returning issue shows up as a regression.
   renders: progress keepalives cover today's clients; revisit when Claude
   clients poll tasks.
 - **Search transforms** (`BM25SearchTransform`): replaces the catalog with
-  search + call proxies — worse UX at ~25 tools.
+  search + call proxies — worse UX at about 30 tools.
