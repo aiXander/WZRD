@@ -14,6 +14,7 @@
 import { useEffect } from 'react';
 import { call } from './transport';
 
+/** Streaming channels the engine gates on demand (render-core/src/telemetry.rs). */
 export type DemandChannel = 'preview' | 'transport' | 'drivers' | 'frame_stats' | 'perf';
 
 const counts = new Map<DemandChannel, number>();

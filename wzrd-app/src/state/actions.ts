@@ -530,7 +530,8 @@ function toggleOff(name: 'brightness' | 'speed') {
 export const toggleBlackout = () => toggleOff('brightness');
 export const toggleFreeze = () => toggleOff('speed');
 
-/** The brightness master's top (150 %): the fader's range and FLASH's level. */
+/** The brightness master's top (150 %): the fader's range and FLASH's level. The UI's
+ *  own limit: the engine accepts 0..2 (render-core/src/drivers.rs `Masters::cell`). */
 export const BRIGHTNESS_MAX = 1.5;
 
 /** FLASH (momentary): master to full-blast (`BRIGHTNESS_MAX`) while held. */

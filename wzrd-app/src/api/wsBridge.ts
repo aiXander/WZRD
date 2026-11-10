@@ -9,7 +9,9 @@ type Handler = (payload: any) => void;
 const WS_URL =
   new URLSearchParams(window.location.search).get('ws') ?? 'ws://127.0.0.1:9123';
 
-/** Tauri command → engine method + arg reshaping (camelCase → wire names). */
+/** Tauri command → engine method + arg reshaping (camelCase → wire names).
+ *  Mirror of the shell's commands (src-tauri/src/lib.rs, src-tauri/src/rpc.rs) and
+ *  render-core/src/rpc.rs's method names — keep in step. */
 const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   pack_info: () => ['pack.info', {}],
   identity_set: (a) => ['identity.setGroups', { groups: a.groups, labels: a.labels, edge_fade: a.edgeFade, group_edge_fade: a.groupEdgeFade }],
@@ -137,7 +139,8 @@ let demanded = new Set<string>();
 /** Streaming channels join only while demanded (api/telemetryDemand.ts) —
  *  the engine gates the work behind them on there being a subscriber.
  *  Everything else (sticky state + `log`) always flows, as in the shell.
- *  `telemetry.subscribe` replaces the set. */
+ *  `telemetry.subscribe` replaces the set. Mirror of the channels
+ *  render-core/src/telemetry.rs treats as streaming (not `is_sticky`) — keep in step. */
 const STREAMING = new Set(['preview', 'audio', 'transport', 'drivers', 'frame_stats', 'perf']);
 function resubscribe() {
   const channels = allChannels.filter((c) => !STREAMING.has(c) || demanded.has(c));

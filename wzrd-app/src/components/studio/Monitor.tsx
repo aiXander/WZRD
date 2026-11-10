@@ -20,6 +20,7 @@ type Mode = 'native' | 'video' | 'image' | 'thumb' | 'empty';
 function modeOf(it: LibraryItem | undefined): Mode {
   if (!it) return 'empty';
   if (it.kind === 'image') return 'image';
+  // The codecs the engine plays (render-core/src/video.rs `BlockFormat::from_fourcc`).
   if (it.codec === 'hap' || it.codec === 'dxv') return nativeUnderlay() ? 'native' : 'thumb';
   if (it.codec === 'h264' || it.codec === 'hevc' || /\.(mp4|m4v|webm)$/i.test(it.path)) return 'video';
   return 'thumb';

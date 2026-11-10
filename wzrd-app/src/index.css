@@ -9,6 +9,7 @@
  * should look different in each mode so I can't confuse them mid-set").
  */
 :root {
+  /* --bg is mirrored by src-tauri/src/engine.rs APP_BG (the native window under the page). */
   --bg: 6 7 9;
   --panel: 13 14 18;
   --panel-2: 18 20 25;

@@ -47,7 +47,8 @@ function renamedKey(o: Record<string, any>, from: string, to: string): Record<st
 
 /** Old files (scene.json, looks, drafts) stay loadable forever: their `bindings`,
  *  `select.id` and `select.tag` become `layers`, `select.region` and `select.group`
- *  here, so everything past parseScene only ever sees the new keys. */
+ *  here, so everything past parseScene only ever sees the new keys. The same aliases
+ *  live in render-core/src/scene.rs and wzrd_mcp/compat.py — keep in step. */
 function normalizedScene(parsed: any): Scene {
   if (parsed === null || typeof parsed !== 'object') return parsed;
   const scene = renamedKey(parsed, 'bindings', 'layers');

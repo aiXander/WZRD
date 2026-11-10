@@ -32,6 +32,7 @@ const SLOTS: { id: Slot; label: string; what: string }[] = [
   { id: 'photo_lit', label: 'Lit', what: 'Projector on, full white, room dark' },
   { id: 'photo_ambient', label: 'Ambient', what: 'Room lit or daylight, projector off' },
 ];
+/** Mirror of wzrd/utils.py `PHOTO_EXTS` — keep in step. */
 const PHOTO_EXT = ['jpg', 'jpeg', 'png', 'heic', 'heif', 'webp', 'tif', 'tiff'];
 
 export function PhotosStep({ info }: { info: ProjectInfo }) {

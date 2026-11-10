@@ -45,7 +45,8 @@ import { Show } from './routes/Show';
 import { Align } from './routes/Align';
 import { DebugRoute } from './routes/Debug';
 
-/** Sticky channels a fresh webview reads back at hydrate (`last_payload`). */
+/** Sticky channels a fresh webview reads back at hydrate (`last_payload`): a subset
+ *  of render-core/src/telemetry.rs `is_sticky`. */
 const STICKY_AT_BOOT = ['masters', 'deck', 'feeds', 'perf_spike', 'alignment'];
 
 /** Run `hydrate` now, or once more after the in-flight one — a re-root

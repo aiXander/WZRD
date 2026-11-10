@@ -71,6 +71,7 @@ export type DriverRow = {
   /** §5.5 — a live param.set {layer,param} override is pinning this param. */
   overridden?: boolean;
 };
+/** Mirror of render-core/src/drivers.rs `MastersSnapshot` (the `masters` channel) — keep in step. */
 export type Masters = {
   brightness: number;
   speed: number;
