@@ -1174,7 +1174,6 @@ pub fn dispatch(
         other => Err(RpcError {
             code: -32601,
             message: format!("method not found: {other}"),
-            data: None,
         }),
     }
 }
@@ -1527,7 +1526,6 @@ fn parse_error_to_diag(
 pub struct RpcError {
     pub code: i32,
     pub message: String,
-    pub data: Option<Value>,
 }
 
 impl RpcError {
@@ -1535,18 +1533,14 @@ impl RpcError {
         Self {
             code: -32000,
             message: msg.into(),
-            data: None,
         }
     }
 
     pub fn to_json(&self, id: &Value) -> Value {
-        let mut err = json!({
+        let err = json!({
             "code": self.code,
             "message": self.message,
         });
-        if let Some(data) = &self.data {
-            err["data"] = data.clone();
-        }
         json!({
             "jsonrpc": "2.0",
             "id": id,
