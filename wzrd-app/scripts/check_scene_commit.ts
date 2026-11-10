@@ -36,10 +36,19 @@ const history = await import('../src/state/history.ts');
 const scene = (effect: string, dial = 0) => JSON.stringify({ version: 1, layers: [{ id: 'a', select: { region: 'r1' }, effect, params: { amount: dial } }] }, null, 2);
 const settle = () => new Promise((r) => setTimeout(r, 400));
 
-/** A fake engine: the draft takes everything; the wall refuses an effect in `refused`. */
-function engine(refused: string[]) {
+/** JSON.parse calls, counted: what a refusal costs the UI thread, without timing it. */
+let parses = 0;
+const realParse = JSON.parse;
+JSON.parse = ((...a: Parameters<typeof JSON.parse>) => (parses++, realParse(...a))) as typeof JSON.parse;
+/** The parses a refusal made (from its throw until the next task), set by the engine. */
+let refusalParses = -1;
+
+/** A fake engine: the draft takes everything; the wall refuses an effect in `refused`,
+ *  or every load while `failAll` (a timeout); a wall load takes `delay` ms. */
+function engine(refused: string[], delay = 30) {
   let wall = '';
   const e = {
+    failAll: false,
     get wall() {
       return wall;
     },
@@ -50,18 +59,21 @@ function engine(refused: string[]) {
     writeSceneFile: async () => {},
     sceneGetState: async () => ({ json: wall }),
     liveLoad: async (t: string) => {
-      await new Promise((r) => setTimeout(r, 30));
-      const fx = JSON.parse(t).layers.map((l: any) => l.effect);
-      if (fx.some((f: string) => refused.includes(f))) throw new Error('shader failed to compile');
-      wall = t;
+      await new Promise((r) => setTimeout(r, delay));
+      const fx = realParse(t).layers.map((l: any) => l.effect);
+      const why = e.failAll ? 'live.load timed out' : fx.some((f: string) => refused.includes(f)) ? 'shader failed to compile' : null;
+      if (!why) return void (wall = t);
+      parses = 0;
+      setTimeout(() => (refusalParses = parses));
+      throw new Error(why);
     },
   };
   return e;
 }
 
 /** The show room aimed at the wall, draft == wall == `start`. */
-function aimedAtWall(start: string, refused: string[]) {
-  const e = engine(refused);
+function aimedAtWall(start: string, refused: string[], delay = 30) {
+  const e = engine(refused, delay);
   e.wall = start;
   g.engine = e;
   useStore.setState({ route: 'show', aim: 'wall', deck: { two_leg: true } as any, sceneJson: start, liveSceneJson: start, toasts: [] } as any);
@@ -119,12 +131,13 @@ for (const [name, alsoDial] of [['refused', false], ['refused + queued dial', tr
 // 4. A cue edited in the draft while the refused wall edit was out: the cue stays, the
 //    refused effect still leaves (only what the refused edit changed is taken back).
 {
-  aimedAtWall(scene('blur'), ['broken']);
+  const e = aimedAtWall(scene('blur'), ['broken']);
   commit.commitSceneMutationNow(setEffect('broken'));
   useStore.setState({ aim: 'cue' } as any);
   commit.commitSceneMutationNow(setDial(0.25));
   await settle();
   expect('refused, cue edited since: draft keeps the cue', same(useStore.getState().sceneJson, scene('blur', 0.25)), true);
+  expect('refused, cue edited since: wall', same(e.wall, scene('blur')), true);
 }
 
 const withBpm = (text: string, bpm: number) => JSON.stringify({ ...JSON.parse(text), transport: { bpm } }, null, 2);
@@ -180,6 +193,66 @@ const withCue = (text: string) => {
   expect('refused, then undo: draft', same(useStore.getState().sceneJson, scene('blur')), true);
 }
 
+// 8. A refusal after a long wall drag (a load in flight for seconds: a long probe, a
+//    timeout): 300 wall writes with 4 cue edits between them, each its own undo step. The
+//    take-back must stay a handful of parses (a frame is ~100 of a big scene), not one
+//    per tracked write times every undo step.
+{
+  const e = aimedAtWall(scene('blur'), ['broken'], 300);
+  commit.commitSceneMutationNow(setEffect('broken'));
+  for (let i = 1; i <= 300; i++) {
+    commit.commitSceneMutation(setDial(i / 300));
+    if (i % 60 === 0) {
+      useStore.setState({ aim: 'cue' } as any);
+      commit.commitDraftMutation((s: any) => void (s.layers[0].params[`c${i}`] = i));
+      useStore.setState({ aim: 'wall' } as any);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  refusalParses = -1;
+  await new Promise((r) => setTimeout(r, 800));
+  const cues = Object.fromEntries([60, 120, 180, 240, 300].map((i) => [`c${i}`, i]));
+  const want = JSON.stringify({ version: 1, layers: [{ id: 'a', select: { region: 'r1' }, effect: 'blur', params: { amount: 0, ...cues } }] });
+  expect('refused after a long wall drag: draft keeps the cues, drops the drag', same(useStore.getState().sceneJson, want), true);
+  expect('refused after a long wall drag: wall', same(e.wall, scene('blur')), true);
+  expect(`refused after a long wall drag: parses ${refusalParses} <= 60`, refusalParses >= 0 && refusalParses <= 60, true);
+}
+
+// 9. A cue step on a dial, then a refused wall edit that writes back the value the cue
+//    replaced: the draft keeps the cue, and the cue step stays in undo (⌘Z returns 0.5).
+{
+  const e = aimedAtWall(scene('blur', 0.5), []);
+  useStore.setState({ aim: 'cue' } as any);
+  commit.commitDraftMutation(setDial(0.3));
+  const realNow = Date.now;
+  Date.now = () => realNow() + 5000; // past the undo merge window: the wall edit is its own step
+  useStore.setState({ aim: 'wall' } as any);
+  e.failAll = true;
+  commit.commitSceneMutationNow(setDial(0.5));
+  await settle();
+  Date.now = realNow;
+  expect('refused wall dial over a cue step: draft keeps the cue', same(useStore.getState().sceneJson, scene('blur', 0.3)), true);
+  history.undo();
+  await settle();
+  expect('refused wall dial over a cue step: undo takes the cue back', same(useStore.getState().sceneJson, scene('blur', 0.5)), true);
+}
+
+// 10. A refused effect pick replaces the layer's dials (actions.ts::switchLayerEffect); a
+//     cue moves one of the new effect's dials while it is out. The effect and its dials
+//     come back as one: no old effect with a dial only the refused one has.
+{
+  const e = aimedAtWall(scene('blur'), ['broken'], 200);
+  commit.commitSceneMutationNow((s: any) => {
+    s.layers[0].effect = 'broken';
+    s.layers[0].params = { k: 0 };
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  useStore.setState({ aim: 'cue' } as any);
+  commit.commitDraftMutation((s: any) => void (s.layers[0].params.k = 0.7));
+  await new Promise((r) => setTimeout(r, 600));
+  bothHold('refused effect pick, its new dial cued since', e, scene('blur'));
+}
+
 // The take-back rule itself (scene.ts::takeBack) on what the cases above don't reach:
 // layers by id, not position; a chain's stages; a reorder.
 {
@@ -201,6 +274,9 @@ const withCue = (text: string) => {
     tb({ layers: [L('a', 'blur', { stages: [st('s1', 9), st('s2')] })] }, { layers: [L('a', 'blur', { stages: [st('s1')] })] }, { layers: [L('a', 'blur', { stages: [st('s1'), st('s2')] })] }),
     { layers: [L('a', 'blur', { stages: [st('s1', 9)] })] }
   );
+  // An effect swap that kept the dials: the effect goes back, a dial cued since stays
+  // (the unit only covers dials the swap itself replaced).
+  is('effect swap keeping dials: cued dial stays', tb({ layers: [L('a', 'glow', { params: { k: 9 } })] }, { layers: [L('a', 'blur', { params: { k: 1 } })] }, { layers: [L('a', 'glow', { params: { k: 1 } })] }), { layers: [L('a', 'blur', { params: { k: 9 } })] });
   // A reorder the edit made goes back; one made since (the draft's own) is left alone.
   is('reorder taken back', tb({ layers: [L('b'), L('a'), L('c')] }, { layers: [L('a'), L('b'), L('c')] }, { layers: [L('b'), L('a'), L('c')] }), { layers: [L('a'), L('b'), L('c')] });
   is('reorder since kept', tb({ layers: [L('c'), L('a'), L('b')] }, { layers: [L('a'), L('b'), L('c')] }, { layers: [L('b'), L('a'), L('c')] }), { layers: [L('c'), L('a'), L('b')] });

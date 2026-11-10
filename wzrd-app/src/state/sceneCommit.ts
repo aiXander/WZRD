@@ -33,7 +33,7 @@
 //     never reorder.
 
 import { liveLoad, sceneGetState, sceneLoad, writeSceneFile } from '../api/ipc';
-import { canonical, parseScene, sceneJsonFor, takeBackScene } from './scene';
+import { canonical, parseScene, sceneJsonFor, scenePatch, takeBackScene, type Patch } from './scene';
 import { legOf, useStore } from './store';
 
 let pushTimer: number | null = null;
@@ -44,8 +44,10 @@ export function observeCommits(fn: (before: string, after: string) => void) {
   commitObserver = fn;
 }
 /** history.ts again: `mark` names its newest entry when a wall edit stages; a refusal
- *  has it `scrub` the edit out of the entries from there on, so undo can't put it back. */
-type RollbackObserver = { mark: () => number; scrub: (since: number, fix: (text: string) => string) => void };
+ *  has it `scrub` the edit out of the entries from there on, so undo can't put it back.
+ *  `fix` takes a snapshot's text, its entry's id and side (null: not an entry's). */
+export type SnapshotFix = (text: string, entry: number | null, side: 'before' | 'after') => string;
+type RollbackObserver = { mark: () => number; scrub: (since: number, fix: SnapshotFix) => void };
 let rollbackObserver: RollbackObserver | null = null;
 export function observeRollbacks(o: RollbackObserver) {
   rollbackObserver = o;
@@ -323,7 +325,7 @@ function commitToWall(mutator: (scene: any) => any, now: boolean) {
   }
   if (wall == null) return;
   const seq = ++wallSeq;
-  if (draft != null) wallMirrors.push({ seq, before, after: useStore.getState().sceneJson, mark });
+  if (draft != null) track(seq, before, useStore.getState().sceneJson, mark);
   st.setLiveSceneJson(wall);
   wallQueued = { text: wall, seq };
   if (!wallBusy) wallRun = drainWall();
@@ -333,10 +335,25 @@ function commitToWall(mutator: (scene: any) => any, now: boolean) {
 type WallEdit = { text: string; seq: number };
 let wallQueued: WallEdit | null = null;
 let wallSeq = 0;
-/** The draft half of every wall edit the engine hasn't taken yet, oldest first: the
- *  draft just before and just after it (and the undo history's `mark` then). What a
- *  refusal takes back off the draft. */
-let wallMirrors: { seq: number; before: string; after: string; mark: number }[] = [];
+/** The draft half of the wall edits the engine hasn't taken yet, oldest first: the draft
+ *  just before and just after (and the undo history's `mark` then). What a refusal takes
+ *  back off the draft. Edits still queued go out as one load (the newest), so a run of
+ *  them is one entry (`track`): a wall drag during a long load is one, not one per frame. */
+type Tracked = { seq: number; before: string; after: string; mark: number };
+let wallMirrors: Tracked[] = [];
+/** Past this many entries (a load hung while draft-only and wall writes alternate every
+ *  frame) a queued run also absorbs the draft edits between its writes: a refusal then
+ *  takes those back too where the draft still holds them. Bounds the list and its cost. */
+const MAX_TRACKED = 32;
+
+function track(seq: number, before: string, after: string, mark: number) {
+  const last = wallMirrors.at(-1);
+  const queued = last != null && wallQueued != null && last.seq === wallQueued.seq;
+  if (queued && (last.after === before || wallMirrors.length >= MAX_TRACKED)) {
+    last.after = after;
+    last.seq = seq;
+  } else wallMirrors.push({ seq, before, after, mark });
+}
 let wallBusy = false;
 /** The running drain, for `settleCommits` to wait on. */
 let wallRun: Promise<void> | null = null;
@@ -384,17 +401,28 @@ function wallLanded(edit: WallEdit) {
  *  refused scene, so it never goes out either). Only the places those edits changed
  *  are taken back, newest first, and only where the draft still holds their value:
  *  every draft-only edit made meanwhile (a cue, tap tempo, a mirrored master) stays.
- *  The undo history forgets them the same way. */
+ *  The undo history forgets them the same way. Each edit is diffed once (`scenePatch`),
+ *  then every text it leaves costs one parse. */
 function wallFailed(e: unknown) {
   wallQueued = null;
-  const out = wallMirrors;
+  const out = wallMirrors
+    .map((m) => ({ mark: m.mark, patch: scenePatch(m.before, m.after) }))
+    .filter((m): m is { mark: number; patch: Patch } => m.patch != null)
+    .reverse(); // newest first
   wallMirrors = [];
   if (out.length) {
-    const fix = (text: string) => out.reduceRight((t, m) => takeBackScene(t, m.before, m.after) ?? t, text);
     const now = useStore.getState().sceneJson;
-    const next = fix(now);
-    if (canonical(next) !== canonical(now)) commitSceneText(next);
-    rollbackObserver?.scrub(out[0].mark, fix);
+    const next = takeBackScene(now, out.map((m) => m.patch));
+    if (next !== now && canonical(next) !== canonical(now)) commitSceneText(next);
+    // In the undo history an edit leaves only the snapshots taken after it staged: the
+    // entry newest then keeps its `before` (it predates the edit; the edit may have
+    // merged into its `after`).
+    const fix: SnapshotFix = (text, entry, side) =>
+      takeBackScene(
+        text,
+        out.filter((m) => entry == null || entry > m.mark || (entry === m.mark && side === 'after')).map((m) => m.patch)
+      );
+    rollbackObserver?.scrub(Math.min(...out.map((m) => m.mark)), fix);
   }
   useStore.getState().toast(`Not on the wall: ${String(e).replace(/^needs_probe: /, '')}`, 'warn');
   void refreshLiveScene();

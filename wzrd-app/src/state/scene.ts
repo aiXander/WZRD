@@ -121,73 +121,140 @@ export function canonical(json: string): string {
 }
 
 // ---------- taking one edit back out of a scene that moved on ----------
+//
+// A refused wall edit (`sceneCommit.ts::wallFailed`) leaves a draft that may have moved
+// on since. Rule: every place the edit changed gets its old value back where the draft
+// still holds the edit's value; a place changed since keeps what it holds. Objects go
+// key by key, id'd arrays (layers, stages) id by id, so other edits made meanwhile
+// survive; any other value, plain arrays included, is one place. An effect swapped
+// together with its dials (an effect pick) is one unit: taking the effect back takes
+// back the dials and stages the edit changed whole, so no dial only the refused effect
+// has stays behind. The edit is reduced once to a patch (`editPatch`) and applied to
+// any number of texts (the draft, every undo snapshot) at one parse each.
 
-const sameValue = (a: unknown, b: unknown) => a === b || JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b));
+const stable = (v: unknown) => JSON.stringify(sortKeys(v));
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+type Item = { id: string } & Record<string, unknown>;
 /** An array whose items are all objects with distinct string ids (layers, stages). */
-const isIdList = (v: unknown): v is { id: string }[] =>
+const isIdList = (v: unknown): v is Item[] =>
   Array.isArray(v) && v.every((x) => isObject(x) && typeof x.id === 'string') && new Set(v.map((x) => x.id)).size === v.length;
 
-/**
- * `current` with the edit `before` → `after` taken back: every place the edit changed
- * gets its `before` value again where `current` still holds the edit's value; a place
- * changed since keeps what it holds. Objects go key by key, id'd arrays (layers,
- * stages) id by id, so other edits made meanwhile survive; any other value is one
- * place. `undefined` = absent. (A refused wall edit, `sceneCommit.ts::wallFailed`.)
- */
-export function takeBack(current: unknown, before: unknown, after: unknown): unknown {
-  if (sameValue(before, after)) return current;
-  if (sameValue(current, after)) return before;
-  if (isObject(current) && isObject(before) && isObject(after)) {
-    const out: Record<string, unknown> = { ...current };
+/** What one edit changed. `undefined` = absent. */
+export type Patch =
+  | { t: 'leaf'; before: unknown; after: unknown; afterKey: string | undefined }
+  | { t: 'obj'; keys: Map<string, Patch>; unit: [string, unknown][] }
+  | { t: 'list'; items: Map<string, Patch>; before: Item[]; now: Set<string>; beforeOrder: string[]; afterOrder: string[] };
+
+const UNIT = ['params', 'stages'];
+
+/** The places `before` → `after` changed; null when nothing did. */
+function editPatch(before: unknown, after: unknown): Patch | null {
+  if (before === after) return null;
+  if (isObject(before) && isObject(after)) {
+    const keys = new Map<string, Patch>();
     for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
-      const v = takeBack(current[k], before[k], after[k]);
+      const p = editPatch(before[k], after[k]);
+      if (p) keys.set(k, p);
+    }
+    if (!keys.size) return null;
+    const unit: [string, unknown][] = keys.has('effect') ? UNIT.filter((k) => keys.has(k)).map((k) => [k, before[k]]) : [];
+    return { t: 'obj', keys, unit };
+  }
+  if (isIdList(before) && isIdList(after)) {
+    const was = new Map(before.map((x) => [x.id, x]));
+    const now = new Map(after.map((x) => [x.id, x]));
+    const items = new Map<string, Patch>();
+    for (const id of new Set([...was.keys(), ...now.keys()])) {
+      const p = editPatch(was.get(id), now.get(id));
+      if (p) items.set(id, p);
+    }
+    const beforeOrder = before.filter((x) => now.has(x.id)).map((x) => x.id);
+    const afterOrder = after.filter((x) => was.has(x.id)).map((x) => x.id);
+    if (!items.size && beforeOrder.join('\n') === afterOrder.join('\n')) return null;
+    return { t: 'list', items, before, now: new Set(now.keys()), beforeOrder, afterOrder };
+  }
+  const afterKey = stable(after);
+  return stable(before) === afterKey ? null : { t: 'leaf', before, after, afterKey };
+}
+
+/** `current` with the patched edit taken back; `current` itself when nothing changes. */
+function applyTakeBack(current: unknown, p: Patch): unknown {
+  if (p.t === 'leaf') return current === p.after || stable(current) === p.afterKey ? p.before : current;
+  if (p.t === 'obj') {
+    if (!isObject(current)) return current;
+    let out = current;
+    for (const [k, sub] of p.keys) {
+      const v = applyTakeBack(current[k], sub);
+      if (v === current[k]) continue;
+      if (out === current) out = { ...current };
       if (v === undefined) delete out[k];
       else out[k] = v;
     }
+    if (out !== current && p.unit.length && out.effect !== current.effect) {
+      for (const [k, v] of p.unit) {
+        if (v === undefined) delete out[k];
+        else out[k] = v;
+      }
+    }
     return out;
   }
-  if (isIdList(current) && isIdList(before) && isIdList(after)) return takeBackList(current, before, after);
-  return current;
-}
-
-function takeBackList(current: { id: string }[], before: { id: string }[], after: { id: string }[]) {
-  const was = new Map(before.map((x) => [x.id, x]));
-  const now = new Map(after.map((x) => [x.id, x]));
-  const out: { id: string }[] = [];
+  if (!isIdList(current)) return current;
+  let changed = false;
+  const out: Item[] = [];
   for (const x of current) {
-    const v = takeBack(x, was.get(x.id), now.get(x.id)) as { id: string } | undefined;
+    const sub = p.items.get(x.id);
+    const v = sub ? (applyTakeBack(x, sub) as Item | undefined) : x;
+    if (v !== x) changed = true;
     if (v !== undefined) out.push(v);
   }
   // An item the edit removed (and nothing put back since) returns after its old neighbour.
-  before.forEach((x, i) => {
-    if (now.has(x.id) || current.some((c) => c.id === x.id)) return;
+  const has = new Set(current.map((x) => x.id));
+  p.before.forEach((x, i) => {
+    if (p.now.has(x.id) || has.has(x.id)) return;
     let at = 0;
     for (let j = i - 1; j >= 0; j--) {
-      const k = out.findIndex((o) => o.id === before[j].id);
+      const k = out.findIndex((o) => o.id === p.before[j].id);
       if (k >= 0) {
         at = k + 1;
         break;
       }
     }
     out.splice(at, 0, x);
+    changed = true;
   });
   // A reorder the edit made, still as it left it: the old order back in the same slots.
-  const order = (list: { id: string }[]) => list.filter((x) => was.has(x.id) && now.has(x.id)).map((x) => x.id);
-  const mine = order(out);
-  if (order(before).join('\n') !== order(after).join('\n') && mine.join('\n') === order(after).join('\n')) {
-    const slots = out.flatMap((x, i) => (was.has(x.id) && now.has(x.id) ? [i] : []));
-    const items = order(before).map((id) => out.find((x) => x.id === id)!);
+  const both = new Set(p.beforeOrder);
+  const mine = out.filter((x) => both.has(x.id)).map((x) => x.id);
+  if (p.beforeOrder.join('\n') !== p.afterOrder.join('\n') && mine.join('\n') === p.afterOrder.join('\n')) {
+    const slots = out.flatMap((x, i) => (both.has(x.id) ? [i] : []));
+    const items = p.beforeOrder.map((id) => out.find((x) => x.id === id)!);
     slots.forEach((s, i) => (out[s] = items[i]));
+    changed = true;
   }
-  return out;
+  return changed ? out : current;
 }
 
-/** `takeBack` on scene texts: null when one doesn't parse. */
-export function takeBackScene(current: string, before: string, after: string): string | null {
-  const [c, b, a] = [current, before, after].map(parseScene);
-  if (!c || !b || !a) return null;
-  return JSON.stringify(takeBack(c, b, a), null, 2);
+/** One edit `before` → `after` taken back out of `current` (`editPatch` + `applyTakeBack`). */
+export function takeBack(current: unknown, before: unknown, after: unknown): unknown {
+  const p = editPatch(before, after);
+  return p ? applyTakeBack(current, p) : current;
+}
+
+/** The patch of an edit between two scene texts; null when either doesn't parse or
+ *  nothing changed. */
+export function scenePatch(before: string, after: string): Patch | null {
+  const b = parseScene(before);
+  const a = parseScene(after);
+  return b && a ? editPatch(b, a) : null;
+}
+
+/** `patches` taken back out of a scene text, in order: one parse, and the text itself
+ *  back when nothing changed (or it doesn't parse). */
+export function takeBackScene(text: string, patches: Patch[]): string {
+  const scene = patches.length ? parseScene(text) : null;
+  if (!scene) return text;
+  const out = patches.reduce<unknown>((s, p) => applyTakeBack(s, p), scene);
+  return out === scene ? text : JSON.stringify(out, null, 2);
 }
 
 export function effectName(e: any): string {

@@ -41,8 +41,12 @@
    back). Only what those edits changed is taken back (`scene.ts::takeBack`: each
    place they changed gets its old value where the draft still holds theirs; layers
    and stages by id), so every draft edit made meanwhile stays: a cue, tap tempo, a
-   mirrored master. Undo forgets the refused edit too (`history.ts::scrubRefused`), so
-   ⌘Z can't put it back (`check_scene_commit.ts`). Exceptions, each a guard against blacking out the crowd by accident: a **layer built
+   mirrored master. An effect and the dials (and stages) the same edit replaced come back
+   as one, so a dial cued on the refused effect meanwhile leaves with it. Undo forgets
+   the refused edit too (`history.ts::scrubRefused`; a step from before it keeps its old
+   side), so ⌘Z can't put it back. Cost stays flat: wall writes still queued are one
+   tracked edit (they go out as one load), each is diffed once, and the list is capped
+   (`check_scene_commit.ts` pins a 300-write drag at a few dozen parses). Exceptions, each a guard against blacking out the crowd by accident: a **layer built
    with an effect is a cue** (`createLayer` with an effect aims the cue, as do a generator picked
    for a dark target and a ✦ pick; a "+ New layer" lands on the wall dark, harmless until a clip fires on its row); the ⌫ key deletes a layer only on a cue
    (`deleteLayerOnHands`; the side panel's ⋮ Delete works on the wall). Two edits
