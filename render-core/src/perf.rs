@@ -193,8 +193,9 @@ pub enum GpuPass {
     /// The master effects (the scene's `post`), first to last of the first leg that
     /// runs any (`PassPlan::encode_post`), with their ticks and updates.
     Post,
-    /// §5.6 pre-flight probe frames (their own submits) — must stay last:
-    /// its query pairs follow the fixed passes.
+    /// Pre-flight probe frames (their own submits, timed by the probe
+    /// itself) — must stay last: every pass before it owns a query pair
+    /// (`gpu_timing.rs`), the probe none.
     Probe,
 }
 

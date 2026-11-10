@@ -1955,9 +1955,8 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
   the window (~10 s of samples). `collect_frame` charges each main pass from the end of
   the one that ran before it, **by begin stamp**, not by `GpuPass` order (stages and memory
   run before the composite but sit after it; enum order charged them 0,
-  `passes_are_charged_in_the_order_they_ran`). The `written` mask is a `u32`: pairs =
-  `GpuPass::COUNT - 1` + 8 probe pairs, but nothing writes the probe pairs any
-  more: the probe times itself and credits `note_probe_ns`. How it stays zero-impact, and why each choice:
+  `passes_are_charged_in_the_order_they_ran`). The `written` mask is a `u32`: one pair per
+  pass except `probe`, which has none: the probe times itself and credits `note_probe_ns`. How it stays zero-impact, and why each choice:
   - **Sampled, 1 frame in 30 by default** (`--gpu-timing N`, Tauri host
     `WZRD_GPU_TIMING`; `0` = off, `1` = every frame). A timed frame costs the
     render thread at most **~73 µs** (measured when Metal's query reset still

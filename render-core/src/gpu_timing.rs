@@ -58,13 +58,9 @@ use crate::perf;
 /// land 2–3 frames late; a fourth slot keeps a slow map from skipping
 /// frames in steady state.
 const SLOTS: usize = 4;
-/// Probe frames timed per engine frame. A probe step runs as many probe
-/// frames as fit in its ~3.5 ms budget; the rest are counted and the timed
-/// mean is extrapolated over them.
-const PROBE_PAIRS: u32 = 8;
-/// One begin/end pair per non-probe pass, then the probe pairs.
-const FIXED_PAIRS: u32 = GpuPass::COUNT as u32 - 1;
-const PAIRS: u32 = FIXED_PAIRS + PROBE_PAIRS;
+/// One begin/end pair per pass except the probe (last in [`GpuPass`]), which
+/// times itself and credits [`GpuTimer::note_probe_ns`].
+const PAIRS: u32 = GpuPass::COUNT as u32 - 1;
 const QUERIES_PER_SLOT: u32 = PAIRS * 2;
 /// Per-pair resolves (non-Metal) give each pair its own block: resolve
 /// destinations must be 256-aligned, and the pairs written in a frame are
@@ -130,11 +126,8 @@ struct Slot {
     readback: wgpu::Buffer,
     state: SlotState,
     map: MapFlag,
-    /// Bit per pair written this frame (fixed passes, then probe pairs).
+    /// Bit per pair written this frame.
     written: u32,
-    probe_timed: u8,
-    /// Probe frames run this frame, timed or not.
-    probe_total: u16,
     /// Probe GPU time the probe timed itself (its own timestamps, read back
     /// late) and credited to this frame, in ticks.
     probe_extra: u64,
@@ -187,8 +180,6 @@ impl GpuTimer {
             state: SlotState::Free,
             map: MapFlag::default(),
             written: 0,
-            probe_timed: 0,
-            probe_total: 0,
             probe_extra: 0,
         });
         let mut timer = Self {
@@ -228,21 +219,12 @@ impl GpuTimer {
     }
 
     /// `timestamp_writes` for `pass` in the current frame, or `None` (frame
-    /// not sampled, no free slot, pass already timed this frame, probe pairs
-    /// used up).
+    /// not sampled, no free slot, pass already timed this frame). Never
+    /// `GpuPass::Probe`: it has no pair (see [`Self::note_probe_ns`]).
     pub fn writes(&mut self, pass: GpuPass) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
         let i = self.cur?;
         let slot = &mut self.slots[i];
-        let pair = if pass == GpuPass::Probe {
-            slot.probe_total = slot.probe_total.saturating_add(1);
-            if slot.probe_timed as u32 >= PROBE_PAIRS {
-                return None;
-            }
-            slot.probe_timed += 1;
-            FIXED_PAIRS + slot.probe_timed as u32 - 1
-        } else {
-            pass as u32
-        };
+        let pair = pass as u32;
         if slot.written & (1 << pair) != 0 {
             return None;
         }
@@ -350,8 +332,6 @@ impl GpuTimer {
         let s = &mut self.slots[i];
         s.state = SlotState::Free;
         s.written = 0;
-        s.probe_timed = 0;
-        s.probe_total = 0;
         s.probe_extra = 0;
     }
 
@@ -366,7 +346,7 @@ impl GpuTimer {
             let end = u64::from_le_bytes(data[at + 8..at + 16].try_into().ok()?);
             sane(begin, end, self.period_ns).then_some((begin, end))
         };
-        let mut frame = collect_frame(slot.written, slot.probe_timed, slot.probe_total, pair_ticks);
+        let mut frame = collect_frame(slot.written, pair_ticks);
         if slot.probe_extra > 0 {
             let extra = slot.probe_extra.min(u32::MAX as u64) as u32;
             frame.ticks[GpuPass::Probe as usize] = frame.ticks[GpuPass::Probe as usize].saturating_add(extra);
@@ -393,15 +373,10 @@ fn sane(begin: u64, end: u64, period_ns: f32) -> bool {
 }
 
 /// Fold one slot's pair timestamps into a frame record: main-submit passes
-/// charged from the previous pass's end (see the module doc), probe
-/// extrapolated from its timed frames, and the per-submit spans summed into
-/// `total`. Clock-free (the tests drive it directly).
-fn collect_frame(
-    written: u32,
-    probe_timed: u8,
-    probe_total: u16,
-    pair_ticks: impl Fn(u32) -> Option<(u64, u64)>,
-) -> GpuFrame {
+/// charged from the previous pass's end (see the module doc), and the
+/// per-submit spans summed into `total` (the probe's own time is added by
+/// `read_slot`). Clock-free (the tests drive it directly).
+fn collect_frame(written: u32, pair_ticks: impl Fn(u32) -> Option<(u64, u64)>) -> GpuFrame {
     let mut f = GpuFrame::default();
     let clamp = |t: u64| t.min(u32::MAX as u64) as u32;
     // Main-encoder span: first begin → last end over its passes, each charged
@@ -447,25 +422,6 @@ fn collect_frame(
     }
     if let Some((b, e)) = span {
         f.total = f.total.saturating_add(clamp(e - b));
-    }
-    // Probe frames: each is its own submit; time the first PROBE_PAIRS and
-    // extrapolate the mean over every probe frame that ran.
-    let (mut sum, mut n) = (0u64, 0u64);
-    for k in 0..probe_timed as u32 {
-        let pair = FIXED_PAIRS + k;
-        if written & (1 << pair) == 0 {
-            continue;
-        }
-        if let Some((b, e)) = pair_ticks(pair) {
-            sum += e - b;
-            n += 1;
-        }
-    }
-    if n > 0 {
-        let probe = clamp(sum * probe_total.max(n as u16) as u64 / n);
-        f.ticks[GpuPass::Probe as usize] = probe;
-        f.ran |= 1 << GpuPass::Probe as u8;
-        f.total = f.total.saturating_add(probe);
     }
     f
 }
@@ -652,7 +608,7 @@ mod tests {
         let written = [GpuPass::Stages, GpuPass::Memory, GpuPass::CompositeLive, GpuPass::Final]
             .iter()
             .fold(0u32, |w, p| w | 1 << *p as u32);
-        let f = collect_frame(written, 0, 0, ticks);
+        let f = collect_frame(written, ticks);
         assert_eq!(f.ticks[GpuPass::Stages as usize], 50);
         assert_eq!(f.ticks[GpuPass::Memory as usize], 80);
         assert_eq!(f.ticks[GpuPass::CompositeLive as usize], 170);
@@ -666,7 +622,7 @@ mod tests {
         assert!(QUERIES_PER_SLOT <= wgpu::QUERY_SET_MAX_QUERIES);
         // The Metal whole-slot resolve lands contiguously in the slot block.
         assert!(QUERIES_PER_SLOT as u64 * wgpu::QUERY_SIZE as u64 <= SLOT_BYTES);
-        assert_eq!(GpuPass::Probe as u32, FIXED_PAIRS, "probe pairs follow the fixed passes");
+        assert_eq!(GpuPass::Probe as u32, PAIRS, "the probe is the last pass and has no pair");
     }
 
     #[test]
@@ -682,7 +638,7 @@ mod tests {
         let written = (1 << GpuPass::CompositeLive as u32)
             | (1 << GpuPass::Final as u32)
             | (1 << GpuPass::Preview as u32);
-        let f = collect_frame(written, 0, 0, ticks);
+        let f = collect_frame(written, ticks);
         assert_eq!(f.ticks[GpuPass::CompositeLive as usize], 300);
         assert_eq!(f.ticks[GpuPass::Final as usize], 50);
         assert_eq!(f.total, 400 + 50);
@@ -700,7 +656,7 @@ mod tests {
             _ => None,
         };
         let written = (1 << GpuPass::CompositeLive as u32) | (1 << GpuPass::Final as u32);
-        let f = collect_frame(written, 0, 0, ticks);
+        let f = collect_frame(written, ticks);
         assert_eq!(f.ticks[GpuPass::CompositeLive as usize], 300);
         assert_eq!(f.ticks[GpuPass::Final as usize], 50);
         assert_eq!(f.total, 350, "passes tile the span");
@@ -716,28 +672,19 @@ mod tests {
             _ => None,
         };
         let written = (1 << GpuPass::CompositeLive as u32) | (1 << GpuPass::Preview as u32);
-        let f = collect_frame(written, 0, 0, ticks);
+        let f = collect_frame(written, ticks);
         assert_eq!(f.ticks[GpuPass::Preview as usize], 20);
         assert_eq!(f.total, 320, "total is the union, not span + raw preview");
         // A preview with no main passes in the frame (occluded, nothing
         // rendered) keeps its raw span.
-        let f = collect_frame(1 << GpuPass::Preview as u32, 0, 0, ticks);
+        let f = collect_frame(1 << GpuPass::Preview as u32, ticks);
         assert_eq!((f.ticks[GpuPass::Preview as usize], f.total), (270, 270));
     }
 
     #[test]
     fn a_frame_with_only_unsampled_passes_has_nothing_ran() {
-        let f = collect_frame(1 << GpuPass::CompositeLive as u32, 0, 0, |_| None);
+        let f = collect_frame(1 << GpuPass::CompositeLive as u32, |_| None);
         assert_eq!((f.ran, f.total), (0, 0));
-    }
-
-    #[test]
-    fn probe_extrapolates_timed_mean_over_all_probe_frames() {
-        let ticks = |pair: u32| (pair >= FIXED_PAIRS).then_some((1, 101)); // 100 each
-        let written = ((1u32 << PROBE_PAIRS) - 1) << FIXED_PAIRS;
-        let f = collect_frame(written, PROBE_PAIRS as u8, 20, ticks);
-        assert_eq!(f.ticks[GpuPass::Probe as usize], 2_000);
-        assert_eq!(f.total, 2_000);
     }
 
     #[test]
