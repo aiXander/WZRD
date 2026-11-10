@@ -50,6 +50,7 @@ def hello() -> dict:
             "schema": library.SCHEMA_VERSION, "started": _started}
 
 
+# The app's wzrd-app/src-tauri/src/hub.rs reads these keys and hub.lock ({pid, port}); this file is their source.
 def usage(own_requests: int = 0) -> dict:
     """Who is using the hub right now — the app reads it at startup and restarts an
     unused hub so it runs fresh code. `own_requests`: the caller's own in-flight

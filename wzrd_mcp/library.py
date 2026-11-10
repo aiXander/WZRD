@@ -462,6 +462,7 @@ def _tf_brief(record: dict) -> Optional[dict]:
             "expires_at": draft.get("expires_at")}
 
 
+# wzrd-app/src-tauri/src/library.rs::item_from_row mirrors this row (by column position); this file's schema is the source.
 def _item(row: sqlite3.Row) -> dict:
     record = _loads(row["record"], {})
     return {

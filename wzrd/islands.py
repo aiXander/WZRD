@@ -29,6 +29,7 @@ def aspect_name(aw: int, ah: int) -> str:
     return f"{aw}:{ah}"
 
 
+# Not the pack's box rule: that is render-core pack.rs::native_aspect_box (source of truth; provenance.group_box mirrors it).
 def _closest_standard_aspect(w: int, h: int) -> Tuple[int, int]:
     """Return the standard aspect ratio (aw, ah) that requires the least padding.
 

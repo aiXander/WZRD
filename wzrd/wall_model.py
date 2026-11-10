@@ -154,6 +154,7 @@ class WallModel:
             self.notes.append("the wall model's shader is newer than the engine binary, so this ran the old "
                               "physics: rebuild (cargo build --release in render-core/)")
         tmp = Path(self._tmp)
+        # The manifest's shape: render-core/src/simulate.rs module docs, the source of truth.
         manifest: dict = {"width": self.size[0], "height": self.size[1], "calibration": self.calibration,
                           "gate": target, "regions": [], "correction": self.correction}
         for key, photo in photos.items():

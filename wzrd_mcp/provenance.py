@@ -291,6 +291,7 @@ def group_box(union: list[int]) -> list[int]:
     return [left, top, left + nw, top + nh]
 
 
+# Mirror of render-core/src/pack.rs (the identity merge), the source of truth — keep in step.
 def merged_groups(manifest: dict, identity: dict) -> list[dict]:
     """The pack's groups as the engine sees them: `[{id, members, source_box}]`.
 

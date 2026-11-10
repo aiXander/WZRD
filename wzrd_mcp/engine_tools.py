@@ -47,6 +47,7 @@ _ENGINE_WS = os.environ.get("WZRD_ENGINE_WS", "ws://127.0.0.1:9123")
 # would keep the design leg rendering + JPEG-encoding all session) and the
 # noisy `drivers`/`audio` channels (one-shot subscribed when the drivers
 # facet is read).
+# Channel names: mirror of render-core/src/telemetry.rs, the source of truth — keep in step.
 _STANDING_CHANNELS = ["hot_reload", "connectivity", "fps", "deck", "masters", "changes"]
 
 _FACETS = ("regions", "layers", "effects", "drivers")
@@ -63,6 +64,7 @@ def _engine_tool(title: str, **hints):
 
 # Structured args must be SAYABLE: a bare `dict` publishes an object schema
 # with no properties, and a grammar-constrained decoder can then only emit {}.
+# Driver names and clock shapes in these descriptions mirror render-core/src/drivers.rs (source of truth).
 _LAYER_SCHEMA = {
     "type": "object",
     "properties": {

@@ -50,6 +50,7 @@ def media_kind(path: str | Path) -> Optional[str]:
 # ---------------------------------------------------------------------------
 # Fingerprint
 # ---------------------------------------------------------------------------
+# The source of truth: wzrd-app/src-tauri/src/decks.rs::fingerprint mirrors it (its test pins the formula).
 def fingerprint(path: str | Path) -> str:
     """``"<size>-<sha1 of the first + last 1 MiB, 20 hex>"`` — cheap at any size."""
     p = Path(path)

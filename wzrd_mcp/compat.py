@@ -8,6 +8,7 @@ regions; a scene's `bindings` are its layers, a selector's `id` its `region` and
 
 from __future__ import annotations
 
+# Mirror of the engine's read path (render-core/src/scene.rs + pack.rs serde aliases), the source of truth.
 _OLD_SELECTOR_KEYS = {"id": "region", "tag": "group"}
 
 
