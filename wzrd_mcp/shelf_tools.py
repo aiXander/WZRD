@@ -158,17 +158,27 @@ def _row_keys(path: Path, layers: list[dict]) -> set[str]:
     return {deck_rows.layer_row(i) for i in [b["id"] for b in layers] + list(kept)}
 
 
-def _effect_dir(name: str) -> Path:
-    from .stills import effects_library
+def _effect_dir(name: str) -> Optional[Path]:
+    """The effect's folder in the library; None for an id that isn't a plain effect name (it could reach
+    a folder outside the library)."""
+    from .stills import effects_library, is_effect_name
 
-    return Path(effects_library()) / name
+    return Path(effects_library()) / name if is_effect_name(name) else None
+
+
+def _has_effect(name: str) -> bool:
+    folder = _effect_dir(name)
+    return folder is not None and (folder / "shader.wgsl").is_file()
 
 
 def _needs_clip(name: str) -> bool:
     from .stills import needs_clip
 
+    folder = _effect_dir(name)
+    if folder is None:
+        return False
     try:
-        desc = json.loads((_effect_dir(name) / "descriptor.json").read_text())
+        desc = json.loads((folder / "descriptor.json").read_text())
     except (OSError, ValueError):
         return False
     return needs_clip(desc.get("inputs") or [])
@@ -219,7 +229,7 @@ async def _plan(items: list[str], row: Optional[str], targets: set[str]) -> tupl
     for n, item in enumerate(items):
         if item.startswith(_GENERATOR):
             name = item[len(_GENERATOR):]
-            if not (_effect_dir(name) / "shader.wgsl").is_file():
+            if not _has_effect(name):
                 skipped.append({"item": item, "reason": f"no effect {name!r} in the effects library"})
             elif _needs_clip(name):
                 skipped.append({"item": item, "reason": f"{name} is a clip effect (it needs a clip): only generators go in a deck"})
@@ -475,7 +485,7 @@ async def file_effects(group: str, effects: list[str], remove: bool = False,
     group = group.strip()
     if not group:
         raise ToolError("group needs a name")
-    missing = [e for e in effects if not (_effect_dir(e) / "shader.wgsl").is_file()]
+    missing = [e for e in effects if not _has_effect(e)]
     if missing and not remove:
         raise ToolError(f"no such effect in the effects library: {', '.join(missing)}")
 

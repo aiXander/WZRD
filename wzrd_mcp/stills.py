@@ -111,6 +111,13 @@ def effects_library() -> str:
     return os.environ.get("WZRD_EFFECTS_ROOT") or os.path.expanduser("~/WZRD/effects")
 
 
+def is_effect_name(name: object) -> bool:
+    """An effect id is its folder name: 1–64 ASCII letters, digits, `_` or `-`, so it can't leave the
+    effects folder. Twin of render-core `rpc.rs::check_effect_name` (the engine's rule) — keep in step."""
+    return isinstance(name, str) and 0 < len(name) <= 64 and all(
+        c.isascii() and (c.isalnum() or c in "_-") for c in name)
+
+
 def effects_root(scene_dir: str, names: Iterable[str]) -> str:
     """The effects folder the engine reads: the app's shared library, or a headless
     engine's `<scene_dir>/effects`; the first that holds every one of `names`."""

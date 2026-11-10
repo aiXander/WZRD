@@ -3048,6 +3048,23 @@ def _agent_shelves():
             r = await tool(c, "file_effects", {"group": "Glitch", "effects": ["sparks", "tint"], "remove": True})
             assert r["groups"] == [] and json.loads((tmp / "effects" / "library.json").read_text())["groups"][0]["effects"] == ["tint"]
 
+            # An effect id is a plain name (the engine's check_effect_name rule): one that reaches a folder
+            # outside the library is neither filed in a group nor put in a deck.
+            from wzrd_mcp.stills import is_effect_name
+            for name, ok in (("mossBloom", True), ("glitch_v2-b", True), ("a" * 64, True), ("a" * 65, False),
+                             ("", False), ("ember.rain", False), ("Ember Rain", False), ("../x", False),
+                             ("/abs", False), ("é", False)):
+                assert is_effect_name(name) is ok, (name, ok)
+            (tmp / "outside").mkdir()
+            (tmp / "outside" / "shader.wgsl").write_text("// fx")
+            for bad in ("../outside", str(tmp / "outside")):
+                r = await c.call_tool("file_effects", {"group": "Escape", "effects": [bad]}, raise_on_error=False)
+                assert r.is_error and "effects library" in r.content[0].text, (bad, r)
+                r = await tool(c, "add_to_deck", {"items": [f"effect:{bad}"], "deck": "Moss"})
+                assert not r["added"] and "effects library" in r["skipped"][0]["reason"], (bad, r)
+            assert not (tmp / "effects" / shelf_tools.AGENT_GROUPS_FILE).exists() or "Escape" not in (
+                tmp / "effects" / shelf_tools.AGENT_GROUPS_FILE).read_text()
+
     try:
         asyncio.run(run())
     finally:
