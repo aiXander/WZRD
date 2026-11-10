@@ -12,7 +12,7 @@ The HTTP server is the Studio hub (`hub.py`): one per machine, guarded by
 exits 0. The app spawns it; Claude Code connects with
 `claude mcp add --transport http wzrd http://127.0.0.1:8787/mcp`.
 
-Set WZRD_API_KEY in .env or environment to require Bearer auth.
+The hub has no auth: nothing reads a key, so keep it on 127.0.0.1.
 """
 
 from __future__ import annotations
