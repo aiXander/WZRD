@@ -183,7 +183,7 @@ extract_color_regions(image, output_dir="regions/", max_colors=6)
 ### Tips
 
 - **Threshold:** start low (5–10), raise if background bleeds through; `--ramp` controls how soft that cutoff is.
-- **Gamma < 1.0** brightens the extracted light (default 0.85) — useful for projection.
+- **Gamma < 1.0** brightens the extracted light (default 0.85 in `mask` mode, 1.0 in `additive`) — useful for projection.
 - **`--blur-radius`:** larger = softer mask edges, costs performance in video mode.
 - **Color correction** is on by default (it compensates for the generator shifting the whole frame); `--no-color-correction` if it fights you.
 
