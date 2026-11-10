@@ -534,6 +534,11 @@ pub struct JsonRpcRequest {
 /// `actor` is the per-connection identity (§5.10): the WS server holds one
 /// per connection (default `Agent`, re-declared by `hello`); the Tauri host
 /// passes `Ui`. Queued design mutations carry it into the change ring.
+///
+/// The method names are mirrored by the app (`wsBridge.ts` `ENGINE`), the
+/// shell (`engine.rs` `INLINE_METHODS`, the inline ones), the hub
+/// (`wzrd_mcp/engine_tools.py`) and crowd (`crowd_conductor/engine.py`) — keep
+/// in step.
 pub fn dispatch(
     ctx: &RpcContext,
     cmd_tx: &Sender<EngineCommand>,

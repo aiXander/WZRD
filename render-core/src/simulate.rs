@@ -1,6 +1,6 @@
 //! `render-core --simulate`: what the audience will see, on files, with no window,
 //! no app and no pack. Its own process and device, like `--still`, so it can't stall
-//! a running engine; it runs the same `wall_model.wgsl` the Design room does.
+//! a running engine; it runs the same `wall_model.wgsl` the engine's preview does.
 //! The caller (`wzrd/wall_model.py`) prepares canvas-sized inputs.
 //!
 //! The manifest (JSON file): `{width, height, lit, dark, ambient, regions: [{id,

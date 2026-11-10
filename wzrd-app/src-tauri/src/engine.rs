@@ -60,6 +60,7 @@ static SPIKE_FIRED: AtomicBool = AtomicBool::new(false);
 /// ones (not the queued ones) makes a new engine method safe by default: a
 /// queued list drifted (`live.load`, `transport.set`, `clip.transport`,
 /// `live.setParam` waited with no timeout, three of them on the main thread).
+/// Mirror of the methods `render_core::rpc::dispatch` answers inline — keep in step.
 const INLINE_METHODS: &[&str] = &[
     "pack.info",
     "hello",

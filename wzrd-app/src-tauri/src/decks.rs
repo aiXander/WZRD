@@ -214,9 +214,10 @@ pub async fn decks_write(state: State<'_, AppState>, doc: Value, base_mtime_ms: 
     blocking(move || write_in(&dir, &doc, base_mtime_ms)).await
 }
 
-/// The row a target's clip goes on (D4): the first layer the file keeps whose
+/// The row a target's clip goes on: the first layer the file keeps whose
 /// selector lights exactly `target`, else the target itself, an old-shape key the
-/// webview files by the full rule when it next reads the show (`deckRows.ts`).
+/// webview files by the full rule when it next reads the show (`deckRows.ts`; the
+/// hub's twin is `wzrd_mcp/deck_rows.py`, pinned by shared vectors this copy isn't).
 fn row_for(doc: &Value, target: &str) -> String {
     if target == UNASSIGNED || target.starts_with("layer:") {
         return target.to_string();

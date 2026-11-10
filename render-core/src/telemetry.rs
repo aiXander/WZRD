@@ -26,6 +26,9 @@ use crate::session::now_ms;
 
 /// Logical names of all live telemetry channels. Used by `telemetry.subscribe`
 /// to validate the requested channel list and by the bus to filter emission.
+/// Mirrored by name in the app (`wsBridge.ts` `STREAMING`, `App.tsx`
+/// `STICKY_AT_BOOT`, `telemetryDemand.ts` `DemandChannel`) and the hub
+/// (`wzrd_mcp/engine_tools.py` `_STANDING_CHANNELS`) — keep in step.
 pub const ALL_CHANNELS: &[&str] = &[
     "preview",
     "hot_reload",
