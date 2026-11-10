@@ -1,7 +1,8 @@
 """Time and the event log. The Conductor's turn and loop waits go through a Clock, so a night can run compressed.
 
-A few waits use real time on purpose or by habit: the Maker's init deadline (`maker.py`), the `wait` tool
-(`maker_tools.py`), preflight's pass timing and the still and probe subprocess timeouts.
+These use real time, on purpose or by habit: the Maker's init deadline, check timeout and kill grace
+(`maker.py`), the `wait` tool (`maker_tools.py`), the engine's RPC and cue timeouts (`engine.py`), preflight's pass
+timing and audio listen window, the still and probe subprocess timeouts, and the HTTP and websocket connect timeouts.
 """
 
 from __future__ import annotations

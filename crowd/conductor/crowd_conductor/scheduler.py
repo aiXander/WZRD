@@ -20,7 +20,8 @@ from .engine import EngineDown, EngineError
 if TYPE_CHECKING:
     from .conductor import Conductor
 
-# A turn change dips through black (the engine's curve, render-core/src/compositor/fades.rs): the old piece is gone at 40% of fade_s, the
+# A turn change dips through black (the engine's `black` clip fade: the curve is in render-core's effect_prelude.wgsl, the
+# new piece's start at 60% in compositor/fades.rs): the old piece is gone at 40% of fade_s, the
 # new one starts (its clips at their in point, its shaders' time at 0) and fades in from 60%. A turn change lands on
 # the frame (`quantize: "now"`), not the next bar, so a turn of whole loops ends where its last loop does.
 TURN_FADE = "black"
