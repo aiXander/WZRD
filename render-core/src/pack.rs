@@ -33,10 +33,10 @@ pub struct PackManifest {
     #[serde(default)]
     #[allow(dead_code)]
     pub source_capture: Option<String>,
-    /// Path to the darkened/aligned surface. Unread by the engine, kept for
-    /// the same reason as `source_capture`.
+    /// Path to the darkened/aligned surface. Read by the surface bundle
+    /// (`surface.rs`), the Wall correction (`core/preview.rs`) and layers that
+    /// read the surface photo (`compositor/images.rs`).
     #[serde(default)]
-    #[allow(dead_code)]
     pub surface: Option<String>,
     /// The bright crop `surface` was darkened from: the preview's lit view.
     #[serde(default)]
