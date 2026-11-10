@@ -141,7 +141,7 @@ from . import pika_tools as _pika_tools  # noqa: E402, F401
 from . import google_tools as _google_tools  # noqa: E402, F401
 from . import local_tools as _local_tools  # noqa: E402, F401
 from . import studio_tools as _studio_tools  # noqa: E402, F401
-from . import engine_tools as _engine_tools  # noqa: E402, F401  (no-op without `websockets`)
+from . import engine_tools as _engine_tools  # noqa: E402, F401
 from . import feedback as _feedback  # noqa: E402, F401
 from . import hub as _hub  # noqa: E402, F401  (the app's /api/* routes)
 
@@ -166,7 +166,7 @@ def _apply_tool_config() -> None:
         try:
             mcp.local_provider.remove_tool(name)
         except (KeyError, ValueError, LookupError):
-            pass  # not registered (e.g. engine tools without `websockets`)
+            pass  # not registered
     alive = disabled & _registered_tool_names()
     if alive:
         raise RuntimeError(f"tools_config.json disables {sorted(alive)} but they are still registered")

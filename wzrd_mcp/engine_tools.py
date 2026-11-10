@@ -12,8 +12,7 @@ blanket leg rule); no tool takes a `leg` parameter.
 Transport: persistent JSON-RPC over WebSocket to the engine at
 ``ws://127.0.0.1:9123`` (override with ``WZRD_ENGINE_WS``). Localhost-only by
 nature — these tools are disabled by default in ``server.py`` and enabled in
-the local ``tools_config.json``; the Modal image never installs
-``websockets``, so a cloud deployment cannot carry them.
+the local ``tools_config.json``.
 
 Context economy: every read is self-contained (status header + recent
 changes ride along), history is served as data (rev counter + change ring),
@@ -31,6 +30,7 @@ import time
 from collections import deque
 from typing import Annotated, Any, Literal, Optional
 
+import websockets
 from fastmcp.exceptions import ToolError
 from fastmcp.utilities.types import Image
 from pydantic import Field
@@ -38,11 +38,6 @@ from pydantic import Field
 from . import project, stills
 from .compat import normalize_scene
 from .server import tool
-
-try:
-    import websockets
-except ImportError:  # pragma: no cover — the Modal image path
-    websockets = None
 
 _ENGINE_WS = os.environ.get("WZRD_ENGINE_WS", "ws://127.0.0.1:9123")
 
@@ -57,13 +52,9 @@ _FACETS = ("regions", "layers", "effects", "drivers")
 
 
 def _engine_tool(title: str, **hints):
-    """Register an engine tool via `server.tool()` — no-op passthrough when
-    websockets is missing (cloud deployment), so importing this module never
-    breaks the server."""
+    """Register an engine tool via `server.tool()`, tagged `engine`."""
 
     def deco(fn):
-        if websockets is None:
-            return fn
         return tool(title=title, tags={"engine"}, **hints)(fn)
 
     return deco
