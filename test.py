@@ -3405,24 +3405,26 @@ def test_netwait():
             assert len(calls) == want, f"{op.__name__}: {len(calls)} calls, want {want}"
 
     async def kling_keeps_its_job():
-        submits, gets = [], []
+        # after FAL accepted the request, neither a lost connection nor a 5xx buys a second job
+        for first_poll_error in (httpx.ConnectError("connection lost"), RuntimeError("502 Bad Gateway")):
+            submits, gets = [], []
 
-        class Handle:
-            request_id = "r1"
+            class Handle:
+                request_id = "r1"
 
-            def cancel(self):
-                pass
+                def cancel(self):
+                    pass
 
-            def get(self):
-                gets.append(1)
-                if len(gets) == 1:
-                    raise httpx.ConnectError("connection lost")
-                return {"video": {"url": "https://x/y.mp4"}}
+                def get(self):
+                    gets.append(1)
+                    if len(gets) == 1:
+                        raise first_poll_error
+                    return {"video": {"url": "https://x/y.mp4"}}
 
-        fal_tools.fal_client.submit = lambda *a, **k: submits.append(1) or Handle()
-        result = await fal_tools._fal_subscribe("ep", {}, tool_name="t")
-        assert result["video"]["url"] and len(gets) == 2
-        assert len(submits) == 1, "a lost connection must not submit (and pay for) a second job"
+            fal_tools.fal_client.submit = lambda *a, **k: submits.append(1) or Handle()
+            result = await fal_tools._fal_subscribe("ep", {}, tool_name="t")
+            assert result["video"]["url"] and len(gets) == 2, first_poll_error
+            assert len(submits) == 1, f"{first_poll_error!r} after the submit submitted (and paid for) a second job"
 
     orig = (netwait.through_outages, netwait.PROBE_EVERY_S, netwait.MAX_BACKOFF_S, netwait.is_up,
             google_tools._ATTEMPT_TIMEOUT_MS, fal_tools.fal_client.submit)

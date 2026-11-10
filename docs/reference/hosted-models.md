@@ -179,8 +179,8 @@ defaults to the one nearest the start frame (a tall region keyframe stays
 tall) instead of a fixed 16:9.
 
 `fal_tools.py` plumbing: `_fal_subscribe` (submit, poll that request through outages + keepalive;
-a rate limit or 5xx retries the whole submit-and-poll, so a 5xx from the poll
-after a successful submit starts a second paid job),
+a rate limit or 5xx retries the submit and the poll separately, so once FAL accepted
+a request no error re-submits it: that would be a second paid job, pinned by `test.py netwait`),
 `_to_fal_url` (uploads local inputs to FAL's CDN just in time — FAL's workers
 can't read this disk), `_run_fal_tool` (downloads results into the media library,
 `library.output_path`).

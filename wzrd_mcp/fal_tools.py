@@ -66,62 +66,55 @@ def _user_error(error: Exception) -> str:
     return str(error)
 
 
+async def _retrying(op, what: str, endpoint: str, tool_name: str):
+    """Run *op* (a coroutine factory), retrying a rate limit or 5xx with exponential backoff."""
+    delay = _INITIAL_DELAY
+    for attempt in range(_MAX_RETRIES + 1):
+        try:
+            return await op()
+        except Exception as exc:
+            logger.warning("FAL %s to %s failed (attempt %d/%d): %s",
+                           what, endpoint, attempt + 1, _MAX_RETRIES + 1, exc)
+            if tool_name:
+                log_progress(tool_name, f"FAL {what} attempt {attempt + 1} failed: {exc}")
+            if not (_is_retryable(exc) and attempt < _MAX_RETRIES):
+                raise ValueError(_user_error(exc))
+            if tool_name:
+                log_progress(tool_name, f"Retrying in {delay:.0f}s...")
+            await asyncio.sleep(delay)
+            delay *= 2
+
+
 async def _fal_subscribe(
     endpoint: str, args: dict, tool_name: str = "", ctx: Optional[Context] = None,
 ) -> dict:
-    """Submit to FAL's queue and wait in a thread, with retry + exponential backoff.
+    """Submit to FAL's queue, then wait for that request, in threads, retrying rate limits and 5xx.
 
-    When *ctx* is provided, `with_keepalive` pings it while the job runs so the
+    The submit and the wait retry separately: once FAL accepted the request, an error (a lost
+    connection, a 5xx, a rate limit) only asks for that request's result again, never submits a
+    second paid job. When *ctx* is provided, `with_keepalive` pings it while the job runs so the
     MCP client connection doesn't time out during long FAL jobs.
     """
     if not os.getenv("FAL_KEY"):
         raise ValueError("FAL_KEY environment variable is not set")
+    name = tool_name or "fal"
 
-    delay = _INITIAL_DELAY
-    last_err: Exception | None = None
+    async def submit():
+        if tool_name:
+            log_progress(tool_name, f"Submitting to FAL ({endpoint})...")
+        return await netwait.through_outages(
+            lambda: asyncio.to_thread(fal_client.submit, endpoint, arguments=args), host=_FAL_HOST, tool=name,
+        )
 
-    for attempt in range(_MAX_RETRIES + 1):
-        try:
-            if tool_name:
-                log_progress(tool_name, f"Submitting to FAL ({endpoint})...")
+    # submit + get (not subscribe): the request id is known up front, so a cancel can stop the remote side (H2).
+    handle = await _retrying(submit, "submit", endpoint, tool_name)
+    jobs.set_remote(jobs.remote_ref("fal", endpoint, handle.request_id),
+                    lambda: asyncio.to_thread(handle.cancel))
+    # FAL keeps rendering this request whatever happens here: poll it again until the network returns.
+    def poll():
+        return netwait.through_outages(lambda: asyncio.to_thread(handle.get), host=_FAL_HOST, tool=name, free=True)
 
-            # submit + get (not subscribe): the request id is known up front,
-            # so a cancel can stop the remote side (H2).
-            handle = await netwait.through_outages(
-                lambda: asyncio.to_thread(fal_client.submit, endpoint, arguments=args),
-                host=_FAL_HOST, tool=tool_name or "fal",
-            )
-            jobs.set_remote(jobs.remote_ref("fal", endpoint, handle.request_id),
-                            lambda: asyncio.to_thread(handle.cancel))
-            # Past the submit, a lost connection never re-submits (that's a second paid job):
-            # FAL keeps rendering this request, so poll it again until the network returns.
-            return await with_keepalive(
-                netwait.through_outages(
-                    lambda: asyncio.to_thread(handle.get), host=_FAL_HOST, tool=tool_name or "fal", free=True,
-                ),
-                ctx, "FAL",
-            )
-
-        except Exception as exc:
-            last_err = exc
-            logger.warning(
-                "FAL call to %s failed (attempt %d/%d): %s",
-                endpoint,
-                attempt + 1,
-                _MAX_RETRIES + 1,
-                exc,
-            )
-            if tool_name:
-                log_progress(tool_name, f"FAL attempt {attempt + 1} failed: {exc}")
-            if _is_retryable(exc) and attempt < _MAX_RETRIES:
-                if tool_name:
-                    log_progress(tool_name, f"Retrying in {delay:.0f}s...")
-                await asyncio.sleep(delay)
-                delay *= 2
-                continue
-            raise ValueError(_user_error(exc))
-
-    raise ValueError(_user_error(last_err))
+    return await with_keepalive(_retrying(poll, "poll", endpoint, tool_name), ctx, "FAL")
 
 
 def _extract_urls(result: dict) -> list[str]:
