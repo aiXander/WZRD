@@ -33,7 +33,6 @@ STILL_EXTS = {".png", ".jpg", ".jpeg"}
 PLAYABLE_CODECS = {b"Hap1", b"Hap5", b"HapY", b"DXD3"}  # `video.rs::BlockFormat`
 SEAM_POP_LUMA = 20.0  # mean jump on 0-255: about 8 % of the whole frame's brightness in one frame
 GATE_AT = [1.0, 5.0, 9.0]  # about 10 s clips: start, middle, near the restart
-INTERNAL_FILES = {"piece.json"}
 
 
 @dataclass

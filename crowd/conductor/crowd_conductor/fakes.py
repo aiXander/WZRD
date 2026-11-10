@@ -87,7 +87,6 @@ class FakeEngine:
         self.audio_level = 0.0  # what one `audio` frame reads
         self.go_delay_s = 0.0
         self.log: list[dict] = []
-        self.actors: list[str] = []
         self._server: Any = None
         self._clients: set[Any] = set()
         self._subscribed: set[Any] = set()
@@ -151,7 +150,6 @@ class FakeEngine:
 
     def _call(self, ws: Any, method: str, p: dict) -> Any:
         if method == "hello":
-            self.actors.append(p["actor"])
             return {"ok": True, "actor": p["actor"], "epoch": 1, "rev": self.rev}
         if method == "telemetry.subscribe":
             if "feeds" in p.get("channels", []):
@@ -256,7 +254,6 @@ class FakeCloud(HttpFake):
         self.slug = slug
         self.ideas: dict[str, dict] = {}
         self.states: dict[str, dict] = {}
-        self.history: dict[str, list[str]] = {}
         self.withdrawn: set[str] = set()
         self.gig: dict[str, Any] = {"state": "open"}
         self.banned: list[str] = []
@@ -299,9 +296,6 @@ class FakeCloud(HttpFake):
         self.syncs += 1
         for update in body.get("updates", []):
             self.states[update["id"]] = update
-            history = self.history.setdefault(update["id"], [])
-            if not history or history[-1] != update["state"]:
-                history.append(update["state"])
         self.snapshot = body.get("snapshot")
         if "gig_state" in body:
             self.gig["state"] = body["gig_state"]

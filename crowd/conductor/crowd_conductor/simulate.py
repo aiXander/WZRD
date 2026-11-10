@@ -97,7 +97,6 @@ class Report:
 
 
 SPECIAL = {3: "fail_once", 8: "infra_once", 10: "fail_twice", 12: "over_budget", 14: "cue_warning", 20: "slow"}
-_QUIET_KINDS = {"reading"}
 
 
 def _idea_plan(n: int) -> list[dict]:
