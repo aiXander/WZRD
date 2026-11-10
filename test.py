@@ -1492,6 +1492,7 @@ def test_mcp():
     _agent_shelves()
     _pika_balance()
     _deck_row_vectors()
+    _app_rules()
     _memory_film()
     _view_media()
 
@@ -2617,6 +2618,20 @@ def _deck_row_vectors():
     node = shutil.which("node")
     assert node, "node is needed for the app's half of the deck-row vectors"
     r = subprocess.run([node, "scripts/check_deck_rows.ts"], cwd=app, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr or r.stdout
+
+
+def _app_rules():
+    """The app's small pure rules (needsClip, the target helpers, sceneJsonFor, isActiveJob) against their
+    pinned vectors: wzrd-app/scripts/check_rules.ts, run by node (`pnpm check:rules`)."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    app = Path(__file__).parent / "wzrd-app"
+    node = shutil.which("node")
+    assert node, "node is needed for the app's rule checks"
+    r = subprocess.run([node, "scripts/check_rules.ts"], cwd=app, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr or r.stdout
 
 

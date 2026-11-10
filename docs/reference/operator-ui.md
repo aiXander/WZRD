@@ -1138,7 +1138,7 @@ every `msg_send`, hundreds per frame through wgpu's Metal backend) and
 
 ## Traps
 
-- **The app has no UI tests; its small pure rules are pinned by node-run checks.** `pnpm check:deck-rows` (the filing rule's vectors, also run by `test.py mcp`) and `pnpm check:rules` (`needsClip`, the target helpers, `sceneJsonFor`, `isActiveJob`; not run by `test.py`). The modules they import (`scene.ts`, `deckRows.ts`, `api/jobStatus.ts`) may import the store only as types, or node can't load them. Change a pinned rule and its vectors together.
+- **The app has no UI tests; its small pure rules are pinned by node-run checks.** `pnpm check:deck-rows` (the filing rule's vectors, also run by `test.py mcp`) and `pnpm check:rules` (`needsClip`, the target helpers, `sceneJsonFor`, `isActiveJob`; also run by `test.py mcp`, right after the deck-row check). The modules they import (`scene.ts`, `deckRows.ts`, `api/jobStatus.ts`) may import the store only as types, or node can't load them. Change a pinned rule and its vectors together.
 - **HTML5 drag-and-drop doesn't work inside the shell.** Tauri's native
   drag-drop stays on (Finder drops into show setup, `useFileDrop.ts`), and
   on macOS WKWebView it swallows in-page HTML5 drags — `drop` never reaches
