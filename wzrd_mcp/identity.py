@@ -29,7 +29,7 @@ import struct
 import subprocess
 import zlib
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 TAG_KEY = "wzrd"
 TAG_SCHEMA = 1
@@ -39,7 +39,6 @@ THUMB_WIDTH = 320
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".tif", ".tiff", ".bmp"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi"}
-MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
 TAGGABLE_EXTS = {".mp4", ".mov", ".m4v", ".png", ".jpg", ".jpeg"}
 
 
@@ -281,7 +280,3 @@ def new_id(prefix: str = "r_") -> str:
         n, r = divmod(n, 32)
         out.append(alphabet[r])
     return prefix + "".join(reversed(out))
-
-
-def strip_private(probe: dict) -> dict[str, Any]:
-    return {k: v for k, v in probe.items() if not k.startswith("_")}

@@ -22,7 +22,6 @@ from .server import tool
 # texture_flow with no control_input loops the endpoint's built-in 4 s black clip and
 # rounds n_seconds up to whole loops (capped at 1.25x): 10 s renders 12 s, 9 s 11.25 s.
 _TF_EXACT_S = 4
-_STARTS = ("deepest", "pale", "bottom", "top", "spread", "random")
 
 
 def _crop_box(img: np.ndarray, box: list[int]) -> np.ndarray:

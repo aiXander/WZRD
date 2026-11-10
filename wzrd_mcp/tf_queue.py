@@ -50,7 +50,7 @@ MODAL_WARM_S = 300.0  # deploy.py scaledown_window: a container lingers this lon
 LOCAL_BOOT_S = 45.0  # queue-wait guess when the desktop's worker isn't loaded (idle / starting / held)
 TICK_S = 1.0
 HELD_RANK = 1_000_000  # lane_rank of a held local job (after everything already on the server)
-UP_WORKER = ("ready", "booting", "idle", "waiting_gpu", "down")  # the API answers (down: `hold_local` refuses)
+# Worker states the API answers: ready, booting, idle, waiting_gpu, down (down: `hold_local` refuses).
 WORKER_DOWN = "the render worker is down (the server retries its boot)"
 
 
@@ -554,10 +554,6 @@ def lane_pos(job: str) -> Optional[int]:
         n_server = sum(1 for x in S.entries.values() if x.local == "queued")
         return n_server + S.held.index(job)
     return None
-
-
-def busy() -> bool:
-    return bool(S.entries)
 
 
 # ---------------------------------------------------------------------------
