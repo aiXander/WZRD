@@ -3663,8 +3663,7 @@ def test_clip_smooth():
     from wzrd_mcp.server import mcp
 
     if not available()[0]:
-        print(f"  skipped: {available()[1]}")
-        return
+        raise _Skip(available()[1])
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_smooth_", dir=_result_dir("clip_smooth")))
     saved = {k: os.environ.get(k) for k in ("WZRD_MEDIA_ROOT", "WZRD_PROJECTS_ROOT")}
     os.environ["WZRD_MEDIA_ROOT"] = str(tmp / "media")
@@ -3863,7 +3862,11 @@ TESTS = {    "darken": test_darken,
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
-class _MissingFile(Exception):
+class _Skip(Exception):
+    """Raised by a test that can't run here (a missing input, a platform feature): the runner counts it as SKIP."""
+
+
+class _MissingFile(_Skip):
     pass
 
 
@@ -3897,7 +3900,7 @@ def _run_test(name, fn):
         elapsed = time.perf_counter() - t0
         print(f"  PASS  ({elapsed:.2f}s)")
         return True
-    except _MissingFile as e:
+    except _Skip as e:
         elapsed = time.perf_counter() - t0
         print(f"  SKIP  {e}  ({elapsed:.2f}s)")
         return None  # skip
