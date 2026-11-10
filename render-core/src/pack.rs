@@ -27,12 +27,14 @@ pub const COVERAGE_GRID: usize = 128;
 pub struct PackManifest {
     pub version: u32,
     pub projector_resolution: [u32; 2],
-    /// Path to the original capture (relative to pack dir). UI uses it for
-    /// preview overlays; Phase 2 just round-trips it.
+    /// Path to the original capture (relative to pack dir). The engine
+    /// never reads it; the field stays so serde keeps type-checking what
+    /// `wzrd/pack.py` writes.
     #[serde(default)]
     #[allow(dead_code)]
     pub source_capture: Option<String>,
-    /// Path to the darkened/aligned surface. UI/preview only in Phase 2.
+    /// Path to the darkened/aligned surface. Unread by the engine, kept for
+    /// the same reason as `source_capture`.
     #[serde(default)]
     #[allow(dead_code)]
     pub surface: Option<String>,
@@ -46,7 +48,6 @@ pub struct PackManifest {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 pub struct RegionEntry {
     pub id: String,
     pub mask: String,
@@ -58,7 +59,7 @@ pub struct RegionEntry {
     pub tags: Vec<String>,
     #[serde(default)]
     pub bbox: Option<[i32; 4]>,
-    /// Gig plan C4: the padded box `extract_color_regions` grows around the
+    /// The padded box `extract_color_regions` grows around the
     /// region to a generation-native aspect — where a clip bound with
     /// `placement: "region"` is stretched into. Same convention as `bbox`
     /// (mask pixel space, max-exclusive); may reach past the canvas edge.
@@ -66,9 +67,13 @@ pub struct RegionEntry {
     pub source_box: Option<[i32; 4]>,
     #[serde(default)]
     pub centroid: Option<[f32; 2]>,
+    /// Unread by the engine, like `parent`; both stay so serde keeps
+    /// type-checking what `wzrd/pack.py` writes.
     #[serde(default)]
+    #[allow(dead_code)]
     pub area_px: Option<u64>,
     #[serde(default)]
+    #[allow(dead_code)]
     pub parent: Option<String>,
     #[serde(default)]
     pub z: i32,
