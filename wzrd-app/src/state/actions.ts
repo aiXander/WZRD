@@ -876,7 +876,7 @@ function switchLayerEffect(id: string, name: string): string {
 
 /** Take one effect out of a chain without a rebuild: a pin on the stage's id (or the
  *  layer's, for its own effect). The engine hands the pass's input on. */
-export const BYPASS = '@bypass';
+const BYPASS = '@bypass';
 
 /** The mixer's keys stay with the layer; every other pin on an id is its effect's. */
 const MIXER_KEYS = new Set<string>([MIX.opacity, MIX.mute, MIX.solo]);

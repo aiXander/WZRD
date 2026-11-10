@@ -3,7 +3,7 @@
 
 import { useStore } from '../../state/store';
 
-export async function copyText(text: string): Promise<void> {
+async function copyText(text: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
     return;
