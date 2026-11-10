@@ -715,7 +715,8 @@ impl LoadedPack {
     }
 
     /// Write the identity sidecar atomically (temp + rename, mirroring the
-    /// session sidecar). The engine is the sole writer.
+    /// session sidecar). Not its only writer: the hub's pack rebuild
+    /// (`wzrd_mcp/tools.py`) writes it too, and the app's autosave restores it.
     pub fn save_identity(&self) -> Result<PathBuf> {
         let path = identity_path(&self.pack_dir);
         let raw = serde_json::to_vec_pretty(&self.identity).context("serializing identity")?;

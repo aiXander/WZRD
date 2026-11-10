@@ -33,8 +33,9 @@ use serde_json::{json, Map, Value};
 
 use crate::telemetry::{Bus, ALL_CHANNELS};
 
-/// Frame budget the headroom number is measured against (60 Hz). The
-/// projector's real refresh isn't known to the engine; every gig gate is
+/// Frame budget the headroom number is measured against (60 Hz). Fixed on
+/// purpose: the engine does learn the output display's refresh
+/// (`Core::set_output_refresh_hz`, which the probe uses), but every gig gate is
 /// phrased at 60 fps.
 pub const BUDGET_HZ: f64 = 60.0;
 /// Frames held in the ring — ~5 s at 60 Hz. Aggregates and spike
@@ -74,7 +75,8 @@ const THREAD_STALE_MS: u64 = 3_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Stage {
-    /// `poll_inbound` command drain (`rpc::handle` — scene loads land here).
+    /// `poll_inbound` command drain (`rpc::handle` — scene loads land here),
+    /// plus the feather-bake, surface and file-preview polls and `land_opens`.
     InboundCmds,
     /// Watcher poll + `reload_scene` / `reload_effects`.
     InboundWatch,
@@ -526,7 +528,8 @@ fn mono_us() -> u64 {
 }
 
 /// Process-wide switch for the side-thread probes (clip decode timing,
-/// thread CPU, telemetry byte counts). Set by `Core::new` from `--perf`.
+/// thread CPU, telemetry byte counts). Set by `Perf::new`, which the engine
+/// core builds from `--perf`.
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
 pub fn set_enabled(on: bool) {
@@ -1774,7 +1777,7 @@ static TELEMETRY_BYTES: [[AtomicU64; MAX_CHANNELS]; 2] =
     [[const { AtomicU64::new(0) }; MAX_CHANNELS], [const { AtomicU64::new(0) }; MAX_CHANNELS]];
 
 /// Count `bytes` delivered on `channel` at `hop`. Unknown channels are
-/// ignored (they can't be subscribed to anyway).
+/// ignored (only `ALL_CHANNELS` have counters).
 pub fn count_telemetry(hop: Hop, channel: &str, bytes: usize) {
     if !enabled() {
         return;

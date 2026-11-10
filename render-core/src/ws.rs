@@ -47,8 +47,8 @@ impl Drop for ServerHandle {
 }
 
 /// Bind on `addr`, spawn the accept loop on its own thread, return a handle
-/// whose drop signals shutdown. Failure to bind is treated as fatal — the
-/// caller can choose to fall back to headless if that's the right call.
+/// whose drop signals shutdown. A bind failure is returned; the engine core
+/// propagates it, so a busy port fails the engine's boot.
 pub fn serve(
     addr: SocketAddr,
     cmd_tx: Sender<EngineCommand>,

@@ -20,7 +20,9 @@
 //! render thread's only contact with video is one `copy_buffer_to_texture`
 //! per stream per new frame, plus re-mapping consumed slots after submit
 //! (the map callback hands them back to the decoder). Decode falling behind
-//! means the previous frame stays up — a stutter, never a frame stall.
+//! never stalls a frame: within the `near_playhead` tolerance the previous
+//! frame stays up (a stutter); further behind, the clip unbinds and its layer
+//! reads transparent until its frame lands.
 //!
 //! **Playhead (C5):** `(leg transport seconds × rate + offset) rem_euclid
 //! duration` — the offset (owned by the plan) only moves when a rate edit
@@ -1835,7 +1837,7 @@ mod tests {
         assert!(format!("{err}").contains("not HAP"), "{err}");
     }
 
-    /// Fixtures (ffmpeg ≥ 9.0 only: older versions wrote another layout):
+    /// Fixtures (an ffmpeg ≥ 8.0 encoder: ≤ 7.x wrote another layout, `dxv.rs`):
     /// `ffmpeg -f lavfi -i testsrc2=size=<40x36|128x36>:rate=4:duration=2
     /// -c:v dxv -format dxt1 <dxv|dxv_fastpath>.mov` — 8 frames each.
     #[test]

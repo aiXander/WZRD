@@ -80,8 +80,9 @@ pub struct WarpPoint {
 }
 
 /// On-disk shape of `alignment.json`. Lenient: unknown fields are ignored and
-/// every field has a default, so a file written by a newer build (or a camera
-/// script) degrades rather than failing the boot.
+/// every field has a default, so a camera script's partial file loads. A
+/// different `version` is refused by [`load`]; the boot then carries on without
+/// it (`core.rs::load_alignment`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AlignmentDoc {
