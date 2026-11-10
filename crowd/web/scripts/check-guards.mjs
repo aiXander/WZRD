@@ -2,20 +2,21 @@
 // Real requests against a deployment: every guard on the web's write routes (D11), and the "no cursor"
 // rule. Creates its own throwaway gig and purges it afterwards.
 //
-//   node scripts/check-guards.mjs [--url https://wzrd-crowd.vercel.app]
+//   node scripts/check-guards.mjs [--url <deployment>]   (default: CROWD_WEB_URL, else PRODUCTION_URL)
 
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { put } from "@vercel/blob/client";
+import { PRODUCTION_URL } from "./deployment.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const envFile = join(here, "..", ".env.local");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 
 const urlFlag = process.argv.indexOf("--url");
-const BASE = urlFlag > 0 ? process.argv[urlFlag + 1] : (process.env.CROWD_WEB_URL ?? "https://wzrd-crowd.vercel.app");
+const BASE = urlFlag > 0 ? process.argv[urlFlag + 1] : (process.env.CROWD_WEB_URL ?? PRODUCTION_URL);
 const TOKEN = process.env.CROWD_CONDUCTOR_TOKEN;
 const GIG = `check-${randomBytes(8).toString("hex")}`;
 const COOLDOWN_S = 8;

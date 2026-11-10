@@ -10,12 +10,13 @@
 //   node scripts/fake-conductor.mjs ban   --gig <slug> <device> ...              replaces the banned list
 //   node scripts/fake-conductor.mjs purge --gig <slug>
 //
-// --url overrides the deployment (default https://wzrd-crowd.vercel.app, or CROWD_WEB_URL).
+// --url overrides the deployment (default CROWD_WEB_URL, else PRODUCTION_URL from deployment.mjs).
 
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
+import { PRODUCTION_URL } from "./deployment.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const envFile = join(here, "..", ".env.local");
@@ -29,7 +30,7 @@ for (let i = 0; i < rest.length; i++) {
   else positional.push(rest[i]);
 }
 
-const BASE = flags.url ?? process.env.CROWD_WEB_URL ?? "https://wzrd-crowd.vercel.app";
+const BASE = flags.url ?? process.env.CROWD_WEB_URL ?? PRODUCTION_URL;
 const TOKEN = process.env.CROWD_CONDUCTOR_TOKEN;
 const GIG = flags.gig;
 if (!command || !GIG || !TOKEN) {
