@@ -1363,12 +1363,18 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
     }
 }
 
-fn write_effect(core: &mut Core, name: &str, wgsl: &str, descriptor: Option<&Value>) -> Result<()> {
+/// The folder of project effect `name`: the name checked first, so no
+/// command can reach a path outside the effects directory.
+fn effect_folder(core: &Core, name: &str) -> Result<PathBuf> {
+    check_effect_name(name)?;
     let dir = core
         .effects_dir()
-        .ok_or_else(|| anyhow!("no effects directory bound — re-run with --effects"))?
-        .to_path_buf();
-    let effect_dir = dir.join(name);
+        .ok_or_else(|| anyhow!("no effects directory bound — re-run with --effects"))?;
+    Ok(dir.join(name))
+}
+
+fn write_effect(core: &mut Core, name: &str, wgsl: &str, descriptor: Option<&Value>) -> Result<()> {
+    let effect_dir = effect_folder(core, name)?;
     std::fs::create_dir_all(&effect_dir)?;
     std::fs::write(effect_dir.join("shader.wgsl"), wgsl)?;
     if let Some(desc) = descriptor {
@@ -1381,12 +1387,7 @@ fn write_effect(core: &mut Core, name: &str, wgsl: &str, descriptor: Option<&Val
 }
 
 fn remove_effect(core: &mut Core, name: &str) -> Result<()> {
-    check_effect_name(name)?;
-    let dir = core
-        .effects_dir()
-        .ok_or_else(|| anyhow!("no effects directory bound — re-run with --effects"))?
-        .to_path_buf();
-    let effect_dir = dir.join(name);
+    let effect_dir = effect_folder(core, name)?;
     if effect_dir.exists() {
         std::fs::remove_dir_all(&effect_dir)?;
     }
@@ -1395,8 +1396,9 @@ fn remove_effect(core: &mut Core, name: &str) -> Result<()> {
 
 /// A project effect name doubles as its folder name and the identifier a
 /// scene uses: letters, digits, `_` and `-` only, so it can't escape the
-/// effects directory.
-fn check_effect_name(name: &str) -> Result<()> {
+/// effects directory. Every path built from an effect id goes through it
+/// (the shell's `read_effect` and `effect.thumbnail` too).
+pub fn check_effect_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 64
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
@@ -1611,5 +1613,69 @@ mod tests {
         );
         assert!(info["regions"][0].get("tags").is_none());
         assert_eq!(info["regions"][0]["id"], "a");
+    }
+
+    /// An effect id becomes a folder name, so `effect.upsert` and `effect.remove`
+    /// refuse any id that could leave the effects directory, before touching disk.
+    #[test]
+    fn effect_writes_refuse_an_id_that_leaves_the_effects_dir() {
+        let root = std::env::temp_dir().join(format!("wzrd-effect-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let show = root.join("show");
+        let effects = show.join("effects");
+        std::fs::create_dir_all(&effects).unwrap();
+        image::GrayImage::from_pixel(8, 8, image::Luma([255])).save(show.join("a.png")).unwrap();
+        std::fs::write(
+            show.join("pack.json"),
+            r#"{"version":1,"projector_resolution":[8,8],"regions":[{"id":"a","mask":"a.png"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(show.join("scene.json"), r#"{"version":1,"pack":".","layers":[]}"#).unwrap();
+        let cli = crate::Cli {
+            pack: None,
+            scene: show.join("scene.json"),
+            effects: Some(effects.clone()),
+            display: None,
+            windowed: false,
+            no_osc: true,
+            osc_addr: "127.0.0.1:9000".parse().unwrap(),
+            ws_addr: None,
+            frame_cap_hz: 0,
+            perf: crate::PerfMode::Off,
+            gpu_timing: 0,
+        };
+        let mut core = Core::new(&cli).unwrap();
+        // A victim folder beside the effects dir that `effect.remove "../victim"` would delete.
+        std::fs::create_dir_all(show.join("victim")).unwrap();
+        let outside = root.join("abs");
+        let wgsl = "fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> { return vec4<f32>(1.0); }";
+        for name in ["../escaped", "a/b", "", outside.to_str().unwrap(), "../victim"] {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let cmd = Command::EffectUpsert {
+                name: name.into(),
+                wgsl: wgsl.into(),
+                descriptor: None,
+                actor: Actor::Agent,
+                reply: tx,
+            };
+            handle(&mut core, EngineCommand::new(cmd));
+            let reply = rx.recv().unwrap();
+            assert!(
+                matches!(&reply, Err(e) if e.contains("invalid effect name")),
+                "upsert {name:?}: {reply:?}"
+            );
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            handle(&mut core, EngineCommand::new(Command::EffectRemove { name: name.into(), actor: Actor::Agent, reply: tx }));
+            let reply = rx.recv().unwrap();
+            assert!(
+                matches!(&reply, Err(e) if e.contains("invalid effect name")),
+                "remove {name:?}: {reply:?}"
+            );
+        }
+        assert!(!show.join("escaped").exists(), "upsert wrote outside the effects dir");
+        assert!(!effects.join("a").exists(), "upsert wrote a nested folder");
+        assert!(!outside.exists(), "upsert wrote to an absolute path");
+        assert!(show.join("victim").is_dir(), "remove deleted a folder outside the effects dir");
+        std::fs::remove_dir_all(&root).ok();
     }
 }

@@ -1181,6 +1181,7 @@ impl Core {
         let crate::scene::EffectRef::Named(name) = &spec.effect else {
             anyhow::bail!("layer {layer:?} runs an inline effect — only project effects keep a thumbnail");
         };
+        crate::rpc::check_effect_name(name)?;
         let dir = self
             .effects_dir
             .as_ref()
