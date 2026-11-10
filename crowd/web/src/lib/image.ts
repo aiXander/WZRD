@@ -23,7 +23,7 @@ async function decode(file: Blob): Promise<HTMLImageElement> {
  * Safari's canvas.toBlob('image/webp') can hand back a PNG with no error, which would make uploads
  * huge. So trust the result's type, not the request: anything but WebP falls back to JPEG.
  */
-export async function encodeForUpload(canvas: HTMLCanvasElement): Promise<Blob> {
+async function encodeForUpload(canvas: HTMLCanvasElement): Promise<Blob> {
   const webp = await toBlob(canvas, "image/webp");
   if (webp?.type === "image/webp") return webp;
   const jpeg = await toBlob(canvas, "image/jpeg");
