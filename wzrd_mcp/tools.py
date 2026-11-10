@@ -1,7 +1,8 @@
 """MCP tool wrappers that bridge MCP ↔ wzrd functions.
 
-Each tool: resolve inputs (URL/path → local) → call wzrd → write outputs into
-the active project folder (see `project.py`) → return local paths. Logging,
+Each tool: resolve inputs (URL/path → local) → call wzrd → write outputs (the
+setup steps into the show's folder, `project.py`; `texture_flow` into the media
+library, `library.output_path`) → return local paths. Logging,
 error wrapping and the text-only result come from `server.tool()`.
 
 Descriptions carry the contract (arguments, ranges, traps); the craft — which
@@ -642,7 +643,7 @@ async def preview_fill_holes(
 # so renders always run the lab's latest pipeline. `TEXTUREFLOW_APP=wzrd-textureflow`
 # falls back to the frozen ComfyUI-graph app (textureflow-lab `comfyui_app/`, kept
 # deployed as the rollback). Local files travel as bytes in `files`, URLs pass
-# through, the returned mp4 bytes land in the project's generated/ folder.
+# through, the returned mp4 bytes land in the media library (`library.output_path`).
 # The tool is generated from the endpoint's published arg spec (`tf_spec`:
 # the deployed app's `spec()`, cached, else the vendored snapshot), merged
 # with WZRD's own args below. Only caller-set args are sent: the server owns

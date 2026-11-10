@@ -2,7 +2,7 @@
 
 Calls Google directly with the `google-genai` SDK — reference images go inline
 in the request as bytes (no upload step, no queue polling) and the result lands
-in the active project folder as a local path.
+in the media library (`library.output_path`) as a local path.
 
 Backend: the Gemini API (`GEMINI_API_KEY`) first; Vertex AI (`VERTEX_API_KEY`)
 only when the Gemini key is unset. Keys are always passed explicitly — the SDK's

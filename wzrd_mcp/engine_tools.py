@@ -1,4 +1,4 @@
-"""§5.10 authoring MCP — the engine slice of the WZRD RPC surface.
+"""Agent authoring — the engine slice of the WZRD RPC surface (render-engine.md §2.7).
 
 Exposes ONLY the authoring facets of the realtime engine to a local Claude
 Code session: scoped reads (`get_scene_context`), facet-bound write verbs
@@ -11,8 +11,7 @@ blanket leg rule); no tool takes a `leg` parameter.
 
 Transport: persistent JSON-RPC over WebSocket to the engine at
 ``ws://127.0.0.1:9123`` (override with ``WZRD_ENGINE_WS``). Localhost-only by
-nature — these tools are disabled by default in ``server.py`` and enabled in
-the local ``tools_config.json``.
+nature; each tool's on/off and timeout is its ``tools_config.json`` entry.
 
 Context economy: every read is self-contained (status header + recent
 changes ride along), history is served as data (rev counter + change ring),

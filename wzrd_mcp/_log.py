@@ -186,9 +186,9 @@ def logged_tool(fn, *, project_arg: bool = False, render: bool = False, dest_arg
     sees an actionable message instead of FastMCP's masked "internal error".
     Tool bodies therefore need no try/except/log boilerplate of their own.
 
-    Before the body, every `asset:<name>` argument (a str, or a str in a
-    list) becomes that named asset's absolute path in the call's project
-    (`assets.expand_args`, show-setup G3); an unknown name is a `ToolError`.
+    Before the body, every `asset:<name>` or `map:<id>` argument (a str, or a str in
+    a list) becomes that named asset's or conditioning map's absolute path in the
+    call's project (`assets.expand_args`); an unknown name is a `ToolError`.
 
     Around the body it also sets the call's scope: the `dest=` routing of
     generator outputs (`dest_arg`, implied by `render` and `dest_default`,

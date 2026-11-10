@@ -888,7 +888,8 @@ def _trash_home(src: Path, tid: str) -> Path:
 def delete(paths: list[str], siblings: bool = True) -> dict:
     """Soft-delete media files (T1): each moves to the trash, restorable for
     `TRASH_TTL_S`, then flushed. Records stay; a render is `purged` once a
-    flush leaves it no file. Never refused — a show slot using it warns on its own."""
+    flush leaves it no file. Not refused because a show uses a file (its slot warns
+    on its own); a path that isn't a file refuses the whole batch before anything moves."""
     deleted, trashed, ids = [], [], set()
     for f in _expand(paths, siblings):
         row = query_one("SELECT render_id FROM files WHERE path=?", (str(f),))

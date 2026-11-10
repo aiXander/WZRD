@@ -1,13 +1,7 @@
-"""Project-local file store — the local replacement for the S3 publish path.
+"""Show folders on this machine (a show = a project folder = a render-core scene dir).
 
-Every tool used to write into `/tmp` and then hand the file to
-`file_io.upload()`, which pushed it to S3 and returned a public URL. That made
-the offline pipeline unusable without cloud credentials, and left the engine
-unable to consume its own packs (render-core reads masks off local disk).
-
-Here, outputs land in a **project folder** on this machine and tools return
-absolute local paths. Since `file_io.resolve_input()` already accepts local
-paths, chaining tools keeps working unchanged.
+Venue tools write into a show's folder and return absolute local paths, which
+`file_io.resolve_input()` accepts as inputs, so tools chain path to path.
 
 Layout — the fixed folder map (`LAYOUT`, show-setup G4; created lazily)::
 
@@ -39,7 +33,7 @@ env var (headless). No agent can aim at another show or set the value. With
 neither, or a name with no folder, project tools refuse (`NO_SHOW`). Override the
 root that projects live under with `WZRD_PROJECTS_ROOT`.
 
-Generators (nano_banana, texture_flow, kling_*, …) no longer write here: their
+Generators (nano_banana, texture_flow, kling_*, …) don't write here: their
 outputs go to the media library (`library.output_path`); only venue tools and
 `dest="project"` calls use `output_path` below.
 """

@@ -11,8 +11,9 @@ make it a *hub*:
   `idle_s` (default 1 h) → SIGTERM to itself (uvicorn shuts down cleanly).
   The long-lived `GET /mcp` stream a connected Claude session holds open
   does not count as activity.
-- **`/api/*`** — thin JSON routes over `library.py` / `jobs.py` /
-  `assets.py` / `prompts.py`. Errors are `{error}` with 400 (bad request) or
+- **`/api/*`** — JSON routes over `library.py` / `jobs.py` / `assets.py` /
+  `prompts.py`, and the tool modules the app drives (render queue, clips,
+  show setup). Errors are `{error}` with 400 (bad request) or
   500. Destructive operations (delete) exist only here, never as MCP tools
   (S13); deletes are soft (the trash, flushed by a hub thread after 30 min).
 """

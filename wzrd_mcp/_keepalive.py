@@ -1,8 +1,8 @@
 """MCP keepalive for long-running remote calls.
 
 MCP clients drop a tool call that stays silent too long, so while a remote job
-runs we send a progress notification every few seconds. Shared by the FAL
-tools (Kling) and the Google tools (Nano Banana).
+runs we send a progress notification every few seconds. Shared by the paid
+remote tools: FAL (Kling), Google (Nano Banana), Pika and TextureFlow.
 """
 
 from __future__ import annotations

@@ -407,10 +407,10 @@ async def check_frames(
 
 
 # ---------------------------------------------------------------------------
-# Playable clips (Studio S8): <stem>.mp4 -> <stem>.mov (HAP) beside it, same render id
+# Playable clips: <stem>.mp4 -> <stem>.mov (DXV by default, or a HAP codec) beside it, same render id
 # ---------------------------------------------------------------------------
 def _beside_ok(src: Path) -> bool:
-    """A HAP may go next to its source: a real folder we can write, not scratch."""
+    """A playable clip may go next to its source: a real folder we can write, not scratch."""
     import tempfile
 
     tmp = Path(tempfile.gettempdir()).resolve()

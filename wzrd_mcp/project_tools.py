@@ -25,7 +25,8 @@ async def set_project(
     """Create or open a show (a project folder) and report it; lock a new show's canvas.
 
     A show is one self-contained folder holding one venue's set — surfaces,
-    region masks, packs, and the engine's scene.json + effects/ — so
+    region masks, packs and the engine's scene.json (effects live in the shared
+    `~/WZRD/effects` library) — so
     the realtime engine loads it straight off disk. The canvas is the pixel
     frame every surface, segmentation map, mask and pack is authored in: a
     Nano Banana native size, locked once, never changed afterwards.

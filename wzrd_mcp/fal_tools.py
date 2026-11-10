@@ -2,15 +2,15 @@
 
 (Nano Banana images go to Google directly — see `google_tools.py`.)
 
-Each tool submits work to FAL's queue via fal_client.subscribe (wrapped in
-asyncio.to_thread so the MCP event loop is never blocked) and includes
-exponential-backoff retry logic for transient errors.
+Each tool submits work to FAL's queue (`fal_client.submit`, then polls the
+handle with `handle.get`, both in asyncio.to_thread so the MCP event loop is
+never blocked) and retries rate limits and 5xx with exponential backoff.
 
-File flow is local-first: results are downloaded straight into the active
-project folder (`project.py`) and returned as local paths. Inputs may be local
+File flow is local-first: results are downloaded straight into the media
+library (`library.output_path`) and returned as local paths. Inputs may be local
 paths — FAL's workers can't read this disk, so a local input is pushed to
 *FAL's own* CDN via `fal_client.upload_file` just in time. That upload is the
-one unavoidable outbound copy; it is ephemeral and unrelated to S3.
+one unavoidable outbound copy, and it is ephemeral.
 """
 
 from __future__ import annotations
@@ -239,7 +239,7 @@ async def _run_fal_tool(
     response_info: dict,
     ctx: Optional[Context] = None,
 ) -> dict:
-    """Subscribe to a FAL endpoint and download the resulting video into the project.
+    """Run a FAL endpoint and download the resulting video into the media library.
 
     Args:
         tool_name: Name for logging.

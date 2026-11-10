@@ -1,4 +1,7 @@
-"""Old shows on disk: every reader of a pack or a scene goes through here.
+"""Old shows on disk: the hub's read paths for packs and scenes in the old words.
+
+Not every reader goes through here: `stills.target_box` reads a layer's `select`
+keys as given.
 
 Packs and scenes written before the 2026-10 wording rename keep working forever
 (`docs/reference/render-engine.md` §2.1/§2.2): a pack's `layers` are its
