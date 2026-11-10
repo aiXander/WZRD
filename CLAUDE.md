@@ -1,7 +1,5 @@
 # CLAUDE.md
 
-The map for agents landing in this repo cold (`AGENTS.md` is a symlink to it). It routes; depth lives in `docs/reference/`.
-
 ## 1. Mission
 
 WZRD is an **additive** projection-mapping system: only the regions that change get light; everything else stays dark and merges with the physical surface. Three cooperating parts:
@@ -12,7 +10,11 @@ WZRD is an **additive** projection-mapping system: only the regions that change 
 
 `crowd/` (own `CLAUDE.md`) is an add-on: an audience sends ideas from phones and agents turn them into pieces on the wall. WZRD never imports it and runs unchanged without it.
 
-Nothing deploys from this repo. Priorities are set by the live gigs of November 2026; their plans are in `docs/TODO/`.
+**Who it's for and where it's heading.** First, Xander himself: WZRD is the instrument he performs with, at the booth as a performer with one hand on a knob, never as a programmer mid-show. It is also the visual half of his own show, whose audio half is the AI music studio in `~/Documents/GitHub/AI_Audio` (the show: vault `Events/own_performance.md`; "vault" is `~/Documents/me`). The first scope is built and works: WZRD runs a whole show without anyone touching code. So the work now is the next level: what, after many gigs, real audiences and operator feedback, would make it click, and which features that needs. The next live gig still sets the order of work (its plan is in `docs/TODO/`), and for any product trade-off the north star is `docs/reference/user_design_spec.md`. Second, perhaps a product: nights sold to events and festivals, where the crowd writes the story and the artist owns the look. Xander hasn't decided that (vault `WZRD/CLAUDE.md`; what it would need from the code is the proposal in `docs/TODO/commercial-readiness.md`), so build for it only when he asks.
+
+Nothing deploys from this repo.
+
+**This codebase is yours:** how it's built is your call, and you'll keep building on it.
 
 ## 2. Blast radius
 
@@ -27,7 +29,7 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 
 | Doc (`docs/reference/`) | Open when |
 | --- | --- |
-| `render-engine.md` | touching `render-core/` or the engine glue in `wzrd-app/`. Contracts: `scene.json` + stages (§2.1), pack (§2.2), RPC + telemetry (§2.3), WGSL inputs incl. clips, surface reads, memory, slots and bakes (§2.4), design/live legs (§2.6), agent authoring (§2.7), alignment warp (§2.8), perf (§2.9–2.10), feeds (§2.11), `--still` (§2.12), overlay (§2.13), staying up: GPU errors, crash restart, `~/WZRD/logs` (§2.14); module map (§1); macOS/portability lines + native preview (§1b); rejected approaches (§7). |
+| `render-engine.md` | touching `render-core/` or the engine glue in `wzrd-app/`: the contracts (`scene.json` + stages, pack, RPC + telemetry, WGSL inputs, design/live legs, agent authoring, alignment warp, feeds, `--still`, overlay), perf, staying up (GPU errors, crash restart, `~/WZRD/logs`), module map, portability lines + native preview (§1b), rejected approaches. |
 | `operator-ui.md` | touching `wzrd-app/src/` or the shell's `src-tauri/` modules: rooms (Studio/Show/Align/Debug), the aim (fire/cue), FX stack + effect picker, mixer, decks, show-setup wizard, OUTPUT switch, project switcher, hub client, browser bridge, traps. |
 | `mcp-server.md` | touching `wzrd_mcp/` or its skills: registration stack, skills + job map, the hub, media library + render records, projects + locked canvas, named assets + conditioning maps, recipes, prompt templates, trash, how to add a tool or skill. |
 | `textureflow.md` | the `texture_flow` tool, a TextureFlow arg, the render queue (`tf_queue.py`, `/api/tf/*`), the Modal/local backend switch, swapping the Modal app. |
@@ -38,7 +40,7 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 | `user_design_spec.md` | a product trade-off: the north star every engine choice answers to. |
 | `resources.md` | adding or looking for an external link (repo, paper, tool). |
 
-**Plans live in `docs/TODO/`**: agreed-but-unbuilt designs, open gates, holds. Before changing a subsystem, grep it for the area you touch; a decision settled in a plan is binding (if a build finding contradicts one, ask Xander). Small leftovers go in `docs/TODO/backlog.md`. Before designing an operator-UI or control feature, check `docs/TODO/vj-tool-feature-survey.md` (what Resolume, TouchDesigner, MadMapper… do) so we borrow instead of reinventing.
+**Plans live in `docs/TODO/`**: agreed-but-unbuilt designs, open gates, holds. Grep it for the area you touch; a decision settled in a plan is binding (if a build finding contradicts one, ask Xander). Small leftovers go in `docs/TODO/backlog.md`. Before designing an operator-UI or control feature, check `docs/TODO/vj-tool-feature-survey.md` (what Resolume, TouchDesigner, MadMapper… do) so we borrow instead of reinventing.
 
 **Agent feedback** (agents' bug / unclear / friction / idea reports and the hub's crash entries) collects in `~/WZRD/agent-feedback.md` through the `report_feedback` tool. To triage it, Claude loads the repo skill `agent-feedback`; any other agent reads `.claude/skills/agent-feedback/SKILL.md`.
 
@@ -58,7 +60,7 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 
 | Path | Role, and its trap |
 | --- | --- |
-| `wzrd/` | Python image/video library (modules below). `__init__` eagerly imports only `subtract` + `utils`; everything else is lazy via `__getattr__`, so heavy deps (scikit-learn…) stay out of import time. **No central config**: each module owns its `DEFAULT_*` constants; don't add a config system. `deprecated/` is not part of the package. |
+| `wzrd/` | Python image/video library (modules below). `__init__` eagerly imports only `subtract` + `utils`; everything else is lazy via `__getattr__`, so heavy deps (scikit-learn…) stay out of import time. **No central config**: each module owns its `DEFAULT_*` constants; keep it that way. |
 | `wzrd_mcp/` | The FastMCP server, run as the long-lived **Studio hub**. Tools, `skills/<name>/SKILL.md`, `tools_config.json`, the media library + jobs. Map: `mcp-server.md`. |
 | `render-core/` | The engine, a `[lib] + [[bin]]` crate. `src/shaders/` holds the WGSL; `perf/` holds bench scenarios + baselines. |
 | `wzrd-app/` | Tauri shell: `src/` React + TS + Zustand UI, `src-tauri/` Rust host (engine thread, native preview underlay, hub spawn, decks, projects, autosave, relink, output). |
@@ -67,7 +69,6 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 | `scripts/` | Perf gate + GPU lock, effect gates (`fx_*`), model shootouts and probes. |
 | `projects/` | Show folders, gitignored (`WZRD_PROJECTS_ROOT` moves the root). |
 | `test.py`, `test_imgs/`, `test_results/` | Smoke tests (custom runner, no pytest), their inputs and outputs. |
-| `prompts.yaml` | Pre-refactor leftover; nothing uses it. |
 
 **`wzrd/` modules** (each runs standalone: `python -m wzrd.<module> --help`):
 
@@ -86,8 +87,8 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 | `align_aids` | projector-alignment maps + the alignment clip |
 | `pack` | authors the pack (`pack.json` + `masks/` + `references/`) the engine plays |
 | `conditioning` | a show's conditioning maps (edges, regions, depth normals, growth…), passed to tools as `map:<id>` |
-| `growth` | growth fields: when each pixel lights in a fill growing from seeds (Dijkstra over a noisy cost), as maps and mask videos |
-| `walker` | a sprite-sheet character walks a route over the canvas, hidden by nearer parts of the depth map (noise-filtered occluders), standing or clinging to edges |
+| `growth` | growth fields: when each pixel lights in a fill growing from seeds, as maps and mask videos |
+| `walker` | a sprite-sheet character walks a route over the canvas, occluded by nearer depth |
 | `clips`, `concat`, `check_frames` | playable clips, joining videos, frame checks |
 | `interpolate` | in-between frames (Smooth); macOS only, `available()` is false elsewhere |
 
@@ -110,7 +111,7 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 
 ## 7. Definition of done
 
-- `uv run python test.py <modules you touched>` passes (`mcp` for anything in `wzrd_mcp/`; module names are the `TESTS` dict in `test.py`).
+- `uv run python test.py <modules you touched>` passes (`mcp` for anything in `wzrd_mcp/`).
 - Rust changes build with rustup cargo; engine or `src-tauri/` changes carry the perf gate table (rule 12).
 - UI changes pass `pnpm build` (`tsc -b`) in `wzrd-app/`.
 - Checks you couldn't run (screen-bound, paid, on the wall) are named in your summary, and screen-bound ones are appended to the AFK runbook (rule 14).
@@ -133,24 +134,22 @@ Nothing deploys from this repo. Priorities are set by the live gigs of November 
 ## 9. Commands
 
 ```bash
-# Python (uv everywhere)
-uv sync --all-extras                      # extras: islands (scikit-learn), mcp
+# Python
+uv sync --all-extras
 uv run python test.py --all               # or: uv run python test.py subtract darken
-uv run python -m wzrd_mcp                 # the hub (normally the app spawns it); --stdio for Claude Desktop, --no-debug for quiet logs
+uv run python -m wzrd_mcp                 # the hub (normally the app spawns it); --stdio for Claude Desktop
 
 # Engine, headless (no render-core on PATH: cargo run, or render-core/target/release/render-core)
 export PATH=$HOME/.cargo/bin:$PATH        # rustup cargo, in a shell that predates rustup
 cd render-core
 uv run python ../test.py pack             # one-off: build the example pack the sample scene uses
 cargo run -- --scene examples/phase3_smoke.scene.json --windowed --no-osc
-#   --no-osc: no audio server (audio.* drivers → 0). Drop --windowed for borderless fullscreen; --display 1 picks a monitor.
+#   --no-osc: no audio server (audio.* drivers → 0)
 ./target/release/render-core --still --scene piece.json --effects ~/WZRD/effects --at 0,2.5,5 --out out/
 #   look at a scene without the wall: stills + still.json, exit != 0 on errors
 
 # Perf (repo root; windowless; rule 12)
-uv run scripts/perf_gate.py                       # quick check: smoke + clips-7 + knob-latency vs baseline
-uv run scripts/perf_gate.py warp-64 clips-7       # the scenarios you touched (--help lists them)
-uv run scripts/perf_gate.py --status              # who is measuring, how loaded the machine is
+uv run scripts/perf_gate.py [scenarios]          # quick check; --help maps a change to its scenarios
 uv run scripts/perf_lock.py run --label "..." -- <cmd>   # anything else that renders, under the GPU lock
 
 # App (the shell links render-core as a library; no separate engine build)
@@ -166,6 +165,4 @@ pnpm gig                                  # a show/gig: release build (no bundle
 cd ~/Documents/GitHub/Realtime_PyAudio_FFT && uv run audio-server --open
 ```
 
-**Environment** (`.env`, loaded automatically; `.env.example` lists the keys): `GEMINI_API_KEY` (`nano_banana`; `VERTEX_API_KEY` is the fallback), `FAL_KEY` (kling), `PIKA_API_KEY`. Path overrides: `WZRD_PROJECTS_ROOT`, `WZRD_PROJECT`, `WZRD_MEDIA_ROOT`, `WZRD_RENDER_CORE` (the binary `simulate_projection` runs). TextureFlow: `TEXTUREFLOW_BACKEND` (`modal` | `local`), `TEXTUREFLOW_LOCAL_URL`/`_TOKEN`, `TEXTUREFLOW_APP`. `AWS_*`, `WZRD_API_KEY`, `WZRD_MODAL_SECRET` only wake the parked cloud deploy.
-
-`opencv-python` is pinned below 4.11 (no macOS wheels above it).
+**Environment:** `.env`, loaded automatically; `.env.example` documents every key. Two overrides it omits: `WZRD_MEDIA_ROOT` (the media library) and `WZRD_RENDER_CORE` (the binary `simulate_projection` runs).
