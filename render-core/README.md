@@ -67,7 +67,8 @@ cargo run -- --scene examples/phase3_smoke.scene.json --windowed --osc-addr 0.0.
 
 # Expose the JSON-RPC WebSocket so external §3.11 clients (the MCP authoring
 # tools, a remote operator) can drive scene / effect / telemetry.
-# (The Tauri shell does NOT need this — it embeds the engine in-process.)
+# (The Tauri shell embeds the engine in-process and always passes it, for
+# external clients and to get the two legs.)
 # NOTE: --ws-addr also switches the engine into §5.6 two-deck mode — all
 # authoring lands on the design leg and goes live via `promote`. Headless
 # (no --ws-addr) stays single-leg: the watcher hot-reloads live directly.
@@ -200,11 +201,12 @@ masters + the §5.6 promote crossfade.
 §5.6 design/live two-deck. Consumed by the Tauri shell (in-process, no
 socket) and the `wzrd_mcp` authoring tools.
 
-Still out:
+Also shipped since: master effects (`post`, encoded after the composite) and clip
+playback of HAP and DXV3 DXT1 (`video.rs`; render-engine.md §2.4).
 
-- Slow-path FBO routing for `layerRef` consumers (D5) — parsed, not executed.
-- `post` layers — parsed, not executed.
-- Video paths: HAP, DXV3 DXT1, hardware-decoded H.264/HEVC (roadmap §5.9).
+Still out: H.264/HEVC playback (an H.264 `.mov` is refused by name; import converts
+it), and a `layerRef` input (no layer reads another layer's output; chain stages do
+that job, §2.1).
 
 
 
@@ -217,7 +219,7 @@ Two scenes ship here, both targeting the pack built by
 Moroccan kasbah wall) —
 `background`, `main_facade`, `left_tower`, `right_wing`, `base_wall`, with
 a `towers` group and `facade` / `tower` / `wall` groups — because those ids
-are what a scene selects on and what the operator reads in the inspector.
+are what a scene selects on and what the operator reads in the app.
 The names are authored in `test.py::test_pack`'s tags file; without a
 tags entry a region falls back to its islands mask stem
 (`region_mask_003_color_fefd00`), which is unusable in a region list:

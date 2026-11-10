@@ -1,9 +1,8 @@
 # wzrd-app — single-process control shell
 
 The control surface that wraps `render-core` for humans — a Resolume-style
-VJ desk. Two show rooms as tabs, one layout where every shared element holds its
-place — **Design** (⌘1: edit the draft: surface map, effect picker, code in a modal)
-and **Live** (⌘2: play the wall: monitor, masters) — with
+VJ desk. **Studio** (⌘0: the media library, renders) and one **Show** room
+(⌘1: decks, FX stack, masters, the stage) that plays both legs, with
 **Align** (⌘3, §2.8 output warp, a once-per-gig step) and **Debug** (⌘4) in
 the ⚙ Setup menu, next to the per-project panel-layout lock. How it's organised and why:
 [`../docs/reference/operator-ui.md`](../docs/reference/operator-ui.md).
@@ -13,13 +12,14 @@ is purely additive.
 
 Since the §5.6 two-deck landing (2026-07-12) the shell drives a **two-leg**
 engine: every structural edit made here lands on the *design* leg (the
-projector keeps playing the live leg untouched), and **the room decides the
-leg**: it picks which leg the native preview shows *and* which leg the layer
-faders and knobs drive (the room re-tints: cyan Design, red Live). Masters deliberately write both legs. **TAKE**
+projector keeps playing the live leg untouched), and **the aim decides the
+leg**: a tile's top FIREs on the wall, its bottom strip CUEs on the draft, and
+the aimed leg is the one the FX stack's dials drive (cyan on a cue, red on the
+wall). Masters deliberately write both legs. **TAKE**
 (engine verb `promote`) crossfades the projector onto the
 design content (bar-quantized by default) and copies the design tuning
-live — what you previewed is what the crowd gets. **PULL** resets design
-back to live (content + controls). New shaders entering design are pre-flight
+live — what you previewed is what the crowd gets. **CLEAR** resets the draft
+back to the wall (content + controls). New shaders entering design are pre-flight
 probed; verdicts (green/yellow/red + predicted full-res p95) surface in the
 Debug hot-reload history, with the A/B thresholds editable in Debug. Full
 contract: `../docs/reference/render-engine.md` §2.6.
@@ -30,7 +30,7 @@ contract: `../docs/reference/render-engine.md` §2.6.
 ┌──────────────────── wzrd-app process (Tauri) ────────────────────┐
 │                                                                  │
 │  React + TS webview ◀─Tauri invoke─▶ Rust commands (src-tauri/   │
-│  (3 routes, Monaco)                  rpc.rs) → rpc::dispatch     │
+│  (4 rooms, Monaco)                   rpc.rs) → rpc::dispatch     │
 │      + native preview NSView *under*      │      (direct call)   │
 │        the transparent webview            ▼                      │
 │  engine-render thread: render_core::Core                         │
@@ -102,20 +102,20 @@ component demands them (`src/api/telemetryDemand.ts` →
 
 | channel | rate | consumer |
 |---|---|---|
-| `preview` | ~15 fps | A saved look's thumbnail (one grab); Design/Align only in `WZRD_PREVIEW=window` / browser mode |
+| `preview` | ~15 fps | the JPEG stand-in for the native preview (browser mode, `WZRD_PREVIEW=window`): Show's stage, the surface map, Align's warp canvas |
 | `hot_reload` | event | top-bar health + Debug history |
 | `audio_freshness` | 1 Hz heartbeat + transitions | top-bar Audio dot |
 | `fps` | 2 Hz | top-bar FPS + Debug render-stats |
 | `frame_stats` | 2 Hz | Debug render-stats |
 | `perf` | 2 Hz | Debug performance readout |
-| `audio` | 30 Hz (when present) | Live room meters + onset lamps |
-| `transport` | 30 Hz | top-bar beat lamps + BPM, looks auto-pilot |
+| `audio` | 30 Hz (when present) | no consumer demands it today |
+| `transport` | 30 Hz | top-bar beat lamps + BPM; the row auto-pilot's 8-bar steps |
 | `drivers` | 10 Hz | live values inside the dials (modulated params) + Debug |
-| `masters` | on change | Live masters |
+| `masters` | on change | the masters panel |
 | `connectivity` | ad-hoc | Debug connectivity |
 | `log` | ad-hoc | Debug log stream |
-| `deck` | transitions + ~10 Hz while a fade ramps | DESIGN/LIVE switch, TAKE progress, room tint |
-| `alignment` | boot + every accepted mutation + output resize | Align route (§2.8 document, output size, handle cap) |
+| `deck` | transitions + ~10 Hz while a fade ramps | TAKE progress, the two-leg state |
+| `alignment` | boot + every accepted mutation + output resize | Align room (§2.8 document, output size, handle cap) |
 
 Sticky channels (`hot_reload`, `audio_freshness`, `connectivity`, `fps`,
 `masters`, `deck`, `alignment`) are replayed to new subscribers so a freshly-opened
