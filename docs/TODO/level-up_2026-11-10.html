@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WZRD level-up proposal</title>
+<style>
+  :root {
+    --bg: #060709; --panel: #0d0e12; --panel-2: #121419; --raised: #191c23;
+    --line: #1f222a; --line-2: #2c303b;
+    --fg: #eceef3; --fg-2: #a8aebd; --fg-3: #707788;
+    --design: #3cc8ff; --live: #ff3b47; --amber: #ffb02e; --ok: #3ee08f;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 920px; margin: 0 auto; padding: 0 20px 96px; }
+  p, li { max-width: 72ch; }
+  p { margin: 0 0 14px; color: var(--fg-2); }
+  strong { color: var(--fg); font-weight: 600; }
+  a { color: var(--design); }
+  code { font: 0.88em "SF Mono", ui-monospace, Menlo, monospace; color: var(--fg); background: var(--raised); padding: 1px 5px; border-radius: 3px; }
+
+  header { padding: 72px 0 40px; border-bottom: 1px solid var(--line); }
+  .proposal { display: inline-block; color: var(--design); border: 1px solid color-mix(in srgb, var(--design) 45%, transparent); border-radius: 4px; padding: 3px 10px; font-size: 13px; margin-bottom: 28px; }
+  h1 { font-size: clamp(34px, 6.2vw, 60px); line-height: 1.04; letter-spacing: -0.025em; font-weight: 650; margin: 0 0 22px; max-width: 16ch; }
+  header .sub { font-size: 18px; color: var(--fg-2); max-width: 62ch; margin: 0; }
+
+  h2 { font-size: 27px; letter-spacing: -0.015em; font-weight: 640; margin: 72px 0 8px; }
+  h2 + .lede { color: var(--fg-3); margin-bottom: 26px; }
+  h3 { font-size: 18px; font-weight: 620; margin: 0 0 8px; }
+
+  .verdict { list-style: none; padding: 0; margin: 28px 0 0; }
+  .verdict li { padding: 14px 0 14px 18px; border-left: 2px solid var(--line-2); color: var(--fg-2); max-width: 76ch; }
+  .verdict li + li { margin-top: 6px; }
+  .verdict li:last-child { border-left-color: var(--design); color: var(--fg); }
+
+  /* lit / dark matrix */
+  .matrix { width: 100%; border-collapse: collapse; margin: 8px 0 22px; }
+  .matrix th { text-align: left; font-weight: 500; font-size: 13px; color: var(--fg-3); padding: 0 10px 10px 0; vertical-align: bottom; }
+  .matrix td { padding: 11px 10px 11px 0; border-top: 1px solid var(--line); font-size: 15px; vertical-align: middle; }
+  .matrix td:first-child { color: var(--fg); width: 34%; }
+  .matrix td.note { color: var(--fg-3); font-size: 13.5px; }
+  .lamp { display: inline-block; width: 44px; height: 8px; border-radius: 2px; background: var(--raised); vertical-align: middle; }
+  .lamp.on { background: var(--fg); box-shadow: 0 0 14px rgba(236,238,243,.45); }
+  .lamp.half { background: linear-gradient(90deg, var(--fg) 0 45%, var(--raised) 45%); }
+  .lamp.plan { background: var(--design); box-shadow: 0 0 12px rgba(60,200,255,.4); }
+  .cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 8px; }
+  .cols > div { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 16px 18px; }
+  .cols p { font-size: 14.5px; margin: 0; }
+
+  .futures { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .future { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 22px 22px 10px; }
+  .future.b { border-color: color-mix(in srgb, var(--design) 40%, var(--line)); }
+  .future p { font-size: 15px; }
+  .future .tag { font-size: 13px; color: var(--fg-3); margin-bottom: 6px; }
+  .future.b .tag { color: var(--design); }
+  .rooted { margin-top: 16px; background: var(--panel-2); border-left: 2px solid var(--design); padding: 16px 20px 6px; border-radius: 0 6px 6px 0; }
+  .rooted li { color: var(--fg-2); font-size: 15px; margin-bottom: 6px; }
+  .rooted ul { padding-left: 18px; margin: 0 0 10px; }
+
+  .bet { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 24px 24px 8px; margin-bottom: 16px; }
+  .bet h3 { font-size: 21px; letter-spacing: -0.01em; }
+  .bet .one { color: var(--fg); font-size: 16.5px; }
+  .bet dl { display: grid; grid-template-columns: 150px 1fr; gap: 10px 18px; margin: 16px 0 14px; }
+  .bet dt { color: var(--fg-3); font-size: 13.5px; padding-top: 2px; }
+  .bet dd { margin: 0; color: var(--fg-2); font-size: 15px; max-width: 66ch; }
+  .bet dd.act { color: var(--fg); }
+  .strength { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg-3); margin-bottom: 10px; }
+  .strength i { display: inline-block; width: 16px; height: 5px; border-radius: 1px; background: var(--raised); }
+  .strength i.f { background: var(--amber); }
+
+  .stop { list-style: none; padding: 0; margin: 0; }
+  .stop li { padding: 13px 0 13px 18px; border-left: 2px solid var(--live); margin-bottom: 8px; color: var(--fg-2); }
+  .only { counter-reset: o; list-style: none; padding: 0; margin: 0; }
+  .only li { counter-increment: o; position: relative; padding: 13px 0 13px 44px; border-top: 1px solid var(--line); color: var(--fg-2); }
+  .only li::before { content: counter(o); position: absolute; left: 0; top: 12px; width: 26px; height: 26px; border: 1px solid var(--line-2); border-radius: 50%; text-align: center; line-height: 24px; font-size: 13px; color: var(--fg-3); }
+  .only li.first { color: var(--fg); }
+  .only li.first::before { border-color: var(--design); color: var(--design); }
+  .when { color: var(--fg-3); font-size: 13.5px; }
+
+  .tbl-wrap { overflow-x: auto; margin: 0 -4px; }
+  table.t { width: 100%; border-collapse: collapse; min-width: 640px; }
+  table.t th { text-align: left; font-size: 13px; font-weight: 500; color: var(--fg-3); padding: 0 14px 10px 4px; }
+  table.t td { padding: 12px 14px 12px 4px; border-top: 1px solid var(--line); font-size: 14.5px; color: var(--fg-2); vertical-align: top; }
+  table.t td:first-child { color: var(--fg); }
+  .v { white-space: nowrap; font-weight: 600; }
+  .v.acc { color: var(--design); } .v.keep { color: var(--fg); } .v.merge { color: var(--amber); }
+  .v.park { color: var(--fg-3); } .v.close { color: var(--ok); } .v.drop { color: var(--live); }
+  table.t td.ev-code { color: var(--ok); } table.t td.ev-said { color: var(--amber); } table.t td.ev-none { color: var(--live); }
+  .matrix th:nth-child(n+2):nth-child(-n+4), .matrix td:nth-child(n+2):nth-child(-n+4) { width: 16%; }
+
+  .q { padding-left: 20px; margin: 0; }
+  .q li { color: var(--fg-2); margin-bottom: 10px; }
+  .decisions { counter-reset: d; list-style: none; padding: 0; margin: 0; }
+  .decisions li { counter-increment: d; position: relative; padding: 16px 0 16px 48px; border-top: 1px solid var(--line); }
+  .decisions li::before { content: counter(d); position: absolute; left: 0; top: 14px; font-size: 22px; font-weight: 650; color: var(--design); }
+  .decisions .ask { color: var(--fg); display: block; max-width: 70ch; }
+  .decisions .rec { color: var(--fg-3); font-size: 14px; display: block; margin-top: 4px; max-width: 70ch; }
+  .placeholder { background: var(--panel); border: 1px dashed var(--line-2); border-radius: 6px; padding: 18px 20px 6px; }
+  footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--fg-3); font-size: 13.5px; }
+  footer p { color: var(--fg-3); }
+
+  @media (max-width: 720px) {
+    .futures, .cols { grid-template-columns: 1fr; }
+    .bet dl { grid-template-columns: 1fr; gap: 2px 0; }
+    .bet dt { margin-top: 10px; }
+    .matrix td.note { display: none; }
+    header { padding-top: 44px; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <span class="proposal">Proposal, 10 November 2026. Nothing here is decided until you say so.</span>
+  <h1>The instrument is built. The work it is for is not.</h1>
+  <p class="sub">A step back from WZRD after a month of very fast building: what exists, where it is heading by default, and the three bets that would turn a remarkable tool into the performance you said you want to make. Written from a survey of all the code, every plan, the usage data on this Mac and your notes, then attacked by a red team and revised.</p>
+</header>
+
+<section id="verdict">
+  <h2>The verdict</h2>
+  <ul class="verdict">
+    <li><strong>Where it stands.</strong> Engine, operator desk, agent tools and the crowd add-on all work end to end in code. Almost none of it has been checked in the world: one audience night, no footage on disk, no log of that night, nothing measured on a real projector.</li>
+    <li><strong>The default trajectory.</strong> More desk. Every open plan that is not a venue check adds a feature to the tool, and the only thing that ever produced real-world evidence was an unplanned night with a date on it.</li>
+    <li><strong>What is missing is not in the tool.</strong> No show has a look of its own, your judgements never reach the agents, no agent has seen a real wall, and there is no finished piece to point at.</li>
+    <li><strong>The bets.</strong> Write your house language and make the tools hold agents to it. Name the next night and treat it as a finished, filmed piece. Put a camera and a log on every night.</li>
+    <li><strong>The first action, this week.</strong> Ask the resident who filmed 7 November for the footage. It is the only record of the only night, and everything that could ever be shown to a host or a festival starts there.</li>
+  </ul>
+</section>
+
+<section id="stands">
+  <h2>Where it stands</h2>
+  <p class="lede">Each row is a part of the project. A lit bar means yes; a half bar means partly; a blue bar marks where the open plans are aimed.</p>
+  <table class="matrix">
+    <thead><tr><th></th><th>Built and working in code</th><th>Checked in the world</th><th>Open plans aim here</th><th></th></tr></thead>
+    <tbody>
+      <tr><td>Render engine</td><td><span class="lamp on"></span></td><td><span class="lamp"></span></td><td><span class="lamp plan"></span></td><td class="note">Fast offscreen on this Mac; never measured on a projector</td></tr>
+      <tr><td>Operator desk (Show room, decks, mixer)</td><td><span class="lamp on"></span></td><td><span class="lamp"></span></td><td><span class="lamp plan"></span></td><td class="note">No record of it being played live; no automated UI tests</td></tr>
+      <tr><td>Show setup from photos</td><td><span class="lamp on"></span></td><td><span class="lamp half"></span></td><td><span class="lamp"></span></td><td class="note">Used for the château facade; the wizard ends on an empty show</td></tr>
+      <tr><td>Agent tools and generators</td><td><span class="lamp on"></span></td><td><span class="lamp half"></span></td><td><span class="lamp"></span></td><td class="note">1,880 renders made; every judgement is a simulation</td></tr>
+      <tr><td>Crowd add-on (phones to the wall)</td><td><span class="lamp on"></span></td><td><span class="lamp half"></span></td><td><span class="lamp plan"></span></td><td class="note">One night: 15 ideas from 9 phones</td></tr>
+      <tr><td>A look that belongs to a show</td><td><span class="lamp"></span></td><td><span class="lamp"></span></td><td><span class="lamp"></span></td><td class="note">Style is advice in skill files; nothing binds it</td></tr>
+      <tr><td>Your taste reaching the agents</td><td><span class="lamp"></span></td><td><span class="lamp"></span></td><td><span class="lamp"></span></td><td class="note">Scores and rejects are recorded, read by no agent</td></tr>
+      <tr><td>Eyes on the real wall</td><td><span class="lamp"></span></td><td><span class="lamp"></span></td><td><span class="lamp half"></span></td><td class="note">Camera tool exists, switched off; three plans want it, none owns it</td></tr>
+      <tr><td>A finished piece, on film</td><td><span class="lamp"></span></td><td><span class="lamp"></span></td><td><span class="lamp"></span></td><td class="note">No footage on disk; no show folder kept as a work</td></tr>
+    </tbody>
+  </table>
+  <div class="cols">
+    <div><h3>Now</h3><p>About 135,000 lines: a Rust engine that plays additive light on named regions of a surface, a Tauri desk around it, a Python toolkit and hub that give agents 31 tools, 93 effects, and a crowd add-on that turned 20 ideas into 20 pieces. Checks are mostly green; three engine tests fail on main.</p></div>
+    <div><h3>Planned</h3><p>18 plan files. Five describe work that has shipped. Most of what is truly open is either a check that needs a venue, a screen or paid renders (27 queued screen tests, none run), or more desk: hardware knobs, transitions, macros, a profiler.</p></div>
+    <div><h3>Projected</h3><p>If every plan were built: a deeper Mac-only desk for one performer, with agents preparing content and a crowd mode with a curator. Coherent, and still without a look of its own, a view of the real wall, or a single finished work.</p></div>
+  </div>
+</section>
+
+<section id="futures">
+  <h2>Two futures</h2>
+  <p class="lede">Both set a good stretch ahead. The first is what happens if nothing changes; the second is the best one the evidence can support.</p>
+  <div class="futures">
+    <div class="future a">
+      <div class="tag">Future A, the default</div>
+      <h3>A deeper desk</h3>
+      <p>Hardware knobs landed, then macros, transitions, another version of the Show room, a per-layer profiler. The effects library passed 150. You play a few nights a year, each prepared the same way: in the days before, agents render a few hundred clips, you throw most away, and what reaches the wall is whatever came out well that week.</p>
+      <p>The crowd mode runs at friendly events and the ideas dry up after twenty minutes, as they did the first time. Nobody films it properly. No host has seen a reel because there is none, and the conversation with a partner is still waiting for the tool to be ready. Your days go to the tool. It is a remarkable instrument that only its builder plays, and the performance you described as a life goal is still an idea.</p>
+    </div>
+    <div class="future b">
+      <div class="tag">Future B, the attractor</div>
+      <h3>One piece that is unmistakably yours</h3>
+      <p>There is a finished work: an hour of your own music on one building in Ghent, in movements, among people you invited. Only the changing parts of the facade are lit; the architecture stays itself. Everything on the wall speaks one visual language that you wrote down once: a palette, motifs, what is banned, the examples you kept and threw away. The agents that made the content were held to it by the tools.</p>
+      <p>The audience is in it without holding the brush. Beforehand each guest answered one question, or sent a photo of a place that matters to them; the piece translates that material into the house language, so people see their own street or hear their own voice inside something coherent. It was filmed by a fixed camera. The film is what travels: a host with a building, or a light festival's open call, sees a work and asks for it. The next piece starts from the same language and is better, because every keep and reject fed it.</p>
+    </div>
+  </div>
+  <div class="rooted">
+    <h3>What B is rooted in, and how thin that is</h3>
+    <ul>
+      <li><strong>You said it.</strong> Your note after the residency names the goal: an original, personal performance that is collective, and explicitly not AI visuals of low quality that people have to sit and watch. You also named the tension yourself: untrained people prompting get poor results most of the time.</li>
+      <li><strong>People do want in.</strong> On 7 November nine phones sent 15 ideas in about an hour, half with a photo of their own. That is a real appetite to contribute. It is not evidence that free prompting holds a night: 11 ideas came in the first twenty minutes and 4 in the next forty-five.</li>
+      <li><strong>A date makes you finish.</strong> The crowd add-on was built in days because a night was coming. It is the only part of the project with real-world data.</li>
+      <li><strong>The honest limit.</strong> This is one evening among friends. Whether anyone would pay for a piece or a night is unknown, and so is whether you have a projector bright enough for a facade. If B stays out of reach, WZRD is a fine personal instrument, and the three bets below still pay for themselves in your own shows. That is why they are the bets.</li>
+    </ul>
+  </div>
+
+  <h3 style="margin-top:34px">What would have to be true</h3>
+  <div class="tbl-wrap"><table class="t">
+    <thead><tr><th>Condition</th><th>Today</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>The content of one piece is coherent and recognisably yours</td><td class="ev-none">False</td><td>No show carries a style. A per-show styles folder is created and read by no code; the one saved style recipe was never used.</td></tr>
+      <tr><td>Your judgements make the next batch better</td><td class="ev-none">False</td><td>Scores, rejects and plays are stored where no agent tool can read them.</td></tr>
+      <tr><td>The wall looks the way the simulation said</td><td class="ev-said">Unknown</td><td>No agent has seen a real wall; a simulated still has never been compared with a photo.</td></tr>
+      <tr><td>There is footage, and it is worth showing</td><td class="ev-none">False</td><td>None on disk.</td></tr>
+      <tr><td>Contributions from the audience fit the piece</td><td class="ev-said">Unknown</td><td>Four of the 15 pieces were later switched off; two were guests' own photos and one a duplicate, so that number says little about quality.</td></tr>
+      <tr><td>The desk is good enough to perform an hour on</td><td class="ev-said">Unknown</td><td>You say the tool is enough for the 21 November gig. Nothing on disk shows the Show room played live; it is mouse-only.</td></tr>
+      <tr><td>A night survives without debugging</td><td class="ev-said">Partly</td><td>Crashes restart cleanly. A hung render thread freezes the app, and one bug that leaves a layer dark until restart is unsolved.</td></tr>
+      <tr><td>Someone wants the work</td><td class="ev-said">Unknown</td><td>No conversation with a host or festival is recorded.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="bets">
+  <h2>The bets</h2>
+  <p class="lede">Three, in order. Each sits at a point where the default path and the better one part ways.</p>
+
+  <div class="bet">
+    <div class="strength"><i class="f"></i><i class="f"></i><i></i> Evidence: strong that the gap exists, untested that this closes it</div>
+    <h3>The house language</h3>
+    <p class="one">Write down your look once, by hand, then make the tools hold every agent to it.</p>
+    <dl>
+      <dt>The fork</dt><dd>The default answer to poor output is more advice: the skill files already hold 19,000 words of it, and none of it binds. The other path makes the look a property of the show.</dd>
+      <dt>Order matters</dt><dd>The sitting comes first, with no new code. A place for style has been built twice already (a per-show styles folder, saved style recipes) and both stayed empty, so the missing piece was never storage. Code follows only for what the written language cannot hold on its own.</dd>
+      <dt>What can bind</dt><dd>A feasibility check found three places where code, and not advice, can hold the look. <strong>Texture renders</strong> take style images as a required input, so the show can own that set. <strong>The wall's master effect chain</strong> grades every source at once, so a per-show colour grade can sit there (a palette-lock effect was written once and never committed). <strong>Your kept and rejected examples</strong> can be made readable by agents and by a check that sends work back. The image model takes references only softly, and the video model has no style input at all: its look comes entirely from the keyframe, which is why keyframes are where the check belongs.</dd>
+      <dt>What it fixes</dt><dd>The poor output on record is of four kinds. Generic AI gloss: the language and the grade address it. Over-cautious keyframes with no drama, which you scored lowest: examples that agents can read address it. Smeary shader textures: the banned list addresses it. Ghost edges from chained image edits: that is a drift bug, fixed directly, and no look will help.</dd>
+      <dt>First action</dt><dd class="act">You, one sitting: for the château show, choose a dozen reference images into its styles folder, write half a page (palette, motifs, banned), and add a few words of why to 30 items you already scored. The material is waiting: 13 high and 17 low keyframes, 44 clips that reached the wall, 29 you trashed. Every reason field is empty.</dd>
+      <dt>Kill signal</dt><dd>A blind test: 20 pairs made from the same brief, with and without the language. If you prefer the one made with it fewer than 14 times, the mechanisms are not worth building.</dd>
+      <dt>Displaces</dt><dd>New effects, further anti-slop prose in the skills, and the "style frame" in the commercial plan as a crowd-only feature.</dd>
+    </dl>
+  </div>
+
+  <div class="bet">
+    <div class="strength"><i class="f"></i><i class="f"></i><i></i> Evidence: your own stated goal, and the one pattern the history proves</div>
+    <h3>A dated, finished, filmed piece</h3>
+    <p class="one">Name the next night after 21 November and make it a work, with the tool frozen around it.</p>
+    <dl>
+      <dt>The fork</dt><dd>The default treats nights as occasions to test the tool. The other path treats the tool as finished enough and the night as the thing being made: one sentence that says what it is, a few movements, a language, code frozen before rehearsal, one full run without touching code, a camera.</dd>
+      <dt>The audience</dt><dd>For your own piece, people give material and the piece gives it form: an answer to one question, a photo of a place, a voice. That keeps the moment of recognising your own contribution and takes the look out of untrained hands. Your notes already hold this idea as "curate the language, not the people". Free prompting stays what it was on 7 November, a game for a trusted room.</dd>
+      <dt>First action</dt><dd class="act">You: name the next night and who hosts it. Your notes list candidates (an ambient night with your partner's concept, a small outdoor piece in trees, the full hour on a building). The smallest one that has a date is the right one.</dd>
+      <dt>Kill signal</dt><dd>Two dated nights pass and neither leaves a clip you would show to someone you respect.</dd>
+      <dt>Displaces</dt><dd>Every desk and engine feature that no dated night asks for; all product work (licences, other operators, client skins) until a film exists.</dd>
+    </dl>
+  </div>
+
+  <div class="bet">
+    <div class="strength"><i class="f"></i><i class="f"></i><i class="f"></i> Evidence: strong, verified in code and data</div>
+    <h3>A camera and a log at every night</h3>
+    <p class="one">One fixed camera gives the agents eyes, tells the truth about the projector, and records the work. One log records what you did at the desk.</p>
+    <dl>
+      <dt>The fork</dt><dd>Today every judgement an agent makes is a simulation built from photos, the engine's speed has only been measured without a screen, and the single night left no trace of what happened in the room.</dd>
+      <dt>What it is</dt><dd>The camera tool already exists and is switched off. Registered to the surface photo (the alignment code already computes that mapping), it lets an agent compare what it intended with what the wall shows. The same camera films the night. A timestamped log of desk actions turns "did the mouse cost me anything" and "was the Show room used" into counts.</dd>
+      <dt>First action</dt><dd class="act">You: ask for the 7 November footage this week. Then bring a camera and a tripod to the next setup, and take one photo of a known frame on the wall.</dd>
+      <dt>Kill signal</dt><dd>Across ten pairs of simulated still and photograph, the photograph changes your keep-or-reject fewer than twice, and two nights of footage contain nothing you would post.</dd>
+      <dt>Displaces</dt><dd>Further performance tooling that measures the engine without a screen; most of the 27 queued screen tests; refining the wall model by guesswork.</dd>
+    </dl>
+  </div>
+
+  <h3 style="margin-top:30px">The floor under all three</h3>
+  <p>A short list that is exempt from the feature stop, because a night that needs you to debug is not a night: a watchdog for a hung render thread; the bug that leaves a layer dark until restart; the engine refusing to start when its network port is taken; the drift that adds ghost edges across chained image edits; and the promise on the audience's phone page that everything is deleted after 30 days, which no code keeps.</p>
+</section>
+
+<section id="stop">
+  <h2>Stop doing</h2>
+  <ul class="stop">
+    <li><strong>Building features no dated night has asked for.</strong> The Show room was rebuilt more than once within weeks; the post-gig feature batch was pulled forward while every venue check stayed open.</li>
+    <li><strong>Adding effects to the pile.</strong> There are 93. New ones should come out of a piece's language.</li>
+    <li><strong>Measuring the engine without a screen.</strong> The performance tooling is thorough and guards one Mac offscreen. The next measurement worth making is on a projector.</li>
+    <li><strong>Queueing screen tests that never run.</strong> 27 are waiting, the oldest from mid-October, two for rooms that no longer exist.</li>
+    <li><strong>Keeping plans open for shipped work.</strong> Five plan files describe things that exist.</li>
+    <li><strong>Preparing to sell.</strong> Licensing, other operators and client skins before one person has asked for a night or seen a film.</li>
+    <li><strong>Commits titled "updates".</strong> Over half the changed lines of the last month sit in them, which erases the record that reviews like this one depend on.</li>
+  </ul>
+</section>
+
+<section id="only">
+  <h2>Only you can do</h2>
+  <p class="lede">These need you in the room or on the phone. No agent can stand in. The first is the one for this week; the rest follow in order.</p>
+  <ol class="only">
+    <li class="first">Ask the resident who filmed 7 November for the footage. <span class="when">This week.</span></li>
+    <li>Say three sentences into a voice memo about what the courtyard felt like that night, before it fades further.</li>
+    <li>One sitting on the house language for the château show: a dozen references, half a page, a reason on 30 items.</li>
+    <li>Name the next night after 21 November and its host.</li>
+    <li>At 21 November: bring a camera and tripod, film it, photograph one known frame.</li>
+    <li>When a short film exists: one conversation with one person who knows the scene, with one question. What would you need to see?</li>
+  </ol>
+</section>
+
+<section id="assumptions">
+  <h2>Assumptions</h2>
+  <p class="lede">What the current plans rest on, the unstated ones first.</p>
+  <div class="tbl-wrap"><table class="t">
+    <thead><tr><th>Assumption</th><th>Evidence</th><th>Verdict</th><th>Cheapest test</th></tr></thead>
+    <tbody>
+      <tr><td>The instrument's next need is more desk</td><td class="ev-none">Unexamined</td><td>Unproven either way</td><td>The desk-action log at one gig</td></tr>
+      <tr><td>Better prompts and skills fix poor output</td><td class="ev-said">Written in the skills</td><td>Wrong as the only lever: advice does not bind, and your taste never reaches it</td><td>The blind pair test in the first bet</td></tr>
+      <tr><td>A simulation is a good enough judge of the wall</td><td class="ev-none">Unexamined</td><td>Unknown</td><td>One photo next to its simulated still</td></tr>
+      <tr><td>Fast offscreen means smooth on the projector</td><td class="ev-code">Measured, but only offscreen</td><td>Unknown</td><td>Run the one queued test that measures over HDMI at the next setup</td></tr>
+      <tr><td>Free prompting by strangers gives poor results about 80% of the time</td><td class="ev-said">Your estimate</td><td>Unknown; the one night cannot confirm or refute it</td><td>Watch the footage and mark each piece</td></tr>
+      <tr><td>A crowd will keep sending ideas for a whole night</td><td class="ev-code">Data says otherwise</td><td>Doubtful: the ideas stopped after twenty minutes</td><td>Ask for material beforehand, as the second bet does</td></tr>
+      <tr><td>Events and festivals will buy a managed night</td><td class="ev-none">An agent-written sales proposal</td><td>Unexamined; festivals mostly commission artworks through open calls</td><td>One conversation, with a film in hand</td></tr>
+      <tr><td>Other people will operate WZRD</td><td class="ev-code">The app only runs from this checkout</td><td>Stops mattering for now</td><td>None needed</td></tr>
+      <tr><td>The engine must stay portable to Linux at every step</td><td class="ev-none">A rule; never run there</td><td>Unexamined cost</td><td>Decide whether it is a rule or a later task</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="questions">
+  <h2>Questions you are not asking</h2>
+  <ol class="q">
+    <li>What is the work: a tool, a night, or a body of pieces? Nothing in the project treats a finished show as something to keep. One early show folder is already gone.</li>
+    <li>What is your look? Your recorded taste says crisp, structural, locked to the building, dramatic over safe. It has never been written down as one thing.</li>
+    <li>What should the instrument refuse to make? A banned list is as much a signature as a palette.</li>
+    <li>What did the night feel like? The only audience WZRD has had left no trace on disk.</li>
+    <li>Where is the sound? The piece you describe is an hour of your own music, and nothing in this project knows whether audio drove the visuals on 7 November.</li>
+    <li>Who owns what the audience gives: a guest's photo on a facade, a site's show folder after the night? The phone page already makes a promise about deletion that the code does not keep.</li>
+    <li>When does building the tool stop being the performance?</li>
+  </ol>
+</section>
+
+<section id="plans">
+  <h2>Your current plans, sorted</h2>
+  <p class="lede">All 18 files in the plans folder, each with what it is and a verdict.</p>
+  <div class="tbl-wrap"><table class="t">
+    <thead><tr><th>Plan</th><th>Verdict</th><th>Reason</th></tr></thead>
+    <tbody>
+      <tr><td>Gig build plan for 21 November (live video on regions, agent content tools)</td><td class="v close">Close after the gig</td><td>The build shipped. What remains are venue and paid checks; its open "recipe library" item moves into the house language.</td></tr>
+      <tr><td>Studio content library (media library, Studio room, decks)</td><td class="v close">Close</td><td>Shipped. Its scores become the taste record the first bet reads.</td></tr>
+      <tr><td>Show room redesign (the fire-and-cue performing room)</td><td class="v close">Close</td><td>Shipped. Open details wait for evidence from a gig.</td></tr>
+      <tr><td>Show setup (photos to a playable show)</td><td class="v close">Close, keep one item</td><td>Shipped. The wizard should not end on an empty show.</td></tr>
+      <tr><td>Texture render queue</td><td class="v close">Close</td><td>Shipped.</td></tr>
+      <tr><td>Native preview under the app window</td><td class="v close">Close</td><td>Shipped. <span class="v drop">Drop</span> its last item, deleting the fallback window, which conflicts with keeping the engine portable.</td></tr>
+      <tr><td>Crowd add-on for live gigs</td><td class="v keep">Keep, rewrite</td><td>It still reads as written before the night. Rewrite it around what 7 November showed and around material given beforehand.</td></tr>
+      <tr><td>Commercial readiness (what selling nights would need)</td><td class="v merge">Merge and park</td><td>Its style frame merges into the house language. Licensing, client skins and the rest park until a film exists. Moving the crowd's agents off your personal login is a separate decision below.</td></tr>
+      <tr><td>Wall compensation (wall physics and its correction)</td><td class="v merge">Merge</td><td>Its camera calibration becomes part of the camera bet.</td></tr>
+      <tr><td>Queued screen tests for when you are away</td><td class="v merge">Cut and merge</td><td>Keep only the few that need a real projector and run them once with the camera. Drop the two aimed at rooms that are gone.</td></tr>
+      <tr><td>Backlog (small leftovers, open bugs)</td><td class="v keep">Keep</td><td>The floor items go to the top.</td></tr>
+      <tr><td>Engine roadmap (shader imports, engine auto-pilot, transitions)</td><td class="v park">Park</td><td>No dated night asks for these.</td></tr>
+      <tr><td>Performance monitor (open: a per-layer profile)</td><td class="v park">Park</td><td>Offscreen measurement is not the constraint.</td></tr>
+      <tr><td>Hardware knobs (MIDI controller)</td><td class="v keep">Keep on hold</td><td>It is what "one hand on a knob" means, but nothing shows the mouse costs you. The desk log gives the hold a trigger.</td></tr>
+      <tr><td>Post-gig feature batch (the VJ toolbox)</td><td class="v park">Park</td><td>The default path. Delete the phases that were superseded.</td></tr>
+      <tr><td>Growth fields (light that grows from seeds; live seeds remain)</td><td class="v keep">Keep on hold</td><td>Your hold stands.</td></tr>
+      <tr><td>Survey of what other VJ tools do</td><td class="v keep">Keep, move</td><td>It is reference, not a plan.</td></tr>
+      <tr><td>Sound from clips</td><td class="v park">Park</td><td>Your piece has its own music.</td></tr>
+    </tbody>
+  </table></div>
+  <p style="margin-top:18px">Three ideas from the survey are deliberately left for later, each with what would wake it: an agent that sets up a show from photos (when setup time at a new site becomes the constraint), an agent that plans a whole set across acts (when a piece has a written arc), and an agent that suggests during a show without ever firing (when the desk log shows you starved for options mid-set).</p>
+</section>
+
+<section id="health">
+  <h2>Code health</h2>
+  <p class="lede" id="code-health">A cleanup that changes no behaviour is finished on its own branch, <code>level-up/2026-11-10</code>. Nothing is merged; main is untouched.</p>
+
+  <div class="cols">
+    <div><h3>What was done</h3><p>84 commits across 188 files: 1,971 lines removed, 1,295 added. Dead code deleted, repeated rules given one definition, tests made honest, docs and comments corrected to match the code.</p></div>
+    <div><h3>How it was checked</h3><p>Four independent reviewers read the whole diff with one question: where does behaviour differ? They found nothing a caller in this repo can reach. One theoretical difference was restored to the old behaviour.</p></div>
+    <div><h3>Checks against the start</h3><p>Python suite 25 of 25, crowd tests 341 of 341, app build clean, shell tests 23 of 23, performance gate passing. Engine tests went from three failing to one.</p></div>
+  </div>
+
+  <h3 style="margin-top:34px">What is simpler for the next change</h3>
+  <div class="tbl-wrap"><table class="t">
+    <thead><tr><th>Fix</th><th>Before</th><th>After</th></tr></thead>
+    <tbody>
+      <tr><td>Delete what nothing reaches</td><td>An unused auth module, a dormant cloud-upload path, a parked cloud deploy file, two hub routes, a legacy toolkit API, dead app props, styles and exports, two shell commands and dead GPU-timing code all had to be read and kept compiling.</td><td>Gone, each after a search across both languages, the config, the skills and the sibling repos. The app's dead-code report went from 2 issues to 0.</td></tr>
+      <tr><td>One definition per rule</td><td>The same rule was written out in several files: which effects need a clip, how a target names a group, which job states count as active, how a job's remote reference is encoded, which pack a scene plays, how a text file is written safely, the crowd page's address (five places).</td><td>One definition each, imported everywhere. Copies were merged only after a proof that they agree; copies that differ were left and listed.</td></tr>
+      <tr><td>Mirrors named</td><td>Facts that exist in Rust, TypeScript and Python at once had nothing tying the copies together.</td><td>Each copy carries one line naming its source of truth. A new check pins 64 cases of the app's shared rules and runs inside the Python suite.</td></tr>
+      <tr><td>Tests that tell the truth</td><td>A test that could not run counted as a pass. One failed on a fresh clone for lack of a photo. Environment save-and-restore code was pasted twelve times.</td><td>Unrunnable tests report as skipped, and one helper replaces the twelve copies.</td></tr>
+      <tr><td>Why main was red</td><td>Three engine tests failed, reasons unknown.</td><td>None was an engine bug. Two tests had gone stale after deliberate changes (the wall contrast default, and the draft no longer fading on a clip change) and are corrected in test code only. The third is a real gap in one effect and is decision 13.</td></tr>
+      <tr><td>Docs match the code</td><td>The agents' reference docs, three READMEs and many comments described deleted code or cited plan codes nobody can decode.</td><td>Corrected to what the code does. The crowd notes now say the GitHub repo is private, which it is. Several known defects are now stated plainly in the docs instead of being implied to work.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 style="margin-top:34px">What you would notice after merging</h3>
+  <ul class="q">
+    <li>Nothing in the app, the engine's output or the crowd night.</li>
+    <li>Two hub addresses nothing called now answer "not found", and the <code>s3</code> install option is gone.</li>
+    <li>The performance report's GPU memory figure drops by about 16 KiB, because dead timing buffers were removed.</li>
+    <li>On a clone without the test photos, the hub test reports skipped where it used to fail.</li>
+    <li>Pushing the merged branch redeploys the audience's phone page, because one of its files lost an unused export. The page behaves the same.</li>
+  </ul>
+
+  <h3 style="margin-top:34px">Defects found and deliberately not fixed</h3>
+  <p>The scouts listed about 2,000 problems. Around 75 are real defects. Fixing a defect changes behaviour, so each group is a decision below. The ones that matter most:</p>
+  <div class="tbl-wrap"><table class="t">
+    <thead><tr><th>Group</th><th>What is wrong</th><th>Decision</th></tr></thead>
+    <tbody>
+      <tr><td>Your effects are the repo's</td><td>The folder the app saves effects into is the repo's own effects folder. Saving an effect in the app edits tracked files, and it has already turned a test red.</td><td>12</td></tr>
+      <tr><td>Recipes render at the wrong size</td><td>Saved recipes and the time estimate use argument names the texture generator no longer has, so a saved recipe renders at the source clip's size. The house language bet leans on recipes.</td><td>14</td></tr>
+      <tr><td>Money</td><td>A server error after a paid video job is submitted can submit it twice. Failed and cancelled jobs count toward the daily cap. Filtered images are recorded as free.</td><td>15</td></tr>
+      <tr><td>Safety</td><td>Saving an effect over the engine's command channel skips the name check, so a crafted name can write outside the effects folder. The hub accepts changes from any local program and its documented key does nothing. A private file in your home folder outranks the repo's settings file.</td><td>16</td></tr>
+      <tr><td>Desk</td><td>Flash followed by blackout restores the wrong brightness. The "again" action can rewrite another layer's effect on the wall. Deleting an effect misses uses in effect chains and the master chain. A refused wall edit leaves the take button armed.</td><td>17</td></tr>
+      <tr><td>Crowd</td><td>A withdrawn idea is never answered, so the phone resends it all night. The pre-show check tests the wrong vendor key. The default gig differs between the conductor and the page.</td><td>18</td></tr>
+      <tr><td>Show reliability</td><td>Beyond the floor already listed: a failing clip stream or a dead hot-reload goes silent; a settings file written by a newer version is overwritten on the next save; the deck file has three writers with two different rules; the output stays off after a display blip.</td><td>Added to the floor (decision 4)</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 style="margin-top:34px">Larger fixes proposed, not started</h3>
+  <p>Each removes many of the listed problems at once and each needs tests that do not exist yet. None is asked for by a dated night, so under the fourth decision they wait.</p>
+  <ul class="q">
+    <li><strong>One table for the engine's commands.</strong> Every command is spelled out about seven times across the engine, the shell and the app. One table the rest is generated from.</li>
+    <li><strong>One writer per show file.</strong> Decks, region groups, the scene and settings each get a single owner with one write rule.</li>
+    <li><strong>Name the four big state machines.</strong> Take (draft to wall), the render job, the crowd idea and the draft commit are each spread over dozens of scattered checks. The desk has no tests, so this starts with tests that pin today's behaviour.</li>
+    <li><strong>Retire the second copy of the effect runtime</strong> in a script, in favour of the engine's own still renderer.</li>
+    <li><strong>Shader includes.</strong> About twenty shader helpers are copied about four hundred times, some with the same name and different bodies.</li>
+    <li><strong>Errors that surface.</strong> About a hundred places swallow an error. One place where a swallowed error becomes visible to you at the desk.</li>
+  </ul>
+
+  <h3 style="margin-top:34px">Left alone, and why</h3>
+  <ul class="q">
+    <li><strong>Kept because the bets need them:</strong> the camera tool, recipes, the per-show styles folder, the fallback preview window.</li>
+    <li><strong>Yours to edit:</strong> everything in the plans folder and your effects library. Stale lines now in plans: the backlog still lists the two corrected tests as failing and still describes reviving the deleted cloud deploy; the crowd plan says the repo is public and mentions a removed shell command.</li>
+    <li><strong>Copies that look alike and are not:</strong> the safe-write helpers in the engine, four "is the user typing" checks in the app, several file-extension lists. Merging any of them would change behaviour.</li>
+    <li><strong>Tests that cannot fail:</strong> about a dozen (for example, the darken test only checks that an image came back). Listed for agents, not rewritten. The corrected wall-contrast test now reads its expected value from the code under test, so it no longer guards the default.</li>
+    <li><strong>Not worth it:</strong> merging brightness and percentile formulas whose copies differ, splitting large files with no deeper fix behind it, replacing polling with events.</li>
+    <li><strong>Not done:</strong> no second pass of scouts over the changed code. The four reviewers covered the diff and round two fixed what they found. Nothing on screen was tested, because the app has no interface tests. The review of the two largest doc changes sampled about nine tenths of the sentences.</li>
+  </ul>
+</section>
+
+<section id="decisions">
+  <h2>Decisions wanted</h2>
+  <p class="lede">Each can be answered yes or no. Yes accepts the recommendation. 1 to 10 are direction; 11 to 19 are about the code.</p>
+  <div class="rooted" id="answers" style="margin-bottom:26px">
+    <h3>Your answers, 10 November</h3>
+    <ul>
+      <li><strong>1 to 10 (direction): not adopted.</strong> You said most of them feel unimportant. They stay here as a proposal only.</li>
+      <li><strong>What you added:</strong> you played a full live gig with the fey show last weekend and it went really well. Everything you made yourself was good. The slop came from the crowd's agents making content through the MCP server. This page said the desk had no performing evidence; your report replaces that. It also narrows the first bet: the look needs holding where the crowd's agents generate, not where you do.</li>
+      <li><strong>11: yes, merged.</strong> Main was fast-forwarded to the cleanup branch on 10 November. Not pushed.</li>
+      <li><strong>12: no change.</strong> Effects stay saved inside the repo, which is what you want.</li>
+      <li><strong>13 to 19: yes, all now.</strong> Fixed on the branch <code>level-up/fixes-2026-11-10</code>: 34 commits, each defect with a test that failed before its fix. Merged into main on 11 November at your word, and the app was rebuilt. Not pushed: three files of the audience phone site changed and go live on the next push.</li>
+      <li><strong>Still to check on a real screen:</strong> the four desk fixes and the moss bloom dials. The steps are in the away-from-keyboard test list, blocks B34 and B35.</li>
+      <li><strong>Left open by the fixes:</strong> a job cancelled while queued at a video provider still counts against the daily cap; an engine timeout is treated as a refusal; the "again" fix in the effect picker has no automated test.</li>
+      <li><strong>The next night is 21 November.</strong> You have footage of the château night.</li>
+    </ul>
+  </div>
+  <ol class="decisions">
+    <li><span class="ask">Is the direction for this winter one finished, filmed performance of your own, with selling nights set aside until a film exists?</span><span class="rec">Recommended: yes. It is the goal you stated, and a film is the only thing a host or a festival can respond to.</span></li>
+    <li><span class="ask">Will you write the house language for the château show in one sitting before any style code is built?</span><span class="rec">Recommended: yes. Storage for style was built twice and stayed empty.</span></li>
+    <li><span class="ask">After that sitting, should agents build the three things that can hold the look: a style set the show owns for texture renders, a per-show grade on the wall's master chain, and read access for agents to your scores, keeps and rejects?</span><span class="rec">Recommended: yes. The last one changes a current rule that scores belong to the operator alone; access would be read-only.</span></li>
+    <li><span class="ask">No new desk, engine or effect features unless a dated night asks for one, with the reliability floor exempt?</span><span class="rec">Recommended: yes.</span></li>
+    <li><span class="ask">Put a fixed camera in the kit, switch the camera tool back on, and log desk actions at gigs?</span><span class="rec">Recommended: yes.</span></li>
+    <li><span class="ask">For your own piece, should the audience give material beforehand (an answer, a photo, a voice) and the piece translate it, with free prompting kept for trusted rooms?</span><span class="rec">Recommended: yes.</span></li>
+    <li><span class="ask">Should the 30-day deletion that the audience's phone page promises be built?</span><span class="rec">Recommended: yes. Guests' own photos were projected, and the page makes the promise today.</span></li>
+    <li><span class="ask">Should the crowd's agents move from your personal Claude login to a paid API key, once a second crowd night is named?</span><span class="rec">Recommended: yes, and not before. It costs money per night and removes the dependency on your laptop's login.</span></li>
+    <li><span class="ask">Close the five shipped plans now and the gig build plan after 21 November, move the tool survey to reference, and drop the last native-preview item?</span><span class="rec">Recommended: yes.</span></li>
+    <li><span class="ask">Keep the hold on hardware knobs until a desk log from a real gig shows the mouse cost you?</span><span class="rec">Recommended: yes.</span></li>
+    <li><span class="ask">Merge the cleanup branch <code>level-up/2026-11-10</code> into main?</span><span class="rec">Recommended: yes, after 21 November if you want zero change before the gig. Reviewers found no behaviour difference. Pushing it redeploys the audience's phone page with no visible change.</span></li>
+    <li><span class="ask">Separate the folder the app saves effects into from the repo's effects folder?</span><span class="rec">Recommended: yes. Today a save in the app edits tracked files. It changes where your effects live, so it needs a one-time copy.</span></li>
+    <li><span class="ask">Add the three surface-map dials to the moss bloom effect, so the last failing engine test passes?</span><span class="rec">Recommended: yes. At their default the effect renders the same and old shows load unchanged.</span></li>
+    <li><span class="ask">Fix saved recipes so they render at the size they were saved with?</span><span class="rec">Recommended: yes, before the house language is built on recipes. Output size of recipe renders changes.</span></li>
+    <li><span class="ask">Fix the three money defects (double submit of a paid job, failed jobs counted against the cap, filtered images recorded as free)?</span><span class="rec">Recommended: yes.</span></li>
+    <li><span class="ask">Fix the safety defects (the missing name check on effect saves, the hub's unprotected routes and dead key, the settings file order)?</span><span class="rec">Recommended: the name check now; the rest before the laptop runs a night on a shared network.</span></li>
+    <li><span class="ask">Fix the four desk defects (flash with blackout, the "again" action, the delete guard, the armed take button)?</span><span class="rec">Recommended: yes. Each is small, and each is wrong on the wall or at the desk.</span></li>
+    <li><span class="ask">Fix the three crowd defects (unanswered withdraw, wrong key in the pre-show check, differing default gig) before a second crowd night?</span><span class="rec">Recommended: yes, and not before one is named.</span></li>
+    <li><span class="ask">Housekeeping in one pass: remove two install options nothing uses, two engine commands nothing calls and the leftovers of the deleted looks bank, and close the stale backlog lines?</span><span class="rec">Recommended: yes.</span></li>
+  </ol>
+</section>
+
+<footer>
+  <p>How this was made: 19 readers surveyed the code, plans, usage data, git history, the outside field and model capabilities; I confirmed the ten claims this page rests on against code and data; a red team attacked the first draft and most of its objections were adopted, including the central one, that the draft had turned your stated goal into a footnote of a product. Open after the red team: whether anyone would pay, whether you have a projector for a facade, and when the four crowd pieces were switched off.</p>
+  <p>Working files for agents are in <code>.level-up/2026-11-10/</code> (not tracked by git).</p>
+</footer>
+
+</main>
+</body>
+</html>
