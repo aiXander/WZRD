@@ -1,6 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { db, ideas } from "@/db";
 import { GuardError } from "./guards";
+import type { Strings } from "./i18n";
 import { NICKNAME_MAX, NO_NAME } from "./names-shared";
 
 
@@ -9,7 +10,7 @@ import { NICKNAME_MAX, NO_NAME } from "./names-shared";
  * Throws when another phone owns it. Not reserved at the name screen: two phones that both pick
  * "Xander" before either sends find out on their first send, and the later one is asked to rename.
  */
-export async function assertNameFree(slug: string, device: string, nickname: string): Promise<void> {
+export async function assertNameFree(slug: string, device: string, nickname: string, t: Strings): Promise<void> {
   if (nickname === NO_NAME) return;
   const [owner] = await db
     .select({ device: ideas.device })
@@ -18,7 +19,7 @@ export async function assertNameFree(slug: string, device: string, nickname: str
     .orderBy(asc(ideas.createdAt))
     .limit(1);
   if (owner && owner.device !== device) {
-    throw new GuardError(409, "name_taken", `Someone here already goes by “${nickname}”. Pick another name.`);
+    throw new GuardError(409, "name_taken", t.err.nameTaken(nickname));
   }
 }
 

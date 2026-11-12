@@ -1,3 +1,5 @@
+import type { Strings } from "./i18n";
+
 export function clock(ms: number): string {
   const total = Math.max(0, Math.ceil(ms / 1000));
   const h = Math.floor(total / 3600);
@@ -7,22 +9,16 @@ export function clock(ms: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-export function longCountdown(ms: number): string {
+export function longCountdown(ms: number, t: Strings): string {
   const days = Math.floor(ms / 86_400_000);
-  if (days >= 2) return `${days} days`;
+  if (days >= 2) return t.days(days);
   return clock(ms);
 }
 
 /** D10: an ETA is a rounded range, never false precision. */
-export function etaRange(ms: number): string {
-  if (ms <= 60_000) return "about a minute";
+export function etaRange(ms: number, t: Strings): string {
+  if (ms <= 60_000) return t.aboutMinute;
   const low = Math.round(ms / 60_000);
   const high = low + Math.max(1, Math.ceil(low * 0.4));
-  return `about ${low} to ${high} min`;
-}
-
-export function ordinal(n: number): string {
-  const rem = n % 100;
-  if (rem >= 11 && rem <= 13) return `${n}th`;
-  return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+  return t.aboutRange(low, high);
 }

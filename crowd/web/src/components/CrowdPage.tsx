@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CrowdState } from "@/lib/contract";
 import { longCountdown } from "@/lib/format";
+import { strings } from "@/lib/i18n";
 import { useCrowdState, useTick, useWakeLock } from "@/lib/hooks";
 import { forgetLocalName, localIdeas, localName, saveLocalIdeas, saveLocalLastSent, saveLocalName } from "@/lib/local-store";
 import { Composer, type ComposerHandle } from "./Composer";
@@ -10,6 +11,7 @@ import { Gallery } from "./Gallery";
 import { IdeaSheet } from "./IdeaSheet";
 import { LookUp } from "./LookUp";
 import { NameGate } from "./NameGate";
+import { StringsProvider } from "./Strings";
 import { Queue, type PendingIdea } from "./Queue";
 import { Wall } from "./Wall";
 
@@ -49,6 +51,7 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
   // The first render must match the server's, or every countdown is a hydration mismatch.
   const now = hydrated ? serverNow() : new Date(initial.server_now).getTime();
   const { gig } = state;
+  const t = strings(gig.lang);
   const syncAge = state.last_sync_at ? now - new Date(state.last_sync_at).getTime() : Infinity;
   const stale = (gig.state === "open" || gig.state === "paused") && syncAge > STALE_AFTER_MS;
 
@@ -90,11 +93,19 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
     window.dispatchEvent(new Event("crowd:cooldown-reset"));
   }
 
+  // The root layout can't see the gig, so its <html lang> is set here; the wrappers below carry it for the first paint.
+  useEffect(() => {
+    document.documentElement.lang = gig.lang;
+    document.title = gig.title || t.pageTitle;
+  }, [gig.lang, gig.title, t.pageTitle]);
+
   const startsIn = gig.starts_at ? new Date(gig.starts_at).getTime() - now : null;
 
   // After the night there's nothing left to send, so the gallery needs no name.
   if (!name && gig.state !== "closed") {
     return (
+      <StringsProvider value={t}>
+      <div lang={gig.lang}>
       <NameGate
         slug={slug}
         title={gig.title}
@@ -103,17 +114,20 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
         notice={nameNotice}
         onEnter={saveName}
       />
+      </div>
+      </StringsProvider>
     );
   }
 
   const onAir = gig.state === "open" || gig.state === "paused";
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-xl flex-col">
+    <StringsProvider value={t}>
+    <div lang={gig.lang} className="mx-auto flex min-h-dvh w-full max-w-xl flex-col">
       {stale && (
         <p role="status" className="bg-alert text-void flex items-baseline gap-3 px-4 py-2.5 text-base leading-snug font-bold">
-          <span className="hud shrink-0 font-bold">No signal</span>
-          The wall lost its connection. Your idea is safe.
+          <span className="hud shrink-0 font-bold">{t.noSignal}</span>
+          {t.lostConnection}
         </p>
       )}
 
@@ -124,7 +138,7 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
               aria-hidden
               className={`h-1.5 w-1.5 ${gig.state === "open" ? "bg-magenta blink" : gig.state === "paused" ? "bg-alert" : "bg-dim"}`}
             />
-            {{ before: "Standby", open: "On air", paused: "Paused", closed: "Off air" }[gig.state]}
+            {t.gigState[gig.state]}
           </span>
           {name && <span className="text-ink/80 max-w-[50%] truncate normal-case tracking-[0.06em]">◆ {name}</span>}
         </div>
@@ -138,9 +152,9 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
         {gig.state === "open" && hydrated && mineIds.length === 0 && (
           <ol className="hud text-dim mt-4 grid grid-cols-3 gap-3 text-[0.625rem] leading-snug">
             {[
-              state.regions.some((r) => r.shape) ? "Tap a zone" : "Find the wall",
-              "Write an idea or add a photo",
-              "Look up",
+              state.regions.some((r) => r.shape) ? t.stepZone : t.stepFindWall,
+              t.stepWrite,
+              t.stepLookUp,
             ].map((step, i) => (
               <li key={step}>
                 <span className="text-cyan block">0{i + 1}</span>
@@ -156,21 +170,21 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
           <section className="px-4 pb-7">
             {startsIn !== null && startsIn > 0 ? (
               <>
-                <p className="hud text-cyan">{"// The wall opens in"}</p>
+                <p className="hud text-cyan">{t.opensIn}</p>
                 <p className="font-display rgb mt-3 text-[clamp(2.25rem,12vw,3.5rem)] leading-none tabular-nums">
-                  {longCountdown(startsIn)}
+                  {longCountdown(startsIn, t)}
                 </p>
               </>
             ) : (
               <>
-                <p className="hud text-cyan">{"// Tuning in"}</p>
+                <p className="hud text-cyan">{t.tuningIn}</p>
                 <p className="font-display rgb mt-3 text-[clamp(1.75rem,8.5vw,2.5rem)] leading-[1.2]">
-                  Any moment now
+                  {t.anyMomentNow}
                 </p>
               </>
             )}
             <p className="text-dim mt-5 text-lg leading-snug">
-              Then you can send it an idea: a few words, a photo, or both. WZRD turns it into a piece, and the pieces take turns on this building.
+              {t.beforeHow}
             </p>
           </section>
           <Wall url={state.map_url} regions={state.regions} />
@@ -197,8 +211,8 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
           </div>
           {gig.state === "open" && state.last_call && (
             <p className="text-ink px-4 pb-3 text-base leading-snug">
-              <span className="hud text-magenta mb-1 block">Last call</span>
-              The wall plays out what&apos;s made, so new ideas may not reach it tonight.
+              <span className="hud text-magenta mb-1 block">{t.lastCall}</span>
+              {t.lastCallText}
             </p>
           )}
           {gig.state === "open" && hydrated && name && (
@@ -215,8 +229,8 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
           )}
           {gig.state === "paused" && (
             <p className="seam bg-void/90 text-dim sticky bottom-0 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-base leading-snug backdrop-blur-md">
-              <span className="hud text-alert mb-1 block">Paused</span>
-              The wall isn&apos;t taking new ideas right now. Everything in the queue still plays.
+              <span className="hud text-alert mb-1 block">{t.paused}</span>
+              {t.pausedText}
             </p>
           )}
         </>
@@ -225,7 +239,7 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
       {gig.state === "closed" && (
         <>
           <p className="text-dim px-4 pb-6 text-lg leading-snug">
-            That was the night. Here is what the room made. Everything is deleted after 30 days.
+            {t.closedText}
           </p>
           <Gallery ideas={state.ideas} mine={mine} onOpen={setOpenId} />
         </>
@@ -248,5 +262,6 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
         <LookUp title={lookUpTitle} endsIn={lookUpEndsIn} onDismiss={() => setDismissed((d) => [...d, lookingUp])} />
       )}
     </div>
+    </StringsProvider>
   );
 }

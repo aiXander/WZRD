@@ -1,5 +1,7 @@
 // The shapes in docs/TODO/crowd-live-gigs.md D11. crowd/conductor speaks these over HTTP.
 
+import type { Lang } from "./i18n";
+
 export type GigState = "before" | "open" | "paused" | "closed";
 export const GIG_STATES: GigState[] = ["before", "open", "paused", "closed"];
 
@@ -16,6 +18,8 @@ export type IdeaStateName =
 
 export interface GigPublic {
   title: string;
+  /** The phone page's language (`i18n.ts`); missing means English. */
+  lang?: Lang;
   starts_at?: string | null;
   ends_at?: string | null;
   cooldown_s?: number;
@@ -86,6 +90,7 @@ export interface CrowdState {
   gig: {
     state: GigState;
     title: string;
+    lang: Lang;
     starts_at: string | null;
     ends_at: string | null;
     cooldown_s: number;

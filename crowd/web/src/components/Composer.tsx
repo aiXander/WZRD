@@ -4,15 +4,17 @@ import { upload } from "@vercel/blob/client";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { ulid } from "ulid";
 import type { CrowdState, Region } from "@/lib/contract";
+import type { Strings } from "@/lib/i18n";
 import { resizeForUpload } from "@/lib/image";
 import { localDraft, localLastSent, saveLocalDraft, saveLocalLastSent } from "@/lib/local-store";
+import { useT } from "./Strings";
 
-function hintFrom(regions: Region[]): string {
+function hintFrom(regions: Region[], t: Strings): string {
   if (regions.length >= 2) {
     const [from, to] = [regions[0].label, regions[regions.length - 1].label].map((l) => l.toLowerCase());
-    return `A tiger walks from the ${from} to the ${to} and stops to look at us`;
+    return t.hint(from, to);
   }
-  return "A tiger walks across the wall and stops to look at us";
+  return t.hint(null, null);
 }
 
 export interface ComposerHandle {
@@ -39,6 +41,7 @@ export function Composer({
   onNameTaken: (message: string) => void;
   handleRef?: Ref<ComposerHandle>;
 }) {
+  const t = useT();
   const [text, setText] = useState(() => (typeof window === "undefined" ? "" : localDraft(slug)));
   const [files, setFiles] = useState<{ file: File; url: string }[]>([]);
   const [expanded, setExpanded] = useState(false);
@@ -87,7 +90,7 @@ export function Composer({
     setError(null);
     const room = gig.max_images - files.length;
     const added = Array.from(list).slice(0, Math.max(0, room));
-    if (list.length > room) setError(`You can send ${gig.max_images} photos at most.`);
+    if (list.length > room) setError(t.maxPhotos(gig.max_images));
     setFiles((f) => [...f, ...added.map((file) => ({ file, url: URL.createObjectURL(file) }))]);
     setExpanded(true);
   }
@@ -108,10 +111,9 @@ export function Composer({
     try {
       const images: string[] = [];
       for (const [i, { file }] of files.entries()) {
-        const label = files.length > 1 ? `photo ${i + 1} of ${files.length}` : "your photo";
-        setProgress(`Shrinking ${label}`);
-        const blob = await resizeForUpload(file);
-        setProgress(`Uploading ${label}`);
+        setProgress(t.shrinking(i + 1, files.length));
+        const blob = await resizeForUpload(file, t);
+        setProgress(t.uploading(i + 1, files.length));
         const ext = blob.type === "image/webp" ? "webp" : "jpg";
         const uploaded = await upload(`g/${slug}/ideas/${ulid()}.${ext}`, blob, {
           access: "public",
@@ -120,7 +122,7 @@ export function Composer({
         });
         images.push(uploaded.url);
       }
-      setProgress("Sending");
+      setProgress(t.sending);
       const res = await fetch(`/api/g/${slug}/ideas`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -135,10 +137,10 @@ export function Composer({
       };
       if (body.code === "name_taken") {
         saveLocalDraft(slug, text);
-        onNameTaken(body.error ?? "Someone here already goes by that name. Pick another one.");
+        onNameTaken(body.error ?? t.nameTaken);
         return;
       }
-      if (!res.ok || !body.id) throw new Error(body.error ?? "The idea didn't go through. Send it again.");
+      if (!res.ok || !body.id) throw new Error(body.error ?? t.notThrough);
 
       const now = serverNow();
       saveLocalLastSent(slug, now);
@@ -154,7 +156,7 @@ export function Composer({
       // fetch's own network failure is a bare TypeError ("Load failed" on Safari): say what it means instead.
       setError(
         err instanceof TypeError
-          ? "No connection. Send it again."
+          ? t.noConnectionSend
           : (err as Error).message.replace(/^Vercel Blob:\s*/, ""),
       );
     } finally {
@@ -162,13 +164,13 @@ export function Composer({
     }
   }
 
-  const sendLabel = progress ?? (cooldownLeft > 0 ? `Next idea in ${cooldownLeft} s` : "Send to the wall");
+  const sendLabel = progress ?? (cooldownLeft > 0 ? t.nextIn(cooldownLeft) : t.send);
 
   // Open and still empty, it says what it's for, so nobody misses that a photo is an idea too; otherwise just the icon.
   const photoButton = (
     <button
       type="button"
-      aria-label="Add photos"
+      aria-label={t.addPhotos}
       disabled={files.length >= gig.max_images}
       onClick={() => picker.current?.click()}
       className={`text-dim active:text-cyan flex h-11 shrink-0 items-center gap-2 rounded-lg disabled:opacity-40 ${
@@ -180,7 +182,7 @@ export function Composer({
         <path d="m3 17 5-5 4 4 3-3 5 5" />
         <path d="M18.5 3v6M15.5 6h6" />
       </svg>
-      {expanded && files.length === 0 && <span className="text-sm">Add a photo</span>}
+      {expanded && files.length === 0 && <span className="text-sm">{t.addPhoto}</span>}
     </button>
   );
 
@@ -222,7 +224,7 @@ export function Composer({
                 <img src={url} alt="" className="border-edge h-20 w-20 border object-cover" />
                 <button
                   type="button"
-                  aria-label="Remove this photo"
+                  aria-label={t.removePhoto}
                   onClick={() => removeFile(url)}
                   className="bg-void/90 text-ink absolute top-0 right-0 h-8 w-8 text-lg"
                 >
@@ -240,8 +242,8 @@ export function Composer({
             value={text}
             rows={expanded ? 3 : 1}
             maxLength={gig.prompt_max + 200}
-            placeholder={expanded ? hintFrom(regions) : "Type an idea, or add a photo"}
-            aria-label="Your idea"
+            placeholder={expanded ? hintFrom(regions, t) : t.placeholder}
+            aria-label={t.yourIdeaLabel}
             onFocus={() => setExpanded(true)}
             onChange={(e) => setText(e.target.value)}
             className={`placeholder:text-dim text-ink block min-w-0 resize-none bg-transparent py-3 text-base leading-snug focus:outline-none ${
@@ -259,7 +261,7 @@ export function Composer({
 
       {expanded && (
         <>
-          {tooLong && <p className="text-alert mt-2 px-1 text-sm">Keep it under {gig.prompt_max} characters.</p>}
+          {tooLong && <p className="text-alert mt-2 px-1 text-sm">{t.keepUnder(gig.prompt_max)}</p>}
           <div className="mt-2 flex gap-2">
             <button
               type="submit"
@@ -270,7 +272,7 @@ export function Composer({
             </button>
             <button
               type="button"
-              aria-label="Close"
+              aria-label={t.close}
               onClick={collapse}
               className="border-edge text-dim active:text-ink flex h-13 w-13 shrink-0 items-center justify-center border"
             >

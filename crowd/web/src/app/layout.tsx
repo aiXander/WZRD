@@ -21,8 +21,10 @@ export const viewport: Viewport = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  // No lang on <html>: the root layout can't see the gig. The gig page marks its own (`gig.lang`); a hard-coded "en"
+  // made browsers offer to translate a Dutch page.
   return (
-    <html lang="en" className={`${sixtyfour.variable} ${grotesk.variable} ${mono.variable}`}>
+    <html className={`${sixtyfour.variable} ${grotesk.variable} ${mono.variable}`}>
       <body>{children}</body>
     </html>
   );

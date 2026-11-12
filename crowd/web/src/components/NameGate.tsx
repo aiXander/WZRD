@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { NICKNAME_MAX as NAME_MAX } from "@/lib/names-shared";
+import { useT } from "./Strings";
 
 /** The way in. Until the browser's memory can be read (`ready`), it's the same page without the form, so nobody who's already in sees a form flash by. */
 export function NameGate({
@@ -20,6 +21,7 @@ export function NameGate({
   notice?: string | null;
   onEnter: (name: string) => void;
 }) {
+  const t = useT();
   const [name, setName] = useState("");
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(notice ?? null);
@@ -38,9 +40,9 @@ export function NameGate({
       });
       const body = (await res.json().catch(() => ({}))) as { ok?: boolean; name?: string; error?: string };
       if (res.ok && body.ok) onEnter(body.name ?? trimmed);
-      else setError(body.error ?? "That didn't go through. Try again.");
+      else setError(body.error ?? t.failedTryAgain);
     } catch {
-      setError("No connection. Try again.");
+      setError(t.noConnectionTryAgain);
     } finally {
       setChecking(false);
     }
@@ -58,7 +60,7 @@ export function NameGate({
           <div aria-hidden className="wall-corners top-only" />
           <p aria-hidden className="hud text-ink absolute top-[max(1rem,env(safe-area-inset-top))] left-5 z-10 flex items-center gap-2 text-[0.625rem]">
             <span className="bg-magenta blink h-1.5 w-1.5" />
-            Incoming signal
+            {t.incoming}
           </p>
         </div>
       )}
@@ -70,7 +72,7 @@ export function NameGate({
           {title}
         </h1>
         <p className="text-dim mt-4 text-lg leading-snug">
-          Send this building an idea. WZRD paints it on the wall in light.
+          {t.gateText}
         </p>
         {ready && (
           <form
@@ -81,7 +83,7 @@ export function NameGate({
             }}
           >
             <label htmlFor="crowd-name" className="hud text-cyan">
-              What&apos;s your name?
+              {t.yourName}
             </label>
             <input
               id="crowd-name"
@@ -108,7 +110,7 @@ export function NameGate({
               disabled={!trimmed || checking}
               className="send-button hud min-h-14 text-[0.9375rem] font-bold tracking-[0.16em]"
             >
-              {checking ? "Tuning in" : "Tune in"}
+              {checking ? t.entering : t.enter}
             </button>
           </form>
         )}

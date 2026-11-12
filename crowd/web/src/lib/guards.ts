@@ -1,6 +1,7 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { db, gigs, ideas, ideaState } from "@/db";
 import { GIG_DEFAULTS, type GigPublic } from "./contract";
+import { langOf, strings, type Strings } from "./i18n";
 
 export class GuardError extends Error {
   constructor(
@@ -20,6 +21,8 @@ export function guardResponse(err: GuardError): Response {
 export interface SendLimits {
   max_images: number;
   prompt_max: number;
+  /** The gig's words, for the caller's own refusals. */
+  t: Strings;
 }
 
 /** The guard shared by the upload and ideas routes (D11): gig open, not banned, cooldown, max_waiting. */
@@ -28,9 +31,10 @@ export async function assertCanSend(slug: string, device: string): Promise<SendL
     .select({ state: gigs.state, public: gigs.public, banned: gigs.banned })
     .from(gigs)
     .where(eq(gigs.slug, slug));
-  if (!gig) throw new GuardError(404, "no_gig", "This show doesn't exist.");
-  if (gig.state !== "open") throw new GuardError(409, "not_open", "The wall isn't taking ideas right now.");
-  if (gig.banned.includes(device)) throw new GuardError(403, "banned", "This phone can't send ideas tonight.");
+  if (!gig) throw new GuardError(404, "no_gig", strings("en").err.noGig);
+  const t = strings(langOf(gig.public));
+  if (gig.state !== "open") throw new GuardError(409, "not_open", t.err.notOpen);
+  if (gig.banned.includes(device)) throw new GuardError(403, "banned", t.err.banned);
 
   const pub: GigPublic = gig.public;
   const cooldown = pub.cooldown_s ?? GIG_DEFAULTS.cooldown_s;
@@ -48,13 +52,14 @@ export async function assertCanSend(slug: string, device: string): Promise<SendL
 
   if (usage.since_last_s !== null && usage.since_last_s < cooldown) {
     const retry = Math.ceil(cooldown - usage.since_last_s);
-    throw new GuardError(429, "cooldown", `Wait ${retry} seconds before your next idea.`, { retry_after_s: retry });
+    throw new GuardError(429, "cooldown", t.err.cooldown(retry), { retry_after_s: retry });
   }
   if (usage.waiting >= maxWaiting) {
-    throw new GuardError(429, "max_waiting", `You already have ${maxWaiting} ideas waiting. One has to start first.`);
+    throw new GuardError(429, "max_waiting", t.err.maxWaiting(maxWaiting));
   }
   return {
     max_images: pub.max_images ?? GIG_DEFAULTS.max_images,
     prompt_max: pub.prompt_max ?? GIG_DEFAULTS.prompt_max,
+    t,
   };
 }

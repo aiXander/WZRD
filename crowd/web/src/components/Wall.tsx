@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import type { Region } from "@/lib/contract";
+import { useT } from "./Strings";
 
 // One signal hue per region, from the GLITCH palette, so what belongs together reads at a glance.
 // Regions come biggest first, so neighbours rarely share a hue.
@@ -32,6 +33,7 @@ export function Wall({
   /** The gig is taking ideas: the feed says LIVE. */
   live?: boolean;
 }) {
+  const t = useT();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -65,14 +67,14 @@ export function Wall({
   }
 
   return (
-    <section aria-label="The wall">
+    <section aria-label={t.theWall}>
       <div className={`wall-frame relative overflow-hidden ${loaded ? "wall-ready" : ""}`}>
         <div className="wall-photo-box relative">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             ref={photo}
             src={url}
-            alt="The building you're sending ideas to"
+            alt={t.buildingAlt}
             width={16}
             height={9}
             onLoad={() => setLoaded(true)}
@@ -157,11 +159,11 @@ export function Wall({
           <div className="wall-corners" />
           <p className="hud text-ink absolute top-4 left-5 flex items-center gap-2 text-[0.625rem]">
             <span className={`h-1.5 w-1.5 rounded-full ${live ? "bg-magenta blink" : "bg-dim"}`} />
-            {live ? "Live" : "Standby"}
+            {live ? t.live : t.standby}
           </p>
           {tappable.length > 0 && (
             <p className="hud text-ink/80 absolute top-4 right-5 text-[0.625rem] tabular-nums">
-              {String(tappable.length).padStart(2, "0")} zones
+              {t.zones(String(tappable.length).padStart(2, "0"))}
             </p>
           )}
         </div>
@@ -191,7 +193,7 @@ export function Wall({
                       <path d="M3 8.5 6.5 12 13 4.5" />
                     </svg>
                   )}
-                  <span className="truncate">{copiedId === active.id ? "Name copied" : "Selected"}</span>
+                  <span className="truncate">{copiedId === active.id ? t.nameCopied : t.selected}</span>
                 </p>
                 {onPick && (
                   <button
@@ -199,12 +201,12 @@ export function Wall({
                     onClick={() => onPick(active.label)}
                     className="border-cyan/70 text-cyan active:bg-cyan active:text-void min-h-10 shrink-0 border px-3 text-sm font-bold"
                   >
-                    + Add to my idea
+                    {t.addToIdea}
                   </button>
                 )}
               </>
             ) : (
-              <p className="hud text-dim">{onPick ? "Tap a zone to aim your idea at it" : "Tap a zone to see its name"}</p>
+              <p className="hud text-dim">{onPick ? t.tapToAim : t.tapToName}</p>
             )}
           </div>
         </div>

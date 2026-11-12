@@ -1,5 +1,6 @@
 import { asc, eq, isNull, and, sql } from "drizzle-orm";
 import { db, gigs, ideas, ideaState } from "@/db";
+import { langOf } from "./i18n";
 import { GIG_DEFAULTS, type CrowdState, type GigState, type IdeaStateName } from "./contract";
 
 const PREVIEW_CHARS = 140;
@@ -33,6 +34,7 @@ export async function buildState(slug: string): Promise<CrowdState | null> {
     gig: {
       state: gig.state as GigState,
       title: pub.title,
+      lang: langOf(pub),
       starts_at: pub.starts_at ?? null,
       ends_at: pub.ends_at ?? null,
       cooldown_s: pub.cooldown_s ?? GIG_DEFAULTS.cooldown_s,

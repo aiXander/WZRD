@@ -15,9 +15,9 @@ export async function POST(req: Request, ctx: RouteContext<"/api/g/[slug]/upload
       body,
       request: req,
       onBeforeGenerateToken: async (pathname) => {
-        await assertCanSend(slug, device);
+        const { t } = await assertCanSend(slug, device);
         if (!pathname.startsWith(`g/${slug}/`) || pathname.includes("..")) {
-          throw new GuardError(400, "bad_path", "Uploads must stay inside this show.");
+          throw new GuardError(400, "bad_path", t.err.badPath);
         }
         return {
           allowedContentTypes: UPLOAD_TYPES,
