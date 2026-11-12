@@ -46,6 +46,8 @@ Nothing deploys from this repo.
 
 **Once a day, nudge Xander about it.** At session start, skip this if `~/WZRD/agent-feedback.nagged` already holds today's date. Otherwise, if `~/WZRD/agent-feedback.md` (or a leftover `agent-feedback.triage-*.md`) has `## ` entries, open your first reply with one line (entry count, oldest date, "say *triage the agent feedback*") and write today's date to the `.nagged` file. Never triage unasked.
 
+**Prepping a show before the projector is on site** (choosing a projector spot, how big the light box lands, cropping a daylight photo to it): Claude loads the repo skill `show-prep`; any other agent reads `.claude/skills/show-prep/SKILL.md`. It holds the phone + projector calibration.
+
 ## 4. Debugging priors
 
 - **The app runs old engine code after a `render-core/`-only edit** → `pnpm tauri dev` only rebuilds on `src-tauri/` changes; `touch wzrd-app/src-tauri/src/lib.rs`.
@@ -89,6 +91,7 @@ Nothing deploys from this repo.
 | `conditioning` | a show's conditioning maps (edges, regions, depth normals, growth…), passed to tools as `map:<id>` |
 | `growth` | growth fields: when each pixel lights in a fill growing from seeds, as maps and mask videos |
 | `walker` | a sprite-sheet character walks a route over the canvas, occluded by nearer depth |
+| `sheets` | drawing sheets: printable pages of the wall's outline in the light box (`make`), and a phone photo of one squared back onto the canvas (`rectify`) |
 | `clips`, `concat`, `check_frames` | playable clips, joining videos, frame checks |
 | `interpolate` | in-between frames (Smooth); macOS only, `available()` is false elsewhere |
 
@@ -100,7 +103,7 @@ Nothing deploys from this repo.
 4. **The agent gets imagination, the app gets hands.** A hands-on act the UI already does (show setup, pins, moving files, decks, cancelling) is `tool(app_only=True)`: hidden from `/mcp`, run by the app via `/api/tool`. Agents deliver, never curate: `add_to_deck` appends into any deck (the one the operator named, else a new `agent_<topic>` tab) marked NEW, never removing, reordering, switching the shown deck or playing; `file_effects` → their own picker groups, never `library.json`.
 5. **Craft goes in skills, contracts in docstrings.** Workflows and prompt formulas live in `wzrd_mcp/skills/<name>/SKILL.md`; server `instructions` carry only physics, the call contract and the job map (`server.py::_JOB_MAP`), which must list every agent-visible tool and skill (`test.py mcp` checks). Renaming a tool means grepping `skills/` and `_JOB_MAP` too.
 6. **Agents only ever see the show open in the app** (`selection.project`, written only by the app; `WZRD_PROJECT` is the fallback when no show is selected, headless and in the hub alike, so a `WZRD_PROJECT` left in `.env` shows agents that show while the app has none open). No agent tool takes `project=`; with no show open, project tools refuse. The app passes explicit shows (`project` on `/api/render` + `/api/tool`).
-7. **Generators write to the media library** (`~/WZRD/media`, the Studio target folder else `inbox/`; `dest=` overrides). `subtract_background` and `simulate_projection` with no `dest=` write to the show's `video/` (video) or `generated/` (still).
+7. **Generators write into the open show's `generated/`** (the Studio target folder instead when it is inside the show; no show open, or `dest="library"`: the media library `~/WZRD/media`, its target folder else `inbox/`; `dest=` overrides). `subtract_background` and `simulate_projection` with no `dest=` write to the show's `video/` (video) or `generated/` (still).
 8. **Render records are automatic** for a tool that returns a dict (every generator does; string results get no record, job or `show` key). `logged_tool` embeds a render id + creation record in each output file (the `wzrd` metadata tag) and in `library.db`. Tool bodies only return a private `_provenance` dict (cost, region, `variant_of`). Paid tools call `provenance.check_spend` first. Tests point `WZRD_MEDIA_ROOT` at a temp dir.
 9. **Never hand-write a TextureFlow arg.** `texture_flow`'s args and docs are generated from the endpoint's published spec (cache → committed `wzrd_mcp/textureflow_spec.json`).
 10. **A show's canvas is locked once** (`project.json`, a Nano Banana native size). Surface/region/pack tools refuse sizing args after that, and every model-output → surface mapping undoes the model's crop (`wzrd.utils.uncrop_*`), never a stretch.

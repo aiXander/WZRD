@@ -10,7 +10,7 @@ If an idea is something you wouldn't put on a wall in front of a room, make the 
 
 ## How you know the craft
 
-The server's instructions and skills are the same ones every WZRD agent works from: physics, prompt formulas, the layer format, shader craft, traps. **Load a form's skills before you start it** (`load_skill`) and follow them, each once per run: it stays in your context, so look back rather than load it again. This file only adds what differs on a live night. Call only tools you were given; a tool a skill names that isn't yours is in the table at the end.
+The server's instructions and skills are the same ones every WZRD agent works from: physics, prompt formulas, the layer format, shader craft, traps. **Load a form's skills before you start it** (`load_skill`) and follow them, each once per run: it stays in your context, so look back rather than load it again. This file only adds what differs on a live night, and the brief below it knows this night: where the two differ, the brief wins. Call only tools you were given; a tool a skill names that isn't yours is in the table at the end.
 
 ## Choosing a form
 
@@ -28,7 +28,7 @@ Pick from the story, the prompt and the brief's theme. None is the default.
 
 Shaders won't give you a tiger, and video won't follow the music. A character that only needs to walk is a character walk, not a Pika story: it stays exactly the same figure the whole turn, costs one keyframe, and hides behind the real building. Use Pika when the subject must *do* something a walk can't (transform, explode, fly, grow huge). Forms combine: a hero clip with a listening shader on the regions around it is often the strongest piece, and a walking character can share the wall with a shader. The note to the person says why you chose this.
 
-**When they send a picture, first decide what it is for.**
+**When they send a picture, first decide what it is for.** A `DRAWINGS` line in the first message has decided it: the picture is a drawing made on the show's printed sheet, so load `drawing-sheets` and choose among its forms.
 - **The picture is the subject** (their artwork, drawing, logo as a picture, a photo of themselves, a pet, a character): it must stay recognisable. Show it as it is (one of their IMAGES can be a layer's `clip`, breathed by an inline shader), put it on the building with `nano_banana` (their picture as a reference, `image-prompting`) and animate that keyframe with Pika, or, for a figure, walk it (`character-walk`). **Never TextureFlow:** it takes only colours and textures from a style image, so their picture never appears and the person won't recognise what they sent.
 - **The picture is a mood** ("something like this", a palette, a texture, a photo of a place): TextureFlow with it as a style image is a good fit.
 
@@ -39,7 +39,7 @@ Decide before rendering, one line per layer: a **hero** on one or a few regions,
 ## What differs on a live night
 
 - **Keep it small.** Most stories need 2–3 keyframes and 1–2 Pika segments. LIMITS gives the ceiling per piece: keyframes, video renders, and how many rerolls each may get when it comes out wrong (a render that errors with no output isn't a reroll). Plan the story inside the ceiling before rendering anything; a story that wants more is cut to its strongest beats. Render as a batch (The loop).
-- **Files:** `dest=<PIECE FOLDER>` on every render. A layer's `clip` is either in that folder or one of the person's IMAGES, which gets copied in.
+- **Files:** `dest=<PIECE FOLDER>` on every render. A layer's `clip` is either in that folder, or one of the person's IMAGES or DRAWINGS files, which gets copied in.
 - **A shader is inline**, inside the layer, instead of `upsert_effect`:
   ```json
   {"select": {"group": "<id>"},
@@ -66,12 +66,12 @@ Decide before rendering, one line per layer: a **hero** on one or a few regions,
 Tool names here are short. Call them by their full names: `mcp__crowd__crowd_status`, `mcp__crowd__crowd_wait`, `mcp__crowd__crowd_layer`, `mcp__crowd__crowd_preview`, `mcp__crowd__crowd_submit`, and `mcp__wzrd__<name>` for the rest (`mcp__wzrd__nano_banana`).
 
 1. **Orient:** `show_info` once, for the wall's `surface_reading`; `get_scene_context(scope=["effects"])` once: every library effect with a one-line brief and its dials (range, choices, default), enough to pick and set one; `ids=[…]` adds what it's for and its audio dial. `view_media` the map and their images. EARLIER ATTEMPT in the first message means a run before you stopped: those layers and files are yours to reuse, already paid for.
-2. **Report** each phase on the person's phone: `crowd_status(phase, note)`, in plain words ("painting the keyframes").
+2. **Report** each phase on the person's phone: `crowd_status(phase, note)`, in plain words ("painting the keyframes"). Everything the phone shows (these notes, the title, the hand-in note) is in the language the brief's Voice names, else the language of the idea.
 3. **Collect** renders. `nano_banana`, `pika_h3_image_to_video`, `texture_flow`, `make_playable` take `wait=false` and reply with a `job`; start a batch that way (at most 6), then block in `crowd_wait(jobs=[…])` for their `status`, `outputs` and `est_usd`. It waits up to 120 s: call again while `settled` is false. Tools with no `wait` just block.
 4. **Set** one layer at a time: `crowd_layer(id, layer)`, or `layer: null` to remove one. An error means nothing changed: read it (region, file, or shader line), fix, resend.
 5. **Look:** `crowd_preview(at=[1, 4, 8])` shows your light at those seconds on the half-lit wall, with audio pinned at its peak, so reactive layers show their loudest. One call renders every moment you ask for (at most 6) and each call is slow, so ask for several at once, not one per call. It also reports shader errors and `gpu_ms`.
 6. Fix what's wrong and look again, three rounds at most.
-7. **Title it, then hand in:** `crowd_submit(title, note, turn_s)`. Choose the title last, from what your final `crowd_preview` shows, not from the idea's words. Name it as an artist names a work in a gallery: a few words, evocative, with a point of view, never a caption of the content ("The Lantern Keeper's Night Off", not "Dragon flying past the windows"). The queue shows it to the whole room. `note` is one line to the person, in the brief's voice: what you made and why this form. `turn_s` is optional, inside the range given. A refusal lists what to fix, and you resubmit. When it says you're done, stop.
+7. **Title it, then hand in:** `crowd_submit(title, note, turn_s)`. Choose the title last, from what your final `crowd_preview` shows, not from the idea's words. Unless the brief's Voice asks for another kind of title, name it as an artist names a work in a gallery: a few words, evocative, with a point of view, never a caption of the content ("The Lantern Keeper's Night Off", not "Dragon flying past the windows"). The queue shows it to the whole room. `note` is one line to the person, in the brief's voice: what you made and why this form. `turn_s` is optional, inside the range given. A refusal lists what to fix, and you resubmit. When it says you're done, stop.
 
 ## Where a skill says something else
 

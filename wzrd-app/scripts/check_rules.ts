@@ -177,5 +177,22 @@ pin('toggledOff', ([remembered, now]: [number | null, number]) => brightness.tog
   [[null, 0], { remembered: null, set: 1 }],
 ]);
 
+// A TAKE never raises a turned-down crowd (actions.ts::holdCrowdDown): live adopts the
+// draft's pins at the swap, so a draft reader brighter than the wall's is capped first.
+const reads = (...ids: string[]) =>
+  JSON.stringify({ layers: [...ids.map((id) => ({ id, select: { all: true }, effect: 'videoClip', params: { image: { feed: 'crowd' } } })), { id: 'clip', select: { all: true }, effect: 'videoClip', params: {} }] });
+pin('crowdCaps', ([wall, live, draft, design]: [string, any, string, any]) => scene.crowdCaps(wall, live, draft, design), [
+  // The bug: the wall turned down, the draft's reader without a pin of its own.
+  [[reads('r'), { r: { '@opacity': 0 } }, reads('r'), {}], [['r', 0]]],
+  [[reads('r'), { r: { '@mute': 1 } }, reads('r'), {}], [['r', 0]]],
+  // A stale higher pin on the draft; a new reader id (the Console re-added it) on the same feed.
+  [[reads('r'), { r: { '@opacity': 0.2 } }, reads('r'), { r: { '@opacity': 0.9 } }], [['r', 0.2]]],
+  [[reads('r'), { r: { '@opacity': 0.2 } }, reads('r2'), {}], [['r2', 0.2]]],
+  // Lowering still TAKEs; a crowd up on the wall, or not on the wall at all, caps nothing.
+  [[reads('r'), { r: { '@opacity': 0.5 } }, reads('r'), { r: { '@opacity': 0.1 } }], []],
+  [[reads('r'), {}, reads('r'), { clip: { '@opacity': 1 } }], []],
+  [[reads(), {}, reads('r'), {}], []],
+]);
+
 if (bad) process.exit(1);
 console.log(`rules: ${n} vectors ok`);

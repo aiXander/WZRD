@@ -31,7 +31,7 @@
 | Decision | Default until Xander says otherwise |
 |---|---|
 | **Console Origin check.** Any web page open in the same browser could POST to `127.0.0.1:8790/api/action/*`, including KILL. Very unlikely in a trusted room; a few lines to fix. | Not built for 7 Nov. |
-| **Slug in the repo.** `crowd/gigs/chateau-2026-11/` puts the phone page's URL in git, with no curator in place; the repo is private, so only people with access can find it. | Accepted for a trusted room. Rename the folder before pushing to change it. |
+| **Slug in the repo.** `crowd/gigs/chateau-2026-11/` puts the phone page's URL in git, with no curator in place; the repo is private, so only people with access can find it. Real gigs now live in the gitignored `projects/<show>/gigs/`. | Accepted for a trusted room. Rename the folder before pushing to change it. |
 | **MiniMax H3,** a second video model. It would be an ordinary hub tool with a `hosted-models.md` entry. Third-party listings put it on FAL at about $0.08/s at 768p and $0.16/s at 1080p, against Kling's $0.07/s, with an end frame. Confirm on FAL's page, and measure speed: that, not price, looks like the reason to add it. | Not built. Add only if Kling is too slow in step 5. |
 
 ## Measurements

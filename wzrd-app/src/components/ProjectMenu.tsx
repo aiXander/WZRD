@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { autosaveSetEnabled, autosaveStatus, projectsList, type AutosaveStatus, type ProjectEntry } from '../api/ipc';
+import { projectInfo } from '../api/project';
 import { deleteProject, openProject, restartEngine, restoreAutosave, saveProjectAs } from '../state/actions';
 import { relinkMissing, useDecks } from '../state/decks';
 import { openSetup, startNewShow } from '../state/setup';
@@ -128,11 +129,20 @@ function ProjectList({
   const [armed, setArmed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Shows still in setup (no regions built, so no scene.json yet) can't open
+  // on the wall; list them anyway so they don't vanish, opening Show setup.
+  const [shows, setShows] = useState<string[]>([]);
+
   useEffect(() => {
     projectsList()
       .then(setList)
       .catch((e) => setErr(String(e)));
+    projectInfo()
+      .then((i) => setShows(i.existing_projects))
+      .catch(() => {});
   }, []);
+  const playable = new Set(list?.projects.filter((p) => p.in_root && p.dir).map((p) => p.dir!.split('/').pop()));
+  const inSetup = list ? shows.filter((n) => !playable.has(n)) : [];
 
   async function go(p: ProjectEntry) {
     if (armed !== p.scene_path) return setArmed(p.scene_path);
@@ -159,7 +169,7 @@ function ProjectList({
       </div>
       <div className="flex flex-col gap-0.5 max-h-[50vh] overflow-auto">
         {err && <div className="p-2 text-[11px] text-bad">{err}</div>}
-        {list && list.projects.length === 0 && (
+        {list && list.projects.length === 0 && inSetup.length === 0 && (
           <div className="p-2 text-[11px] text-fg3 leading-snug">
             No project folder with a scene.json under the projects root yet — start one with{' '}
             <b className="text-fg2">New show…</b> below (its last step writes a starter scene).
@@ -214,6 +224,22 @@ function ProjectList({
             </div>
           );
         })}
+        {inSetup.map((name) => (
+          <button
+            key={name}
+            onClick={() => {
+              openSetup({ project: name });
+              onClose();
+            }}
+            title="Not playable yet: its regions aren't built. Opens Show setup where you left it."
+            className="flex items-center gap-2 px-2 py-1.5 rounded-md border border-transparent text-left hover:bg-panel2"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-[12px] font-medium truncate text-fg2">{name}</div>
+              <div className="text-[10px] text-fg3 truncate">in setup · opens Show setup</div>
+            </div>
+          </button>
+        ))}
       </div>
       <ShowSetupRow onClose={onClose} />
       <SaveAs busy={busy} setBusy={setBusy} onDone={onClose} />

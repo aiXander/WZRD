@@ -8,7 +8,9 @@ from pathlib import Path
 from conftest import until
 from PIL import Image
 
+from crowd_conductor import notes
 from crowd_conductor.actions import GIG_START
+from crowd_conductor.maker import first_prompt
 from crowd_conductor.sync import build_snapshot, iso, reencode_image
 
 
@@ -98,6 +100,24 @@ async def test_a_failed_image_fails_only_that_idea(rig):
     await rig.c.sync.once()
     assert rig.cloud.states["bad"]["state"] == "failed"
     assert rig.cloud.states["bad"]["note"]
+
+
+async def test_a_drawings_gig_squares_each_photo_and_tells_the_maker(rig):
+    rig.c.settings.set("drawings", True)
+    rig.hub.not_sheets.add("01.png")
+    rig.cloud.add_idea("a", "d", "p", 1.0, images=[rig.cloud.image_url("s.png", png_bytes()),
+                                                   rig.cloud.image_url("t.png", png_bytes())])
+    await rig.c.sync.once()
+    await until(lambda: rig.c.store.idea("a")["inbox"])
+    await rig.c.dispatcher.tick()
+    await until(lambda: rig.maker.jobs)
+    prompt = first_prompt(rig.maker.jobs[0])
+    line = next(ln for ln in prompt.splitlines() if ln.startswith("DRAWINGS"))
+    inbox = rig.c.paths.inbox("a")
+    assert f"00.png: light {inbox}/00_sheet.light.png" in line
+    assert "01.png: not a sheet (couldn't find the sheet's four corner squares)" in line
+    assert prompt.index("IMAGES:") < prompt.index("DRAWINGS"), "after IMAGES, so it isn't read as the idea"
+    assert rig.c.store.idea("a")["inbox"] == [str(inbox / "00.png"), str(inbox / "01.png")], "the photos stay"
 
 
 def test_reencoding_drops_metadata(tmp_path):
@@ -271,6 +291,16 @@ def test_snapshot_before_the_first_piece_has_no_times():
     assert snapshot["wall"]["now"] is None
     assert snapshot["tickets"]["r"]["starts_at"] is None and snapshot["tickets"]["w"]["eta_at"] is None
     assert snapshot["tickets"]["w"]["place"] == 2
+
+
+def test_a_dutch_gig_tells_phones_the_conductors_notes_in_dutch():
+    ideas = _ideas(("m", "making", 1), ("x", "failed", None))
+    ideas[0]["note"], ideas[1]["note"] = notes.MAKING, "Je draak vliegt!"  # the second is a Maker's own note
+    snapshot = build_snapshot(
+        now=1000.0, ideas=ideas, pieces=[], on_wall=None, replay=False, time_left=None, ready_order=[], fair_order=[],
+        next_id=None, turn_len=lambda i: 60.0, make_s=100.0, makers=2, last_call=False, lang="nl")
+    assert snapshot["tickets"]["m"]["note"] == "Je idee wordt gemaakt."
+    assert snapshot["tickets"]["x"]["note"] == "Je draak vliegt!"
 
 
 async def test_a_broken_hub_check_doesnt_cut_the_phones_off(rig, monkeypatch):

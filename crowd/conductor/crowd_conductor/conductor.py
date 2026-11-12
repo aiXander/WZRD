@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import archive, loops, wall
+from . import archive, loops, notes, wall
 from .actions import GIG_START, Actions, scene_has_reader
 from .clock import Clock, Events, log
 from .dispatcher import Dispatcher, Maker
@@ -205,10 +205,10 @@ class Conductor:
         self.events.emit("gig_state", state=state)
         if state == "closed":
             for idea in self.store.ideas(("waiting",)):
-                self.store.transition(idea["id"], "expired", note="The night ended before this one was made.")
+                self.store.transition(idea["id"], "expired", note=notes.NIGHT_ENDED)
             for idea in self.store.ideas(("making",)):
                 if not self.dispatcher.has_run(idea["id"]):
-                    self.store.transition(idea["id"], "expired", note="The night ended before this one was made.")
+                    self.store.transition(idea["id"], "expired", note=notes.NIGHT_ENDED)
 
     async def withdraw(self, id: str) -> None:
         """The person withdrew: any state before `on_wall`. Too late after that: the piece keeps its state, and that

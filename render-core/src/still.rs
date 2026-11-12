@@ -77,6 +77,10 @@ pub struct StillArgs {
     /// film at ½ resolution simulates in a second or two.
     #[arg(long, default_value_t = 1.0)]
     pub scale: f32,
+    /// Width of each still in pixels (default: the canvas, capped at 1024). Pass the
+    /// canvas width to get stills at full size, e.g. to bake a piece into a clip.
+    #[arg(long)]
+    pub width: Option<u32>,
     /// Skip the GPU-cost window after the stills (`gpu_ms` reads null).
     #[arg(long)]
     pub no_cost: bool,
@@ -311,7 +315,7 @@ fn render(args: &StillArgs, out: &Path, report: &mut Report, engine: &mut Option
             // as "current" for the one frame that sees it: a verdict needs two.
             core.seek_transport(at);
             settle(core, at, 2, report)?;
-            report.stills.push(write_still(core, out, i, at)?);
+            report.stills.push(write_still(core, out, i, at, args.width)?);
         }
     }
 
@@ -368,7 +372,7 @@ fn simulate(core: &mut Core, args: &StillArgs, out: &Path, report: &mut Report) 
         }
         // The clock doesn't move while it settles, so no update runs (dt 0).
         settle(core, at, 1, report)?;
-        stills[i] = Some(write_still(core, out, i, at)?);
+        stills[i] = Some(write_still(core, out, i, at, args.width)?);
     }
     if frames % STATS_EVERY_FRAMES != 0 {
         sample(core, last);
@@ -454,9 +458,9 @@ fn settle(core: &mut Core, at: f64, min_frames: usize, report: &mut Report) -> R
 }
 
 /// The preview as `still_<i>.jpg` in `out`.
-fn write_still(core: &mut Core, out: &Path, i: usize, at: f64) -> Result<Still> {
+fn write_still(core: &mut Core, out: &Path, i: usize, at: f64, width: Option<u32>) -> Result<Still> {
     let path = out.join(format!("still_{i:02}.jpg"));
-    std::fs::write(&path, snapshot(core)?).with_context(|| format!("writing {}", path.display()))?;
+    std::fs::write(&path, snapshot(core, width)?).with_context(|| format!("writing {}", path.display()))?;
     Ok(Still { at, path })
 }
 
@@ -664,10 +668,10 @@ fn step(core: &mut Core, paced: bool) -> Result<()> {
 }
 
 /// What the preview shows now, as a JPEG. Its readback lands over later frames.
-fn snapshot(core: &mut Core) -> Result<Vec<u8>> {
+fn snapshot(core: &mut Core, width: Option<u32>) -> Result<Vec<u8>> {
     use base64::Engine;
     let (tx, rx) = crossbeam_channel::bounded(1);
-    core.cmd_preview_snapshot(None, tx);
+    core.cmd_preview_snapshot(width, tx);
     let deadline = Instant::now() + SNAPSHOT_WAIT;
     let reply = loop {
         if let Ok(reply) = rx.try_recv() {

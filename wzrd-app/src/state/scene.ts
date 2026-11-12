@@ -2,7 +2,7 @@
 // surface-language, resolve selectors, read effect descriptors.
 
 import type { LegName, PackInfo, Region } from '../api/ipc';
-import type { EffectInput } from './store';
+import type { EffectInput, OverrideTable } from './store';
 import { CANVAS_TARGET, groupTarget, targetGroup } from './deckRows';
 
 export type Layer = {
@@ -393,6 +393,33 @@ const imageIsBound = (image: any): boolean => !!image?.clip || !!image?.feed;
 export function layerFeed(layer: Layer): string | null {
   const feed = [layer, ...(layer.stages ?? [])].map((b) => b.params?.image?.feed).find((f) => typeof f === 'string');
   return feed ?? null;
+}
+
+/** A layer's mixer level on one leg's pins: its `@opacity`, 0 when `@mute`d. */
+export const mixLevel = (pins: OverrideTable, id: string): number =>
+  (pins[id]?.['@mute'] ?? 0) > 0.5 ? 0 : (pins[id]?.['@opacity'] ?? 1);
+
+/** Each feed the wall reads, at its level there: the highest of its readers'. */
+export function wallFeedLevels(wallJson: string, livePins: OverrideTable): Map<string, number> {
+  const levels = new Map<string, number>();
+  for (const layer of parseScene(wallJson)?.layers ?? []) {
+    const feed = layerFeed(layer);
+    if (feed) levels.set(feed, Math.max(levels.get(feed) ?? 0, mixLevel(livePins, layer.id)));
+  }
+  return levels;
+}
+
+/** A TAKE never raises a turned-down crowd (`actions.ts::holdCrowdDown`): each draft
+ *  reader brighter than the wall's level for its feed, as `[id, that level]` to pin
+ *  on the draft before the promote. A feed the wall doesn't read caps nothing. */
+export function crowdCaps(wallJson: string, livePins: OverrideTable, draftJson: string, designPins: OverrideTable): [string, number][] {
+  const wall = wallFeedLevels(wallJson, livePins);
+  const caps: [string, number][] = [];
+  for (const layer of parseScene(draftJson)?.layers ?? []) {
+    const cap = wall.get(layerFeed(layer) ?? '');
+    if (cap !== undefined && mixLevel(designPins, layer.id) > cap + 1e-3) caps.push([layer.id, cap]);
+  }
+  return caps;
 }
 
 /** A stage in the shape of a layer: its dials, slot link and row read the same. */

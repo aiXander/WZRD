@@ -59,6 +59,7 @@ import { Check, Note, RetryBtn, SectionTitle, Slider, StepBody, StepCommit, Twea
 import { tweakKey } from './setupShared';
 import { QuadEditor } from './QuadEditor';
 import { DEFAULT_QUAD, KEYSTONE_MAX, applyKeystone, viewToPhoto } from './quadGeometry';
+import { ProjectorBoxRow } from './ProjectorBoxRow';
 
 /** The photo's width / height as the webview shows it (EXIF orientation applied), null while loading. */
 function usePhotoAspect(path: string | undefined): number | null {
@@ -570,6 +571,18 @@ export function SurfaceStep({ info }: { info: ProjectInfo }) {
               </div>
             )}
             {crop && !freeCrop && levelNote && <p className="text-[10px] text-fg2">{levelNote}</p>}
+            {crop && !freeCrop && aspect && (
+              <ProjectorBoxRow
+                corners={corners}
+                photoAspect={aspect}
+                canvasAspect={canvas[0] / canvas[1]}
+                tilt={viewTilt}
+                onChange={(c) => {
+                  patchSurface(project, { corners: c, manual: true });
+                  setFound(null);
+                }}
+              />
+            )}
             <p className="text-[10px] text-fg3">
               {freeCrop
                 ? 'Drag each corner onto the edge of what you want (⇧ = fine, loupe follows). Click a corner, then arrow keys nudge it by a pixel. The quad is stretched to the canvas shape, so keep it close to that shape.'

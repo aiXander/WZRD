@@ -40,6 +40,10 @@ logger = logging.getLogger(__name__)
 _MAX_RETRIES = 3
 _INITIAL_DELAY = 1.0
 _FAL_HOST = "queue.fal.run"
+# A request not done by then is stalled: cancelled and submitted again, up to _STALL_SUBMITS jobs.
+# hub.log, 2026-11-12: Kling v2.5 (14 renders) p50 107 s, max 192 s.
+_STALL_S = 360.0
+_STALL_SUBMITS = 2
 
 
 def _is_retryable(error: Exception) -> bool:
@@ -106,15 +110,27 @@ async def _fal_subscribe(
             lambda: asyncio.to_thread(fal_client.submit, endpoint, arguments=args), host=_FAL_HOST, tool=name,
         )
 
-    # submit + get (not subscribe): the request id is known up front, so a cancel can stop the remote side (H2).
-    handle = await _retrying(submit, "submit", endpoint, tool_name)
-    jobs.set_remote(jobs.remote_ref("fal", endpoint, handle.request_id),
-                    lambda: asyncio.to_thread(handle.cancel))
-    # FAL keeps rendering this request whatever happens here: poll it again until the network returns.
-    def poll():
-        return netwait.through_outages(lambda: asyncio.to_thread(handle.get), host=_FAL_HOST, tool=name, free=True)
+    for _ in range(_STALL_SUBMITS):
+        # submit + get (not subscribe): the request id is known up front, so a cancel can stop the remote side (H2).
+        handle = await _retrying(submit, "submit", endpoint, tool_name)
+        jobs.set_remote(jobs.remote_ref("fal", endpoint, handle.request_id),
+                        lambda h=handle: asyncio.to_thread(h.cancel))
 
-    return await with_keepalive(_retrying(poll, "poll", endpoint, tool_name), ctx, "FAL")
+        # FAL keeps rendering this request whatever happens here: poll it again until the network returns.
+        def poll(h=handle):
+            return netwait.through_outages(lambda: asyncio.to_thread(h.get), host=_FAL_HOST, tool=name, free=True)
+
+        try:
+            return await with_keepalive(
+                asyncio.wait_for(_retrying(poll, "poll", endpoint, tool_name), _STALL_S), ctx, "FAL",
+            )
+        except TimeoutError:
+            log_progress(name, f"FAL request {handle.request_id} not done after {_STALL_S:.0f}s; cancelling, re-submitting...")
+            try:
+                await asyncio.to_thread(handle.cancel)
+            except Exception as exc:  # noqa: BLE001 — a failed cancel must not stop the re-submit
+                logger.warning("FAL cancel of %s failed: %s", handle.request_id, exc)
+    raise ToolError(f"FAL {endpoint}: {_STALL_SUBMITS} requests in a row stalled past {_STALL_S:.0f}s; try again later")
 
 
 def _extract_urls(result: dict) -> list[str]:

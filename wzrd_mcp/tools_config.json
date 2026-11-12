@@ -16,6 +16,7 @@
   "texture_flow": {"enabled": true, "timeout": 1500},
   "growth_mask": {"enabled": true, "timeout": 120},
   "walk_character": {"enabled": true, "timeout": 300},
+  "rectify_drawing": {"enabled": true, "timeout": 60},
   "kling_v25_image_to_video": {"enabled": true, "timeout": 1500},
   "kling_v3_image_to_video": {"enabled": false, "timeout": 420},
   "pika_h3_image_to_video": {"enabled": true, "timeout": 1500},

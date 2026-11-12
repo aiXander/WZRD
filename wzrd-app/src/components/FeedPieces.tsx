@@ -7,9 +7,9 @@
 // piece's turn. The section is keyed by piece, so a piece changing mid-drag ends the drag.
 
 import { useState } from 'react';
-import { pinFeedLayer, MIX } from '../state/actions';
+import { pin, pinFeedLayer, MIX } from '../state/actions';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
-import { isDriver, layerHow, layerHue, layerTitle, prettify } from '../state/scene';
+import { isDriver, layerFeed, layerHow, layerHue, layerTitle, parseScene, prettify, wallFeedLevels } from '../state/scene';
 import { useStore, type EffectInput, type FeedLayer, type FeedState } from '../state/store';
 import { Fader } from '../ui/Fader';
 import { dialStep, dialVisible, rangeFor, sceneNumber } from './dialRules';
@@ -44,8 +44,9 @@ function FeedPiece({ name, state }: { name: string; state: FeedState }) {
             not on the wall
           </span>
         )}
-        <span className="ml-auto shrink-0 text-[10px] text-fg4">until this piece ends</span>
+        <CrowdFader feed={name} />
       </div>
+      <div className="px-1 text-[10px] text-fg4">Layers of this piece · their faders reset when the next piece starts</div>
       {state.layers.map((layer) => (
         <FeedLayerRow
           key={layer.id}
@@ -56,6 +57,41 @@ function FeedPiece({ name, state }: { name: string; state: FeedState }) {
           onToggle={() => setOpen(open === layer.id ? null : layer.id)}
         />
       ))}
+    </div>
+  );
+}
+
+/** The whole crowd on the wall: the fader of every wall layer reading this feed (the
+ *  Crowd layer). It belongs to that layer, not to a piece, so it stays where the
+ *  operator leaves it through every piece change, and a TAKE never raises it
+ *  (`actions.ts::holdCrowdDown`). Down to 0 the feed isn't read and the turn clock waits. */
+function CrowdFader({ feed }: { feed: string }) {
+  const wallJson = useStore((s) => s.liveSceneJson);
+  const live = useStore((s) => s.overrides.live);
+  const readers = (parseScene(wallJson)?.layers ?? []).filter((l) => layerFeed(l) === feed).map((l) => l.id);
+  if (!readers.length) return null;
+  const value = wallFeedLevels(wallJson, live).get(feed) ?? 1;
+  const set = (v: number) => {
+    for (const id of readers) {
+      if (v > 0 && (live[id]?.[MIX.mute] ?? 0) > 0.5) pin(id, MIX.mute, null, 'live');
+      pin(id, MIX.opacity, v >= 0.999 ? null : v, 'live');
+    }
+  };
+  return (
+    <div className="ml-auto flex items-center gap-1.5 w-[42%] min-w-[120px] shrink-0">
+      <span className={'shrink-0 text-[10px] font-semibold uppercase tracking-wider ' + (value < 0.999 ? 'text-live' : 'text-fg3')}>Crowd</span>
+      <Fader
+        value={value}
+        min={0}
+        max={1}
+        defaultValue={1}
+        onChange={set}
+        format={(v) => `${Math.round(v * 100)}`}
+        color="rgb(var(--live))"
+        size="sm"
+        className="flex-1"
+        title="The whole crowd on the wall, every piece: stays where you leave it, only your hand raises it — double-click: 100%"
+      />
     </div>
   );
 }

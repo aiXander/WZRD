@@ -134,6 +134,7 @@ from . import light_tools as _light_tools  # noqa: E402, F401
 from . import recipe_tools as _recipe_tools  # noqa: E402, F401
 from . import growth_tools as _growth_tools  # noqa: E402, F401
 from . import walker_tools as _walker_tools  # noqa: E402, F401
+from . import sheet_tools as _sheet_tools  # noqa: E402, F401
 from . import shelf_tools as _shelf_tools  # noqa: E402, F401
 from . import media_tools as _media_tools  # noqa: E402, F401
 from . import fal_tools as _fal_tools  # noqa: E402, F401
@@ -200,8 +201,8 @@ app: only the operator switches it, and replies name it (show). If the show chan
 and tell the operator. Any media argument takes "asset:<name>" (the show's pinned files) or "map:<id>" (its conditioning \
 maps: edges, regions, depth… of the surface, white = the feature, for shape inputs, masks and \
 shaders); show_info lists both. \
-Generators write to the media library ~/WZRD/media unless dest="project" or "project/<folder>", and \
-work with no show open unless they need a region. Look at what you made before presenting it and let the \
+Generators write into the open show's generated/ folder (no show open: the media library ~/WZRD/media), unless \
+dest= says otherwise, and work with no show open unless they need a region. Look at what you made before presenting it and let the \
 user judge: view_media shows any image, video or shader (layer:<id>, effect:<id>, design) as a contact sheet \
 at the moments you pick (at=[…]), on the real wall with on_wall; at most 6 generations in parallel.
 
@@ -236,6 +237,8 @@ _JOB_MAP: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = [
     ("A character (from a photo, a drawing someone sent, or a description) that walks the wall: hides behind "
      "nearer parts, climbs edges and arches; the same figure all the way, free after one sprite sheet",
      ("character-walk",), ("nano_banana", "walk_character", "view_media")),
+    ("Drawings people made on the show's printed sheets: a phone photo → the drawing squared onto the canvas, "
+     "as light", ("drawing-sheets",), ("rectify_drawing",)),
     ("Check a clip and make it engine-playable", (), ("view_media", "check_frames", "make_playable")),
     ("Videos people send in → DXV clips fitted to the show's canvas, in its custom-requests deck",
      ("preprocess-custom-requests",), ("make_playable", "add_to_deck", "view_media")),

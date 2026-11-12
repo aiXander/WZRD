@@ -2385,7 +2385,10 @@ the ±65 000 clamp or a NaN/Inf (marked there); `dies` = all 0 at the end; `grow
 doesn't, a runaway does); else `steady`. Pinned by
 `memory_stats_diagnose_steady_grows_dies_and_blew_up` and
 `a_memory_scene_simulates_from_zero_to_each_moment` (`--at 2` = 120 updates). `--scale s`
-renders at a fraction of the canvas; `--no-cost` skips the cost window.
+renders at a fraction of the canvas; `--no-cost` skips the cost window. Stills are the
+preview's JPEG, 1024 px wide by default; `--width <px>` sets it (the canvas width for full
+size). `--surface 0 --wall-correction 0 --width <canvas>` at every frame's moment is what
+the projector is sent, which is how a piece gets baked into a deck clip by hand.
 
 - `errors[].layer` is null when no one layer owns it (bad `--effects`, unreadable scene). `line`/`col` are 1-based in the shader's own source (the inline `wgsl`, or the library `shader.wgsl`), null when the error isn't in it: an unknown effect or region, or one in the engine's wrapper (no `fn effect`).
 - **`gpu_ms` is null without `TIMESTAMP_QUERY`**, with no warning: the Gate refuses on any warning, and the adapter isn't the scene's fault. Null means unmeasured, never free: a gate decides what to do with it. Apple Silicon and desktop NVIDIA have it.

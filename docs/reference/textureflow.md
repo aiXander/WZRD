@@ -68,7 +68,8 @@ a model `summary` and a semver `version`; the deployed `textureflow` serves it f
   caller-set args are sent**, so the server stays the single source of defaults. Media args: an http(s) URL
   passes through; a local path is read into `files` under its basename (deduped `name_2.ext`, photos made
   upright first). `output_video` lands in the media library (`library.output_path`, `~/WZRD/media`, Studio
-  target folder else `inbox/`) with an engine-playable clip beside it; the three previews go to
+  target folder else `inbox/`; started from the app's Studio: the show's `generated/textureflow/`,
+  see [mcp-server.md](mcp-server.md)) with an engine-playable clip beside it; the three previews go to
   `.wzrd/intermediates/<job>/`; the reply is those paths plus `seed`, `params`, `request_id`, `timings`.
   Cost = `timings.total_s` (+ `restore_s` on cold starts) × `_TF_USD_PER_S` (RTX PRO 6000 list price),
   checked against the daily spend cap first. Args and their docs are generated (above). `recipe=<name>` fills unset args and style images from a

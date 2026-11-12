@@ -68,6 +68,10 @@ img { display: block; }
 .chip { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 12px; white-space: nowrap; font-weight: 600; }
 .chip.warn { color: var(--amber); background: var(--amber-soft); }
 .chip.bad { color: #fff; background: var(--red-deep); }
+.phones { display: flex; align-items: center; gap: 4px; }
+.phones .label { margin-right: 6px; }
+.phones .btn { height: 34px; font-size: 14px; padding: 0 14px; min-width: 0; }
+.phones.before .btn[data-params*='"open"'] { border-color: var(--amber); color: var(--amber); }
 .books { color: var(--dim); white-space: nowrap; line-height: 1.5; text-align: right; }
 .books b { color: var(--stone); font-weight: 600; font-family: var(--num); font-variant-numeric: tabular-nums; }
 .books .hot { color: var(--amber); } .books .full { color: #ff8a84; }
@@ -269,6 +273,7 @@ input[type=range] { width: 100%; accent-color: var(--amber); height: 26px; margi
 .qrrow { display: grid; grid-template-columns: 1fr 96px; gap: 12px; align-items: start; }
 .qrrow img { width: 96px; height: 96px; background: #fff; }
 .url { font-size: 13px; color: var(--dim); overflow-wrap: anywhere; margin-top: 8px; }
+.url a { color: var(--stone); text-decoration: underline; text-underline-offset: 3px; }
 .seg { display: flex; gap: 6px; margin-bottom: 10px; }
 .seg .btn { flex: 1; }
 .stack { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; margin-top: 14px; }
@@ -330,7 +335,7 @@ td.n, th.n { text-align: right; font-family: var(--num); padding-right: 0; white
   <details id="d-qr"><summary><h2>QR code on the wall</h2><span id="sum-qr"></span></summary><div class="panel" id="qr"></div></details>
   <details id="d-timing"><summary><h2>Timing and Makers</h2><span id="sum-timing"></span></summary><div class="panel" id="timing"></div></details>
   <details id="d-fresh"><summary><h2>New pieces first</h2><span id="sum-fresh"></span></summary><div class="panel" id="fresh"></div></details>
-  <details id="d-gig"><summary><h2>Phones and regions</h2><span id="sum-gig"></span></summary><div class="panel" id="gig"></div></details>
+  <details id="d-gig"><summary><h2>Regions</h2><span id="sum-gig"></span></summary><div class="panel" id="gig"></div></details>
   <details id="preflight"><summary><h2>Preflight checks</h2><span id="sum-preflight"></span></summary><div class="panel" id="checks"></div></details>
   <details id="d-money"><summary><h2>Money</h2><span id="sum-money"></span></summary><div class="panel" id="money"></div></details>
   <details id="d-events"><summary><h2>What just happened</h2><span id="sum-events"></span></summary><div class="panel"><ol id="eventlist"></ol></div></details>
@@ -411,7 +416,7 @@ function btn(label, verb, params = {}, o = {}) {
   const cls = ["btn", o.cls, busy && "busy", isConfirming && "confirm"].filter(Boolean).join(" ");
   const text = busy && o.busy ? o.busy : isConfirming ? o.confirm : label;
   return `<button type="button" class="${cls}" data-verb="${esc(verb)}" data-params="${esc(JSON.stringify(params))}"` +
-    `${o.confirm ? ` data-two-tap="1"` : ""}${o.title ? ` title="${esc(o.title)}"` : ""}${busy || o.disabled ? " disabled" : ""}>${esc(text)}</button>`;
+    `${o.radio != null ? ` role="radio" aria-checked="${o.radio}"` : ""}${o.confirm ? ` data-two-tap="1"` : ""}${o.title ? ` title="${esc(o.title)}"` : ""}${busy || o.disabled ? " disabled" : ""}>${esc(text)}</button>`;
 }
 function thumbs(urls, cap) {
   if (!urls || !urls.length) return "";
@@ -455,7 +460,9 @@ function steps(s) {
     {key: "ready", title: w.next ? "A piece is ready" : "Wait for a piece", done: !!w.next,
      detail: w.next ? `“${esc(ideaName(w.next))}” is first up.`
        : making ? `${plural(making, "Maker is", "Makers are")} working, ${waiting} more waiting. The first finished piece lands here.`
-       : waiting ? `${plural(waiting, "idea is", "ideas are")} waiting for a Maker.` : "No ideas yet. Put the QR code on the wall (settings, below) so people can send some.",
+       : waiting ? `${plural(waiting, "idea is", "ideas are")} waiting for a Maker.`
+       : s.gig.state !== "open" ? "Phones can't send yet: press Open next to “Phones” in the top bar."
+       : "No ideas yet. Put the QR code on the wall (settings, below) so people can send some.",
      act: ""},
     {key: "start", title: "Start", done: s.started,
      detail: s.started ? "Turns advance by themselves." : "Plays the first piece. After that, turns advance by themselves.",
@@ -492,9 +499,14 @@ function renderStatus(s) {
     h.hub ? null : ["bad", "Hub down"],
     !h.has_cloud ? ["warn", "Offline: no phones"] : h.cloud ? null : ["bad", "Phones unreachable"],
     h.audio === "fresh" ? null : ["warn", "No audio"],
-    s.gig.state !== "open" ? ["warn", `Phones ${s.gig.state}`] : null,
   ].filter(Boolean);
   const health = `<div class="health">${chips.map(([k, t]) => `<span class="chip ${k}">${esc(t)}</span>`).join("")}<span class="okline" title="Show ${esc(s.gig.show)}"><i></i>${chips.length ? "Everything else fine" : "All systems fine"}</span></div>`;
+  const st = s.gig.state, toClose = s.waiting.length;
+  const phones = `<div class="phones ${esc(st)}" role="radiogroup" aria-label="Phones"><span class="label">Phones</span>
+    ${btn("Open", "gig_state", {state: "open"}, {cls: st === "open" ? "on" : "", radio: st === "open", title: "Phones can send ideas"})}
+    ${btn("Paused", "gig_state", {state: "paused"}, {cls: st === "paused" ? "on" : "", radio: st === "paused", title: "Phones stop taking new ideas; ideas already sent still get made"})}
+    ${btn("Closed", "gig_state", {state: "closed"}, {cls: st === "closed" ? "on" : "", radio: st === "closed", title: "Ends the night: ideas not yet made expire, phones show the gallery",
+      confirm: toClose ? `Expire ${toClose}?` : "Really close?"})}</div>`;
   const led = s.ledger;
   const nightPct = led.gig_usd ? led.night_usd / led.gig_usd * 100 : 0;
   const usage = s.usage.map(u => {
@@ -503,7 +515,7 @@ function renderStatus(s) {
     const cls = limited || p >= 100 ? "full" : p >= 80 ? "hot" : "";
     return `<span class="${cls}">Max ${esc(windowName(u.window))} <b class="${cls}">${p == null ? "?" : p + "%"}</b>${u.resets_at && (cls || p >= 50) ? `, back ${esc(hhmm(u.resets_at))}` : ""}</span>`;
   }).join(" · ");
-  patch($("status"), `${health}
+  patch($("status"), `${phones}${health}
     <div class="books"><span class="${nightPct >= 100 ? "full" : nightPct >= 80 ? "hot" : ""}">Renders <b>${whole(led.night_usd)}</b> of ${whole(led.gig_usd)}</span>
       <br>${usage || "Max usage: no reading yet"}</div>`);
   $("kill").className = s.wall.now ? "hot" : "";
@@ -743,7 +755,7 @@ function renderMore(s) {
   patch($("qr"), `
     <div class="qrrow"><div>
       <label class="bigcheck"><input type="checkbox" data-overlay="on" ${o.on ? "checked" : ""} ${s.gig.url ? "" : "disabled"}>Show the QR code</label>
-      <p class="url">${s.gig.url ? esc(s.gig.url) : "No gig URL: start the Conductor with CROWD_WEB_URL set."}</p>
+      <p class="url">${s.gig.url ? `<a href="${esc(s.gig.url)}" target="_blank" rel="noopener">${esc(s.gig.url)}</a>` : "No gig URL: start the Conductor with CROWD_WEB_URL set."}</p>
       ${o.error ? `<p class="err">The engine refused it: ${esc(o.error)}</p>` : ""}
     </div>${o.image && o.image[0] ? `<img src="${esc(o.image[0])}" alt="QR code for the gig page">` : ""}</div>
     <div style="margin-top:8px">
@@ -777,17 +789,10 @@ function renderMore(s) {
     ${setting("... for this many minutes, or until a newer piece plays", "fresh.window_min", f.window_min)}
     ${setting("A ready new piece cuts a replay short after, s, at a loop's end (0: never)", "fresh.cut_in_s", f.cut_in_s)}`);
 
-  const toClose = s.waiting.length;
   const sf = s.surface;
-  summary("sum-gig", `phones ${st}${sf ? ` · ${plural(sf.regions.length, "region", "regions")}${sf.unlabelled.length ? `, ${sf.unlabelled.length} unnamed` : ""}` : " · no region map"}`,
-    st !== "open" || !sf || (sf && sf.unlabelled.length > 0));
+  summary("sum-gig", `${sf ? `${plural(sf.regions.length, "region", "regions")}${sf.unlabelled.length ? `, ${sf.unlabelled.length} unnamed` : ""}` : "no region map"}`,
+    !sf || (sf && sf.unlabelled.length > 0));
   patch($("gig"), `
-    <div class="seg">
-      ${btn("Open", "gig_state", {state: "open"}, {cls: st === "open" ? "on" : ""})}
-      ${btn("Paused", "gig_state", {state: "paused"}, {cls: st === "paused" ? "on" : ""})}
-      ${btn("Closed", "gig_state", {state: "closed"}, {cls: st === "closed" ? "on" : "", confirm: toClose ? `Expire ${toClose}?` : "Really close?"})}
-    </div>
-    <p class="dim">Paused stops new ideas on phones. Closed ends the night: ideas not yet made expire, and phones show the gallery.</p>
     ${sf ? `<div class="stack">
       <p>${plural(sf.regions.length, "region", "regions")}${sf.unlabelled.length ? `, <span class="err">${sf.unlabelled.length} without a name</span>` : ""}.</p>
       ${sf.map_url && sf.map_url[0] ? `<a href="${esc(sf.map_url[0])}" target="_blank" rel="noopener">Open the region map</a>` : ""}

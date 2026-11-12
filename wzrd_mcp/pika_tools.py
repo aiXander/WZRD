@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import mimetypes
 import os
+import time
 import uuid
 from typing import Optional
 
@@ -34,7 +35,11 @@ from .server import tool
 _API = "https://api.dev.pika.art"
 _HOST = "api.dev.pika.art"
 _POLL_S = 4.0
-_MAX_SUBMITS = 3  # fresh-key re-submits after a retryable failed job
+_MAX_SUBMITS = 3  # fresh-key re-submits after a retryable failed job or a stalled one
+# A job not done by then is stalled on Pika's side: submitted again under a fresh key. hub.log,
+# 2026-11-12, 334 renders: p90 32 s, every one but two ≤ 105 s. Pika has no cancel, so the stalled
+# job may still finish and bill; that beats an idea waiting up to the tool's 25-min timeout.
+_STALL_S = 150.0
 _RETRYABLE = {"rate_limited", "provider_unavailable", "admission_suspended"}
 _UPLOAD_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
@@ -157,8 +162,10 @@ async def _run_job(client: httpx.AsyncClient, path: str, body: dict, tool_name: 
         _free_today = (jobs.today_start(), int((free or {}).get("remaining_today") or 0))
 
         async def poll() -> dict:
-            j = job
+            j, t0 = job, time.monotonic()
             while j.get("status") not in ("completed", "failed"):
+                if time.monotonic() - t0 > _STALL_S:
+                    return j  # stalled: the caller re-submits
                 await asyncio.sleep(_POLL_S)
                 r = await netwait.through_outages(
                     lambda: client.get(f"{_API}/v1/media/jobs/{jid}", headers=_headers()),
@@ -170,6 +177,11 @@ async def _run_job(client: httpx.AsyncClient, path: str, body: dict, tool_name: 
             return j
 
         job = await with_keepalive(poll(), ctx, "Pika")
+        if job.get("status") not in ("completed", "failed"):
+            if attempt < _MAX_SUBMITS - 1:
+                log_progress(tool_name, f"Pika job still {job.get('status')} after {_STALL_S:.0f}s; re-submitting...")
+                continue
+            raise ToolError(f"Pika: {_MAX_SUBMITS} jobs in a row stalled past {_STALL_S:.0f}s; try again later")
         if job["status"] == "completed":
             if free:
                 job["free_generation"] = free

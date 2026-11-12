@@ -66,7 +66,7 @@ app**, not mainly from a chat terminal:
 
 | # | Decision | Why |
 |---|---|---|
-| S1 | **Library home `~/WZRD/media/`**, override `WZRD_MEDIA_ROOT`. New renders land in the folder open in Studio (the *target folder*), else `inbox/` | A Finder-launched app sees no env vars, so the default is what runs |
+| S1 | **Library home `~/WZRD/media/`**, override `WZRD_MEDIA_ROOT`. New renders land in the folder open in Studio (the *target folder*), else `inbox/`. **Superseded 2026-11-12 (Xander):** with a show open, an omitted `dest` lands in the show's `generated/` (or the target folder when it is inside the show); the library home is for renders with no show | A Finder-launched app sees no env vars, so the default is what runs |
 | S2 | **Extra roots indexed in place.** Nothing is ever moved into the library; Xander's Resolume compositions keep working. WZRD may *add* files to a root (a HAP conversion beside its source) but never moves or rewrites existing ones unless he asks (move/rename/delete in Studio) | Moving `~/Visuals` would break his Resolume projects |
 | S3 | **Index on open.** A folder is indexed (fingerprint + probe + thumbnail) the first time Studio opens it; an **"Index this folder"** button indexes a whole tree for search. No always-on background scanner | 199 GB of DXV; pay only for what's looked at |
 | S4 | **Identity in the file, labels in the database** (contracts L2, L3). The hub writes the `wzrd` tag once at creation and never rewrites media for a label change. **`.meta.json` sidecars are retired** for new renders; old sidecars are absorbed on first index and left on disk | Rewriting a 30 MB HAP per keypress is slow and races the engine reading it; Xander wants fewer files |

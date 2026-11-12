@@ -96,6 +96,7 @@ point is one sitting.
 | B33 | perf sweep 2026-11-08 | ≈ 12 min | the virtual-display numbers hold on a real HDMI projector (played set ≤ 0.5 drops/s, release steady ≤ 2/min); fires, TAKEs, bake effects and cold probes show no hitch on the wall |
 | B34 | level-up fixes FX2 (2026-11-10) | ≈ 5 min | the rebuilt app starts its hub without the removed `islands` install option; `mossBloom`'s new Surface dials show in the inspector and its `map_amount` ride holds 60 fps with no flash |
 | B35 | level-up fixes FX3 (2026-11-10) | ≈ 10 min | FLASH + BLACKOUT in every order end where the master started; the ✦ picker swaps only on its own row's layer; Delete refuses an effect used as a stage or master effect; a refused wall edit leaves TAKE unlit |
+| B36 | the crowd stays down (2026-11-12) | ≈ 10 min | a TAKE never raises a turned-down Crowd layer; the Crowd fader over the piece rows holds through piece changes |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -746,6 +747,27 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Results:** _(filled by the runner)_
 
 **After the run:** a mismatch in step 1 → the key order and numbers into the backlog; delete the broken effect copy from step 4; delete this block and its row on a pass.
+
+### B36 — the crowd stays down: a TAKE never raises it, the Crowd fader over the piece rows
+
+**Owner:** the operator's crowd control ([operator-ui.md](../reference/operator-ui.md) "Pins across TAKE" and "Feeds in the app"). **Duration:** ≈ 10 min.
+
+**Why here:** Xander saw the crowd come back up after he turned it down. Two causes are fixed: a TAKE copied a draft Crowd layer (reader) that lacked the wall's turn-down onto the wall (`actions.ts::holdCrowdDown` now caps it; the rule is pinned in `check_rules.ts`), and the faders under the deck are per piece, so they reset on every new piece (the section header now has a **Crowd** fader on the wall's reader). Neither was seen in the real app with a feed playing.
+
+**Preconditions:** the `pannenhuis-2026-11` gig (3 finished pieces) and its show; the app on the current tree, output on.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`): open the gig's show with `cd wzrd-app && WZRD_OUTPUT=window pnpm tauri dev`; in another shell `cd crowd/conductor && uv run crowd conduct pannenhuis-2026-11`, Console at http://127.0.0.1:8790: Add Crowd layer, TAKE in the app, Arm, Start; set the turn to its shortest. Show room, aimed at the wall.
+
+1. In the "Feed crowd" section under the deck, drag the header's **Crowd** fader to 0. The Crowd layer's row fader shows 0 too; the Console's turn clock stops (not reading).
+2. In the Console press Skip twice: no piece shows on the wall (wall screenshot).
+3. In the Console press "Add Crowd layer to draft" (harmless if already there), fire any clip on another row as a cue, then TAKE: the crowd stays dark, a toast says "Crowd layer stays down on the wall…".
+4. Drag the Crowd fader to 50: the crowd shows at half, and Skip brings the next piece in at that level (its piece rows at 100, the header still at 50).
+
+**Pass criteria:** steps 1–4 behave as described. Screenshots into `test_results/afk_b36/`.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** disarm and stop the Conductor; delete this block and its row on a pass. A crowd that came back up in step 3 → the backlog, with the engine's `scene.getState` for both legs.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

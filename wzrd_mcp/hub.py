@@ -451,6 +451,23 @@ async def _estimate(request, body):
     return {"tool": tool, "usd": usd, "spend": await _thread(jobs.spend)}
 
 
+#: Where the app's TextureFlow renders land, under the show folder (not the Studio
+#: target folder, which tends to be the style images' own folder).
+_APP_TF_DIR = (project.GENERATED, "textureflow")
+
+
+def _app_dest(tool: str, args: dict) -> dict:
+    """An app-started `texture_flow` with no `dest` → the show's
+    `generated/textureflow/`; no show open → unchanged (the Studio target folder).
+    Other tools take `library.dest_dir`'s default (the show's `generated/`)."""
+    if tool != "texture_flow" or args.get("dest"):
+        return args
+    show = project.active_show()
+    if not show:
+        return args
+    return {**args, "dest": str(project.project_dir(show).joinpath(*_APP_TF_DIR))}
+
+
 @api("/api/render", ("POST",))
 async def _render(request, body):
     """Start `count` render jobs from the app: each is the MCP tool
@@ -465,6 +482,7 @@ async def _render(request, body):
         raise ValueError("count must be 1-12")
     started = []
     with _as_app(body.get("project")):
+        args = _app_dest(name, args)
         for _ in range(count):
             res = await t.run({**args, "wait": False})
             started.append(json.loads(res.content[0].text))

@@ -368,6 +368,8 @@ class FakeHub(HttpFake):
     cancelled: list[str] = field(default_factory=list)
     version: int = 0
     frames: dict[str, dict] = field(default_factory=dict)  # clip file name -> what check_frames finds in it
+    not_sheets: set[str] = field(default_factory=set)  # photo file names rectify_drawing refuses
+    rectified: list[dict] = field(default_factory=list)  # each rectify_drawing call's body
 
     def __post_init__(self) -> None:
         super().__init__()
@@ -433,10 +435,19 @@ class FakeHub(HttpFake):
         return self._gone() or JSONResponse({"modal": {}, "local": {"state": self.tf_local_state}})
 
     async def _tool(self, request: Request) -> Response:
-        """`wzrd_mcp/hub.py::run_tool`, for the one tool the Conductor calls. Clean unless `frames` says otherwise."""
+        """`wzrd_mcp/hub.py::run_tool`, for the tools the Conductor calls: `check_frames` (clean unless `frames` says
+        otherwise) and `rectify_drawing` (squares every photo but `not_sheets`, writing nothing)."""
         if gone := self._gone():
             return gone
         body = await request.json()
+        if body["tool"] == "rectify_drawing":
+            self.rectified.append(body)
+            photo, dest = Path(body["args"]["photo"]), Path(body["args"]["dest"])
+            if photo.name in self.not_sheets:
+                return JSONResponse({"error": "couldn't find the sheet's four corner squares"}, status_code=400)
+            stem = dest / f"{photo.stem}_sheet"
+            return JSONResponse({**{k: f"{stem}.{k}.png" for k in ("drawing", "strokes", "light")},
+                                 "fit": 0.97, "page": "1_simple", "ink": 0.02, "warnings": []})
         media = Path(body["args"]["media"])
         clean = {"flash": {"status": "pass"}, "loop_seam": {"status": "pass"}, "haze": {"status": "pass"}}
         return JSONResponse({"media": str(media), "verdict": "pass",

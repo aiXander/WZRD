@@ -47,6 +47,13 @@ kasbah case (share of wall pixels changed: FAL 0.12, Google 0.12–0.16).
   408/429/5xx retries are the SDK's `HttpRetryOptions`; connection failures
   are `netwait` ([mcp-server.md](mcp-server.md), "Network outages"), because
   the SDK's aiohttp path retries a failed connect only once.
+- **Hangs are cut short.** Each request carries its own timeout by
+  resolution, `_ATTEMPT_TIMEOUT_S` = 60 s at 1K, 90 s at 2K, 180 s at 4K. A
+  request past it is a hang, not a slow render: `netwait` sends it again (up
+  to 3 times). Why tight: on 2026-11-12 one request hung 300 s (the old cap)
+  while a crowd idea waited, then came back in 60 s on its resend. Every real
+  render in the log answered within 92 s at 1K and 82 s at 2K. The hangs ran
+  200–370 s.
 - `_contents()` — per ref, a `"image_N:"` text part (1-based) then the image
   bytes; prompt last. Refs > 2048 px or not JPEG/PNG/WebP are shrunk and
   re-encoded to JPEG in memory, never on disk.
@@ -183,7 +190,9 @@ tall) instead of a fixed 16:9.
 
 `fal_tools.py` plumbing: `_fal_subscribe` (submit, poll that request through outages + keepalive;
 a rate limit or 5xx retries the submit and the poll separately, so once FAL accepted
-a request no error re-submits it: that would be a second paid job, pinned by `test.py netwait`),
+a request no error re-submits it: that would be a second paid job, pinned by `test.py netwait`;
+the one exception is a request still not done after `_STALL_S` = 360 s (Kling v2.5 p50 107 s,
+max 192 s): it is cancelled and submitted once more),
 `_to_fal_url` (uploads local inputs to FAL's CDN just in time — FAL's workers
 can't read this disk), `_run_fal_tool` (downloads results into the media library,
 `library.output_path`).
@@ -195,7 +204,9 @@ Plain async REST, no SDK: presigned upload for local keyframes → submit with a
 `netwait` re-send after a dropped connection replay the same job instead of
 paying twice; a *failed* job also replays on its key, so `_run_job` re-submits
 retryable failures (`rate_limited`, `provider_unavailable`, `admission_suspended`) with a fresh one.
-Pika has no cancel: a cancelled job just stops being waited on.
+Pika has no cancel: a cancelled job just stops being waited on. A job not done after `_STALL_S` =
+150 s is called stalled (p90 32 s, all but two of 334 within 105 s) and re-submitted under a fresh
+key, within the same 3 submits; the stalled one may still finish and bill.
 
 **Source of truth is Pika's catalog, not this doc:** `https://dev.pika.art/llms.txt`
 → the operation's `https://dev.pika.art/llms/pika/pika-h3-flex/image-to-video`

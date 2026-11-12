@@ -1,7 +1,8 @@
 // Studio's Render panel (studio plan R1, S16): start renders from the app,
 // no chat and no terminal. Every render is a non-blocking hub job (H2 —
 // `POST /api/render`), visible in the jobs pill and as a tile in the folder
-// it lands in (the target folder on the tray's "Renders land in" card), exactly like an agent's.
+// it lands in, exactly like an agent's: TextureFlow → the show's generated/textureflow/ (the hub's
+// `/api/render`; no show open → the target folder), the rest → the tray's "Renders land in" card.
 //
 // - TextureFlow: a recipe (its style images + settings are the defaults;
 //   what's set here wins), or the style tray's images; the target (a region
@@ -537,7 +538,7 @@ export function RenderPanel() {
             tone="deck"
             disabled={!args || render.busy || !!missing}
             onClick={render.submit}
-            title="Start the jobs; they land in the folder on the “Renders land in” card"
+            title={kind === 'flow' ? 'Start the jobs; they land in the show’s generated/textureflow/' : 'Start the jobs; they land in the folder on the “Renders land in” card'}
           >
             {render.busy ? 'Starting…' : count > 1 ? `Render ${count}` : 'Render'}
           </Btn>

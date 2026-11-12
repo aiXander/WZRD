@@ -165,7 +165,8 @@ def _injected_params(project_arg: bool, dest_arg: bool, render: bool,
         out.append(inspect.Parameter("project", inspect.Parameter.KEYWORD_ONLY, default=None,
                                      annotation=Annotated[Optional[str], Field(description=_PROJECT_DOC)]))
     if dest_arg:
-        default = dest_default.__doc__ if callable(dest_default) else f'"{dest_default or "library"}"'
+        default = (dest_default.__doc__ if callable(dest_default) else f'"{dest_default}"' if dest_default
+                   else "the open show's generated/ (no show open: \"library\")")
         doc = f"Where outputs land: omit = {default}; {_DEST_DOC}"
         out.append(inspect.Parameter("dest", inspect.Parameter.KEYWORD_ONLY, default=None,
                                      annotation=Annotated[Optional[str], Field(description=doc)]))

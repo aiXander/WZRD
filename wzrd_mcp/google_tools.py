@@ -44,7 +44,12 @@ _VERTEX_PROJECT_DEFAULT = "gen-lang-client-0837456283"
 _MAX_REFS = 14
 _REF_MAX_SIDE = 2048  # larger refs are shrunk in memory: payload size costs latency
 _FILTER_RETRIES = 2
-_ATTEMPT_TIMEOUT_MS = 300_000  # slowest real render so far: 92 s at 1K (library.db, 2026-10-31)
+# One request's cap, per resolution. A request that passes it is treated as a hang: dropped and sent
+# again (netwait: up to MAX_RESENDS while the network is up). Tight on purpose: a crowd idea waits on
+# it. hub.log, 2026-11-12, 503 renders: 1K p99 52 s (2 of 382 took 83 / 92 s, those now resend),
+# 2K every real one ≤ 82 s; the hangs ran 200-370 s, and one that hung 300 s came back in 60 s
+# on its resend. No 4K data yet: twice 2K, a guess.
+_ATTEMPT_TIMEOUT_S = {"1K": 60, "2K": 90, "4K": 180}
 _HOSTS = {"gemini": "generativelanguage.googleapis.com", "vertex": "aiplatform.googleapis.com"}
 
 # Finish/block reasons that mean "a content filter fired". Often flaky, so retried.
@@ -85,8 +90,11 @@ def _client() -> tuple[genai.Client, str]:
     from google.genai import types
     # The SDK retries 408/429/5xx with backoff; connection failures are ours (`netwait`, its aiohttp
     # path only retries a failed connect once). Without a timeout, a socket that died silently
-    # (wifi dropped mid-request) would hang the job forever.
-    http = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=4), timeout=_ATTEMPT_TIMEOUT_MS)
+    # (wifi dropped mid-request) would hang the job forever. Each call sets its own, tighter
+    # timeout for its resolution (`nano_banana`); this one is the backstop.
+    http = types.HttpOptions(
+        retry_options=types.HttpRetryOptions(attempts=4), timeout=max(_ATTEMPT_TIMEOUT_S.values()) * 1000,
+    )
     if key := os.getenv("GEMINI_API_KEY"):
         return genai.Client(api_key=key, http_options=http), "gemini"
     if key := os.getenv("VERTEX_API_KEY"):
@@ -177,8 +185,9 @@ async def _generate_one(
     client: genai.Client, contents: list[types.Part], config: types.GenerateContentConfig, host: str,
 ) -> tuple[types.Blob, float]:
     """One image. Content-filter misses are retried immediately (they're often
-    flaky); a network outage is waited out and the request sent again. Every
-    answer is billed, a filtered one too: each is charged to the job as it comes."""
+    flaky); a network outage is waited out and the request sent again, and so is
+    a request that hangs past its timeout. Every answer is billed, a filtered one
+    too: each is charged to the job as it comes."""
     from google.genai import errors
 
     spent = 0.0
@@ -285,6 +294,7 @@ async def nano_banana(
         thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
         seed=seed if seed >= 0 else None,
         tools=[types.Tool(google_search=types.GoogleSearch())] if enable_web_search else None,
+        http_options=types.HttpOptions(timeout=_ATTEMPT_TIMEOUT_S.get(resolution, 240) * 1000),
     )
     contents = await _contents(prompt, image_urls)
 

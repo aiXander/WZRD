@@ -66,6 +66,20 @@ class HubClient:
         except (httpx.HTTPError, ValueError) as exc:
             raise HubDown(f"check_frames: {exc}") from exc
 
+    async def rectify_drawing(self, photo: str, dest: str, show: str | None) -> dict:
+        """The hub's `rectify_drawing` tool: a photo of a drawing sheet squared onto the show's canvas.
+
+        A photo that isn't a sheet comes back as `{"error": ...}` (the hub's 400), not an exception."""
+        try:
+            r = await self.http.post("/api/tool", json={"tool": "rectify_drawing", "args": {"photo": photo, "dest": dest},
+                                                        "project": show}, timeout=70.0)
+            if r.status_code == 400:
+                return {"error": str(r.json().get("error") or "refused")}
+            r.raise_for_status()
+            return r.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise HubDown(f"rectify_drawing: {exc}") from exc
+
     async def local_textureflow_up(self) -> bool:
         """Is the home GPU answering? (`texture_flow` is left out of a Maker's tools when it isn't.)"""
         block = (await self._get("/api/tf/backends", timeout=10.0)).get("local") or {}

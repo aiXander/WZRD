@@ -8,6 +8,8 @@
 // "Renders land in" is a card: a fixed folder the operator picks (the native
 // folder dialog, which can create folders; browser seat: a typed path) —
 // browsing other folders never changes it. "show" opens it in the grid.
+// The app's own TextureFlow renders skip it: they land in the show's
+// generated/textureflow/ (hub `/api/render`).
 
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { mediaUrl } from '../../api/hub';
@@ -80,7 +82,7 @@ function TargetCard() {
         onClick={choose}
         disabled={!up}
         className="min-w-0 flex items-center gap-2 pl-2 pr-2.5 py-1 text-left group disabled:opacity-50"
-        title={`${target ?? 'inbox/ (the library home)'}\nClick to choose where new renders land — it stays until you change it`}
+        title={`${target ?? 'inbox/ (the library home)'}\nClick to choose where new renders land — it stays until you change it\n(TextureFlow from the Render panel lands in the show’s generated/textureflow/)`}
       >
         <svg width="16" height="14" viewBox="0 0 16 14" className="shrink-0 text-fg3 group-hover:text-deck" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden>
           <path d="M1 3.2V12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4.6a1 1 0 0 0-1-1H7.4L5.9 1.8a1 1 0 0 0-.8-.4H2a1 1 0 0 0-1 1z" />

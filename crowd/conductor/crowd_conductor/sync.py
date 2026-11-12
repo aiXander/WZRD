@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
@@ -18,8 +19,9 @@ from typing import TYPE_CHECKING, Any
 import httpx
 from PIL import Image, ImageOps
 
-from . import wall
+from . import notes, wall
 from .clock import log
+from .hub import HubDown
 
 if TYPE_CHECKING:
     from .conductor import Conductor
@@ -110,7 +112,8 @@ def iso(ts: float | None) -> str | None:
 
 def build_snapshot(*, now: float, ideas: Iterable[dict], pieces: Sequence[dict], on_wall: str | None,
                    replay: bool, time_left: float | None, ready_order: Sequence[str], fair_order: Sequence[str],
-                   next_id: str | None, turn_len, make_s: float, makers: int, last_call: bool) -> dict:
+                   next_id: str | None, turn_len, make_s: float, makers: int, last_call: bool,
+                   lang: str | None = None) -> dict:
     """What phones see: `wall` + `tickets` (D2, D11). Pure. Times are absolute so a phone counts down locally.
 
     ETA = time left on this turn + the turns ahead + making time from tonight's average. Before the first piece
@@ -121,7 +124,7 @@ def build_snapshot(*, now: float, ideas: Iterable[dict], pieces: Sequence[dict],
     tickets: dict[str, dict] = {}
     for idea in ideas_by_id.values():
         tickets[idea["id"]] = {"state": idea["state"], "place": None, "eta_at": None, "starts_at": None,
-                               "note": idea["note"], "stills": stills.get(idea["id"], [])}
+                               "note": notes.for_phone(idea["note"], lang), "stills": stills.get(idea["id"], [])}
 
     def brief(id: str, starts_at: float | None) -> dict:
         idea = ideas_by_id[id]
@@ -199,7 +202,7 @@ class Sync:
             time_left=sched.time_left(), ready_order=wall.unplayed_order(views, sched.play_next()),
             fair_order=c.dispatcher.fair_order(), next_id=sched.next_id(), turn_len=sched.turn_len,
             make_s=c.store.mean_make_s() or DEFAULT_MAKE_S, makers=c.settings.current().makers,
-            last_call=c.store.gig_usd() >= float(c.settings.current().budget["gig_usd"]))
+            last_call=c.store.gig_usd() >= float(c.settings.current().budget["gig_usd"]), lang=c.gig.public.get("lang"))
 
     async def once(self) -> None:
         c = self.c
@@ -264,7 +267,7 @@ class Sync:
             return
         c.events.emit("idea", id=id, device=raw.get("device"))
         if raw.get("device") in c.store.get("banned", []):
-            c.store.transition(id, "failed", note="This idea was removed.")
+            c.store.transition(id, "failed", note=notes.REMOVED)
             return
         if images:
             c.spawn(self.download(c.store.idea(id)))
@@ -281,11 +284,29 @@ class Sync:
                 dest = folder / f"{n:02d}.png"
                 await asyncio.to_thread(reencode_image, data, dest)
                 paths.append(str(dest))
+            if c.settings.current().drawings:
+                await self.square_drawings(folder, paths)
         except Exception as exc:  # noqa: BLE001 - whatever is wrong with this file, it's this idea's problem only
             c.events.emit("image_failed", id=idea["id"], why=repr(exc))
             current = c.store.idea(idea["id"])
             if current and current["state"] == "waiting":
                 c.store.transition(idea["id"], "failed", error=repr(exc),
-                                   note="One of your images couldn't be read. Please send it again.")
+                                   note=notes.IMAGE_UNREADABLE)
             return
         c.store.set_inbox(idea["id"], paths)
+
+    async def square_drawings(self, folder: Path, paths: list[str]) -> None:
+        """Photos of the show's drawing sheets, squared onto its canvas beside them (`inbox/<n>_sheet.*.png`), and
+        what came of each in `inbox/sheets.json` for the Maker's first prompt. Never fails the idea: a photo that
+        isn't a sheet, or a hub that doesn't answer, leaves the plain photo."""
+        c = self.c
+        show = c.settings.current().show
+        out: dict[str, dict] = {}
+        for path in paths:
+            try:
+                res = await c.hub.rectify_drawing(path, str(folder), None if show == "follow" else show)
+            except HubDown as exc:
+                res = {"error": f"not squared, the hub didn't answer ({exc})"}
+            out[Path(path).name] = {k: res[k] for k in ("light", "strokes", "drawing", "fit", "warnings", "error")
+                                    if k in res}
+        (folder / "sheets.json").write_text(json.dumps(out, indent=2))

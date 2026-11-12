@@ -851,6 +851,83 @@ def _walker_sheet(n=4, gap=True):
     return sheet
 
 
+def test_sheets():
+    """wzrd.sheets: a phone photo of a drawn-on sheet (perspective, uneven warm light, blur,
+    noise, JPEG, shot upside down, flat and bowed 5 mm) squares back onto the canvas: a
+    stroke lands within 3 px of where it was drawn, the printed lines drop out of the strokes while a black stroke
+    over them turns to white light, and a photo with no sheet in it is refused."""
+    import json
+    import tempfile
+    from dataclasses import asdict
+    from pathlib import Path
+    import cv2
+    import numpy as np
+    from PIL import Image
+    from wzrd import sheets
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_sheets_"))
+    canvas, lay = (640, 360), sheets.Layout()
+    x0, y0, bw, _ = lay.box(canvas)
+    S = bw * sheets._MM / canvas[0]  # page px per canvas px
+    art = np.full((round(canvas[1] * S), round(canvas[0] * S)), 255, np.uint8)
+    cv2.rectangle(art, (round(200 * S), round(100 * S)), (round(440 * S), round(260 * S)), 0, round(2 * S))  # the "building"
+    page = sheets._page(Image.fromarray(art), lay, canvas, S, None, None, "Teken!", "prompt", "footer")
+    (tmp / "print").mkdir()
+    page.save(tmp / "print" / "1_test.png")
+    (tmp / "print" / "sheets.json").write_text(json.dumps({"layout": asdict(lay), "canvas": list(canvas), "pages": ["1_test.png"]}))
+
+    drawn = np.array(page.convert("RGB"))
+    to_page = lambda x, y: (round(x0 * sheets._MM + x * S), round(y0 * sheets._MM + y * S))
+    cv2.circle(drawn, to_page(120, 90), round(30 * S), (230, 40, 40), -1)            # a red sun
+    cv2.line(drawn, to_page(150, 180), to_page(520, 200), (20, 20, 20), round(5 * S))  # black marker across the printed line
+    cv2.line(drawn, to_page(470, 290), to_page(620, 335), (70, 70, 150), max(1, round(0.8 * S)), cv2.LINE_AA)  # thin ballpoint
+
+    def shoot(bend_mm, name):
+        h, w = drawn.shape[:2]
+        yy, xx = np.mgrid[:h, :w].astype(np.float32)
+        bent = cv2.remap(drawn, xx + 0.5 * bend_mm * sheets._MM * np.sin(np.pi * yy / h),
+                         yy + bend_mm * sheets._MM * np.sin(np.pi * xx / w), cv2.INTER_LINEAR, borderValue=(255, 255, 255))
+        W, H = int(w * 1.35), int(h * 1.45)
+        quad = np.float32([[W * 0.16, H * 0.1], [W * 0.9, H * 0.14], [W * 0.84, H * 0.92], [W * 0.1, H * 0.85]])
+        M = cv2.getPerspectiveTransform(np.float32([[0, 0], [w, 0], [w, h], [0, h]]), quad)
+        shot = cv2.warpPerspective(bent, M, (W, H), dst=np.full((H, W, 3), (120, 95, 70), np.uint8), borderMode=cv2.BORDER_TRANSPARENT)
+        yy, xx = np.mgrid[:H, :W]
+        shot = shot * (0.55 + 0.45 * xx / W)[..., None] * np.float32([1, 0.93, 0.8])
+        shot = cv2.GaussianBlur(shot.astype(np.float32), (0, 0), 1.6) + np.random.default_rng(0).normal(0, 6, shot.shape)
+        shot = np.clip(shot, 0, 255).astype(np.uint8)[::-1, ::-1]  # upside down
+        shot = cv2.resize(shot, None, fx=1920 / max(shot.shape[:2]), fy=1920 / max(shot.shape[:2]), interpolation=cv2.INTER_AREA)
+        Image.fromarray(shot).save(tmp / f"{name}.jpg", quality=80)
+        return sheets.rectify_drawing(tmp / f"{name}.jpg", tmp, None, tmp / "out" / name)
+
+    printed = np.zeros(canvas[::-1], np.uint8)
+    cv2.rectangle(printed, (200, 100), (440, 260), 1, 2)
+    away = cv2.dilate(cv2.line(np.zeros_like(printed), (150, 180), (520, 200), 1, 5), np.ones((15, 15), np.uint8)) == 0
+    for bend in (0, 5):
+        res = shoot(bend, f"bend{bend}")
+        assert res["page"] == "1_test" and res["fit"] > 0.75 and not res["warnings"], res
+        rgba = np.array(Image.open(res["strokes"]))
+        alpha = rgba[..., 3] / 255.0
+        red = (alpha > 0.5) & (rgba[..., 0] > 150) & (rgba[..., 1] < 120)
+        cy, cx = np.argwhere(red).mean(0)
+        assert abs(cx - 120) < 3 and abs(cy - 90) < 3, f"bent {bend} mm: the sun moved to {cx:.1f}, {cy:.1f}"
+        assert alpha[(printed > 0) & away].mean() < 0.05, f"bent {bend} mm: the printed lines must not count as drawn"
+        light = np.array(Image.open(res["light"])).astype(float)
+        on_line = light[cv2.line(np.zeros_like(printed), (300, 190), (360, 193), 1, 1) > 0]
+        assert on_line.min(1).mean() > 150, "a black stroke becomes white light"
+        pen = [light[round(290 + 45 * t), round(470 + 150 * t)].max() for t in np.linspace(0.05, 0.95, 40)]
+        lit = max(np.mean([light[round(290 + 45 * t) + dy, round(470 + 150 * t)].max() > 100 for t in np.linspace(0.05, 0.95, 40)])
+                  for dy in (-1, 0, 1))
+        assert lit > 0.9, f"bent {bend} mm: a thin pen line must light up whole, not dashed ({lit:.0%} lit, {np.round(pen[:8])})"
+
+    Image.fromarray(np.full((900, 1600, 3), 128, np.uint8)).save(tmp / "wall.jpg")
+    try:
+        sheets.rectify_drawing(tmp / "wall.jpg", tmp, None, tmp / "out" / "wall")
+        raise AssertionError("a photo with no sheet must be refused")
+    except ValueError as e:
+        assert "corner squares" in str(e)
+    print("  sheets: squared within 3 px (upside down, flat and bowed), printed lines out, black ink lit, thin pen whole, non-sheet refused")
+
+
 def test_walker():
     """wzrd.walker: the sheet cutter (count, shared baseline, equal columns for touching
     figures, a wrong count refused), solid occluders hide while depth blips don't, a walk
@@ -2606,6 +2683,11 @@ def _show_setup():
         abs_dest = str(project.project_dir(show) / "segmentation")
         library.current_dest.set(abs_dest)
         assert str(library.dest_dir()) == abs_dest  # what a job row records as its dest
+        # no dest with a show open: the show's generated/, not the media library; "library" still reaches it
+        library.current_dest.set(None)
+        assert library.dest_dir() == project.project_dir(show) / project.GENERATED
+        library.current_dest.set("library")
+        assert library.dest_dir() == library.target_dir()
         library.current_dest.set(None)
         project.call_project.reset(token)
         assert str(project.projects_root()) in {r["path"] for r in library.roots()}
@@ -3520,6 +3602,7 @@ def test_netwait():
     import json
     import socket
     import tempfile
+    import time
     from pathlib import Path
 
     import aiohttp
@@ -3528,10 +3611,10 @@ def test_netwait():
 
     tmp = Path(tempfile.mkdtemp(prefix="wzrd_net_"))
     env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"), WZRD_PROJECT=None,
-               GEMINI_API_KEY="test", FAL_KEY="test", also=("GOOGLE_GEMINI_BASE_URL",))
+               GEMINI_API_KEY="test", FAL_KEY="test", PIKA_API_KEY="test", also=("GOOGLE_GEMINI_BASE_URL",))
 
     from wzrd_mcp.server import mcp  # first: it registers the tool modules in their working order
-    from wzrd_mcp import fal_tools, google_tools, jobs, netwait
+    from wzrd_mcp import fal_tools, google_tools, jobs, netwait, pika_tools
 
     with socket.socket() as s:  # a port nobody listens on yet: "the internet is down"
         s.bind(("127.0.0.1", 0))
@@ -3623,12 +3706,46 @@ def test_netwait():
             assert result["video"]["url"] and len(gets) == 2, first_poll_error
             assert len(submits) == 1, f"{first_poll_error!r} after the submit submitted (and paid for) a second job"
 
+    async def stalled_jobs_resubmit():
+        # a job stuck on the provider's side is given up after its stall cap and submitted again
+        fal_tools._STALL_S, pika_tools._STALL_S, pika_tools._POLL_S = 0.3, 0.2, 0.01
+        submits, cancels = [], []
+
+        class Handle:
+            def __init__(self):
+                self.request_id = f"r{len(submits)}"
+
+            def cancel(self):
+                cancels.append(self.request_id)
+
+            def get(self):
+                if self.request_id == "r1":
+                    time.sleep(1)  # never done in time
+                return {"video": {"url": "https://x/y.mp4"}}
+
+        fal_tools.fal_client.submit = lambda *a, **k: submits.append(1) or Handle()
+        result = await fal_tools._fal_subscribe("ep", {}, tool_name="t")
+        assert result["video"]["url"] and len(submits) == 2 and cancels == ["r1"], (submits, cancels)
+
+        def pika(req):
+            if req.method == "POST":
+                pika_submits.append(1)
+                return httpx.Response(200, json={"id": f"j{len(pika_submits)}", "status": "queued"})
+            done = req.url.path.endswith("/j2")
+            return httpx.Response(200, json={"id": "j", "status": "completed" if done else "queued"})
+
+        pika_submits = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(pika)) as client:
+            job = await pika_tools._run_job(client, "image-to-video", {}, "t", None)
+        assert job["status"] == "completed" and len(pika_submits) == 2, pika_submits
+
     orig = (netwait.through_outages, netwait.PROBE_EVERY_S, netwait.MAX_BACKOFF_S, netwait.is_up,
-            google_tools._ATTEMPT_TIMEOUT_MS, fal_tools.fal_client.submit)
+            google_tools._ATTEMPT_TIMEOUT_S, fal_tools.fal_client.submit, fal_tools._STALL_S,
+            pika_tools._STALL_S, pika_tools._POLL_S)
     try:
         netwait.through_outages = lambda op, **kw: orig[0](op, **{**kw, "host": "127.0.0.1", "port": port})
         netwait.PROBE_EVERY_S, netwait.MAX_BACKOFF_S = 0.1, 0.01
-        google_tools._ATTEMPT_TIMEOUT_MS = 1000
+        google_tools._ATTEMPT_TIMEOUT_S = {"1K": 1, "2K": 1, "4K": 1}
         google_tools._client.cache_clear()
 
         async def up(host, port=443):
@@ -3640,14 +3757,17 @@ def test_netwait():
             netwait.is_up = up
             await cap_and_passthrough()
             await kling_keeps_its_job()
+            await stalled_jobs_resubmit()
 
         asyncio.run(run())
     finally:
         netwait.through_outages, netwait.PROBE_EVERY_S, netwait.MAX_BACKOFF_S, netwait.is_up = orig[:4]
-        google_tools._ATTEMPT_TIMEOUT_MS, fal_tools.fal_client.submit = orig[4:]
+        (google_tools._ATTEMPT_TIMEOUT_S, fal_tools.fal_client.submit, fal_tools._STALL_S,
+         pika_tools._STALL_S, pika_tools._POLL_S) = orig[4:]
         google_tools._client.cache_clear()
         env.restore()
-    print("  outage → waits → re-sends → file lands; Kling polls its job, never re-submits")
+    print("  outage → waits → re-sends → file lands; Kling polls its job, never re-submits; "
+          "a stalled Kling / Pika job is re-submitted")
 
 
 def test_clip_import():
@@ -4024,6 +4144,7 @@ TESTS = {    "darken": test_darken,
     "groups": test_groups,
     "growth": test_growth,
     "walker": test_walker,
+    "sheets": test_sheets,
     "netwait": test_netwait,
     "perf_gate": test_perf_gate,
     "textureflow": test_textureflow,

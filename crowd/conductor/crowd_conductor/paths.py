@@ -18,11 +18,18 @@ def data_root() -> Path:
     return (Path(media) if media else Path.home() / "WZRD" / "media") / "crowd"
 
 
-def gigs_dir() -> Path:
-    """The repo's `crowd/gigs/` (seed `gig.yaml` + `brief.md` per gig); `CROWD_GIGS_DIR` moves it."""
+def gig_folder(slug: str) -> Path:
+    """A gig's seed `gig.yaml` + `brief.md`. A real gig belongs to its show: `<projects>/<show>/gigs/<slug>/`, kept out
+    of git with the rest of the show (`WZRD_PROJECTS_ROOT` moves the projects root, as in WZRD). The repo's
+    `crowd/gigs/<slug>/` holds the test gigs. `CROWD_GIGS_DIR` replaces both, for tests."""
     if root := os.environ.get("CROWD_GIGS_DIR"):
-        return Path(root)
-    return Path(__file__).resolve().parents[2] / "gigs"
+        return Path(root) / slug
+    repo = Path(__file__).resolve().parents[3]
+    projects = Path(os.environ.get("WZRD_PROJECTS_ROOT") or repo / "projects").expanduser()
+    found = sorted(projects.glob(f"*/gigs/{slug}/gig.yaml"))
+    if len(found) > 1:
+        raise ValueError(f"gig {slug} is in more than one show: {', '.join(str(p.parent) for p in found)}")
+    return found[0].parent if found else repo / "crowd" / "gigs" / slug
 
 
 @dataclass(frozen=True)

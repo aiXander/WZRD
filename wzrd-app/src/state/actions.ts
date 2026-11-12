@@ -52,6 +52,7 @@ import {
   canonical,
   effectName,
   groupTarget,
+  crowdCaps,
   isDriver,
   layerTitle,
   layersAndStages,
@@ -313,6 +314,7 @@ export async function take(opts?: { now?: boolean }) {
     await flushThrottled();
     await settleDraft();
     await clearDesignSolo();
+    await holdCrowdDown();
     await promote(Math.round(fadeS * 1000), q);
     // What an agent cued is on the wall now; one it cues during the wait stays tagged.
     const now = useStore.getState();
@@ -334,6 +336,23 @@ async function clearDesignSolo() {
     .map(([layer]) => layer);
   for (const layer of soloed) st.patchOverride('design', layer, MIX.solo, null);
   await Promise.all(soloed.map((layer) => paramOverride(layer, MIX.solo, null, 'design')));
+}
+
+/** A TAKE never brings a turned-down crowd back up. Live adopts design's overrides
+ *  at the swap, so a draft reader (a layer showing a feed) brighter than the wall's
+ *  would raise the crowd with an unrelated TAKE: the draft never had the wall's
+ *  turn-down (it lacked the reader then, or got it back from the Console's "Add
+ *  Crowd layer"), or kept an older pin. Each draft reader is capped at the wall's
+ *  level for its feed (`scene.ts::crowdCaps`). Only the operator's hand on the wall
+ *  fader raises the crowd; a TAKE can still lower it. Awaited, unthrottled, like
+ *  `clearDesignSolo`. */
+async function holdCrowdDown() {
+  const st = useStore.getState();
+  const held = crowdCaps(st.liveSceneJson, st.overrides.live, st.sceneJson, st.overrides.design);
+  if (!held.length) return;
+  for (const [id, cap] of held) st.patchOverride('design', id, MIX.opacity, cap);
+  await Promise.all(held.map(([id, cap]) => paramOverride(id, MIX.opacity, cap, 'design')));
+  st.toast('Crowd layer stays down on the wall — raise its fader there to bring the crowd back', 'info');
 }
 
 /** Put the draft back as it is now: CLEAR replaces it with one click, so the toast

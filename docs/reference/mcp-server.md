@@ -75,7 +75,7 @@ region's `shape` crop with `aspect_ratio="auto"`, `region=` on every call,
 the effects library); guides `image-prompting` (+ `references/anti-slop.md`),
 `video-prompting`, `textureflow` (+ style recipes, `region=`,
 `check_frames`), `character-walk` (workflow: a photo → a cartoon walk-cycle
-sheet in one `nano_banana` call → `walk_character` route → check on the wall), `preprocess-custom-requests` (workflow: outside footage → `make_playable(canvas_fit="auto")` into the show's `generated/custom-requests/` → the `custom-requests` deck). Skills name tools directly, so **renaming or
+sheet in one `nano_banana` call → `walk_character` route → check on the wall), `preprocess-custom-requests` (workflow: outside footage → `make_playable(canvas_fit="auto")` into the show's `generated/custom-requests/` → the `custom-requests` deck), `drawing-sheets` (workflow: printed sheets of the wall → a phone photo of a drawing → `rectify_drawing` → the drawing on the wall where it was drawn). Skills name tools directly, so **renaming or
 swapping a tool means grepping `skills/` too** — except video models: only
 the "Video models" section of `video-prompting` names them
 ([hosted-models.md](hosted-models.md)).
@@ -240,9 +240,10 @@ hands-on act the UI already does is not an agent tool (decided with Xander
 `project.py`: a project (a **show**) is one folder under `projects/` that
 doubles as a render-core scene directory (`scene.json`, `packs/<pack>/`). Venue tools reserve their destination first
 (`output_path`/`output_dir`) so libraries write straight into it;
-generators write to the media library instead (next section), unless
-`dest="project"` (→ `generated/`) or `dest="project/<folder>"` (→ that
-folder, one slug segment — e.g. segmentation renders).
+generators write to the open show's `generated/` by default (or the Studio
+target folder when it is inside the show; next section), `dest="project/<folder>"`
+to that folder (one slug segment — e.g. segmentation renders), `dest="library"`
+to the media library.
 
 **The folder map** (`project.LAYOUT`, show-setup G4) is fixed so the UI can
 list folders and whoever wrote a file, it shows up in the right place:
@@ -651,8 +652,12 @@ thumbnails were never deleted (they're keyed by render id). Why: Xander
 wanted accidental deletes recoverable; records were already kept (S7).
 
 **The library** (`library.py`): home `~/WZRD/media` (`WZRD_MEDIA_ROOT`),
-new renders in the Studio *target folder* (selection `target`) else
-`inbox/`, extra **roots** indexed in place (never moved). `.wzrd/` holds
+new renders with no show open (or `dest="library"`) in the Studio *target folder* (selection `target`) else
+`inbox/`. With a show open, an omitted `dest` means the show's `generated/`, or the target folder
+when it lies inside the show (`library.dest_dir`; Xander 2026-11-12: a show's renders stay with the
+show, which overrides the Studio plan's S1). Also the app's own `texture_flow` renders, which `/api/render`
+(`hub.py::_app_dest`) sends to the open show's `generated/textureflow/` when the call
+sets no `dest` (the target is usually the style images' own folder) — extra **roots** indexed in place (never moved). `.wzrd/` holds
 `library.db`, `thumbs/<render id>.jpg` and `intermediates/<job>/`
 (TextureFlow's preview videos — scratch, not library items). Generators
 reserve paths with `library.output_path` (`project.unique` holds each name in-process, so
@@ -745,7 +750,7 @@ them — and `find_renders`, the score-aware render search — were removed;
 `textureflow` and `run-sheet` teach the loop: selection → `wait=false` +
 `jobs` → `check_frames`.
 
-**Network outages** (`netwait.py`): a render whose connection drops stays a running job, shows "waiting for internet" (`net_wait_s` on the job, in memory, so only the process running it reports it) and resumes by itself. What "resume" means depends on the backend, and that is the point of the module. FAL, Modal and the desktop server hold a remote job, so re-asking is free and the result is still there: a 60 min budget. Google has no job (`generate_content` is one request/response; the Batch API can poll but runs on a 24 h window), so a reply lost mid-flight is gone and the request is sent again: a 15 min budget, at most 3 re-sends once it may have been billed (the SDK adds one internal retry per attempt), while connect failures with the network down are free and uncounted. Traps: FAL must never re-submit on a connection error, that buys a second video; the Google client needs its per-attempt timeout, or a silently dead socket hangs the job forever. Pinned by `test.py netwait`.
+**Network outages** (`netwait.py`): a render whose connection drops stays a running job, shows "waiting for internet" (`net_wait_s` on the job, in memory, so only the process running it reports it) and resumes by itself. What "resume" means depends on the backend, and that is the point of the module. FAL, Modal and the desktop server hold a remote job, so re-asking is free and the result is still there: a 60 min budget. Google has no job (`generate_content` is one request/response; the Batch API can poll but runs on a 24 h window), so a reply lost mid-flight is gone and the request is sent again: a 15 min budget, at most 3 re-sends once it may have been billed (the SDK adds one internal retry per attempt), while connect failures with the network down are free and uncounted. Traps: FAL must never re-submit on a connection error, that buys a second video; the Google client needs its per-attempt timeout, or a silently dead socket hangs the job forever (it is per resolution and tight, 60 s at 1K: a hang costs a crowd idea minutes, see hosted-models.md). A job stuck remotely is not an outage: Pika and FAL give up on one after their own stall cap and submit again (hosted-models.md). Pinned by `test.py netwait`.
 
 **Spend cap** (`jobs.py`): daily and global, default $20/day
 (`settings.daily_cap_usd`; set in the app through `/api/spend`). Today = local midnight on, the sum of `est_usd` over
@@ -947,6 +952,7 @@ returning issue shows up as a regression.
 | `provenance.py` | render records for every output (`record_outputs`), legacy sidecar reads, `region=` → region/group box |
 | `growth_tools.py` | `growth_mask`: growth fields (`wzrd/growth.py`) on the open show as mask / territories / front videos for TextureFlow |
 | `walker_tools.py` | `walk_character`: a sprite sheet walks a route over the open show's canvas, hidden by nearer parts of its `packs/<pack>/depth.png`, as projector light + a DXV clip (`wzrd/walker.py`; the how and why are its docstring). Refuses a show with no depth map. The sprite is **one** sheet from one `nano_banana` call, never a call per frame: separate calls drift and the character flickers (skill `character-walk`) |
+| `sheet_tools.py` | `rectify_drawing`: a phone photo of one of the show's drawing sheets squared onto its canvas (`wzrd/sheets.py`, whose docstring has the how and why: corner squares, the traced frame that undoes a bent sheet, printed lines removed by the show's own `print/` pages). Free. A photo that isn't a sheet is a ToolError (the hub's 400), which the Crowd Conductor reads as "use it as a picture" |
 | `recipe_tools.py` | style recipe library: `list_recipes`, `save_recipe`, `apply_recipe` (the `texture_flow(recipe=)` merge) |
 | `tf_spec.py`, `textureflow_spec.json` | TextureFlow's published arg spec: cache → committed snapshot, background refresh from the app's `spec()`, the generated `texture_flow` params/docs, unknown-arg checks — [textureflow.md](textureflow.md) |
 | `textureflow_local.py`, `tf_queue.py`, `tf_eta.py`, `tf_eta_3090_samples.json` | TextureFlow's desktop client (wire contract v1 + the additive queue routes), the render queue (Modal lane, local view, moves, SSH start, re-adoption, progress) and the stage-time ETA model + its 3090 priors — [textureflow.md](textureflow.md) |

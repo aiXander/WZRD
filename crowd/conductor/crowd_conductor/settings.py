@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-from .paths import gigs_dir
+from .paths import gig_folder
 from .store import Store
 from .wall import Fresh
 
@@ -39,7 +39,7 @@ class Gig:
 
 
 def load_gig(slug: str) -> Gig:
-    folder = gigs_dir() / slug
+    folder = gig_folder(slug)
     path = folder / "gig.yaml"
     if not path.is_file():
         raise FileNotFoundError(f"no gig file at {path}")
@@ -75,6 +75,7 @@ class Agent:
     effort: str | None
     renders: dict
     fresh: Fresh
+    drawings: bool  # photos are of the show's printed drawing sheets: square each onto the canvas at download
     raw: dict
 
 
@@ -120,6 +121,7 @@ class Settings:
         fresh = gig.agent.setdefault("fresh", {})
         for key, value in DEFAULT_FRESH.items():
             fresh.setdefault(key, value)
+        gig.agent.setdefault("drawings", False)  # off unless the gig file turns it on
         self.gig = gig
         self.store = store
 
@@ -145,7 +147,7 @@ class Settings:
             fresh=Fresh(linger_x=max(1.0, float(merged["fresh"]["linger_x"])), every=int(merged["fresh"]["every"]),
                         window_s=float(merged["fresh"]["window_min"]) * 60.0,
                         cut_in_s=float(merged["fresh"]["cut_in_s"])),
-            raw=merged)
+            drawings=bool(merged["drawings"]), raw=merged)
 
     def set(self, key: str, value: Any) -> Any:
         """One override (`set {key, value}`). Dotted keys reach inside: `budget.piece_usd`."""

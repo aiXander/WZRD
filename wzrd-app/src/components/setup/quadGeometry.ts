@@ -40,7 +40,7 @@ export const DEFAULT_QUAD: Corners = [
 // width = `aspect`; `tilt` uses the sign of `wzrd/level.py` (+ = CCW).
 
 /** How much of the photo (per side) the levelled view shows. */
-function levelScale(tilt: number, aspect: number): number {
+export function levelScale(tilt: number, aspect: number): number {
   const t = (Math.abs(tilt) * Math.PI) / 180;
   const c = Math.cos(t);
   const s = Math.sin(t);

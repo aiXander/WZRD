@@ -408,18 +408,28 @@ def check_dest(dest: Optional[str]) -> None:
 def dest_dir() -> Path:
     """Where this call's generator outputs go: `dest="project"` → the project's
     generated/; `"project/<sub>"` → `<project>/<sub>/`; an absolute folder →
-    there; else the target folder / inbox/."""
+    there; `"library"` → the target folder / inbox/. Omitted: with a show open,
+    its generated/ (or the Studio target folder when that is inside the show),
+    so a show's renders stay with the show; no show open → the target folder / inbox/."""
+    from . import project
+
     dest = current_dest.get()
     sub = _PROJECT_SUB.match(dest) if dest else None
     if dest == "project" or sub:
-        from . import project
-
         return project.kind_dir(sub.group(1) if sub else project.GENERATED)
-    if dest and dest != "library":
+    if dest == "library":
+        return target_dir()
+    if dest:
         d = Path(dest).expanduser().resolve()
         d.mkdir(parents=True, exist_ok=True)
         return d
-    return target_dir()
+    show = project.active_show()
+    if not show:
+        return target_dir()
+    t = selection().get("target")
+    if t and Path(t).is_dir() and Path(t).resolve().is_relative_to(project.project_dir(show).resolve()):
+        return Path(t)
+    return project.kind_dir(project.GENERATED)
 
 
 def output_path(tool: str, ext: str, name: str = "") -> str:

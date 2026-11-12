@@ -18,11 +18,11 @@ Crowd is an **add-on** to WZRD: during a show the audience sends ideas from a ph
 | `conductor/` | Local uv project, one asyncio process: wall logic, Makers, Gate, Console at `127.0.0.1:8790` | No imports from `wzrd` or `wzrd_mcp`: only HTTP, WS and MCP |
 | `web/` | Next.js phone page, standalone pnpm app | `GET state` must never touch a cookie, or the CDN stops caching it and every phone hits the database |
 | `agent/` | `maker.md` (the Maker's instructions) + `hand-phase.md` (tuning runbook) | Every word costs every Maker, on a shared Max window |
-| `gigs/<slug>/` | `gig.yaml` (seed settings) + `brief.md` (the night's direction, re-read per Maker) | The folder name is the public URL slug. The GitHub repo is private, but treat everything committed as public: no secrets, and a slug in git tells every reader how to reach the page |
+| `gigs/<slug>/` | Test gigs only. A real gig lives with its show, `projects/<show>/gigs/<slug>/` (gitignored): `gig.yaml` (seed settings) + `brief.md` (the night's direction, re-read per Maker). `paths.py::gig_folder` looks there first | The folder name is the public URL slug. Treat everything committed as public: no secrets, and a slug in git tells every reader how to reach the page |
 
 ## The rules
 
-1. **The add-on rule.** Everything Crowd-specific stays in this folder. WZRD never imports or names it, and works unchanged with it off. What goes in the engine is general-purpose.
+1. **The add-on rule.** Everything Crowd-specific stays in this folder, except a real gig's settings, which sit in its show folder as data WZRD never reads. WZRD never imports or names it, and works unchanged with it off. What goes in the engine is general-purpose.
 2. **Audience text never goes through a shell**, and never reaches a tool-bearing agent as instructions.
 3. **One writer per table:** the web writes ideas and withdrawals; the Conductor writes the snapshot and idea state. The Conductor never takes inbound calls.
 4. **No agent promotes to the wall.** TAKE and arming stay human.

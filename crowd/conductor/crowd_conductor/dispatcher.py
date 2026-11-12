@@ -16,6 +16,7 @@ after a Conductor restart are the same code; only the failure charges an attempt
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import secrets
 import signal
@@ -23,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from . import archive, fairness
+from . import archive, fairness, notes
 from .clock import log
 from .hub import HubDown
 from .settings import DEFAULT_RENDERS
@@ -64,6 +65,7 @@ class MakerJob:
     audio: str = "none"  # the first prompt's `AUDIO:` line: live | none
     effort: str | None = None  # `claude --effort`; None: the CLI's default
     renders: dict = field(default_factory=lambda: dict(DEFAULT_RENDERS))  # the LIMITS line's render counts
+    drawings: dict | None = None  # image name -> its squared sheet (`sync.square_drawings`); None: not a drawings gig
 
 
 @dataclass
@@ -123,7 +125,7 @@ class Dispatcher:
             if not order:
                 return
             store.lock_place(order[0])
-            store.transition(order[0], "making", note="Your idea is being made.")
+            store.transition(order[0], "making", note=notes.MAKING)
             self._drop_play_next(order[0])
             await self._launch(store.idea(order[0]))
 
@@ -179,7 +181,7 @@ class Dispatcher:
             log_path=paths.run_log(idea["id"]), surface=self.c.kit, tools=tools, unavailable=unavailable,
             model=s.model, piece_usd=float(s.budget["piece_usd"]), max_maker_min=s.max_maker_min, turn_s=s.turn_s,
             turn_range_s=s.turn_range_s, audio=self.c.audio_field(), effort=s.effort,
-            renders=s.renders)
+            renders=s.renders, drawings=_sheets(paths.inbox(idea["id"])))
         self._runs[idea["id"]] = run_id
         self._tasks[idea["id"]] = asyncio.create_task(self.maker.run(job), name=f"maker-{idea['id']}")
         self.c.events.emit("maker_start", id=idea["id"], run=run_id, attempt=job.attempt,
@@ -235,11 +237,11 @@ class Dispatcher:
             # The idea waits with its place; no attempt charged.
             until = max(float(store.get("infra_until", 0.0)), result.resets_at or now + INFRA_BACKOFF_S)
             store.set("infra_until", until)
-            store.transition(idea_id, "waiting", note="Waiting for the agent to come back. Your place is kept.")
+            store.transition(idea_id, "waiting", note=notes.AGENT_AWAY)
             return
         attempts = store.charge_attempt(idea_id)
         if attempts >= MAX_ATTEMPTS:
-            store.transition(idea_id, "failed", note="We couldn't make this one, sorry. Try another idea?",
+            store.transition(idea_id, "failed", note=notes.FAILED,
                              error=result.error)
         # else: still `making` with no run, so the next tick starts a fresh one in the same piece folder.
 
@@ -263,7 +265,7 @@ class Dispatcher:
 
     async def over_budget(self, idea: str, spent: float, limit: float) -> None:
         self.c.events.emit("over_budget", id=idea, usd=round(spent, 2), limit=limit)
-        self.c.store.transition(idea, "failed", note="This one got too expensive to finish, sorry.",
+        self.c.store.transition(idea, "failed", note=notes.TOO_EXPENSIVE,
                                 error=f"${spent:.2f} is over the ${limit:.2f} limit per piece")
         self.stop(idea)
         await self.c.ledger.cancel_jobs(idea)
@@ -340,3 +342,12 @@ def _alive(pid: int | None) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _sheets(inbox: Path) -> dict | None:
+    """What squaring the idea's photos gave, when the gig squares drawings."""
+    index = inbox / "sheets.json"
+    try:
+        return json.loads(index.read_text()) if index.is_file() else None
+    except (OSError, ValueError):
+        return None

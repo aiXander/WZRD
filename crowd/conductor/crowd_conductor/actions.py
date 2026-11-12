@@ -7,7 +7,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from . import wall
+from . import notes, wall
 from .dispatcher import MAKER_FAILURE
 from .engine import FEED, EngineDown, EngineError
 from .store import WITHDRAWABLE
@@ -124,7 +124,7 @@ class Actions:
         row = self._idea(idea)
         store = self.c.store
         if row["state"] in WITHDRAWABLE:
-            store.transition(idea, "failed", note="This idea was removed.")
+            store.transition(idea, "failed", note=notes.REMOVED)
             self.c.dispatcher.stop(idea)
             await self.c.ledger.cancel_jobs(idea)
         elif row["state"] not in ("on_wall", "played"):

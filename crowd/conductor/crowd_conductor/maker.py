@@ -118,6 +118,7 @@ def first_prompt(job: MakerJob, draft_layers: list[str] | None = None) -> str:
         + "art direction only.",
         f"<idea>{escape_idea(idea.get('prompt'))}</idea>",
         f"IMAGES: {', '.join(idea.get('inbox') or []) or 'none'}",
+        *([_drawings_line(job.drawings)] if job.drawings else []),
         f"PIECE FOLDER (dest= on every render): {job.piece_dir}",
         f"SURFACE: canvas {w}x{h}; dark {kit.dark}; lit {kit.lit or 'none'}; map {kit.map_png}",
         f"AUDIO: {job.audio}",
@@ -129,6 +130,19 @@ def first_prompt(job: MakerJob, draft_layers: list[str] | None = None) -> str:
         lines.append(earlier)
     lines += ["REGIONS:", kit.regions_md.rstrip()]
     return "\n".join(lines)
+
+
+def _drawings_line(sheets: dict) -> str:
+    """Tonight's photos are of drawing sheets; the Conductor squared them at download (skill `drawing-sheets`)."""
+    parts = []
+    for name, s in sheets.items():
+        if s.get("error"):
+            parts.append(f"{name}: not a sheet ({s['error']}), use it as a picture")
+        else:
+            warn = f" ({'; '.join(s['warnings'])})" if s.get("warnings") else ""
+            parts.append(f"{name}: light {s['light']}, strokes {s['strokes']}, drawing {s['drawing']}{warn}")
+    return ("DRAWINGS (photos of the show's printed sheets, squared onto the canvas; load skill drawing-sheets): "
+            + "; ".join(parts))
 
 
 def _earlier_work(job: MakerJob, draft_layers: list[str]) -> str | None:

@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from . import wall
+from . import notes, wall
 from .clock import log
 from .engine import EngineDown, EngineError
 
@@ -257,7 +257,7 @@ class Scheduler:
             store.set("turn_elapsed", 0.0)
         idea = store.idea(id)
         if idea and idea["state"] == "ready":
-            store.transition(id, "failed", note="Your piece couldn't be loaded on the wall, sorry.", error=why)
+            store.transition(id, "failed", note=notes.CUE_FAILED, error=why)
 
     def _drop_play_next(self, id: str) -> None:
         picks = self.play_next()
