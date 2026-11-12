@@ -20,6 +20,8 @@ export interface GigPublic {
   title: string;
   /** The phone page's language (`i18n.ts`); missing means English. */
   lang?: Lang;
+  /** This gig's own wording for the page: a key from `i18n.ts` → its text, replacing the language's default. */
+  text?: Record<string, string>;
   starts_at?: string | null;
   ends_at?: string | null;
   cooldown_s?: number;
@@ -91,6 +93,7 @@ export interface CrowdState {
     state: GigState;
     title: string;
     lang: Lang;
+    text: Record<string, string>;
     starts_at: string | null;
     ends_at: string | null;
     cooldown_s: number;

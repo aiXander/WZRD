@@ -284,6 +284,19 @@ const nl: Strings = {
 
 const TABLES: Record<Lang, Strings> = { en, nl };
 
-export function strings(lang: Lang): Strings {
-  return TABLES[lang];
+/**
+ * The language's table with a gig's own wording (`public.text` in gig.yaml) laid over it. Any top-level key can be
+ * replaced; one that takes values (`hint`, `maxPhotos`…) becomes that fixed text. Unknown keys and the nested
+ * `err` / `gigState` tables are left alone, so a typo can't break the page.
+ */
+export function strings(lang: Lang, text: Record<string, string> = {}): Strings {
+  const base = TABLES[lang];
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(text)) {
+    const was = (base as Record<string, unknown>)[key];
+    if (typeof value !== "string") continue;
+    if (typeof was === "string") out[key] = value;
+    else if (typeof was === "function") out[key] = () => value;
+  }
+  return out as Strings;
 }

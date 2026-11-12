@@ -35,6 +35,7 @@ export async function buildState(slug: string): Promise<CrowdState | null> {
       state: gig.state as GigState,
       title: pub.title,
       lang: langOf(pub),
+      text: pub.text ?? {},
       starts_at: pub.starts_at ?? null,
       ends_at: pub.ends_at ?? null,
       cooldown_s: pub.cooldown_s ?? GIG_DEFAULTS.cooldown_s,

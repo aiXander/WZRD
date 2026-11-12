@@ -51,7 +51,7 @@ export function CrowdPage({ slug, initial }: { slug: string; initial: CrowdState
   // The first render must match the server's, or every countdown is a hydration mismatch.
   const now = hydrated ? serverNow() : new Date(initial.server_now).getTime();
   const { gig } = state;
-  const t = strings(gig.lang);
+  const t = useMemo(() => strings(gig.lang, gig.text), [gig.lang, gig.text]);
   const syncAge = state.last_sync_at ? now - new Date(state.last_sync_at).getTime() : Infinity;
   const stale = (gig.state === "open" || gig.state === "paused") && syncAge > STALE_AFTER_MS;
 
