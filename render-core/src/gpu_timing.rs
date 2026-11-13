@@ -384,7 +384,8 @@ fn collect_frame(written: u32, pair_ticks: impl Fn(u32) -> Option<(u64, u64)>) -
     // `GpuPass` order: stages and memory updates run before the composite that
     // reads them but sit after it in the enum.
     let mut main: Vec<(GpuPass, u64, u64)> = Vec::new();
-    let mut preview: Option<(u64, u64)> = None;
+    // Passes with their own submit, queued behind the main one in this order.
+    let mut tail: Vec<(GpuPass, u64, u64)> = Vec::new();
     for pass in GpuPass::ALL {
         if pass == GpuPass::Probe {
             continue;
@@ -395,8 +396,8 @@ fn collect_frame(written: u32, pair_ticks: impl Fn(u32) -> Option<(u64, u64)>) -
         }
         let Some((b, e)) = pair_ticks(pair) else { continue };
         f.ran |= 1 << pass as u8;
-        if pass == GpuPass::Preview {
-            preview = Some((b, e));
+        if matches!(pass, GpuPass::Preview | GpuPass::LedOut) {
+            tail.push((pass, b, e));
         } else {
             main.push((pass, b, e));
         }
@@ -408,17 +409,20 @@ fn collect_frame(written: u32, pair_ticks: impl Fn(u32) -> Option<(u64, u64)>) -
         f.ticks[pass as usize] = clamp(e.saturating_sub(from));
         span = Some(span.map_or((b, e), |(sb, se)| (sb.min(b), se.max(e))));
     }
-    if let Some((b, e)) = preview {
+    let mut tail_from = span.map(|(_, main_end)| main_end);
+    for (pass, b, e) in tail {
         // Its own submit, queued right behind the main one. The blit samples a
         // composite the main submit draws, so its real work can't start before the
         // main span ends — but on a TBDR GPU its begin stamp fires while the main
         // fragments still run (measured in the app: a ~0.3 ms blit read 8 ms raw).
         // Charged from the main span's end, like the main passes tile; `total`
         // gets only the part outside the main span.
-        let from = span.map_or(b, |(_, main_end)| b.max(main_end));
+        // The LED tap follows the preview the same way.
+        let from = tail_from.map_or(b, |end| b.max(end));
         let own = clamp(e.saturating_sub(from));
-        f.ticks[GpuPass::Preview as usize] = own;
+        f.ticks[pass as usize] = own;
         f.total = f.total.saturating_add(own);
+        tail_from = Some(tail_from.map_or(e, |end| end.max(e)));
     }
     if let Some((b, e)) = span {
         f.total = f.total.saturating_add(clamp(e - b));

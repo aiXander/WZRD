@@ -81,6 +81,8 @@ const INLINE_METHODS: &[&str] = &[
     "param.list",
     "master.set",
     "master.list",
+    "led.get",
+    "led.set",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -630,6 +632,9 @@ impl EngineHandle {
                 .unwrap_or(render_core::DEFAULT_GPU_TIMING),
         };
         let mut core = Core::new(&cli).context("initialising engine core")?;
+        // The LED link persists per machine: every new engine (project
+        // switch, restart, crash restart) picks it up here (`led.rs`).
+        crate::led::apply_saved(&app, core.led_link());
         let hz = preview_hz();
         if hz != UI_REFRESH_HZ {
             log::info!("native preview cap {hz} Hz from WZRD_UI_HZ (0 = every frame)");

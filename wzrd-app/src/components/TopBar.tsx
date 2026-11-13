@@ -15,10 +15,13 @@ import { useTelemetryDemand } from '../api/telemetryDemand';
 import { ProjectMenu } from './ProjectMenu';
 import { openSetup } from '../state/setup';
 import { AudioLamp } from './AudioLamp';
+import { LedLamp } from './LedLamp';
 import { HubLamp } from './HubLamp';
 import { OutputPill } from './OutputPill';
 import { JobsPill } from './JobsPill';
 import { restartEngine } from '../state/actions';
+import { engineStatus } from '../api/ipc';
+import { markFreeze } from '../api/frameMonitor';
 
 // The tab bar holds the rooms you live in. Align (once per load-in) and
 // Debug sit one click down in the ⚙ menu, with the panel-layout lock.
@@ -104,6 +107,7 @@ export function TopBar() {
             <span className="truncate">Error — kept last good</span>
           </div>
         )}
+        <DevBuildChip />
         <LayoutUnlockedChip />
 
         <Tempo />
@@ -114,6 +118,7 @@ export function TopBar() {
       </div>
 
       <SetupMenu />
+      <LagButton />
       <button
         onClick={() => setShowHelp(true)}
         title="Keyboard shortcuts (?)"
@@ -239,6 +244,70 @@ function SetupMenu() {
 }
 
 /** Visible reminder while panels can move — one click locks them again. */
+/** Shown only on a debug build (`pnpm tauri dev`): React's development build under
+ *  StrictMode and an unoptimised shell make the desk slower than a show build,
+ *  and nothing else on screen tells the two apart. Fixed per launch, so read once. */
+function DevBuildChip() {
+  // The page's half is known at once (Vite's dev server: `tauri dev`, also with
+  // `--release`); the shell's half comes from the engine.
+  const [debugShell, setDebugShell] = useState(false);
+  useEffect(() => {
+    engineStatus()
+      .then((s) => setDebugShell(s.build === 'debug'))
+      .catch(() => {});
+  }, []);
+  if (!debugShell && !import.meta.env.DEV) return null;
+  return (
+    <span
+      title={
+        'Development build: the desk runs slower than the built app' +
+        (debugShell ? '' : ' (the engine is a release build, the desk is not)') +
+        '.\nFor a show or a rehearsal, quit and run `wzrd build` in a terminal.'
+      }
+      className="h-7 px-2 shrink-0 flex items-center whitespace-nowrap text-[10px] font-bold tracking-wider rounded-md bg-amber/15 text-amber border border-amber/60 cursor-help"
+    >
+      DEV BUILD
+    </span>
+  );
+}
+
+/** "That just froze": one click notes the moment in the app log, with what the
+ *  desk's last 15 s looked like (frames, presses, calls, the main thread). It
+ *  changes nothing on the wall. Named Lag because Z's FREEZE is a look. */
+function LagButton() {
+  const [noted, setNoted] = useState(false);
+  const mark = () => {
+    const s = useStore.getState();
+    const fps = s.fps;
+    const engine = !fps
+      ? 'frame rate unknown'
+      : `${Math.round(fps.fps)} fps, ${fps.frame_time_ms.toFixed(1)} ms/frame${fps.presenting === false ? ' (projector window hidden: it paces itself near 30)' : ''}`;
+    const where = `room ${s.route}; engine ${engine}`;
+    markFreeze(where).then(
+      () => {
+        setNoted(true);
+        setTimeout(() => setNoted(false), 1500);
+        s.toast('Lag noted in the log, with the last 15 s of the desk', 'info', { ms: 2500 });
+      },
+      (e) => s.toast(`Could not note the lag: ${e}`, 'bad')
+    );
+  };
+  return (
+    <button
+      onClick={mark}
+      aria-label="Note a lag"
+      title={'Saw the desk freeze or stutter? Click right after.\nIt notes the moment in the log with what the desk was doing, for the next performance pass.\nChanges nothing on the wall.'}
+      className={
+        'h-7 px-2 shrink-0 flex items-center gap-1 whitespace-nowrap rounded-md text-[11px] font-semibold border ' +
+        (noted ? 'border-amber/60 bg-amber/15 text-amber' : 'border-line text-fg3 hover:text-fg hover:bg-raised')
+      }
+    >
+      <span aria-hidden>⚑</span>
+      <span className="hidden xl:inline">Lag</span>
+    </button>
+  );
+}
+
 function LayoutUnlockedChip() {
   const locked = useLayout((s) => s.doc.locked);
   if (locked) return null;
@@ -407,6 +476,7 @@ function Health() {
   return (
     <div className="flex items-center h-8 rounded-lg bg-bg border border-line divide-x divide-line shrink-0">
       <AudioLamp />
+      <LedLamp />
       <div
         className="flex items-center gap-1.5 px-2 xl:px-2.5 h-full text-[11px] text-fg2"
         title={

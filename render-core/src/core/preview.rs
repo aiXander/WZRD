@@ -213,12 +213,15 @@ impl Core {
     /// While the projector window is buried nothing presents it, so it
     /// renders only for the native preview (LIVE, or the program view,
     /// which samples it through the final pass) or the single-leg JPEG
-    /// stream (headless samples live). The first visible `redraw`
+    /// stream (headless samples live), or for the LED link, whose tap samples
+    /// it every frame (the LEDs keep following the show with the output off).
+    /// The first visible `redraw`
     /// re-renders it from scratch, so skipping leaves nothing stale behind.
     pub(super) fn live_demand_occluded(&self, jpeg_subscribed: bool) -> bool {
-        (self.preview_visible
-            && !self.preview_params.file
-            && (self.preview_params.program || self.preview_leg() == Leg::Live))
+        self.led.enabled()
+            || (self.preview_visible
+                && !self.preview_params.file
+                && (self.preview_params.program || self.preview_leg() == Leg::Live))
             || (!self.two_leg
                 && self.plan.as_ref().is_some_and(|p| self.jpeg_wants(jpeg_subscribed, p)))
     }

@@ -104,6 +104,9 @@ pub enum Stage {
     PreviewPresent,
     /// Demand-gated JPEG readback.
     PreviewJpeg,
+    /// The LED link's colour tap: poll, readback hand-off, encode + submit
+    /// (`led_out.rs`); nothing while the link is off.
+    LedOut,
     /// `pace_frame` sleep — idle, not work.
     Pace,
     /// Render-thread time *between* Core calls: the host's event-loop
@@ -113,7 +116,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const COUNT: usize = 16;
+    pub const COUNT: usize = 17;
     pub const ALL: [Stage; Stage::COUNT] = [
         Stage::InboundCmds,
         Stage::InboundWatch,
@@ -129,6 +132,7 @@ impl Stage {
         Stage::Present,
         Stage::PreviewPresent,
         Stage::PreviewJpeg,
+        Stage::LedOut,
         Stage::Pace,
         Stage::Host,
     ];
@@ -149,6 +153,7 @@ impl Stage {
             Stage::Present => "present",
             Stage::PreviewPresent => "preview.present",
             Stage::PreviewJpeg => "preview.jpeg",
+            Stage::LedOut => "led_out",
             Stage::Pace => "pace",
             Stage::Host => "host",
         }
@@ -195,6 +200,8 @@ pub enum GpuPass {
     /// The master effects (the scene's `post`), first to last of the first leg that
     /// runs any (`PassPlan::encode_post`), with their ticks and updates.
     Post,
+    /// The LED link's colour tap (its own submit, after the preview's).
+    LedOut,
     /// Pre-flight probe frames (their own submits, timed by the probe
     /// itself) — must stay last: every pass before it owns a query pair
     /// (`gpu_timing.rs`), the probe none.
@@ -202,7 +209,7 @@ pub enum GpuPass {
 }
 
 impl GpuPass {
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 14;
     pub const ALL: [GpuPass; GpuPass::COUNT] = [
         GpuPass::WarpBake,
         GpuPass::Feeds,
@@ -216,6 +223,7 @@ impl GpuPass {
         GpuPass::Slots,
         GpuPass::Prepare,
         GpuPass::Post,
+        GpuPass::LedOut,
         GpuPass::Probe,
     ];
 
@@ -233,6 +241,7 @@ impl GpuPass {
             GpuPass::Slots => "slots",
             GpuPass::Prepare => "prepare",
             GpuPass::Post => "post",
+            GpuPass::LedOut => "led_out",
             GpuPass::Probe => "probe",
         }
     }

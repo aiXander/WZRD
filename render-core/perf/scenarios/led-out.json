@@ -1,0 +1,20 @@
+{
+  "description": "Smoke scene with the LED link on (led.set to a discard port): the colour tap's pass, its own submit and the 32x18 readback on every frame. Paced: uncapped, the link's 10 ms capture floor would skip most frames and hide the cost.",
+  "scene": "../../examples/phase3_smoke.scene.json",
+  "warmup_frames": 120,
+  "frames": 900,
+  "timeline": [
+    {
+      "at_frame": 0,
+      "method": "led.set",
+      "params": {
+        "enabled": true,
+        "target": "127.0.0.1:9"
+      }
+    }
+  ],
+  "gate": {
+    "steady": true
+  },
+  "paced": true
+}

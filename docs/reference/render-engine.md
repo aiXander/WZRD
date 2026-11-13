@@ -274,6 +274,7 @@ not "fix" it to alpha blending.
 | `still.rs` | §2.12 `render-core --still`: a scene's moments → JPEGs + `still.json`, its own windowless process. |
 | `wall_model.rs`, `simulate.rs` | The wall model's dials + `<show>/wall_model.json`, and `correction_photo` (the blurred photo the Wall correction divides by); `render-core --simulate`: the wall model over frames from stdin, its own windowless process ([wall-model.md](wall-model.md)). |
 | `overlay.rs` | §2.13 `overlay.set`: settings, patching, image decode, the rect (`final_pass.wgsl` `over_overlay` draws it). |
+| `led_out.rs` | §2.15 the LED link: `LedLink` (state, `led.get` / `led.set`), `LedTap` (the two-pass colour tap + pooled readback), `extract` (picture → C-LED's 50 floats), the `led-out` sender and `led-resolve` threads. |
 | `gpu_guard.rs` | GPU errors that must not take the wall down (§2.14): the uncaptured-error handler (`install`), scoped errors, device loss. |
 | `gpu_timing.rs` | §2.9 PM2 `GpuTimer`: per-slot timestamp query sets, a 4-slot resolve/readback ring (resolved in the *next* frame's encoder, collected once `map_async` fired), sampling stride, pass-charging math (`collect_frame`). `MapFlag` is the non-blocking map flag it shares with `prepare.rs`'s tile timer. Tests: a real-device round trip and the `Rig` that `perf_overhead` drives. |
 | `warm.rs` | Compiling off the render thread on a shadow device (`Precompiler`) + saved probe results (`VerdictStore`); §2.6 "Preparing effects". The warm-up state machine is `Core::step_warm`. |
@@ -715,6 +716,7 @@ Rules an edit must keep:
 | `preview.file {path \| null}` | queued | Studio monitor (§1b "Studio file preview"): open one clip `.mov` or PNG/JPEG still (absolute, or relative to the scene dir) for a slot whose params set `file`; `null` closes it. Never touches a leg. Reply `{path, kind: clip\|still, width, height, fps?, frames?, duration_s?, open_ms}`; a non-HAP / unreadable file is an error naming why. |
 | `preview.snapshot {width?}` | queued | JPEG of **exactly what the native preview slot shows** (its `PreviewParams`: program view, photo blend, dim — or the file preview), rendered offscreen; default width = slot drawable capped at 1024. Reply `{encoding, width, height, data_b64, params, leg (`file` in Studio), file?, slot_px}`. Errors when no slot is visible. The agent's way to verify the underlay — webview screenshots can't see it. |
 | `probe.setThresholds {a_ms, b_ms, limit_ms?}` | inline | §2.6 cost bands, A < B < limit, ms of predicted full-res GPU time. No `limit_ms` (or the automatic one echoed back) keeps the limit automatic (two output frames). Sidecar-persisted (venue state). |
+| `led.get` / `led.set` | inline | §2.15 the LED link: `{enabled, target}`; `led.set` takes either field, refuses a target that doesn't parse, re-arms a failed tap. |
 | `probe.getThresholds` | inline | Current `{a_ms, b_ms, limit_ms, limit_auto}`. |
 | `effect.upsert {name, wgsl, descriptor?}` | queued | Refuses a name outside `[A-Za-z0-9_-]` (1–64 chars), like every command that turns an effect id into a path (`effect.remove`, `effect.thumbnail`, the shell's `read_effect`: `rpc::check_effect_name`; the hub's `file_effects` / `add_to_deck` use its Python twin `wzrd_mcp/stills.py::is_effect_name`). §2.7 verdict-in-reply: naga-validates **before** touching disk (bad WGSL → line-mapped diagnostics in the reply, nothing written), then writes `effects/<name>/`, rescans the registry (so the watcher echo of the self-write dedupes to nothing), and re-applies the design scene — the reply defers through the §2.6 probe and carries verdict + thumbnail + `{epoch, rev}` when the scene binds the effect. |
 | `effect.remove {name}` | queued | Deletes `effects/<name>/` (name must be `[A-Za-z0-9_-]`). The registry **keeps the old definition resolvable until restart** (a scene still naming it keeps building, the live leg never goes dark) but drops it from the `effect.describe` catalog (`EffectRegistry::gone`, recomputed on every rescan from the folder names actually listed — not `Path::exists`, which a case-insensitive disk fools). |
@@ -1890,7 +1892,7 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
   `telemetry`, `acquire` (wait — first in `redraw`, see §4 #9),
   `tick.live` (incl. transport step + promote machine), `tick.design`,
   `tick.feeds` (§2.11), `encode`, `submit` (incl. handing clip slots back), `present`,
-  `preview.present`, `preview.jpeg`, `pace` (wait),
+  `preview.present`, `preview.jpeg`, `led_out` (§2.15, nothing while the link is off), `pace` (wait),
   **`host`** — render-thread time *between* Core calls (winit dispatch,
   TauriHost's size/occlusion polling). `cpu.work = Σ stages − acquire − pace`.
   Each host entry point (`poll_inbound`, `pace_frame`, `redraw`,
@@ -1954,7 +1956,7 @@ sets it. Headroom's 5–10 s p95 windows rise in ~1 s but take ~10 s to fall;
 - **GPU passes (PM2, `gpu_timing.rs`).** `perf.gpu = {every, frames,
   skipped, total: {p50,p95,max}, passes: {<pass>: {p50,p95,max,n}}}` — passes
   `warp_bake`, `feeds`, `composite.live`, `composite.design`, `final`, `preview`, `photo_bake`,
-  `stages`, `memory`, `slots`, `post` (each: first leg running any), `prepare` (one bake tile, both legs'), `probe` (`perf::GpuPass`), listed only if they ran in
+  `stages`, `memory`, `slots`, `post` (each: first leg running any), `prepare` (one bake tile, both legs'), `led_out` (§2.15, its own submit, charged like `preview`), `probe` (`perf::GpuPass`), listed only if they ran in
   the window (~10 s of samples). `collect_frame` charges each main pass from the end of
   the one that ran before it, **by begin stamp**, not by `GpuPass` order (stages and memory
   run before the composite but sit after it; enum order charged them 0,
@@ -2126,6 +2128,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `ui-rate` | smoke + a DESIGN preview at 30 Hz: live 60/s, design 30/s (`gate.composite_hz`) | paced |
 | `warp-64` | 64-handle alignment + `alignment.set` every 4 frames (rebake) | uncapped |
 | `overlay` | smoke + `overlay.set` on: the §2.13 image's read in the final pass | uncapped |
+| `led-out` | smoke + the §2.15 LED link on (to a discard port): the colour tap's two passes, submit and readback every frame | paced (uncapped, the 10 ms capture floor would skip most frames) |
 | `wall-correction` | smoke + the Wall correction master at 1: one read of the small blurred reflectance per output pixel | uncapped |
 | `effect-clicks` | the warm-up prepares the catalog, then a click every 0.5 s: applies in about a frame, no stall, no probe. Its scene folder pins a four-effect catalog (`perf/scenes/effect-clicks/effects/`, links into `library/effects`): each warm-up test takes ~1 s, so the full library (63 effects) is still warming at 8 ms a frame inside the measured window | paced |
 | `edit-churn` | 300 × `effect.upsert` + 300 × `scene.load`, single leg: resource counts flat, rebuild ms | uncapped |
@@ -2456,6 +2459,91 @@ wgpu's default error handler panics, so one bad bind group or one agent shader t
 - **A dropped frame loses what it encoded.** The warp bake is re-armed (`redo_warp_bake`); a `fn prepare` bake tile encoded in that frame is lost, so a bake running during an error burst can show a hole until it is redone.
 - **Error scopes are thread-local.** Only render-thread work is scoped; a worker's GPU error goes to the uncaptured handler (logged, counted, nothing dropped).
 - **Feed targets are freed when nothing uses them** (no piece plays, cues or waits on the feed and no plan reads it), at the pipeline GC after a plan swap (`Feeds::gc_targets`).
+
+### 2.15 LED link: the wall's colours, light level and masters over OSC
+
+While the link is on, the engine measures the live picture every frame and sends about 50 numbers over UDP to one `host:port` (default port 9100), so an LED rig in the room takes its colours and flashes from the wall. The receiver is a separate program (`ledctl`, repo `~/Documents/GitHub/animated_LED`); the wire contract is the only coupling. WZRD never launches or configures it and never learns where an LED is, and no pixels leave the engine (so this is neither the pixel mapping the feature survey skips nor §7's rejected frame tap). Everything is in `led_out.rs`; the rest of the engine touches it at one line per frame path (`Core::led_frame`), `live_demand_occluded`, the two RPCs and the `led` connectivity cell.
+
+#### Contract C-LED v2
+
+**This section owns the contract.** The `ledctl` repo carries a copy in its `docs/reference/wzrd-input.md`; a change is made in both or not at all. Two OSC messages, each its own UDP datagram, sent for every captured frame while the link is on, to one `host:port` (default port **9100**):
+
+```
+/wzrd/colors   50 floats
+  [0]  level   0..1   mean over the sampled picture of max(r,g,b), unsmoothed
+  [1]  white   0..1   share of the light that is colourless
+  [2..49]      12 x (r, g, b, weight), one per hue bin, in hue order
+
+/wzrd/masters  2 floats
+  [0]  brightness   0..2   the live leg's master brightness (BLACKOUT = 0, FLASH raises it)
+  [1]  saturation   0..2   the live leg's master saturation (1 = neutral)
+```
+
+- **Where the picture is sampled:** after the TAKE crossfade, **before** the masters and before everything projector-specific (Wall correction, edge fade, overlay, test patterns, alignment warp, fit). The masters travel separately so the receiver can follow or ignore them; an alignment test pattern never reaches the LEDs.
+- **Rate:** one pair per rendered frame, never two captures closer than **10 ms**. That is 60 a second on a 60 Hz output (whose frame hook jitters between 13 and 20 ms, so 10 ms never skips one), every other frame on a 120 Hz output, and 30 a second while the OUTPUT switch is off (the engine paces a hidden output at 33 ms, `Core::pace_frame`). A receiver must not assume an exact rate, an order between the two messages, or that they arrive in pairs.
+- **Bins:** bin `i` is centred on hue `i/12` (0 red, 4 green, 8 blue), hue taken from the **linear** colour. `weight` is the bin's share of the coloured light. `r,g,b` is the bin's mean colour scaled so its largest channel is 1, then sRGB-encoded. An empty bin sends its centre hue's colour, so no entry is black.
+- **The weights sum to 1, or are all 0.** All 0 when the picture holds almost no coloured light (the 0.001 rule below). A receiver keeps its previous colours then.
+- `level`, `white` and `weight` are computed in linear light. Nothing is smoothed over time.
+- **Heartbeat:** a black wall still sends. No packets means WZRD, the link or the network is down.
+- The receiver derives the bin count from the argument count, `(n - 2) / 4`. Any other layout change takes a new address.
+
+**Notes for the receiver** (they follow from the maths): smooth each bin as `weight` and `rgb x weight`, then divide, because a bin's colour is noise while its weight is near 0. Apply `brightness` without slow smoothing, since BLACKOUT and FLASH arrive only there. Rate-limit per address, not per datagram, since two datagrams leave back to back. `level` times `brightness` is the light on the wall. A receiver's packet rate and largest gap count `/wzrd/colors` only (60 a second when healthy, not 120).
+
+**The maths** (`led_out::extract`). Input: 576 linear RGB pixels (32 x 18), each clamped to 0..1. For each pixel:
+
+1. `white_sum += min(r,g,b)`, `level_sum += max(r,g,b)`.
+2. `c = rgb - min` (the coloured part), `chroma = max(c)`. Skip the rest when `chroma` is 0.
+3. `h = hue(c)` in 0..1, the usual hexagon formula on the linear values. `p = h * 12`, `i = floor(p) mod 12`, `j = (i + 1) mod 12`, `t = fract(p)`.
+4. `amount[i] += (1-t) * chroma`, `vec[i] += (1-t) * c`, and the same with `t` for `j`.
+
+Then, with `total = sum(amount)` and `N = 576`: `level = level_sum / N`; `white = white_sum / (white_sum + total)`, or 0 when that denominator is 0; if `total / N < 0.001` every weight is 0 and every bin sends its centre colour; else `weight_i = amount_i / total` and bin colour = `srgb(vec_i / max(vec_i))` where `amount_i > 0`, its centre colour otherwise. Centre colour of bin `i` = `srgb` of the pure linear colour at hue `i/12` (bin 1 is `(1, 0.735, 0)`); `srgb` is the standard piecewise encode.
+
+Why this shape: fixed hue bins always mean the same hue range, so the receiver can smooth each one. The linear split makes every output a continuous function of the pixels, so nothing jumps when a colour drifts across a bin edge. The one deliberate jump is the 0.001 rule: without it, compression noise in a black clip would be normalised into full-weight random colours. Known limit, accepted: the tap averages blocks of the picture before the maths, so a fine two-colour texture reads dimmer and greyer than it is.
+
+**Test vectors** (all 576 pixels as stated, values linear, tolerance 0.001; shared with `ledctl`, pinned here by the `led_out` unit test `extractor_matches_the_contract_vectors`):
+
+| Picture | `level` | `white` | Bins with weight |
+| --- | --- | --- | --- |
+| half `(1,0,0)`, half `(0,0,1)` | 1.0 | 0.0 | bin 0 = `(1,0,0, 0.5)`, bin 8 = `(0,0,1, 0.5)` |
+| all `(1, 0.5, 0.5)` | 1.0 | 0.5 | bin 0 = `(1,0,0, 1.0)` |
+| all `(1, 0.5, 0)` | 1.0 | 0.0 | bin 1 = `(1, 0.735, 0, 1.0)` |
+| all `(1, 0.25, 0)` | 1.0 | 0.0 | bins 0 and 1 = `(1, 0.537, 0, 0.5)` each |
+| all black | 0.0 | 0.0 | none; every bin sends its centre colour |
+
+A second unit test, `worker_sends_both_contract_messages`, sends one job through the real sender thread to a local socket and decodes both messages: the guard against a silent cross-repo format break.
+
+#### As built
+
+**The tap** (`LedTap`, built on the first frame the link is on): `fs_led` in `final_pass.wgsl` binds the final pass's own bind group (so it follows a resize and reads the crossfade mix from the projector's uniform) and box-averages the composite into 256 × 144; a second small pass takes the exact 8 × 8 mean into a 32 × 18 `Rgba16Float` target, which is copied into one of three pooled buffers and mapped with `PollType::Poll`, never a wait. Its own encoder and submit, after the preview's. The pixels of frame N leave at frame N+1, about when N reaches the projector. Thread `led-out` extracts and sends; thread `led-resolve` owns the address (on a change, every 5 s, after a send error) and takes the first IPv4 result, because an mDNS name often resolves to IPv6 first and a lookup of an absent `.local` name blocks for seconds.
+
+**RPC, status, persistence.** `led.get` / `led.set {enabled?, target?}` are inline (they touch only the shared `LedLink`). Status is the `led` cell of the sticky `connectivity` channel: `off`, `ok` (packets leaving), `warn` (host not resolved, send errors, nothing captured), `down` (the tap hit a GPU error and stays off until the next `led.set`; the wall is not affected). UDP has no reply, so "received" shows only in the receiver's UI. The engine persists nothing: headless the setting lasts the run; the app keeps it per machine in `settings.json` (`led_out`, `src-tauri/src/led.rs`) and applies it to every new engine right after `Core::new`, so it survives a restart, a project switch and a crash restart. Not in `session.json`, which is per show.
+
+**Traps:**
+- **A small render target is one GPU tile.** `fs_led` straight into 32 × 18 cost 3 ms of GPU on a 1080p composite, as much as the composite, because its ~300k reads ran on one core. The 256 × 144 step spreads them (0.2 ms). Don't fold the two passes back into one.
+- **The crossfade mix is stale while the output is hidden.** Only `redraw` wrote the final-pass uniform; `render_offscreen_frame` now calls `sync_final_uniforms` while the link is on. Without it a TAKE made with the OUTPUT switch off sends the wrong picture. The bench drives `redraw`, so `scripts/led_link_check.py` cannot see this one: it is a screen check.
+- **The link is demand for the live leg.** With the output hidden nothing else may want the live composite; `live_demand_occluded` is true while the link is on, or the LEDs would freeze.
+- **Link off costs nothing:** one atomic load a frame, no pass, no poll, both threads blocked. Keep it that way (the quick perf check is the guard).
+- **Security:** outbound UDP only, unauthenticated, to one host the operator typed; colour statistics and two slider values that anyone on the network can read. No port opens on the Mac. The target lives in `settings.json`, never in a show or in git.
+
+**Proof:** `uv run scripts/perf_lock.py run --label led -- uv run scripts/led_link_check.py` boots its own windowless engine on a free port and judges the datagrams (rate, counts, masters, a test pattern, a 2 s TAKE moving the weights across the fade). Perf scenario `led-out`.
+
+**Running `ledctl` beside WZRD on one Mac** (the end-to-end check without the Pi): set the link to `127.0.0.1`, watch `ledctl`'s simulator at `http://127.0.0.1:8000`, and set OUTPUT to `window` for the full 60 a second. Never run `ledctl` with its `config/config.dev.yaml` as it stands while WZRD is up: its `audio_server` block spawns a second audio server and binds UDP `127.0.0.1:9000`, the engine's audio port, and whichever starts second loses its audio with no error on the desk. Run it from a scratch copy that listens for audio on 9001 and spawns nothing (the copy must sit in `config/`, presets load from the folder next to it; that repo is public, so delete the copy after and commit nothing):
+
+```bash
+cd ~/Documents/GitHub/animated_LED
+uv run python - <<'PY'
+import pathlib, yaml
+cfg = yaml.safe_load(pathlib.Path("config/config.dev.yaml").read_text())
+cfg["audio_server"].update(autostart=False, osc_listen_port=9001)
+pathlib.Path("config/config.wzrd-check.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+PY
+uv run ledctl run --config config/config.wzrd-check.yaml
+rm config/config.wzrd-check.yaml
+```
+
+Start WZRD first and confirm its Audio lamp is still green once `ledctl` is up. At a venue the Pi's address is typed in two places on the Mac: the LED lamp, and the audio server's `osc.destinations`.
+
+**Rejected:** sampling after the masters (the receiver could not decouple them); a "top 5 colours" list (entries swap places when two weigh the same, the LEDs flicker); the existing `Downscaler` / `PreviewSampler` (3 × 3 taps alias at a 60× reduction, and the preview is 8-bit sRGB of the design leg); a fixed 8 × 8 tap grid (reads 7 % of a 1080p composite, thin moving lines make `level` shimmer); a per-pixel darkness threshold (a second discontinuity).
 
 ## 3. The 2026-07 pass — what was wrong and what changed
 

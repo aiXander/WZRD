@@ -1504,6 +1504,19 @@ impl GpuContext {
             .write_buffer(&self.final_buffer, 0, bytemuck::bytes_of(uniforms));
     }
 
+    /// The LED link's colour tap, first step (`led_out.rs`): `fs_led` over the
+    /// final pass's own bind group, into an `Rgba16Float` target.
+    pub fn create_led_pipeline(&self) -> wgpu::RenderPipeline {
+        output_pipeline(
+            &self.device,
+            "led tap",
+            final_pass_shader(),
+            &[Some(&self.final_bind_group_layout)],
+            "fs_led",
+            wgpu::TextureFormat::Rgba16Float,
+        )
+    }
+
     /// Encode the final pass (live composite × design composite lerped by the
     /// promote mix → masters → alignment warp) onto `target_view`. Pulled out
     /// of `PassPlan` so the §5.6 frame orchestration in `Core` owns pass
@@ -1645,7 +1658,7 @@ pub(crate) fn fullscreen_pipeline(
 
 /// [`fullscreen_pipeline`] for a WGSL output shader over one or more bind
 /// group layouts: `vs_main` + `fragment`, no blending.
-fn output_pipeline(
+pub(crate) fn output_pipeline(
     device: &wgpu::Device,
     label: &str,
     wgsl: String,

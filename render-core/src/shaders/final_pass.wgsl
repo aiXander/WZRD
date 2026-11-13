@@ -237,6 +237,45 @@ fn shade(uv: vec2<f32>, edge: f32) -> vec4<f32> {
     return vec4<f32>(over_overlay(rgb, uv), c.a);
 }
 
+// ---------- LED link ----------
+//
+// The colour tap's first step (`led_out.rs`): the picture after the promote
+// crossfade and before everything else in this file (masters, Wall
+// correction, edge fade, overlay, test patterns, warp, fit), box-averaged
+// into a 256 x 144 target. A second pass there averages that 8 x 8 into the
+// 32 x 18 grid. Two steps because a 32 x 18 target is one GPU tile: all the
+// reads of a 1080p composite then run on one core (measured: 3 ms, as much
+// as the composite itself). It reads `adjust.z` and nothing else of the
+// uniform: the masters travel to the LEDs in their own message.
+
+// The mean of `tex` over the cell of size `cell` (uv) centred on `uv`:
+// `n x n` bilinear taps spread evenly, close enough together (at most two
+// texels apart, up to 32 taps an axis) that every texel of the cell counts.
+fn led_cell_mean(tex: texture_2d<f32>, uv: vec2<f32>, cell: vec2<f32>) -> vec3<f32> {
+    let texels = vec2<f32>(textureDimensions(tex)) * cell;
+    let n = vec2<i32>(clamp(ceil(texels * 0.5), vec2<f32>(1.0), vec2<f32>(32.0)));
+    let lo = uv - cell * 0.5;
+    var sum = vec3<f32>(0.0);
+    for (var y = 0; y < n.y; y++) {
+        for (var x = 0; x < n.x; x++) {
+            let at = lo + (vec2<f32>(f32(x), f32(y)) + 0.5) / vec2<f32>(n) * cell;
+            sum += textureSampleLevel(tex, composite_sampler, at, 0.0).rgb;
+        }
+    }
+    return sum / f32(n.x * n.y);
+}
+
+@fragment
+fn fs_led(in: VsOut) -> @location(0) vec4<f32> {
+    // One fragment per cell of the tap's first target (`led_out.rs` `MID_W` x `MID_H`).
+    let cell = vec2<f32>(1.0 / 256.0, 1.0 / 144.0);
+    var c = led_cell_mean(composite_tex, in.uv, cell);
+    if (uniforms.adjust.z > 0.0) {
+        c = mix(c, led_cell_mean(design_tex, in.uv, cell), uniforms.adjust.z);
+    }
+    return vec4<f32>(c, 1.0);
+}
+
 // ---------- native preview ----------
 //
 // Group 1 is bound only by the preview pipeline. Core Animation can only

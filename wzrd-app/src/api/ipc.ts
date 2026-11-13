@@ -456,6 +456,12 @@ export type UiWebviewReport = {
 };
 export const perfUiReport = (webview: UiWebviewReport) =>
   invoke<{ ok: boolean }>('perf_ui_report', { webview });
+/** Stall recorder: one line into the app log (`ui-stall: webview …`). Shell only. */
+export const uiStallReport = (line: string, ms: number) => invoke<void>('ui_stall_report', { line, ms });
+/** False when the shell runs with `WZRD_STALLWATCH=0`. */
+export const uiStallEnabled = () => invoke<boolean>('ui_stall_enabled');
+/** The operator's own "that froze" note: one `ui-stall: MARK` line in the app log. */
+export const uiFreezeMark = (page: string) => invoke<void>('ui_freeze_mark', { page });
 /** §5.6 — which leg a control write targets (the deck toggle's position). */
 export type LegName = 'live' | 'design';
 

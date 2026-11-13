@@ -29,6 +29,7 @@ pub mod feeds;
 pub mod gpu;
 pub mod gpu_guard;
 pub mod gpu_timing;
+pub mod led_out;
 pub mod memory;
 pub mod prepare;
 pub mod osc;

@@ -7,6 +7,7 @@
 // `changes`, alignment's merge with an in-flight drag) run after the write.
 
 import { listEffects, packInfo, sceneGetState, type AlignmentDoc, type ChangeEntry, type DeckPayload, type TelemetryFrame } from '../api/ipc';
+import { crumb } from '../api/breadcrumbs';
 import { hydrateOverrides } from './actions';
 import { ingestAlignment } from './alignment';
 import { loadCatalog } from './effectLibrary';
@@ -24,6 +25,9 @@ type Batch = {
   alignment: AlignmentDoc | null;
   tookLanded: boolean;
 };
+
+/** A batch whose store write takes this long is a breadcrumb for the stall recorder. */
+const SLOW_BATCH_MS = 8;
 
 /** The deck's promote phase as of the last frame: a fall back to idle = a TAKE landed. */
 let lastPromote = 'idle';
@@ -64,10 +68,14 @@ const CHANNELS: Record<string, (b: Batch, payload: any) => void> = {
 };
 
 export function ingestTelemetry(frames: TelemetryFrame[]) {
+  const started = performance.now();
   const b: Batch = { patch: {}, logs: [], reloads: [], changes: [], alignment: null, tookLanded: false };
   for (const { channel, payload } of frames) CHANNELS[channel]?.(b, payload);
   appendHistories(b);
   if (Object.keys(b.patch).length) useStore.setState(b.patch);
+  // Stall recorder: a store write whose selectors ran long (the renders it queues come after).
+  const took = performance.now() - started;
+  if (took >= SLOW_BATCH_MS) crumb(`telemetry [${frames.map((f) => f.channel).join(',')}] ${Math.round(took)} ms`, started);
 
   // A take just landed: live now holds design's scene + controls.
   if (b.tookLanded) {

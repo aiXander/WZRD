@@ -97,6 +97,9 @@ point is one sitting.
 | B34 | level-up fixes FX2 (2026-11-10) | ≈ 5 min | the rebuilt app starts its hub without the removed `islands` install option; `mossBloom`'s new Surface dials show in the inspector and its `map_amount` ride holds 60 fps with no flash |
 | B35 | level-up fixes FX3 (2026-11-10) | ≈ 10 min | FLASH + BLACKOUT in every order end where the master started; the ✦ picker swaps only on its own row's layer; Delete refuses an effect used as a stage or master effect; a refused wall edit leaves TAKE unlit |
 | B36 | the crowd stays down (2026-11-12) | ≈ 10 min | a TAKE never raises a turned-down Crowd layer; the Crowd fader over the piece rows holds through piece changes |
+| B37 | UI freeze hunt: the desk, debug vs release (2026-11-13) | ≈ 15 min | the stall recorder's lines name every desk freeze of a played set and a real-pointer pass; release shows fewer and shorter stalls than debug |
+| B38 | UI freeze hunt: window switches, the 2 s beat, the stage at 60 Hz (2026-11-13) | ≈ 15 min | switching apps over the main window costs the wall no frame; the 2 s beat of dropped output frames goes away with the display watcher off (or doesn't); `WZRD_UI_HZ=60` costs the output nothing |
+| B39 | LED link (2026-11-13) | ≈ 15 min | the link setting survives an app restart and a project switch; the lamp follows the engine; `ledctl`'s simulator follows the wall; a TAKE made with OUTPUT off crossfades on the LEDs |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -768,6 +771,86 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Results:** _(filled by the runner)_
 
 **After the run:** disarm and stop the Conductor; delete this block and its row on a pass. A crowd that came back up in step 3 → the backlog, with the engine's `scene.getState` for both legs.
+
+### B37 — UI freeze hunt: the desk under a played set, debug vs release
+
+**Owner:** the stall recorder ([operator-ui.md](../reference/operator-ui.md) "Stall recorder"; open findings in [backlog.md](backlog.md) "UI freeze hunt 2026-11-13"). **Duration:** ≈ 15 min.
+
+**Why here:** Xander reports UI freezes while the wall holds 60 Hz. A scripted set on 2026-11-13 (window partly covered, Xander working) found no command holding the main thread and page frames at 60 fps (worst 72 ms) while the window was visible. Not reached: a visible window for the whole set, a real pointer (hover, drags, scroll: the dev port's `webview_eval` skips the input path), and a release build, which has no dev port.
+
+**Preconditions:** a scratch copy of the gig show (`rsync -a --exclude renders_pika --exclude renders_textureflow --exclude crowd --exclude generated projects/fey/ projects/_stallprobe/`; its decks point at the originals by absolute path), the gig topology of the afk-session skill's `measurement.md` (virtual display, `WZRD_OUTPUT=display:1`, main window full-size and in front, other apps hidden).
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+    # 1. debug, scripted set (≈ 5 min)
+    cd wzrd-app && WZRD_SCENE=../projects/_stallprobe/scene.json WZRD_OUTPUT=display:1 WZRD_AUDIO=0 WZRD_STALL_SAMPLE=1 pnpm tauri dev &
+    uv run scripts/frame_watch.py --seconds 320 --out test_results/afk_b37/debug.jsonl --marks test_results/afk_b37/gig/marks &
+    uv run scripts/gig_sim.py --out test_results/afk_b37/gig --scale 0.35 --app-log ~/WZRD/logs/wzrd-$(date +%F).log
+    grep ui-stall ~/WZRD/logs/wzrd-$(date +%F).log > test_results/afk_b37/debug_stalls.txt
+
+2. Debug, real pointer (≈ 3 min, `scripts/cgmouse.swift` + the afk-session `appenv.sh` helpers): drag the Brightness master up and down for 20 s; drag a dial in the FX stack for 20 s; click 30 deck tiles (top half = fire, bottom strip = cue) one per second; move the pointer across the deck rows for 20 s (real `mouseMoved` events); scroll the deck. Append the new `ui-stall` lines to `debug_pointer_stalls.txt`, with `frame_watch` running (`debug_pointer.jsonl`).
+3. Quit, then release: `WZRD_SCENE=… WZRD_OUTPUT=display:1 WZRD_AUDIO=0 scripts/wzrd build`, repeat step 2 (`release_pointer_stalls.txt`, `release_pointer.jsonl`). First check the built app itself: no DEV BUILD chip in the top bar, and a real click on **⚑ Lag** adds one `ui-stall: MARK` line (`uv run scripts/ui_stalls.py --all` lists it with its context).
+4. What the recorder itself costs: quit, relaunch release with `WZRD_STALLWATCH=0` added, repeat step 2 with `frame_watch` only (`release_norecorder.jsonl`). Compare `wv_*` p95 / max against step 3.
+
+**Pass criteria:** not a gate, a measurement. Report per run: the count and longest of each `ui-stall` kind (`command … held`, `main thread blocked`, `webview page thread blocked`, `webview frames stopped`), the `wv_*` p95 / max from `frame_watch --summary`, and for the three worst lines what was pressed or called before. A line that names a command or an action is a finding: write it into the backlog section above. Release vs debug: the ratio of `wv_*` max and of stall counts in step 2 vs 3. Recorder on vs off (step 3 vs 4): expected no difference beyond run-to-run spread; a clear one is a finding against `stallwatch.rs` / `breadcrumbs.ts`.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** delete `projects/_stallprobe`; findings → `docs/TODO/backlog.md` "UI freeze hunt"; tell Xander the release-vs-debug ratio; delete this block and its row.
+
+### B38 — UI freeze hunt: window switches, the 2 s beat, the stage picture at 60 Hz
+
+**Owner:** [backlog.md](backlog.md) "UI freeze hunt 2026-11-13" (three open items it confirms or clears). **Duration:** ≈ 15 min.
+
+**Why here:** each needs the output presenting on a second display. (a) The 2026-11-12 log has frames of up to 1.1 s with `preview.present` as the worst stage, and the 2026-11-13 run a 530 ms main-thread stall, both when the main window's visibility changed. (b) 24 of 26 dropped output frames in the 2026-11-12 show fall on one phase of a 2 s clock; the suspect is the display watcher's CoreGraphics poll. (c) The stage picture in the UI is capped at 30 Hz on purpose (`engine.rs::UI_REFRESH_HZ`), which reads as a stuttering UI beside a 60 Hz wall.
+
+**Preconditions:** as B37 (scratch show, virtual display, release build from `pnpm gig`), a show with 3–4 clip layers playing.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`; every run with `uv run scripts/frame_watch.py --seconds <n> --out test_results/afk_b38/<name>.jsonl`):
+
+1. Window switches (≈ 3 min, `WZRD_STALL_SAMPLE=1`): 20 times, 3 s apart, bring Finder in front of the main window (`osascript -e 'tell application "Finder" to activate'`) and WZRD back; then minimise and restore the main window 5 times; then switch Space and back 5 times (`osascript` key code 123/124 with control down). Count `perf spike` lines whose worst stage is `preview.present`, `ui-stall: main thread blocked` lines, and the output's dropped frames in `frame_watch`.
+2. The 2 s beat (≈ 8 min): 4 min untouched with the default build, then relaunch with `WZRD_DISPLAY_WATCH=0` for 4 min. For each, list the `perf spike` lines whose worst stage is `acquire` and the spread of `(time − frame ms) mod 2 s`.
+3. The stage at 60 Hz (≈ 3 min): relaunch with `WZRD_UI_HZ=60`, 90 s on the WALL view; compare the output's drops and `pv_hz` with step 2's default run.
+
+**Pass criteria:** 1: no `preview.present` spike over 50 ms and no dropped output frame at a switch (a spike → the backlog item is confirmed, with the stack from `~/WZRD/logs/stall-*.txt` if one was written). 2: the watcher is the cause if the default run's spikes cluster within 100 ms of one phase and the `WZRD_DISPLAY_WATCH=0` run's don't (or it has under a third as many). 3: `WZRD_UI_HZ=60` passes if output drops stay within 1.5× the default run's.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** update the three backlog items with the verdicts (confirmed → say so and keep; cleared → delete); tell Xander which of the three are real; delete this block and its row.
+
+### B39 — LED link: the lamp, persistence, `ledctl` following the wall, a TAKE with OUTPUT off
+
+**Owner:** [led-sync.md](led-sync.md) (WZRD sends the wall's colours, light level and masters over OSC to the LED rig; reference: `render-engine.md` §2.15). **Duration:** ≈ 15 min.
+
+**Why here:** `scripts/led_link_check.py` proves the datagrams on a windowless engine, which drives `Core::redraw`. What it cannot reach: the shell's persistence (`settings.json` → `led_out`), the lamp, and the app's path while the OUTPUT switch is off (`render_offscreen_frame`, where the crossfade mix used to be stale).
+
+**Preconditions:** release build (`scripts/wzrd build`), a show with two differently coloured looks (one on the wall, one cued), `~/Documents/GitHub/animated_LED` with its WZRD input built. Never run `ledctl` with `config/config.dev.yaml` as it stands while WZRD is up: its `audio_server` block binds UDP 9000, the engine's audio port. Use the scratch config below. A plain UDP listener stands in for `ledctl` in steps 1–3: `uv run scripts/led_link_check.py` is not it (it boots its own engine); use `nc -ul 9100 | xxd | head` or a 10-line Python socket loop that counts `/wzrd/colors` per second.
+
+**Commands** (repo root, wrapped in `caffeinate -dims`):
+
+1. Fresh setting: note `led_out` in `~/Library/Application Support/build.gigabrain.wzrd/settings.json` (absent on a first run). Launch with `WZRD_AUDIO=0`; the LED lamp is grey. Screenshot the TopBar.
+2. Open the lamp, type `127.0.0.1`, Set, tick the switch. Within 2 s the dot is green and the status line reads `127.0.0.1:9100 · ~30 packets/s` (OUTPUT off). Screenshot the popover. Type `127.0.0.1:x`, Set: the popover shows the refusal and the target is unchanged. Set OUTPUT to `window`: the rate goes to about 60. Listener: both addresses arrive.
+3. Persistence: quit and relaunch: the lamp is green without a click and `settings.json` holds `led_out: {enabled: true, target: "127.0.0.1"}`. Switch to another project (ProjectMenu): still green, packets still arrive. Engine restart from the TopBar: same.
+4. `ledctl` follows the wall:
+
+        cd ~/Documents/GitHub/animated_LED
+        uv run python - <<'PY'
+        import pathlib, yaml
+        cfg = yaml.safe_load(pathlib.Path("config/config.dev.yaml").read_text())
+        cfg["audio_server"].update(autostart=False, osc_listen_port=9001)
+        pathlib.Path("config/config.wzrd-check.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+        PY
+        uv run ledctl run --config config/config.wzrd-check.yaml
+
+   Open its simulator at `http://127.0.0.1:8000` (regular Chrome). With OUTPUT `window`: the simulator's colours are the wall's; BLACKOUT darkens it; FLASH brightens it; an alignment test pattern (Align room) does not change it.
+5. The stale-mix check: set OUTPUT **off**, set the crossfade master to 2 s, TAKE the cued look. The simulator's colours crossfade over the 2 s; a jump at the end of the fade is a fail.
+6. Switch the link off in the lamp: grey, the listener goes quiet. Then `rm ~/Documents/GitHub/animated_LED/config/config.wzrd-check.yaml` (that repo is public; commit nothing).
+
+**Pass criteria:** every statement in steps 1–6 holds. A fail in 3 is `src-tauri/src/led.rs` (`apply_saved` / `set`); in 5 it is `Core::sync_final_uniforms` not running on the offscreen path; a lamp that disagrees with the listener is `LedLink::cell` or `LedLamp.tsx`.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** results into [led-sync.md](led-sync.md) (its open gates: rehearsal with the rig, the venue network); restore the `led_out` setting noted in step 1; delete this block and its row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

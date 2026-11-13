@@ -1,0 +1,133 @@
+{
+  "audio": "kick (built in: a low onset widens the scan line and tears more rows)",
+  "brief": "LiDAR forest: a pink scan line leaves a green point cloud of trees",
+  "description": "Generator: each region is scanned like a LiDAR sweep through a forest. A faint pink scan line crosses the region left to right; where it passes, a jittered dot grid lights up as a point cloud of trees (trunks, a canopy at the top, ferns at the foot), hot pink at the moment of the hit, then neon green, fading as the scan moves on. Regions start their sweep one after another. Glitch makes the scanner stutter backwards and tears rows of dots sideways with the colours swapped. Dials: dots (grid density), trees (trunks across a region), speed (sweeps per bar), persist (how long the points stay), glitch, rate (re-chops per beat), kick (widens the scan line, tears more). Forest, lidar, scan, point cloud, dots, trees, sweep, radar, glitch, neon, pink, green.",
+  "inputs": [
+    {
+      "default": 85,
+      "max": 200,
+      "min": 30,
+      "name": "dots",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "section": "Scan"
+      }
+    },
+    {
+      "default": 6,
+      "max": 16,
+      "min": 2,
+      "name": "trees",
+      "step": 0.1,
+      "type": "float"
+    },
+    {
+      "default": 0.5,
+      "integrate": {
+        "clock": "bars",
+        "wrap": 1
+      },
+      "max": 2,
+      "min": 0,
+      "name": "speed",
+      "step": 0.01,
+      "type": "float",
+      "unit": "per bar"
+    },
+    {
+      "default": 0.25,
+      "max": 1,
+      "min": 0.05,
+      "name": "persist",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.35,
+      "max": 1,
+      "min": 0,
+      "name": "glitch",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Glitch"
+      }
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0.25,
+      "name": "rate",
+      "step": 0.25,
+      "type": "float",
+      "unit": "per beat"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "kick",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Audio"
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#3dff6e",
+      "name": "points",
+      "type": "color",
+      "ui": {
+        "section": "Colour"
+      }
+    },
+    {
+      "default": "#ff2e9a",
+      "name": "scanner",
+      "type": "color"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ]
+}

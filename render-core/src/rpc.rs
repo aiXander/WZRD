@@ -338,6 +338,8 @@ pub struct RpcContext {
     /// `probe.setThresholds`, read by the render thread at probe verdicts,
     /// persisted in the session sidecar.
     pub probe_thresholds: Arc<crate::probe::ProbeThresholds>,
+    /// The LED link (`led_out.rs`): `led.get` / `led.set` touch only this.
+    pub led: Arc<crate::led_out::LedLink>,
     /// §5.14 alignment layer. Written inline (a drag must not queue behind
     /// the render thread) and engine-wide: never per leg, never touched by
     /// `scene.load`, promote/pull or any authoring verb.
@@ -645,6 +647,22 @@ pub fn dispatch(
             .map_err(|e| RpcError::message(format!("{e:#}")))?;
             session::touch(&ctx.session_dirty);
             Ok(serde_json::to_value(ctx.probe_thresholds.snapshot()).expect("thresholds"))
+        }
+
+        // The LED link — inline: both touch only the shared link state. The
+        // setting is the host's to persist (the app keeps it in settings.json
+        // and re-applies it to every new engine); headless it lasts the run.
+        "led.get" => Ok(serde_json::to_value(ctx.led.get()).expect("led setting")),
+
+        "led.set" => {
+            #[derive(Deserialize)]
+            struct Params {
+                enabled: Option<bool>,
+                target: Option<String>,
+            }
+            let p: Params = params(raw)?;
+            let setting = ctx.led.set(p.enabled, p.target.as_deref()).map_err(RpcError::message)?;
+            Ok(serde_json::to_value(setting).expect("led setting"))
         }
 
         // §5.6 two-deck verbs — queued: they mutate render-thread state and

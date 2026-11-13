@@ -138,6 +138,14 @@ crashed engine restarts by itself first (`recovery.rs`, an `engine:crash`
 toast; the banner stays only after a crash loop — render-engine.md §2.14), and
 a GPU error the engine survived toasts from `hot_reload {target:"gpu"}`.
 
+## The LED lamp
+
+`LedLamp.tsx`, beside the Audio cell in the TopBar's health strip, is the desk end of the engine's LED link (`render-engine.md` §2.15: the wall's colours, light level and masters sent over OSC to the LED rig). Its popover holds the on/off switch, the `host:port` field (port 9100 when left out; Enter or Set commits, a target that doesn't parse is refused with the reason shown) and the status line. The setting goes through `state/ledOut.ts` → shell commands `led_get` / `led_set` (`src-tauri/src/led.rs`), which hand it to the running engine and persist it per machine in `settings.json`, `enabled` included: unlike the OUTPUT switch, the link stays on across restarts and project switches.
+
+- **The dot is the engine's `led` connectivity cell, not the setting:** grey off, green packets leaving, amber host not resolved or send errors, red the colour tap failed (switch off and on). The cell is a 1 Hz heartbeat, so for up to a second after switching on the lamp shows amber.
+- **Green never means "received".** UDP has no reply; whether the rig gets the packets shows on the LED controller's own page.
+- **The link keeps the live leg rendering while OUTPUT is off** (30 packets a second then, 60 with the output on).
+
 ## The Audio lamp and the audio server
 
 The dot is the engine's OSC freshness, not the server's process state: a running server whose destination isn't the engine's :9000 stays red. The shell starts the server at every boot without its page (`WZRD_AUDIO=0` opts out; a missing checkout or failed start is silent until a click). A click attaches to or starts the server, then opens its page in a new tab of the default browser; a click during the boot start waits for it rather than spawning twice. The server's own `--open` isn't used because the FFT has to go off first. **The app never shows audio levels or onsets:** the lamp says connected or not, and tuning happens on the server's page.
@@ -153,7 +161,7 @@ The dot is the engine's OSC freshness, not the server's process state: a running
 A reader (`image: { feed }`, [render-engine.md](render-engine.md) §2.11) is an ordinary layer with its own deck row: its header carries a FEED tag (`LayerRowHeader.tsx`), its panel reads "Reads ✦ Feed crowd", and its fader, mute, solo, effect and dials work as on any layer. **`image.feed` must stand alone,** any other key is a load error, so nothing may spread into it: `ImageRow` is read-only, an effect switch carries the object whole, and `clips.ts` replaces `image` rather than merging.
 
 - **A deck click on a reader's row replaces its feed with the clip** (the row's layer takes it, as any clip). The Console's readers are on `all`, so they get their own row; clips aren't filed there (no render is made for `all`).
-- **A generator or `surfaceWarp` card drops its `image`** as on any layer, and TAKE then takes the feed off the wall. Accepted: picking one is a visible act and `reading` goes false.
+- **A generator picked on the row drops its `image`** as on any layer (`clips.ts::playGeneratorInto`: the Source card's Replace…, the picker's Generators tab, ✦), and TAKE then takes the feed off the wall. Accepted: picking one is a visible act and `reading` goes false. An effect added to the chain never does, `surfaceWarp` included: the chain write puts the feed on the first effect (`fxChain.ts::rewrite`).
 
 **The section under the deck's rows** (`components/FeedPieces.tsx`) shows the piece playing on each feed, one mixer row per layer; a click unfolds its dials, stages included, and colours and clips aren't dials. It reads the sticky `feeds` channel (`store.feeds`, hydrated with `last_payload`), not a scene, so it is the same in both rooms, follows a piece change on its own, and isn't there when nothing plays. **Writes go through `actions.ts::pinFeedLayer`:** throttled like a pin, on no leg and never through `sceneCommit`, because these layers are in neither leg. They end with the piece, so the header carries the **Crowd** fader (`CrowdFader`): the wall fader of every reader of that feed, the one that stays through piece changes (operators reached for the piece rows to turn the crowd down and saw it come back with the next piece). The section is keyed by piece id so a change ends a drag, and a trailing write for a piece that has left is dropped, or a layer id shared with the next piece would catch it. A modulated dial shows its rest value with a ∿ (the channel doesn't stream); dragging pins it for the turn, double-click releases.
 
@@ -1022,6 +1030,33 @@ warns when a lock-in would ignore tweaks not run yet.
   `perf.ui_report` and read back as `perf.snapshot`'s `ui.webview`
   ([render-engine.md](render-engine.md) §2.9 "Frame-watch"). Paused while
   the document is hidden. Not an operator action, so not in `actions.ts`.
+- **Stall recorder: a UI freeze names its cause in the app log** (`ui-stall:` lines, every build;
+  read them with `uv run scripts/ui_stalls.py`, also `wzrd stalls`: per launch, operator marks
+  first, each with the 20 s of log before it). The page's meter lives in WebKit's content
+  process, so it cannot see the app's **main thread**, which carries every click and drag to the
+  page and every plain command; when that blocks, the operator's hands freeze and the page's
+  frames stop while its own thread is free and the engine holds 60 Hz. Four sources, one prefix:
+  `stallwatch.rs::timed` wraps the invoke handler (`command X held the main thread N ms`, from
+  8 ms); its watchdog pings the main dispatch queue every 100 ms (`main thread blocked N ms: no
+  command running…` = AppKit, WebKit or Tauri work; `WZRD_STALL_SAMPLE=1` also writes that
+  stall's stacks to `~/WZRD/logs/stall-*.txt`, off by default because `sample` pauses the render
+  thread); the frame monitor sends `webview page thread blocked N ms` or `webview frames stopped
+  N ms with the page thread free`, each with what was pressed or called in the 400 ms before
+  (`api/breadcrumbs.ts`: presses, keys, drops, shell calls ≥ 30 ms or still out, telemetry
+  batches ≥ 8 ms); and the top bar's **⚑ Lag** button (`TopBar.tsx::LagButton` →
+  `frameMonitor.ts::markFreeze` → `ui_freeze_mark`) writes `ui-stall: MARK …`, the operator's own
+  "that froze": the last 15 s of page frames, presses and calls, plus the main thread's slowest
+  ping answer and slowest command. It is named Lag because Z's FREEZE is a look.
+  **The recorder must not cause what it records:** no line is written on the main thread
+  (`note` hands it to the `ui-stall-log` thread, which writes at most 4 a second and then one
+  line counting the rest with the longest of them; marks are exempt), a plain command pays
+  about 90 ns of bookkeeping, a tracked page call about 130 ns. `WZRD_STALLWATCH=0` turns both
+  halves off (the page asks `ui_stall_enabled` once), for an A/B. **Traps:** a new high-rate
+  call or long-poll through `transport.call` shows up in every line; long-polls (`wait=` in a
+  hub path) are skipped in `trackCall`. The app keeps ten days of logs, so a mark worth chasing
+  is copied into `docs/TODO/backlog.md` "UI freeze hunt" before it ages out. The **DEV BUILD**
+  chip (`TopBar.tsx::DevBuildChip`) shows when the shell is a debug build or the page comes
+  from Vite's dev server (`tauri dev --release` is a release engine under a dev-mode React).
 - **Telemetry is demand-driven and batched** (`api/telemetryDemand.ts`,
   shell `engine.rs::ChannelDemand` + `telemetry_loop`). Sticky channels
   (`deck`, `masters`, `fps`, `hot_reload`, `changes`, `alignment`, …) and
@@ -1138,14 +1173,18 @@ and nothing reaches the engine until a commit. The engine's `preview.snapshot` R
 what the native slot shows; `screencapture -l <windowid>` grabs the real
 window (underlay included) even when it is covered.
 
-## Show build: `pnpm gig`
+## Show build: `wzrd build` / `pnpm gig`
 
 **Shows run a release build**, never `pnpm tauri dev` (the gig of 2026-11-07 ran
 dev: debug assertions everywhere, render-core at opt 1, React's dev build under
 StrictMode rendering twice, and a relaunch or reload on any agent's edit).
 `cd wzrd-app && pnpm gig [--scene …]` runs `tauri build --no-bundle` (opt 3,
 `dist/` embedded) and execs `src-tauri/target/release/wzrd-app` with the args;
-env vars (`WZRD_OUTPUT`, `WZRD_UI_HZ`…) work as in dev. Build from a tree with no
+env vars (`WZRD_OUTPUT`, `WZRD_UI_HZ`…) work as in dev. `scripts/wzrd build` (also `show`)
+(Xander's `wzrd` shell function calls `scripts/wzrd`) is the same app without
+the wait: it rebuilds only when a file the binary is made of is newer than the
+binary (the list is in the script: a new embedded input goes there too, or the
+built app silently runs old code), `--rebuild` forces it. Build from a tree with no
 in-flight TS error (`tsc -b` runs first). What differs from dev: no devport
 (:9124, so no browser bridge / `gig_sim.py`); the hub repo, projects root and
 shipped effects still resolve through `CARGO_MANIFEST_DIR` (this checkout), and

@@ -24,12 +24,14 @@ mod files;
 mod fork;
 mod hub;
 mod layout;
+mod led;
 mod library;
 mod output;
 mod projects;
 mod recovery;
 mod relink;
 mod rpc;
+mod stallwatch;
 #[cfg(target_os = "macos")]
 mod underlay;
 
@@ -355,6 +357,7 @@ pub fn run() {
             // Output starts off; scripted launches may turn it on.
             output::apply_env(app.handle());
             output::spawn_watcher(app.handle().clone());
+            stallwatch::spawn_watchdog(app.handle().clone());
 
             let audio_server = audio::AudioServer::new(app.handle());
             if audio_autostart() {
@@ -379,7 +382,7 @@ pub fn run() {
             devport::spawn(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(stallwatch::timed(tauri::generate_handler![
             rpc::engine_status,
             rpc::pack_info,
             rpc::identity_set,
@@ -404,6 +407,9 @@ pub fn run() {
             rpc::alignment_set_test_pattern,
             rpc::wgsl_validate,
             rpc::perf_ui_report,
+            stallwatch::ui_stall_report,
+            stallwatch::ui_stall_enabled,
+            stallwatch::ui_freeze_mark,
             rpc::effect_upsert,
             rpc::effect_remove,
             rpc::effect_thumbnail,
@@ -441,6 +447,8 @@ pub fn run() {
             output::output_identify,
             layout::ui_layout_read,
             layout::ui_layout_write,
+            led::led_get,
+            led::led_set,
             audio::audio_server_status,
             audio::audio_server_start,
             audio::audio_server_link,
@@ -459,7 +467,7 @@ pub fn run() {
             decks::decks_write,
             decks::deck_place,
             decks::deck_slots,
-        ])
+        ]))
         .on_window_event(|window, event| {
             // The engine window has its own handler (engine.rs); closing the
             // operator (webview) window quits the app — teardown is

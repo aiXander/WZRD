@@ -565,11 +565,13 @@ pub struct Connectivity {
     pub osc: ConnectivityCell,
     pub file_watcher: ConnectivityCell,
     pub ws: ConnectivityCell,
+    /// The LED link (`led_out.rs`): `off` | `ok` | `warn` | `down`.
+    pub led: ConnectivityCell,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ConnectivityCell {
-    pub status: String, // "ok" | "warn" | "down"
+    pub status: String, // "ok" | "warn" | "down" (the `led` cell also "off")
     pub detail: Option<String>,
 }
 

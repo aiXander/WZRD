@@ -118,6 +118,6 @@ The full original text: `git show 297e3d1:docs/TODO/crowd-live-gigs.md`.
 | Hub down | Dispatcher waits for `/api/hello`. A running hub keeps old code until restarted from its lamp. |
 | Claude down or Max limit hit | Ideas wait and keep their place; the wall replays. Resume on the red line tries again now. |
 | Hub's daily cap hit | Renders refused mid-show: raise it before a gig (default $20, global). |
-| TAKE of a look with no reader, or a generator or `surfaceWarp` picked on the reader | The feed stops being read and the turn clock waits. Console shows it; "Add Crowd layer to draft" puts it back. |
+| TAKE of a look with no reader, or a clip or generator played on the reader's row | The feed stops being read and the turn clock waits. Console shows it; "Add Crowd layer to draft" puts it back. |
 | Operator opens another show | Under a named `show:`, no Maker starts (the Console shows why) until that show returns. Under `follow`, any open show is right; only "no show open" blocks. |
 | Bad piece | Skip or KILL, one click. Switch it Off in the library so it never replays. |

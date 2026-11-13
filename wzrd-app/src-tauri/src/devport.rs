@@ -305,6 +305,8 @@ fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String> {
             a.get("hideCursor").and_then(Value::as_bool),
             a.get("keepAwake").and_then(Value::as_bool),
         ))),
+        "led_get" => ok(Ok(crate::led::saved(app))),
+        "led_set" => ok(crate::led::set(app, &st(), a.get("enabled").and_then(Value::as_bool), opt("target"))),
         "ui_layout_read" => layout::ui_layout_read(s("scenePath")?),
         "ui_layout_write" => ok(layout::ui_layout_write(
             s("scenePath")?,

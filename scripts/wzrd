@@ -1,0 +1,85 @@
+#!/bin/bash
+# The `wzrd` command: start the app, built or in development, and read the desk's
+# stall report. The shell function in ~/.zshrc calls this file.
+#
+#   wzrd show [--rebuild]    the built app (release shell, production React): what
+#   wzrd build [--rebuild]   a show or a rehearsal runs. Two names, one command.
+#                            Rebuilds first only when the sources changed since
+#                            the last build.
+#   wzrd [args]              development (hot reload, slower desk): `pnpm tauri dev`
+#   wzrd dev [args]          the same, named
+#   wzrd stalls [--all|--seen]   what froze the desk lately (scripts/ui_stalls.py)
+#
+# Environment passes through (WZRD_AUDIO=0, WZRD_OUTPUT=display:1, WZRD_SCENE=…).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+APP="$ROOT/wzrd-app"
+BIN="$APP/src-tauri/target/release/wzrd-app"
+# rustup's cargo ahead of Homebrew's (which rebuilds the whole target folder).
+export PATH="$HOME/.cargo/bin:$PATH"
+
+# The first source file newer than the built app, if any. Everything the binary
+# is made of: the React app, the shell, the engine it links, and the one file
+# the engine embeds from outside its crate.
+changed_since_build() {
+  find \
+    "$APP/src" "$APP/public" "$APP/index.html" "$APP/package.json" "$APP/pnpm-lock.yaml" \
+    "$APP"/vite.config.* "$APP"/tailwind.config.* "$APP"/postcss.config.* "$APP"/tsconfig*.json \
+    "$APP/src-tauri/src" "$APP/src-tauri/Cargo.toml" "$APP/src-tauri/Cargo.lock" \
+    "$APP/src-tauri/build.rs" "$APP/src-tauri/tauri.conf.json" \
+    "$APP/src-tauri/capabilities" "$APP/src-tauri/icons" \
+    "$ROOT/render-core/src" "$ROOT/render-core/Cargo.toml" "$ROOT/render-core/Cargo.lock" \
+    "$ROOT/render-core/build.rs" "$ROOT/library/conditioning_maps.json" "$ROOT/rust-toolchain.toml" \
+    -type f -newer "$BIN" -print -quit 2>/dev/null || true
+}
+
+run_built() {
+  local rebuild=0
+  if [[ "${1:-}" == "--rebuild" ]]; then
+    rebuild=1
+    shift
+  fi
+  cd "$APP"
+  if [[ ! -x "$BIN" ]]; then
+    echo "wzrd: no built app yet, building it (the first build takes a few minutes)…"
+    rebuild=1
+  elif [[ $rebuild == 0 ]]; then
+    local newer
+    newer="$(changed_since_build)"
+    if [[ -n "$newer" ]]; then
+      echo "wzrd: the code changed since the last build (${newer#"$ROOT"/}), rebuilding…"
+      rebuild=1
+    fi
+  fi
+  if [[ $rebuild == 1 ]]; then
+    pnpm tauri build --no-bundle
+    # A build that changed nothing leaves the old file date: without this the
+    # next start would rebuild again.
+    touch "$BIN"
+  else
+    echo "wzrd: built app is current ($(date -r "$BIN" '+%b %d %H:%M'))"
+  fi
+  exec "$BIN" "$@"
+}
+
+case "${1:-}" in
+  build | show)
+    shift
+    run_built "$@"
+    ;;
+  dev)
+    shift
+    cd "$APP" && exec pnpm tauri dev "$@"
+    ;;
+  stalls)
+    shift
+    cd "$ROOT" && exec uv run scripts/ui_stalls.py "$@"
+    ;;
+  help | -h | --help)
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    cd "$APP" && exec pnpm tauri dev "$@"
+    ;;
+esac

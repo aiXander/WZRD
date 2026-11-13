@@ -7,6 +7,12 @@
 > **Built (2026-11-03):** the whole loop in code: phone page, Conductor, real Makers, Gate, Console, feeds, `--still`, overlay,
 > per-layer controls. How it works: [crowd.md](../reference/crowd.md); engine: [render-engine.md](../reference/render-engine.md) §2.11–§2.13.
 > Local `main` is ahead of GitHub; nothing since the engine commit `297e3d1` has been pushed.
+>
+> **Direction agreed with Xander (2026-11-13), not built:** [crowd-row-piece-tiles.md](crowd-row-piece-tiles.md)
+> moves playing the pieces from the Console onto the desk (pieces as deck tiles on the crowd row, the row's
+> auto-play runs the turns, the Conductor delivers pieces and may adjust their settings, a turned-down crowd layer
+> lets nothing through, a piece can be cued on PREVIEW before it goes live). Until it ships, the wall behaviour described here is what runs; it absorbs "Beyond v1"
+> items 6, 9 and 12.
 
 ## Next steps (pick up here)
 
@@ -110,9 +116,11 @@ existing perf baselines pass without an update. Feed costs get their own new sce
 - **Accepted, no filter:** a piece's HAP clips land in the media library with every other render of this show, since
   Makers render against the open show (the INCOMING strip and its `library_incoming` command are gone; renders show in
   Studio). Any filter would be WZRD code that knows about Crowd.
-- **Picking the wrong effect unbinds a reader.** `switchLayerEffect` keeps `image` across clip effects, but an effect with no
-  clip input (a generator) or one with a surface default (`surfaceWarp`) drops it, and TAKE then takes the feed off the
-  wall. `reading` goes false and the Console says so; "Add reader to draft" puts it back.
+- **A clip or generator played on the reader's row unbinds it** (`clips.ts::playClipInto` / `playGeneratorInto`: a deck
+  click there, the Source card's Replace…, the picker's Generators tab, ✦), and TAKE then takes the feed off the wall.
+  `reading` goes false and the Console says so; "Add reader to draft" puts it back. An effect added to the chain is
+  safe, `surfaceWarp` included: the chain write keeps the feed on the first effect. Closed by D10 of
+  [crowd-row-piece-tiles.md](crowd-row-piece-tiles.md).
 - **Crowd renders share the render queues** with the operator's Studio renders. Reorder exists.
 - **A piece's clip starts as its turn's fade starts**, so a story should open dark or quiet, or the fade eats its
   first second.

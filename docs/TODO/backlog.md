@@ -204,6 +204,47 @@ topology — output fullscreen on a second display, see the afk-session skill's
 - **`render-engine.md` is ~34k words** (budget ~1.5k/doc): needs a
   split/prune pass into map + context.
 
+## UI freeze hunt 2026-11-13: found, not fixed
+
+Context: Xander reports UI freezes and dropped UI frames while the wall holds 60 Hz. The stall
+recorder ([operator-ui.md](../reference/operator-ui.md) "Stall recorder") now names each one in the
+app log; the on-screen measurements are AFK block B37. New findings arrive through
+`uv run scripts/ui_stalls.py` (CLAUDE.md §3: once a day at session start); Xander's own marks
+(the top bar's ⚑ Lag button) come first and are copied here with their log context, because the
+app keeps only ten days of logs. Open:
+
+- **Dropped output frames on a 2 s beat.** In the 2026-11-12 session (show `pannenhuis`, output
+  live from 21:15) 24 of 26 logged `acquire` spikes (one dropped frame each, about one a minute)
+  fall within 70 ms of the same phase of a 2-second clock. The only 2 s loop in the shell is the
+  display watcher (`output.rs::spawn_watcher` → `mac::display_key`, three CoreGraphics reads that
+  round-trip to WindowServer: p50 0.2 ms, p95 6 ms, max 62 ms measured alone on a busy machine).
+  Not proven: B38 step 2 is the A/B (`WZRD_DISPLAY_WATCH=0`). If confirmed, replace the poll with
+  `CGDisplayRegisterReconfigurationCallback` / `NSApplicationDidChangeScreenParametersNotification`.
+- **The render thread blocks up to 1 s in `preview.present` when the main window's visibility
+  changes.** 2026-11-12 log: frames of 944, 1070, 403, 864 ms (21:12–21:14), 1095 and 471 ms
+  (10:56), 363 ms (20:59), each with `preview.present` as the worst stage and nothing else running.
+  The occlusion probe is polled once per frame, so the frame in which the window is covered,
+  minimised or moved to another Space still acquires the preview drawable. All but one fell while
+  the output was off; with it on, that is a frozen wall. B38 step 1 reproduces it (switch apps
+  over the main window). Fix direction: give the preview acquire a short timeout, or present it
+  from its own thread.
+- **The app's main thread stalled 530 ms with no command running** at the moment the main window
+  got covered (2026-11-13 scripted run; the recorder's `no command running` line). Same trigger
+  as the item above; `sample` started too late to name the frame. B38 step 1 with
+  `WZRD_STALL_SAMPLE=1` on a longer stall would.
+- **A master effect added on a debug build cost the wall a 174 ms frame** (`tick.live` 140 ms,
+  `scene.load`, 18 → 19 layer passes; one sample). Check on a release build before treating it
+  as an engine problem (B37).
+- **Show setup's alignment previews never load** (`asset protocol not configured to allow the
+  path: ~/WZRD/media/.wzrd/align_previews/…`, 27 times on 2026-11-12): the scope allows the media
+  root recursively, but Tauri's glob does not descend into a dot folder. Allow
+  `<media>/.wzrd/align_previews` by name in `library.rs::allow_scope` and check the thumbnails in
+  the wizard.
+- **`decks.ts::fillLanded` can loop every 2 s** when a deck clip exists but cannot be read (no
+  fingerprint comes back): each pass rewrites `decks.json` and bumps `indexed`, which refetches
+  every tile's thumbnail. Not seen in a real show (no slot lacks a fingerprint in `fey` or
+  `pannenhuis`).
+
 ## Open bug: a layer goes dark and won't take fires until the app restarts
 
 Seen once (show `fey`, LIVE room, two-leg deck). Not reproduced, cause unknown; fixed by

@@ -187,6 +187,8 @@ export type LogLine = {
 export type Connectivity = {
   file_watcher: { status: string; detail: string | null };
   ws: { status: string; detail: string | null };
+  /** The LED link (`state/ledOut.ts`): status `off` | `ok` | `warn` | `down`. */
+  led?: { status: string; detail: string | null };
 };
 
 export interface Store {

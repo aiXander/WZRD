@@ -121,6 +121,8 @@ const SHELL_COMMANDS = new Set([
   'output_set',
   'output_options',
   'output_identify',
+  'led_get',
+  'led_set',
 ]);
 
 let ws: WebSocket | null = null;

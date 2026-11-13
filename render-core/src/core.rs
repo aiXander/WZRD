@@ -125,6 +125,10 @@ pub struct Core {
     /// apply whose probe is in flight (at most one — a newer apply
     /// supersedes it).
     probe_thresholds: Arc<ProbeThresholds>,
+    /// The LED link (`led_out.rs`): its state, shared inline with the RPC
+    /// surface, and its GPU tap, built on the first frame the link is on.
+    led: Arc<crate::led_out::LedLink>,
+    led_tap: Option<crate::led_out::LedTap>,
     probe_overhead_ms: Option<f32>,
     pending_apply: Option<PendingDesignApply>,
     /// Probe steps skipped in a row for want of slack (`probe_has_slack`).
@@ -422,6 +426,7 @@ impl Core {
         let clip_fade = ClipFade::new();
         let wall_correction = WallCorrection::new();
         let probe_thresholds = ProbeThresholds::new();
+        let led = crate::led_out::LedLink::new();
         let session_dirty = Arc::new(AtomicU64::new(0));
 
         // §5.3 — restore operator state from the session sidecar before the
@@ -538,6 +543,7 @@ impl Core {
             feed_knobs: feeds.knobs(),
             session_dirty: Arc::clone(&session_dirty),
             probe_thresholds: Arc::clone(&probe_thresholds),
+            led: Arc::clone(&led),
             alignment: Arc::clone(&alignment),
             perf: Arc::clone(perf.shared()),
         };
@@ -587,6 +593,8 @@ impl Core {
             preview_source: Leg::Design,
             last_deck_emit: Instant::now(),
             probe_thresholds,
+            led,
+            led_tap: None,
             probe_overhead_ms: None,
             probe_skips: 0,
             pending_apply: None,
@@ -1585,6 +1593,53 @@ impl Core {
         .with_wall_correction(self.wall_correction.get(), self.gpu.as_ref().and_then(|g| g.wall_correction_inputs()))
     }
 
+    /// Upload the final-pass uniform when its bytes changed. `redraw` calls it
+    /// every frame; the offscreen path only while the LED link is on, whose
+    /// tap reads the promote mix from it (no projector pass runs there, so
+    /// without this a TAKE made with the output hidden would send a stale mix).
+    fn sync_final_uniforms(&mut self) {
+        let final_uniforms = self.final_pass_uniforms();
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        if !self
+            .last_final_uniforms
+            .is_some_and(|u| bytemuck::bytes_of(&u) == bytemuck::bytes_of(&final_uniforms))
+        {
+            gpu.write_final_pass(&final_uniforms);
+            self.last_final_uniforms = Some(final_uniforms);
+        }
+    }
+
+    /// The LED link's state (`led.get` / `led.set` reach the same `Arc`).
+    pub fn led_link(&self) -> &Arc<crate::led_out::LedLink> {
+        &self.led
+    }
+
+    /// One frame of the LED link, after the frame's own submit and the
+    /// preview's. Off: one atomic load. On: drain finished readbacks to the
+    /// sender and capture this frame (`LedTap::frame`), under a GPU error
+    /// scope; an error switches the tap off until the next `led.set`, and the
+    /// wall is not affected. `span` is the caller's open perf span.
+    fn led_frame(&mut self, span: perf::Span) -> perf::Span {
+        if !self.led.enabled() || self.led.tap_failed() {
+            return span;
+        }
+        let span = self.perf.lap(Stage::PreviewPresent, span);
+        let Self { gpu, led, led_tap, gpu_timer, masters, .. } = self;
+        let Some(gpu) = gpu.as_ref() else { return span };
+        let masters = (masters.brightness(), masters.saturation());
+        let ((), error) = crate::gpu_guard::scope(&gpu.device, || {
+            let tap = led_tap.get_or_insert_with(|| crate::led_out::LedTap::new(gpu));
+            tap.frame(gpu, led, masters, || timer_writes(gpu_timer, GpuPass::LedOut));
+        });
+        if let Some(e) = error {
+            let message = gpu.guard.scoped("led tap", e);
+            log::error!("led link: the colour tap is off until the next led.set: {message}");
+            self.led.fail_tap();
+            self.led_tap = None;
+        }
+        self.perf.lap(Stage::LedOut, span)
+    }
+
     /// Tick both legs, each against **its own** control state (§5.6
     /// full-control-switch: own transport/speed, own knobs, own overrides,
     /// own audioListen — shared raw audio signal). Both tick every frame;
@@ -1733,15 +1788,7 @@ impl Core {
         // 3) Final pass uniforms: live × design lerped by the promote mix →
         //    masters → alignment warp. Brightness/saturation refresh per
         //    presented frame so a master move lands next frame.
-        let final_uniforms = self.final_pass_uniforms();
-        let gpu = self.gpu.as_ref().expect("checked above");
-        if !self
-            .last_final_uniforms
-            .is_some_and(|u| bytemuck::bytes_of(&u) == bytemuck::bytes_of(&final_uniforms))
-        {
-            gpu.write_final_pass(&final_uniforms);
-            self.last_final_uniforms = Some(final_uniforms);
-        }
+        self.sync_final_uniforms();
         let isolate = self.gpu_frame_isolating();
         let gpu = self.gpu.as_ref().expect("checked above");
         let plan = self.plan.as_mut().expect("promote keeps a live plan");
@@ -1830,6 +1877,7 @@ impl Core {
         let span = self.perf.lap(Stage::Submit, span);
 
         self.present_preview();
+        let span = self.led_frame(span);
         if let Some(t) = self.gpu_timer.as_mut() {
             t.end_frame(&mut self.perf);
         }
@@ -1865,6 +1913,10 @@ impl Core {
         let design_demand = self.design_demand(jpeg_subscribed);
         let live_demand = self.live_demand_occluded(jpeg_subscribed);
         self.tick_legs(live_demand, design_demand.render);
+        // No projector pass here, but the LED tap reads the same uniform.
+        if self.led.enabled() {
+            self.sync_final_uniforms();
+        }
         let isolate = self.gpu_frame_isolating();
         let mut live = gpu_frame::LegOutcome::default();
         let mut design = gpu_frame::LegOutcome::default();
@@ -1938,6 +1990,7 @@ impl Core {
         // The native preview keeps presenting while the projector window is
         // buried — that's the whole point of the occluded path.
         self.present_preview();
+        let span = self.led_frame(span);
         if let Some(t) = self.gpu_timer.as_mut() {
             t.end_frame(&mut self.perf);
         }
@@ -2046,6 +2099,10 @@ impl Core {
                         .ws_handle
                         .is_none()
                         .then(|| "engine running headless (no --ws-addr)".to_string()),
+                },
+                led: {
+                    let (status, detail) = self.led.cell();
+                    ConnectivityCell { status: status.into(), detail }
                 },
             });
         }

@@ -351,6 +351,12 @@ fn displays_from_any_thread(app: &AppHandle) -> Result<Vec<DisplayInfo>, String>
 /// is a few thread-safe CoreGraphics reads on this thread (`mac::display_key`);
 /// the main thread (names, mode lists) is only asked when that key changed.
 pub fn spawn_watcher(app: AppHandle) {
+    // A/B switch for a measurement only (backlog "dropped output frames on a 2 s beat"):
+    // with it off, a display that appears or vanishes goes unnoticed.
+    if std::env::var("WZRD_DISPLAY_WATCH").is_ok_and(|v| v == "0") {
+        log::warn!("output display watcher off (WZRD_DISPLAY_WATCH=0): display changes are not noticed");
+        return;
+    }
     thread::Builder::new()
         .name("output-displays".into())
         .spawn(move || {

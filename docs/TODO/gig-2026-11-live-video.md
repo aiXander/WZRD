@@ -4,6 +4,8 @@
 > **Also before the gig (agreed 2026-10-15):** the whole [studio-content-library.md](studio-content-library.md)
 > sprint (media library + hub MCP server + Studio room + Render panel + decks), by 7 Nov; its H1 lands before
 > the venue photos (≈ 24 Oct). It replaces C2, C3, the per-project cap in D10 and D12's grid file.
+> **Added for the gig (Xander, 2026-11-13):** the LED link, [led-sync.md](led-sync.md): WZRD sends the wall's
+> live colours over OSC so his LED rig around the room follows the projection. Spec only, not built.
 > **On hold (Xander, 2026-10-12): E2 (post-swap probation window) and the
 > optional MIDI package** — still to be built, not now; don't start either
 > until Xander lifts the hold. Settled with Xander in a

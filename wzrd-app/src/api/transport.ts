@@ -10,13 +10,17 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { trackCall } from './breadcrumbs';
 
 export const IN_TAURI =
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
+/** The stall recorder's own traffic: never a breadcrumb. */
+const UNTRACKED = new Set(['perf_ui_report', 'ui_stall_report', 'ui_stall_enabled', 'ui_freeze_mark']);
+
 export function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (IN_TAURI) return invoke<T>(cmd, args);
-  return import('./wsBridge').then((b) => b.bridgeCall<T>(cmd, args ?? {}));
+  const reply = IN_TAURI ? invoke<T>(cmd, args) : import('./wsBridge').then((b) => b.bridgeCall<T>(cmd, args ?? {}));
+  return UNTRACKED.has(cmd) ? reply : trackCall(cmd, reply, args);
 }
 
 export function listenEvent<T>(
