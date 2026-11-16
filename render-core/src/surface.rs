@@ -63,6 +63,9 @@ pub struct CatalogMap {
     pub what: String,
     #[serde(default)]
     pub retired: bool,
+    /// `"show"`: a slot the show fills itself (`growth_show_<n>`), absent in most shows.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 pub fn catalog() -> &'static [CatalogMap] {
@@ -77,11 +80,18 @@ pub fn catalog_layers() -> u32 {
 }
 
 /// The prelude's `MAP_<ID>` constants (`lineart_xdog` → `MAP_LINEART_XDOG`), retired
-/// maps included: they read absent.
+/// maps included: they read absent. `MAP_SHOW_SLOTS` is a bit per show-filled slot
+/// (`"source": "show"`), which `conditioning` swaps for `growth_wall` when the show
+/// lacks it, so an effect saved with one of fey's curated orders still grows elsewhere.
 pub fn map_constants_wgsl() -> String {
+    let show_slots = catalog()
+        .iter()
+        .filter(|m| m.source.as_deref() == Some("show") && m.index < 32)
+        .fold(0u32, |bits, m| bits | (1 << m.index));
     catalog()
         .iter()
         .map(|m| format!("const MAP_{}: u32 = {}u;\n", m.id.to_uppercase(), m.index))
+        .chain(std::iter::once(format!("const MAP_SHOW_SLOTS: u32 = {show_slots}u;\n")))
         .collect()
 }
 
@@ -999,6 +1009,8 @@ pub(crate) mod tests {
         assert!(consts.contains("const MAP_LINEART_XDOG: u32 = 2u;"), "{consts}");
         assert!(consts.contains("const MAP_SURFACE_MASK: u32"));
         assert!(consts.contains("const MAP_DEPTH_NORMALS: u32"));
+        // growth_show_1..8 are slots 15..22: the prelude's fallback to growth_wall keys on these bits.
+        assert!(consts.contains(&format!("const MAP_SHOW_SLOTS: u32 = {}u;", 0xFFu32 << 15)), "{consts}");
     }
 
     #[test]

@@ -490,7 +490,7 @@ composite p50 0.3–1.0 ms (p95 ≤ 1.9).
 | Effect | What it does | Maps | ms p50 |
 |---|---|---|---|
 | `sliceStrobe` | each region (`region_bbox`) cut into slices strobed by a step sequencer with end-of-bar ratchets; slices show the wall photo as scanlines / lines / dither; kicks light one region in turn | surface_lit, lineart | 0.39 |
-| `scanBloom` | a fringed front through a growth map (`field`, default growth_show_6) trailing broken CRT scanlines; kicks burst the grown area; hot wipe | growth_show_* | 0.34 |
+| `scanBloom` | a fringed front through a growth map (`field`, default growth_show_6; growth_wall in a show without it) trailing broken CRT scanlines; kicks burst the grown area; hot wipe | growth_show_* | 0.34 |
 | `outlineShatter` | Voronoi shards near the region outlines (`source`, default regions_outline) fly apart with per-channel offsets, cracks glow | regions_outline, lineart | 1.0 |
 | `depthLadder` | 40 equal-depth bands as a ratcheting step sequencer of constant-width contour lines + the depth-contour map; downbeat near→far sweep; `glitch` 1 strobes, 0 = one step per beat, no ratchets, soft kicks, bands crossfading | depth, depth_contours | 0.51 |
 
@@ -502,7 +502,7 @@ same memory.
 
 | Effect | What it does | Maps | ms p50 |
 |---|---|---|---|
-| `outlineRelay` | packets with hot heads + RGB ghosts race along the region outlines in a growth order (`field`, default growth_show_6); the train skips on steps | regions_outline, lineart, growth_show_* | 0.31 |
+| `outlineRelay` | packets with hot heads + RGB ghosts race along the region outlines in a growth order (`field`, default growth_show_6; growth_wall in a show without it); the train skips on steps | regions_outline, lineart, growth_show_* | 0.31 |
 | `reliefStrobe` | depth normals cut into facing-direction facets; a sequencer lights random directions, crisp facet borders | normals | 0.45 |
 | `insetRings` | `region_inset` iso-rings; one marches inward per step, random others flare, RGB ghosts; kick front rim → heart | region_inset | 0.37 |
 | `laserScan` | per step a few H/V beams land and drift; edges flare white-hot under them, beams faint in haze | edges_canny | 0.79 |
@@ -532,7 +532,7 @@ so they go dark on a show without those maps.
 | `glitchCanopy` | turbulence vines stretched vertical (trunks + twigs), pink pixel canopy popping in each region's top; torn pieces pixelate and swap colours; chromatic `split` | `kick` |
 | `glitchMoss` | the wall's lines as green circuitry with packets crawling along them; pink rings of pixel moss march outward from them (`reach`, `rings`) | `kick` |
 | `glitchTree` | `count` fractal trees per region (mirror-fold recursion, `depth` levels) grow, sway, blossom pink at the tips, then dissolve pixel by pixel; one cycle per tree per 1/`speed` s | `kick` |
-| `mossBloom` | 1-bit Bayer moss spreading in a growth map's order (`field`, default slot 15, `growth_show_1`, a show-only map) behind a pink front, held, then wiped by a second front; Mask / Reveal trio (added 2026-11-10, identical at `map_amount` 0) | `kick` (fronts) |
+| `mossBloom` | 1-bit Bayer moss spreading in a growth map's order (`field`, default slot 15, `growth_show_1`, a show-only map; growth_wall in a show without it) behind a pink front, held, then wiped by a second front; Mask / Reveal trio (added 2026-11-10, identical at `map_amount` 0) | `kick` (fronts) |
 | `pixelDrip` | the wall's lines pixel-sorted downward in 6 taps per column; columns slip long on the beat | `kick` |
 | `canopyScan` | vaporwave: 3 parallax pine treelines as neon rims with scanline fill over a slit pink sun; region frame (one sun per region) | `kick` (sun) |
 | `rootNetwork` | noise-warped Voronoi roots with pulses travelling out from pink nodes; glitched cells flip pink | `kick` |

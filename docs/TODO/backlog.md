@@ -245,6 +245,18 @@ app keeps only ten days of logs. Open:
   every tile's thumbnail. Not seen in a real show (no slot lacks a fingerprint in `fey` or
   `pannenhuis`).
 
+- **Operator marks 2026-11-16 18:05:54 and 18:05:55 (release build, show `pannenhuis`, Show
+  room): nothing measured explains them.** Both ⚑ Lag presses came ~4–5 s after pressing the
+  DawnPortal generator. Page fps 58 min / 60 median, worst page frame gap 53 ms, worst page-thread
+  stall 10 ms, main thread's slowest answer 1 ms, nothing else logged in the 20 s before. Engine
+  29 fps / 34.3 ms per frame with the projector window hidden (it paces itself near 30 then), so
+  what Xander saw may be the engine's preview at 30 fps rather than a desk freeze, or a hitch in
+  DawnPortal's first frames (shader compile / memory warm-up) that the page recorder can't see.
+  Same launch: one 168 ms page-thread block at 18:05:17 and two 213 ms stopped-frame gaps
+  (window unfocused), and one 206 ms engine frame whose worst stage was `led_out`. Next look:
+  fire DawnPortal on a release build with the output window on and watch `tick.*` and the
+  first-frame compile time.
+
 ## Open bug: a layer goes dark and won't take fires until the app restarts
 
 Seen once (show `fey`, LIVE room, two-leg deck). Not reproduced, cause unknown; fixed by

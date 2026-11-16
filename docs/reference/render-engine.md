@@ -1114,6 +1114,11 @@ touching it:
     colour-coded maps fold to a scalar there (`edges_direction` → strength above its indigo
     floor, `depth_normals` → relief `sqrt(8·(1 − n.z))`, `regions_color` → luma). A new
     colour-coded map needs its fold added there, or it reads as its red channel.
+    **A show-filled growth slot the show lacks reads `growth_wall`** (`conditioning`,
+    keyed on `MAP_SHOW_SLOTS`, the catalog's `"source": "show"` bits), not 0: a growth
+    effect whose `field` was saved on fey's curated orders (mossBloom 15, scanBloom and
+    outlineRelay 20) otherwise never grows anywhere else, and the stored dial travels
+    with every layer and stage. A show that lacks `growth_wall` too still reads 0.
   - **Growth maps** (`growth_regions`, `growth_wall`, `growth_rise`; made by `wzrd/growth.py`)
     are *arrival times*: each pixel's moment in a fill that grows from seeds along the
     architecture, rank-equalised so the lit area grows at a constant rate. Greyscale like

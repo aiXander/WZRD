@@ -534,13 +534,20 @@ fn surface_flow(uv: vec2<f32>, blur: f32) -> vec4<f32> {
 }
 
 // A conditioning map's stored values (white = the feature); 0 when the show lacks
-// it (`conditioning_bound`). `MAP_SURFACE_SOFT` is sRGB-encoded, `MAP_EDGES_DIRECTION`
-// a hue code: for direction use `surface_flow`.
+// it (`conditioning_bound`), except a show-filled growth slot (`growth_show_<n>`,
+// `MAP_SHOW_SLOTS`): a show without it reads `growth_wall`, so an effect whose dial
+// was saved on another show's curated order still grows instead of staying black.
+// `MAP_SURFACE_SOFT` is sRGB-encoded, `MAP_EDGES_DIRECTION` a hue code: for
+// direction use `surface_flow`.
 fn conditioning(map: u32, uv: vec2<f32>, blur: f32) -> vec4<f32> {
-    if (!conditioning_bound(map)) {
+    var m = map;
+    if (!conditioning_bound(m) && m < 32u && ((MAP_SHOW_SLOTS >> m) & 1u) != 0u) {
+        m = MAP_GROWTH_WALL;
+    }
+    if (!conditioning_bound(m)) {
         return vec4<f32>(0.0);
     }
-    return _sr_read(conditioning_tex, uv, i32(map), blur);
+    return _sr_read(conditioning_tex, uv, i32(m), blur);
 }
 
 // Any catalog map as one 0..1 field (white = the feature), for a dial that picks the
@@ -551,7 +558,8 @@ fn conditioning(map: u32, uv: vec2<f32>, blur: f32) -> vec4<f32> {
 // the surface turns from facing the projector: 0 flat wall, 1 a steep moulding),
 // `regions_color` → its luma (a distinct grey per region). Everything else is its red
 // channel (`surface_soft` stays perceptual, like the picture). 0 when the show lacks
-// the map or the index is past the catalog. One read of `conditioning` (blur 0: one
+// the map or the index is past the catalog (a missing `growth_show_<n>` reads
+// `growth_wall`, as in `conditioning`). One read of `conditioning` (blur 0: one
 // tap; > 0: four).
 fn conditioning_field(map: u32, uv: vec2<f32>, blur: f32) -> f32 {
     let t = conditioning(map, uv, blur);

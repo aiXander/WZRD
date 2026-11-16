@@ -1,7 +1,7 @@
 {
   "audio": "kick (built in: low onsets brighten the fronts and tear more rows)",
-  "brief": "1-bit dithered moss creeps over the wall in its growth order, pink front",
-  "description": "Generator: chunky 1-bit Bayer-dithered green moss spreads across the wall in the order a growth map gives (default growth_wall: from the palest stone outward), led by a hot-pink glowing front; it holds, then a second pink front wipes it clear, and the cycle repeats. Rows tear sideways on the beat and turn pink. Dials: speed (cycles per second), field (which growth map sets the order: growth_wall, growth_rise, growth_regions or the show's own), pixel (dither cell size in px), density, front (width of the glowing edge), glitch, rate, kick. Moss, growth, dither, 1-bit, bloom, reveal, forest, glitch, pink, green.",
+  "brief": "1-bit dithered moss creeps over the wall in its growth order behind a glowing front",
+  "description": "Generator: chunky 1-bit Bayer-dithered moss spreads across the wall in the order a growth map gives (default growth_show_1, the show's own first curated order; a show without one plays growth_wall: from the palest stone outward), led by a glowing front (front_color); it holds, then a second front wipes it clear, and the cycle repeats. Rows tear sideways on the beat and take the front colour. Dials: speed (cycles per second), field (which growth map sets the order: growth_wall, growth_rise, growth_regions or the show's own), pixel (dither cell size in px), density, front (width of the glowing edge), glitch, rate, kick, moss + front_color (colours). Moss, growth, dither, 1-bit, bloom, reveal, forest, glitch, pink, green.",
   "inputs": [
     {
       "default": 0.06,

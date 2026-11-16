@@ -248,7 +248,7 @@ Which map for which job (skill `textureflow` has the generator side):
 | `growth_regions` | arrival time per region (white = first, 0 = never lit): decode at blur 0, threshold against a phase so each region grows from its deepest point (cookbook `growth-timing`) |
 | `growth_wall` | arrival time over the whole lit wall from a few pale seeds: same decode; the default order for `growthBloom` / `growthReveal` |
 | `growth_rise` | arrival time climbing from the ground up: same decode |
-| `growth_show_<n>` | a growth order the show supplies itself (curated masks, slots 1–8; `show_info` names each): same decode; only in shows that filled them |
+| `growth_show_<n>` | a growth order the show supplies itself (curated masks, slots 1–8; `show_info` names each): same decode; only in shows that filled them (a show without that slot reads `growth_wall` instead) |
 
 **The show's own growth orders** (`growth_show_<n>`). A show can carry curated fill
 orders the operator picked by eye (e.g. "Lines race first", "Regions near→far, centres
