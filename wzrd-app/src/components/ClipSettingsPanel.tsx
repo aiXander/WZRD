@@ -25,6 +25,7 @@ import {
 } from '../state/decks';
 import { targetOfSelect } from '../state/scene';
 import { canMoreLike, moreEstimate, moreLikeThis } from '../state/moreLike';
+import { TileAutoPlay } from './AutoPlayControls';
 import { useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
 import { AGENT_REF_LABEL, AGENT_REF_TITLE, copySlotRef } from '../ui/agentRef';
@@ -373,6 +374,10 @@ export function ClipSettingsPanel({
               ]}
             />
           </Row>
+        </div>
+
+        <div className="mt-1 pt-1 border-t border-line flex flex-col gap-1">
+          <TileAutoPlay slot={slot} />
         </div>
 
         <div className="mt-1 pt-1 border-t border-line flex flex-col gap-1">

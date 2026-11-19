@@ -57,7 +57,7 @@ import {
   type ClipSettings,
   type RowRef,
 } from './clips';
-import { UNASSIGNED, fileRow, knownRows, layerRow, normalizeRows, rowLayer, type Autopilot, type RowInfo } from './deckRows';
+import { UNASSIGNED, fileRow, knownRows, layerRow, normalizeRows, rowLayer, type Autopilot, type Hold, type RowInfo } from './deckRows';
 import { CANVAS_TARGET, PLAIN_CLIP, findLayerOrStage, groupTarget, layersAndStages, needsClip, parseScene, prettify, targetOfSelect, type Layer } from './scene';
 import { reshare } from './reshare';
 import { commitSceneMutation, settleCommits } from './sceneCommit';
@@ -79,6 +79,9 @@ export type Slot = {
   params?: Record<string, unknown>;
   /** Filed by an agent and not played yet: a dot on the tile, a count on its deck tab. */
   new?: boolean;
+  /** Row auto-play for this tile: `off` = auto-play skips it (a click still plays it);
+   *  `loops` / `seconds` = its own play time over the row's (`Autopilot.hold`). */
+  auto?: Hold & { off?: boolean };
 } | null;
 export type Deck = { name: string; rows: Record<string, Slot[]> };
 export type DecksDoc = { schema: 1; active: string; decks: Deck[]; layers?: Record<string, RowInfo> };
@@ -440,19 +443,42 @@ export function setLayerLabel(id: string, name: string) {
   });
 }
 
-/** Row auto-pilot (D9): Off / Next / Random, over the deck shown now. */
-export function setRowAutopilot(layer: string, mode: Autopilot['mode'] | null) {
+/** Is the row's auto-play switched on? */
+export const autoplayOn = (a: Autopilot | null | undefined): a is Autopilot => !!a && !a.off;
+
+/** Row auto-play (D9): change its switch, order or play time. Switching it on plays
+ *  from the deck shown now; switching it off keeps the order and time for next time. */
+export function setRowAutopilot(layer: string, patch: { off?: boolean; mode?: Autopilot['mode']; hold?: Hold }) {
   const deck = activeDeck(useDecks.getState().doc)?.name;
   const select = rowRef(layerRow(layer))?.select;
   if (!deck || !select) return;
   return editDecks((d) => {
     const info = (d.layers ??= {});
     const cur = info[layer] ?? { select };
-    if (mode) info[layer] = { ...cur, autopilot: { mode, deck } };
-    else {
-      const { autopilot: _off, ...rest } = cur;
-      info[layer] = rest;
-    }
+    const was: Autopilot = cur.autopilot ?? { mode: 'next', deck, off: true };
+    const next: Autopilot = { ...was, ...patch };
+    if (was.off && patch.off === false) next.deck = deck;
+    if (!next.off) delete next.off;
+    if (!next.hold?.loops && !next.hold?.seconds) delete next.hold;
+    info[layer] = { ...cur, autopilot: next };
+  });
+}
+
+/** A tile's own auto-play settings in the active deck (merged; a hold replaces the
+ *  tile's old one, `{}` = back to the row's time). */
+export function setSlotAuto(path: string, patch: { off?: boolean; hold?: Hold }) {
+  return editDecks((d) => {
+    const deck = activeDeck(d);
+    const hit = deck && findSlot(deck, path);
+    if (!hit) return;
+    const cur = hit.slot.auto ?? {};
+    const auto: NonNullable<NonNullable<Slot>['auto']> = patch.hold ? { off: cur.off, ...patch.hold } : { ...cur };
+    if (patch.off != null) auto.off = patch.off;
+    if (!auto.off) delete auto.off;
+    if (!auto.loops) delete auto.loops;
+    if (!auto.seconds) delete auto.seconds;
+    if (Object.keys(auto).length) hit.slot.auto = auto;
+    else delete hit.slot.auto;
   });
 }
 

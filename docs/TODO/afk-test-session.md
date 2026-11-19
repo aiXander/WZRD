@@ -568,7 +568,7 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 
 1. Open Show. Check the rows: one per layer (Facade Silk, Tower Embers, …), then dimmed DORMANT rows `Clip Main Facade` / `Clip Left Tower` / `Clip Base Wall` holding the old clips, then Unassigned.
 2. ⌘N, untick one region, Create. Watch the output: nothing changes. Fire a clip from `Clip Main Facade` (its top), then drag `tf_a03` onto the new layer's row and fire it: both play on the output at once.
-3. On `Clip Main Facade`: + Add effect `asciiContour` (FX stack), put 3 clips on the row, set ⟳ next in its header. Screen-record the app + output at 60 fps for 20 s.
+3. On `Clip Main Facade`: + Add effect `asciiContour` (FX stack), put 3 clips on the row, switch ⟳ on in its header (▾ → Play time: Seconds 3). Screen-record the app + output at 60 fps for 20 s.
 4. Right-click the new layer's header → Delete layer, T (TAKE): its row stays, dimmed, with its clip.
 
 **Pass criteria:** 1 maps every old clip to a row (none lost; diff `decks.json` against the note); 2's new layer adds no light until the fire, and its fire needs no TAKE; both clips visible on the output; 3 steps clip every loop with the effect on, no blank or black frame at the swaps in the recording, and the aim/side panel never moves on its own; 4 leaves a DORMANT row with its clip, and firing that clip brings the layer back.

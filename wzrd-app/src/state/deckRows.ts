@@ -57,9 +57,14 @@ export const layerRow = (id: string) => LAYER_ROW + id;
 /** The layer id of a row key, or null (Unassigned, an old target key). */
 export const rowLayer = (key: string): string | null => (key.startsWith(LAYER_ROW) ? key.slice(LAYER_ROW.length) : null);
 
-/** Row auto-pilot (D9): when the playing slot finishes, the row plays the next / a
- *  random slot of `deck` (the one shown when it was switched on). */
-export type Autopilot = { mode: 'next' | 'random'; deck: string };
+/** How long a tile plays before auto-play moves on: N loops of a clip, or N seconds.
+ *  Neither = Auto (one loop; a generator, which has no loop, 8 bars). */
+export type Hold = { loops?: number; seconds?: number };
+/** Row auto-play (D9): when the playing slot's time is up, the row plays the next
+ *  (`next`, row order) or a shuffled (`random`: each tile once before any repeats)
+ *  slot of `deck` (the one shown when it was switched on). `hold`: the row's play
+ *  time, a tile's own (`Slot.auto`) wins. `off`: switched off, its settings kept. */
+export type Autopilot = { mode: 'next' | 'random'; deck: string; hold?: Hold; off?: boolean };
 /** What `decks.json` keeps of a layer's row: what it lights, its auto-pilot, and the
  *  operator's display name for the layer (`decks.ts::layerName`; the id never changes). */
 export type RowInfo = { select: any; autopilot?: Autopilot; label?: string };

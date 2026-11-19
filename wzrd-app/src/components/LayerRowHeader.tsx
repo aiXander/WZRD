@@ -3,7 +3,8 @@
 // EDITED / STOPS tag when the draft's copy differs from the wall's (AGENT when an
 // agent made the difference), ↺ (clear memory, memory effects only) and the FX count
 // (the chain's names on hover; click = jump to its FX stack, `FxStack.tsx::revealFx`),
-// "lights: …" (the target popover), the row auto-pilot (Off / Next / Random), then
+// "lights: …" (the target popover), the row auto-play (⟳ toggles it, ▾ its order and
+// play time: `AutoPlayControls.tsx`), then
 // ■ (stop what the row plays, faded over the CLIP master) and the opacity fader, on the
 // aimed leg like every mixer control. The selected row's outline is the aim's colour.
 //
@@ -18,7 +19,9 @@
 import { memo, useState } from 'react';
 import { clearLayerMemory, controlLeg, deleteLayer, duplicateLayer, MIX, releaseMuteSolo, setOpacity, stopLayer, aimLayer } from '../state/actions';
 import { clipsOfLayers } from '../state/clips';
-import { setLayerLabel, setRowAutopilot, useLayerName, type DeckRow } from '../state/decks';
+import type { Autopilot } from '../state/deckRows';
+import { autoplayOn, setLayerLabel, setRowAutopilot, useLayerName, type DeckRow } from '../state/decks';
+import { holdLabel, RowAutoPlayPopover } from './AutoPlayControls';
 import { effectLabel, useEffectNames } from '../state/effectLibrary';
 import { readChain } from '../state/fxChain';
 import { layerFeed, layerHow, layerHue, layerTitle, type Layer } from '../state/scene';
@@ -44,12 +47,12 @@ const TAG_STYLE: Record<Exclude<RowTag, null>, { cls: string; title: string }> =
   STOPS: { cls: 'bg-live/20 text-live', title: 'Only on the wall: TAKE takes it off' },
 };
 
-const AUTOPILOT = [null, 'next', 'random'] as const;
-const AUTOPILOT_TITLE = {
-  off: 'Auto-pilot off. Click: Next, the row plays its next clip each time one finishes a loop (a generator every 8 bars), skipping NEW tiles',
-  next: 'Auto-pilot: Next. Click: Random',
-  random: 'Auto-pilot: Random. Click: off',
-};
+function autoplayTitle(a: Autopilot | null): string {
+  const how = a ? `${a.mode === 'random' ? 'shuffled' : 'in row order'}, each tile for ${holdLabel(a.hold) === 'auto' ? 'one loop (a generator 8 bars)' : holdLabel(a.hold)} unless it has its own time` : '';
+  return autoplayOn(a)
+    ? `Auto-play on: ${how}. Click: off · ▾: order and play time`
+    : 'Auto-play off. Click: on, the row plays its next tile each time one’s time is up (skipping NEW and skipped tiles) · ▾: order and play time';
+}
 
 /** "Windows · as one", "all regions", "Full frame". */
 export function lightsLabel(layer: Pick<Layer, 'select'>, pack: Parameters<typeof layerTitle>[1]): string {
@@ -100,8 +103,9 @@ export const LayerRowHeader = memo(function LayerRowHeader({
   // Only a layer the draft has moves: row order is the draft's (`actions.ts::moveLayer`).
   const movable = !!draft && !row.dormant;
   const hue = layerHue(shown ?? { id, select: row.select, effect: null }, pack, 0);
-  const mode = row.autopilot?.mode ?? null;
-  const nextMode = AUTOPILOT[(AUTOPILOT.indexOf(mode) + 1) % AUTOPILOT.length];
+  const pilot = row.autopilot;
+  const autoOn = autoplayOn(pilot);
+  const [autoMenu, setAutoMenu] = useState<HTMLElement | null>(null);
   const otherLegOnly = !onLeg && !row.dormant;
   const ride = (fn: () => void) => () => {
     if (onLeg && controlLeg() === leg) fn();
@@ -201,16 +205,28 @@ export const LayerRowHeader = memo(function LayerRowHeader({
             {shown && <span className="shrink-0 text-[8px] text-fg3">▾</span>}
           </button>
           {!row.dormant && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                void setRowAutopilot(id, nextMode);
-              }}
-              title={AUTOPILOT_TITLE[mode ?? 'off']}
-              className={'ml-auto shrink-0 h-4 px-1 rounded text-[9px] ' + (mode ? 'bg-deck/20 text-deck font-semibold' : 'text-fg4 hover:text-fg')}
-            >
-              ⟳ {mode ?? 'off'}
-            </button>
+            <span className={'ml-auto shrink-0 h-4 flex items-center rounded text-[9px] ' + (autoOn ? 'bg-deck/20 text-deck font-semibold' : 'text-fg4')}>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void setRowAutopilot(id, { off: autoOn });
+                }}
+                title={autoplayTitle(pilot)}
+                className="h-4 pl-1 pr-0.5 hover:text-fg"
+              >
+                ⟳ {autoOn ? `${pilot.mode === 'random' ? '⤨ ' : ''}${holdLabel(pilot.hold)}` : 'off'}
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAutoMenu(autoMenu ? null : e.currentTarget);
+                }}
+                title="Auto-play: order (row order or shuffle) and play time"
+                className="h-4 pr-1 text-[8px] hover:text-fg"
+              >
+                ▾
+              </button>
+            </span>
           )}
         </div>
         {!row.dormant && (
@@ -258,6 +274,7 @@ export const LayerRowHeader = memo(function LayerRowHeader({
           </div>
         )}
       </div>
+      {autoMenu && <RowAutoPlayPopover layer={id} autopilot={pilot} anchor={autoMenu} onClose={() => setAutoMenu(null)} />}
       {menu && (
         <span onClick={(e) => e.stopPropagation()}>
           <ContextMenu

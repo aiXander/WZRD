@@ -245,8 +245,8 @@ All 📋 rows are in the **MIDI spec (on hold)**. The research mostly confirms i
 |---|---|---|---|---|
 | Chain of looks every N bars | Resolume, HeavyM (tempo-stepped) | — | ✅ in order, app-bound | — |
 | Survives app close | — | — | 📋 engine playlist (toolbox plan) | High |
-| Random modes Other / Any / Bag | [Resolume](https://resolume.com/support/en/autopilot) | Bag = all once, reshuffle | ❌ | High |
-| Per-item duration, loop count | Resolume column duration, [Synesthesia](https://app.synesthesia.live/docs/manual/presets.html) playlist | — | ❌ global N bars only | High |
+| Random modes Other / Any / Bag | [Resolume](https://resolume.com/support/en/autopilot) | Bag = all once, reshuffle | ✅ row auto-play's Shuffle (per deck row) | — |
+| Per-item duration, loop count | Resolume column duration, [Synesthesia](https://app.synesthesia.live/docs/manual/presets.html) playlist | — | ✅ per deck row and per tile: N loops / N seconds (`operator-ui.md` "Row auto-play") | — |
 | Countdown on thumbnails | Resolume 7.22 | shows what fires next | ❌ | Med |
 | Advance on drop / breakdown | [Synesthesia](https://app.synesthesia.live/docs/manual/presets.html) Auto-Transition | — | ❌ needs an energy signal from the audio server | Med |
 | Manual trigger wins over autopilot | [Resolume](https://resolume.com/support/en/autopilot) priority rule | — | 🟡 (?) | Med |

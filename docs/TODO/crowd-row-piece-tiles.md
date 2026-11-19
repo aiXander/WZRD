@@ -152,7 +152,7 @@ it works is under "The cue, step by step".
 | D9 | The reader | Filing the first piece makes a **dormant feed row** (new: today's dormant record and header can't do this). Three hand acts bring the reader layer on: a FIRE and switching auto-play on create it on both legs (`{select: all + merge, effect: videoClip, image: {feed}}`), a CUE on the draft only. No "Add Crowd layer", no TAKE. |
 | D10 | A feed row keeps its feed | Clips and generators are refused there with a toast, at every door: a deck click, a drag or paste onto the row, the picker's Generators tab, ✦, and in the filing rule on both sides (app `deckRows.ts`, hub `deck_rows.py`, one new vector). A piece tile dragged or pasted onto a clip row is refused the same way. Closes the runbook trap "reader overwritten by a deck click or a generator". |
 | D11 | Fresh-piece rules | Ported as options of "new pieces first": linger ×N, cut a replay short after N s at a loop's end. The spotlight (newest piece returns every Nth turn) is ported last, and dropped if a rehearsal doesn't miss it. |
-| D12 | Per-tile play time on clip rows | **Moved to "Later".** The piece clock is its own module, so this shares no code; it belongs with the post-gig auto-pilot work. |
+| D12 | Per-tile play time on clip rows | **Built for clip rows** (row auto-play: per-row and per-tile Auto / N loops / N seconds, per-tile Skip, row order or shuffle; [operator-ui.md](../reference/operator-ui.md) "Row auto-play"). The feed row's piece clock stays its own module, but its popover and tile panel should reuse `components/AutoPlayControls.tsx` so the two read the same. |
 | D13 | Who files | Q1's default: `file_piece` and `set_deck_settings` are `app_only` hub tools, reachable through `/api/tool` only. |
 | D14 | One deck per feed, kept | The Conductor passes the same deck name every night (default `Crowd`), so last night's kept pieces open the next one. He prunes with ⌫ or OFF. No per-gig decks: a row pointed at a new deck by an agent would be an agent switching what he sees. |
 | D15 | After a restart | Auto-play is saved with the row and resumes: after an engine restart the desk re-cues and re-goes the piece that was on (the Conductor's `_resync` today); after an app restart the cycle starts with the waiting new tiles, then the row's first. Staying up beats asking for a click (north star §9). |
@@ -354,7 +354,5 @@ Order against other plans: nothing here is on the 21 Nov gig's path
 - **Any agent delivers pieces:** a story across several regions lands as one tile instead of clips spread over
   rows. Needs Q1 answered, a cost check before a piece can be fired, and the hub measuring a piece's loop.
   **Save the draft as a piece** gives looks back as tiles.
-- **Per-tile play time on clip rows** (was D12): N loops before the clip auto-pilot steps (feature survey:
-  "per-item duration, loop count", rated High). Independent of this plan.
 - Absorbs from [crowd-live-gigs.md](crowd-live-gigs.md) "Beyond v1": 6 (encore: the deck *is* the kept list,
   D14), 9's app trap (D10), 12 (copy a piece to the draft: it is a scene file behind a tile).

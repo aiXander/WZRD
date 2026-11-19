@@ -44,7 +44,7 @@
 // Renders in flight show only in Studio, never here. Show passes `header` for the
 // row headers (`LayerRowHeader.tsx`: the layer's mixer strip) and both legs' layers.
 
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Children, createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
 import type { PackInfo } from '../api/ipc';
 import { isActiveJob } from '../api/jobStatus';
@@ -98,6 +98,7 @@ import { AGENT_REF_LABEL, AGENT_REF_TITLE, copySlotRef } from '../ui/agentRef';
 import { ContextMenu } from '../ui/ContextMenu';
 import { RenameField } from '../ui/primitives';
 import { ClipSettingsPanel } from './ClipSettingsPanel';
+import { holdLabel, TileAutoPlayPopover } from './AutoPlayControls';
 import { DeleteFromDiskDialog } from './DeleteFromDiskDialog';
 import { PickerPopover } from './PickerPopover';
 
@@ -699,6 +700,7 @@ const SlotTile = memo(function SlotTile({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [autoOpen, setAutoOpen] = useState(false);
   const generator = slot.generator ?? null;
   const effectGone = useStore((s) => generator != null && !s.catalog[generator]);
   const { file, justDone } = fileState(missing, conversion, !!slot.source);
@@ -795,12 +797,18 @@ const SlotTile = memo(function SlotTile({
       {smoothing != null && (
         <span className="absolute bottom-[3px] right-[3px] num text-[8px] font-bold px-1 rounded-sm bg-black/70 text-fg2 animate-pulse">smoothing {smoothing}×</span>
       )}
-      {speed != null && speed !== 1 && (
-        <span className="absolute top-[3px] left-[3px] num text-[8px] font-bold px-1 rounded-sm bg-black/70 text-fg2">
-          {speed < 0 ? '◀' : ''}×{Math.abs(speed).toFixed(Math.abs(speed) % 1 ? 2 : 0)}
-        </span>
-      )}
-      <LegMarks cued={cued} onLive={onLive} />
+      <LegMarks cued={cued} onLive={onLive}>
+        {speed != null && speed !== 1 && (
+          <span className="num px-1 rounded-sm bg-black/70 text-fg2 tracking-normal">
+            {speed < 0 ? '◀' : ''}×{Math.abs(speed).toFixed(Math.abs(speed) % 1 ? 2 : 0)}
+          </span>
+        )}
+        {slot.auto?.off ? (
+          <span className="px-1 rounded-sm bg-black/70 text-fg3 tracking-normal">⟳ skip</span>
+        ) : slot.auto ? (
+          <span className="num px-1 rounded-sm bg-black/70 text-deck tracking-normal">⟳ {holdLabel(slot.auto)}</span>
+        ) : null}
+      </LegMarks>
       <Zones fireLabel={onLive ? (generator ? '' : '↺ RETRIGGER') : 'FIRE'} cueLabel={onDraft ? 'EDIT CUE' : 'CUE'} />
       {slot.new && <span className="absolute bottom-[17px] right-[3px] w-[7px] h-[7px] rounded-full bg-amber shadow-[0_0_4px_rgb(0_0_0/0.8)] pointer-events-none" />}
       {info?.score != null && (
@@ -829,10 +837,12 @@ const SlotTile = memo(function SlotTile({
         items={[
           { label: AGENT_REF_LABEL, title: AGENT_REF_TITLE, onClick: () => void copySlotRef(slot, row, activeDeck(useDecks.getState().doc)?.name ?? null) },
           { label: 'Duplicate', title: 'Another slot with the same dials, to tune as a second look', onClick: () => void duplicateGenerator(slot.path) },
+          { label: 'Auto-play…', title: 'Skip this tile in the row’s auto-play, or give it its own play time', onClick: () => setAutoOpen(true) },
         ]}
         onClose={() => setMenu(null)}
       />
     )}
+    {autoOpen && <TileAutoPlayPopover slot={slot} anchor={tile.current} onClose={() => setAutoOpen(false)} />}
     {settingsOpen && (
       <ClipSettingsPanel
         slot={slot}
@@ -923,8 +933,10 @@ function useTileFace(path: string, generator: string | null, info: SlotInfo | un
 }
 
 /** Where a tile plays: the LIVE bar along its top, CUED / LIVE (/ OFF DECK) tags. */
-function LegMarks({ cued, onLive, offDeck }: { cued: boolean; onLive: boolean; offDeck?: boolean }) {
-  if (!cued && !onLive && !offDeck) return null;
+/** The tile's top-left marks: CUED / LIVE / OFF DECK, then its badges (`children`: speed, auto-play) in the same row. */
+function LegMarks({ cued, onLive, offDeck, children }: { cued: boolean; onLive: boolean; offDeck?: boolean; children?: React.ReactNode }) {
+  const badges = Children.toArray(children).length > 0;
+  if (!cued && !onLive && !offDeck && !badges) return null;
   return (
     <>
       {onLive && <span className="absolute inset-x-0 top-0 h-[3px] bg-live pointer-events-none" />}
@@ -932,6 +944,7 @@ function LegMarks({ cued, onLive, offDeck }: { cued: boolean; onLive: boolean; o
         {cued && <span className="px-1 rounded-sm bg-design text-black">CUED</span>}
         {onLive && <span className="px-1 rounded-sm bg-live text-white">LIVE</span>}
         {offDeck && <span className="px-1 rounded-sm bg-black/70 text-fg2">OFF DECK</span>}
+        {children}
       </span>
     </>
   );
