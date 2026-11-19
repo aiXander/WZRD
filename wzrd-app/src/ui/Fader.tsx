@@ -199,10 +199,13 @@ export function Fader({
 
   if (vert) {
     return (
-      <div className={'flex flex-col items-center gap-1.5 select-none ' + className}>
+      // The tip covers the readout and the label too (a label with its own, the
+      // clip master's mode, keeps it).
+      <div title={title} className={'flex flex-col items-center gap-1.5 select-none ' + className}>
         <div className={'num text-[11px] ' + (active ? 'text-fg' : 'text-fg2')}>{fmt(shown)}</div>
         <div
           {...common}
+          title={undefined}
           className={
             'relative flex-1 w-full min-h-[60px] rounded-md bg-panel2 border border-line overflow-hidden touch-none ' +
             (disabled ? 'opacity-40' : 'hover:border-line2')

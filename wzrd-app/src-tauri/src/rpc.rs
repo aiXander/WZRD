@@ -177,8 +177,8 @@ pub fn live_set_param(state: State<AppState>, layer: String, param: String, valu
 /// Async: a wall drag sends one rebuild after another (`sceneCommit.ts`
 /// awaits each, so they stay in order).
 #[tauri::command(async)]
-pub fn live_load(state: State<AppState>, json: String) -> Result<Value, String> {
-    state.request("live.load", json!({ "json": json }), DEFAULT_TIMEOUT)
+pub fn live_load(state: State<AppState>, json: String, pins: Option<Value>) -> Result<Value, String> {
+    state.request("live.load", json!({ "json": json, "pins": pins.unwrap_or_else(|| json!([])) }), DEFAULT_TIMEOUT)
 }
 
 /// §5.4 masters — operator-owned globals (brightness / speed / saturation /
@@ -249,6 +249,13 @@ pub fn preview_set_source(state: State<AppState>, source: String) -> Result<Valu
 #[tauri::command(async)]
 pub fn preview_file(state: State<AppState>, path: Option<String>) -> Result<Value, String> {
     state.request("preview.file", json!({ "path": path }), DEFAULT_TIMEOUT)
+}
+
+/// The Studio monitor's scrub bar: hold the open file's playhead at `t` seconds
+/// (`play: false`) or play on from there. Engine `preview.seek`.
+#[tauri::command(async)]
+pub fn preview_seek(state: State<AppState>, t: f64, play: bool) -> Result<Value, String> {
+    state.request("preview.seek", json!({ "t": t, "play": play }), DEFAULT_TIMEOUT)
 }
 
 /// §5.6 — pre-flight probe thresholds A < B (ms of predicted full-res p95).
@@ -364,11 +371,34 @@ pub fn effect_remove(state: State<AppState>, name: String) -> Result<Value, Stri
     state.request("effect.remove", json!({ "name": name }), LONG_TIMEOUT)
 }
 
-/// Render one design layer alone and save it as its effect's `preview.jpg`.
+/// Render one design layer alone and save it as `effect`'s `preview.jpg` (the
+/// layer's own effect or one of its chain stages).
 /// Async: the render + JPEG write can take a while on the render thread.
 #[tauri::command(async)]
-pub fn effect_thumbnail(state: State<AppState>, layer: String) -> Result<Value, String> {
-    state.request("effect.thumbnail", json!({ "layer": layer }), LONG_TIMEOUT)
+pub fn effect_thumbnail(state: State<AppState>, layer: String, effect: Option<String>) -> Result<Value, String> {
+    state.request("effect.thumbnail", json!({ "layer": layer, "effect": effect }), LONG_TIMEOUT)
+}
+
+/// Re-take a deck clip's thumbnail from the layer that plays it on `leg`: the
+/// engine renders that layer alone (`layer.snapshot`) and the JPEG replaces
+/// the clip's library thumbnail (shared by every file of its render), or
+/// lands as the `<stem>.thumb.jpg` the library reads for a clip without one.
+/// Returns the path written.
+#[tauri::command(async)]
+pub fn clip_thumbnail(state: State<AppState>, layer: String, leg: String, path: String) -> Result<Value, String> {
+    use base64::Engine as _;
+    let snap = state.request("layer.snapshot", json!({ "layer": layer, "leg": leg }), LONG_TIMEOUT)?;
+    let jpeg = snap["jpeg_b64"]
+        .as_str()
+        .ok_or("the engine sent no picture")
+        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).map_err(|_| "the engine sent a bad picture"))?;
+    let item = crate::library::items_for(std::slice::from_ref(&path))?.pop().unwrap_or(Value::Null);
+    let dest = match item["thumb"].as_str() {
+        Some(t) => std::path::PathBuf::from(t),
+        None => std::path::Path::new(&path).with_extension("thumb.jpg"),
+    };
+    files::write_atomic(&dest, &jpeg)?;
+    Ok(json!({ "ok": true, "thumb": dest.display().to_string() }))
 }
 
 /// Every project effect's thumbnail as `{name: data-URL}` (only effects that

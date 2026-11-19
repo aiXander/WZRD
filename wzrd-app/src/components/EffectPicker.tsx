@@ -58,6 +58,10 @@ export function EffectPicker({
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
   const [renamingEffect, setRenamingEffect] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  // Opening the picker (or switching its tab) puts the cursor in the search box, so typing filters at once.
+  // preventScroll: the popover mounts off-screen and restores its own scroll.
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => searchBox.current?.focus({ preventScroll: true }), [kind]);
   const closeMenu = useCallback(() => setMenu(null), []);
   const needsClip = (name: string) => effectNeedsClip(catalog[name]);
   const generators = kind === 'generators';
@@ -218,6 +222,7 @@ export function EffectPicker({
       <div className="sticky -top-2 z-10 -mt-2 flex items-center gap-1.5 bg-panel pb-1 pt-2">
         <div className="relative min-w-0 flex-1">
           <input
+            ref={searchBox}
             value={query}
             spellCheck={false}
             autoCorrect="off"

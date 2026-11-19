@@ -30,8 +30,38 @@
   --ok: 62 224 143;
   --bad: 255 74 82;
 
+  /* Whose dials the FX panel shows (FxStack / MasterEffects): one hue per scope,
+   * clear of the legs' cyan/red, modulation's magenta and feeds' lime. A `.scope-*`
+   * class sets `--scope`; the `.scope-tint/-edge/-fill/-text` classes below paint in it. */
+  --scope-source: 64 224 168;
+  --scope-fx: 160 136 255;
+  --scope-master: 255 146 56;
+  --scope: var(--fg-3);
+
   --deck: var(--design);
   color-scheme: dark;
+}
+.scope-source {
+  --scope: var(--scope-source);
+}
+.scope-fx {
+  --scope: var(--scope-fx);
+}
+.scope-master {
+  --scope: var(--scope-master);
+}
+/* The dials pane and its picked row share one tint, so they read as one. */
+.scope-tint {
+  background-color: rgb(var(--scope) / 0.1);
+}
+.scope-edge {
+  border-color: rgb(var(--scope) / 0.7);
+}
+.scope-fill {
+  background-color: rgb(var(--scope));
+}
+.scope-text {
+  color: rgb(var(--scope));
 }
 :root[data-deck='live'] {
   --deck: var(--live);
@@ -133,6 +163,13 @@ textarea,
   border-radius: 8px;
   border: 2px solid transparent;
   background-clip: padding-box;
+}
+/* A deck row's sideways strip: a 4 px bar, so rows stay short. */
+.thin-x::-webkit-scrollbar {
+  height: 4px;
+}
+.thin-x::-webkit-scrollbar-thumb {
+  border-width: 0;
 }
 
 button {

@@ -61,7 +61,7 @@ copies would have needed a merge rule for every edit. **The cost is a show is no
 self-contained**: moving one to another machine means bringing `~/WZRD/effects` along,
 and an edit reaches shows already played. The operator chose this knowingly ("for now").
 
-## Catalog (93 on disk)
+## Catalog (95 on disk)
 
 Not every effect has a row: a few are described in prose, and the descriptor's `brief` and
 `description` are the source. Every effect has a `gain` dial (0–2) and carries the surface-map trio (`map`, `map_mode`,
@@ -75,12 +75,14 @@ right with no audio (`--no-osc`).
 |---|---|---|
 | `kaleido` | mirrored-wedge kaleidoscope around the clip centre; `twist` bends it into a spiral (Resolume's Bendoscope) | `zoom` / `twist` |
 | `mirror` | `mode` 0 L→R, 1 T→B, 2 quad fold, 3/4 flip H/V (Resolume's Flip); fold axis sways | `sway` |
-| `rgbSplit` | R/B channel offset along a spinning direction (Shift RGB) | `amount` |
+| `rgbSplit` | R/B channel offset along a spinning direction (Shift RGB); `decay` > 0 also splits in time (Delay RGB, memory): red and blue lag behind green, so motion drags a magenta-to-red tail | `amount` |
 | `pixelate` | big pixels anchored on the clip box; `dot` makes LED dots with dark gaps | `size` |
 | `posterize` | a few flat colour bands, perceptually even | `levels` |
 | `edgeGlow` | Sobel outlines lit in the clip's colour (or `tint`), flat areas dark | `boost` |
 | `canny` | edge detection, `method` Canny (thinned, hysteresis) / Sobel (soft bands) / Laplacian (zero crossings) / DoG (line art) / Morph (fat outlines); Luma / Colour edges, colour by Clip / Tint / Direction / Strength (memory) | `threshold` |
-| `noiseDisplace` | displacement by two drifting value-noise fields | `amount` |
+| `noiseDisplace` | displacement, `source` Noise (two drifting value-noise fields) Clip (the clip's own brightness pushes it along `angle`: Resolume's Displace) or Wall (the trio's picked `map` pushes it, at any `map_amount`: the clip bends over the building) | `amount` |
+| `blur` | blur by a `radius` up to 4 % of the height (Pixel Blur); `decay` smears it in time (memory) | `radius` |
+| `noisy` | static mixed in where the clip is lit, re-rolled `rate` times a second; `tint` Clip / White / RGB (Noisy) | `amount` |
 | `strobeGate` | beat-synced soft gate, **hard-capped at 2.5 cycles/s** | `depth` (never `rate`) |
 | `hueShift` | hue rotation (offset + per-bar cycle) + saturation | `shift` |
 | `lumaKey` | keep bright parts (or dark, `invert`); kills a lifted floor | `threshold` |
@@ -119,8 +121,8 @@ to a still frame (no motion; `edgeGlow` reads 5.05, `posterize` 0.88).
 |---|---|---|---|---|
 | `filmGrade` | black point, S-curve, split tone, halation, grain that leaves black alone | `halation` | 1.0 / 1.4 | 0.70 |
 | `gradientMap` | luma through black → 3 colours; `repeat` folds, `scroll` cycles | `scroll` | 0.4 | 0.68 |
-| `oilPaint` | one-pass anisotropic Kuwahara: flat strokes along the forms | `radius` | 2.7 / 3.7 | 0.64 |
 | `inkLines` | XDoG: 0 lit lines, 1 woodcut, 2 negative | `threshold` | 1.2 / 1.4 | 2.82 |
+| `acuarela` | watercolour in one pass (9 taps + 3 noise reads): wandering edges, a disc wash, soft brightness `layers`, pigment rims, paper grain fixed to the wall | `wash` | 1.9 canvas | — |
 | `toonCel` | bilateral blur, soft luma bands, unlit outlines | `outline` | 1.2 / 1.7 | 0.55 |
 | `isoLines` | brightness as a contour map; `drift` marches the lines | `drift` | 0.7 | 3.67 |
 | `solarize` | folded tone curve, detuned per channel | `phase` | 0.3 | 1.30 |
@@ -568,8 +570,22 @@ render-engine.md §2.4 "Memory"); each row gets the app's Clear button.
   (half speed at 30); its `decay` (K15) is split across the descriptor's 4 steps. ≈ 0.57 ms
   for all 7 regions of `fey`.
 
-Still not in the library: Delay RGB, datamosh, slit-scan, temporal denoising (memory makes
-them writable now). Any library filter also runs as a master effect over the whole wall
+- **`blur` is four small passes in a half-scale memory** (`"memory": {"steps": 4, "scale": 0.5}`,
+  step = `feedback_age() % 4`): across + down at a tight tap spacing, then again at 4× (the
+  input is smooth by then, so sparse taps don't alias). 9 taps each; ≈ 1.1 ms memory + 0.2
+  draw on a full canvas at any radius, most of it the four passes' fixed cost. Under ~3 px
+  of sigma `effect()` mixes the sharp clip back in, because half scale is softer than asked.
+- **`rgbSplit`'s time split is a lag, not a delay:** red and blue are running averages in
+  the memory (one tap each). A true frame delay needs a ring of past frames per layer,
+  which the engine doesn't keep; a tile atlas inside the memory was rejected because a
+  layer's regions each write only their own box and those boxes overlap. At `decay` 0 its
+  update returns 0 without a tap and `effect()` is the old split bit for bit; the leftover
+  cost of being a memory effect is the pass itself (≈ 0.17 ms on a canvas layer) and the
+  memory pair. Memory lane `a` flags "seeded", so raising `decay` from 0 starts from the
+  clip, not from black (which tinted the picture green).
+
+Still not in the library: a true frame-delay Delay RGB, datamosh, slit-scan, temporal
+denoising (the first three need a ring of past frames). Any library filter also runs as a master effect over the whole wall
 (render-engine.md §2.1 `post`): it must multiply by `mask`, which is then the regions' union.
 
 ## Authoring conventions (follow them for new effects)
@@ -662,7 +678,7 @@ Light model, cost table and tested code: skill `shader-craft`
     taps), no `region_sdf` / `sample_mask` (they make the effect shade the whole canvas).
     Read at the displaced uv where the effect displaces, at the output uv otherwise.
   - Measured: full-strength modes on five regions add ≈ 0.2 ms GPU (benches `surface-maps`
-    vs `surface-maps-off`, generators; `surface-maps-clips*`, neon + oilPaint on clips).
+    vs `surface-maps-off`, generators; `surface-maps-clips*`, neon + acuarela on clips).
   - A map the show lacks reads 0: `Mask` and `Reveal` then go dark. That is the operator's
     cue to pick another map, not a bug.
 - **Don't gate light to the wall in an effect.** The wall already returns light only
@@ -695,7 +711,7 @@ Light model, cost table and tested code: skill `shader-craft`
     right after it (`surfaceWarp`). Reads only a dial value needs sit behind that dial
     (`surfaceWarp` skips its wall divisor at `compensate` 0).
   - *Constants of the loop index in a `const` table* helped `aura` (−0.5 ms) but slowed
-    `oilPaint` (+1.1 ms, reverted): copying the table into a local array to index it can cost
+    a Kuwahara paint filter (+1.1 ms, reverted): copying the table into a local array to index it can cost
     more than the transcendentals the compiler was already folding. Measure; don't assume.
     Same for keeping a 3×3's offsets in an array for a second pass: `stainedGlass` ±0,
     `rootNetwork` slower (both reverted).

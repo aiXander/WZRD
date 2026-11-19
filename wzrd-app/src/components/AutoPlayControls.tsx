@@ -74,18 +74,18 @@ export function RowAutoPlayPopover({ layer, autopilot, anchor, onClose }: { laye
   return (
     <Popover anchor={anchor} onClose={onClose} width={280}>
       <div className="flex flex-col gap-1" onClick={(e) => e.stopPropagation()}>
-        <div className="text-[11px] text-fg pb-1 border-b border-line">Auto-play</div>
-        <Line label="Switch">
-          <Seg
-            size="xs"
-            value={on ? 'on' : 'off'}
-            onChange={(v) => void setRowAutopilot(layer, { off: v === 'off' })}
-            options={[
-              { id: 'off', label: 'Off' },
-              { id: 'on', label: 'On', title: 'Plays the next tile each time one’s time is up, on the leg the row plays; waits for your first click' },
-            ]}
-          />
-        </Line>
+        <div className="flex items-center justify-between text-[11px] text-fg pb-1 border-b border-line">
+          Auto-play
+          <button
+            role="switch"
+            aria-checked={on}
+            onClick={() => void setRowAutopilot(layer, { off: on })}
+            className={'relative w-7 h-4 rounded-full transition-colors ' + (on ? 'bg-deck' : 'bg-panel2 ring-1 ring-inset ring-line2')}
+            title={on ? 'Auto-play is on — click to turn it off' : 'Auto-play is off — click to turn it on: plays the next tile each time one’s time is up, on the leg the row plays; waits for your first click'}
+          >
+            <span className={'absolute top-0.5 left-0.5 w-3 h-3 rounded-full shadow transition-transform ' + (on ? 'translate-x-3 bg-black' : 'translate-x-0 bg-fg3')} />
+          </button>
+        </div>
         <Line label="Order">
           <Seg
             size="xs"

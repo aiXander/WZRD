@@ -48,7 +48,6 @@ a textured physical surface". Also plausible as a smarter mask/island source tha
 
 ## Stylizing footage with shaders (research behind the Stylize footage effects)
 
-- [Kyprianidis, Kang & Döllner: Image and Video Abstraction by Anisotropic Kuwahara Filtering](https://umsl.edu/~kangh/Papers/kang_cgf09.pdf) and [Maxime Heckel: On Crafting Painterly Shaders](https://blog.maximeheckel.com/posts/on-crafting-painterly-shaders): `oilPaint`.
 - [Winnemöller, Kyprianidis & Olsen: XDoG](https://users.cs.northwestern.edu/~sco590/winnemoeller-cag2012.pdf): `inkLines`.
 - [Winnemöller, Olsen & Gooch: Real-Time Video Abstraction](https://research.adobe.com/publication/real-time-video-abstraction): `toonCel`, and soft quantization's temporal coherence.
 - [Acerola's post-processing pipeline](https://github.com/study-game-engines/acerola-post-processing): Kuwahara, DoG and dithering combined; worth reading for the next round.

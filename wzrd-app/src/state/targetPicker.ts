@@ -21,8 +21,19 @@ export type TargetPick = {
 
 export const useTargetPicker = create<{ pick: TargetPick | null }>(() => ({ pick: null }));
 
-/** "+ New layer" (⌘N): every region ticked, named "Layer N". */
-export function openNewLayer(anchor: HTMLElement) {
+export const NEW_LAYER_TITLE =
+  'A new layer and its row (⌘N): pick what it lights, every region by default. It lands on the wall, dark, until you fire a clip on its row';
+
+/** Where the popover opens without a button to hang it on (⌘N, a right-click menu):
+ *  the aimed row's header, else the last row's, else the deck grid. */
+function newLayerAnchor(): HTMLElement | null {
+  const headers = document.querySelectorAll<HTMLElement>('[data-row-header]');
+  return document.querySelector<HTMLElement>('[data-row-selected]') ?? headers[headers.length - 1] ?? document.querySelector<HTMLElement>('[data-deck-grid]');
+}
+
+/** "New layer" (⌘N): every region ticked, named "Layer N". */
+export function openNewLayer(anchor: HTMLElement | null = newLayerAnchor()) {
+  if (!anchor) return;
   const { pack, sceneJson, liveSceneJson } = useStore.getState();
   const ids = new Set([sceneJson, liveSceneJson].flatMap((j) => (parseScene(j)?.layers ?? []).map((b) => b.id)));
   let n = ids.size + 1;

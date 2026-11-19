@@ -657,7 +657,9 @@ def item(path: str) -> Optional[dict]:
 
 # Background indexer: new or changed files found by a listing (or a deep
 # "Index this folder") are probed off the request path.
-_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="wzrd-index")
+# Up to 8 at once: measured on ~/Visuals (M2, 8 cores), DXV and PNG folders index ~1.5x
+# faster at 8 workers than at 4, and no faster beyond.
+_pool = ThreadPoolExecutor(max_workers=max(4, min(8, os.cpu_count() or 4)), thread_name_prefix="wzrd-index")
 _pending: set[str] = set()
 _pending_lock = threading.Lock()
 

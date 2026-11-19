@@ -1,13 +1,14 @@
 {
-  "brief": "Chromatic split: red and blue channels offset",
+  "brief": "RGB split: red and blue pulled apart in space and time",
   "name": "rgbSplit",
-  "description": "Red/blue channel offset along a slowly spinning direction (chromatic split). Surface: mask or reveal it by a wall map, fringe the wall's own lines (Warp), or split only on the wall's features (lines, pale stone) and keep the rest clean.",
-  "audio": "amount (audio.onset low, range ~[0.004, 0.03])",
+  "description": "Red/blue channel offset along a slowly spinning direction (chromatic split, Resolume's Shift RGB), and in time (Resolume's Delay RGB): raise decay and red and blue lag behind green, so anything that moves drags a magenta-to-red tail while still parts stay clean. Memory effect: Clear wipes the tails. Surface: mask or reveal it by a wall map, fringe the wall's own lines (Warp), or split only on the wall's features (lines, pale stone) and keep the rest clean.",
+  "audio": "amount (audio.onset low, range ~[0.004, 0.03]); decay for the time split",
   "inputs": [
     {"name": "image", "type": "image"},
     {"name": "amount", "type": "float", "default": 0.008, "min": 0, "max": 0.06, "step": 0.001},
     {"name": "angle", "type": "float", "default": 0.0, "min": 0, "max": 1, "step": 0.01, "unit": "turns"},
     {"name": "spin", "type": "float", "default": 0.25, "min": -2, "max": 2, "step": 0.01, "unit": "turns/bar", "integrate": {"clock": "bars"}},
+    {"name": "decay", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
     {"name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01},
     {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
     {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp", "Split"]}},

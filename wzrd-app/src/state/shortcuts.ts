@@ -5,10 +5,12 @@
 // The Show room's keys walk the deck with the eyes on the stage (show-room D8,
 // D11): ←/→ step the tile cursor along its row and CUE each tile, Enter FIREs it,
 // ⌫ cuts it from the deck, ↑/↓ change row (aiming its layer: rows are layers), 1–9
-// fire slot N of the row, ⌥1–9 cue it. T = TAKE, ⇧T = CLEAR. M (■ stop the row) and [ ]
+// fire slot N of the row, ⌥1–9 cue it. T = TAKE, ⇧T = CLEAR. P re-takes the cursor
+// tile's thumbnail from its layer. M (■ stop the row) and [ ]
 // (opacity) act on the aimed layer, on the aimed leg. ⌘N opens "+ New layer".
 
 import { useEffect } from 'react';
+import { call, IN_TAURI } from '../api/transport';
 import {
   aimRow,
   bakeDesignPins,
@@ -34,6 +36,7 @@ import { redo, undo } from './history';
 import { flushScene } from './sceneCommit';
 import { useStore, type Route } from './store';
 import { openNewLayer } from './targetPicker';
+import { retakeTileThumbnail } from './tileThumbnail';
 import { modalOpen } from '../ui/media/modalState';
 import { isTypingTarget } from '../ui/typingTarget';
 
@@ -79,6 +82,14 @@ function aimedRow(): string | null {
   return cursorTile()?.row ?? (st.selectedLayerId ? layerRow(st.selectedLayerId) : null);
 }
 
+/** ⌃⌘F: macOS "simple" fullscreen for the operator window, the same toggle as
+ *  its green button. Native fullscreen is blocked (output.rs
+ *  `guard_operator_window`): it claims a Space, and with "Displays have
+ *  separate Spaces" off that blanks the projector. */
+function toggleSimpleFullscreen() {
+  if (IN_TAURI) void call('operator_fullscreen_toggle');
+}
+
 export function useShortcuts() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -89,7 +100,10 @@ export function useShortcuts() {
       const st = useStore.getState();
       const show = st.route === 'show';
       if (e.metaKey || e.ctrlKey) {
-        if (ROUTE_KEYS[e.key]) {
+        if (e.metaKey && e.ctrlKey && e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          toggleSimpleFullscreen();
+        } else if (ROUTE_KEYS[e.key]) {
           e.preventDefault();
           st.setRoute(ROUTE_KEYS[e.key]);
         } else if (e.key === 's' && !typing(e)) {
@@ -105,13 +119,9 @@ export function useShortcuts() {
           if (!done) st.toast(e.shiftKey ? 'Nothing to redo' : 'Nothing to undo in the draft', 'info', { ms: 1500 });
           else if (st.aim === 'wall') st.toast('Undo changed the draft (your cues), not the wall', 'info', { ms: 2500 });
         } else if ((e.key === 'n' || e.key === 'N') && !typing(e) && show) {
-          // ⌘N: "+ New layer", anchored on its button under the rows.
-          const at = document.querySelector<HTMLElement>('[data-new-layer]');
-          if (at) {
-            e.preventDefault();
-            at.scrollIntoView({ block: 'nearest' });
-            openNewLayer(at);
-          }
+          // ⌘N: "New layer", anchored on the aimed (else the last) row header.
+          e.preventDefault();
+          openNewLayer();
         } else if (!typing(e) && show && deckShortcut(e)) {
           // ⌘A/⌘C/⌘X/⌘V/⌘⌫ on deck clips, while the last click was on the deck grid.
           e.preventDefault();
@@ -176,6 +186,13 @@ export function useShortcuts() {
         case 'T':
           // By the shift key, not the letter's case: caps lock must not turn TAKE into CLEAR.
           return void (e.shiftKey ? clearCues() : take());
+        case 'p':
+        case 'P': {
+          // The cursor's tile gets this frame of its layer as its picture.
+          const t = cursorTile();
+          if (t?.slot) void retakeTileThumbnail(t.slot, t.row);
+          return;
+        }
         case 'm':
         case 'M':
           // The row header's ■: stop what the aimed row plays, faded over the CLIP master.

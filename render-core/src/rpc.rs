@@ -134,7 +134,16 @@ pub enum Command {
     /// effect library's thumbnail.
     EffectThumbnail {
         layer: String,
+        effect: Option<String>,
         width: Option<u32>,
+        reply: Sender<Result<Value, String>>,
+    },
+    /// The same render as `EffectThumbnail`, returned as base64 JPEG instead
+    /// of written (a deck clip's thumbnail: the shell files it).
+    LayerSnapshot {
+        layer: String,
+        width: Option<u32>,
+        leg: Leg,
         reply: Sender<Result<Value, String>>,
     },
     /// §5.13 — merge a delta into the pack's identity sidecar (groups +
@@ -192,6 +201,12 @@ pub enum Command {
         path: Option<String>,
         reply: Sender<Result<Value, String>>,
     },
+    /// `preview.seek` — the Studio monitor's playhead: hold at `t` s, or play on from it.
+    PreviewSeek {
+        t: f64,
+        play: bool,
+        reply: Sender<Result<Value, String>>,
+    },
     /// `overlay.set`: the image is decoded on the caller's thread, so a big one
     /// never stalls the projector.
     OverlaySet {
@@ -209,6 +224,7 @@ pub enum Command {
     /// `live.load` — the Live room's scene edit, straight onto the wall (no TAKE).
     LiveLoad {
         json: String,
+        pins: Vec<crate::core::LoadPin>,
         reply: Sender<Result<Value, String>>,
     },
     /// Live tempo / downbeat resync (`transport.set`). `leg: None` = both.
@@ -259,6 +275,7 @@ impl Command {
             Command::EffectUpsert { .. } => "effect.upsert",
             Command::EffectRemove { .. } => "effect.remove",
             Command::EffectThumbnail { .. } => "effect.thumbnail",
+            Command::LayerSnapshot { .. } => "layer.snapshot",
             Command::IdentitySet { .. } => "identity.setGroups",
             Command::EffectDescribe { .. } => "effect.describe",
             Command::SessionSave { .. } => "session.save",
@@ -267,6 +284,7 @@ impl Command {
             Command::PreviewSource { .. } => "preview.setSource",
             Command::PreviewSnapshot { .. } => "preview.snapshot",
             Command::PreviewFile { .. } => "preview.file",
+            Command::PreviewSeek { .. } => "preview.seek",
             Command::OverlaySet { .. } => "overlay.set",
             Command::LiveSetParam { .. } => "live.setParam",
             Command::LiveLoad { .. } => "live.load",
@@ -802,9 +820,15 @@ pub fn dispatch(
             #[derive(Deserialize)]
             struct Params {
                 json: String,
+                /// `[layer, param, value | null]`: wall overrides that land with the plan.
+                #[serde(default)]
+                pins: Vec<crate::core::LoadPin>,
             }
             let p: Params = params(raw)?;
-            queue(cmd_tx, |reply| Command::LiveLoad { json: p.json, reply })
+            if p.pins.iter().any(|(_, _, v)| v.is_some_and(|v| !v.is_finite())) {
+                return Err(RpcError::message("pin values must be finite"));
+            }
+            queue(cmd_tx, |reply| Command::LiveLoad { json: p.json, pins: p.pins, reply })
         }
 
         "preview.setSource" => {
@@ -845,6 +869,19 @@ pub fn dispatch(
             }
             let p: Params = params(raw)?;
             queue(cmd_tx, |reply| Command::PreviewFile { path: p.path, reply })
+        }
+
+        // The Studio monitor's scrub bar: hold the open file's playhead at `t`
+        // seconds (`play: false`) or play on from there.
+        "preview.seek" => {
+            #[derive(Deserialize)]
+            struct Params {
+                t: f64,
+                #[serde(default)]
+                play: bool,
+            }
+            let p: Params = params(raw)?;
+            queue(cmd_tx, |reply| Command::PreviewSeek { t: p.t, play: p.play, reply })
         }
 
         // An image over everything in the final pass. Runtime-only and engine-wide:
@@ -891,7 +928,7 @@ pub fn dispatch(
             let p: Params = params(raw)?;
             let pattern = crate::alignment::TestPattern::parse(&p.pattern).ok_or_else(|| {
                 RpcError::message(format!(
-                    "unknown test pattern {:?} (\"none\" | \"grid\" | \"border\" | \"corners\" | \"white\")",
+                    "unknown test pattern {:?} (\"none\" | \"grid\" | \"border\" | \"corners\" | \"white\" | \"black\")",
                     p.pattern
                 ))
             })?;
@@ -1153,11 +1190,28 @@ pub fn dispatch(
             #[derive(Deserialize)]
             struct Params {
                 layer: String,
+                /// One of the layer's chain stages' effects, instead of its own.
+                #[serde(default)]
+                effect: Option<String>,
                 #[serde(default)]
                 width: Option<u32>,
             }
             let p: Params = params(raw)?;
-            queue(cmd_tx, |reply| Command::EffectThumbnail { layer: p.layer, width: p.width, reply })
+            queue(cmd_tx, |reply| Command::EffectThumbnail { layer: p.layer, effect: p.effect, width: p.width, reply })
+        }
+
+        "layer.snapshot" => {
+            #[derive(Deserialize)]
+            struct Params {
+                layer: String,
+                #[serde(default)]
+                width: Option<u32>,
+                #[serde(default)]
+                leg: Option<String>,
+            }
+            let p: Params = params(raw)?;
+            let leg = parse_leg(p.leg.as_deref(), Leg::Design)?;
+            queue(cmd_tx, |reply| Command::LayerSnapshot { layer: p.layer, width: p.width, leg, reply })
         }
 
         other => Err(RpcError {
@@ -1251,8 +1305,11 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
                 }
             }
         }
-        Command::EffectThumbnail { layer, width, reply } => {
-            let _ = reply.send(core.cmd_effect_thumbnail(&layer, width).map_err(|e| format!("{e:#}")));
+        Command::EffectThumbnail { layer, effect, width, reply } => {
+            let _ = reply.send(core.cmd_effect_thumbnail(&layer, effect.as_deref(), width).map_err(|e| format!("{e:#}")));
+        }
+        Command::LayerSnapshot { layer, width, leg, reply } => {
+            let _ = reply.send(core.cmd_layer_snapshot(&layer, width, leg).map_err(|e| format!("{e:#}")));
         }
         Command::IdentitySet {
             groups,
@@ -1296,15 +1353,18 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
         Command::PreviewFile { path, reply } => {
             core.cmd_preview_file(path, reply);
         }
+        Command::PreviewSeek { t, play, reply } => {
+            let _ = reply.send(core.cmd_preview_seek(t, play));
+        }
         Command::OverlaySet { patch, image, reply } => {
             let _ = reply.send(core.cmd_overlay_set(patch, image));
         }
         Command::LiveSetParam { layer, param, value, reply } => {
             let _ = reply.send(core.cmd_live_set_param(&layer, &param, value));
         }
-        Command::LiveLoad { json, reply } => {
+        Command::LiveLoad { json, pins, reply } => {
             // Replies when the plan lands: new clips open off the render thread.
-            core.cmd_live_load(json, reply);
+            core.cmd_live_load(json, pins, reply);
         }
         Command::Transport {
             bpm,

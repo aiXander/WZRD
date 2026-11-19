@@ -3,12 +3,14 @@
 // shell to `<project>/ui_layout.json` (src-tauri/src/layout.rs — why not
 // project.json is explained there).
 //
-//   {"schema": 1, "locked": true,
+//   {"schema": 2, "locked": true,
 //    "sizes": {"<split id>/<pane id>": px, …},
 //    "order": {"<split id>": ["<pane id>", …], …}}
 //
 // Absent keys mean "the room's default" (each <Pane> carries its default
-// size), so a new pane or room needs no migration. Locked by default:
+// size), so a new pane or room needs no migration. Schema 1 → 2 drops the
+// Show room's stage / deck heights once: the stage's default became "fit the
+// picture to the width" (`Stage.tsx::useStageFit`), which an old stored height hid. Locked by default:
 // nothing moves by accident mid-gig. Writes are debounced and name the
 // project they were made in, so a project switch can't misfile them.
 // Nothing here subscribes to telemetry.
@@ -17,13 +19,13 @@ import { create } from 'zustand';
 import { uiLayoutRead, uiLayoutWrite } from '../api/ipc';
 
 type LayoutDoc = {
-  schema: 1;
+  schema: 2;
   locked: boolean;
   sizes: Record<string, number>;
   order: Record<string, string[]>;
 };
 
-const fresh = (): LayoutDoc => ({ schema: 1, locked: true, sizes: {}, order: {} });
+const fresh = (): LayoutDoc => ({ schema: 2, locked: true, sizes: {}, order: {} });
 
 type LayoutState = {
   doc: LayoutDoc;
@@ -67,11 +69,16 @@ export async function loadLayout(scenePath: string) {
     const raw = (await uiLayoutRead(scenePath)) as Partial<LayoutDoc> | null;
     if (useLayout.getState().scenePath !== scenePath) return; // switched again meanwhile
     if (raw && typeof raw === 'object') {
+      const sizes = raw.sizes && typeof raw.sizes === 'object' ? { ...raw.sizes } : {};
+      if ((raw.schema ?? 1) < 2) {
+        delete sizes['show.main/stage'];
+        delete sizes['show.main/bottom'];
+      }
       useLayout.setState({
         doc: {
-          schema: 1,
+          schema: 2,
           locked: raw.locked !== false,
-          sizes: raw.sizes && typeof raw.sizes === 'object' ? raw.sizes : {},
+          sizes,
           order: raw.order && typeof raw.order === 'object' ? raw.order : {},
         },
       });

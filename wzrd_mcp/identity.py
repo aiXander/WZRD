@@ -243,7 +243,13 @@ def probe_file(path: str | Path) -> dict:
 
 def make_thumb(path: str | Path, dest: str | Path, duration_s: Optional[float] = None,
                width: int = THUMB_WIDTH) -> bool:
-    """A JPEG *width* px wide: an image's downscale or a video's middle frame."""
+    """A JPEG *width* px wide: an image's downscale, or a video's frame near the middle.
+
+    A video first tries the next keyframe after the middle, decoding nothing else
+    (`-skip_frame nokey`): on long-GOP H.264 the exact middle frame means decoding up to
+    a whole GOP on every core, which made a folder of mp4s index at ~1.4 files/s whatever
+    the worker count; the keyframe is ~17x cheaper and lets the workers run side by side.
+    A file with no keyframe past its middle (one GOP) falls back to the exact frame."""
     p, dest = Path(path), Path(dest)
     tmp = dest.with_name(f".{dest.name}")
     try:
@@ -255,12 +261,15 @@ def make_thumb(path: str | Path, dest: str | Path, duration_s: Optional[float] =
             img.save(tmp, "JPEG", quality=82)
         else:
             t = (duration_s or 0) / 2
-            proc = subprocess.run(
-                ["ffmpeg", "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", str(p), "-frames:v", "1",
-                 "-vf", f"scale={width}:-2", "-q:v", "4", "-f", "image2", str(tmp)],
-                capture_output=True, text=True,
-            )
-            if proc.returncode != 0 or not tmp.is_file():
+            for decode in (["-skip_frame", "nokey"], []):
+                proc = subprocess.run(
+                    ["ffmpeg", "-y", "-v", "error", *decode, "-ss", f"{t:.3f}", "-i", str(p), "-frames:v", "1",
+                     "-vf", f"scale={width}:-2", "-q:v", "4", "-f", "image2", str(tmp)],
+                    capture_output=True, text=True,
+                )
+                if proc.returncode == 0 and tmp.is_file():
+                    break
+            else:
                 return False
         os.replace(tmp, dest)
         return True

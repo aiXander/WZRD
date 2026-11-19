@@ -37,10 +37,10 @@ struct FinalPass {
     // the additive thesis — an alignment aid, not a show setting.
     background: vec4<f32>,
     // §3.6 test pattern: (mode, line thickness in source uv, grid cells, _).
-    // mode 0 none / 1 grid / 2 border / 3 corners / 4 white. The line
+    // mode 0 none / 1 grid / 2 border / 3 corners / 4 white / 5 black. The line
     // patterns are generated in *source* space so they warp with the content
     // and reveal misalignment against physical edges; white floods the whole
-    // raster (unwarped, unmastered) for the lit surface photo.
+    // raster (unwarped, unmastered) for the lit surface photo, black blanks it.
     pattern: vec4<f32>,
     // §2.8 output transform, fit: (offset.xy, 1/scale.xy) — the composite's
     // rect inside warp-source uv. Identity (0, 0, 1, 1) = stretch.
@@ -225,9 +225,12 @@ fn shade(uv: vec2<f32>, edge: f32) -> vec4<f32> {
         rgb = min(rgb, vec3<f32>(1.0)) * edge;
     }
 
-    // White test pattern: every pixel the projector can light, at full
-    // output — no warp rect, no masters, no background. Decided last so the
-    // samples above stay in uniform control flow.
+    // White / black test patterns: every pixel the projector can light, at
+    // full output or none — no warp rect, no masters, no background, no
+    // overlay. Decided last so the samples above stay in uniform control flow.
+    if (uniforms.pattern.x > 4.5) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
     if (uniforms.pattern.x > 3.5) {
         return vec4<f32>(1.0);
     }

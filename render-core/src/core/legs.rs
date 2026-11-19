@@ -109,12 +109,16 @@ type Reply = crossbeam_channel::Sender<Result<serde_json::Value, String>>;
 /// The open-latency estimate before any open has landed: two frames at 60 Hz.
 pub(super) const OPEN_LEAD_START_SEC: f64 = 2.0 / 60.0;
 
+/// A wall override that lands with a `live.load`: (layer, param, value; `None` clears).
+pub type LoadPin = (String, String, Option<f32>);
+
 /// A `live.load` whose new clips are opening off the render thread. The wall
 /// plays the plan it has until they're open; then the build lands in
 /// `poll_inbound` (before acquire) and the reply goes out.
 pub(super) struct PendingLiveLoad {
     scene: SceneFile,
     raw: String,
+    pins: Vec<LoadPin>,
     opens: ImageOpens,
     reply: Reply,
 }
@@ -343,7 +347,11 @@ impl Core {
     /// The clips it brings in open off the render thread first (the wall plays
     /// on meanwhile); the plan lands, and the reply goes out, in a later
     /// `poll_inbound`. A newer fire supersedes one still opening.
-    pub fn cmd_live_load(&mut self, raw: String, reply: Reply) {
+    ///
+    /// `pins` are wall overrides written in the same step as the plan swap (value
+    /// `None` clears): an effect the edit adds can arrive bypassed, with no frame
+    /// at full strength in between, which a separate `param.set` can't promise.
+    pub fn cmd_live_load(&mut self, raw: String, mut pins: Vec<LoadPin>, reply: Reply) {
         let scene = match self.live_load_scene(&raw) {
             Ok(scene) => scene,
             Err(e) => {
@@ -351,8 +359,11 @@ impl Core {
                 return;
             }
         };
-        if let Some(old) = self.pending_live.take() {
+        if let Some(mut old) = self.pending_live.take() {
             let _ = old.reply.send(Err("superseded by a newer live.load".into()));
+            // The newer scene was built on the older one: its pins still hold.
+            old.pins.append(&mut pins);
+            pins = old.pins;
         }
         let opens = self.gpu.as_ref().and_then(|gpu| {
             let carry = self.plan.as_ref().map_or(Carry::Fresh, Carry::Replace);
@@ -361,9 +372,9 @@ impl Core {
             ImageOpens::start(gpu, jobs)
         });
         match opens {
-            Some(opens) => self.pending_live = Some(PendingLiveLoad { scene, raw, opens, reply }),
+            Some(opens) => self.pending_live = Some(PendingLiveLoad { scene, raw, pins, opens, reply }),
             None => {
-                let _ = reply.send(self.land_live_load(scene, raw, None));
+                let _ = reply.send(self.land_live_load(scene, raw, pins, None));
             }
         }
     }
@@ -388,6 +399,7 @@ impl Core {
         &mut self,
         scene: SceneFile,
         raw: String,
+        pins: Vec<LoadPin>,
         opened: Option<Vec<(usize, Result<ImageSource>)>>,
     ) -> Result<serde_json::Value, String> {
         // A TAKE fade that started while the clips opened owns the wall now.
@@ -404,6 +416,17 @@ impl Core {
         self.transport.set_bpm(bpm);
         self.scene.transport.bpm = bpm;
         self.live_scene_state.set(raw);
+        if !pins.is_empty() {
+            for (layer, param, value) in &pins {
+                match value {
+                    Some(v) => self.overrides.set(layer, param, *v),
+                    None => {
+                        self.overrides.clear(layer, param);
+                    }
+                }
+            }
+            session::touch(&self.session_dirty);
+        }
         Ok(serde_json::json!({ "ok": true, "warnings": self.plan.as_ref().map(|p| p.warnings.clone()).unwrap_or_default() }))
     }
 
@@ -440,9 +463,9 @@ impl Core {
     /// reply), and design's copy of live. Runs in `poll_inbound`, before acquire.
     pub(super) fn land_opens(&mut self) {
         if self.pending_live.as_mut().is_some_and(|p| p.opens.poll()) {
-            let PendingLiveLoad { scene, raw, mut opens, reply } = self.pending_live.take().expect("checked");
+            let PendingLiveLoad { scene, raw, pins, mut opens, reply } = self.pending_live.take().expect("checked");
             self.note_open_latency(opens.age());
-            let _ = reply.send(self.land_live_load(scene, raw, opens.take_done()));
+            let _ = reply.send(self.land_live_load(scene, raw, pins, opens.take_done()));
         }
         let ready = self
             .design_mirror

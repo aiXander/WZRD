@@ -10,13 +10,14 @@
 //
 // A dormant row (its layer is in neither leg: removed, or dropped by an agent's edit)
 // shows dimmed with its saved target; firing one of its clips brings the layer back.
-// Its right-click offers only Delete layer (the row and its clips go, after a confirm).
+// Its right-click offers New layer… and Delete layer (the row and its clips go, after a confirm).
+// Every row's right-click carries "New layer…" (⌘N): the popover opens on this header.
 // A click aims the layer; double-click the name (or right-click → Rename) renames it,
 // on either leg: the name is a display name (`decks.ts::layerName`), the id stays.
 // "lights" is a chip that opens the target popover (`LayerTargetPopover.tsx`).
 // Drag a header by its name or lights line to reorder the rows (`rowDrag.ts`).
 
-import { memo, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { clearLayerMemory, controlLeg, deleteLayer, duplicateLayer, MIX, releaseMuteSolo, setOpacity, stopLayer, aimLayer } from '../state/actions';
 import { clipsOfLayers } from '../state/clips';
 import type { Autopilot } from '../state/deckRows';
@@ -26,7 +27,7 @@ import { effectLabel, useEffectNames } from '../state/effectLibrary';
 import { readChain } from '../state/fxChain';
 import { layerFeed, layerHow, layerHue, layerTitle, type Layer } from '../state/scene';
 import { useControlLeg, useStore } from '../state/store';
-import { openLayerTarget } from '../state/targetPicker';
+import { NEW_LAYER_TITLE, openLayerTarget, openNewLayer } from '../state/targetPicker';
 import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyLayerRef } from '../ui/agentRef';
 import { ContextMenu } from '../ui/ContextMenu';
 import { Fader } from '../ui/Fader';
@@ -35,7 +36,7 @@ import { revealFx } from './FxStack';
 import { RegionGlyph } from './Mixer';
 import { startRowDrag } from './rowDrag';
 
-export const ROW_HEADER_W = 236;
+export const ROW_HEADER_W = 184;
 
 /** How the draft's copy of a row's layer differs from the wall's. */
 export type RowTag = 'NEW' | 'CUED' | 'EDITED' | 'STOPS' | null;
@@ -86,6 +87,8 @@ export const LayerRowHeader = memo(function LayerRowHeader({
   const anySolo = useStore((s) => Object.values(s.overrides[leg]).some((r) => (r[MIX.solo] ?? 0) > 0.5));
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const newLayer = { label: 'New layer…', title: NEW_LAYER_TITLE, onClick: () => openNewLayer(box.current) };
 
   const onLeg = leg === 'live' ? live : draft;
   const shown = onLeg ?? draft ?? live;
@@ -114,6 +117,8 @@ export const LayerRowHeader = memo(function LayerRowHeader({
   return (
     <>
       <div
+        ref={box}
+        data-row-header=""
         data-row-selected={selected ? '' : undefined}
         onClick={() => !row.dormant && !renaming && aimLayer(id)}
         onPointerDown={movable && !renaming ? (e) => startRowDrag(e, id) : undefined}
@@ -123,11 +128,11 @@ export const LayerRowHeader = memo(function LayerRowHeader({
         }}
         title={
           row.dormant
-            ? `${name} is in neither leg (removed, or not made yet): its clips stay on this row. Fire one to bring the layer on ${lightsLabel(row, pack)} · right-click: delete the row`
-            : `${name} · lights ${lightsLabel(shown ?? row, pack)}\nclick: aim it (its FX stack opens on the right) · double-click the name: rename${movable ? ' · drag: reorder' : ''} · right-click: rename, duplicate, copy for agent, delete`
+            ? `${name} is in neither leg (removed, or not made yet): its clips stay on this row. Fire one to bring the layer on ${lightsLabel(row, pack)} · right-click: new layer, delete the row`
+            : `${name} · lights ${lightsLabel(shown ?? row, pack)}\nclick: aim it (its FX stack opens on the right) · double-click the name: rename${movable ? ' · drag: reorder' : ''} · right-click: rename, duplicate, new layer, copy for agent, delete`
         }
         className={
-          'shrink-0 flex flex-col justify-center gap-[3px] pl-1 pr-1.5 py-0.5 rounded-md min-w-0 ' +
+          'shrink-0 flex flex-col justify-center gap-[2px] pl-1 pr-1 py-0.5 rounded-md min-w-0 ' +
           (row.dormant ? 'opacity-50 cursor-default ' : 'cursor-pointer ') +
           (selected ? 'bg-raised ring-1 ring-deck/70' : row.dormant ? '' : 'hover:bg-panel2')
         }
@@ -245,7 +250,7 @@ export const LayerRowHeader = memo(function LayerRowHeader({
                   : 'Stop (M): cue a stop, this layer goes dark in the draft (fading over the CLIP master); TAKE sends it'
               }
               onClick={ride(() => stopLayer(id))}
-              className="shrink-0 w-6 h-6 rounded text-[11px] leading-none border border-line2 text-fg2 hover:text-deck hover:border-deck disabled:opacity-35 disabled:hover:text-fg2 disabled:hover:border-line2"
+              className="shrink-0 w-5 h-4 rounded text-[9px] leading-none border border-line2 text-fg2 hover:text-deck hover:border-deck disabled:opacity-35 disabled:hover:text-fg2 disabled:hover:border-line2"
             >
               ■
             </button>
@@ -282,10 +287,11 @@ export const LayerRowHeader = memo(function LayerRowHeader({
             y={menu.y}
             items={
               row.dormant
-                ? [{ label: 'Delete layer', danger: true, title: 'This row and its clips leave every deck (the files stay in the media library). Asks first', onClick: () => void deleteLayer(id) }]
+                ? [newLayer, { label: 'Delete layer', danger: true, title: 'This row and its clips leave every deck (the files stay in the media library). Asks first', onClick: () => void deleteLayer(id) }]
                 : [
                     { label: 'Rename…', title: 'What the app calls this layer, on both legs (double-click the name does it too)', onClick: () => setRenaming(true) },
                     { label: 'Duplicate', onClick: () => duplicateLayer(id) },
+                    newLayer,
                     { label: AGENT_REF_LABEL, title: AGENT_REF_TITLE, onClick: () => void copyLayerRef(id, name, typeof shown?.effect === 'string' ? shown.effect : null) },
                     { label: 'Delete layer', danger: true, title: 'From the draft (the wall keeps it until TAKE); its clips stay on this row. Asks first; ⌘Z restores it', onClick: () => void deleteLayer(id) },
                   ]

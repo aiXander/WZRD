@@ -8,7 +8,7 @@
 // land in" card; browsing doesn't change it. The focused tile (click or
 // arrows) shows in the monitor. Keys (only while no input has focus):
 // arrows move (↑ ↓ by one grid row; ⇧ extends), 0–9 score (− clears),
-// T tag, N note, M move, D add to the open show’s active deck, U upscale
+// T tag, N note, M move, D send to a deck (DeckSend.tsx), ⌘A all, ⌘C copy for a deck, U upscale
 // the selected TextureFlow drafts (state/drafts.ts), Space / F / Enter
 // full-screen (ui/media/Lightbox over the folder; Space again or Esc
 // closes, arrows step through the folder there and the monitor follows),
@@ -41,7 +41,8 @@ import { TRASH_MINUTES, softDelete } from '../ui/media/trash';
 import { toMediaRef } from '../ui/media/types';
 import { Btn, Seg } from '../ui/primitives';
 import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
-import { addToDeck } from '../state/decks';
+import { DeckSend, openDeckSend } from '../components/studio/DeckSend';
+import { copyFiles } from '../state/decks';
 import { useHub, useJobsFeed } from '../state/hub';
 import {
   clickItem,
@@ -51,6 +52,7 @@ import {
   moveFocus,
   openDir,
   refreshListing,
+  selectAllVisible,
   setScore,
   targets,
   useStudio,
@@ -93,6 +95,7 @@ export function Studio() {
   const dir = useStudio((s) => s.dir);
   const [prompt, setPrompt] = useState<PromptKind | null>(null);
   const queueOpen = useQueue((s) => s.open);
+  const deckSend = useStudio((s) => s.deckSend);
   const armedDelete = useRef<number>(0);
   useJobsFeed();
 
@@ -117,8 +120,21 @@ export function Studio() {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.metaKey || e.ctrlKey || e.altKey || prompt || modalOpen()) return;
+      if (e.altKey || prompt || modalOpen()) return;
       if (isTypingTarget(e.target)) return;
+      if (e.metaKey || e.ctrlKey) {
+        // ⌘A: everything the filters show. ⌘C: the selection onto the deck clipboard
+        // (⌘V in a deck pastes it); selected text keeps the system's copy.
+        const k = e.key.toLowerCase();
+        if (k === 'a') {
+          e.preventDefault();
+          selectAllVisible();
+        } else if (k === 'c' && targets().length && !window.getSelection()?.toString()) {
+          e.preventDefault();
+          void copyFiles(targets().map((t) => t.path));
+        }
+        return;
+      }
       const st = useStudio.getState();
       const cols = gridColumns();
       const digit = /^Digit([0-9])$/.exec(e.code)?.[1];
@@ -160,7 +176,7 @@ export function Studio() {
         case 'd':
         case 'D':
           e.preventDefault();
-          return void addToDeck(targets().filter((t) => t.kind === 'video'));
+          return openDeckSend();
         case 'm':
         case 'M':
           e.preventDefault();
@@ -228,6 +244,7 @@ export function Studio() {
       </Split>
       <StyleTray />
       {prompt && <KeyPrompt kind={prompt} onClose={() => setPrompt(null)} />}
+      {deckSend && <DeckSend onClose={() => useStudio.setState({ deckSend: false })} />}
       <StudioLightbox />
     </div>
   );
@@ -240,8 +257,9 @@ function StudioLightbox() {
   const path = useStudio((s) => s.lightbox);
   const listing = useStudio((s) => s.listing);
   const scoreRange = useStudio((s) => s.scoreRange);
+  const hidden = useStudio((s) => s.hidden);
   if (!path) return null;
-  const items = visibleItems({ listing, scoreRange }).map(toMediaRef);
+  const items = visibleItems({ listing, scoreRange, hidden }).map(toMediaRef);
   const index = items.findIndex((m) => m.path === path);
   const close = () => useStudio.setState({ lightbox: null });
   return (

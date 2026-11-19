@@ -1,7 +1,16 @@
-// noiseDisplace — the clip pushed around by drifting smooth noise.
+// noiseDisplace — the clip pushed around by drifting smooth noise, or by itself.
 // Library clip effect (gig F1, Resolume's Displace). Audio: drive `amount`.
 //
-// Two decorrelated value-noise fields (x, y) over aspect-correct canvas
+// `source` Clip: each pixel reads the clip `amount` × its own brightness away along
+// `angle`, so black stays put and bright parts slide (Resolume's Displace). The
+// brightness is a 4-tap mean 3 px around the pixel: one raw tap makes a generated
+// clip's boil tear the picture frame by frame.
+//
+// `source` Wall: the same push, by the wall instead: the map picked in the Surface
+// trio (`map`), read as one 0..1 field at a soft blur (one 4-tap read). The picker
+// feeds this source at any `map_amount`; the trio's own modes still act on top.
+//
+// `source` Noise (the default, unchanged): two decorrelated value-noise fields (x, y) over aspect-correct canvas
 // space, scrolling in time. Displaced reads are clamped into the clip box
 // (no black seams at the box edge); pixels outside the box stay dark.
 //
@@ -54,6 +63,13 @@ fn vnoise(p: vec3<f32>) -> f32 {
 
 // The clip pushed by the noise at `uv`, the push × `k`, times `mask` × `g`.
 fn displaced(uv: vec2<f32>, k: f32, mask: f32, g: f32) -> vec4<f32> {
+    let source = round(f_param(3u));
+    if (source > 1.5) {
+        return pushed(uv, map_field(uv, 0.004), k, mask, g);
+    }
+    if (source > 0.5) {
+        return pushed(uv, self_lum(uv), k, mask, g);
+    }
     let amount = f_param(0u) * k;   // uv units of canvas height
     let scale = f_param(1u);    // noise cells per canvas height
 
@@ -65,14 +81,36 @@ fn displaced(uv: vec2<f32>, k: f32, mask: f32, g: f32) -> vec4<f32> {
     return fx_in(clamp_box(uv + o)) * (mask * g);
 }
 
+const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// Perceptual brightness of the clip at `uv` (0 on black).
+fn lum(uv: vec2<f32>) -> f32 {
+    return sqrt(max(dot(fx_in(clamp_box(uv)).rgb, LUMA), 0.0));
+}
+
+// The clip pushed `amount` × `l` along `angle`, the push × `k`, times `mask` × `g`.
+fn pushed(uv: vec2<f32>, l: f32, k: f32, mask: f32, g: f32) -> vec4<f32> {
+    let a = f_param(4u) * 6.2831853;
+    let aspect = state.resolution.x / max(state.resolution.y, 1.0);
+    let o = vec2<f32>(cos(a) / aspect, sin(a)) * (l * f_param(0u) * k);
+    return fx_in(clamp_box(uv + o)) * (mask * g);
+}
+
+// The clip's own brightness around `uv`: a 4-tap mean 3 px out.
+fn self_lum(uv: vec2<f32>) -> f32 {
+    let px = 3.0 / max(state.resolution.xy, vec2<f32>(1.0));
+    return 0.25 * (lum(uv + vec2<f32>(px.x, 0.0)) + lum(uv - vec2<f32>(px.x, 0.0))
+                 + lum(uv + vec2<f32>(0.0, px.y)) + lum(uv - vec2<f32>(0.0, px.y)));
+}
+
 fn map_field(uv: vec2<f32>, blur: f32) -> f32 {
-    return conditioning_field(u32(f_param(4u) + 0.5), uv, blur);
+    return conditioning_field(u32(f_param(6u) + 0.5), uv, blur);
 }
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
-    let gain = f_param(3u);
-    let map_mode = round(f_param(5u));
-    let map_amt = clamp(f_param(6u), 0.0, 1.0);
+    let gain = f_param(5u);
+    let map_mode = round(f_param(7u));
+    let map_amt = clamp(f_param(8u), 0.0, 1.0);
     if (!in_box(uv)) {
         return vec4<f32>(0.0);
     }

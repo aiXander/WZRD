@@ -25,7 +25,7 @@ import type { EffectInput } from './store';
 
 export type ChainEntry = { id: string; effect: any; params: Record<string, any> };
 
-type Catalog = Record<string, { inputs: EffectInput[]; memory?: boolean }>;
+type Catalog = Record<string, { inputs: EffectInput[] }>;
 
 export type Chain = {
   /** What the chain starts from when it isn't a clip read by the first effect: a
@@ -62,24 +62,13 @@ export function readChain(layer: Layer, catalog: Catalog): Chain {
   return { source, clip: source ? undefined : fx[0]?.params.image, plain: null, fx };
 }
 
-/** An effect that keeps a memory may not read another stage: the engine crashes on
- *  it (wgpu binds its memory texture and writes it in one pass; backlog "memory stage
- *  over a stage"). So one may run first (reading the clip) or last (the layer's own),
- *  never in between. Returns the offending effect, or null. */
-export function memoryInTheMiddle(chain: Chain, catalog: Catalog): string | null {
-  const all = [...(chain.source ? [chain.source] : []), ...chain.fx];
-  for (let i = 1; i < all.length - 1; i++) {
-    const name = effectName(all[i].effect);
-    if (catalog[name]?.memory) return name;
-  }
-  return null;
-}
-
 export type ChainWrite = {
   /** Old id → new id of every effect whose id changed (its pins move with it). */
   moves: Map<string, string>;
   /** Ids that are gone (their effect's pins go). */
   removed: string[];
+  /** Ids of the effects that are new to the chain. */
+  added: string[];
 };
 
 /**
@@ -120,7 +109,7 @@ function collapse(layers: Layer[], i: number, next: Chain, removed: string[], pl
     b.effect = PLAIN_CLIP;
     b.params = withClip(next.plain?.params ?? plainParams, undefined);
     b.stages = [{ id: src.id, effect: src.effect, params: src.params }];
-    return { moves, removed: gone.filter((id) => id !== src.id) };
+    return { moves, removed: gone.filter((id) => id !== src.id), added: [] };
   }
   if (src) {
     if (src.id !== b.id) moves.set(src.id, b.id);
@@ -131,7 +120,7 @@ function collapse(layers: Layer[], i: number, next: Chain, removed: string[], pl
     b.params = withClip(next.plain?.params ?? plainParams, next.clip);
   }
   delete b.stages;
-  return { moves, removed: gone };
+  return { moves, removed: gone, added: [] };
 }
 
 /** Effects remain: the last runs as the layer, the rest (and the source) as stages. */
@@ -144,11 +133,12 @@ function rewrite(b: Layer, next: Chain, taken: Set<string>, removed: string[]): 
   const top = all.pop()!;
   if (top.id && top.id !== b.id) moves.set(top.id, b.id);
   const stages: Stage[] = all.map((e) => ({ id: stageId(e, b.id, taken, moves), effect: e.effect, params: e.params }));
+  const added = [...all.map((e, i) => (e.id ? '' : stages[i].id)), top.id ? '' : b.id].filter(Boolean);
   b.effect = top.effect;
   b.params = top.params;
   if (stages.length) b.stages = stages;
   else delete b.stages;
-  return { moves, removed };
+  return { moves, removed, added };
 }
 
 /** A stage keeps its id; a new effect, or the layer's top moving down, gets a fresh one. */

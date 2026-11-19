@@ -15,7 +15,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { libraryRecord, startRender, type LibraryItem, type RenderRecord } from '../../api/hub';
 import { isActiveJob } from '../../api/jobStatus';
-import { activeDeck, addToDeck, useDecks } from '../../state/decks';
+import { useDecks } from '../../state/decks';
+import { openDeckSend } from './DeckSend';
 import { refreshJobs, useHub } from '../../state/hub';
 import { finishDraft, hoursLeft } from '../../state/drafts';
 import { canMoreLike, moreLikeThis } from '../../state/moreLike';
@@ -126,7 +127,7 @@ export function RecordPanel({ onPrompt }: { onPrompt: (k: PromptKind) => void })
         <Btn size="sm" onClick={() => addStyles(targets().map((t) => t.path))} title="Add to the style tray (what an agent reads as 'these styles')">
           + Styles
         </Btn>
-        {item.kind === 'video' && <AddToDeck />}
+        <AddToDeck />
         {rec?.tool === 'texture_flow' && rec.record.textureflow?.stage === 'draft' && <FinishDraft rec={rec} />}
         {rec && canMoreLike(rec) && <MoreLikeThis rec={rec} />}
         {item.kind === 'video' && !item.playable && !hasHap && <MakePlayable item={item} />}
@@ -272,18 +273,14 @@ function FinishDraft({ rec }: { rec: RenderRecord }) {
   );
 }
 
-/** Put the selected videos on the open show's active deck (D1), each in
- *  its own region's row. A video the engine can't play gets its clip made first. Key: D. */
+/** Send the selection to a deck of the open show: the dialog picks the deck and the
+ *  layers (DeckSend.tsx). Key: D. */
 function AddToDeck() {
-  const deck = useDecks((s) => activeDeck(s.doc)?.name);
-  if (!deck) return null;
+  const show = useDecks((s) => !!s.doc);
+  if (!show) return null;
   return (
-    <Btn
-      size="sm"
-      onClick={() => addToDeck(targets().filter((t) => t.kind === 'video'))}
-      title={`Add the selected clips to the deck “${deck}” of the open show (D)`}
-    >
-      + Deck <span className="text-fg3">{deck}</span>
+    <Btn size="sm" onClick={openDeckSend} title="Send the selection to a deck of the open show: pick the deck and the layers (D)">
+      + Deck…
     </Btn>
   );
 }

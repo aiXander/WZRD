@@ -62,12 +62,17 @@ const useDraftDiffers = (): boolean => useStore(draftDiffers);
 /** TAKE's hover: what it will send, row by row. Read when the pointer arrives. */
 function takeTitle(fade: string): string {
   const st = useStore.getState();
+  const phase = st.deck?.promote ?? 'idle';
+  if (phase === 'pending') return 'Waiting for the next bar line, then the wall fades to the draft.\nEdits you make now go with the next TAKE.';
+  if (phase === 'ramping') return `The wall is fading to the draft over ${fade}.\nTAKE is locked until it lands.`;
   const rows = pendingRows(st.sceneJson, st.liveSceneJson, st.overrides.design, st.overrides.live, st.agentCues);
   const verb = { new: 'brings', changed: 'changes', gone: 'stops' } as const;
   const lines = rows.map((r) => `• ${r.agent ? 'AGENT · ' : ''}${verb[r.change]} ${r.row}`);
   if (st.groupsPending) lines.push('• a group’s members');
   const head = `Fade every cue onto the wall over ${fade}${getQuantize() === 'bar' ? ', starting on the next bar' : ''} (T)`;
-  return lines.length ? `${head}\n${lines.join('\n')}` : `${head}\nNothing cued: the draft is the wall`;
+  return lines.length
+    ? `${head}\n${lines.join('\n')}\nRed pulse: the draft differs from the wall.`
+    : `${head}\nNothing cued: the draft is the wall`;
 }
 
 function TakeButton() {
@@ -129,7 +134,10 @@ export function DeckPanel() {
           className="!h-9 !px-2 w-[58px] flex-col !gap-0"
           onClick={() => clearCues()}
           disabled={phase === 'ramping'}
-          title="Drop every cue: the draft becomes the wall again (scene + dials). Undo in the toast. (⇧T)"
+          title={
+            'Drop every cue: the draft becomes the wall again (scene + dials). Undo in the toast. (⇧T)\n' +
+            'The wall itself doesn’t change: fired tiles stay on it.'
+          }
         >
           CLEAR <Kbd>⇧T</Kbd>
         </Btn>
@@ -145,8 +153,10 @@ export function DeckPanel() {
           format={(p) => fmtFade(posToSeconds(p))}
           color="rgb(var(--live))"
           onChange={(p) => setCrossfade(posToSeconds(p))}
-          title="TAKE crossfade time — log scale, instant at the far left. Double-click: 0.5s"
-
+          title={
+            'FADE: how long a TAKE crossfades the wall to the draft (log scale, instant at the far left). Double-click: 0.5s.\n' +
+            'Fired tiles and clip changes use the Clip master instead. Drag · ⇧-drag fine · arrows nudge.'
+          }
         />
         <Seg
           value={q}
@@ -155,8 +165,12 @@ export function DeckPanel() {
             setQuantize(v);
           }}
           options={[
-            { id: 'bar', label: 'BAR', title: 'TAKE starts on the next bar line (lands on a downbeat)' },
-            { id: 'now', label: 'NOW', title: 'TAKE starts immediately' },
+            {
+              id: 'bar',
+              label: 'BAR',
+              title: 'TAKE waits for the next bar line, so the fade starts on a downbeat (the button reads ON THE BAR… meanwhile).\nResets to BAR when the app restarts.',
+            },
+            { id: 'now', label: 'NOW', title: 'TAKE starts its fade the moment you press it, off the beat grid.' },
           ]}
         />
       </div>

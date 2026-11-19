@@ -1,0 +1,17 @@
+{
+  "brief": "TV static over the clip, only where it is lit",
+  "name": "noisy",
+  "description": "Animated static mixed into the clip (Resolume's Noisy): every grain re-rolls a few times a second. The static takes the clip's brightness, so black stays black and the noise never lights the bare wall. Tint picks its colour: the clip's own, white, or RGB confetti. Noise, static, grain, snow, TV, analog, glitch. Surface map: mask or reveal by a wall map, or Amount (static only on the map's white: the wall's lines or pale stone crackle, the rest plays clean).",
+  "audio": "amount (audio.onset high, range ~[0.1, 0.9])",
+  "inputs": [
+    {"name": "image", "type": "image"},
+    {"name": "amount", "type": "float", "default": 0.5, "min": 0, "max": 1, "step": 0.01},
+    {"name": "size", "type": "float", "default": 2, "min": 1, "max": 24, "step": 1, "unit": "px", "ui": {"curve": 2}},
+    {"name": "rate", "type": "float", "default": 24, "min": 0, "max": 60, "step": 1, "unit": "Hz"},
+    {"name": "tint", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Clip", "White", "RGB"]}},
+    {"name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Amount"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ]
+}

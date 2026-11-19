@@ -355,6 +355,7 @@ pub fn run() {
             }
 
             // Output starts off; scripted launches may turn it on.
+            output::guard_operator_window(app.handle());
             output::apply_env(app.handle());
             output::spawn_watcher(app.handle().clone());
             stallwatch::spawn_watchdog(app.handle().clone());
@@ -399,6 +400,7 @@ pub fn run() {
             rpc::pull,
             rpc::preview_set_source,
             rpc::preview_file,
+            rpc::preview_seek,
             rpc::probe_get_thresholds,
             rpc::probe_set_thresholds,
             rpc::alignment_get,
@@ -413,6 +415,7 @@ pub fn run() {
             rpc::effect_upsert,
             rpc::effect_remove,
             rpc::effect_thumbnail,
+            rpc::clip_thumbnail,
             rpc::effect_thumbs,
             rpc::effect_library_read,
             rpc::effect_agent_groups_read,
@@ -445,6 +448,7 @@ pub fn run() {
             output::output_set,
             output::output_options,
             output::output_identify,
+            output::operator_fullscreen_toggle,
             layout::ui_layout_read,
             layout::ui_layout_write,
             led::led_get,

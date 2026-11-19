@@ -1,5 +1,6 @@
 // Floating panel anchored to an element, rendered in a portal so scrolling
-// panels can't clip it. Flips above the anchor when there's no room below.
+// panels can't clip it. Flips above the anchor when there's no room below; once
+// placed, its top stays fixed while content shrinks or grows within the window.
 // Closes on outside press or Escape.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -28,11 +29,22 @@ export function Popover({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!anchor || !el) return;
+    // Once placed, the top edge stays put while it still fits: content that shrinks
+    // (the effect picker filtering as you type) must not drag a popover that
+    // flipped above its anchor down the screen.
+    let placedTop: number | null = null;
     const place = () => {
       const a = anchor.getBoundingClientRect();
       const h = el.offsetHeight;
       const below = a.bottom + 6;
-      const top = below + h > window.innerHeight - 8 ? Math.max(8, a.top - h - 6) : below;
+      const fits = (t: number) => t + h <= window.innerHeight - 8;
+      const top =
+        placedTop !== null && fits(placedTop)
+          ? placedTop
+          : !fits(below)
+            ? Math.max(8, a.top - h - 6)
+            : below;
+      placedTop = top;
       const left = Math.min(window.innerWidth - width - 8, Math.max(8, a.right - width));
       setPos((p) => (p && p.left === left && p.top === top ? p : { left, top }));
     };

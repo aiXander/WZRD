@@ -1,5 +1,5 @@
 {
-  "description": "Surface-map trio (2026-11-04) on clip effects: neon in Shape (tubes follow the map, three regions) and oilPaint in Flow (two), each on a HAP clip, map_amount 1. Compare against surface-maps-clips-off: what raising map_amount costs on the two heaviest clip effects (the probe priced neon Shape at ~2\u00d7 neon).",
+  "description": "Surface-map trio (2026-11-04) on clip effects: neon in Shape (tubes follow the map, three regions) and acuarela in Grain (two), each on a HAP clip, map_amount 1. Compare against surface-maps-clips-off: what raising map_amount costs on two heavy clip effects (the probe priced neon Shape at ~2\u00d7 neon).",
   "scene": "../scenes/surface/surface-maps-clips.scene.json",
   "warmup_frames": 180,
   "frames": 900,

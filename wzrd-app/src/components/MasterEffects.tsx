@@ -19,7 +19,7 @@ import { effectLabel, makeSettingsDefault, useEffectNames } from '../state/effec
 import { isDriver, parseScene, type Layer, type Stage } from '../state/scene';
 import { useStore } from '../state/store';
 import { Btn } from '../ui/primitives';
-import { AddPicker, EntryTools, Row, STRENGTH_TITLE } from './FxStack';
+import { AddPicker, chainGrip, DIALS_PANE, EntryTools, Row, STRENGTH_TITLE, useDialItems } from './FxStack';
 import { Dials } from './LayerParams';
 
 /** The draft's master effects, the same array back while they hold (telemetry and
@@ -61,22 +61,22 @@ export function MasterEffectsPanel({ onClose }: { onClose: () => void }) {
   const [focusId, setFocusId] = useState<string | null>(null);
   const focused = post.find((p) => p.id === focusId) ?? post.at(-1) ?? null;
   return (
-    <section className="flex flex-col h-full min-h-0 min-w-0 border border-line rounded-lg bg-panel">
+    <section className="scope-master flex flex-col h-full min-h-0 min-w-0 border border-line rounded-lg bg-panel">
       <header className="flex items-center gap-2 h-8 px-3 border-b border-line shrink-0">
-        <span className="label">Master effects</span>
+        <span className="label scope-text">Master effects</span>
         <span className="min-w-0 truncate text-[10px] text-fg4">every layer · cue and wall</span>
         <div className="flex-1" />
         <Btn size="xs" tone="ghost" square onClick={onClose} title="Back to the layer's FX stack" ariaLabel="Close master effects">
           ✕
         </Btn>
       </header>
-      <div data-drag-scroll className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col gap-1 border-b border-line">
+      <div data-drag-scroll data-chain-list className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col gap-1 border-b border-line">
         {post.map((p, i) => (
           <MasterRow
             key={p.id}
             entry={p}
             index={i}
-            count={post.length}
+            ids={post.map((q) => q.id)}
             active={focused?.id === p.id}
             onFocus={() => setFocusId(p.id)}
             onSelect={setFocusId}
@@ -92,61 +92,46 @@ export function MasterEffectsPanel({ onClose }: { onClose: () => void }) {
           </div>
         )}
       </div>
-      <div data-drag-scroll className="flex-1 min-h-0 overflow-auto p-2 flex flex-col gap-1.5">
+      <div data-drag-scroll className={focused ? DIALS_PANE : 'flex-1 min-h-0'}>
         {focused && (
-          <>
-            <DialsBar entry={focused} />
-            <Dials layer={asLayer(focused)} leg="design" hideImage />
-          </>
+          <Dials layer={asLayer(focused)} leg="design" hideImage />
         )}
       </div>
     </section>
   );
 }
 
-function DialsBar({ entry }: { entry: Stage }) {
-  const effect = typeof entry.effect === 'string' ? entry.effect : null;
-  const user = useStore((s) => effect != null && s.catalog[effect]?.kind === 'user');
-  if (!effect) return null;
-  return (
-    <div className="flex items-center gap-1 pb-0.5">
-      <span className="flex-1 min-w-0 truncate text-[10px] uppercase tracking-wide text-fg3">{effectLabel(effect)}</span>
-      <button
-        className="shrink-0 h-5 px-1.5 rounded border border-line text-[10px] text-fg2 hover:text-fg disabled:opacity-40 disabled:hover:text-fg2"
-        disabled={!user}
-        onClick={() => void makeSettingsDefault(effect, { layer: asLayer(entry), leg: 'design' })}
-        title={user ? `Save these dials as ${effectLabel(effect)}'s defaults, in every show (Undo in the toast)` : 'Built-in effects have no file to save defaults into'}
-      >
-        Save as default
-      </button>
-    </div>
-  );
-}
-
 function MasterRow({
   entry,
   index,
-  count,
+  ids,
   active,
   onFocus,
   onSelect,
 }: {
   entry: Stage;
   index: number;
-  count: number;
+  /** Every master effect's id, in order. */
+  ids: string[];
   active: boolean;
   onFocus: () => void;
   onSelect: (id: string) => void;
 }) {
+  const count = ids.length;
+  const move = (to: number) => moveMasterEffect(entry.id, to);
   const strength = useStore((s) => fxStrength(s.overrides.design[entry.id]));
   const modulated = Object.values(entry.params ?? {}).some((v) => isDriver(v));
+  const extra = useDialItems(entry.effect, () => void makeSettingsDefault(entry.effect as string, { layer: asLayer(entry), leg: 'design' }));
   return (
     <Row
+      scope="master"
+      step={`MFX ${index + 1}`}
       name={effectLabel(entry.effect)}
       active={active}
       onClick={onFocus}
       strength={strength}
-      title={`${effectLabel(entry.effect)}: master effect ${index + 1} of ${count}, top runs first. Click for its dials`}
+      drag={{ id: entry.id, onGrip: chainGrip(ids, entry.id, move) }}
+      title={`${effectLabel(entry.effect)}: master effect ${index + 1} of ${count}, top runs first. Click for its dials, drag to reorder`}
       tools={
         <>
           {modulated && <span className="w-1.5 h-1.5 rounded-full bg-design shrink-0" title="A dial here is modulated" />}
@@ -157,13 +142,14 @@ function MasterRow({
             index={index}
             count={count}
             effect={entry.effect}
-            onMove={(dir) => moveMasterEffect(entry.id, dir)}
+            onMove={move}
             onReplace={(name) => replaceMasterEffect(entry.id, name)}
             onDuplicate={() => {
               const id = duplicateMasterEffect(entry.id);
               if (id) onSelect(id);
             }}
             onRemove={() => removeMasterEffect(entry.id)}
+            extra={extra}
           />
         </>
       }

@@ -18,9 +18,22 @@ type Def = {
   color: string;
   fmt: (v: number) => string;
   title: string;
+  /** A fader whose travel isn't linear: position (0..1) ↔ value. */
+  curve?: { toValue: (p: number) => number; toPos: (v: number) => number };
+};
+
+/** Speed's fader is exponential (a log feel that still reaches 0 = freeze): 0→0×,
+ *  ~57% of the travel → 1×, ~68% → 1.5×, top → 5×, so most of the throw is the 0–1.5× range. */
+const SPEED_MAX = 5;
+const SPEED_K = 3.5;
+const SPEED_CURVE = {
+  toValue: (p: number) => (SPEED_MAX * Math.expm1(SPEED_K * p)) / Math.expm1(SPEED_K),
+  toPos: (v: number) => Math.log1p((Math.max(0, v) * Math.expm1(SPEED_K)) / SPEED_MAX) / SPEED_K,
 };
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
+/** Every master's tip ends on how it acts and how to ride it. */
+const HOW = '\nHits the cue and the wall at once: no TAKE needed.\nDrag · ⇧-drag fine · arrows nudge.';
 const MASTERS: Def[] = [
   {
     key: 'brightness',
@@ -43,11 +56,12 @@ const MASTERS: Def[] = [
   {
     key: 'speed',
     label: 'Speed',
-    max: 4,
+    max: SPEED_MAX,
     def: 1,
     color: 'rgb(var(--amber))',
     fmt: (v) => `${v.toFixed(2)}×`,
-    title: 'Time-stretch every animation (0 = freeze, 4× = rush). Double-click: 1×.',
+    title: 'Time-stretch every animation (log scale: 0 = freeze, 1× past the middle, 5× = rush). Double-click: 1×.',
+    curve: SPEED_CURVE,
   },
   {
     key: 'audioListen',
@@ -76,21 +90,38 @@ export function MastersPanel() {
   return (
     <div className="flex flex-col h-full min-h-0 p-2 gap-2">
       <div className="flex-1 min-h-[120px] grid grid-cols-6 gap-2">
-        {MASTERS.map((d) => (
-          <MasterFader
-            key={d.key}
-            label={d.label}
-            // A value stored above the range (an older show's 200% master) reads as the top.
-            value={Math.min(m?.[d.key] ?? d.def, d.max)}
-            min={0}
-            max={d.max}
-            defaultValue={d.def}
-            color={d.color}
-            format={d.fmt}
-            title={d.title}
-            onChange={(v) => setMaster(d.key, Math.min(v, d.max))}
-          />
-        ))}
+        {MASTERS.map((d) => {
+          // A value stored above the range (an older show's 200% master) reads as the top.
+          const value = Math.min(m?.[d.key] ?? d.def, d.max);
+          const c = d.curve;
+          return c ? (
+            <MasterFader
+              key={d.key}
+              label={d.label}
+              value={c.toPos(value)}
+              min={0}
+              max={1}
+              defaultValue={c.toPos(d.def)}
+              color={d.color}
+              format={(p) => d.fmt(c.toValue(p))}
+              title={d.title + HOW}
+              onChange={(p) => setMaster(d.key, Math.min(c.toValue(p), d.max))}
+            />
+          ) : (
+            <MasterFader
+              key={d.key}
+              label={d.label}
+              value={value}
+              min={0}
+              max={d.max}
+              defaultValue={d.def}
+              color={d.color}
+              format={d.fmt}
+              title={d.title + HOW}
+              onChange={(v) => setMaster(d.key, Math.min(v, d.max))}
+            />
+          );
+        })}
         <MasterFader
           label="Clip"
           value={secondsToPos(clipFade)}
@@ -99,7 +130,7 @@ export function MastersPanel() {
           defaultValue={secondsToPos(0.5)}
           color="rgb(var(--live))"
           format={(p) => fmtFade(posToSeconds(p))}
-          title="Clip fade: how long a layer takes to change clips when you click another one (log scale, CUT at the bottom). Double-click: 0.5s."
+          title={'Clip fade: how long a layer takes to change clips when you click another one (log scale, CUT at the bottom). Double-click: 0.5s.\nThe ▾ under it picks how the clips blend.' + HOW}
           onChange={(p) => setClipFade(posToSeconds(p))}
           mode={{
             value: clipFadeMode,
@@ -116,7 +147,7 @@ export function MastersPanel() {
           defaultValue={0}
           color="rgb(var(--ok))"
           format={pct}
-          title="Wall correction: 0 = the projector's full brightness everywhere; up = the wall's own colours corrected (pale stone dimmed, dark and red patches boosted toward neutral), at the cost of brightness. Never on test patterns or the overlay. Saved with the show. Double-click: 0%."
+          title={`Wall correction: 0 = the projector's full brightness everywhere; up = the wall's own colours corrected (pale stone dimmed, dark and red patches boosted toward neutral), at the cost of brightness. Never on test patterns or the overlay. Saved with the show. Double-click: 0%.${HOW}`}
           onChange={setWallCorrection}
         />
       </div>

@@ -444,7 +444,7 @@ impl Bake {
         ];
         gpu.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&frame));
         gpu.queue.write_buffer(&self.uniforms, self.stride, bytemuck::bytes_of(&layer));
-        crate::gpu::canvas_bind_group(
+        crate::gpu::white_mask_bind_group(
             gpu,
             &format!("bake bg [{}]", self.label),
             wgpu::BufferBinding {

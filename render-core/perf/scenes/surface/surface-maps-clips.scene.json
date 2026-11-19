@@ -52,12 +52,12 @@
       "select": {
         "region": "right_wing"
       },
-      "effect": "oilPaint",
+      "effect": "acuarela",
       "params": {
         "image": {
           "clip": "../../.media/clip_3.mov"
         },
-        "map_mode": 3,
+        "map_mode": 2,
         "map_amount": 1.0
       }
     },
@@ -66,12 +66,12 @@
       "select": {
         "region": "base_wall"
       },
-      "effect": "oilPaint",
+      "effect": "acuarela",
       "params": {
         "image": {
           "clip": "../../.media/clip_4.mov"
         },
-        "map_mode": 3,
+        "map_mode": 2,
         "map_amount": 1.0
       }
     }

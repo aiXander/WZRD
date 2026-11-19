@@ -41,17 +41,20 @@ export function TopBar() {
   const agentEdit = useStore((s) => s.agentEdit);
   const hot = useStore((s) => s.hotReload);
   const setShowHelp = useStore((s) => s.setShowHelp);
+  const devBuild = useDevBuild();
 
   return (
     // Narrow windows (< xl, 1280 px): only the project name shrinks
     // (truncates); everything else is shrink-0 and sheds labels instead —
     // the logo steps down a size, the BPM caption and the health cells' words
     // go, the dots and numbers stay. Squeezing the deck pill overlapped its labels.
-    <header className="relative flex items-center gap-2 xl:gap-3 h-12 px-3 bg-panel border-b border-line shrink-0 min-w-0">
+    <header className="relative isolate flex items-center gap-2 xl:gap-3 h-12 px-3 bg-panel border-b border-line shrink-0 min-w-0">
+      {/* A dev build tints the bar amber, fading out downward; the logo's tooltip says why. */}
+      {devBuild && <div className="absolute inset-0 -z-10 bg-gradient-to-b from-amber/[0.14] to-transparent pointer-events-none" />}
       {/* Where your hands are, visible from anywhere: cool on a cue, red where
           they reach the wall (aimed at it, and Align's warp + test patterns). */}
       <div className={'absolute inset-x-0 top-0 h-px ' + (route === 'show' || route === 'align' ? 'bg-deck/40' : 'bg-line2')} />
-      <img src="/wzrd-logo.svg" alt="WZRD" draggable={false} className="block h-5 xl:h-6 w-auto mr-1 shrink-0 select-none" />
+      <img src="/wzrd-logo.svg" alt="WZRD" title={devBuild ?? undefined} draggable={false} className="block h-5 xl:h-6 w-auto mr-1 shrink-0 select-none" />
       <ProjectMenu />
       <nav className="flex items-center gap-0.5 rounded-lg bg-bg border border-line p-[3px] shrink-0">
         {ROUTES.map((r) => (
@@ -107,7 +110,6 @@ export function TopBar() {
             <span className="truncate">Error — kept last good</span>
           </div>
         )}
-        <DevBuildChip />
         <LayoutUnlockedChip />
 
         <Tempo />
@@ -243,11 +245,11 @@ function SetupMenu() {
   );
 }
 
-/** Visible reminder while panels can move — one click locks them again. */
-/** Shown only on a debug build (`pnpm tauri dev`): React's development build under
- *  StrictMode and an unoptimised shell make the desk slower than a show build,
- *  and nothing else on screen tells the two apart. Fixed per launch, so read once. */
-function DevBuildChip() {
+/** A debug build (`pnpm tauri dev`): React's development build under StrictMode
+ *  and an unoptimised shell make the desk slower than a show build, and nothing
+ *  else on screen tells the two apart. Returns the explanation, or null on a
+ *  show build. Fixed per launch, so read once. */
+function useDevBuild(): string | null {
   // The page's half is known at once (Vite's dev server: `tauri dev`, also with
   // `--release`); the shell's half comes from the engine.
   const [debugShell, setDebugShell] = useState(false);
@@ -258,16 +260,9 @@ function DevBuildChip() {
   }, []);
   if (!debugShell && !import.meta.env.DEV) return null;
   return (
-    <span
-      title={
-        'Development build: the desk runs slower than the built app' +
-        (debugShell ? '' : ' (the engine is a release build, the desk is not)') +
-        '.\nFor a show or a rehearsal, quit and run `wzrd build` in a terminal.'
-      }
-      className="h-7 px-2 shrink-0 flex items-center whitespace-nowrap text-[10px] font-bold tracking-wider rounded-md bg-amber/15 text-amber border border-amber/60 cursor-help"
-    >
-      DEV BUILD
-    </span>
+    'Development build (amber top bar): the desk runs slower than the built app' +
+    (debugShell ? '' : ' (the engine is a release build, the desk is not)') +
+    '.\nFor a show or a rehearsal, quit and run `wzrd build` in a terminal.'
   );
 }
 
@@ -308,6 +303,7 @@ function LagButton() {
   );
 }
 
+/** Visible reminder while panels can move — one click locks them again. */
 function LayoutUnlockedChip() {
   const locked = useLayout((s) => s.doc.locked);
   if (locked) return null;
@@ -523,6 +519,7 @@ export function HelpOverlay() {
     ['`', 'Bar line here (resync)'],
     ['← →', 'Walk the row’s tiles, cueing each on the stage'],
     ['Enter', 'Fire the tile under the cursor on the wall'],
+    ['P', 'Update the cursor tile’s thumbnail: this frame of its layer, alone (also on its right-click)'],
     ['⌫', 'Cut the cursor’s tile from the deck (after a click on the deck; Undo in the toast)'],
     ['↑ ↓', 'Previous / next row (aims its layer)'],
     ['1 – 9', 'Fire slot N of the row'],

@@ -886,9 +886,12 @@ impl Core {
             let forked = legs::park_candidate(take, design);
             // Same leg: clips the old design plan plays carry straight over
             // — an edit never reopens, blanks or jumps them — and a clip it
-            // changes **cuts**: the draft is the operator's view, not the crowd's,
-            // so a cue shows at once. The clip-fade master is the wall's
-            // (`live.load`); a TAKE still crossfades over the TAKE fade. With no
+            // changes **cuts** (a cue shows at once: "did my fix land?"), unless
+            // the layer now plays what the wall plays. That is a fire or an
+            // auto-play step mirrored onto the draft, and it fades over the
+            // clip-fade master like the wall did, so PREVIEW (the wall + your
+            // cues) shows the wall's transition. A TAKE still crossfades over
+            // the TAKE fade. With no
             // plan of its own (design's copy of the wall still opening), design
             // copies live's. A clip new to design that the wall plays already
             // starts at the wall's position (`phase`): a fire's draft copy runs in
@@ -902,8 +905,7 @@ impl Core {
             let extras = BuildExtras { opened, phase: live.as_ref() };
             let built = PassPlan::build_with(gpu, pack, &scene, registry, dir, carry, extras).map(|mut plan| {
                 if let Some(prev) = design.as_mut().and_then(|d| d.plan.as_mut()) {
-                    let cut = crate::drivers::ClipFadeSpec { seconds: 0.0, ..clip_fade.spec() };
-                    plan.begin_clip_fades(gpu, pack, registry, dir, prev, cut);
+                    plan.begin_clip_fades(gpu, pack, registry, dir, prev, clip_fade.spec(), live.as_ref());
                 }
                 plan
             });

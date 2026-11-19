@@ -229,14 +229,9 @@ function playClipInto(b: Layer, { path, settings }: Playable) {
 /** Play a generator into layer `b`: its chain's source stage (`gen_<id>`), so every
  *  effect on the layer keeps working; a plain layer plays it through `videoClip`.
  *  Already running elsewhere, it moves, current dials and all (the slot's copy trails
- *  them); else it starts from the dials the slot remembers. False when it can't go
- *  there (a filter that keeps a memory can't read a stage). */
-function playGeneratorInto(s: Scene, b: Layer, slot: Playable): boolean {
+ *  them); else it starts from the dials the slot remembers. */
+function playGeneratorInto(s: Scene, b: Layer, slot: Playable) {
   const id = generatorLayerId(slot.path);
-  const filters = (b.stages ?? []).filter(isFilterStage);
-  const { catalog } = useStore.getState();
-  // A memory filter fed by another stage crashes the engine (`state/fxChain.ts`).
-  if (filters.some((st) => catalog[st.effect]?.memory)) return false;
   const running = layersAndStages(s.layers ?? []).find((x) => x.id === id && runsGenerator(x));
   const source: Stage = { id, effect: running?.effect ?? slot.generator, params: structuredClone(running?.params ?? slot.params ?? {}) };
   // Off wherever it ran: a stage, or a layer of its own (the old shape).
@@ -252,7 +247,6 @@ function playGeneratorInto(s: Scene, b: Layer, slot: Playable): boolean {
     b.params = gainDefault();
   }
   b.stages = [source, ...(b.stages ?? [])];
-  return true;
 }
 
 /** Take `path` (everything, without one) off layer `b`; it stays, dark. A layer that
@@ -266,13 +260,13 @@ function stopOn(s: Scene, layer: string, path?: string) {
   else clearSource(b);
 }
 
-/** Put a slot on a row, replacing what its layer played. Returns the layer id, or ''
- *  when it can't play there. `fresh`: the id an old-shape generator layer takes. */
+/** Put a slot on a row, replacing what its layer played. Returns the layer id.
+ *  `fresh`: the id an old-shape generator layer takes. */
 function playOn(s: Scene, slot: Playable, row: RowRef, template: Layer | null, fresh: string): string {
   const b = rowLayerIn(s, row, template, fresh);
   unwrapGeneratorLayer(b, fresh);
-  if (slot.generator) return playGeneratorInto(s, b, slot) ? b.id : '';
-  playClipInto(b, slot);
+  if (slot.generator) playGeneratorInto(s, b, slot);
+  else playClipInto(b, slot);
   return b.id;
 }
 
@@ -312,13 +306,11 @@ function commitEdit(edit: (s: Scene) => string | void, draftOnly = false, leg?: 
 /** Play a slot on a row on the aimed leg (`actions.ts::fireSlot` / `cueSlot` set the
  *  aim), or on `leg` without touching the aim or the selection (row auto-pilot). Returns the layer it plays on: the row's, or a new id when the row's layer
  *  was an old-shape generator layer (its deck row follows, `decks.ts::followLayer`);
- *  '' when it couldn't play (a toast says why). */
+ *  '' when the scene couldn't be edited. */
 export function playSlot(slot: Playable, row: RowRef, leg?: LegName): string {
   const template = templateFor(row);
   const fresh = uniqueId(`clip_${rowOfSelect(row.select) ?? row.layer}`, takenIds());
-  const id = commitEdit((s) => playOn(s, slot, row, template, fresh), false, leg);
-  if (!id) useStore.getState().toast('This layer’s effects keep a memory, so a generator can’t feed them: play it on a layer of its own', 'info');
-  return id;
+  return commitEdit((s) => playOn(s, slot, row, template, fresh), false, leg);
 }
 
 /** Stop `path` on a row on the aimed leg — or whatever it plays, without a path (the

@@ -1,8 +1,9 @@
 // The FX stack: the side panel's Effects view of the picked
 // layer. On top, always in view, the chain as a compact list in signal order: a source
 // row (the clip, or the generator the chain starts from), then one row per effect, the
-// last being the layer's own; each effect with a bypass toggle (the `@bypass` pin: zero
-// rebuild, playable on the wall) and a ⋮ menu (move, replace, duplicate, remove); then
+// last being the layer's own; each effect with a strength slider (the `@bypass` pin: zero
+// rebuild, playable on the wall), a ⋮ menu (move, replace, duplicate…) and a × to remove
+// it; drag a row by its name to reorder (`rowDrag.ts`); then
 // "+ Add effect / generator", which opens the picker popover (FX | Generators,
 // `PickerPopover.tsx`, open until closed): an effect appends (the next card swaps it),
 // a generator becomes the chain's source on the layer's row. Under the list, the dials of the one row picked (default: the last).
@@ -25,6 +26,7 @@ import {
   duplicateChainEffect,
   legSceneJson,
   moveChainEffect,
+  moveTo,
   removeChainEffect,
   replaceChainEffect,
   fxStrength,
@@ -43,6 +45,7 @@ import { Popover } from '../ui/Popover';
 import { LayerHeader } from './LayerInspector';
 import { PickerPopover, type PickKind } from './PickerPopover';
 import { Dials, ImageRow } from './LayerParams';
+import { dragToReorder } from './rowDrag';
 
 const select = (id: string) => useStore.getState().setSelectedLayerId(id);
 
@@ -172,24 +175,24 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
     focusOf.set(layer.id, id);
     rerender((n) => n + 1);
   };
-  // The picked row's dials stay up through a move, wherever it (or its neighbour) lands.
-  const move = (i: number, dir: -1 | 1) => {
-    const f = chain.fx.findIndex((e) => e.id === focused);
-    const j = i + dir;
+  const fxIds = chain.fx.map((e) => e.id);
+  // The picked row's dials stay up through a move, wherever it (or its neighbours) land.
+  const move = (i: number, to: number) => {
+    const f = fxIds.indexOf(focused);
     const before = legSceneJson(leg);
-    select(moveChainEffect(layer.id, chain.fx[i].id, dir));
+    select(moveChainEffect(layer.id, fxIds[i], to));
     // A refused move (a memory effect can't go mid-chain) changes nothing.
-    if (f >= 0 && legSceneJson(leg) !== before) focus(`#${f === i ? j : f === j ? i : f}`);
+    if (f >= 0 && legSceneJson(leg) !== before) focus(`#${moveTo(fxIds, i, to).indexOf(fxIds[f])}`);
   };
   const entry = chain.fx.find((e) => e.id === focused);
   return (
     <div className="flex flex-col h-full min-h-0">
       <LayerHeader lead={lead} layer={layer} />
-      <div ref={listRef} data-drag-scroll className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col border-b border-line">
+      <div ref={listRef} data-drag-scroll data-chain-list className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col border-b border-line">
         {/* One stack of steps, signal flowing down: every row the same card, joined by a
             connector, so a source and its effects read as one chain. */}
         <div className="px-0.5 pb-1 text-[9px] font-semibold uppercase tracking-wider text-fg4">FX chain · runs top to bottom · click a step for its dials</div>
-        <SourceRow chain={chain} active={focused === SOURCE} onFocus={() => focus(SOURCE)} onGenerator={onGenerator} />
+        <SourceRow layer={layer} chain={chain} leg={leg} active={focused === SOURCE} onFocus={() => focus(SOURCE)} onGenerator={onGenerator} />
         {chain.fx.map((e, i) => (
           <div key={e.id} className="contents">
             <FlowLink />
@@ -201,7 +204,8 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
               leg={leg}
               active={focused === e.id}
               onFocus={() => focus(e.id)}
-              onMove={(dir) => move(i, dir)}
+              onMove={(to) => move(i, to)}
+              onGrip={chainGrip(fxIds, e.id, (to) => move(i, to))}
             />
           </div>
         ))}
@@ -217,18 +221,10 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
           />
         </div>
       </div>
-      <div ref={dialsRef} data-drag-scroll className="flex-1 min-h-0 overflow-auto p-2 flex flex-col gap-1.5">
-        {entry ? (
-          <>
-            <DialsBar layer={layer} entry={entry} leg={leg} step={`FX ${chain.fx.indexOf(entry) + 1}`} />
-            <Dials layer={asLayer(layer, entry)} leg={leg} hideImage />
-          </>
-        ) : (
-          <>
-            {chain.source && chain.source.effect !== 'videoClip' && <DialsBar layer={layer} entry={chain.source} leg={leg} step="Source" source />}
-            <SourceDials layer={layer} chain={chain} leg={leg} />
-          </>
-        )}
+      {/* No title: the picked row above names them. The pane wears that row's tint, so
+          whose dials these are reads mid-scroll without looking back at the list. */}
+      <div ref={dialsRef} data-drag-scroll className={DIALS_PANE + (entry ? 'scope-fx' : 'scope-source')}>
+        {entry ? <Dials layer={asLayer(layer, entry)} leg={leg} hideImage /> : <SourceDials layer={layer} chain={chain} leg={leg} />}
       </div>
     </div>
   );
@@ -237,37 +233,95 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
 /** The connector between two chain steps: the signal flows down into the next one. */
 const FlowLink = () => <div aria-hidden className="shrink-0 h-2 ml-[19px] w-px bg-line2" />;
 
-/** Over the shown dials, pinned while they scroll: whose dials these are (the step tag
- *  of the picked row + its name); one click saves them as the effect's defaults (every
- *  show, every new layer), and one copies the effect's id + shader path for an agent. */
-function DialsBar({ layer, entry, leg, step, source = false }: { layer: Layer; entry: ChainEntry; leg: LegName; step: string; source?: boolean }) {
-  const effect = typeof entry.effect === 'string' ? entry.effect : null;
-  const user = useStore((s) => effect != null && s.catalog[effect]?.kind === 'user');
-  if (!effect) return null;
-  const btn = 'shrink-0 h-5 px-1.5 rounded border border-line text-[10px] text-fg2 hover:text-fg disabled:opacity-40 disabled:hover:text-fg2';
+/** Whose dials the panel shows, one colour each (`index.css` `--scope-*`): the
+ *  source (clip or generator), one of the layer's effects, or a master effect. */
+export type Scope = 'source' | 'fx' | 'master';
+
+/** The dials pane, in the scope's tint (append the `scope-*` class; `index.css`). */
+export const DIALS_PANE = 'scope-tint flex-1 min-h-0 overflow-auto p-2 flex flex-col gap-1.5 ';
+
+/** A chain row's grip: drag it among the `[data-chain-row]` rows of its
+ *  `[data-chain-list]` and drop it at place `to` (`rowDrag.ts`). */
+export function chainGrip(ids: string[], id: string, onMove: (to: number) => void) {
+  return (e: React.PointerEvent) => {
+    const rowEl = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-chain-row]');
+    const list = rowEl?.closest<HTMLElement>('[data-chain-list]');
+    const i = ids.indexOf(id);
+    if (!rowEl || !list || i < 0 || ids.length < 2) return;
+    dragToReorder(e, {
+      rowEl,
+      others: () =>
+        [...list.querySelectorAll<HTMLElement>('[data-chain-row]')]
+          .map((el) => ({ el, id: el.dataset.chainRow! }))
+          .filter((r) => r.id !== id),
+      next: ids[i + 1] ?? null,
+      onDrop: (before) => {
+        const b = before == null ? ids.length : ids.indexOf(before);
+        onMove(b > i ? b - 1 : b);
+      },
+    });
+  };
+}
+
+/** A ⋮ menu entry. */
+export type MenuItem = { label: string; title?: string; disabled?: boolean; danger?: boolean; onClick: () => void };
+
+/** A row's ⋮ button and its menu. */
+export function RowMenu({ items, title }: { items: MenuItem[]; title: string }) {
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  if (items.length === 0) return null;
+  const item = 'w-full text-left px-2.5 h-7 text-[11px] rounded hover:bg-panel2 disabled:opacity-40 disabled:hover:bg-transparent';
   return (
-    <div className="sticky -top-2 z-10 -mx-2 -mt-2 px-2 pt-2 pb-1.5 flex items-center gap-1 bg-panel border-b border-line">
-      <span className="flex-1 min-w-0 truncate text-[12px] font-semibold text-fg">
-        <span className="mr-1.5 text-[9px] uppercase tracking-wider text-fg3">{step} dials</span>
-        {effectLabel(effect)}
-      </span>
+    <>
       <button
-        className={btn}
-        disabled={!user}
-        onClick={() => void makeSettingsDefault(effect, { layer: asLayer(layer, entry), leg })}
-        title={
-          user
-            ? `Save these dials as ${effectLabel(effect)}'s defaults: every new layer or deck slot of it starts here, in every show (Undo in the toast)`
-            : 'Built-in effects have no file to save defaults into'
-        }
+        className="shrink-0 w-5 h-5 rounded text-[13px] leading-none text-fg3 hover:text-fg hover:bg-panel2"
+        onClick={(e) => setMenu(menu ? null : e.currentTarget)}
+        title={title}
       >
-        Save as default
+        ⋮
       </button>
-      <button className={btn} onClick={() => void copyFxRef(layer.id, entry.id, effect, source)} title={AGENT_REF_TITLE}>
-        {AGENT_REF_LABEL}
-      </button>
-    </div>
+      {menu && (
+        <Popover anchor={menu} onClose={() => setMenu(null)} width={170}>
+          <div className="p-1 flex flex-col">
+            {items.map((it) => (
+              <button
+                key={it.label}
+                className={item + (it.danger ? ' text-live' : '')}
+                disabled={it.disabled}
+                title={it.title}
+                onClick={() => {
+                  setMenu(null);
+                  it.onClick();
+                }}
+              >
+                {it.label}
+              </button>
+            ))}
+          </div>
+        </Popover>
+      )}
+    </>
   );
+}
+
+/** An effect's dial actions for a row's ⋮: Save as default (every show, every new
+ *  layer; user effects only) and, when `copy` is given, Copy for agent. */
+export function useDialItems(effect: unknown, save: () => void, copy?: () => void): MenuItem[] {
+  const name = typeof effect === 'string' ? effect : null;
+  const user = useStore((s) => name != null && s.catalog[name]?.kind === 'user');
+  if (!name) return [];
+  const items: MenuItem[] = [
+    {
+      label: 'Save as default',
+      disabled: !user,
+      title: user
+        ? `Save these dials as ${effectLabel(name)}'s defaults: every new layer or deck slot of it starts here, in every show (Undo in the toast)`
+        : 'Built-in effects have no file to save defaults into',
+      onClick: save,
+    },
+  ];
+  if (copy) items.push({ label: AGENT_REF_LABEL, title: AGENT_REF_TITLE, onClick: copy });
+  return items;
 }
 
 /** A chain entry in the shape `Dials` reads: the layer itself for its own effect. */
@@ -279,7 +333,21 @@ const clipFile = (image: any): string | null => {
 };
 
 /** What the chain starts from: a generator, a plain clip, or the clip the first effect reads. */
-function SourceRow({ chain, active, onFocus, onGenerator }: { chain: Chain; active: boolean; onFocus: () => void; onGenerator?: (name: string) => void }) {
+function SourceRow({
+  layer,
+  chain,
+  leg,
+  active,
+  onFocus,
+  onGenerator,
+}: {
+  layer: Layer;
+  chain: Chain;
+  leg: LegName;
+  active: boolean;
+  onFocus: () => void;
+  onGenerator?: (name: string) => void;
+}) {
   const [replacing, setReplacing] = useState<HTMLElement | null>(null);
   const src = chain.source ?? chain.plain;
   const generator = !!chain.source && chain.source.effect !== 'videoClip';
@@ -287,8 +355,15 @@ function SourceRow({ chain, active, onFocus, onGenerator }: { chain: Chain; acti
     ? effectLabel(chain.source!.effect)
     : (src ? clipFile(src.params.image) : clipFile(chain.clip)) ?? 'no clip';
   const kind = generator ? (isGeneratorLayer(chain.source!.id) ? 'generator · from its deck slot' : 'generator') : 'clip';
+  const gen = generator ? chain.source! : null;
+  const items = useDialItems(
+    gen?.effect,
+    () => gen && void makeSettingsDefault(gen.effect, { layer: asLayer(layer, gen), leg }),
+    () => gen && void copyFxRef(layer.id, gen.id, gen.effect, true),
+  );
   return (
     <Row
+      scope="source"
       step="Source"
       name={name}
       sub={kind}
@@ -296,7 +371,8 @@ function SourceRow({ chain, active, onFocus, onGenerator }: { chain: Chain; acti
       onClick={onFocus}
       title={generator ? 'The generator this chain starts from: click for its dials' : 'What the chain plays: click a clip in its deck row to change it'}
       tools={
-        onGenerator && (
+        <>
+        {onGenerator && (
           <>
             <button
               className="shrink-0 h-5 px-1.5 rounded border border-line text-[10px] text-fg2 hover:text-fg"
@@ -315,7 +391,9 @@ function SourceRow({ chain, active, onFocus, onGenerator }: { chain: Chain; acti
               />
             )}
           </>
-        )
+        )}
+        <RowMenu items={items} title="Save these dials as default, copy for agent" />
+        </>
       }
     />
   );
@@ -342,6 +420,7 @@ function FxRow({
   active,
   onFocus,
   onMove,
+  onGrip,
 }: {
   layer: Layer;
   entry: ChainEntry;
@@ -350,20 +429,27 @@ function FxRow({
   leg: LegName;
   active: boolean;
   onFocus: () => void;
-  onMove: (dir: -1 | 1) => void;
+  onMove: (to: number) => void;
+  onGrip: (e: React.PointerEvent) => void;
 }) {
   const strength = useStore((s) => fxStrength(s.overrides[leg][entry.id]));
   const modulated = Object.values(entry.params).some((v) => isDriver(v));
   const own = entry.id === layer.id;
+  const extra = useDialItems(
+    entry.effect,
+    () => void makeSettingsDefault(entry.effect as string, { layer: asLayer(layer, entry), leg }),
+    () => void copyFxRef(layer.id, entry.id, entry.effect as string, false),
+  );
   return (
     <Row
+      scope="fx"
       step={`FX ${index + 1}`}
       name={effectLabel(entry.effect)}
-      sub={own && count > 1 ? 'last: lights the wall' : undefined}
       active={active}
       onClick={onFocus}
       strength={strength}
-      title={`${effectLabel(entry.effect)}: effect ${index + 1} of ${count}, in signal order. Click for its dials`}
+      drag={{ id: entry.id, onGrip }}
+      title={`${effectLabel(entry.effect)}: effect ${index + 1} of ${count}, in signal order${own && count > 1 ? ' (last: lights the wall)' : ''}. Click for its dials, drag to reorder`}
       tools={
         <>
           {modulated && <span className="w-1.5 h-1.5 rounded-full bg-design shrink-0" title="A dial here is modulated" />}
@@ -378,6 +464,7 @@ function FxRow({
             onReplace={(name) => select(replaceChainEffect(layer.id, entry.id, name))}
             onDuplicate={() => select(duplicateChainEffect(layer.id, entry.id))}
             onRemove={() => select(removeChainEffect(layer.id, entry.id))}
+            extra={extra}
           />
         </>
       }
@@ -388,8 +475,8 @@ function FxRow({
 export const STRENGTH_TITLE =
   'Strength: 0 = off (the picture passes through untouched), 100% = the full effect; in between mixes the input back in. Nothing rebuilds. Double-click: off ↔ full';
 
-/** A chain row's tools: its strength slider (the `@bypass` pin, 0 = off), and the ⋮
- *  menu (move, replace, duplicate, remove) with its replace picker. Also the master
+/** A chain row's tools: its strength slider (the `@bypass` pin, 0 = off), the ⋮ menu
+ *  (move, replace, duplicate) with its replace picker, and × (remove). Also the master
  *  effects' rows. */
 export function EntryTools({
   strength,
@@ -402,6 +489,7 @@ export function EntryTools({
   onReplace,
   onDuplicate,
   onRemove,
+  extra = [],
 }: {
   strength: number;
   onStrength: (v: number) => void;
@@ -409,18 +497,23 @@ export function EntryTools({
   index: number;
   count: number;
   effect: any;
-  onMove: (dir: -1 | 1) => void;
+  /** To place `to` (0 = first). */
+  onMove: (to: number) => void;
   onReplace: (name: string) => void;
   onDuplicate: () => void;
   onRemove: () => void;
+  /** More ⋮ entries (the dial actions, `useDialItems`). */
+  extra?: MenuItem[];
 }) {
-  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const anchor = useRef<HTMLSpanElement>(null);
   const [replacing, setReplacing] = useState<HTMLElement | null>(null);
-  const item = 'w-full text-left px-2.5 h-7 text-[11px] rounded hover:bg-panel2 disabled:opacity-40 disabled:hover:bg-transparent';
-  const then = (fn: () => void) => () => {
-    setMenu(null);
-    fn();
-  };
+  const items: MenuItem[] = [
+    { label: 'Move up (earlier)', disabled: index === 0, onClick: () => onMove(index - 1) },
+    { label: 'Move down (later)', disabled: index === count - 1, onClick: () => onMove(index + 1) },
+    { label: 'Replace…', onClick: () => setReplacing(anchor.current) },
+    { label: 'Duplicate', onClick: onDuplicate },
+    ...extra,
+  ];
   return (
     <>
       <Fader
@@ -436,40 +529,17 @@ export function EntryTools({
         title={title}
         className="shrink-0 w-[84px]"
       />
+      <span ref={anchor} className="shrink-0 flex">
+        <RowMenu items={items} title={'Move, replace, duplicate' + (extra.length ? ', save dials as default, copy for agent' : '')} />
+      </span>
       <button
-        className="shrink-0 w-5 h-5 rounded text-[13px] leading-none text-fg3 hover:text-fg hover:bg-panel2"
-        onClick={(e) => setMenu(menu ? null : e.currentTarget)}
-        title="Move, replace, duplicate, remove"
+        className="shrink-0 w-5 h-5 rounded text-[14px] leading-none text-fg4 hover:text-live hover:bg-panel2"
+        onClick={onRemove}
+        title={`Remove ${effectLabel(effect)}`}
+        aria-label="Remove effect"
       >
-        ⋮
+        ×
       </button>
-      {menu && (
-        <Popover anchor={menu} onClose={() => setMenu(null)} width={170}>
-          <div className="p-1 flex flex-col">
-            <button className={item} disabled={index === 0} onClick={then(() => onMove(-1))}>
-              Move up (earlier)
-            </button>
-            <button className={item} disabled={index === count - 1} onClick={then(() => onMove(1))}>
-              Move down (later)
-            </button>
-            <button
-              className={item}
-              onClick={() => {
-                setReplacing(menu);
-                setMenu(null);
-              }}
-            >
-              Replace…
-            </button>
-            <button className={item} onClick={then(onDuplicate)}>
-              Duplicate
-            </button>
-            <button className={item + ' text-live'} onClick={then(onRemove)}>
-              Remove
-            </button>
-          </div>
-        </Popover>
-      )}
       {replacing && (
         <PickerPopover
           anchor={replacing}
@@ -500,18 +570,22 @@ function strengthWash(strength: number): React.CSSProperties | undefined {
 
 /** One chain entry in the list: click it for its dials underneath. `step` tags its
  *  place ("Source", "FX 1"…) in a fixed column, so every row reads as a step of the
- *  same stack; the picked row is lit with a bar on its left edge. Also the master
- *  effects' row (`MasterEffects.tsx`). */
+ *  same stack; its left-edge bar and step tag carry its scope's colour, and the picked
+ *  row wears the dials pane's tint (`index.css` `.scope-*`). Also the master effects'
+ *  row (`MasterEffects.tsx`). */
 export function Row({
+  scope,
   step,
   name,
   sub,
   active,
   onClick,
   strength,
+  drag,
   title,
   tools,
 }: {
+  scope: Scope;
   step?: string;
   name: string;
   sub?: string;
@@ -519,6 +593,8 @@ export function Row({
   onClick: () => void;
   /** An effect row's strength (0 = off: dashed and struck through), shown as a wash. */
   strength?: number;
+  /** Draggable by its name (`chainGrip`): its id in the list, and the grip. */
+  drag?: { id: string; onGrip: (e: React.PointerEvent) => void };
   title?: string;
   tools?: React.ReactNode;
 }) {
@@ -526,16 +602,24 @@ export function Row({
   return (
     <div
       data-fx-active={active ? '' : undefined}
+      data-chain-row={drag?.id}
       style={strength != null ? strengthWash(strength) : undefined}
       className={
-        'relative shrink-0 flex items-center gap-1.5 h-8 pl-2.5 pr-1 rounded-md border overflow-hidden ' +
-        (active ? 'border-fg2 bg-raised' : 'bg-panel2/60 hover:bg-panel2 ' + (dim ? 'border-dashed border-line2' : 'border-line2'))
+        `scope-${scope} relative shrink-0 flex items-center gap-1.5 h-8 pl-2.5 pr-1 rounded-md border overflow-hidden ` +
+        // The picked row wears the dials pane's tint: these are the dials below.
+        (active ? 'scope-tint scope-edge' : 'bg-panel2/60 hover:bg-panel2 ' + (dim ? 'border-dashed border-line2' : 'border-line2'))
       }
     >
-      {active && <span aria-hidden className="absolute left-0 inset-y-0 w-[3px] bg-fg" />}
-      <button className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left" onClick={onClick} title={title}>
-        {step && <span className={'shrink-0 w-[44px] text-[9px] font-semibold uppercase tracking-wider ' + (active ? 'text-fg2' : 'text-fg4')}>{step}</span>}
-        <span className={'min-w-0 truncate text-[12px] font-semibold ' + (dim ? 'text-fg4 line-through decoration-fg4/60' : 'text-fg')}>{name}</span>
+      <span aria-hidden className={'scope-fill absolute left-0 inset-y-0 ' + (active ? 'w-[4px]' : 'w-[2px] opacity-50')} />
+      <button
+        className={'flex-1 min-w-0 h-full flex items-center gap-1.5 text-left' + (drag ? ' cursor-grab' : '')}
+        onClick={onClick}
+        onPointerDown={drag?.onGrip}
+        title={title}
+      >
+        {step && <span className={'scope-text shrink-0 w-[44px] text-[9px] font-semibold uppercase tracking-wider ' + (active ? '' : 'opacity-60')}>{step}</span>}
+        {/* The name never yields to `sub`: it keeps its full width, and `sub` gets what's left. */}
+        <span className={'shrink-0 max-w-full truncate text-[12px] font-semibold ' +(dim ? 'text-fg4 line-through decoration-fg4/60' : 'text-fg')}>{name}</span>
         {sub && <span className="min-w-0 truncate text-[10px] text-fg4">{sub}</span>}
       </button>
       {tools}

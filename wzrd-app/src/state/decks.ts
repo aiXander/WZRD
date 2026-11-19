@@ -96,6 +96,8 @@ type DecksState = {
   error: string | null;
   /** Bumped when files were (re)indexed — slot thumbnails refetch. */
   indexed: number;
+  /** Thumbnail file → times it was re-taken (busts the webview's image cache). */
+  thumbRev: Record<string, number>;
   /** Where a Finder drag hovers: a row (and slot), or the grid off any row. */
   fileOver: { row: string | null; at: number | null } | null;
   /** Slot paths with a smoothing job running → its factor. */
@@ -116,6 +118,7 @@ export const useDecks = create<DecksState>(() => ({
   missing: new Set(),
   error: null,
   indexed: 0,
+  thumbRev: {},
   fileOver: null,
   smoothing: {},
   selected: [],
@@ -736,16 +739,24 @@ const defaultsFor = (madeFor: string | null | undefined, row: string, d: DecksDo
   return madeFor && madeFor === targetOfSelect(rowRef(row, d)?.select) ? undefined : DROP_DEFAULTS;
 };
 
-/** Video files dropped on a deck → clips in the active deck: `row` (from slot
- *  `at` on), else each file's own region. The hub converts what isn't playable
- *  (a clip beside the source; a batch queues) and the slot points at the file that
- *  job writes, showing "converting" until it lands. A clip already in this deck
- *  moves to `row` — a file sits in a deck once. */
-export async function importFiles(paths: string[], row?: string, at?: number): Promise<boolean> {
+/** Where a bulk import lands (Studio's deck dialog): the deck `deck` (made, and shown,
+ *  when the show has none by that name; an existing one stays where it is, since the
+ *  operator may be mid-show on another), and over `rows` in equal runs, in order: the
+ *  first run on the first row. No `rows`: each file's own region, as without `into`. */
+export type ImportInto = { deck: string; rows?: string[] };
+
+/** The layers a clip can be filed on, as rows, in the grid's order (the deck dialog's
+ *  layer chips): a layer whose effect makes its own picture is left out. */
+export const clipLayerRows = (): { row: string; name: string }[] =>
+  filingLayers().filter((b) => b.clips).map((b) => ({ row: layerRow(b.id), name: layerName(b.id) }));
+
+/** The hub's plan for `paths` (it starts the conversions) and the shell's slot for each
+ *  file that can go on a deck; null + a toast when nothing can. */
+async function planImport(paths: string[]): Promise<{ good: ImportEntry[]; skipped: ImportEntry[]; slots: Slot[] } | null> {
   if (!hubUp()) await ensureHub();
   if (!hubUp()) {
     toast('Importing clips needs the content hub — it is not running', 'bad');
-    return false;
+    return null;
   }
   toast(paths.length === 1 ? 'Importing clip…' : `Importing ${paths.length} items…`, 'info');
   let entries: ImportEntry[];
@@ -753,26 +764,43 @@ export async function importFiles(paths: string[], row?: string, at?: number): P
     entries = (await hubCall<{ clips: ImportEntry[] }>('POST', '/api/clips/import', { paths })).clips;
   } catch (e) {
     toast(`Import failed: ${e}`, 'bad');
-    return false;
+    return null;
   }
   const good = entries.filter((e) => e.action !== 'skip' && e.clip);
   const skipped = entries.filter((e) => e.action === 'skip');
   if (!good.length) {
     const why = skipped[0]?.reason ?? 'nothing to import';
     toast(skipped.length === 1 ? `${name(skipped[0].source)}: ${why}` : `Nothing imported — ${why}`, 'warn');
-    return false;
+    return null;
   }
   const slots = await slotsFor(good.map((e) => e.clip!));
-  if (!slots) return false;
+  return slots && { good, skipped, slots };
+}
+
+/** Video files dropped on a deck → clips in the active deck: `row` (from slot
+ *  `at` on), else each file's own region; or wherever `into` says. The hub converts
+ *  what isn't playable (a clip beside the source; a batch queues) and the slot points
+ *  at the file that job writes, showing "converting" until it lands. A clip already in
+ *  the deck moves to its new row — a file sits in a deck once. */
+export async function importFiles(paths: string[], row?: string, at?: number, into?: ImportInto): Promise<boolean> {
+  const plan = await planImport(paths);
+  if (!plan) return false;
+  const { good, skipped, slots } = plan;
+  const spread = into?.rows?.length ? into.rows : null;
   let moved = 0;
   const ok = await editDecks((d) => {
     moved = 0; // a retry after a concurrent write runs this again
-    const deck = activeDeck(d);
+    let deck = into ? d.decks.find((x) => x.name === into.deck) : activeDeck(d);
+    if (!deck && into) {
+      deck = { name: into.deck, rows: { [UNASSIGNED]: [] } };
+      d.decks.push(deck);
+      d.active = into.deck;
+    }
     if (!deck) return;
     slots.forEach((s, i) => {
       if (!s) return;
       const e = good[i];
-      const r = row ?? rowForIn(d, e.item?.region);
+      const r = spread ? spread[Math.floor((i * spread.length) / good.length)] : row ?? rowForIn(d, e.item?.region);
       const existing = takeSlot(deck, s.path);
       if (existing) moved++;
       const slot = existing ?? {
@@ -795,10 +823,39 @@ export async function importFiles(paths: string[], row?: string, at?: number): P
       : reused.length === 1 && good.length === 1
         ? `Using existing ${name(reused[0].clip!)}`
         : `Added ${good.length} clip${good.length === 1 ? '' : 's'}`,
+    into ? `${good.length} in deck ${into.deck}` : null,
     reused.length && (converting || good.length > 1) ? `using ${reused.length} existing` : null,
     moved ? `${moved} already in this deck, moved` : null,
-    skipped.length ? `skipped ${skipped.map((e) => name(e.source)).join(', ')}` : null,
+    skippedNote(skipped),
   ];
+  toast(parts.filter(Boolean).join(' · '), skipped.length ? 'warn' : 'info');
+  return true;
+}
+
+/** "skipped a.txt, b.gif" — the names while they fit a toast, else the count and why. */
+const skippedNote = (skipped: ImportEntry[]) =>
+  !skipped.length
+    ? null
+    : skipped.length <= 3
+      ? `skipped ${skipped.map((e) => name(e.source)).join(', ')}`
+      : `skipped ${skipped.length} (${skipped[0].reason ?? 'not playable'})`;
+
+/** Library files onto the deck clipboard (Studio's ⌘C): ⌘V in any deck pastes them
+ *  after the tile last clicked there. What the engine can't play starts converting
+ *  now, as on an import, so the pasted tiles read "converting" until their clips land. */
+export async function copyFiles(paths: string[]): Promise<boolean> {
+  const plan = await planImport(paths);
+  if (!plan) return false;
+  const { good, skipped, slots } = plan;
+  clipboard = slots.flatMap((s, i) => {
+    const e = good[i];
+    // A render made for a region keeps its frame (it lines up with the wall there); other footage fills.
+    const fill = e.item?.region ? {} : { settings: { ...DROP_DEFAULTS } };
+    return s ? [{ row: UNASSIGNED, cut: false, slot: { ...s, ...(e.source !== e.clip ? { source: e.source } : {}), ...fill } }] : [];
+  });
+  refreshJobs();
+  const converting = good.filter((e) => e.action === 'convert').length;
+  const parts = [`Copied ${clipsWord(clipboard.length)} — ⌘V pastes into any deck`, converting ? `converting ${converting}` : null, skippedNote(skipped)];
   toast(parts.filter(Boolean).join(' · '), skipped.length ? 'warn' : 'info');
   return true;
 }

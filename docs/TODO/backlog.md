@@ -112,11 +112,10 @@ bakes; contracts in [render-engine.md](../reference/render-engine.md) §2.4) lef
 
 ## Engine: stages
 
-- **Drop the two UI guards against mid-chain memory effects.** The engine crash they
-  guarded (a memory stage fed by another stage) is fixed and pinned by
-  `compositor/tests.rs::a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart`.
-  Left: remove `fxChain.ts::memoryInTheMiddle` and the generator-under-memory refusal in
-  `clips.ts`, then build that chain in the app with the clip-fade master above 0.
+- **Not yet seen in the app:** a generator feeding a memory effect, and a memory effect
+  mid-chain, with the clip-fade master above 0 (the UI guards are gone; the engine side is
+  pinned by `compositor/tests.rs::a_stage_slotted_under_a_memory_stage_keeps_both_memories_apart`
+  and a clean `--still`). AFK block B41.
 
 ## Effects: the surface-map trio (2026-11-04 sweep)
 
@@ -127,8 +126,7 @@ conventions"). What the sweep left:
   the sweep (`render-core --still`, `lit` 0 % at 1/3/6 s), while `fx_still` shows its strands.
   Unexplained: find out whether it's this wall or the effect.
 - **Weak modes, judged on stills:** Reveal on a line map hides almost everything by ½ (the
-  rule hides the field's dark parts first; it's for broad maps); `oilPaint` Size/Flow,
-  `neon` Tint, `aura` Delay and the Warp modes of `noisePath`/`orbiters` are subtle;
+  rule hides the field's dark parts first; it's for broad maps); `neon` Tint, `aura` Delay and the Warp modes of `noisePath`/`orbiters` are subtle;
   `lightTrails` Flow creases where `regions_distance`'s slope flips; `stoneCells` Delay cuts
   cells along the wavefront (`effect()` doesn't know a cell's centre); `glyphs` Decode can
   still jump when `speed` is ridden past its cap. Judge them on the wall before tuning.
@@ -180,6 +178,12 @@ conventions"). What the sweep left:
 - **Clip settings Speed at 0× loses Reverse** (a rate of 0 has no sign).
 
 ## Perf sweep 2026-11-08: follow-ups
+
+- **Refresh the baseline of `surface-maps-clips` and `surface-maps-clips-off`.** Their two
+  `oilPaint` layers became `acuarela` (Grain) when `oilPaint` left the library, so the stored
+  numbers describe a scene that no longer exists and both read FAIL or a false improvement
+  until refreshed. The gate refused to write it on a busy machine (load 23–94). On a quiet one:
+  `uv run scripts/perf_gate.py surface-maps-clips surface-maps-clips-off --update-baseline --reason "oilPaint removed; acuarela in its place"`.
 
 Context: the overnight sweep after the fey gig (measured in the gig's
 topology — output fullscreen on a second display, see the afk-session skill's

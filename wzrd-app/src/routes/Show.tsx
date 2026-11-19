@@ -7,11 +7,11 @@
 //   ┌ stage (PREVIEW | WALL, follows the aim) ───┬ deck: TAKE · CLEAR · FADE    ┐
 //   │                                            ├ masters (fold to a title bar)       
 //   ├ the deck: one row per layer ───────────────┤ the aimed layer's FX stack   │
-//   │ (its mixer strip · its clips) + New layer  │ (leg badge · name · ▸)       │
+//   │ (its mixer strip · its clips)              │ (leg badge · name · ▸)       │
 //   └────────────────────────────────────────────┴──────────────────────────────┘
 //
 // The deck's rows are the layers (D4): a row's header is its mixer strip, its tiles
-// play into its chain. "+ New layer" (⌘N) lights every region by default and lands on
+// play into its chain. "New layer" (⌘N, a row's right-click) lights every region by default and lands on
 // the wall, dark (D5). A click on the stage aims the layer lighting that region, a
 // "lit by" menu when several do. Putting a rendered clip on a layer is one click: its
 // tile. The code editor is a window, because it is rarely needed. Sizes and order are
@@ -28,7 +28,7 @@ import { LayerRowHeader, ROW_HEADER_W, UnassignedHeader, lightsLabel, type RowTa
 import { LayerTargetPopover } from '../components/LayerTargetPopover';
 import { MastersPanel } from '../components/MastersPanel';
 import { MasterEffectsButton, MasterEffectsPanel } from '../components/MasterEffects';
-import { Stage } from '../components/Stage';
+import { Stage, useStageFit } from '../components/Stage';
 import { useAutoThumbs } from '../state/effectLibrary';
 import { aimLayer, clearSelection, createLayer, dropEffectOnRow, shiftPickRegion } from '../state/actions';
 import { HistoryButton } from '../components/HistoryButton';
@@ -55,6 +55,10 @@ function AutoThumbs() {
 type StageSize = 'normal' | 'big';
 const isStageSize = oneOf<StageSize>('normal', 'big');
 const onOff = oneOf('0', '1');
+/** The Masters header's tip: what the bank is, and its three acts that are keys only. */
+const MASTERS_TIP =
+  'Masters: the room’s final stage over everything, cue and wall at once (never needs a TAKE). Agents can’t touch them.\n' +
+  'Keys with no button: B blackout · hold F flash · Z freeze.';
 
 // What each leg's layers light (ids, targets, effects, bound clips), not their
 // dial values: a dial drag writes the scene on every move and must not re-render
@@ -129,6 +133,11 @@ export function Show() {
   // The master effects take the FX stack's slot while open: the stage stays uncovered.
   const [masterFx, setMasterFx] = useState(false);
   const big = stageSize === 'big';
+  // The stage pane's default height fits the picture to the width (no dead side
+  // margins on a 16:9 wall); the deck takes the rest. A drag on the edge overrides it,
+  // a double-click goes back to the fit.
+  const [mainCol, setMainCol] = useState<HTMLDivElement | null>(null);
+  const stageFit = useStageFit(mainCol, pack ? pack.width / pack.height : 16 / 9);
 
   // The aimed leg's layers: what the rows' chips, the map and the side panel show.
   const layers = leg === 'live' ? liveLayers : draftLayers;
@@ -191,8 +200,9 @@ export function Show() {
     {view === 'design' && <AutoThumbs />}
     <Split id="show.cols" dir="row" className="h-full p-2">
       <Pane id="main" fill min={480} label="Stage + panels">
-        <Split id="show.main" dir="col">
-          <Pane id="stage" fill min={200} label="Stage">
+        <div ref={setMainCol} className="flex flex-col">
+        <Split id="show.main" dir="col" className="flex-1">
+          <Pane id="stage" fill={big} size={stageFit != null ? `${stageFit}px` : '60%'} min={200} label="Stage">
             <Stage
               room={view}
               layers={view === 'live' ? liveLayers : draftLayers}
@@ -219,13 +229,14 @@ export function Show() {
             />
           </Pane>
           {!big && (
-            <Pane id="bottom" size="40%" min={160} label="Layers + clips">
+            <Pane id="bottom" fill min={160} label="Layers + clips">
               <Panel bodyClassName="min-h-0">
                 <ClipGrid header={header} draftLayers={draftLayers} liveLayers={liveLayers} after={<FeedPieces />} onEffectDrop={dropEffectOnRow} />
               </Panel>
             </Pane>
           )}
         </Split>
+        </div>
       </Pane>
 
       <Pane id="side" size="340px" min={280} label="Deck + side panel">
@@ -238,7 +249,11 @@ export function Show() {
           {mastersOpen === '1' ? (
             <Pane id="masters" size="180px" min={140} label="Masters">
               <Panel
-                title={<span className="label">Masters</span>}
+                title={
+                  <span className="label" title={MASTERS_TIP}>
+                    Masters
+                  </span>
+                }
                 right={
                   <>
                     <MasterEffectsButton open={masterFx} onClick={() => setMasterFx(!masterFx)} />
@@ -258,7 +273,7 @@ export function Show() {
                 <button
                   className="flex-1 min-w-0 h-full flex items-center justify-between pl-3 pr-1 text-fg3 hover:text-fg"
                   onClick={() => setMastersOpen('1')}
-                  title="Show the master faders"
+                  title={'Show the master faders.\n' + MASTERS_TIP}
                 >
                   <span className="label">Masters</span>
                   <span className="text-[11px]">▸</span>
@@ -314,7 +329,7 @@ export function Show() {
                     <>
                       {layers.length === 0 && <div className="mb-2 text-fg2">{leg === 'live' ? 'The wall is dark.' : 'The draft is dark.'}</div>}
                       Fire a tile (its top) or cue one (its bottom strip, or ⌥-click): its layer’s effects show here. Or click a row’s
-                      header, or a region on the stage. “+ New layer” (⌘N) under the rows lights every region. ⇧-click regions to make a group.
+                      header, or a region on the stage. New layer (⌘N, or right-click a row) lights every region. ⇧-click regions to make a group.
                     </>
                   )}
                 </div>

@@ -1,10 +1,18 @@
-// rgbSplit — red and blue pulled apart along a slowly spinning direction.
-// Library clip effect (gig F1, Resolume's Shift RGB). Audio: drive `amount`.
+// rgbSplit — red and blue pulled apart along a slowly spinning direction, and in time.
+// Library clip effect (gig F1, Resolume's Shift RGB + Delay RGB). Audio: drive `amount`.
 //
 // Red reads at +offset, green in place, blue at −offset; alpha is the max
 // of the three so the fringes light up past the clip's edge. Displaced
 // reads are clamped into the clip box (no black seams at the box edge);
 // pixels outside the box stay dark.
+//
+// Time split (`decay` > 0, the library's memory dial: retention per second = decay⁴):
+// the memory keeps red and blue as running averages of the clip (red the slow one, blue
+// twice as fast), green stays live. Whatever moves leaves a magenta tail that ends red;
+// still parts add up to the clip again. A true frame delay would need a ring of past
+// frames per layer; this is one memory tap per lagging channel. At `decay` 0 the update
+// writes nothing and `effect()` is the space split alone, bit for bit as before.
+// Memory lanes: r = lagging red, g = lagging alpha, b = lagging blue, a = 1 once seeded.
 //
 // Surface (`map`, `map_mode`, `map_amount`): Mask / Reveal gate the light by the
 // wall's map; Warp adds a split along the map's gradient (colour fringes that
@@ -41,8 +49,43 @@ fn split_offset() -> vec2<f32> {
     return vec2<f32>(cos(a) / aspect, sin(a)) * amount;
 }
 
-// The clip with red at `uv + o`, blue at `uv − o`, times `k`.
+fn decay_factor(decay: f32) -> f32 {
+    let d = clamp(decay, 0.0, 1.0);
+    return select(pow(d, 4.0 * state.dt), 0.0, d <= 0.0);
+}
+
+fn update(uv: vec2<f32>) -> vec4<f32> {
+    let keep = decay_factor(f_param(3u));
+    if (keep <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let c = fx_in(clamp_box(uv));
+    let prev = sample_feedback(uv);
+    // Unseeded (first frame, or `decay` just left 0): start from the clip, so the lagging
+    // channels don't fade up from black and tint the picture green.
+    if (prev.a < 0.5) {
+        return vec4<f32>(c.r, c.a, c.b, 1.0);
+    }
+    return vec4<f32>(mix(c.r, prev.r, keep), mix(c.a, prev.g, keep), mix(c.b, prev.b, keep * keep), 1.0);
+}
+
+// Memory reads stay inside the clip box and the layer's box (the memory is 0 past it).
+fn clamp_mem(uv: vec2<f32>) -> vec2<f32> {
+    return clamp(uv, max(box_lo(), layer.layer_box.xy), min(box_hi(), layer.layer_box.zw));
+}
+
+// The clip with red at `uv + o`, blue at `uv − o`, times `k`. With the time split on,
+// red and blue come from the memory's lagging copies instead of the clip.
 fn split(uv: vec2<f32>, o: vec2<f32>, k: f32) -> vec4<f32> {
+    if (f_param(3u) > 0.0) {
+        let r = sample_feedback(clamp_mem(uv + o));
+        let g = fx_in(uv);
+        let bl = sample_feedback(clamp_mem(uv - o));
+        // Unseeded on the very first frame: the plain split below covers it.
+        if (r.a >= 0.5 && bl.a >= 0.5) {
+            return vec4<f32>(r.r, g.g, bl.b, max(max(r.g, g.a), bl.g)) * k;
+        }
+    }
     let r = fx_in(clamp_box(uv + o));
     let g = fx_in(uv);
     let bl = fx_in(clamp_box(uv - o));
@@ -51,13 +94,13 @@ fn split(uv: vec2<f32>, o: vec2<f32>, k: f32) -> vec4<f32> {
 }
 
 fn map_field(uv: vec2<f32>, blur: f32) -> f32 {
-    return conditioning_field(u32(f_param(4u) + 0.5), uv, blur);
+    return conditioning_field(u32(f_param(5u) + 0.5), uv, blur);
 }
 
 fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
-    let gain = f_param(3u);
-    let map_mode = round(f_param(5u));
-    let map_amt = clamp(f_param(6u), 0.0, 1.0);
+    let gain = f_param(4u);
+    let map_mode = round(f_param(6u));
+    let map_amt = clamp(f_param(7u), 0.0, 1.0);
     if (!in_box(uv)) {
         return vec4<f32>(0.0);
     }

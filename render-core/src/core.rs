@@ -68,6 +68,7 @@ pub use design_apply::EffectWarm;
 pub use legs::Quantize;
 pub use preview::{PreviewParams, PreviewSource};
 use design_apply::{ApplyStage, PendingDesignApply, WarmState, WARM_HOLD_PREFIX};
+pub use legs::LoadPin;
 use legs::{DesignMirror, PendingLiveLoad, PromotePhase, TakeSnapshot};
 use gpu_frame::{FrameEncoder, Part};
 use preview::{FileOpening, FilePreview};
@@ -885,7 +886,7 @@ impl Core {
             Ok(mut plan) => {
                 if let Some(prev) = &mut self.plan {
                     let dir = scene_dir(&self.scene_path);
-                    plan.begin_clip_fades(gpu, &self.pack, &self.registry, dir, prev, self.clip_fade.spec());
+                    plan.begin_clip_fades(gpu, &self.pack, &self.registry, dir, prev, self.clip_fade.spec(), None);
                 }
                 log::info!("scene plan built ({} layer passes)", plan.layer_passes.len());
                 let warnings = plan_warnings(&plan);
@@ -1140,39 +1141,68 @@ impl Core {
         })));
     }
 
-    /// `effect.thumbnail` — render one layer of the design leg (the
-    /// headless single leg otherwise) alone with its current params, crop to
-    /// the regions it lights and save the JPEG as its project effect's
-    /// `preview.jpg`. Raw light only: no surface photo, no masters, no warp.
-    pub fn cmd_effect_thumbnail(&mut self, layer: &str, width: Option<u32>) -> Result<serde_json::Value> {
+    /// One layer of `leg` (the headless single leg either way) rendered alone
+    /// with its current params and cropped to the regions it lights, as a
+    /// JPEG. Raw light only: no surface photo, no masters, no warp. A clip
+    /// shows its last decoded frame, so ask the leg that is rendering: an idle
+    /// design leg (the stage on WALL) decodes no clip frames.
+    fn layer_jpeg(&self, layer: &str, width: Option<u32>, leg: Leg) -> Result<(Vec<u8>, u32, u32)> {
         let gpu = self.gpu.as_ref().context("no GPU context")?;
-        let (scene, plan) = match self.design.as_ref() {
-            Some(d) => (&d.scene, d.plan.as_ref()),
-            None => (&self.scene, self.plan.as_ref()),
+        let plan = match (leg, self.design.as_ref()) {
+            (Leg::Design, Some(d)) => d.plan.as_ref(),
+            _ => self.plan.as_ref(),
+        };
+        let plan = plan.with_context(|| format!("the {} leg has no plan yet", leg.as_str()))?;
+        let (texture, rect) = plan
+            .render_layer_alone(gpu, layer)
+            .with_context(|| format!("layer {layer:?} draws nothing right now (muted, faded out or picked out)"))?;
+        crate::probe::read_jpeg(gpu, &texture, rect, width.unwrap_or(320).clamp(32, 1024))
+            .context("thumbnail readback failed")
+    }
+
+    /// `layer.snapshot` — [`Self::layer_jpeg`] returned as base64; the shell
+    /// writes it where it belongs (a deck clip's thumbnail).
+    pub fn cmd_layer_snapshot(&self, layer: &str, width: Option<u32>, leg: Leg) -> Result<serde_json::Value> {
+        use base64::Engine as _;
+        let (jpeg, w, h) = self.layer_jpeg(layer, width, leg)?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "jpeg_b64": base64::engine::general_purpose::STANDARD.encode(jpeg),
+            "width": w,
+            "height": h,
+        }))
+    }
+
+    /// `effect.thumbnail` — [`Self::layer_jpeg`] saved as a project effect's
+    /// `preview.jpg`: the layer's own effect, or `effect` when that names one of its
+    /// chain stages (a deck generator plays as its layer's source stage).
+    pub fn cmd_effect_thumbnail(&mut self, layer: &str, effect: Option<&str>, width: Option<u32>) -> Result<serde_json::Value> {
+        let scene = match self.design.as_ref() {
+            Some(d) => &d.scene,
+            None => &self.scene,
         };
         let spec = scene
             .layers
             .iter()
             .find(|b| b.id == layer)
             .with_context(|| format!("no layer {layer:?} in the design scene"))?;
-        let crate::scene::EffectRef::Named(name) = &spec.effect else {
+        let staged = effect.and_then(|want| {
+            spec.stages.iter().map(|s| &s.effect).find(|e| matches!(e, crate::scene::EffectRef::Named(n) if n == want))
+        });
+        let crate::scene::EffectRef::Named(name) = staged.unwrap_or(&spec.effect) else {
             anyhow::bail!("layer {layer:?} runs an inline effect — only project effects keep a thumbnail");
         };
         crate::rpc::check_effect_name(name)?;
+        let name = name.clone();
         let dir = self
             .effects_dir
             .as_ref()
             .context("no effects directory bound")?
-            .join(name);
+            .join(&name);
         if !dir.join("shader.wgsl").is_file() {
             anyhow::bail!("{name:?} is not a project effect");
         }
-        let plan = plan.context("the design leg has no plan yet")?;
-        let (texture, rect) = plan
-            .render_layer_alone(gpu, layer)
-            .with_context(|| format!("layer {layer:?} draws nothing right now (muted, faded out or picked out)"))?;
-        let (jpeg, w, h) = crate::probe::read_jpeg(gpu, &texture, rect, width.unwrap_or(320).clamp(32, 1024))
-            .context("thumbnail readback failed")?;
+        let (jpeg, w, h) = self.layer_jpeg(layer, width, Leg::Design)?;
         let path = dir.join("preview.jpg");
         session::write_atomic(&path, &jpeg)?;
         Ok(serde_json::json!({
@@ -3013,10 +3043,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The draft cuts on a clip change whatever the clip-fade master says (it is
-    /// the operator's view); the wall's own clip change (`live.load`) fades over it.
+    /// A cue cuts on the draft whatever the clip-fade master says (it is the
+    /// operator's view); the wall's own clip change (`live.load`) fades over it,
+    /// and so does its mirror on the draft (a fire, an auto-play step), so PREVIEW
+    /// shows the wall's transition.
     #[test]
-    fn a_design_clip_change_cuts_whatever_the_clip_fade_master() {
+    fn a_cue_cuts_and_a_wall_change_fades_on_both_legs() {
         let dir = std::env::temp_dir().join(format!("wzrd-clip-fade-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (name, colour) in [("a", [255, 0, 0, 255]), ("b", [0, 0, 255, 255]), ("c", [0, 255, 0, 255])] {
@@ -3079,11 +3111,17 @@ mod tests {
         let live_bytes = |core: &Core| core.plan.as_ref().unwrap().image_gpu_bytes();
         assert_eq!(live_bytes(&core), one_clip);
         let (tx, rx) = crossbeam_channel::unbounded();
-        core.cmd_live_load(scene_json("c"), tx);
+        core.cmd_live_load(scene_json("c"), vec![("c".into(), "@bypass".into(), Some(1.0))], tx);
         settle(&mut core);
         let reply = rx.try_recv().expect("live.load replied");
         assert!(reply.is_ok(), "{reply:?}");
+        assert_eq!(core.overrides.get("c", "@bypass"), Some(1.0), "a load's pins land with its plan");
         assert_eq!(live_bytes(&core), 2 * one_clip, "the wall's outgoing clip plays on beside the new one");
+
+        // Its mirror on the draft (the app writes every wall change there too) fades like the wall.
+        core.apply_design_scene(scene_json("c"), "scene", Actor::Ui, None);
+        settle(&mut core);
+        assert_eq!(bytes(&core), 2 * one_clip, "the draft follows the wall's fade");
         std::fs::remove_dir_all(&dir).ok();
     }
 

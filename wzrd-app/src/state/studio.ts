@@ -34,6 +34,23 @@ import { hubUp, showName, useHub } from './hub';
 import { useStore } from './store';
 
 const LAST_DIR_KEY = 'wzrd.studio.dir';
+const HIDDEN_KEY = 'wzrd.studio.hidden';
+
+/** What a file is to a deck: a clip the engine plays (HAP / DXV), a raw video that
+ *  needs encoding first (mp4, ProRes…), or a still. The grid's type filter hides by it. */
+export type MediaType = 'clip' | 'raw' | 'image';
+export const MEDIA_TYPES: MediaType[] = ['clip', 'raw', 'image'];
+export const mediaType = (i: Pick<LibraryItem, 'kind' | 'playable'>): MediaType =>
+  i.kind === 'image' ? 'image' : i.playable ? 'clip' : 'raw';
+
+function storedHidden(): MediaType[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? '[]');
+    return Array.isArray(v) ? MEDIA_TYPES.filter((t) => v.includes(t)) : [];
+  } catch {
+    return [];
+  }
+}
 
 export type ScoreRange = readonly [number, number];
 export const FULL_SCORES: ScoreRange = [0, 9];
@@ -51,6 +68,10 @@ type StudioState = {
    *  everything incl. unrated files; any narrower range shows only rated
    *  files inside it. */
   scoreRange: ScoreRange;
+  /** Media types the grid hides (the header's CLIP / RAW / IMG chips; remembered per machine). */
+  hidden: MediaType[];
+  /** The "send to a deck" dialog is open (components/studio/DeckSend.tsx). */
+  deckSend: boolean;
   /** What the monitor shows. */
   monitor: string | null;
   /** The hub's Studio selection (L5). */
@@ -75,6 +96,8 @@ export const useStudio = create<StudioState>((set) => ({
   selected: [],
   focus: null,
   scoreRange: FULL_SCORES,
+  hidden: storedHidden(),
+  deckSend: false,
   monitor: null,
   selection: { styles: [], items: [], target: null, project: null },
   roots: [],
@@ -89,12 +112,29 @@ export const useStudio = create<StudioState>((set) => ({
 const toast = (text: string, tone: 'info' | 'warn' | 'bad' | 'ok' = 'info') =>
   useStore.getState().toast(text, tone);
 
-/** The items the grid shows, in order (the score range filter applied). */
-export function visibleItems(s: Pick<StudioState, 'listing' | 'scoreRange'> = useStudio.getState()): LibraryItem[] {
-  const items = s.listing?.items ?? [];
+/** The items the grid shows, in order (the type and score range filters applied). */
+export function visibleItems(s: Pick<StudioState, 'listing' | 'scoreRange' | 'hidden'> = useStudio.getState()): LibraryItem[] {
+  let items = s.listing?.items ?? [];
+  if (s.hidden.length) items = items.filter((i) => !s.hidden.includes(mediaType(i)));
   if (isFullRange(s.scoreRange)) return items;
   const [lo, hi] = s.scoreRange;
   return items.filter((i) => i.score != null && i.score >= lo && i.score <= hi);
+}
+
+/** Show / hide one media type. What it hides leaves the selection: keys and the deck
+ *  dialog act on what is on screen. */
+export function toggleType(t: MediaType) {
+  const s = useStudio.getState();
+  const hidden = s.hidden.includes(t) ? s.hidden.filter((x) => x !== t) : [...s.hidden, t];
+  try {
+    localStorage.setItem(HIDDEN_KEY, JSON.stringify(hidden));
+  } catch {
+    /* ignore */
+  }
+  const shown = new Set(visibleItems({ ...s, hidden }).map((i) => i.path));
+  const selected = s.selected.filter((p) => shown.has(p));
+  useStudio.setState({ hidden, selected, focus: s.focus && shown.has(s.focus) ? s.focus : null });
+  if (selected.length !== s.selected.length) writeSelection({ items: selected });
 }
 
 /** "3–7", "≤ 4" (min 0), "5" (one score), "all". */
@@ -208,9 +248,9 @@ function landWanted() {
   const { path } = wanted;
   if (!s.listing?.items.some((i) => i.path === path)) return;
   wanted = null;
-  // A score filter hiding the file would make the search look wrong.
+  // A filter hiding the file would make the search look wrong.
   const hidden = !visibleItems(s).some((i) => i.path === path);
-  useStudio.setState({ focus: path, selected: [path], ...(hidden ? { scoreRange: FULL_SCORES } : {}) });
+  useStudio.setState({ focus: path, selected: [path], ...(hidden ? { scoreRange: FULL_SCORES, hidden: [] } : {}) });
   writeSelection({ items: [path] });
   showInMonitor(path, 0);
 }
@@ -299,6 +339,20 @@ export function clickItem(path: string, mods: { shift?: boolean; meta?: boolean 
   writeSelection({ items: selected });
   showInMonitor(path, 0);
 }
+
+/** Replace the selection (⌘A, the drag box), in grid order; the cursor goes to `focus`,
+ *  else stays when still selected, else to the last one. */
+export function selectPaths(paths: string[], focus?: string | null) {
+  const s = useStudio.getState();
+  const want = new Set(paths);
+  const selected = visibleItems(s).map((i) => i.path).filter((p) => want.has(p));
+  const at = focus && want.has(focus) ? focus : s.focus && want.has(s.focus) ? s.focus : selected[selected.length - 1] ?? s.focus;
+  useStudio.setState({ selected, focus: at });
+  writeSelection({ items: selected });
+}
+
+/** ⌘A: everything the grid shows (the filters applied). */
+export const selectAllVisible = () => selectPaths(visibleItems().map((i) => i.path));
 
 let monitorTimer: ReturnType<typeof setTimeout> | undefined;
 

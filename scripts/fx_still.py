@@ -151,6 +151,9 @@ def compose_shader(body: str) -> str:
     `effect_tick.wgsl` (`fs_tick`) when it defines `fn tick`, and `effect_prepare.wgsl`
     (`fs_prepare`) when it defines `fn prepare`."""
     consts = "".join(f"const MAP_{m['id'].upper()}: u32 = {m['index']}u;\n" for m in catalog())
+    # A bit per show-filled slot, as `surface.rs::map_constants_wgsl` writes it.
+    show_slots = sum(1 << m["index"] for m in catalog() if m.get("source") == "show" and m["index"] < 32)
+    consts += f"const MAP_SHOW_SLOTS: u32 = {show_slots}u;\n"
     prelude = f"{consts}\n{(SHADERS / 'effect_prelude.wgsl').read_text()}\n{(SHADERS / 'wall_model.wgsl').read_text()}"
     src = f"{prelude}\n{body}\n{(SHADERS / 'effect_main.wgsl').read_text()}"
     if defines_update(body):

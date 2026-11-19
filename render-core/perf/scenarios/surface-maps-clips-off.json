@@ -1,5 +1,5 @@
 {
-  "description": "Surface-map trio (2026-11-04) on clip effects: neon in Shape (tubes follow the map, three regions) and oilPaint in Flow (two), each on a HAP clip, map_amount 0, the control.",
+  "description": "Surface-map trio (2026-11-04) on clip effects: neon in Shape (tubes follow the map, three regions) and acuarela in Grain (two), each on a HAP clip, map_amount 0, the control.",
   "scene": "../scenes/surface/surface-maps-clips-off.scene.json",
   "warmup_frames": 180,
   "frames": 900,

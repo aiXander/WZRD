@@ -44,7 +44,7 @@
       "name": "Clip FX"
     },
     {
-      "collapsed": false,
+      "collapsed": true,
       "effects": [
         "lightTrails",
         "echo",
@@ -56,12 +56,11 @@
       "name": "Trails & memory"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
         "filmGrade",
         "riso",
         "gradientMap",
-        "oilPaint",
         "inkLines",
         "toonCel",
         "solarize",
@@ -72,7 +71,7 @@
       "name": "Stylize footage"
     },
     {
-      "collapsed": true,
+      "collapsed": false,
       "effects": [
         "fireflies",
         "rays",

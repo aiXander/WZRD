@@ -42,8 +42,9 @@ const THRESHOLD = 5;
 const SCROLL_EDGE = 40;
 const SCROLL_SPEED = 16;
 const SCROLL_OVERSHOOT = 120;
-/** The same sideways for a `[data-drag-scroll-x]` strip (a deck row): near its left / right
- *  end it scrolls, while the cursor stays within its height (overshooting onto the row header). */
+/** The same sideways for a `[data-drag-scroll-x]` panel (the deck grid): near its left / right
+ *  end it scrolls, while the cursor stays within its height. A value is a left inset in px
+ *  (the grid's pinned row headers): the left zone starts there, and over the inset is past it. */
 
 /** A drop zone for library paths. `accept` filters what it takes (nothing left = no hover, no drop).
  *  `onMove` follows the cursor while it hovers here, for a zone that drops at a position. */
@@ -158,9 +159,10 @@ export function startPathDrag(e: React.PointerEvent, payload: () => Payload) {
     const strip = scrollStrip;
     if (!strip?.isConnected) return false;
     const box = strip.getBoundingClientRect();
+    const left = box.left + (Number(strip.dataset.dragScrollX) || 0);
     if (last.y < box.top || last.y > box.bottom) return false;
     if (last.x < box.left - SCROLL_OVERSHOOT || last.x > box.right + SCROLL_OVERSHOOT) return false;
-    const dx = speed(depth(last.x - box.left), depth(box.right - last.x));
+    const dx = speed(depth(last.x - left), depth(box.right - last.x));
     const before = strip.scrollLeft;
     strip.scrollLeft += dx;
     return strip.scrollLeft !== before;

@@ -125,7 +125,7 @@ it, so the clip responds to the music. The context read lists them by the
 operator's picker sections (Clip FX, Stylize footage, Style lock…), each with
 a one-line brief and its dials. The restyling ones make generic footage look
 made by taking information out: start a flat clip on `filmGrade` or
-`gradientMap`, a busy or flickering one on `oilPaint` or `toonCel`. Which dial
+`gradientMap`, a busy or flickering one on `acuarela` or `toonCel`. Which dial
 takes an `audio.*` driver is each effect's `audio` line (`ids=[…]`). Every show
 opens one shared library, `~/WZRD/effects`, so an effect you author with
 `upsert_effect` appears in all of them; give it a `brief` so other agents and

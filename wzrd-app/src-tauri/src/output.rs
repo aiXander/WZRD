@@ -315,6 +315,39 @@ fn show_without_focus(window: &tauri::Window) -> Result<(), String> {
     window.show().map_err(|e| e.to_string())
 }
 
+/// The operator window never enters macOS native fullscreen: that claims a
+/// Space, and with "Displays have separate Spaces" off it blanks the projector.
+/// Its green button and ⌃⌘F (shortcuts.ts) toggle *simple* fullscreen instead
+/// (no title bar, no Space; the projector keeps playing).
+pub fn guard_operator_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = OPERATOR_APP.set(app.clone());
+        mac::block_native_fullscreen(&main);
+        mac::green_button_calls(&main, toggle_operator_fullscreen);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+#[cfg(target_os = "macos")]
+static OPERATOR_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+static OPERATOR_FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Flip the operator window's simple fullscreen. Main thread (the green
+/// button's action, or the sync command below).
+fn toggle_operator_fullscreen() {
+    #[cfg(target_os = "macos")]
+    if let Some(main) = OPERATOR_APP.get().and_then(|a| a.get_webview_window("main")) {
+        use std::sync::atomic::Ordering;
+        let on = !OPERATOR_FULLSCREEN.load(Ordering::Relaxed);
+        match main.set_simple_fullscreen(on) {
+            Ok(()) => OPERATOR_FULLSCREEN.store(on, Ordering::Relaxed),
+            Err(e) => log::warn!("operator fullscreen: {e}"),
+        }
+    }
+}
+
 /// Boot-time env: `WZRD_OUTPUT=window|display:<idx>`, or `WZRD_DISPLAY=<idx>`.
 pub fn apply_env(app: &AppHandle) {
     let spec = std::env::var("WZRD_OUTPUT")
@@ -507,6 +540,12 @@ pub async fn output_identify(app: AppHandle) -> Result<(), String> {
     identify(app).await
 }
 
+/// ⌃⌘F in the operator UI — same toggle as the green button.
+#[tauri::command]
+pub fn operator_fullscreen_toggle() {
+    toggle_operator_fullscreen();
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     //! CoreGraphics display modes + AppKit names/levels. Mac-only by design
@@ -515,8 +554,9 @@ mod mac {
     use std::ffi::c_void;
 
     use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
+    use objc2::declare::ClassBuilder;
+    use objc2::runtime::{AnyObject, Sel};
+    use objc2::{class, msg_send, sel};
     use objc2_foundation::{NSActivityOptions, NSObject, NSProcessInfo, NSString};
 
     use super::DisplayInfo;
@@ -574,7 +614,58 @@ mod mac {
     /// spanning every display) macOS blanks every *other* display — the
     /// operator's laptop goes black while the projector plays. The display
     /// target (a borderless window covering the screen) is the fullscreen.
+    /// The operator window gets it too, for the mirror case: its native
+    /// fullscreen blanked the projector (and the occluded output window
+    /// stopped presenting). ⌃⌘F there is simple fullscreen (shortcuts.ts).
     const FULL_SCREEN_NONE: usize = 1 << 9;
+
+    /// Keep the operator window out of native fullscreen (see `FULL_SCREEN_NONE`).
+    pub fn block_native_fullscreen(window: &tauri::WebviewWindow) {
+        let Ok(ns) = window.ns_window() else { return };
+        let ns = ns.cast::<AnyObject>();
+        unsafe {
+            let behavior: usize = msg_send![ns, collectionBehavior];
+            let _: () = msg_send![ns, setCollectionBehavior: behavior | FULL_SCREEN_NONE];
+        }
+    }
+
+    static GREEN_ACTION: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+    extern "C" fn green_clicked(_this: &AnyObject, _cmd: Sel, _sender: *mut AnyObject) {
+        if let Some(f) = GREEN_ACTION.get() {
+            f();
+        }
+    }
+
+    /// Point the window's green (zoom) button at `f` instead of zoom. A
+    /// one-method NSObject subclass is the button's target, leaked on purpose
+    /// (one per app, lives as long as the window).
+    pub fn green_button_calls(window: &tauri::WebviewWindow, f: fn()) {
+        let Ok(ns) = window.ns_window() else { return };
+        let ns = ns.cast::<AnyObject>();
+        if GREEN_ACTION.set(f).is_err() {
+            return;
+        }
+        let Some(mut builder) = ClassBuilder::new("WZRDGreenButtonTarget", class!(NSObject)) else { return };
+        unsafe {
+            builder.add_method(
+                sel!(wzrdGreenClicked:),
+                green_clicked as extern "C" fn(_, _, _),
+            );
+        }
+        let cls = builder.register();
+        unsafe {
+            let target: *mut AnyObject = msg_send![cls, new];
+            /// `NSWindowZoomButton`.
+            const ZOOM_BUTTON: usize = 2;
+            let button: *mut AnyObject = msg_send![ns, standardWindowButton: ZOOM_BUTTON];
+            if button.is_null() {
+                return;
+            }
+            let _: () = msg_send![button, setTarget: target];
+            let _: () = msg_send![button, setAction: sel!(wzrdGreenClicked:)];
+        }
+    }
 
     /// One active display as the watcher compares it: id, bounds in points,
     /// the current mode's pixel size. What the watcher keys on (name, origin,

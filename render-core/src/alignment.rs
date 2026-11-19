@@ -226,6 +226,10 @@ pub enum TestPattern {
     /// lit surface photo (show setup). Not warped and not mastered: it covers
     /// everything the projector can reach, so the photo finds the full throw.
     White,
+    /// The whole raster black, past masters, overlay and background: the wall
+    /// with the projector effectively off while the open show keeps running
+    /// (show setup's ambient photo, between white shots).
+    Black,
 }
 
 impl TestPattern {
@@ -236,6 +240,7 @@ impl TestPattern {
             TestPattern::Border => "border",
             TestPattern::Corners => "corners",
             TestPattern::White => "white",
+            TestPattern::Black => "black",
         }
     }
 
@@ -246,6 +251,7 @@ impl TestPattern {
             "border" => Some(TestPattern::Border),
             "corners" => Some(TestPattern::Corners),
             "white" => Some(TestPattern::White),
+            "black" => Some(TestPattern::Black),
             _ => None,
         }
     }
@@ -258,6 +264,7 @@ impl TestPattern {
             TestPattern::Border => 2.0,
             TestPattern::Corners => 3.0,
             TestPattern::White => 4.0,
+            TestPattern::Black => 5.0,
         }
     }
 
@@ -267,6 +274,7 @@ impl TestPattern {
             2 => TestPattern::Border,
             3 => TestPattern::Corners,
             4 => TestPattern::White,
+            5 => TestPattern::Black,
             _ => TestPattern::None,
         }
     }
@@ -1051,7 +1059,7 @@ mod tests {
     #[test]
     fn test_patterns_round_trip() {
         use TestPattern::*;
-        for p in [None, Grid, Border, Corners, White] {
+        for p in [None, Grid, Border, Corners, White, Black] {
             assert_eq!(TestPattern::parse(p.as_str()), Some(p));
             assert_eq!(TestPattern::from_u8(p.to_u8()), p);
         }

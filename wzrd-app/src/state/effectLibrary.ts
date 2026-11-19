@@ -273,8 +273,10 @@ export function groupOf(doc: LibraryDoc | null, name: string): string | null {
 
 // ---------- effects ----------
 
+/** The layers that run `name`, as their own effect or as a chain stage (a deck
+ *  generator plays as its layer's source stage). */
 function layersUsing(json: string, name: string): string[] {
-  return (parseScene(json)?.layers ?? []).filter((b: Layer) => b.effect === name).map((b) => b.id);
+  return effectUsers(parseScene(json), name).layers;
 }
 
 /** Delete refuses while either leg runs the effect anywhere: a layer's own effect, a
@@ -383,8 +385,9 @@ export function layerFor(name: string): string | null {
  *  the FX stack shows them; else the draft's layer that shows `name`. */
 export async function makeSettingsDefault(name: string, at?: { layer: Pick<Layer, 'id' | 'params'>; leg: LegName }) {
   const st = useStore.getState();
-  const layerId = layerFor(name);
-  const layer = at?.layer ?? (layerId ? findLayerOrStage(parseScene(st.sceneJson), layerId) : null);
+  const host = parseScene(st.sceneJson)?.layers?.find((b) => b.id === layerFor(name));
+  // The layer's own effect, or the chain stage that runs it.
+  const layer = at?.layer ?? (host ? [host, ...(host.stages ?? [])].find((x) => x.effect === name) : null);
   if (!layer) {
     toast(`Put ${displayName(name)} on a layer first: the defaults are that layer's dials`, 'warn');
     return;
@@ -427,7 +430,7 @@ export async function updateThumbnail(name: string, opts: { quiet?: boolean } = 
     return false;
   }
   try {
-    await effectThumbnail(layer);
+    await effectThumbnail(layer, name);
   } catch (e) {
     if (!opts.quiet) toast(`Thumbnail failed: ${e}`, 'bad');
     return false;

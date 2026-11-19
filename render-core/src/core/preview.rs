@@ -93,13 +93,17 @@ pub(super) struct FileOpening {
 
 /// Studio file preview: one media file opened outside any scene and
 /// played into the native preview while `PreviewParams::file` is set. Its
-/// own decode thread (a clip) and playhead (wall clock since open, looping);
-/// it never touches either leg. Dropping it ends the decode thread.
+/// own decode thread (a clip) and playhead (wall clock since `opened`, looping,
+/// or `held` while `preview.seek` scrubs it); it never touches either leg.
+/// Dropping it ends the decode thread.
 pub(super) struct FilePreview {
     pub(super) path: PathBuf,
     pub(super) source: ImageSource,
     pub(super) bind_group: wgpu::BindGroup,
+    /// When second 0 played: the open, moved by a `preview.seek` that plays on.
     pub(super) opened: Instant,
+    /// A `preview.seek` holding the playhead here (seconds) until one plays on.
+    pub(super) held: Option<f64>,
 }
 
 /// The reflectance photo as the wall model reads it: the show's region gains baked
@@ -477,8 +481,27 @@ impl Core {
             source,
             bind_group,
             opened: Instant::now(),
+            held: None,
         });
         Ok(reply)
+    }
+
+    /// `preview.seek` — move the Studio monitor's playhead to `t` seconds and hold
+    /// it there (`play: false`, a scrub) or play on from it. An error with no file open.
+    pub fn cmd_preview_seek(&mut self, t: f64, play: bool) -> Result<serde_json::Value, String> {
+        let f = self.file_preview.as_mut().ok_or("no file is open in the preview")?;
+        if !t.is_finite() {
+            return Err("t must be a finite number of seconds".into());
+        }
+        let t = t.max(0.0);
+        if play {
+            let now = Instant::now();
+            f.opened = now.checked_sub(std::time::Duration::from_secs_f64(t)).unwrap_or(now);
+            f.held = None;
+        } else {
+            f.held = Some(t);
+        }
+        Ok(serde_json::json!({ "t": t, "playing": play }))
     }
 
     /// The file preview's contain-fit uniform for the current drawable.
@@ -503,7 +526,7 @@ impl Core {
         let (file, playhead) = match self.file_preview.as_mut() {
             Some(f) => (
                 Some((&mut f.source, &f.bind_group)),
-                f.opened.elapsed().as_secs_f64(),
+                f.held.unwrap_or_else(|| f.opened.elapsed().as_secs_f64()),
             ),
             None => (None, 0.0),
         };

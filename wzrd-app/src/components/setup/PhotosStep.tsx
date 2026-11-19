@@ -6,11 +6,12 @@
 // needs every pixel) into the show's captures/, then is pinned as
 // `photo_lit` / `photo_ambient`.
 //
-// "Project white" puts the engine's `white` test pattern on the open show's
-// output (alignment.setTestPattern) — it's turned back off when you leave
-// the step or close the wizard.
+// The step takes the open show off the wall: the output is the engine's
+// `black` test pattern, and "Project white" swaps it for `white`
+// (alignment.setTestPattern; both unwarped, whole raster). Leaving the step
+// or closing the wizard puts the show back (`none`).
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { pinAsset, runTool, type ProjectInfo } from '../../api/project';
 import { IN_TAURI } from '../../api/transport';
@@ -216,24 +217,25 @@ function ShootingSide() {
   const out = useOutput((s) => s.state);
   const displays = useOutput((s) => s.displays);
   const [err, setErr] = useState<string | null>(null);
-  const turnedOn = useRef(false);
   const white = pattern === 'white';
 
   useEffect(() => {
     void refreshOutput();
-    // Leaving the step (or closing the wizard) takes the white off the wall.
+    // White off = projector off: the open show's clips stay off the wall
+    // for the whole step, and come back when you leave it (or close the wizard).
+    if (useStore.getState().alignment?.test_pattern !== 'white') {
+      setTestPattern('black').catch((e) => setErr(String(e)));
+    }
     return () => {
-      if (turnedOn.current && useStore.getState().alignment?.test_pattern === 'white') {
-        setTestPattern('none').catch(() => {});
-      }
+      const p = useStore.getState().alignment?.test_pattern;
+      if (p === 'white' || p === 'black') setTestPattern('none').catch(() => {});
     };
   }, []);
 
   const toggle = async () => {
     setErr(null);
     try {
-      await setTestPattern(white ? 'none' : 'white');
-      turnedOn.current = !white;
+      await setTestPattern(white ? 'black' : 'white');
     } catch (e) {
       setErr(String(e));
     }
@@ -276,7 +278,7 @@ function ShootingSide() {
           </Note>
         )}
         {err && <Note tone="bad">{err}</Note>}
-        <span className="text-[10px] text-fg3 leading-snug">It turns off when you leave this step.</span>
+        <span className="text-[10px] text-fg3 leading-snug">White off = black wall. The show comes back when you leave this step.</span>
       </div>
     </>
   );

@@ -63,7 +63,8 @@ function nameOf(target: EventTarget | null): string {
     const text =
       el.getAttribute('aria-label') ||
       (el instanceof HTMLButtonElement ? el.textContent : null) ||
-      el.getAttribute('title');
+      // A hovered element's title sits in `data-tip` (ui/tooltip.ts).
+      (el.getAttribute('title') ?? el.getAttribute('data-tip'));
     if (text?.trim()) return text.trim().replace(/\s+/g, ' ').slice(0, 40);
   }
   return target instanceof Element ? target.tagName.toLowerCase() : '?';

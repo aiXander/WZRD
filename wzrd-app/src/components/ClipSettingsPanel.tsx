@@ -25,6 +25,7 @@ import {
 } from '../state/decks';
 import { targetOfSelect } from '../state/scene';
 import { canMoreLike, moreEstimate, moreLikeThis } from '../state/moreLike';
+import { THUMB_LABEL, THUMB_TITLE, retakeTileThumbnail } from '../state/tileThumbnail';
 import { TileAutoPlay } from './AutoPlayControls';
 import { useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
@@ -437,6 +438,9 @@ export function ClipSettingsPanel({
           </Btn>
           <Btn size="xs" title={AGENT_REF_TITLE} onClick={() => void copySlotRef(slot, row, activeDeck(useDecks.getState().doc)?.name ?? null)}>
             {AGENT_REF_LABEL}
+          </Btn>
+          <Btn size="xs" title={THUMB_TITLE} onClick={() => void retakeTileThumbnail(slot, row)}>
+            {THUMB_LABEL}
           </Btn>
           <Btn
             size="xs"

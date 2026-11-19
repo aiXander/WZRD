@@ -1,0 +1,16 @@
+{
+  "brief": "Soft blur of the clip, from a hint to a colour haze",
+  "name": "blur",
+  "description": "Blurs the clip by a radius (Resolume's Pixel Blur / Gaussian blur): soft focus at the low end, a glowing colour haze at the top. Smear holds the blurred picture in time, so movement leaves soft ghosts that melt as they fade. Blur, soften, defocus, haze, glow, bokeh, dreamy. Memory effect: Clear wipes the smear. Surface map: mask or reveal by a wall map, or Focus (blur only on the map's white: the rest of the clip stays sharp).",
+  "audio": "radius (audio.band low, range ~[0.002, 0.02])",
+  "memory": {"steps": 4, "scale": 0.5},
+  "inputs": [
+    {"name": "image", "type": "image"},
+    {"name": "radius", "type": "float", "default": 0.008, "min": 0, "max": 0.04, "step": 0.0005, "unit": "canvas h", "ui": {"curve": 2}},
+    {"name": "decay", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
+    {"name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01},
+    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
+    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Focus"]}},
+    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+  ]
+}

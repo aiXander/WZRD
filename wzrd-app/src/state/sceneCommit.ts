@@ -32,7 +32,7 @@
 //     one write at the next frame. Every other write lands those first, so edits
 //     never reorder.
 
-import { liveLoad, sceneGetState, sceneLoad, writeSceneFile } from '../api/ipc';
+import { liveLoad, sceneGetState, sceneLoad, writeSceneFile, type WallPin } from '../api/ipc';
 import { canonical, parseScene, sceneJsonFor, scenePatch, takeBackScene, type Patch } from './scene';
 import { legOf, useStore } from './store';
 
@@ -245,8 +245,11 @@ export function commitSceneMutation(mutator: (scene: any) => any) {
 
 /** The same with no debounce: for one discrete click (nothing to collapse),
  *  where the 150 ms would be a visible delay. */
-export function commitSceneMutationNow(mutator: (scene: any) => any) {
-  if (editsTheWall()) return commitToWall(mutator, true);
+/** `wallPins` (read once the mutator has run on the wall's scene): pins the engine
+ *  writes in the same step as the wall's new plan, so what the edit adds can arrive
+ *  already pinned. A separate pin write lands before or after the plan, never with it. */
+export function commitSceneMutationNow(mutator: (scene: any) => any, wallPins?: () => WallPin[]) {
+  if (editsTheWall()) return commitToWall(mutator, true, wallPins);
   const text = mutatedScene(mutator);
   if (text != null) commitSceneNow(text).catch((e) => console.error('scene apply:', e));
 }
@@ -310,7 +313,7 @@ export function commitDraftMutation(mutator: (scene: any) => any) {
 
 /** Aimed at the wall: the draft first, then the wall, so a caller reading what its
  *  mutator returned (the layer it played) gets the wall's answer. */
-function commitToWall(mutator: (scene: any) => any, now: boolean) {
+function commitToWall(mutator: (scene: any) => any, now: boolean, pins?: () => WallPin[]) {
   flushFrameQueue();
   const st = useStore.getState();
   const before = st.sceneJson;
@@ -327,12 +330,13 @@ function commitToWall(mutator: (scene: any) => any, now: boolean) {
   const seq = ++wallSeq;
   if (draft != null) track(seq, before, useStore.getState().sceneJson, mark);
   st.setLiveSceneJson(wall);
-  wallQueued = { text: wall, seq };
+  // An edit still queued goes out as this one: its pins come along.
+  wallQueued = { text: wall, seq, pins: [...(wallQueued?.pins ?? []), ...(pins?.() ?? [])] };
   if (!wallBusy) wallRun = drainWall();
 }
 
 /** A wall scene on its way; `seq` orders it among the wall edits. */
-type WallEdit = { text: string; seq: number };
+type WallEdit = { text: string; seq: number; pins: WallPin[] };
 let wallQueued: WallEdit | null = null;
 let wallSeq = 0;
 /** The draft half of the wall edits the engine hasn't taken yet, oldest first: the draft
@@ -368,7 +372,7 @@ async function drainWall() {
     let edit: WallEdit = wallQueued;
     wallQueued = null;
     try {
-      await liveLoad(edit.text);
+      await liveLoad(edit.text, edit.pins);
       wallLanded(edit);
     } catch (e) {
       if (!String(e).includes('needs_probe')) {
@@ -380,9 +384,10 @@ async function drainWall() {
       // retry goes out on the next turn of the loop, not dropped.
       try {
         await flushDraft();
-        edit = wallQueued ?? edit;
+        const newer = wallQueued as WallEdit | null; // set again during the await
+        edit = newer ? { ...newer, pins: [...edit.pins, ...newer.pins] } : edit;
         wallQueued = null;
-        await liveLoad(edit.text);
+        await liveLoad(edit.text, edit.pins);
         wallLanded(edit);
       } catch (e2) {
         wallFailed(e2);

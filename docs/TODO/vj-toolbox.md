@@ -107,7 +107,7 @@ smear, glow, blur, slit-scan.
 **Built** in [show-room-redesign.md](show-room-redesign.md)'s phase 2: T2a's `@bypass` and
 T2c's stack (add, move up/down, bypass, dials per card; see operator-ui.md "FX stack").
 The global chain's strip is built too, as the Masters bar's **Master FX** (operator-ui.md
-"FX stack"). Left here: drag to reorder.
+"FX stack"). Drag to reorder is built too (layer chain and Master FX).
 
 **Gate:** the roadmap gates for §5.15/§5.16, plus building "clip → kaleido →
 trails" on a region entirely from the UI.

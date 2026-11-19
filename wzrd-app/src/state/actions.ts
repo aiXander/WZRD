@@ -40,6 +40,7 @@ import {
   type ClipTransportState,
   type LegName,
   type ProjectInfo,
+  type WallPin,
 } from '../api/ipc';
 import { askConfirm } from '../ui/ConfirmDialog';
 import { brightnessKey, NO_BRIGHTNESS_KEYS, toggledOff, type BrightnessKey, type BrightnessKeys } from './brightness';
@@ -78,7 +79,7 @@ import {
 } from './scene';
 import { clipPlayerOf, isGeneratorLayer, playSlot, stopSlot, type Playable, type RowRef } from './clips';
 import { autopilotRetriggered } from './rowAutopilot';
-import { memoryInTheMiddle, readChain, writeChain, type Chain, type ChainEntry, type ChainWrite } from './fxChain';
+import { readChain, writeChain, type Chain, type ChainEntry, type ChainWrite } from './fxChain';
 import { legOf, useStore, type Aim, type AudioFeature, type EffectInput, type Masters, type OverrideTable } from './store';
 
 // ---------- throttle ----------
@@ -899,23 +900,29 @@ const BYPASS = '@bypass';
 /** The mixer's keys stay with the layer; every other pin on an id is its effect's. */
 const MIXER_KEYS = new Set<string>([MIX.opacity, MIX.mute, MIX.solo]);
 
-/** Carry effect pins along a chain rewrite on one leg: an effect that came off loses
- *  its pins, one whose id changed takes its own along. Clears first, then writes, so
- *  two effects trading ids (the layer's top and a stage) don't overwrite each other. */
-function moveChainPins(leg: LegName, w: ChainWrite) {
+/** The pin writes that carry effect pins along a chain rewrite on one leg: an effect
+ *  that came off loses its pins, one whose id changed takes its own along. Clears
+ *  first, then writes, so two effects trading ids (the layer's top and a stage) don't
+ *  overwrite each other. `enterOff`: each effect new to the chain starts at strength 0. */
+function chainPins(leg: LegName, w: ChainWrite, enterOff: boolean): WallPin[] {
   const table = useStore.getState().overrides[leg];
   const own = (id: string) => Object.entries(table[id] ?? {}).filter(([k]) => !MIXER_KEYS.has(k));
-  const carried = [...w.moves].map(([from, to]) => [to, own(from)] as const);
-  // Design pins go through `pin` (undoable); the wall's are written as they are.
-  const set = (id: string, k: string, v: number | null) => (leg === 'design' ? pin(id, k, v, 'design') : writePin(id, k, v, leg));
-  for (const id of new Set([...w.removed, ...w.moves.keys()])) for (const [k] of own(id)) set(id, k, null);
-  for (const [to, pins] of carried) for (const [k, v] of pins) set(to, k, v);
+  return [
+    ...[...new Set([...w.removed, ...w.moves.keys()])].flatMap((id) => own(id).map(([k]): WallPin => [id, k, null])),
+    ...[...w.moves].flatMap(([from, to]) => own(from).map(([k, v]): WallPin => [to, k, v])),
+    ...(enterOff ? w.added.map((id): WallPin => [id, BYPASS, 1]) : []),
+  ];
 }
 
 /**
  * Rewrite layer `id`'s chain on the room's leg (Live: the wall, mirrored onto the
  * draft, like every Live inspector edit). `edit` maps the chain it reads to the new
  * one, or returns why it can't. Returns the layer to keep selected.
+ *
+ * On the wall, an effect new to the chain arrives at strength 0 (the operator rides
+ * it in; on a cue it is at full, there is nobody watching the draft). The wall's pin
+ * writes travel with its scene (`commitSceneMutationNow`'s `wallPins`): sent apart,
+ * the new effect would show at full, or a moved pin on the wrong effect, for a frame.
  */
 function editChain(id: string, edit: (c: Chain) => Chain | string): string {
   const st = useStore.getState();
@@ -924,9 +931,8 @@ function editChain(id: string, edit: (c: Chain) => Chain | string): string {
   const layer = room?.layers?.find((b) => b.id === id);
   if (!layer) return id;
   const planned = edit(readChain(layer, st.catalog));
-  const memory = typeof planned === 'string' ? null : memoryInTheMiddle(planned, st.catalog);
-  if (typeof planned === 'string' || memory) {
-    st.toast(typeof planned === 'string' ? planned : `${effectLabel(memory)} keeps a memory, so it can only run first or last in a chain`, 'info');
+  if (typeof planned === 'string') {
+    st.toast(planned, 'info');
     return id;
   }
   // Every id on either leg, so a new stage id is free on both. Each leg's run starts
@@ -934,21 +940,28 @@ function editChain(id: string, edit: (c: Chain) => Chain | string): string {
   const taken = [st.sceneJson, st.liveSceneJson].flatMap((j) => sceneIds(parseScene(j)));
   const plain = defaultsFor(st.catalog[PLAIN_CLIP]?.inputs ?? []);
   const writes: (ChainWrite | null)[] = [];
-  commitSceneMutationNow((s) => {
-    const i = (s.layers ?? []).findIndex((b: Layer) => b.id === id);
-    const before = i >= 0 ? readChain(s.layers[i], st.catalog) : null;
-    const next = before && edit(before);
-    if (!before || !next || typeof next === 'string' || memoryInTheMiddle(next, st.catalog)) {
-      writes.push(null);
+  let wallPins: WallPin[] = [];
+  commitSceneMutationNow(
+    (s) => {
+      const i = (s.layers ?? []).findIndex((b: Layer) => b.id === id);
+      const before = i >= 0 ? readChain(s.layers[i], st.catalog) : null;
+      const next = before && edit(before);
+      if (!before || !next || typeof next === 'string') {
+        writes.push(null);
+        return s;
+      }
+      writes.push(writeChain(s.layers, i, before, next, new Set(taken), plain));
       return s;
-    }
-    writes.push(writeChain(s.layers, i, before, next, new Set(taken), plain));
-    return s;
-  });
-  // The mutator ran on the draft, then (Live) on the wall.
-  const [draft, live] = writes;
-  if (draft) moveChainPins('design', draft);
-  if (wall && live) moveChainPins('live', live);
+    },
+    // The mutator ran on the draft, then (Live) on the wall.
+    () => (wallPins = writes[1] ? chainPins('live', writes[1], true) : [])
+  );
+  const draft = writes[0];
+  // Design pins go through `pin` (undoable).
+  if (draft) for (const [layer, k, v] of chainPins('design', draft, false)) pin(layer, k, v, 'design');
+  for (const [layer, k, v] of wallPins) st.patchOverride('live', layer, k, v);
+  // A TAKE hands the wall the draft's pins: the new effect stays off there too.
+  if (wall && draft) for (const added of draft.added) writePin(added, BYPASS, 1, 'design');
   return id;
 }
 
@@ -975,16 +988,20 @@ export function removeChainEffect(layer: string, entry: string): string {
   return editChain(layer, (c) => (fxAt(c, entry) < 0 ? 'That effect is no longer in this chain' : { ...c, fx: c.fx.filter((e) => e.id !== entry) }));
 }
 
-/** One step earlier (-1) or later (+1) in signal order. */
-export function moveChainEffect(layer: string, entry: string, dir: -1 | 1): string {
+/** To place `to` in signal order (0 = first), the others closing up around it. */
+export function moveChainEffect(layer: string, entry: string, to: number): string {
   return editChain(layer, (c) => {
     const i = fxAt(c, entry);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= c.fx.length) return 'It is already at that end of the chain';
-    const fx = [...c.fx];
-    [fx[i], fx[j]] = [fx[j], fx[i]];
-    return { ...c, fx };
+    if (i < 0 || to < 0 || to >= c.fx.length) return 'It is already at that end of the chain';
+    return { ...c, fx: moveTo(c.fx, i, to) };
   });
+}
+
+/** `list` with its item at `from` moved to `to`. */
+export function moveTo<T>(list: T[], from: number, to: number): T[] {
+  const out = [...list];
+  out.splice(to, 0, ...out.splice(from, 1));
+  return out;
 }
 
 /** A copy right after it, same dials, its own pins (none yet). */
@@ -1073,9 +1090,16 @@ function masterEffectId(name: string): string {
   return uniqueId(`master_${name}`, taken);
 }
 
+/** In Live a new master effect starts at strength 0, like a layer's (`editChain`). Its
+ *  id is new to both legs, so the pin can simply go out ahead of the scene. */
+function enterMasterEffect(id: string) {
+  if (editsTheWall()) setMasterEffectStrength(id, 0);
+}
+
 /** Append a master effect at its defaults. Returns its id. */
 export function addMasterEffect(name: string): string {
   const id = masterEffectId(name);
+  enterMasterEffect(id);
   const inputs = useStore.getState().catalog[name]?.inputs ?? [];
   setMasterEffects([...draftPost(), { id, effect: name, params: defaultsFor(inputs) }]);
   return id;
@@ -1086,14 +1110,12 @@ export function removeMasterEffect(id: string) {
   setMasterEffectStrength(id, 1);
 }
 
-/** One step earlier (-1) or later (+1): earlier ones run first. */
-export function moveMasterEffect(id: string, dir: -1 | 1) {
+/** To place `to` (0 = first; earlier ones run first). */
+export function moveMasterEffect(id: string, to: number) {
   const post = draftPost();
   const i = post.findIndex((p) => p.id === id);
-  const j = i + dir;
-  if (i < 0 || j < 0 || j >= post.length) return;
-  [post[i], post[j]] = [post[j], post[i]];
-  setMasterEffects(post);
+  if (i < 0 || i === to || to < 0 || to >= post.length) return;
+  setMasterEffects(moveTo(post, i, to));
 }
 
 /** A copy right after it, same dials. Returns the copy's id. */
@@ -1103,6 +1125,7 @@ export function duplicateMasterEffect(id: string): string | null {
   if (i < 0) return null;
   const copy = { ...structuredClone(post[i]), id: masterEffectId(effectName(post[i].effect)) };
   post.splice(i + 1, 0, copy);
+  enterMasterEffect(copy.id);
   setMasterEffects(post);
   return copy.id;
 }

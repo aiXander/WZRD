@@ -2,8 +2,8 @@
 // stacks: deck tabs on top (one deck shown at a time — switching never
 // changes what plays), then **one row per layer** (the layers on the
 // wall ∪ in the draft, then dormant rows, then Unassigned; `decks.ts::deckRows`),
-// whose slots are the active deck's clips, library files referenced in place, and
-// "+ New layer" under the last row (`LayerTargetPopover.tsx`).
+// whose slots are the active deck's clips, library files referenced in place. "New layer…"
+// (⌘N) is on a row header's right-click and the grid's empty area (`LayerTargetPopover.tsx`).
 //
 // A row is a radio group: its layer plays at most one clip per leg, into its FX
 // chain (`state/clips.ts`). A tile has two
@@ -17,6 +17,9 @@
 // (`actions.ts::fireSlot` / `cueSlot` → state/clips.ts::playSlot → sceneCommit).
 // Rows are independent: two layers on one region are two rows, each playing its own
 // clip at once, and their light adds.
+// The rows form one regular grid: every row shows the same columns (the longest row
+// + a spare, ≥ MIN_COLS) and they scroll sideways together, headers pinned. A clip
+// dropped on an empty cell stays in that column, so pairs stack one above the other.
 // A cue = cyan ring, on the wall = red top bar, the tile cursor (last clicked or
 // arrowed onto) = white outline. Drag a slot onto a row /
 // slot to file it there — a playing slot keeps
@@ -70,6 +73,7 @@ import {
   moveSlots,
   moveToDeck,
   newCount,
+  setSlotAuto,
   noteTileDrag,
   relinkMissing,
   removeSlot,
@@ -91,11 +95,12 @@ import { useMaskVersion } from '../state/masks';
 import { displayName, useEffectLibrary, useEffectNames } from '../state/effectLibrary';
 import { needsClip, targetName, type Layer } from '../state/scene';
 import { useStore } from '../state/store';
-import { openNewLayer } from '../state/targetPicker';
+import { NEW_LAYER_TITLE, openNewLayer } from '../state/targetPicker';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { useFileDrop, type DropPoint } from '../ui/media/useFileDrop';
 import { AGENT_REF_LABEL, AGENT_REF_TITLE, copySlotRef } from '../ui/agentRef';
 import { ContextMenu } from '../ui/ContextMenu';
+import { THUMB_LABEL, THUMB_TITLE, retakeTileThumbnail } from '../state/tileThumbnail';
 import { RenameField } from '../ui/primitives';
 import { ClipSettingsPanel } from './ClipSettingsPanel';
 import { holdLabel, TileAutoPlayPopover } from './AutoPlayControls';
@@ -189,6 +194,11 @@ function useDeckFileDrop() {
   );
 }
 
+/** Every tile's box (16:9): a clip, an empty slot, an OFF DECK tile. */
+const TILE_SIZE = 'w-[86px] h-[48px]';
+
+/** The fewest columns the grid shows, so a sparse deck still reads as a grid to drop into. */
+const MIN_COLS = 8;
 const NO_SLOTS: Slot[] = [];
 const NO_CLIPS: string[] = [];
 const NO_LAYERS: Layer[] = [];
@@ -264,6 +274,7 @@ export function ClipGrid({
   const conversions = useConversions();
   const fileOverGrid = useDecks((s) => s.fileOver != null);
   const fileOffRow = useDecks((s) => s.fileOver != null && s.fileOver.row == null);
+  const [gridMenu, setGridMenu] = useState<{ x: number; y: number } | null>(null);
 
   const design = useClipsByLayer(draftLayers);
   const live = useClipsByLayer(hasWall ? liveLayers : NO_LAYERS);
@@ -295,6 +306,9 @@ export function ClipGrid({
   if (!doc || !deck) return <div className="p-3 text-[11px] text-fg3">Loading decks…</div>;
 
   const inDeck = new Set(Object.values(deck.rows).flatMap((ss) => ss.filter(Boolean).map((s) => s!.path)));
+  // One regular grid: every row has as many columns as the longest, plus a spare, so
+  // any clip has an empty cell above and below it to stack a partner into.
+  const cols = Math.max(MIN_COLS, ...rows.map((r) => (deck.rows[r.key]?.length ?? 0) + 1));
   return (
     <EffectDrop.Provider value={onEffectDrop ?? null}>
     <div data-deck-grid="" className={'relative flex flex-col min-h-0 h-full select-none' + (fileOverGrid ? ' ring-1 ring-inset ring-deck/50' : '')}>
@@ -304,12 +318,33 @@ export function ClipGrid({
         </div>
       )}
       <DeckTabs />
-      <div data-drag-scroll className="flex-1 min-h-0 overflow-auto">
+      {/* The rows scroll sideways together (headers pinned left), so columns stay columns.
+          The x-scroll value: how far the tiles start in, the pinned header, which a drag
+          near it scrolls left over. */}
+      <div
+        data-drag-scroll
+        data-drag-scroll-x={header.width + 12}
+        className="thin-x flex-1 min-h-0 overflow-auto"
+        // Right-click off any row (the empty area under them): a new layer.
+        onContextMenu={(e) => {
+          if ((e.target as HTMLElement).closest('[data-deck-row]')) return;
+          e.preventDefault();
+          setGridMenu({ x: e.clientX, y: e.clientY });
+        }}
+      >
         {inDeck.size === 0 && (
           <div className="px-3 py-2 text-[11px] text-fg3 leading-snug">
-            {rows.length
-              ? 'This deck is empty. Drop video files from Finder onto a layer’s row, add renders from Studio (“+ Deck”), or add a shader with a row’s ✦.'
-              : 'No layers yet: “+ New layer” lights every region (on the wall, dark until you fire a clip on its row).'}
+            {rows.length ? (
+              'This deck is empty. Drop video files from Finder onto a layer’s row, add renders from Studio (“+ Deck”), or add a shader with a row’s ✦.'
+            ) : (
+              <>
+                No layers yet:{' '}
+                <button onClick={(e) => openNewLayer(e.currentTarget)} className="text-design hover:underline">
+                  + New layer
+                </button>{' '}
+                (⌘N) lights every region (on the wall, dark until you fire a clip on its row).
+              </>
+            )}
           </div>
         )}
         {rows.map((row) => (
@@ -317,6 +352,7 @@ export function ClipGrid({
             key={row.key}
             row={row}
             slots={deck.rows[row.key] ?? NO_SLOTS}
+            cols={cols}
             info={info}
             missing={missing}
             conversions={conversions}
@@ -326,18 +362,17 @@ export function ClipGrid({
             generators={generators}
           />
         ))}
-        <div className="px-2 py-1.5 border-b border-line/60">
-          <button
-            data-new-layer=""
-            onClick={(e) => openNewLayer(e.currentTarget)}
-            title="A new layer and its row (⌘N): pick what it lights, every region by default. It lands on the wall, dark, until you fire a clip on its row"
-            className="h-7 px-2.5 rounded-md border border-dashed border-line2 text-[11px] text-fg3 hover:text-design hover:border-design/60"
-          >
-            + New layer
-          </button>
-        </div>
-        {after}
+        {/* Not grid columns (the crowd feed's mixer rows): held in view while the rows scroll sideways. */}
+        {after && <div className="sticky left-0">{after}</div>}
       </div>
+      {gridMenu && (
+        <ContextMenu
+          x={gridMenu.x}
+          y={gridMenu.y}
+          items={[{ label: 'New layer…', title: NEW_LAYER_TITLE, onClick: () => openNewLayer() }]}
+          onClose={() => setGridMenu(null)}
+        />
+      )}
     </div>
     </EffectDrop.Provider>
   );
@@ -517,6 +552,7 @@ function DeckTab({ name, index, className, children }: { name: string; index: nu
 const LayerRow = memo(function LayerRow({
   row,
   slots,
+  cols,
   info,
   missing,
   conversions,
@@ -527,6 +563,8 @@ const LayerRow = memo(function LayerRow({
 }: {
   row: DeckRow;
   slots: Slot[];
+  /** Cells to show, the same for every row (a regular grid); past `slots` they're empty. */
+  cols: number;
   info: Record<string, SlotInfo>;
   missing: Set<string>;
   conversions: Record<string, Job>;
@@ -546,19 +584,15 @@ const LayerRow = memo(function LayerRow({
       {...dropProps}
       data-deck-row={row.key}
       className={
-        'flex items-stretch gap-2 px-2 py-1 border-b border-line/60 hover:bg-panel2/40 [&:has([data-row-selected])]:bg-deck/5' +
+        'flex w-max min-w-full items-stretch px-1.5 py-[3px] border-b border-line/60 hover:bg-panel2/40 [&:has([data-row-selected])]:bg-deck/5' +
         (row.dormant ? ' bg-black/20' : '') +
         (hovering ? ' ring-1 ring-inset ring-deck bg-deck/5' : '')
       }
     >
-      {header.render(row)}
-      {/* pb-2.5: room under the tiles for macOS's overlay scrollbar, which takes no layout space
-          and otherwise sits on the tile labels while you scroll the row */}
-      <div data-drag-scroll-x className="flex-1 min-w-0 flex gap-1.5 overflow-x-auto pt-0.5 pb-2.5">
-        {!slots.some(Boolean) && (
-          <div className="flex items-center text-[10px] text-fg4 h-[64px]">no clips in this deck — drop one here</div>
-        )}
-        {slots.map((s, i) =>
+      {/* Pinned while the grid scrolls sideways; its pr is the gap to the tiles, opaque so none shows through. */}
+      <div className="sticky left-0 z-10 shrink-0 flex pr-1.5 bg-panel">{header.render(row)}</div>
+      <div className="flex items-center gap-1 py-px">
+        {Array.from({ length: cols }, (_, i) => slots[i] ?? null).map((s, i) =>
           s ? (
             <SlotTile
               key={s.path}
@@ -611,7 +645,7 @@ function AddGenerator({ row }: { row: string }) {
       <button
         onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
         title="Add a generator (a shader that makes its own picture, played like a clip) or an effect to this row’s layer"
-        className="shrink-0 rounded-md border border-dashed border-line text-fg4 hover:text-fg hover:border-line2 w-[30px] h-[64px] text-[13px]"
+        className="shrink-0 rounded-md border border-dashed border-line text-fg4 hover:text-fg hover:border-line2 w-6 h-[48px] text-[12px]"
       >
         ✦
       </button>
@@ -655,7 +689,7 @@ function EmptySlot({ row, at }: { row: string; at: number }) {
       onClick={() => anchorAt(row, at)}
       title="⌘V pastes copied clips here"
       data-deck-slot={at}
-      className={'shrink-0 rounded-md border border-dashed ' + (hovering ? 'border-deck ' : 'border-line ') + 'w-[114px] h-[64px]'}
+      className={'shrink-0 rounded-md border border-dashed ' + (hovering ? 'border-deck ' : 'border-line ') + TILE_SIZE}
     />
   );
 }
@@ -759,7 +793,7 @@ const SlotTile = memo(function SlotTile({
       aria-pressed={onLive || cued}
       data-tile-cursor={cursor ? '' : undefined}
       className={
-        'group relative shrink-0 rounded-md overflow-hidden border-2 bg-black cursor-pointer w-[114px] h-[64px] ' +
+        'group relative shrink-0 rounded-md overflow-hidden border-2 bg-black cursor-pointer ' + TILE_SIZE + ' ' +
         (cursor ? 'outline outline-2 outline-offset-1 outline-white ' : '') +
         (hovering && zone !== 'before' && zone !== 'after'
           ? 'border-deck'
@@ -775,7 +809,7 @@ const SlotTile = memo(function SlotTile({
           src={thumbUrl}
           alt=""
           draggable={false}
-          className={'absolute inset-0 w-full h-full object-cover ' + (cued || onLive ? '' : 'opacity-60 group-hover:opacity-90')}
+          className={'absolute inset-0 w-full h-full object-cover ' + (cued || onLive ? '' : slot.auto?.off ? 'opacity-25 group-hover:opacity-50' : 'opacity-60 group-hover:opacity-90')}
         />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center text-[9px] text-fg4 bg-panel2 px-1 text-center">
@@ -797,20 +831,15 @@ const SlotTile = memo(function SlotTile({
       {smoothing != null && (
         <span className="absolute bottom-[3px] right-[3px] num text-[8px] font-bold px-1 rounded-sm bg-black/70 text-fg2 animate-pulse">smoothing {smoothing}×</span>
       )}
-      <LegMarks cued={cued} onLive={onLive}>
+      <LegMarks cued={cued} onLive={onLive} lead={<AutoToggle slot={slot} />}>
         {speed != null && speed !== 1 && (
           <span className="num px-1 rounded-sm bg-black/70 text-fg2 tracking-normal">
             {speed < 0 ? '◀' : ''}×{Math.abs(speed).toFixed(Math.abs(speed) % 1 ? 2 : 0)}
           </span>
         )}
-        {slot.auto?.off ? (
-          <span className="px-1 rounded-sm bg-black/70 text-fg3 tracking-normal">⟳ skip</span>
-        ) : slot.auto ? (
-          <span className="num px-1 rounded-sm bg-black/70 text-deck tracking-normal">⟳ {holdLabel(slot.auto)}</span>
-        ) : null}
       </LegMarks>
       <Zones fireLabel={onLive ? (generator ? '' : '↺ RETRIGGER') : 'FIRE'} cueLabel={onDraft ? 'EDIT CUE' : 'CUE'} />
-      {slot.new && <span className="absolute bottom-[17px] right-[3px] w-[7px] h-[7px] rounded-full bg-amber shadow-[0_0_4px_rgb(0_0_0/0.8)] pointer-events-none" />}
+      {slot.new && <span className="absolute bottom-[15px] right-[3px] w-[7px] h-[7px] rounded-full bg-amber shadow-[0_0_4px_rgb(0_0_0/0.8)] pointer-events-none" />}
       {info?.score != null && (
         <span className="absolute top-[3px] right-[16px] num text-[9px] font-bold px-1 rounded-sm bg-black/70 text-amber">{info.score}</span>
       )}
@@ -838,6 +867,7 @@ const SlotTile = memo(function SlotTile({
           { label: AGENT_REF_LABEL, title: AGENT_REF_TITLE, onClick: () => void copySlotRef(slot, row, activeDeck(useDecks.getState().doc)?.name ?? null) },
           { label: 'Duplicate', title: 'Another slot with the same dials, to tune as a second look', onClick: () => void duplicateGenerator(slot.path) },
           { label: 'Auto-play…', title: 'Skip this tile in the row’s auto-play, or give it its own play time', onClick: () => setAutoOpen(true) },
+          { label: THUMB_LABEL, title: THUMB_TITLE, onClick: () => void retakeTileThumbnail(slot, row) },
         ]}
         onClose={() => setMenu(null)}
       />
@@ -913,7 +943,7 @@ function tileTitle(t: {
       ? 'drag onto a layer’s row to play it'
       : `top: ${t.onLive ? (t.generator ? 'aim at it on the wall' : 'retrigger it on the wall (from its in point)') : 'fire on this layer, on the wall now'} · bottom strip / ⌥-click: ${t.onDraft ? 'aim the cue at it (edit it on PREVIEW, TAKE sends it)' : 'cue it (the stage previews it, TAKE sends it)'} · drag: move`,
     t.target && (t.onLive || t.onDraft) ? 'stop: the row header’s ■ (M), on the leg you’re aimed at' : null,
-    t.generator ? 'right-click: copy for agent, duplicate' : 'right-click: clip settings, copy for agent',
+    t.generator ? 'right-click: copy for agent, duplicate, update thumbnail' : 'right-click: clip settings, copy for agent, update thumbnail',
     '⌘/ctrl-click: select more · ⇧-click: select from the last clicked tile to here · ⌘A: the layer’s clips, again: the whole deck',
     'drag onto a tile: swap them · onto its left / right edge: insert there · ⌘C/⌘X/⌘V copy, cut, paste · ⌘⌫ remove',
   ]
@@ -921,32 +951,68 @@ function tileTitle(t: {
     .join('\n');
 }
 
+const bust = (url: string, rev: number | undefined) => (rev ? `${url}${url.includes('?') ? '&' : '?'}v=${rev}` : url);
+
 /** A tile's name and picture: a generator's are its shader's, a clip's come from its
  *  library record (`thumbFrom`: whose thumbnail stands in, e.g. the source mid-conversion). */
 function useTileFace(path: string, generator: string | null, info: SlotInfo | undefined, thumbFrom: SlotInfo | undefined) {
   useEffectNames();
   const generatorThumb = useEffectLibrary((s) => (generator ? s.thumbs[generator] : undefined));
+  const thumb = thumbFrom?.thumb;
+  // Re-taken in place (`tileThumbnail.ts`): a new URL so the webview drops its cached copy.
+  const rev = useDecks((s) => (thumb ? s.thumbRev[thumb] : undefined));
   return {
     name: generator ? displayName(generator) : info?.name ?? path.split('/').pop(),
-    thumbUrl: generator ? generatorThumb : thumbFrom?.thumb ? mediaUrl(thumbFrom.thumb) : null,
+    thumbUrl: generator ? generatorThumb : thumb ? bust(mediaUrl(thumb), rev) : null,
   };
 }
 
-/** Where a tile plays: the LIVE bar along its top, CUED / LIVE (/ OFF DECK) tags. */
-/** The tile's top-left marks: CUED / LIVE / OFF DECK, then its badges (`children`: speed, auto-play) in the same row. */
-function LegMarks({ cued, onLive, offDeck, children }: { cued: boolean; onLive: boolean; offDeck?: boolean; children?: React.ReactNode }) {
+/** The tile's top-left marks: `lead` (the auto-play toggle, first so it holds still),
+ *  CUED / LIVE / OFF DECK, then its badges (`children`: speed) in the same row; the LIVE bar along its top. */
+function LegMarks({ cued, onLive, offDeck, lead, children }: { cued: boolean; onLive: boolean; offDeck?: boolean; lead?: React.ReactNode; children?: React.ReactNode }) {
   const badges = Children.toArray(children).length > 0;
-  if (!cued && !onLive && !offDeck && !badges) return null;
+  if (!cued && !onLive && !offDeck && !badges && !lead) return null;
   return (
     <>
       {onLive && <span className="absolute inset-x-0 top-0 h-[3px] bg-live pointer-events-none" />}
       <span className="absolute top-[4px] left-[3px] flex gap-[2px] text-[8px] font-bold tracking-wider leading-[12px] whitespace-nowrap pointer-events-none">
+        {lead}
         {cued && <span className="px-1 rounded-sm bg-design text-black">CUED</span>}
         {onLive && <span className="px-1 rounded-sm bg-live text-white">LIVE</span>}
         {offDeck && <span className="px-1 rounded-sm bg-black/70 text-fg2">OFF DECK</span>}
         {children}
       </span>
     </>
+  );
+}
+
+/** The tile's auto-play switch (`Slot.auto.off`, kept on the slot so it moves with the
+ *  tile). Skipped: a pause mark always shown (and the tile dimmed). Playing: nothing,
+ *  the mark appears on hover. A click flips it; play time stays in the clip's settings. */
+function AutoToggle({ slot }: { slot: NonNullable<Slot> }) {
+  const skip = !!slot.auto?.off;
+  const own = slot.auto?.loops || slot.auto?.seconds ? holdLabel(slot.auto) : null;
+  return (
+    <button
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        void setSlotAuto(slot.path, { off: !skip });
+      }}
+      title={
+        (skip ? 'Paused in auto-play: the row’s auto-play skips it (a click on the tile still plays it).' : 'Auto-play may pick this tile' + (own ? `, for ${own}` : '') + '.') +
+        `\nClick: ${skip ? 'back into' : 'pause it in'} auto-play · play time: ${slot.generator ? 'right-click → Auto-play…' : 'right-click → clip settings'}`
+      }
+      className={
+        'relative z-[2] pointer-events-auto flex items-center justify-center w-[14px] h-[12px] rounded-sm bg-black/70 hover:bg-black ' +
+        'text-fg3 hover:text-fg' + (skip ? '' : ' hidden group-hover:flex')
+      }
+    >
+      <svg viewBox="0 0 8 8" className="w-[7px] h-[7px]" fill="currentColor" aria-hidden>
+        <rect x="1" y="0.5" width="2" height="7" rx="0.4" />
+        <rect x="5" y="0.5" width="2" height="7" rx="0.4" />
+      </svg>
+    </button>
   );
 }
 
@@ -1045,7 +1111,7 @@ function OffDeckTile({
         '\nRight-click: put it back on this deck (nothing playing changes)'
       }
       className={
-        'group relative shrink-0 rounded-md overflow-hidden border-2 border-dashed bg-black w-[114px] h-[64px] cursor-pointer ' +
+        'group relative shrink-0 rounded-md overflow-hidden border-2 border-dashed bg-black cursor-pointer ' + TILE_SIZE + ' ' +
         (cued ? 'border-design shadow-[0_0_10px_rgb(var(--design)/0.45)]' : 'border-live/70 hover:border-live')
       }
     >

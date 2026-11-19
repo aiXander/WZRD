@@ -155,7 +155,7 @@ export function LayerTargetPopover() {
         )}
         <div className="flex items-center gap-2">
           <span className="text-[10px] text-fg4 leading-snug">
-            {isNew ? 'Lands on the wall, dark: fire a clip on its row to light it.' : 'On the wall it changes at once; on a cue at TAKE.'}
+            {isNew ? 'Lands on the wall, dark: fire a clip on its row to light it.' : 'On the wall it fades over the clip fade; on a cue at TAKE.'}
           </span>
           <Btn size="sm" tone="design" active disabled={!ticked.size || busy} onClick={() => void done()} className="ml-auto shrink-0">
             {isNew ? 'Create' : 'Apply'}

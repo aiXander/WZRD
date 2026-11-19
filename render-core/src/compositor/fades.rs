@@ -16,24 +16,53 @@ impl LayerFade {
 }
 
 impl PassPlan {
-    /// The layers a fade can cover, in plan order. A stage has no fade of its own:
-    /// its output fades where it is read.
-    fn fading_layers(&self) -> Vec<String> {
-        let mut ids: Vec<String> = Vec::new();
-        for pass in self.layer_passes.iter().filter(|p| p.stage.is_none() && p.post.is_none()) {
-            if !ids.contains(&pass.layer_id) {
-                ids.push(pass.layer_id.clone());
+    /// The layers and stages a fade can cover, in plan order, and whether each is a
+    /// stage. A stage fades only its own `image` changing (the clip a chain's first
+    /// effect reads); a stage coming or going fades where its output is read.
+    fn fading_layers(&self) -> Vec<(String, bool)> {
+        let mut ids: Vec<(String, bool)> = Vec::new();
+        for pass in self.layer_passes.iter().filter(|p| p.post.is_none()) {
+            if !ids.iter().any(|(id, _)| *id == pass.layer_id) {
+                ids.push((pass.layer_id.clone(), pass.stage.is_some()));
             }
         }
         ids
     }
 
+    /// Where layer `id` draws: each region it lights and the shape that pass measures
+    /// (the whole target for a merged layer, so merging the same regions differs too).
+    fn lit_regions(&self, id: &str) -> Vec<(u32, &[u32])> {
+        let mut lit: Vec<_> = self
+            .layer_passes
+            .iter()
+            .filter(|p| p.layer_id == id && p.stage.is_none() && p.post.is_none())
+            .map(|p| (p.region_slice, p.sdf_shape.as_slice()))
+            .collect();
+        lit.sort_unstable();
+        lit
+    }
+
+    /// Does layer `id` play here what it plays in `other`: both without it, or both
+    /// with the same image source (a clip, a still or a generator stage's output)?
+    fn plays_like(&self, other: &PassPlan, id: &str) -> bool {
+        let has = |p: &PassPlan| p.scene.layers.iter().any(|l| l.id == id);
+        let image = |p: &PassPlan| p.images.iter().find(|i| i.layer_id == id).map(|i| i.path.clone());
+        has(self) == has(other) && image(self) == image(other)
+    }
+
     /// Call on a plan about to replace `prev` on the same leg: every layer whose
     /// image changed fades over `spec` (a layer that gains or loses its image
-    /// fades from or to nothing), a new layer fades in, a removed one fades out
+    /// fades from or to nothing; so does a stage that stays, for the clip its
+    /// effect reads), a new layer fades in, a removed one fades out, a layer whose
+    /// regions changed does both (its old version leaves while the new one enters:
+    /// additive, so under the plain dissolve a region in both holds steady)
     /// (a shader clip is its own layer, so this is what crossfades it with a
     /// clip), and whatever `prev` had fading on an unchanged layer goes on
     /// undisturbed, so editing a dial mid-fade changes nothing.
+    ///
+    /// `follow` (the draft's edits): only a layer that now plays what that plan
+    /// (the wall) plays fades, a fire or an auto-play step mirrored onto the draft,
+    /// so PREVIEW shows the wall's transition; any other change cuts (a cue).
     pub fn begin_clip_fades(
         &mut self,
         gpu: &mut GpuContext,
@@ -42,8 +71,23 @@ impl PassPlan {
         scene_dir: &Path,
         prev: &mut PassPlan,
         spec: ClipFadeSpec,
+        follow: Option<&PassPlan>,
     ) {
-        for id in self.fading_layers() {
+        let cut = ClipFadeSpec { seconds: 0.0, ..spec };
+        let mut retargeted: Vec<String> = Vec::new();
+        for (id, is_stage) in self.fading_layers() {
+            let is_new = !prev.layer_passes.iter().any(|p| p.layer_id == id);
+            if is_stage && is_new {
+                continue;
+            }
+            let spec = if follow.is_none_or(|wall| self.plays_like(wall, &id)) { spec } else { cut };
+            // New regions for a layer that stays: it enters like a new one, and
+            // its old version plays out below.
+            let moved = !is_stage && !is_new && self.lit_regions(&id) != prev.lit_regions(&id);
+            if moved && spec.seconds > 0.0 {
+                retargeted.push(id.clone());
+            }
+            let is_new = is_new || moved;
             let incoming = self.images.iter().position(|i| i.layer_id == id);
             let previous = prev.images.iter().find(|i| i.layer_id == id);
             let running = prev.fades.iter().flatten().find(|f| f.layer_id == id);
@@ -61,7 +105,6 @@ impl PassPlan {
                         incoming.is_none_or(|i| self.images[i].path != o.path)
                     })
             };
-            let is_new = !prev.layer_passes.iter().any(|p| p.layer_id == id);
             let (fade, from_running) = if is_new || !unchanged && spec.seconds <= 0.0 {
                 let enters = (is_new && spec.seconds > 0.0).then(|| LayerFade {
                     layer_id: id.clone(),
@@ -129,11 +172,15 @@ impl PassPlan {
             return;
         }
         let drew = |id: &str| prev.layer_passes.iter().any(|p| p.layer_id == id && p.active && p.opacity > 0.0);
+        let follows = |id: &str| follow.is_none_or(|wall| self.plays_like(wall, id));
         let removed: Vec<LayerSpec> = prev
             .scene
             .layers
             .iter()
-            .filter(|l| !self.scene.layers.iter().any(|n| n.id == l.id) && drew(&l.id))
+            .filter(|l| {
+                let gone = !self.scene.layers.iter().any(|n| n.id == l.id) && follows(&l.id);
+                (gone || retargeted.contains(&l.id)) && drew(&l.id)
+            })
             .cloned()
             .collect();
         // A layer that stays but left its stages fades from their output (the fade
@@ -146,6 +193,8 @@ impl PassPlan {
             .filter(|l| {
                 !l.stages.is_empty()
                     && drew(&l.id)
+                    && follows(&l.id)
+                    && !retargeted.contains(&l.id)
                     && self.scene.layers.iter().any(|n| n.id == l.id && stage_ids(n) != stage_ids(l))
             })
             .cloned()
@@ -205,7 +254,7 @@ impl PassPlan {
             self.release_start();
             return;
         }
-        for id in self.fading_layers() {
+        for (id, _) in self.fading_layers().into_iter().filter(|(_, is_stage)| !is_stage) {
             let slot = self.fades.len();
             let incoming = self.images.iter().position(|i| i.layer_id == id);
             self.fades.push(Some(LayerFade {

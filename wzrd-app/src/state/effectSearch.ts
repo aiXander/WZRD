@@ -2,7 +2,7 @@
 // (any order); a word hits the effect's name (exact > word start > inside >
 // scattered letters), its section, its dials, or its description, in falling
 // weight. Typos only count when nothing matches without them: otherwise
-// "print" would find oilPaint before halftone. So "rgb sp", "rgbsplit",
+// "print" would find blueprintScan before halftone. So "rgb sp", "rgbsplit",
 // "halftnoe", "thermal" and "clip print" all find what you meant. Fields here
 // are short: no index.
 

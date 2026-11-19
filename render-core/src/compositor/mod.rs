@@ -42,7 +42,7 @@ use crate::effects::{
     InlineEffectSpec, Integrate, IntegrateClock, MemoryShape, MAX_SCALAR_PARAMS,
 };
 use crate::gpu::{
-    canvas_bind_group, layer_bind_group, post_bind_group, stage_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
+    layer_bind_group, post_bind_group, white_mask_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
     PassTextures,
     BUILTIN_PIPELINE_KEY,
 };
@@ -567,9 +567,9 @@ impl PlanUniforms {
         if let Some(spill) = pass.post {
             post_bind_group(gpu, &format!("layer bg [{id} post]"), frame, params, image, textures, spill)
         } else if pass.stage {
-            stage_bind_group(gpu, &format!("layer bg [{id} stage]"), frame, params, image, textures)
+            white_mask_bind_group(gpu, &format!("layer bg [{id} stage]"), frame, params, image, from, textures)
         } else if pass.canvas {
-            canvas_bind_group(gpu, &format!("layer bg [{id} canvas]"), frame, params, image, from, textures)
+            white_mask_bind_group(gpu, &format!("layer bg [{id} canvas]"), frame, params, image, from, textures)
         } else {
             let label = format!("layer bg [{id} slice {}]", pass.slice);
             layer_bind_group(gpu, &label, frame, params, image, from, textures)
@@ -664,10 +664,8 @@ impl PassPlan {
     ) -> wgpu::BindGroup {
         let prepared = pass.bake.and_then(|b| self.bakes[b].shown.as_ref()).map(|b| b.view());
         let source = pass.image.map(|(i, ..)| self.images[i].source());
-        // A stage has no fade of its own (its output fades where it is read).
         let from = pass
             .fade
-            .filter(|_| pass.stage.is_none())
             .and_then(|f| self.fades[f.slot].as_ref())
             .and_then(|f| f.outgoing.as_ref())
             .map(LayerImage::source);

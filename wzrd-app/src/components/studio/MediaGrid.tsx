@@ -3,8 +3,11 @@
 // land in this folder (elapsed / ETA), files still being indexed, a score
 // range filter (two thumbs over 0–9; full range = all incl. unrated) and
 // "delete N–M in this folder" (to the trash, like every delete — show-setup
-// G6; the header's Trash button restores). Click / ⇧ / ⌘ select, and the
-// clicked (focused) tile shows in the monitor; hover ⤢ (or Space / F /
+// G6; the header's Trash button restores). The header's CLIP / RAW / IMG chips hide a
+// media type (clip = the engine plays it, raw = a video to encode first). Click / ⇧ / ⌘
+// select, ⌘A takes all that shows, a drag from the space between or below the tiles
+// draws a selection box (⇧ / ⌘ adds to the selection); right-click = send to a deck
+// (DeckSend.tsx). The clicked (focused) tile shows in the monitor; hover ⤢ (or Space / F /
 // Enter) opens the full-screen Lightbox. TextureFlow drafts carry a DRAFT badge
 // (hours left on their server bundle; "↑" while a finish is queued); with
 // drafts selected the header offers "Upscale N" (= key U, state/drafts.ts).
@@ -26,10 +29,15 @@ import {
   deleteScoredHere,
   FULL_SCORES,
   isFullRange,
+  MEDIA_TYPES,
+  mediaType,
   openDir,
   rootOf,
   scoreRangeLabel,
+  selectPaths,
   short,
+  toggleType,
+  type MediaType,
   type ScoreRange,
   useStudio,
   visibleItems,
@@ -41,6 +49,7 @@ import { copyPaths } from '../../ui/media/copyPath';
 import { startPathDrag } from '../../ui/media/pathDrag';
 import { TRASH_MINUTES } from '../../ui/media/trash';
 import { sameDir } from '../../ui/media/types';
+import { openDeckSend } from './DeckSend';
 import { GRID_ID } from './gridColumns';
 
 
@@ -49,13 +58,15 @@ export function MediaGrid() {
   const listing = useStudio((s) => s.listing);
   const listError = useStudio((s) => s.listError);
   const scoreRange = useStudio((s) => s.scoreRange);
+  const hidden = useStudio((s) => s.hidden);
   const selected = useStudio((s) => s.selected);
   const focus = useStudio((s) => s.focus);
   const monitor = useStudio((s) => s.monitor);
   const deleteArmed = useStudio((s) => s.deleteArmed);
   const jobs = useHub((s) => s.jobs);
-  const items = visibleItems({ listing, scoreRange });
+  const items = visibleItems({ listing, scoreRange, hidden });
   const sel = new Set(selected);
+  const { box, onPointerDown } = useSelectionBox();
   const running = jobs.filter((j) => j.status === 'running' && sameDir(j.dest, dir));
   const focusRef = useRef<HTMLDivElement | null>(null);
   const briefs = useDrafts((s) => s.briefs);
@@ -76,12 +87,14 @@ export function MediaGrid() {
     <section className="h-full min-h-0 flex flex-col border border-line rounded-lg bg-panel">
       <header className="flex items-center gap-2 h-8 px-3 border-b border-line shrink-0 min-w-0">
         <Breadcrumb dir={dir} />
+        <TypeFilter />
         <span className="text-[10px] text-fg3 num shrink-0">
-          {listing ? `${listing.items.length}` : '–'}
-          {listing?.pending.length ? ` · indexing ${listing.pending.length}` : ''}
-          {running.length ? ` · rendering ${running.length}` : ''}
+          {listing?.pending.length ? `indexing ${listing.pending.length}` : ''}
+          {listing?.pending.length && running.length ? ' · ' : ''}
+          {running.length ? `rendering ${running.length}` : ''}
         </span>
         <div className="flex-1" />
+        <SendToDeck />
         <UpscaleSelected />
         <MakeFolderPlayable />
         {/* Delete sits left of the slider: it appears mid-drag, and must not shift the slider under the pointer. */}
@@ -96,7 +109,7 @@ export function MediaGrid() {
         </div>
       )}
       {listError && <div className="px-3 py-1 text-[11px] text-bad">{listError}</div>}
-      <div className="flex-1 min-h-0 overflow-y-auto p-2">
+      <div className="flex-1 min-h-0 overflow-y-auto p-2" data-grid-scroll="" onPointerDown={onPointerDown}>
         <div
           id={GRID_ID}
           className="grid gap-2"
@@ -128,12 +141,122 @@ export function MediaGrid() {
         </div>
         {listing && !items.length && !running.length && !listing.pending.length && (
           <div className="text-[12px] text-fg3 p-6 text-center">
-            {!isFullRange(scoreRange) ? `Nothing scored ${scoreRangeLabel(scoreRange)} here.` : 'No media in this folder.'}
+            {!isFullRange(scoreRange)
+              ? `Nothing scored ${scoreRangeLabel(scoreRange)} here.`
+              : listing.items.length
+                ? 'Everything here is hidden by the type chips above.'
+                : 'No media in this folder.'}
           </div>
         )}
       </div>
+      {box && <div className="fixed z-40 pointer-events-none border border-deck bg-deck/10 rounded-sm" style={box} />}
     </section>
   );
+}
+
+const TYPE_LOOK: Record<MediaType, { label: string; what: string }> = {
+  clip: { label: 'CLIP', what: 'clips the engine plays (HAP, DXV)' },
+  raw: { label: 'RAW', what: 'videos not encoded yet (mp4, ProRes…): a deck encodes them on the way in' },
+  image: { label: 'IMG', what: 'stills' },
+};
+
+/** The folder's count, split by media type; each chip shows / hides its type. A type
+ *  the folder has none of shows no chip (unless it is hidden: the way back). */
+function TypeFilter() {
+  const listing = useStudio((s) => s.listing);
+  const hidden = useStudio((s) => s.hidden);
+  if (!listing) return <span className="text-[10px] text-fg3 num shrink-0">–</span>;
+  const count: Record<MediaType, number> = { clip: 0, raw: 0, image: 0 };
+  for (const i of listing.items) count[mediaType(i)]++;
+  return (
+    <div className="flex items-center gap-0.5 shrink-0">
+      {MEDIA_TYPES.filter((t) => count[t] || hidden.includes(t)).map((t) => {
+        const off = hidden.includes(t);
+        return (
+          <button
+            key={t}
+            type="button"
+            onClick={() => toggleType(t)}
+            title={`${off ? 'Show' : 'Hide'} the ${TYPE_LOOK[t].what}`}
+            className={
+              'h-5 px-1 rounded text-[9px] font-bold tracking-wider border ' +
+              (off ? 'border-transparent text-fg4 line-through hover:text-fg2' : 'border-line bg-panel2 text-fg2 hover:border-line2 hover:text-fg')
+            }
+          >
+            {TYPE_LOOK[t].label} <span className="num font-normal">{count[t]}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** With several files selected: "→ Deck N" opens the deck dialog (= key D). */
+function SendToDeck() {
+  const n = useStudio((s) => s.selected.length);
+  if (n < 2) return null;
+  return (
+    <Btn size="sm" tone="deck" onClick={openDeckSend} title="Send the selection to a deck of the open show: pick the deck and the layers. Key D">
+      → Deck {n} <span className="text-fg3">D</span>
+    </Btn>
+  );
+}
+
+type Box = { left: number; top: number; width: number; height: number };
+
+/** The selection box: a press on the grid's own space (never a tile or a button) and a
+ *  drag select every tile the box touches; ⇧ / ⌘ held at the press adds them to the
+ *  selection. The panel scrolls while the cursor is near its top or bottom. A press
+ *  with no drag clears the selection, as in Finder. */
+function useSelectionBox() {
+  const [box, setBox] = useState<Box | null>(null);
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || (e.target as Element).closest('[data-media-path],button')) return;
+    const pane = e.currentTarget;
+    const edge = pane.getBoundingClientRect();
+    if (e.clientX > edge.left + pane.clientWidth) return; // the scrollbar
+    e.preventDefault();
+    const keep = e.shiftKey || e.metaKey || e.ctrlKey ? useStudio.getState().selected : [];
+    // The press point rides with the content while the panel scrolls.
+    const from = { x: e.clientX, y: e.clientY + pane.scrollTop };
+    let at = { x: e.clientX, y: e.clientY };
+    let drawn = false;
+    let frame = 0;
+    const tick = () => {
+      frame = 0;
+      const over = at.y < edge.top + 24 ? at.y - (edge.top + 24) : at.y > edge.bottom - 24 ? at.y - (edge.bottom - 24) : 0;
+      if (over) pane.scrollTop += Math.max(-24, Math.min(24, over / 2));
+      const y0 = from.y - pane.scrollTop;
+      const l = Math.min(from.x, at.x), r = Math.max(from.x, at.x), t = Math.min(y0, at.y), b = Math.max(y0, at.y);
+      const hit: string[] = [];
+      pane.querySelectorAll<HTMLElement>('[data-media-path]').forEach((el) => {
+        const q = el.getBoundingClientRect();
+        if (q.left < r && q.right > l && q.top < b && q.bottom > t) hit.push(el.dataset.mediaPath!);
+      });
+      selectPaths([...keep, ...hit], hit[hit.length - 1]);
+      const top = Math.max(t, edge.top), bottom = Math.min(b, edge.bottom);
+      setBox({ left: l, top, width: r - l, height: Math.max(0, bottom - top) });
+      if (over) frame = requestAnimationFrame(tick);
+    };
+    const move = (m: PointerEvent) => {
+      at = { x: m.clientX, y: m.clientY };
+      if (!drawn && Math.hypot(at.x - from.x, at.y + pane.scrollTop - from.y) < 4) return;
+      drawn = true;
+      if (!frame) frame = requestAnimationFrame(tick);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      cancelAnimationFrame(frame);
+      setBox(null);
+      if (!drawn && !keep.length) selectPaths([]);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  };
+  return { box, onPointerDown };
 }
 
 /** The open folder as a breadcrumb: the part above its library root dimmed
@@ -230,6 +353,12 @@ const Tile = memo(function Tile({
       }
       onClick={(e) => clickItem(item.path, { shift: e.shiftKey, meta: e.metaKey || e.ctrlKey })}
       onDoubleClick={() => useStudio.getState().setMonitor(item.path)}
+      onContextMenu={(e) => {
+        // Right-click: this tile joins the act (alone, unless it is in the selection), then the deck dialog.
+        e.preventDefault();
+        if (!useStudio.getState().selected.includes(item.path)) clickItem(item.path, {});
+        openDeckSend();
+      }}
       title={`${item.name}${item.tool ? ` · ${item.tool}` : ''}${item.notes ? `\n${item.notes}` : ''}`}
       className={
         'group relative rounded-md overflow-hidden border cursor-pointer select-none bg-bg ' +

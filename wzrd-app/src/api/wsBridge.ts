@@ -23,7 +23,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
     { layer: a.layer, param: a.param, value: a.value, leg: a.leg, feed: a.feed },
   ],
   live_set_param: (a) => ['live.setParam', { layer: a.layer, param: a.param, value: a.value }],
-  live_load: (a) => ['live.load', { json: a.json }],
+  live_load: (a) => ['live.load', { json: a.json, pins: a.pins ?? [] }],
   param_list: (a) => ['param.list', { leg: a.leg ?? null }],
   master_set: (a) => ['master.set', { name: a.name, value: a.value, leg: a.leg }],
   effect_describe: (a) => ['effect.describe', { name: a.name ?? null }],
@@ -32,6 +32,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
   pull: () => ['pull', {}],
   preview_set_source: (a) => ['preview.setSource', { source: a.source }],
   preview_file: (a) => ['preview.file', { path: a.path ?? null }],
+  preview_seek: (a) => ['preview.seek', { t: a.t, play: a.play }],
   transport_set: (a) => [
     'transport.set',
     { bpm: a.bpm ?? null, resync: !!a.resync, sync: !!a.sync, leg: a.leg ?? null },
@@ -72,7 +73,7 @@ const ENGINE: Record<string, (a: any) => [string, Record<string, unknown>]> = {
     { name: a.name, wgsl: a.wgsl, descriptor: a.descriptor ?? null },
   ],
   effect_remove: (a) => ['effect.remove', { name: a.name }],
-  effect_thumbnail: (a) => ['effect.thumbnail', { layer: a.layer }],
+  effect_thumbnail: (a) => ['effect.thumbnail', { layer: a.layer, effect: a.effect }],
 };
 
 const SHELL_COMMANDS = new Set([

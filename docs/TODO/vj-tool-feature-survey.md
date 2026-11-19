@@ -161,7 +161,7 @@
 | Preview effect before commit | [Resolume](https://resolume.com/support/en/effects) double-click → Preview Output | — | ✅ DESIGN leg + cue monitor | — |
 | Library browser, drag onto layer | [Resolume](https://resolume.com/support/en/effects), favourites tab | — | 📋 toolbox plan (library panel) | High |
 | Quick search to add anywhere | Resolume 7.19 ([blog](https://resolume.com/blog/23542)), Millumin Quick-Find | Spotlight-style | 📋 toolbox plan has search; make it global | Med |
-| Ordered stack, bypass per effect | [Resolume](https://resolume.com/support/en/effects), SonomikaTD | drag to reorder | ✅ FX stack (move up/down, ◉ bypass; drag to reorder still open) | High |
+| Ordered stack, bypass per effect | [Resolume](https://resolume.com/support/en/effects), SonomikaTD | drag to reorder | ✅ FX stack (drag or move up/down to reorder, strength/bypass, × remove) | High |
 | Per-effect mix fader | [Resolume](https://resolume.com/support/en/effects) opacity + blend per effect | — | ❌ add to chains spec | Med |
 | Trails / feedback / global post | Resolume, TD | — | 📋 toolbox plan (with "dark stays dark" clip) | High |
 | Effects in grid slots | [Resolume](https://resolume.com/support/en/effects) effect clips | trigger like a clip | ❌ open question in toolbox plan, answer yes | Med |

@@ -147,7 +147,7 @@ agents.
   `NSView`) shows the file opened by `preview.file {path|null}` instead of
   any leg: one clip or PNG/JPEG still, opened with the same
   `video::ImageSource` the compositor uses (its own decode thread +
-  staging ring, playhead = wall clock since open, looping), blitted
+  staging ring, playhead = wall clock since open, looping, or held / moved by `preview.seek`), blitted
   contain-fit over black by `shaders/file_preview.wgsl` (`fs_file`, HAP Q
   YCoCg handled like `sample_image`). **It never touches a leg:**
   `design_demand` / `live_demand_occluded` ignore a file-mode slot, so the
@@ -281,7 +281,7 @@ not "fix" it to alpha blending.
 | `probe.rs` | §5.6 shader pre-flight probe: `ProbeThresholds` (A/B atomics + the frame-budget limit, sidecar-persisted), `ProbeSession` (half-res interleaved probe frames on GPU timestamps or the wall clock, overhead-calibrated full-res prediction, pessimistic driver values, capped waits), three-band verdict + non-blocking JPEG thumbnail. |
 | `memory.rs` | A layer's memory (§2.4 "Memory"): the `Rgba16Float` ping-pong pair (`texture_pair` / `clear_pair`), and the rect math (layer box → texture at a scale, region box → update scissor); also a layer's slots (`Slots`, §2.4 "Slots"). `color_pass` is a one-target stored render-pass helper (`gpu.rs::clear_pass` is the other). Who owns, carries and clears them is `PassPlan`'s. |
 | `prepare.rs` | Bakes (§2.4 "Bakes"): the engine-wide cache of `fn prepare` results (`Bakes`, weak refs keyed by `BakeKey`), one GPU-timed tile per frame, the mip chain, and the purity check on naga's call graph (`impurities`). |
-| `compositor/mod.rs` | `PassPlan`, scene → ordered layer passes: the types, per-frame `tick` (driver eval → uniforms, §5.2 pick re-rolls), `PlanUniforms` (the one uniform buffer and the stage/canvas/atlas bind-group branch; `prepare.rs` also calls `gpu::canvas_bind_group` directly), the layer flags (`@opacity`/`@mute`/`@solo`/`@bypass`, plus `RETIRED_LAYER_PINS`), `driver_rows()`, and the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
+| `compositor/mod.rs` | `PassPlan`, scene → ordered layer passes: the types, per-frame `tick` (driver eval → uniforms, §5.2 pick re-rolls), `PlanUniforms` (the one uniform buffer and the stage/canvas/atlas bind-group branch; `prepare.rs` also calls `gpu::white_mask_bind_group` directly), the layer flags (`@opacity`/`@mute`/`@solo`/`@bypass`, plus `RETIRED_LAYER_PINS`), `driver_rows()`, and the stable hashes (`fnv1a`/`seed01`/`pick_choice`) behind region_seed + pick determinism. |
 | `compositor/build.rs` | Scene → passes, `ensure_pipeline`. |
 | `compositor/images.rs` | C5 image inputs (`layer_image`), playheads, uploads, `clip.energy` follows, `clip_transport`, `drawn_feeds`. |
 | `compositor/fades.rs` | Clip fades, retiring layers, the feed swap (`take_over`). |
@@ -507,7 +507,7 @@ picks the same region its promote will. Strictness: `random_each` without
 `rate`, `random_static` with `rate`, and selectors setting more or fewer
 than one of `all`/`id`/`group` are all load errors.
 
-**`canvas` selector (2026-11-03).** `{ "canvas": true }` is the whole frame with no region mask: one pass, unscissored, through the chain stage's 1×1 white mask (`gpu::canvas_bind_group`), identity = the full frame (`compositor::canvas_surface`), `z = i32::MAX`, skipped by feather bakes. It resolves to a stand-in member (slice 0, so pass counts and probes need no special case; none with zero regions) and stands alone: with `all`/`region`/`group`/`pick`/`merge` it's a load error. The target string for it is `_canvas` (`deck_target`); in the app a layer on it is a deck row like any other ("Full frame"), for calibration content like the alignment clip. Pinned by `a_canvas_layer_lights_the_whole_frame`.
+**`canvas` selector (2026-11-03).** `{ "canvas": true }` is the whole frame with no region mask: one pass, unscissored, through the chain stage's 1×1 white mask (`gpu::white_mask_bind_group`), identity = the full frame (`compositor::canvas_surface`), `z = i32::MAX`, skipped by feather bakes. It resolves to a stand-in member (slice 0, so pass counts and probes need no special case; none with zero regions) and stands alone: with `all`/`region`/`group`/`pick`/`merge` it's a load error. The target string for it is `_canvas` (`deck_target`); in the app a layer on it is a deck row like any other ("Full frame"), for calibration content like the alignment clip. Pinned by `a_canvas_layer_lights_the_whole_frame`.
 
 **`merge` selectors.** `"merge": true` (with `group` or `all`) makes the
 layer one surface, so a shader or clip spans the members instead of
@@ -551,10 +551,13 @@ runs:
   own pass, every layer's after the last stage, all before the composite.
 - **Output handed on through `Carry::Replace`** like a clip stream, so a scene edit
   allocates nothing (`stages_run_only_for_a_reader_and_through_a_fade`).
-- **Fades:** a stage has no fade of its own. Its output is an image path
-  (`stage:<id>`), so changing source is an ordinary clip fade on the reader. The outgoing
-  stage keeps moving for the fade on a `stages_only` `RetiringLayers` plan, which draws
-  nothing into the composite. A stage in the middle of a chain changing cuts.
+- **Fades:** a stage that stays fades its own `image` changing (the clip a chain's
+  first effect reads: a deck click or auto-play step on a row with FX), inside its
+  `sample_image` like a layer. A stage coming or going has no fade of its own: its
+  output is an image path (`stage:<id>`), so changing source is an ordinary clip fade
+  on the reader. The outgoing stage keeps moving for the fade on a `stages_only`
+  `RetiringLayers` plan, which draws nothing into the composite. A stage in the middle
+  of a chain changing its effect cuts.
 
 - **`@bypass`: one effect out of a chain, no rebuild.** A reserved override, the dry
   amount 0..1 (the UI's strength slider writes 1 − strength; old 0/1 pins mean the same
@@ -708,11 +711,12 @@ Rules an edit must keep:
 | `identity.setGroups {groups?, labels?, edge_fade?, group_edge_fade?}` | queued | §2.2/§5.13 — per-key delta into the identity sidecar (`null` removes); strict unknown-id errors listing valid ids. Persists, refreshes `pack.info`, re-resolves design selectors. Reply carries the new `pack` + `{epoch, rev}`. |
 | `scene.getState {leg?}` | inline | Last-good scene JSON. §5.6: `leg: "design"` (default — reads follow design) \| `"live"`. Reply carries `{epoch, rev}` so read-modify-write callers can CAS, plus `scene_dir` (what clip paths resolve against — the MCP lists `<scene_dir>/generated/*.mov` from it). |
 | `scene.load {json, base_rev?}` | queued | Parse + plan rebuild **on the design leg** (§2.6); new pipelines are probe-gated, so the reply can carry a `probe` report. `base_rev` (§2.7): rejected with "design moved to rev N … re-read and retry" when the design rev moved since the caller's read. On error the previous design plan keeps rendering; live is never touched. A clip that fails to open doesn't fail the load: the reply adds `warnings` (§2.1). Headless single-leg: applies to live as before. |
-| `live.load {json}` | queued | A wall edit (a fired clip, any edit aimed at the wall): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink), but a changed one fades over the clip-fade master where design cuts; the wall's tempo is kept. New clips open off the render thread: the wall plays on and the reply comes when the plan lands (a newer `live.load` supersedes a pending one; one that lands after a TAKE fade started is refused). Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every wall edit onto the draft. Two-leg only. No MCP verb. |
+| `live.load {json, pins?}` | queued | A wall edit (a fired clip, any edit aimed at the wall): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink), but a changed one fades over the clip-fade master where design cuts; the wall's tempo is kept. New clips open off the render thread: the wall plays on and the reply comes when the plan lands (a newer `live.load` supersedes a pending one; one that lands after a TAKE fade started is refused). Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every wall edit onto the draft. `pins` (`[layer, param, value \| null]`) are wall overrides written in the same step as the plan swap, so an effect the edit adds can arrive bypassed with no frame at full strength; a superseded load hands its pins to the newer one. Two-leg only. No MCP verb. |
 | `live.setParam {layer, param, value}` | queued | The modulation editor aimed at the wall: swap one scalar (a number or driver object) on the live plan in place (`PassPlan::set_scalar`), and in the live scene JSON so `scene.getState` and `pull` see it. No rebuild, so clips and frame time don't notice; the uniform slot is the same whatever drives it. Two-leg only. No MCP verb: the agent never touches live. |
 | `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the §5.4 crossfade-time master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Sends design as it stood at the first press (§2.6: later design edits stay on design). Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
 | `pull` | queued | §2.6 — hard-copy live's scene back into design. Rejected mid-ramp; cancels a pending promote + any in-flight probe apply. |
 | `preview.setSource {source}` | queued | §2.6 — `"live"` \| `"design"`: which composite the native preview blits (when the slot doesn't pin one). |
+| `preview.seek {t, play?}` | queued | The Studio monitor's scrub bar: the open file's playhead to `t` seconds, held there (`play` false, the default) or playing on from it. A new `preview.file` starts playing from 0 again. Error with no file open. Reply `{t, playing}`. |
 | `preview.file {path \| null}` | queued | Studio monitor (§1b "Studio file preview"): open one clip `.mov` or PNG/JPEG still (absolute, or relative to the scene dir) for a slot whose params set `file`; `null` closes it. Never touches a leg. Reply `{path, kind: clip\|still, width, height, fps?, frames?, duration_s?, open_ms}`; a non-HAP / unreadable file is an error naming why. |
 | `preview.snapshot {width?}` | queued | JPEG of **exactly what the native preview slot shows** (its `PreviewParams`: program view, photo blend, dim — or the file preview), rendered offscreen; default width = slot drawable capped at 1024. Reply `{encoding, width, height, data_b64, params, leg (`file` in Studio), file?, slot_px}`. Errors when no slot is visible. The agent's way to verify the underlay — webview screenshots can't see it. |
 | `probe.setThresholds {a_ms, b_ms, limit_ms?}` | inline | §2.6 cost bands, A < B < limit, ms of predicted full-res GPU time. No `limit_ms` (or the automatic one echoed back) keeps the limit automatic (two output frames). Sidecar-persisted (venue state). |
@@ -720,7 +724,8 @@ Rules an edit must keep:
 | `probe.getThresholds` | inline | Current `{a_ms, b_ms, limit_ms, limit_auto}`. |
 | `effect.upsert {name, wgsl, descriptor?}` | queued | Refuses a name outside `[A-Za-z0-9_-]` (1–64 chars), like every command that turns an effect id into a path (`effect.remove`, `effect.thumbnail`, the shell's `read_effect`: `rpc::check_effect_name`; the hub's `file_effects` / `add_to_deck` use its Python twin `wzrd_mcp/stills.py::is_effect_name`). §2.7 verdict-in-reply: naga-validates **before** touching disk (bad WGSL → line-mapped diagnostics in the reply, nothing written), then writes `effects/<name>/`, rescans the registry (so the watcher echo of the self-write dedupes to nothing), and re-applies the design scene — the reply defers through the §2.6 probe and carries verdict + thumbnail + `{epoch, rev}` when the scene binds the effect. |
 | `effect.remove {name}` | queued | Deletes `effects/<name>/` (name must be `[A-Za-z0-9_-]`). The registry **keeps the old definition resolvable until restart** (a scene still naming it keeps building, the live leg never goes dark) but drops it from the `effect.describe` catalog (`EffectRegistry::gone`, recomputed on every rescan from the folder names actually listed — not `Path::exists`, which a case-insensitive disk fools). |
-| `effect.thumbnail {layer, width?}` | queued | The effect library's thumbnail: renders that **design** layer's passes alone (current params, last tick's uniforms) into a scratch composite (`PassPlan::render_layer_alone`), crops to the union of its scissors, JPEG (≤ 320 px default) → `effects/<effect>/preview.jpg` (tmp + rename; the watcher's echo is a no-op — mtimes cover only shader + descriptor). Raw light: no surface photo, masters or warp. Errors for an inline effect, a built-in, or a layer drawing nothing (muted / faded / picked out). One blocking readback on the render thread, like the probe thumbnail (`probe::read_jpeg`, shared). |
+| `effect.thumbnail {layer, effect?, width?}` | queued | The effect library's thumbnail (the layer's own effect, or `effect` when it names one of its chain stages): renders that **design** layer's passes alone (current params, last tick's uniforms) into a scratch composite (`PassPlan::render_layer_alone`), crops to the union of its scissors, JPEG (≤ 320 px default) → `effects/<effect>/preview.jpg` (tmp + rename; the watcher's echo is a no-op — mtimes cover only shader + descriptor). Raw light: no surface photo, masters or warp. Errors for an inline effect, a built-in, or a layer drawing nothing (muted / faded / picked out). One blocking readback on the render thread, like the probe thumbnail (`probe::read_jpeg`, shared). |
+| `layer.snapshot {layer, width?, leg?}` | queued | The same layer-alone render as `effect.thumbnail` (shared `Core::layer_jpeg`), from `leg` (default design; headless: the single leg), returned as `{jpeg_b64, width, height}` and written nowhere: the shell's `clip_thumbnail` files it as a deck clip's thumbnail. A clip shows its last decoded frame, so ask a leg that is rendering (an idle design leg reads black). |
 | `effect.describe {name?}` | queued | §5.5 — input descriptors (type, default, `min`/`max`/`step`/`unit`/`widget`) + `bounds` (§2.4) + `memory` (the effect defines `fn update`, §2.4), `memory_shape` (steps + scale), `slots` (`fn tick`), `prepare` (`fn prepare`) + the descriptor's `description`, `brief` and `audio` (passed through, never read by the engine) for one effect, or the whole catalog (built-ins included) when `name` is omitted. |
 | `wgsl.validate {source}` | inline | naga diagnostics remapped to user-source lines (drives Monaco squiggles). |
 | `feed.cue {name, id, dir, layers}` | queued | §2.11. Compile new shaders and open clips off-thread, build the plan; `dir` is what relative clip paths resolve against. The reply waits for all that: `{ok, name, id, warnings, ms}`. A clip that won't open is a `warnings` entry; a bad selector, effect or shader is an error and the feed is untouched. A newer cue on the feed answers the older one with an error. |
@@ -744,7 +749,7 @@ Rules an edit must keep:
 | `alignment.get` | inline | §2.8 — the full document plus `{output: [w,h], points_max, test_pattern}` and the solved `weights` (read-only derived state, so a client can draw the real field without re-solving; never persisted, ignored on input). |
 | `alignment.set {enabled?, background?, corners?, points?, flip_h?, flip_v?, fit?, edge_fade?}` | **inline** | §2.8 partial merge, validated (exactly 4 corners; ≤64 points; finite coords; radius > 0; `fit` ∈ `stretch` \| `fit` \| `fill`; `edge_fade` 0–0.5). Rejects with a prescriptive message and the previous alignment keeps rendering. Two behaviours worth knowing: sending `corners` **alone** carries the extra handles with the content (the engine recomputes their dest positions), and a point with **no `anchor`** is anchored at the current field, so adding a handle doesn't move the image. No `base_rev` CAS — one human editor at a time, last-write-wins is right for a drag. |
 | `alignment.reset` | inline | §2.8 — identity corners, no handles, black background. Leaves `enabled` and the output transform (`flip_h`/`flip_v`/`fit`/`edge_fade`) alone. |
-| `alignment.setTestPattern {pattern}` | inline | §2.8 — `none` \| `grid` \| `border` \| `corners`, generated in **source** space so it warps with the content, or `white` (the whole raster, unwarped — the lit surface photo). Runtime-only, never persisted. |
+| `alignment.setTestPattern {pattern}` | inline | §2.8 — `none` \| `grid` \| `border` \| `corners`, generated in **source** space so it warps with the content, or `white` / `black` (the whole raster, unwarped — show setup's lit and ambient photos). Runtime-only, never persisted. |
 | `telemetry.subscribe {channels}` / `.unsubscribe` | per-conn | |
 
 Telemetry channels (all emitted by the engine as of the 2026-07 pass):
@@ -1053,8 +1058,12 @@ touching it:
   reciprocals spare each `sample_image` tap a divide); the layout is pinned by
   `layer_params_layout_matches_wgsl`.
 - **Clip fades:** what a clip click changes **on the wall** (`live.load`, and the
-  single-leg headless path) fades over the `clipFade` master; on the design leg it
-  cuts (the draft is the operator's PREVIEW, `design_apply.rs`), so the master is
+  single-leg headless path) fades over the `clipFade` master. On the design leg a
+  cue cuts (the draft is the operator's PREVIEW, `design_apply.rs`), but a change
+  that leaves a layer playing what the wall plays (a fire or an auto-play step,
+  which the app mirrors onto the draft) fades too, so PREVIEW shows the wall's
+  transition (`begin_clip_fades`'s `follow`; pinned by
+  `core::tests::a_cue_cuts_and_a_wall_change_fades_on_both_legs`). The master is
   the wall's (`drivers::ClipFade`, in `session.json`). Set up by
   `PassPlan::begin_clip_fades`, which `Core` calls after a `Carry::Replace`
   build. Three cases, because a shader clip is not an image but its own
@@ -1065,7 +1074,14 @@ touching it:
   - a new layer: its output fades in, in `fs_main` (`_layer_fade`);
   - a removed layer: keeps drawing on a small plan of its own
     (`RetiringLayers`, built from the scene it left, so its drivers and clips
-    run untouched) while its output fades out.
+    run untouched) while its output fades out;
+  - a layer that stays but lights other regions (its `select` changed, a group's
+    members changed, `merge` toggled): both of the above at once, its old version
+    leaves while the new one enters. Whole layer, not region by region: one more
+    region changes `region_count` for every pass, so no pass is provably the same
+    picture. Light adds up, so under the plain dissolve a region in both holds
+    steady; the add and black modes bloom or dip it like a clip change
+    (`a_layers_regions_changing_fade_in_and_out`).
 - **Surface reads (`surface.rs`; shader-memory decisions S1–S6):**
   every layer pass, whatever its `image`, can read the wall. Three textures, once per
   process, bound in slots 11–13 by the `layer_bind_group` family (so the probe, feeds,
@@ -1755,7 +1771,10 @@ no masters, no background — decided at the very end of `shade()` (after
 the samples, so they stay in uniform control flow). The photo has to show
 everything the lens can light, not the currently aligned rect; that full
 throw is what `rectify_surface` detects. Mode id 4; the line patterns are
-1–3.
+1–3. **`black`** (mode 5, 2026-11-19) is its twin: the whole raster black,
+past masters, overlay and background, so the wizard's Photos step can take
+the open show's clips off the wall (the ambient photo) without touching the
+show. Pinned by `white_and_black_cover_the_raster_past_the_warp`.
 
 **Output transform: flip + fit** (2026-10-15). Three flat fields on the
 document — `flip_h`, `flip_v` (bool, default false) and `fit`
@@ -2152,7 +2171,7 @@ pack and `image.clip` paths made absolute; never `session.json` or
 | `surface-reads`, `surface-reads-control` | an effect reading the wall eight times per pixel on every region, against the same arithmetic with no reads: within noise | uncapped |
 | `surface-bake` | `surface-reads`' scene while `maps.json` is rewritten three times: the maps reload on a worker and land one layer per frame, no frame over the steady band | uncapped |
 | `surface-maps`, `surface-maps-off` | five generators in their costliest surface-map mode at `map_amount` 1, against 0: what raising it costs | uncapped |
-| `surface-maps-clips`, `surface-maps-clips-off` | the same on the two heaviest clip effects (neon Shape, oilPaint Flow) over HAP clips | uncapped |
+| `surface-maps-clips`, `surface-maps-clips-off` | the same on two heavy clip effects (neon Shape, acuarela Grain) over HAP clips | uncapped |
 
 Clip scenarios read four 3 s 1080p30 clips per codec (`gate.media`) with grain (≈ 1 MB/frame,
 so the decoder does real work) that the gate encodes once into

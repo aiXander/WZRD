@@ -255,7 +255,7 @@ export type AlignmentDoc = {
   /** How far the image fades in from its outer edge, as a fraction of mean(w, h); 0 = hard. */
   edge_fade?: number;
   points_max: number;
-  test_pattern: 'none' | 'grid' | 'border' | 'corners' | 'white';
+  test_pattern: 'none' | 'grid' | 'border' | 'corners' | 'white' | 'black';
   /** Always true (alignment.rs::to_json: a doc that fails to solve is refused, never held); nothing in the app reads it. */
   solve_ok: boolean;
 };
@@ -433,7 +433,8 @@ export const alignmentSet = (patch: AlignmentPatch) =>
   });
 export const alignmentReset = () => invoke<AlignmentDoc>('alignment_reset');
 /** §3.6 test pattern: the line patterns are generated in source space so they
- *  warp with the content; `white` floods the whole raster (show-setup photo). */
+ *  warp with the content; `white` floods / `black` blanks the whole raster,
+ *  unwarped (show setup's photos). */
 export const alignmentSetTestPattern = (
   pattern: AlignmentDoc['test_pattern']
 ) => invoke<AlignmentDoc>('alignment_set_test_pattern', { pattern });
@@ -492,7 +493,9 @@ export const liveSetParam = (layer: string, param: string, value: unknown) =>
   serial<unknown>(`live_set_param\0${layer}\0${param}`, 'live_set_param', { layer, param, value });
 /** A scene edit straight onto the wall (no TAKE). Rejects with
  *  `needs_probe: …` when the scene needs a shader the draft hasn't tested. */
-export const liveLoad = (json: string) => invoke<unknown>('live_load', { json });
+export const liveLoad = (json: string, pins: WallPin[] = []) => invoke<unknown>('live_load', { json, pins });
+/** A wall pin that lands in the same engine step as a `liveLoad`'s plan: `null` clears. */
+export type WallPin = [layer: string, param: string, value: number | null];
 /**
  * Masters: the per-leg ones (`Masters` in the store; `actions.ts::setMaster` writes
  * both legs) and the engine-wide ones with no leg (`crossfade`, `clipFade`,
@@ -510,8 +513,11 @@ export const effectUpsert = (name: string, wgsl: string, descriptor: unknown | n
 export const effectRemove = (name: string) =>
   invoke<unknown>('effect_remove', { name });
 /** Render one design layer alone and save it as its effect's `preview.jpg`. */
-export const effectThumbnail = (layer: string) =>
-  invoke<{ ok: boolean; effect: string; path: string }>('effect_thumbnail', { layer });
+export const effectThumbnail = (layer: string, effect: string) =>
+  invoke<{ ok: boolean; effect: string; path: string }>('effect_thumbnail', { layer, effect });
+/** Render one layer of `leg` alone and save it as the clip's library thumbnail; returns the file written. */
+export const clipThumbnail = (layer: string, leg: LegName, path: string) =>
+  invoke<{ ok: boolean; thumb: string }>('clip_thumbnail', { layer, leg, path });
 /** `{effect name: JPEG data URL}` for every project effect with a thumbnail. */
 export const effectThumbs = () => invoke<Record<string, string>>('effect_thumbs');
 /** The effect picker's groups (`<effects>/library.json`), or null. */
@@ -569,7 +575,7 @@ export const previewSetSlot = (slot: {
   visible: boolean;
   params?: PreviewParams;
 }) => invoke<void>('preview_set_slot', { slot: { id: 'main', ...slot } });
-type PreviewFileInfo = {
+export type PreviewFileInfo = {
   path: string | null;
   kind?: 'clip' | 'still';
   width?: number;
@@ -582,6 +588,9 @@ type PreviewFileInfo = {
  *  ends its decode thread). Engine `preview.file`. Every call replaces the
  *  last (an open drops the previous stream), so waiting ones collapse into the newest. */
 export const previewFile = (path: string | null) => serial<PreviewFileInfo>('preview_file', 'preview_file', { path });
+/** Move that file's playhead to `t` seconds: held there (`play: false`, a scrub) or
+ *  playing on from it. Engine `preview.seek`; a drag's waiting moves collapse into the newest. */
+export const previewSeek = (t: number, play: boolean) => serial<{ t: number; playing: boolean }>('preview_seek', 'preview_seek', { t, play });
 /** `underlay`: the preview sits under a transparent page, HTML draws over it.
  *  `window`: `WZRD_PREVIEW=window`, the old child window above the page. */
 export const previewModeGet = () => invoke<'underlay' | 'window'>('preview_mode');

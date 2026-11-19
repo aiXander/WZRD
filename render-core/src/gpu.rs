@@ -1813,21 +1813,9 @@ pub fn layer_bind_group(
     bind_group_over(gpu, &gpu.mask_atlas_view, label, frame_state, layer_params, image, image_from, state)
 }
 
-/// [`layer_bind_group`] for a chain stage: its mask is white everywhere, at slice 0.
-pub fn stage_bind_group(
-    gpu: &GpuContext,
-    label: &str,
-    frame_state: wgpu::BufferBinding<'_>,
-    layer_params: wgpu::BufferBinding<'_>,
-    image: Option<&wgpu::TextureView>,
-    state: PassTextures<'_>,
-) -> wgpu::BindGroup {
-    bind_group_over(gpu, &gpu.white_mask_view, label, frame_state, layer_params, image, None, state)
-}
-
-/// [`layer_bind_group`] for a `canvas` layer: the stage's white mask (slice 0),
-/// with the layer's own fade / second-surface image.
-pub fn canvas_bind_group(
+/// [`layer_bind_group`] for a chain stage or a `canvas` layer: the mask is white
+/// everywhere, at slice 0.
+pub fn white_mask_bind_group(
     gpu: &GpuContext,
     label: &str,
     frame_state: wgpu::BufferBinding<'_>,

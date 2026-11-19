@@ -100,6 +100,8 @@ point is one sitting.
 | B37 | UI freeze hunt: the desk, debug vs release (2026-11-13) | ≈ 15 min | the stall recorder's lines name every desk freeze of a played set and a real-pointer pass; release shows fewer and shorter stalls than debug |
 | B38 | UI freeze hunt: window switches, the 2 s beat, the stage at 60 Hz (2026-11-13) | ≈ 15 min | switching apps over the main window costs the wall no frame; the 2 s beat of dropped output frames goes away with the display watcher off (or doesn't); `WZRD_UI_HZ=60` costs the output nothing |
 | B39 | LED link (2026-11-13) | ≈ 15 min | the link setting survives an app restart and a project switch; the lamp follows the engine; `ledctl`'s simulator follows the wall; a TAKE made with OUTPUT off crossfades on the LEDs |
+| B40 | Update thumbnail on a deck tile (2026-11-19) | ≈ 3 min | a clip's thumbnail re-takes from its layer alone, on WALL and on PREVIEW, and the tile shows it at once; a generator's does too; P does it on the cursor tile |
+| B41 | Region edits fade, Live effects land at 0, memory chains (2026-11-19) | ≈ 5 min | a layer's region change fades over the clip-fade master on the wall; an effect added in Live shows no frame at full; a generator plays under lightTrails without a refusal or a crash |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -109,7 +111,7 @@ point is one sitting.
 
 **Commands** (repo root, wrapped in `caffeinate -dims`):
 
-    uv run python scripts/fx_gate.py run --bench projects/fx-bench --out test_results/fx_gate_footage filmGrade gradientMap oilPaint inkLines toonCel isoLines solarize hueIsolate halftone engrave riso glyphs stainedGlass streak
+    uv run python scripts/fx_gate.py run --bench projects/fx-bench --out test_results/fx_gate_footage filmGrade gradientMap inkLines toonCel isoLines solarize hueIsolate halftone engrave riso glyphs stainedGlass streak
 
 **Pass criteria:** per effect in `test_results/fx_gate_footage/run.json`: live `interval_p95` ≤ 17.5 ms, 0 dropped, flashes/s ≤ 2.5. Off-screen already measured: all green on the engine's own probe, all ≤ 3.7 ms for a full 1080p layer.
 
@@ -851,6 +853,34 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Results:** _(filled by the runner)_
 
 **After the run:** results into [led-sync.md](led-sync.md) (its open gates: rehearsal with the rig, the venue network); restore the `led_out` setting noted in step 1; delete this block and its row.
+
+### B40 — Update thumbnail on a deck tile (2026-11-19)
+
+**Owner:** operator-ui.md "Update thumbnail" (`state/tileThumbnail.ts`, shell `clip_thumbnail`, engine `layer.snapshot`). **Duration:** ≈ 3 min.
+
+**Preconditions:** any show with a deck that has a clip and a generator on a layer's row; `scripts/wzrd build` current.
+
+**Steps** (Show room): 1. Fire a clip, stage on **WALL**, right-click its tile → **Update thumbnail**. 2. Cue another clip (stage on **PREVIEW**), click its tile, press **P**. 3. Right-click a playing generator tile → **Update thumbnail**. 4. Right-click a clip that plays on no leg → Update thumbnail.
+
+**Pass criteria:** in 1–3 a "Thumbnail updated" toast, and the tile's picture changes within a second to that layer's light alone (no surface photo, no other layers), not black; the same picture shows for that clip in Studio. In 4 a warning toast "Cue or fire this clip first…", nothing written. A black picture in 1 means the leg choice in `tileThumbnail.ts` picked an idle leg; an unchanged picture with an ok toast means the cache bust (`useDecks.thumbRev`) missed.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** note a fail in `docs/TODO/backlog.md`; delete this block and its row.
+
+### B41 — Region edits fade, Live effects land at 0, memory chains (2026-11-19)
+
+**Owner:** render-engine.md "Clip fades" (`compositor/fades.rs`, `live.load` pins) and operator-ui.md "The FX stack" (`actions.ts::editChain`). **Duration:** ≈ 5 min.
+
+**Preconditions:** a show with at least three regions and a deck with a clip and a generator (easedBars); `scripts/wzrd build` current; output window on; clip-fade master at 2 s, mode alpha.
+
+**Steps** (Show room, aimed at the wall): 1. Fire a clip on a layer, open its target popover, tick one more region, **Apply**; then untick it, Apply. 2. Same with the clip-fade master at 0. 3. On that layer **+ Add effect** → rgbSplit; then drag its strength up. 4. Aim at the draft (cue), add another effect there. 5. Put lightTrails on a layer, then fire the easedBars generator on its row; add a third effect after lightTrails. 6. Right-click the playing easedBars tile → **Update thumbnail**.
+
+**Pass criteria:** 1: the added region fades in and the removed one fades out over ≈ 2 s while the regions that stay hold steady (record the output at 60 fps: no frame where the new region is at full before the fade). 2: a cut. 3: the row appears at strength 0 (dashed, struck through) and no recorded frame shows rgbSplit before the drag; the same row is at 0 in the draft. 4: the cued effect is at full in PREVIEW. 5: no toast, no `GPU error` in `~/WZRD/logs`, trails follow the bars. 6: "Thumbnail updated", the tile shows the bars.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a fail goes in `docs/TODO/backlog.md`; a pass deletes the "Not yet seen in the app" line under "Engine: stages" there; delete this block and its row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

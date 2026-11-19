@@ -529,6 +529,43 @@ fn edge_fade_leaves_test_patterns_alone() {
     }
 }
 
+/// Show setup photographs the raw throw: white lights and black blanks every
+/// projector pixel, whatever corner pin the open show carries and whatever
+/// its composite plays.
+#[test]
+fn white_and_black_cover_the_raster_past_the_warp() {
+    const N: u32 = 64;
+    let solution = crate::alignment::solve(crate::alignment::AlignmentDoc {
+        corners: [[0.25, 0.1], [0.8, 0.0], [0.9, 0.9], [0.1, 0.8]],
+        background: "#ffffff".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    for (mode, want) in [(4.0, 1.0), (5.0, 0.0)] {
+        let uniforms = FinalPassUniforms::new(1.0, 1.0, 0.0)
+            .with_warp(true, solution.background_linear)
+            .with_pattern(mode, 0.05, 8.0)
+            .with_edge_fade(0.05, (N, N));
+        let Some(px) = render_final_case(FinalCase {
+            composite: (N, N),
+            lut: (N, N),
+            out: (N, N),
+            preview: false,
+            bake: solution.bake_uniforms(),
+            uniforms,
+        }) else {
+            eprintln!("no GPU device — skipping white/black raster case");
+            return;
+        };
+        for y in 0..N {
+            for x in 0..N {
+                let p = px(x, y);
+                assert!((0..3).all(|c| (p[c] - want).abs() < 0.01), "mode {mode} ({x},{y}): {p:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn flip_h_mirrors_the_final_pass_before_the_warp() {
     const N: u32 = 64;
