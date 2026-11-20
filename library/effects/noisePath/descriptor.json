@@ -1,28 +1,219 @@
 {
+  "audio": "trigger (what fires the punch that pulse scales: Kick by default, Snare, Hats, Bass level, or the tapped tempo: every beat, beat 1 / 2 / 3 / 4 of the bar, beats 1 + 3, beats 2 + 4; built in, no driver)",
   "brief": "Tangled 3D strands of light seen by an orbiting camera",
-  "audio": "throb (a low-band kick swells the whole tangle, size × (1 + throb × kick); 0 = none) and audio (the kick adds to the beat punch: the lens zooms in and the RGB split widens; 0 = none)",
-  "description": "Generator: a 3D path of tangled light drawn through noise, seen by an orbiting camera with shallow depth of field: thin white-hot strands where in focus, grainy bokeh tubes elsewhere. A new path draws itself in every few beats; each beat punches the lens with an RGB split, and each kick swells the tangle (throb). Port of Kamoshika's 3D Noise-Driven Path (compute.toys). Surface map: mask or reveal by a wall map, warp (strands bend round the wall's relief), focus (the wall's features come into focus, the rest melts to bokeh). Threads, wire, scribble, tangle, string, filament, bokeh, particles, chromatic.",
+  "description": "Generator: a 3D path of tangled light drawn through noise, seen by an orbiting camera with shallow depth of field: thin white-hot strands where in focus, grainy bokeh tubes elsewhere. A new path draws itself in every few beats; each hit punches the lens in with an RGB split (pulse sets how hard, trigger what fires it: kick, snare, hats, bass, or the tapped BPM on every beat or a picked beat of the bar). Port of Kamoshika's 3D Noise-Driven Path (compute.toys). Surface map: mask or reveal by a wall map, warp (strands bend round the wall's relief), focus (the wall's features come into focus, the rest melts to bokeh). Threads, wire, scribble, tangle, string, filament, bokeh, particles, chromatic.",
   "inputs": [
-    {"name": "curl", "type": "float", "default": 0.6, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Path"}},
-    {"name": "grow", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01},
-    {"name": "cycle", "type": "float", "default": 2, "min": 1, "max": 16, "step": 1, "unit": "beats"},
-    {"name": "blur", "type": "float", "default": 3, "min": 0, "max": 6, "step": 0.01, "ui": {"section": "Lens"}},
-    {"name": "focus", "type": "float", "default": 0, "min": -0.03, "max": 0.03, "step": 0.001},
-    {"name": "width", "type": "float", "default": 1, "min": 0.5, "max": 6, "step": 0.01, "unit": "px"},
-    {"name": "size", "type": "float", "default": 1, "min": 0.3, "max": 2, "step": 0.01},
-    {"name": "pulse", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01, "ui": {"section": "Beat"}},
-    {"name": "split", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "throb", "type": "float", "default": 0.35, "min": 0, "max": 1, "step": 0.01},
-    {"name": "grain", "type": "float", "default": 0.8, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Light"}, "widget": "hidden"},
-    {"name": "exposure", "type": "float", "default": 1, "min": 0.1, "max": 4, "step": 0.01, "widget": "hidden"},
-    {"name": "hue", "type": "float", "default": 0, "min": 0, "max": 6.283, "step": 0.01, "widget": "hidden"},
-    {"name": "tint", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01, "widget": "hidden"},
-    {"name": "audio", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "map", "type": "float", "default": 5, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
-    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Mask", "Reveal", "Warp", "Focus"]}},
-    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
+    {
+      "default": 0.15480500508130082,
+      "max": 1,
+      "min": 0,
+      "name": "curl",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Path"
+      }
+    },
+    {
+      "default": 0.8445915904471545,
+      "max": 1,
+      "min": 0,
+      "name": "grow",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 16,
+      "min": 1,
+      "name": "cycle",
+      "step": 1,
+      "type": "float",
+      "unit": "beats"
+    },
+    {
+      "default": 2.8995807926829267,
+      "max": 6,
+      "min": 0,
+      "name": "blur",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Lens"
+      }
+    },
+    {
+      "default": -0.01438218717853306,
+      "max": 0.03,
+      "min": -0.03,
+      "name": "focus",
+      "step": 0.001,
+      "type": "float"
+    },
+    {
+      "default": 2.8250285823170733,
+      "max": 6,
+      "min": 0.5,
+      "name": "width",
+      "step": 0.01,
+      "type": "float",
+      "unit": "px"
+    },
+    {
+      "default": 0.7686156336348504,
+      "max": 2,
+      "min": 0.3,
+      "name": "size",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1.54746875,
+      "max": 2,
+      "min": 0,
+      "name": "pulse",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Beat"
+      }
+    },
+    {
+      "default": 0,
+      "max": 10,
+      "min": 0,
+      "name": "trigger",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Kick",
+          "Snare",
+          "Hats",
+          "Bass level",
+          "Every beat",
+          "Beat 1",
+          "Beat 2",
+          "Beat 3",
+          "Beat 4",
+          "Beats 1 + 3",
+          "Beats 2 + 4"
+        ]
+      }
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "split",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9543125,
+      "max": 1,
+      "min": 0,
+      "name": "throb",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0.8,
+      "max": 1,
+      "min": 0,
+      "name": "grain",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "section": "Light"
+      },
+      "widget": "hidden"
+    },
+    {
+      "default": 1,
+      "max": 4,
+      "min": 0.1,
+      "name": "exposure",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 6.283,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "tint",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0.9999364837398372,
+      "max": 2,
+      "min": 0,
+      "name": "audio",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0.99926956300813,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 5,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 3,
+      "max": 3,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Warp",
+          "Focus"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
   ],
-  "memory": {"steps": 1, "scale": 0.25},
+  "memory": {
+    "scale": 0.25,
+    "steps": 1
+  },
   "name": "noisePath"
 }

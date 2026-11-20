@@ -441,24 +441,22 @@ function FxRow({
       strength={strength}
       drag={{ id: entry.id, onGrip }}
       title={`${effectLabel(entry.effect)}: effect ${index + 1} of ${count}, in signal order${own && count > 1 ? ' (last: lights the wall)' : ''}. Click for its dials (again: the source's), drag to reorder`}
+      modulated={modulated}
       tools={
-        <>
-          {modulated && <span className="w-1.5 h-1.5 rounded-full bg-design shrink-0" title="A dial here is modulated" />}
-          <EntryTools
-            strength={strength}
-            onStrength={(v) => setChainStrength(entry.id, v)}
-            midi={`fx.${index + 1}.strength`}
-            title={STRENGTH_TITLE + (leg === 'live' ? '. On the wall, now' : '')}
-            index={index}
-            count={count}
-            effect={entry.effect}
-            onMove={onMove}
-            onReplace={(name) => select(replaceChainEffect(layer.id, entry.id, name))}
-            onDuplicate={() => select(duplicateChainEffect(layer.id, entry.id))}
-            onRemove={() => select(removeChainEffect(layer.id, entry.id))}
-            extra={extra}
-          />
-        </>
+        <EntryTools
+          strength={strength}
+          onStrength={(v) => setChainStrength(entry.id, v)}
+          midi={`fx.${index + 1}.strength`}
+          title={STRENGTH_TITLE + (leg === 'live' ? '. On the wall, now' : '')}
+          index={index}
+          count={count}
+          effect={entry.effect}
+          onMove={onMove}
+          onReplace={(name) => select(replaceChainEffect(layer.id, entry.id, name))}
+          onDuplicate={() => select(duplicateChainEffect(layer.id, entry.id))}
+          onRemove={() => select(removeChainEffect(layer.id, entry.id))}
+          extra={extra}
+        />
       }
     />
   );
@@ -502,6 +500,10 @@ export function EntryTools({
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
   const [replacing, setReplacing] = useState<HTMLElement | null>(null);
+  // The stop button brings back the strength it cut (full if it never ran).
+  const lastOn = useRef(1);
+  if (strength > 0) lastOn.current = strength;
+  const off = strength <= 0;
   const items: MenuItem[] = [
     { label: 'Move up (earlier)', disabled: index === 0, onClick: () => onMove(index - 1) },
     { label: 'Move down (later)', disabled: index === count - 1, onClick: () => onMove(index + 1) },
@@ -511,6 +513,15 @@ export function EntryTools({
   ];
   return (
     <>
+      <button
+        className={'shrink-0 w-5 h-5 rounded flex items-center justify-center hover:bg-panel2 ' + (off ? 'text-live' : 'text-fg4 hover:text-fg')}
+        onClick={() => onStrength(off ? lastOn.current : 0)}
+        title={off ? `${effectLabel(effect)} is off: click to bring it back (${Math.round(lastOn.current * 100)}%)` : `Stop ${effectLabel(effect)} (strength to off)`}
+        aria-label={off ? 'Turn effect back on' : 'Turn effect off'}
+        aria-pressed={off}
+      >
+        <span aria-hidden className="block w-[8px] h-[8px] rounded-[1.5px] bg-current" />
+      </button>
       <Fader
         value={strength}
         min={0}
@@ -523,13 +534,13 @@ export function EntryTools({
         size="sm"
         title={title}
         midi={midi}
-        className="shrink-0 w-[84px]"
+        className="flex-1 min-w-[64px]"
       />
       <span ref={anchor} className="shrink-0 flex">
         <RowMenu items={items} title={'Move, replace, duplicate' + (extra.length ? ', save dials as default, copy for agent' : '')} />
       </span>
       <button
-        className="shrink-0 w-5 h-5 rounded text-[14px] leading-none text-fg4 hover:text-live hover:bg-panel2"
+        className="shrink-0 w-4 h-5 rounded text-[14px] leading-none text-fg4 hover:text-live hover:bg-panel2"
         onClick={onRemove}
         title={`Remove ${effectLabel(effect)}`}
         aria-label="Remove effect"
@@ -578,6 +589,7 @@ export function Row({
   strength,
   drag,
   title,
+  modulated,
   tools,
 }: {
   scope: Scope;
@@ -590,6 +602,8 @@ export function Row({
   /** Draggable by its name (`chainGrip`): its id in the list, and the grip. */
   drag?: { id: string; onGrip: (e: React.PointerEvent) => void };
   title?: string;
+  /** A dial here is modulated: a dot after the name. */
+  modulated?: boolean;
   tools?: React.ReactNode;
 }) {
   const dim = strength != null && strength <= 0;
@@ -599,20 +613,22 @@ export function Row({
       data-chain-row={drag?.id}
       style={strength != null ? strengthWash(strength) : undefined}
       className={
-        `scope-${scope} relative shrink-0 flex items-center gap-1.5 h-8 pl-2.5 pr-1 rounded-md border overflow-hidden ` +
+        `scope-${scope} relative shrink-0 flex items-center gap-1 h-8 pl-2.5 pr-0.5 rounded-md border overflow-hidden ` +
         // The picked row wears the dials pane's tint: these are the dials below.
         (active ? 'scope-tint scope-edge' : 'bg-panel2/60 hover:bg-panel2 ' + (dim ? 'border-dashed border-line2' : 'border-line2'))
       }
     >
       <span aria-hidden className={'scope-fill absolute left-0 inset-y-0 ' + (active ? 'w-[4px]' : 'w-[2px] opacity-50')} />
       <button
-        className={'flex-1 min-w-0 h-full flex items-center gap-1.5 text-left' + (drag ? ' cursor-grab' : '')}
+        // A fixed column, so every row's stop button and strength fader line up; the fader takes the rest.
+        className={'shrink-0 w-[36%] min-w-0 h-full flex items-center gap-1.5 text-left' + (drag ? ' cursor-grab' : '')}
         onClick={onClick}
         onPointerDown={drag?.onGrip}
         title={title}
       >
         {step && <span className={'scope-text shrink-0 w-[44px] text-[9px] font-semibold uppercase tracking-wider ' + (active ? '' : 'opacity-60')}>{step}</span>}
         <span className={'min-w-0 truncate text-[12px] font-semibold ' + (dim ? 'text-fg4 line-through decoration-fg4/60' : 'text-fg')}>{name}</span>
+        {modulated && <span className="w-1.5 h-1.5 rounded-full bg-design shrink-0" title="A dial here is modulated" />}
       </button>
       {tools}
     </div>

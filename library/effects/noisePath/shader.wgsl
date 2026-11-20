@@ -1,7 +1,7 @@
 // noisePath — a generator: one long tangled path of light in 3D, seen by a camera orbiting
 // it with a shallow depth of field, so the strands near the focal plane are thin white-hot
 // lines and the rest melt into grainy bokeh tubes. Each cycle (`cycle` beats) a new path
-// draws itself in from its tip; every beat the lens punches in and splits RGB.
+// draws itself in from its tip; every hit of `trigger` the lens punches in and splits RGB.
 //
 // Port of "3D Noise-Driven Path" by Kamoshika (https://compute.toys/view/3353, shader jam
 // at Akiba Executable Party, Tokyo, 2026-09-27; originally Bonzomatic-Compute). The
@@ -19,10 +19,13 @@
 // point, no trig), which keeps the look: curls, hairpins, a ball of strands.
 // Left out: the original inverts the frame every other cycle (a grey flood over the whole
 // wall), which isn't additive light.
-// Audio: `audio` (a low-band kick adds to the beat punch: zoom + RGB split; 0 = none) and
-// `throb` (the kick swells the whole tangle: size × (1 + throb × kick), back down as the
-// kick's envelope decays; 0 = none).
-// Surface (f_param 16–18, the map trio): Mask / Reveal light by the picked map; Warp
+// Audio: `trigger` picks what fires the punch (zoom + RGB split, strength `pulse`): Kick
+// (default), Snare, Hats, Bass level, or the tapped tempo (no audio needed): every beat, one
+// beat of the bar (1–4), or beats 1 + 3 / 2 + 4. The tempo choices read the engine's beat
+// grid (`state.beat_phase` / `bar_phase`), so they land on the tap and follow a resync.
+// f_param 10 (`throb`) and 15 (`audio`) are retired: hidden, read by nothing, kept so
+// saved layers load.
+// Surface (f_param 17–19, the map trio): Mask / Reveal light by the picked map; Warp
 // bends the picture round the map's shapes (the strands curve over the wall's relief);
 // Focus racks the lens by the map: strands go thin and white-hot on its white and melt
 // into bokeh on its dark, so the wall's features come into focus. Focus only narrows
@@ -31,6 +34,7 @@
 const TAU: f32 = 6.2831853;
 const PI: f32 = 3.1415927;
 const N_PTS: i32 = 64;   // path points (= the 64 slots); 61 spline spans
+const HIT_TAU: f32 = 0.18; // a tempo hit's decay, s (the engine's onset envelope)
 const SUB_MAX: i32 = 6;  // most sub-segments per span (fewer on short spans)
 
 var<private> cam_ro: vec3<f32>;
@@ -106,13 +110,13 @@ fn seg_hits(x: vec2<f32>, a: vec2<f32>, d: vec2<f32>, l2: f32, r2: f32) -> f32 {
     return frac / r2;
 }
 
-// ── The surface-map trio: f_param 16 map (catalog index), 17 mode, 18 amount ──
+// ── The surface-map trio: f_param 17 map (catalog index), 18 mode, 19 amount ──
 const M_MASK: u32 = 0u;
 const M_REVEAL: u32 = 1u;
 const M_WARP: u32 = 2u;
 const M_FOCUS: u32 = 3u;
 fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
-    return conditioning_field(u32(f_param(16u) + 0.5), uv, blur);
+    return conditioning_field(u32(f_param(17u) + 0.5), uv, blur);
 }
 // The field's rise over `e` canvas heights rightward and downward (one-sided, three
 // reads at blur `e`), and the field itself in z.
@@ -131,10 +135,8 @@ var<private> walk_kick: f32;
 fn frame_setup() -> vec3<f32> {
     let grow = f_param(1u);
     let cycle = max(f_param(2u), 1.0);
-    // The kick swells the tangle (`throb`); tick, update and effect all scale by this.
-    let size = f_param(6u) * (1.0 + f_param(9u) * state.onset_low);
+    let size = f_param(6u);
     let pulse = f_param(7u);
-    let audio = f_param(14u);
 
     let res = state.resolution.xy;
     let b = region_bbox();
@@ -149,8 +151,22 @@ fn frame_setup() -> vec3<f32> {
     let path_id = u32(max(floor(cyc), 0.0) % 65536.0);
     walk_salt = path_id * 7919u + u32(region_seed() * 65535.0);
 
-    let amp_beat = pow(sin(fract(beats) * TAU) * 0.5 + 0.5, 4.0);
-    let amp = min(pulse * amp_beat + audio * state.onset_low, 2.0);
+    // The punch's envelope, by `trigger`: an onset (Kick, Snare, Hats), the bass level, or
+    // a hit on the tempo grid that decays like an onset: `since` = seconds after the last
+    // picked beat (4 every beat; 5–8 beat 1–4 of the bar; 9 beats 1 + 3; 10 beats 2 + 4).
+    let trig = u32(f_param(8u) + 0.5);
+    let spb = 60.0 / max(state.bpm, 1.0);
+    var env = 0.0;
+    switch trig {
+        case 0u: { env = state.onset_low; }
+        case 1u: { env = state.onset_mid; }
+        case 2u: { env = state.onset_high; }
+        case 3u: { env = state.audio_low; }
+        case 4u: { env = exp(-state.beat_phase * spb / HIT_TAU); }
+        case 9u, 10u: { env = exp(-fract(state.bar_phase * 2.0 - 0.5 * f32(trig - 9u)) * 2.0 * spb / HIT_TAU); }
+        default: { env = exp(-fract(state.bar_phase - 0.25 * f32(trig - 5u)) * 4.0 * spb / HIT_TAU); }
+    }
+    let amp = min(pulse * env, 2.0);
     cam_blur = f_param(3u);
     // Spans drawn so far: the path grows from its tip, the way the original's does.
     return vec3<f32>(g * f32(N_PTS - 3), g, amp);
@@ -294,12 +310,12 @@ fn tick(i: u32) -> vec4<f32> {
         q = vec4<f32>(pr, 0.0);
     }
     if (i >= 3u) { q.w = span_reach(p0, p1, p2, p3, w2); }
-    if (i == 0u) { q.w = slots_key(); }
+    if (i == 0u) { q.w = slots_key(fs.z); }
     return q;
 }
 
 // Everything the slots (and the tiles) are made from, hashed to 24 bits (exact in f32):
-// time, tempo, the kick, the path dials and the region. `tick` stores it in slot 0's w;
+// time, tempo, the punch, the path dials and the region. `tick` stores it in slot 0's w;
 // `effect` uses the slots only while it matches its own, since a tick runs only while
 // time moves and sees only the first region: a dial ridden while paused, a TAKE's first
 // frame or a second region draw exactly, walking per pixel as before.
@@ -311,11 +327,10 @@ fn key_mix(h: u32, v: f32) -> u32 {
 fn key_mix4(h: u32, v: vec4<f32>) -> u32 {
     return key_mix(key_mix(key_mix(key_mix(h, v.x), v.y), v.z), v.w);
 }
-fn slots_key() -> f32 {
-    var h = key_mix4(2166136261u, vec4<f32>(state.time, state.bpm, state.onset_low, region_seed()));
+fn slots_key(amp: f32) -> f32 {
+    var h = key_mix4(2166136261u, vec4<f32>(state.time, state.bpm, amp, region_seed()));
     h = key_mix4(h, vec4<f32>(f_param(0u), f_param(2u), f_param(3u), f_param(4u)));
-    h = key_mix4(h, vec4<f32>(f_param(5u), f_param(6u), f_param(7u), f_param(14u)));
-    h = key_mix(h, f_param(9u));
+    h = key_mix4(h, vec4<f32>(f_param(5u), f_param(6u), f_param(7u), f_param(8u)));
     h = key_mix4(h, region_bbox());
     h = key_mix4(h, vec4<f32>(region_centroid(), state.resolution.xy));
     return f32(h >> 8u);
@@ -384,14 +399,14 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) { return vec4<f32>(0.0); }
     let blur = f_param(3u);
     let width = f_param(5u);
-    let split = f_param(8u);
-    let grain = f_param(10u);
-    let exposure = f_param(11u);
-    let hue = f_param(12u);
-    let tint = f_param(13u);
-    let gain = f_param(15u);
-    let sm_mode = u32(f_param(17u) + 0.5);
-    let sm_amt = clamp(f_param(18u), 0.0, 1.0);
+    let split = f_param(9u);
+    let grain = f_param(11u);
+    let exposure = f_param(12u);
+    let hue = f_param(13u);
+    let tint = f_param(14u);
+    let gain = f_param(16u);
+    let sm_mode = u32(f_param(18u) + 0.5);
+    let sm_amt = clamp(f_param(19u), 0.0, 1.0);
 
     let fs = frame_setup();
     let shown = fs.x;
@@ -431,7 +446,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     // Several regions (or stale slots): each region has its own path (seed, centre,
     // scale), so the pixel walks it, every span. Two loops, not one with a branch inside:
     // sharing one cost the tiled path ~0.4 ms.
-    let tiled = region_count() <= 1u && slot(0u).w == slots_key();
+    let tiled = region_count() <= 1u && slot(0u).w == slots_key(amp);
     var c0 = vec3<f32>(0.0);
     var c1 = vec3<f32>(0.0);
     var c2 = vec3<f32>(0.0);

@@ -4,7 +4,8 @@
 //   [ TAKE ] BAR/NOW CLEAR   crossfade the wall to the draft over the clip fade
 //                            (the CLIP master: one fade time for the whole desk)
 //
-// TAKE fires everything cued. It arms (pulses red) whenever the
+// TAKE fires everything cued. With nothing to take (the draft is the wall) it fades
+// out so it doesn't invite a press. It arms (pulses red) whenever the
 // draft holds something the crowd hasn't seen yet — the one deliberately loud
 // control (spec: "committing to the crowd should feel like a decision") — and its
 // hover lists every row it will fire, an agent's included. CLEAR
@@ -91,12 +92,13 @@ function TakeButton() {
       title={title}
       className={
         // No overflow-hidden here: `.arm-glow`'s pulse lives outside the box.
-        'relative flex-1 min-w-0 h-9 whitespace-nowrap rounded-lg border text-[14px] font-bold tracking-[0.18em] transition-colors ' +
+        'relative flex-1 min-w-0 h-9 whitespace-nowrap rounded-lg border text-[14px] font-bold tracking-[0.18em] transition ' +
         (phase !== 'idle'
           ? 'border-live bg-live/20 text-white'
           : differs
           ? 'border-live bg-live/15 text-white arm-glow hover:bg-live/30'
-          : 'border-line2 bg-panel2 text-fg3 hover:text-fg hover:border-live/60')
+          : // Nothing to take: faded out so it doesn't ask for a press (still clickable, for a re-TAKE).
+            'border-line2 bg-panel2 text-fg3 opacity-30 hover:opacity-50')
       }
     >
       {phase !== 'idle' && (

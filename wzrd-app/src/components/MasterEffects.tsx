@@ -126,27 +126,25 @@ function MasterRow({
       strength={strength}
       drag={{ id: entry.id, onGrip: chainGrip(ids, entry.id, move) }}
       title={`${effectLabel(entry.effect)}: master effect ${index + 1} of ${count}, top runs first. Click for its dials, drag to reorder`}
+      modulated={modulated}
       tools={
-        <>
-          {modulated && <span className="w-1.5 h-1.5 rounded-full bg-design shrink-0" title="A dial here is modulated" />}
-          <EntryTools
-            strength={strength}
-            onStrength={(v) => setMasterEffectStrength(entry.id, v)}
-            midi={`mfx.${index + 1}.strength`}
-            title={STRENGTH_TITLE + '. Cue and wall, now'}
-            index={index}
-            count={count}
-            effect={entry.effect}
-            onMove={move}
-            onReplace={(name) => replaceMasterEffect(entry.id, name)}
-            onDuplicate={() => {
-              const id = duplicateMasterEffect(entry.id);
-              if (id) onSelect(id);
-            }}
-            onRemove={() => removeMasterEffect(entry.id)}
-            extra={extra}
-          />
-        </>
+        <EntryTools
+          strength={strength}
+          onStrength={(v) => setMasterEffectStrength(entry.id, v)}
+          midi={`mfx.${index + 1}.strength`}
+          title={STRENGTH_TITLE + '. Cue and wall, now'}
+          index={index}
+          count={count}
+          effect={entry.effect}
+          onMove={move}
+          onReplace={(name) => replaceMasterEffect(entry.id, name)}
+          onDuplicate={() => {
+            const id = duplicateMasterEffect(entry.id);
+            if (id) onSelect(id);
+          }}
+          onRemove={() => removeMasterEffect(entry.id)}
+          extra={extra}
+        />
       }
     />
   );

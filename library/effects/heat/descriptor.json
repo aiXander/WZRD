@@ -24,7 +24,7 @@
       "type": "float"
     },
     {
-      "default": 0,
+      "default": 0.07154756433823528,
       "integrate": {
         "clock": "bars",
         "wrap": 2
@@ -54,7 +54,7 @@
       "widget": "hidden"
     },
     {
-      "default": 0.2920625,
+      "default": 0.2920624911785126,
       "max": 2,
       "min": 0,
       "name": "gain",
