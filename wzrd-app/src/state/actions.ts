@@ -1201,11 +1201,13 @@ function editLayer(id: string, fn: (b: Layer) => void) {
   });
 }
 
-export type MembersMode = 'each' | 'merge' | 'random_each' | 'random_static';
+/** `canvas` is the whole frame, unmasked: only offered once every region is ticked. */
+export type MembersMode = 'each' | 'merge' | 'random_each' | 'random_static' | 'canvas';
 
 /** `select` lighting its members the `mode` way. `merge` and `pick` exclude each
- *  other (the engine errors on both). */
+ *  other (the engine errors on both); `canvas` stands alone. */
 export function withMembers(select: any, mode: MembersMode): any {
+  if (mode === 'canvas') return { canvas: true };
   const { merge: _merge, pick: _pick, ...s } = select ?? {};
   if (mode === 'merge') s.merge = true;
   else if (mode === 'random_each') s.pick = { mode, rate: { driver: 'clock.bars', n: 4 } };

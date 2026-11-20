@@ -1,7 +1,8 @@
 // "+ New layer" and a layer's "lights: …": one popover. A name, the
 // regions as a checklist (all ticked for a new layer), All / None, the show's groups
 // as one-click presets, and once more than one is ticked how it lights them (as one
-// surface, each separately, one at a time: everything a layer's target can say). Clicking regions on the stage while it is open ticks them too
+// surface, each separately, one at a time, and with every region ticked the whole frame
+// unmasked: everything a layer's target can say). Clicking regions on the stage while it is open ticks them too
 // (`state/targetPicker.ts`). Create makes the layer on the wall, dark (a plain clip
 // layer: nothing changes in front of the crowd until a clip is fired on its row);
 // Apply re-aims an existing one. The selector rule (all / one region / a group's
@@ -40,6 +41,7 @@ const MEMBERS: { id: MembersMode; label: string; title: string }[] = [
   { id: 'each', label: 'each separately', title: 'Each region gets the clip in its own box, position and seed' },
   { id: 'random_each', label: 'one, new every 4 bars', title: 'One random region at a time, a different one every 4 bars' },
   { id: 'random_static', label: 'one, fixed', title: 'One random region, fixed' },
+  { id: 'canvas', label: 'Full frame', title: 'The whole frame, no region mask: light lands between and around the regions too (calibration, full-wall washes)' },
 ];
 
 export function LayerTargetPopover() {
@@ -54,6 +56,9 @@ export function LayerTargetPopover() {
   const all = pack.regions.map((r) => r.id);
   const ticked = new Set(pick.regions);
   const many = pick.regions.length > 1;
+  const allTicked = all.every((id) => ticked.has(id));
+  // Full frame needs every region ticked; unticking one falls back to one surface.
+  const members: MembersMode = pick.members === 'canvas' && !allTicked ? 'merge' : pick.members;
   const isNew = pick.layer == null;
 
   const done = async () => {
@@ -62,10 +67,10 @@ export function LayerTargetPopover() {
     if (!regions.length || busy) return;
     setBusy(true);
     const name = pick.name.trim() || 'Layer';
-    const base = await selectorFor(regions, many && pick.members === 'merge', name);
+    const base = await selectorFor(regions, many && members === 'merge', name);
     setBusy(false);
     if (!base) return;
-    const select = many ? withMembers(base, pick.members) : base;
+    const select = many ? withMembers(base, members) : base;
     if (isNew) createLayer({ select, name });
     else setLayerSelect(pick.layer!, select);
     closeTargetPicker();
@@ -139,14 +144,14 @@ export function LayerTargetPopover() {
         </div>
         {many && (
           <div className="flex flex-wrap items-center gap-1" role="radiogroup" aria-label="How it lights them">
-            {MEMBERS.map((o) => (
+            {MEMBERS.filter((o) => o.id !== 'canvas' || allTicked).map((o) => (
               <button
                 key={o.id}
                 role="radio"
-                aria-checked={pick.members === o.id}
+                aria-checked={members === o.id}
                 title={o.title}
                 onClick={() => patchTargetPick({ members: o.id })}
-                className={'h-6 px-2 rounded border ' + (pick.members === o.id ? 'border-deck/70 bg-deck/15 text-fg' : 'border-line2 text-fg3 hover:text-fg')}
+                className={'h-6 px-2 rounded border ' + (members === o.id ? 'border-deck/70 bg-deck/15 text-fg' : 'border-line2 text-fg3 hover:text-fg')}
               >
                 {o.label}
               </button>

@@ -168,7 +168,7 @@ batches, learning from scores, naming regions in surface language). So a
 hands-on act the UI already does is not an agent tool (decided with Xander
 2026-10-26; that cut the agent surface roughly in half).
 
-- **App-only** — `tool(app_only=True)`: `smooth_clip` (the clip panel's Smooth), `alignment_clip` + `estimate_depth` (show setup's lock-in),
+- **App-only** — `tool(app_only=True)`: `smooth_clip` + `seamless_loop` (the clip panel's Smooth and Seamless), `alignment_clip` + `estimate_depth` (show setup's lock-in),
   `set_project`, `import_photos`,
   `rectify_surface`, `estimate_tilt`, `snap_to_light`, `extract_color_regions`, `load_pack_regions`, `edit_regions`, `preview_fill_holes`, `region_pieces`, `setup_state`, `tidy_setup`,
   `build_pack`, the wizard's steps (corners, sliders and region ids are tuned by eye). The
@@ -612,12 +612,22 @@ released inside uvicorn's graceful shutdown (`__main__.HubServer`):
 uvicorn ≥ 0.29 re-raises the SIGTERM it caught once done, so nothing after
 `run()` (nor `atexit`) runs on a signal. Shutdown also ends open
 `/api/jobs` long-polls at once (`hub.STOPPING`), so a restart takes ~1 s.
-**Trap: a Python edit doesn't reach a running hub.** Restarting the app restarts
-it only when nothing is using it (`/api/hello`'s `usage`: no running job, no call
-in flight, no open `GET /mcp` stream, no agent call in the last 60 s — the
-app's `hub.rs::in_use`); otherwise the app re-attaches to the old process, with no
-error, and you restart it by hand (lamp → "Restart hub"). A Claude Code session
-survives a hub restart: its next call re-initialises transparently. It exits after
+**A Python edit reaches a running hub by itself.** "In use" is one test on
+`/api/hello`'s `usage` (no running job, no call in flight, no open `GET /mcp`
+stream, no agent call in the last 60 s), kept twice: `hub.py::in_use` and the
+app's `hub.rs::in_use`. The app's start restarts an unused hub. The hub's
+watcher thread (`start_idle_watch`, every ≤ 30 s) also restarts it once its code
+(`.py` + `tools_config.json` under `wzrd_mcp/` and `wzrd/`, `hub.code_stamp`) is
+newer than at its start, untouched for `CODE_SETTLE_S` (60 s, so an agent's
+multi-file edit lands whole), and the hub is unused: `server.should_exit`, then
+`os.execv` of the same command (`hub.RESTARTING` keeps `hub.lock`: same pid, so
+the app's monitor waits for it instead of spawning a second hub; works headless
+and with `--idle-exit 0` too). Other JSON beside the code is not watched: the hub
+writes its TextureFlow spec cache there itself, which would loop. **The app's
+`/api/jobs?wait=` long-poll is always open:** it stamps activity (the idle exit
+waits) but is not a call in flight; counted as one until 2026-11-20, it made every
+hub "in use" whenever the app ran, so neither restart ever fired. A Claude Code
+session survives a hub restart: its next call re-initialises transparently. It exits after
 `--idle-exit` s (default 3600) with no request, no in-flight call and no
 running job; the long-lived `GET /mcp` stream a connected client holds open
 doesn't count (`hub.Activity`). The app spawns it detached
@@ -866,6 +876,15 @@ queue on `CLIP_SLOTS` and run niced, since a batch may land during a show. **Smo
 encoder (the default codec; HAP Q stays HAP Q; a clip with alpha is refused), to `<stem>_smooth<N>x.mov`: n × N frames, same duration, same render id, different stem, so a delete never
 takes the original along. Everything is raw RGBA with no colour management on purpose: Core Image darkened tagged
 clips. The last in-betweens lead back to the first frame so a loop stays seamless; a cut holds instead of morphing.
+**Seamless loop** (`seamless_loop`, app-only, `/api/clips/seamless {path}`; both endpoints share `hub.py::_derived_clip`:
+`ready` when the file exists, else the running or a new job) bakes a clip that loops without a jump for a clip made
+without one in mind: `wzrd/clips.py::seamless_loop` cross-fades the last second over the first (capped at a third of the
+clip) and writes `<stem>_seamless.mov`, a second shorter, same codec, same render id, audio dropped. One ffmpeg pass in,
+one out, two fades of frames in memory: the result starts a fade in and ends on the blend. The blend is in linear light
+(adds like two projectors, no mid-fade dip), eased, and lands exactly on the original frames at both ends; a linear
+weight that stopped short left 4 % of the bright end on the dark one, a visible 3.8× seam. Measured with
+`check_frames`' `loop_seam`: a 71× jump → 0.8×. Queues on `CLIP_SLOTS` like a conversion. A HAP / DXV is read from its
+`.mp4` master when one sits beside it (`clips.py::clip_master`, shared with Smooth).
 **Depth map** (`estimate_depth`, app-only render job, `tools.py`; `/api/surface/depth {image, project}` starts it, or replies `unavailable`): show setup's "Lock in this crop" runs MoGe-3 Large (`wzrd/depth.py`) on the run's ambient photo, else its lit crop, writes `<surfaces>/<run>_depth.png` (16-bit, inverse depth, near = bright, 0 = sky/void), pins the show's `depth` asset and copies it into every pack whose `surface_lit.png` has the crop's pixels (`wzrd.pack.packs_from_crop` + `attach_depth`); `build_pack` takes the crop's `<run>_depth.png` by name when it already exists (`_crop_depth`). The endpoint trashes other `*_depth.png` beside it, as the alignment clip does. **The model runs in a throwaway uv environment** (`wzrd/depth_worker.py`, `uv run --no-project --with mlx-vlm` on Apple Silicon, `--with moge@git` on Linux/NVIDIA): mlx-vlm needs OpenCV ≥ 4.12 against this repo's < 4.11 pin, torch is gigabytes, and a ~4 GB model must not live on in the long-running hub. First run per machine downloads packages + ~1.5 GB of weights (minutes); then ~15–25 s on an M2, under a minute on the 3090. MoGe-3's PyTorch code needs Triton (no macOS wheels), hence the MLX port (`mlx-community/moge-3-vitl-mlx-fp32`) there. Chosen over Depth Pro (research-only licence, noisy sky) and Depth Anything 3 (no sky mask; CUDA-only install) on three facades; the comparison viewer and scripts are in `test_results/depth_test/`.
 
 **Alignment clip** (`alignment_clip`, app-only render job; `/api/surface/alignment`: GET = the map catalogue for the wizard, POST `{image, out, maps?}` = start; `/api/surface/alignment/previews {lit, dark?}` = every map simulated on the wall via `align_aids.simulate_previews` → the wall model, ~1.3 s, cached under the library's `.wzrd/align_previews/<sha1 of the crops' paths + mtimes>/`, newest 12 kept): show setup's "Lock in this crop" turns the lit crop into a loop of the chosen `wzrd/align_aids.py` maps (9 to pick from, default `DEFAULT_MAPS` = edges by direction, all edges on grey, structural lines, colour flatten; each 3 s hold + 1 s fade, played in the catalogue's order), at the crop's own size and 12 fps, encoded straight to DXV at `<surfaces>/<run>_alignment.mov` (the mp4 is scratch). ~11 MB per map at 1376×768 (line maps compress well, photo-like ones less). The endpoint trashes (soft delete) the other `*_alignment.mov` beside it, since only the locked crop lines up. Why these maps: they were picked by simulating 16 candidates through the wall model at 0 / 3 / 6 / 24 px off (the module's docstring has the one-line role of each). The app files the slot (operator-ui.md, Clip decks).
@@ -967,7 +986,7 @@ returning issue shows up as a regression.
 | `project.py`, `project_tools.py` | the local project folder (a render-core scene dir), `LAYOUT`, `project.json` + canvas, which project a call uses; tools `set_project`, `import_photos` (app-only), `show_info` (the agent's read of a show: canvas, regions, assets, a region's inputs) |
 | `assets.py`, `prompts.py` | named project assets (`assets.json`, `asset:` / `map:` expansion, resolution); prompt templates (WZRD + show scope) |
 | `_text_result.py`, `_log.py`, `_keepalive.py` | result encoding; logging/errors/timing + call scope, injected params, job rows, record hook; 15 s progress pings during remote calls (all paid tools, TextureFlow included) |
-| `hub.py` | the hub: `hub.lock`, idle exit, trash flusher, `/api/*` routes |
+| `hub.py` | the hub: `hub.lock`, idle exit, restart onto new code, trash flusher, `/api/*` routes |
 | `library.py` | media root + roots + selection, `library.db` schema/migrations, indexing, labels, move/rename, soft delete + trash, generator output routing (`dest`) |
 | `compat.py` | read old packs and scenes under the new words (see above) |
 | `identity.py` | fingerprint, the embedded `wzrd` tag (read/write), probe, thumbnails, ULIDs |

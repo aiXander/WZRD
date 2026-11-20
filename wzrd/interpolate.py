@@ -23,15 +23,13 @@ import threading
 from pathlib import Path
 from typing import Dict, Optional, Tuple, Union
 
-from .clips import clip_codec_for, encoder_args, has_alpha, probe_video
+from .clips import clip_codec_for, clip_master, clip_stream, encoder_args, frame_rate, has_alpha
 
 PathLike = Union[str, Path]
 
 FACTORS = (2, 4, 8)
 MIN_MACOS = (15, 4)
 _SOURCE = Path(__file__).parent / "native" / "vt_interpolate.swift"
-#: Clip codecs whose `.mp4` master, if one sits beside them, feeds the interpolator instead.
-_BC_CODECS = ("hap", "dxv")
 
 
 def available() -> Tuple[bool, Optional[str]]:
@@ -67,29 +65,6 @@ def _helper() -> Path:
     return binary
 
 
-def _stream(path: PathLike) -> Dict:
-    return probe_video(path, "codec_name,codec_tag_string,width,height,avg_frame_rate,nb_read_packets",
-                       count_packets=True)
-
-
-def _rate(stream: Dict) -> Tuple[int, int]:
-    num, _, den = str(stream.get("avg_frame_rate") or "0/0").partition("/")
-    return int(num), int(den or 1)
-
-
-def _master(clip: Path, stream: Dict) -> Path:
-    """The clip's `.mp4` beside it when it is the same frames: one generation less
-    of BC compression going into the interpolator. Else the clip itself. Sizes
-    compare rounded up to 4 on both sides: a HAP's is, a DXV reports its true size."""
-    mp4 = clip.with_suffix(".mp4")
-    if mp4.exists():
-        m = _stream(mp4)
-        same_size = all((int(m.get(k) or 0) + 3) // 4 == (int(stream[k]) + 3) // 4 for k in ("width", "height"))
-        if same_size and m.get("nb_read_packets") == stream.get("nb_read_packets") and _rate(m) == _rate(stream):
-            return mp4
-    return clip
-
-
 def smooth_clip(
     src: PathLike, dst: PathLike, factor: int = 4, stop: Optional[threading.Event] = None
 ) -> Dict:
@@ -111,7 +86,7 @@ def smooth_clip(
     if factor not in FACTORS:
         raise ValueError(f"factor must be one of {FACTORS}, got {factor}")
     src, dst = Path(src), Path(dst)
-    stream = _stream(src)
+    stream = clip_stream(src)
     if not stream:
         raise ValueError(f"no video stream in {src}")
     if has_alpha(src):
@@ -120,10 +95,10 @@ def smooth_clip(
     encoder = encoder_args(codec)
     width = (int(stream["width"]) + 3) // 4 * 4
     height = (int(stream["height"]) + 3) // 4 * 4
-    num, den = _rate(stream)
+    num, den = frame_rate(stream)
     if not num or not den:
         raise ValueError(f"can't read the frame rate of {src}")
-    source = _master(src, stream) if stream.get("codec_name") in _BC_CODECS else src
+    source = clip_master(src, stream)
 
     helper = _helper()
     tmp = dst.with_name(f".{dst.stem}.tmp{dst.suffix}")
@@ -178,7 +153,7 @@ def smooth_clip(
                 p.stderr.close()
         tmp.unlink(missing_ok=True)
 
-    out = _stream(dst)
+    out = clip_stream(dst)
     return {
         "path": str(dst), "codec": codec, "size": [width, height], "fps": round(num * factor / den, 3),
         "frames": int(out.get("nb_read_packets") or 0), "mb": round(dst.stat().st_size / 1e6, 1),

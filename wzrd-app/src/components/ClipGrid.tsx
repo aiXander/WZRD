@@ -775,7 +775,7 @@ const SlotTile = memo(function SlotTile({
   const { dropProps, hovering, zone } = useTileDrop(row, at, slot.path, tile);
   /** When a ctrl-click last toggled the selection: macOS sends it as a context menu. */
   const ctrlToggled = useRef(0);
-  const smoothing = useDecks((s) => s.smoothing[slot.path]);
+  const baking = useDecks((s) => s.baking[slot.path]);
   // One selected tile is the cursor itself: the outline says it; a multi-selection tints.
   const selected = useDecks((s) => s.selected.length > 1 && s.selected.includes(slot.path));
   const cursor = useDecks((s) => s.cursor?.path === slot.path);
@@ -887,8 +887,8 @@ const SlotTile = memo(function SlotTile({
         <span className="absolute z-[3] inset-0 flex items-center justify-center bg-black/50 text-[10px] font-semibold text-deck pointer-events-none">⇄ swap</span>
       )}
       {selected && <span className="absolute inset-0 rounded-[4px] ring-[3px] ring-inset ring-white bg-white/20 pointer-events-none" />}
-      {smoothing != null && (
-        <span className="absolute bottom-[3px] right-[3px] num text-[8px] font-bold px-1 rounded-sm bg-black/70 text-fg2 animate-pulse">smoothing {smoothing}×</span>
+      {baking != null && (
+        <span className="absolute bottom-[3px] right-[3px] num text-[8px] font-bold px-1 rounded-sm bg-black/70 text-fg2 animate-pulse">{baking}…</span>
       )}
       <LegMarks cued={cued} onLive={onLive} lead={<AutoToggle slot={slot} />}>
         {speed != null && speed !== 1 && (

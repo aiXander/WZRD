@@ -58,6 +58,7 @@ Nothing deploys from this repo.
 - **Cargo rebuilds the whole shared `target/`** → that's Homebrew cargo. Use rustup's (`export PATH=$HOME/.cargo/bin:$PATH`; `rust-toolchain.toml` pins 1.99.1 for both crates).
 - **The `wzrd` MCP tools are missing in Claude Code** → the hub wasn't up at session start (`.mcp.json` points at `127.0.0.1:8787/mcp`). Start the app or `uv run python -m wzrd_mcp`, then `/mcp` → reconnect.
 - **A layer stays dark and its tile fires never reach the engine (only a restart fixes it)** → open bug, unsolved; capture state *before* restarting. What's known and how to capture: `docs/TODO/backlog.md` "a layer goes dark".
+- **A new hub route 404s, or a hub change doesn't show** → the hub restarts itself onto new code once its code has been untouched for 60 s and nothing uses it (`mcp-server.md` "The hub"), so give it ~1.5 min. If it still runs old code, `curl -s 127.0.0.1:8787/api/hello` → `usage` says what keeps it busy (your own curl isn't counted); another agent's synchronous tool call shows only there, not in `/api/jobs`. Kill it only when `usage` is all zero; the app respawns it.
 - **A stdio MCP client chokes** → something printed to stdout, which carries JSON-RPC. Log through `_log._emit` (stderr).
 - **`make_playable` or the perf gate can't encode HAP** → a `brew upgrade` re-linked plain ffmpeg over `ffmpeg-full`: `brew unlink ffmpeg && brew link --overwrite --force ffmpeg-full`.
 - **A clip looks right on screen but wrong on the wall** → run it through `simulate_projection` / `wall-model.md` before touching the clip.

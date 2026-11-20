@@ -91,9 +91,14 @@ password is the cookie `ledctl_auth`. A change is made in both repos or not at a
 - **Only the configured device's ports are heard and lit** (`config.device`, a
   port-name substring). Without that, another app's virtual bus would fire clips, and
   LED notes would play in a DAW.
-- **Pickup**: a fader moves its target only once it reaches the target's value
-  (`midi.ts::ride`). Anything that makes a hardware fader "do nothing" after a mode
-  switch is this, working. It relies on `Target.get` returning what `set` just wrote.
+- **Pickup**: a fader moves its target only once it crosses the target's value or
+  lands exactly on it (`midi.ts::ride`); there is no "close enough" window (Xander,
+  2026-11-20: a fader changes nothing in the engine before it passes the value).
+  Anything that makes a hardware fader "do nothing" after a mode switch is this,
+  working. The fader's last position (`faderAt`) outlives a mode switch, so the first
+  move in a new mode can already cross. A fader not moved since the app started has
+  no known position: its first message only records where it is. It relies on
+  `Target.get` returning what `set` just wrote.
 - **A button's release goes to the target its press went to** (`held`), so a held
   FLASH survives a mode switch or Shift coming up first.
 - **In setup mode nothing on screen operates**: a window capture listener takes every

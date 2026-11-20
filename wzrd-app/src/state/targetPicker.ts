@@ -15,7 +15,7 @@ export type TargetPick = {
   name: string;
   regions: string[];
   /** How it lights several regions: one surface (a clip spans them), each separately,
-   *  or one of them at a time (`actions.ts::withMembers`). */
+   *  one of them at a time, or (all ticked) the whole frame unmasked (`actions.ts::withMembers`). */
   members: MembersMode;
 };
 
@@ -46,7 +46,7 @@ export function openLayerTarget(anchor: HTMLElement, layer: Layer) {
   const pack = useStore.getState().pack;
   const sel = layer.select ?? {};
   const regions = sel.canvas ? (pack?.regions ?? []).map((r) => r.id) : regionsOf(layer, pack).map((r) => r.id);
-  const members: MembersMode = sel.merge || sel.region != null || sel.canvas ? 'merge' : sel.pick?.mode ?? 'each';
+  const members: MembersMode = sel.canvas ? 'canvas' : sel.merge || sel.region != null ? 'merge' : sel.pick?.mode ?? 'each';
   // `name` only names a group the ticked set may need (`actions.ts::selectorFor`).
   useTargetPicker.setState({ pick: { layer: layer.id, anchor, name: layerName(layer.id), regions, members } });
 }

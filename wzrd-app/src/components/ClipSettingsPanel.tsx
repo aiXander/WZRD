@@ -14,7 +14,9 @@ import {
   DROP_DEFAULTS,
   UNASSIGNED,
   activeDeck,
+  isSeamless,
   removeSlot,
+  setSeamless,
   setSlotThumb,
   smoothAvailable,
   smoothClip,
@@ -190,7 +192,7 @@ export function ClipSettingsPanel({
   /** Opens the Delete-from-disk dialog (the tile owns it, since this panel closes first). */
   onDeleteFromDisk: () => void;
 }) {
-  const smoothing = useDecks((d) => d.smoothing[slot.path]);
+  const baking = useDecks((d) => d.baking[slot.path]);
   const [canSmooth, setCanSmooth] = useState(false);
   useEffect(() => {
     void smoothAvailable().then(setCanSmooth);
@@ -205,7 +207,8 @@ export function ClipSettingsPanel({
   const [tIn, tOut] = [s.in ?? 0, s.out ?? 1];
   const duration = info?.duration_s ?? null;
   const span = duration ? duration * (tOut - tIn) : null;
-  const bounce = s.loop === 'bounce';
+  const seamless = isSeamless(slot.path);
+  const bounce = !seamless && s.loop === 'bounce';
   // A bounce plays the window twice per cycle.
   const cycle = span != null && speed > 0 ? (span * (bounce ? 2 : 1)) / speed : null;
   // Speeds whose frames land evenly on the output's refreshes (`state/cadence.ts`).
@@ -349,13 +352,25 @@ export function ClipSettingsPanel({
               />
             </Row>
             <Row label="Loop">
-              <Seg
+              <Seg<'loop' | 'bounce' | 'seamless'>
                 size="xs"
-                value={s.loop ?? 'loop'}
-                onChange={(loop) => set({ loop })}
+                value={seamless ? 'seamless' : (s.loop ?? 'loop')}
+                onChange={(loop) => {
+                  if (loop === 'seamless') void setSeamless(slot, true);
+                  else if (seamless) void setSeamless(slot, false, loop);
+                  else set({ loop });
+                }}
                 options={[
-                  { id: 'loop', label: 'Loop', title: 'Jump back to the start at the end' },
-                  { id: 'bounce', label: 'Bounce', title: 'Play back and forth, with no seam' },
+                  { id: 'loop', label: 'Loop', title: 'Jump back to the start at the end', disabled: !!baking },
+                  { id: 'bounce', label: 'Bounce', title: 'Play back and forth, with no seam', disabled: !!baking },
+                  {
+                    id: 'seamless',
+                    label: baking === 'seamless' ? 'Seamless…' : 'Seamless',
+                    title:
+                      'For a clip that doesn’t loop: bakes a copy beside it whose last second cross-fades into its first, so the loop has no jump. ' +
+                      'The copy is a second shorter and plays whole, untrimmed. Loop or Bounce goes back to the clip as it was made; both files stay.',
+                    disabled: !!baking,
+                  },
                 ]}
               />
             </Row>
@@ -391,23 +406,23 @@ export function ClipSettingsPanel({
             </Row>
             {canSmooth && (
               <Row label="Smooth" title="For a clip played slowed down: bakes in-between frames into a new clip, so slow motion stays fluid">
-                <Chip on={smoothed == null} disabled={!!smoothing} title="The clip as it was made" onClick={() => void unsmoothClip(slot)}>
+                <Chip on={smoothed == null} disabled={!!baking} title="Without in-between frames" onClick={() => void unsmoothClip(slot)}>
                   Off
                 </Chip>
                 {SMOOTH_FACTORS.map((n) => (
                   <Chip
                     key={n}
                     on={smoothed === n}
-                    disabled={!!smoothing}
+                    disabled={!!baking}
                     title={smoothTitle(n)}
                     onClick={() => void smoothClip(slot, n)}
                     // The factor being baked right now pulses.
-                    className={smoothing === n ? 'border-deck text-fg animate-pulse' : undefined}
+                    className={baking === `smooth ${n}×` ? 'border-deck text-fg animate-pulse' : undefined}
                   >
                     {n}×
                   </Chip>
                 ))}
-                {smoothing != null && <span className="text-[10px] text-fg3">working…</span>}
+                {baking != null && <span className="text-[10px] text-fg3">working…</span>}
               </Row>
             )}
           </Section>

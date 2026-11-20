@@ -11,6 +11,11 @@ make it a *hub*:
   `idle_s` (default 1 h) → SIGTERM to itself (uvicorn shuts down cleanly).
   The long-lived `GET /mcp` stream a connected Claude session holds open
   does not count as activity.
+- **Restart onto new code** — once its own code (`wzrd_mcp/`, `wzrd/`) has
+  changed and stayed quiet for `CODE_SETTLE_S`, and nothing uses the hub
+  (`in_use`, the same test the app runs at its start), the hub stops and
+  re-executes itself in place (`__main__`): same pid, so `hub.lock` stays
+  valid and the app waits on it instead of spawning a second hub.
 - **`/api/*`** — JSON routes over `library.py` / `jobs.py` / `assets.py` /
   `prompts.py`, and the tool modules the app drives (render queue, clips,
   show setup). Errors are `{error}` with 400 (bad request) or
@@ -51,6 +56,14 @@ APP_NAME = "wzrd-hub"
 API_VERSION = 1
 IDLE_EXIT_S = 3600.0
 STOPPING = False  # set at the start of shutdown (`__main__.HubServer`)
+RESTARTING = False  # set when the hub stops to re-execute onto new code: it keeps hub.lock
+#: A code edit must sit this long untouched before the hub restarts onto it: an agent
+#: may be mid-way through several files, and a half-written one would crash the new hub.
+CODE_SETTLE_S = 60.0
+#: An agent call this recent means an agent is working with the hub (the app's `AGENT_RECENT`).
+AGENT_RECENT_S = 60.0
+#: The hub's code. Only `.py` and `tools_config.json`: the hub writes other JSON beside them itself.
+CODE_ROOTS = (Path(__file__).parent, Path(__file__).parent.parent / "wzrd")
 _started = time.time()
 
 
@@ -69,6 +82,36 @@ def usage(own_requests: int = 0) -> dict:
             "jobs": jobs.running_here(),
             "mcp_streams": Activity.mcp_streams,
             "mcp_idle_s": None if Activity.last_mcp is None else round(time.time() - Activity.last_mcp, 1)}
+
+
+def in_use(u: dict) -> Optional[str]:
+    """Why a hub with this `usage` counts as in use, or None. Mirrors the app's
+    `hub.rs::in_use`, so the hub restarts itself exactly when the app would."""
+    if u["jobs"]:
+        return f"{u['jobs']} job(s) running"
+    if u["inflight"]:
+        return f"{u['inflight']} call(s) in flight"
+    if u["mcp_streams"]:
+        return f"{u['mcp_streams']} MCP client(s) connected"
+    if u["mcp_idle_s"] is not None and u["mcp_idle_s"] < AGENT_RECENT_S:
+        return f"an agent called {u['mcp_idle_s']:.0f} s ago"
+    return None
+
+
+def code_stamp(roots: tuple = CODE_ROOTS) -> float:
+    """The newest modification time among the hub's code files."""
+    return max((p.stat().st_mtime for root in roots for p in root.rglob("*")
+                if (p.suffix == ".py" or p.name == "tools_config.json") and "__pycache__" not in p.parts),
+               default=0.0)
+
+
+def stale_code(started_stamp: float, now: float, roots: tuple = CODE_ROOTS) -> Optional[str]:
+    """Why the hub should restart onto new code now (changed since *started_stamp*,
+    quiet for `CODE_SETTLE_S`, nothing using the hub), or None."""
+    stamp = code_stamp(roots)
+    if stamp <= started_stamp or now - stamp < CODE_SETTLE_S or in_use(usage()):
+        return None
+    return f"its code changed {now - stamp:.0f} s ago"
 
 
 # ---------------------------------------------------------------------------
@@ -132,23 +175,27 @@ class Activity:
             await self.app(scope, receive, send)
             return
         # The streaming GET a connected MCP client holds open isn't activity.
-        is_mcp = scope.get("path", "").startswith("/mcp")
-        counted = not (scope.get("method") == "GET" and is_mcp)
+        path, get = scope.get("path", ""), scope.get("method") == "GET"
+        is_mcp = path.startswith("/mcp")
+        stream = get and is_mcp
+        # The app keeps an `/api/jobs?wait=` long-poll open at all times: activity (the
+        # idle exit waits), but not a call in flight, or the hub would never count as unused.
+        long_poll = get and path == "/api/jobs" and b"wait=" in scope.get("query_string", b"")
         if is_mcp:
             Activity.last_mcp = time.time()
-        if counted:
-            Activity.last = time.time()
-            Activity.inflight += 1
-        else:
+        if stream:
             Activity.mcp_streams += 1
+        else:
+            Activity.last = time.time()
+            Activity.inflight += not long_poll
         try:
             await self.app(scope, receive, send)
         finally:
-            if counted:
-                Activity.inflight -= 1
-                Activity.last = time.time()
-            else:
+            if stream:
                 Activity.mcp_streams -= 1
+            else:
+                Activity.inflight -= not long_poll
+                Activity.last = time.time()
             if is_mcp:
                 Activity.last_mcp = time.time()
 
@@ -194,18 +241,23 @@ def asgi_app(port: int):
     return LocalOnly(Activity(TimingMiddleware(mcp.http_app(transport="streamable-http"))), port)
 
 
-def start_idle_watch(idle_s: float) -> None:
-    if idle_s <= 0:
-        return
+def start_idle_watch(idle_s: float, restart: Callable[[str], None]) -> None:
+    """Every ≤ 30 s: exit after *idle_s* without use (0 = never), and call *restart*
+    (why) once the hub's code is stale (`stale_code`)."""
+    started_stamp = code_stamp()
 
     def watch() -> None:
         while True:
-            time.sleep(min(30.0, max(1.0, idle_s / 4)))
-            idle = time.time() - Activity.last
-            if Activity.inflight == 0 and jobs.running_here() == 0 and idle >= idle_s:
+            time.sleep(min(30.0, max(1.0, idle_s / 4)) if idle_s > 0 else 30.0)
+            now = time.time()
+            idle = now - Activity.last
+            if idle_s > 0 and Activity.inflight == 0 and jobs.running_here() == 0 and idle >= idle_s:
                 _emit(f"[hub] idle for {idle:.0f}s with no running job — shutting down")
                 release_lock()
                 os.kill(os.getpid(), signal.SIGTERM)
+                return
+            if why := stale_code(started_stamp, now):
+                restart(why)
                 return
 
     threading.Thread(target=watch, name="wzrd-hub-idle", daemon=True).start()
@@ -540,12 +592,30 @@ async def _clips_smooth(request, body):
     src = Path(body["path"]).resolve()
     factor = int(body["factor"])
     clip = await _thread(smooth_path, src, factor)
+    return await _derived_clip("smooth_clip", clip, {"video": str(src), "factor": factor})
+
+
+@api("/api/clips/seamless", ("POST",))
+async def _clips_seamless(request, body):
+    """POST {path}: a copy of the clip whose end cross-fades into its start, so it
+    loops without a jump; `ready` if the file exists, else its job. The deck swaps
+    its slot over when the file lands."""
+    from .media_tools import seamless_path
+
+    src = Path(body["path"]).resolve()
+    clip = await _thread(seamless_path, src)
+    return await _derived_clip("seamless_loop", clip, {"video": str(src)})
+
+
+async def _derived_clip(tool: str, clip: Path, args: dict) -> dict:
+    """A clip baked from another by *tool* at *clip*: `ready` when the file is there,
+    else the job writing it (a second click joins the running one)."""
     if clip.exists():
         return {"clip": str(clip), "action": "ready", "job": None}
-    running = await _thread(_running_job, "smooth_clip", str(clip))
+    running = await _thread(_running_job, tool, str(clip))
     if running:
         return {"clip": str(clip), "action": "running", "job": running}
-    started = await _start_job("smooth_clip", {"video": str(src), "factor": factor, "out": str(clip)})
+    started = await _start_job(tool, {**args, "out": str(clip)})
     return {"clip": str(clip), "action": "running", "job": started.get("job")}
 
 

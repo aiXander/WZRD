@@ -35,6 +35,7 @@
   "import_photos": {"enabled": true, "timeout": 120},
   "make_playable": {"enabled": true, "timeout": 300},
   "smooth_clip": {"enabled": true, "timeout": 3600},
+  "seamless_loop": {"enabled": true, "timeout": 900},
   "alignment_clip": {"enabled": true, "timeout": 600},
   "extract_frames": {"enabled": true, "timeout": 120},
   "list_recipes": {"enabled": true, "timeout": 30},

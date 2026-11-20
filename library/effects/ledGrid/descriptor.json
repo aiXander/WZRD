@@ -22,7 +22,7 @@
       }
     },
     {
-      "default": 0.00800000037997961,
+      "default": 0.008710162515310281,
       "max": 0.15,
       "min": 0.008,
       "name": "cell_size",
@@ -34,7 +34,7 @@
       }
     },
     {
-      "default": 0.5777864599062014,
+      "default": 0.5667875016138424,
       "max": 1,
       "min": 0.2,
       "name": "dot_size",
@@ -54,21 +54,21 @@
       "max": 1,
       "min": 0,
       "name": "softness",
-      "widget": "hidden",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 0.114404296875,
       "max": 1,
       "min": 0,
       "name": "bloom",
-      "widget": "hidden",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
-      "default": 0.1729142230906291,
+      "default": 0.12747812340036033,
       "max": 0.95,
       "min": 0,
       "name": "threshold",
@@ -79,7 +79,7 @@
       }
     },
     {
-      "default": 1.8117838541666669,
+      "default": 1.5888125,
       "integrate": {
         "clock": "seconds",
         "wrap": 1608.4954
@@ -95,9 +95,9 @@
       "max": 15,
       "min": 0,
       "name": "variant",
-      "widget": "hidden",
       "step": 1,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 0,
@@ -171,7 +171,6 @@
       "max": 1,
       "min": 0,
       "name": "frame",
-      "widget": "hidden",
       "step": 1,
       "type": "float",
       "ui": {
@@ -180,22 +179,23 @@
           "Canvas"
         ],
         "section": "Frame"
-      }
+      },
+      "widget": "hidden"
     },
     {
       "default": 1,
       "max": 1,
       "min": 0,
       "name": "depth_size",
-      "widget": "hidden",
       "step": 0.01,
       "type": "float",
       "ui": {
         "section": "Depth"
-      }
+      },
+      "widget": "hidden"
     },
     {
-      "default": 1,
+      "default": 0,
       "max": 1,
       "min": 0,
       "name": "react",

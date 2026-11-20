@@ -19,7 +19,7 @@
 //
 // - **Shift** is a modifier with a tap: held, it selects the `shift` bindings;
 //   pressed and released alone, it runs its own binding (the preset: next mode).
-// - **Pickup.** A fader moves its target only once it reaches the target's value,
+// - **Pickup.** A fader moves its target only once it crosses the target's value,
 //   so a mode switch (or a value changed on screen) never makes anything jump.
 // - **Setup mode** (`mapping`): messages bind the picked control instead of acting.
 
@@ -121,8 +121,8 @@ const get = useMidi.getState;
 const set = useMidi.setState;
 
 const DEFAULT_MODES: Mode[] = [
-  { id: 'layers', name: 'Layers', color: 'green' },
   { id: 'masters', name: 'Masters', color: 'orange' },
+  { id: 'layers', name: 'Layers', color: 'green' },
 ];
 
 // ---------- reading the mapping ----------
@@ -321,24 +321,31 @@ function parse(bytes: number[]): Touch | null {
   }
 }
 
-/** Pickup, per fader and target: where the fader was, and the value it last wrote. */
-const pickups = new Map<string, { prev: number | null; wrote: number | null }>();
-const NEAR = 0.05;
+/** Pickup. A fader writes only once it has crossed (or landed exactly on) its
+ *  target's value, and from then on while the target still holds what it wrote.
+ *  `faderAt` is where each hardware fader last was: it outlives a mode switch, so
+ *  the first move in a new mode already knows which side of the value it came from.
+ *  `pickups` is the value each fader last wrote to a target. */
+const faderAt = new Map<string, number>();
+const pickups = new Map<string, number>();
 
-function ride(key: string, t: Extract<Target, { kind: 'fader' }>, pos: number) {
-  const now = t.get();
-  if (now == null) return;
-  const p = pickups.get(key) ?? { prev: null, wrote: null };
-  pickups.set(key, p);
-  const holds = p.wrote != null && Math.abs(now - p.wrote) < 0.02;
-  const reached = Math.abs(pos - now) < NEAR || (p.prev != null && (p.prev - now) * (pos - now) <= 0);
-  if (holds || reached) {
+function ride(hw: string, id: string, t: Extract<Target, { kind: 'fader' }>, pos: number) {
+  const prev = faderAt.get(hw);
+  faderAt.set(hw, pos);
+  const value = t.get();
+  if (value == null) return;
+  // A value past the fader's travel is picked up at the end stop.
+  const now = Math.min(1, Math.max(0, value));
+  const key = `${hw}>${id}`;
+  const wrote = pickups.get(key);
+  const holds = wrote != null && Math.abs(now - wrote) < 0.02;
+  const crossed = pos === now || (prev != null && (prev - now) * (pos - now) <= 0);
+  if (holds || crossed) {
     t.set(pos);
-    p.wrote = t.get() ?? pos;
+    pickups.set(key, t.get() ?? pos);
   } else {
-    p.wrote = null;
+    pickups.delete(key);
   }
-  p.prev = pos;
 }
 
 /** Buttons held down → the target their press went to, so a release reaches it even
@@ -357,7 +364,7 @@ function run(t: Touch, shift: boolean) {
   const b = bindingFor(t.hw, shift) ?? (t.kind === 'fader' && shift ? bindingFor(t.hw, false) : undefined);
   const target = b && resolveTarget(b.target);
   if (!b || !target || target.kind !== t.kind) return;
-  if (target.kind === 'fader') return ride(`${t.hw}>${b.target}`, target, t.pos);
+  if (target.kind === 'fader') return ride(t.hw, b.target, target, t.pos);
   held.set(t.hw, target);
   target.press(true);
 }

@@ -719,6 +719,47 @@ async def smooth_clip(video: str, factor: int = 4, out: Optional[str] = None, ct
             "_provenance": {"variant_of": {str(mov): path}}}
 
 
+def seamless_path(src: Path) -> Path:
+    """Where *src*'s seamless loop goes: beside it when writable, else the library."""
+    name = f"{src.stem}_seamless"
+    if _beside_ok(src):
+        return src.with_name(f"{name}.mov")
+    return Path(library.output_path("seamless_loop", ".mov", name=name))
+
+
+@tool(title="Seamless loop", tags={"content", "engine"}, idempotent=True, render=True, app_only=True)
+async def seamless_loop(video: str, fade_s: float = 1.0, out: Optional[str] = None,
+                        ctx: Optional[Context] = None) -> dict:
+    """Bake a clip that loops without a jump: its last `fade_s` seconds cross-faded over its first, same render id.
+
+    Args:
+        video: Path of the clip.
+        fade_s: Length of the cross-fade in seconds (capped at a third of the clip); the clip gets that much shorter.
+        out: Exact output path, instead of beside the clip.
+    """
+    global _clip_slots
+    import threading
+
+    from wzrd.clips import seamless_loop as run
+
+    path = await resolve_input_async(video, suffix=".mov")
+    mov = Path(out) if out else seamless_path(Path(path).resolve())
+    if job := jobs.current_job.get():
+        jobs.update(job, dest=str(mov.parent))
+    jobs.submitted()
+    _clip_slots = _clip_slots or asyncio.Semaphore(CLIP_SLOTS)
+    stop = threading.Event()
+    async with _clip_slots:
+        try:
+            result = await asyncio.to_thread(run, path, mov, fade_s, stop)
+        except asyncio.CancelledError:
+            stop.set()  # the thread can't be cancelled; this ends its loop, and nothing lands
+            raise
+    return {"video": path, "clip": str(mov), "fps": result["fps"], "frames": result["frames"],
+            "fade_frames": result["fade_frames"], "mb": result["mb"],
+            "_provenance": {"variant_of": {str(mov): path}}}
+
+
 def make_alignment_clip(image: str, out: str, maps: Optional[list[str]] = None) -> dict:
     """The projector-alignment loop for a surface crop (blocking): the chosen
     `wzrd.align_aids` maps, each held then cross-faded, at the image's own size,

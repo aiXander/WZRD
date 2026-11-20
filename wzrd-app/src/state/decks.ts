@@ -118,8 +118,8 @@ type DecksState = {
   tileThumbs: Record<string, string>;
   /** Where a Finder drag hovers: a row (and slot), or the grid off any row. */
   fileOver: { row: string | null; at: number | null } | null;
-  /** Slot paths with a smoothing job running → its factor. */
-  smoothing: Record<string, number>;
+  /** Slot paths with a bake running (Smooth, Seamless) → what it makes, e.g. "smooth 4×". */
+  baking: Record<string, string>;
   /** Selected slots of the active deck (paths, in click order): ⌘/ctrl-click, ⇧-click, ⌘A. */
   selected: string[];
   /** Where ⌘V puts a one-row clipboard: the slot after the last clicked tile
@@ -138,7 +138,7 @@ export const useDecks = create<DecksState>(() => ({
   indexed: 0,
   tileThumbs: {},
   fileOver: null,
-  smoothing: {},
+  baking: {},
   selected: [],
   anchor: null,
   cursor: null,
@@ -1190,7 +1190,7 @@ export function updateClipSettings(path: string, patch: ClipSettings, replace = 
   });
 }
 
-// ---------- smoothing (bake in-between frames: wzrd/interpolate.py) ----------
+// ---------- baked variants: Smooth (in-between frames, wzrd/interpolate.py) and Seamless (wzrd/clips.py) ----------
 
 let smoothKnown: boolean | null = null;
 /** Can this machine smooth a clip? The panel hides the action if not. Only a
@@ -1239,52 +1239,86 @@ async function swapSlots(from: string, to: string, original: string | null) {
 
 const JOB_POLL_MS = 2000;
 
-/** Make the smoothed version of a slot's clip, then swap the slot over. It keeps
- *  playing the current file until then. Always from the original, never from an
- *  earlier smoothing. Closing the app mid-job loses only the swap: the next click
- *  finds the finished file. */
-export async function smoothClip(slot: NonNullable<Slot>, factor: number) {
-  const from = slot.path;
-  const original = slot.original ?? slot.path;
-  if (useDecks.getState().smoothing[from]) return;
-  const setRunning = (n: number | null) =>
-    useDecks.setState((s) => {
-      const smoothing = { ...s.smoothing };
-      if (n) smoothing[from] = n;
-      else delete smoothing[from];
-      return { smoothing };
-    });
+/** Is this file a seamless loop (`..._seamless.mov`, maybe smoothed after)? */
+export function isSeamless(path: string): boolean {
+  return /_seamless(_smooth\d+x)?\.mov$/.test(path);
+}
+
+/** One bake on the hub (`/api/clips/smooth` or `/api/clips/seamless`): the finished
+ *  clip's path, once its job is done; null when it failed (toasted) or was cancelled. */
+async function bake(kind: 'smooth' | 'seamless', body: Record<string, unknown>, what: string): Promise<string | null> {
   if (!hubUp()) await ensureHub();
-  if (!hubUp()) return toast('Smoothing needs the content hub — it is not running', 'bad');
-  setRunning(factor);
-  try {
-    const r = await hubCall<{ clip: string; action: 'ready' | 'running'; job: string | null }>('POST', '/api/clips/smooth', {
-      path: original,
-      factor,
-    });
-    if (r.job) {
-      refreshJobs();
-      toast(`Smoothing ${name(original)} ${factor}×`, 'info');
-      for (;;) {
-        await new Promise((done) => window.setTimeout(done, JOB_POLL_MS));
-        const job = await hubCall<{ status: string; error: string | null }>('GET', `/api/jobs/item?job=${r.job}`);
-        if (isActiveJob(job)) continue;
-        if (job.status === 'cancelled') return;
-        if (job.status !== 'done') return toast(`Smoothing failed: ${job.error ?? job.status}`, 'bad');
-        break;
-      }
+  if (!hubUp()) {
+    toast(`${what} needs the content hub — it is not running`, 'bad');
+    return null;
+  }
+  const r = await hubCall<{ clip: string; action: 'ready' | 'running'; job: string | null }>('POST', `/api/clips/${kind}`, body);
+  if (!r.job) return r.clip;
+  refreshJobs();
+  toast(`${what} ${name(String(body.path))}`, 'info');
+  for (;;) {
+    await new Promise((done) => window.setTimeout(done, JOB_POLL_MS));
+    const job = await hubCall<{ status: string; error: string | null }>('GET', `/api/jobs/item?job=${r.job}`);
+    if (isActiveJob(job)) continue;
+    if (job.status === 'cancelled') return null;
+    if (job.status !== 'done') {
+      toast(`${what} failed: ${job.error ?? job.status}`, 'bad');
+      return null;
     }
-    if (await swapSlots(from, r.clip, original)) toast(`${name(original)} is now smoothed ${factor}×`, 'ok');
-  } catch (e) {
-    toast(`Smoothing failed: ${e}`, 'bad');
-  } finally {
-    setRunning(null);
+    return r.clip;
   }
 }
 
-/** Back to the file a smoothed clip was made from. The smoothed file stays. */
-export async function unsmoothClip(slot: NonNullable<Slot>) {
-  if (slot.original) await swapSlots(slot.path, slot.original, null);
+/** Swap a slot to its original file made seamless and/or smoothed, always baked in
+ *  that order (`x_seamless_smooth4x.mov`), so changing one keeps the other. Each step
+ *  reuses a file already made. The slot keeps playing its current file until the
+ *  new one lands; closing the app mid-job loses only the swap: the next click finds
+ *  the finished file. The new path, or null when nothing changed. */
+async function rebake(slot: NonNullable<Slot>, want: { seamless: boolean; factor: number | null }, what: string, done: string) {
+  const from = slot.path;
+  const original = slot.original ?? slot.path;
+  if (useDecks.getState().baking[from]) return null;
+  const setBaking = (label: string | null) =>
+    useDecks.setState((s) => {
+      const baking = { ...s.baking };
+      if (label) baking[from] = label;
+      else delete baking[from];
+      return { baking };
+    });
+  setBaking(want.factor ? `smooth ${want.factor}×` : want.seamless ? 'seamless' : 'original');
+  try {
+    let clip: string | null = original;
+    if (want.seamless) clip = await bake('seamless', { path: original }, 'Making seamless');
+    if (clip && want.factor) clip = await bake('smooth', { path: clip, factor: want.factor }, `Smoothing ${want.factor}×`);
+    if (!clip || clip === from) return null;
+    if (!(await swapSlots(from, clip, clip === original ? null : original))) return null;
+    toast(`${name(original)} ${done}`, 'ok');
+    return clip;
+  } catch (e) {
+    toast(`${what} failed: ${e}`, 'bad');
+    return null;
+  } finally {
+    setBaking(null);
+  }
+}
+
+/** Bake in-between frames into a slot's clip (a seamless one stays seamless). */
+export function smoothClip(slot: NonNullable<Slot>, factor: number) {
+  return rebake(slot, { seamless: isSeamless(slot.path), factor }, 'Smoothing', `is now smoothed ${factor}×`);
+}
+
+/** Back to the clip without in-between frames. The smoothed file stays. */
+export function unsmoothClip(slot: NonNullable<Slot>) {
+  return rebake(slot, { seamless: isSeamless(slot.path), factor: null }, 'Unsmoothing', 'is no longer smoothed');
+}
+
+/** Swap a slot to a copy of its clip whose end cross-fades into its start (it loops
+ *  with no jump; `wzrd/clips.py::seamless_loop`), or back. Seamless plays the whole
+ *  copy as a plain loop: a trim or a bounce would cut a new seam into it. */
+export async function setSeamless(slot: NonNullable<Slot>, on: boolean, loop: 'loop' | 'bounce' = 'loop') {
+  const what = on ? 'Making seamless' : 'Back to the plain clip';
+  const to = await rebake(slot, { seamless: on, factor: smoothFactor(slot.path) }, what, on ? 'now loops seamlessly' : 'is back to the plain clip');
+  if (to) updateClipSettings(to, on ? { loop: 'loop', in: 0, out: 1 } : { loop });
 }
 
 // ---------- dragging tiles (within a deck, and onto another deck's tab) ----------

@@ -4083,6 +4083,98 @@ def test_clip_smooth():
         env.restore()
 
 
+def test_clip_seamless():
+    """/api/clips/seamless: a clip with a hard loop jump comes back a fade shorter, same render, and wraps with no jump."""
+    import asyncio
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    import httpx
+    import numpy as np
+    from wzrd.check_frames import check_loop_seam
+    from wzrd_mcp import jobs, library
+    from wzrd_mcp.server import mcp
+
+    tmp = Path(tempfile.mkdtemp(prefix="wzrd_seamless_", dir=_result_dir("clip_seamless")))
+    env = _Env(WZRD_MEDIA_ROOT=str(tmp / "media"), WZRD_PROJECTS_ROOT=str(tmp / "projects"))
+    w, h = 320, 180
+    clip = tmp / "pan.mov"  # 3 s of moving test pattern: its last frame is nothing like its first
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=24:d=3",
+                    "-c:v", "hap", str(clip)], check=True)
+
+    def frames(path):
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             capture_output=True, check=True).stdout
+        return np.frombuffer(raw, "u1").reshape(-1, h, w, 3)
+
+    async def run():
+        api = httpx.AsyncClient(transport=httpx.ASGITransport(app=mcp.http_app(transport="streamable-http")),
+                                base_url="http://hub")
+        started = (await api.post("/api/clips/seamless", json={"path": str(clip)})).json()
+        assert started["action"] == "running" and started["job"], started
+        t_end = time.perf_counter() + 60
+        while jobs.get(started["job"])["status"] == "running":
+            assert time.perf_counter() < t_end, "the seamless bake never finished"
+            await asyncio.sleep(0.05)
+        assert jobs.get(started["job"])["status"] == "done", jobs.get(started["job"])
+        out = Path(started["clip"])
+        assert out == tmp / "pan_seamless.mov" and out.is_file(), started
+        again = (await api.post("/api/clips/seamless", json={"path": str(clip)})).json()
+        assert again["action"] == "ready" and again["clip"] == str(out), again
+        return out
+
+    try:
+        out = asyncio.run(run())
+        a, b = frames(clip), frames(out)
+        assert len(b) == len(a) - 24, (len(a), len(b))  # one second of fade at 24 fps
+        assert check_loop_seam(a)["seam_vs_step"] > 2, "the source must have a visible jump to fix"
+        assert check_loop_seam(b)["seam_vs_step"] < 1.2, check_loop_seam(b)
+        # Starts a fade in, ends on the blend: the body is the source's frames untouched.
+        assert np.abs(b[0].astype(float) - a[24]).mean() < 3
+        assert library.resolve_id(str(out)) == library.resolve_id(str(clip))
+    finally:
+        env.restore()
+
+
+def test_hub_restart():
+    """The hub restarts onto new code only once the edit has settled and nothing uses it, and never over the JSON it writes itself."""
+    import tempfile
+    from pathlib import Path
+    from wzrd_mcp import hub
+
+    code = Path(tempfile.mkdtemp(prefix="wzrd_code_", dir=_result_dir("hub_restart")))
+    mod, own_json = code / "tools.py", code / "spec.json"
+    mod.write_text("x = 1\n")
+    now = time.time()
+    os.utime(mod, (now - 1000, now - 1000))
+    roots = (code,)
+    started = hub.code_stamp(roots)
+    assert hub.stale_code(started, now, roots) is None, "unchanged code"
+    own_json.write_text("{}")  # the hub's own TextureFlow spec cache, written at runtime
+    os.utime(own_json, (now - 120, now - 120))
+    assert hub.stale_code(started, now, roots) is None, "a JSON the hub writes must not restart it"
+    os.utime(mod, (now - 5, now - 5))
+    assert hub.stale_code(started, now, roots) is None, "an edit still settling"
+    os.utime(mod, (now - 120, now - 120))
+    assert "code changed" in (hub.stale_code(started, now, roots) or ""), "a settled edit on an unused hub"
+    hub.Activity.inflight += 1  # another agent's synchronous tool call
+    try:
+        assert hub.stale_code(started, now, roots) is None, "restarted under a call in flight"
+    finally:
+        hub.Activity.inflight -= 1
+
+    # The app's always-open jobs long-poll is not a call in flight (it kept every hub "in use"); a plain call is.
+    import asyncio
+    seen = {}
+
+    async def app(scope, receive, send):
+        seen[scope["path"]] = hub.in_use(hub.usage())
+
+    for path, qs in (("/api/jobs", b"version=2&wait=20&limit=60"), ("/api/library/list", b"")):
+        asyncio.run(hub.Activity(app)({"type": "http", "method": "GET", "path": path, "query_string": qs}, None, None))
+    assert seen == {"/api/jobs": None, "/api/library/list": "1 call(s) in flight"}, seen
+
+
 def test_perf_gate():
     """The gate's coordination, on a fake engine (no GPU): a load that hits the last-green binary too is NOISE, a
     cost only the new binary has is FAIL, the same binary is never measured twice, a held GPU means no verdict."""
@@ -4174,10 +4266,12 @@ TESTS = {    "darken": test_darken,
     "check_frames": test_check_frames,
     "clips": test_clips,
     "clip_smooth": test_clip_smooth,
+    "clip_seamless": test_clip_seamless,
     "clip_import": test_clip_import,
     "effect_labels": test_effect_labels,
     "engine_reads": test_engine_reads,
     "mcp": test_mcp,
+    "hub_restart": test_hub_restart,
     "groups": test_groups,
     "growth": test_growth,
     "walker": test_walker,

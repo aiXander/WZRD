@@ -81,6 +81,7 @@ def main() -> None:
         return
 
     import atexit
+    import os
     import sys
 
     from . import hub
@@ -91,8 +92,6 @@ def main() -> None:
         _emit(f"WZRD hub already running (pid {running.get('pid')}) — nothing to do")
         sys.exit(0)
     atexit.register(hub.release_lock)
-    idle = args.idle_exit if args.idle_exit is not None else hub.IDLE_EXIT_S
-    hub.start_idle_watch(idle)
     hub.start_trash_flusher()
     from . import library
     library.ensure_projects_root()
@@ -126,12 +125,26 @@ def main() -> None:
             try:
                 await super().shutdown(sockets)
             finally:
-                hub.release_lock()
+                if not hub.RESTARTING:
+                    hub.release_lock()
 
+    server = HubServer(uvicorn.Config(app, host=args.host, port=args.port))
+
+    def restart(why: str) -> None:
+        _emit(f"[hub] {why} and nothing is using the hub — restarting onto the new code")
+        hub.RESTARTING = True
+        server.should_exit = True  # a clean stop that returns from run(), unlike a signal
+
+    idle = args.idle_exit if args.idle_exit is not None else hub.IDLE_EXIT_S
+    hub.start_idle_watch(idle, restart)
     try:
-        HubServer(uvicorn.Config(app, host=args.host, port=args.port)).run()
+        server.run()
     finally:
-        hub.release_lock()
+        if not hub.RESTARTING:
+            hub.release_lock()
+    if hub.RESTARTING:
+        # Same pid, so hub.lock stays ours: the app waits for this hub instead of spawning one.
+        os.execv(sys.executable, [sys.executable, "-m", "wzrd_mcp", *sys.argv[1:]])
 
 
 if __name__ == "__main__":

@@ -928,14 +928,14 @@
   ],
   "modes": [
     {
-      "id": "layers",
-      "name": "Layers",
-      "color": "green"
-    },
-    {
       "id": "masters",
       "name": "Masters",
       "color": "orange"
+    },
+    {
+      "id": "layers",
+      "name": "Layers",
+      "color": "green"
     },
     {
       "id": "fx",
