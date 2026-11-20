@@ -321,10 +321,9 @@ calls. Record the results in
 place that picks the video model (the "Video models" section of
 `wzrd_mcp/skills/video-prompting/SKILL.md`), then delete this section.
 
-### Optional — MIDI controller — ON HOLD
+### Optional — MIDI controller — built 2026-11-20
 
-**On hold (Xander, 2026-10-12)** — still to be built, not now. Was: APP,
-after A2, only if weeks 1–3 landed on time. Spec:
+See [../reference/midi.md](../reference/midi.md); leftovers in
 [midi-controller.md](midi-controller.md).
 
 ## If something slips, cut in this order

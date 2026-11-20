@@ -1,0 +1,1805 @@
+{
+  "schema": 1,
+  "id": "apc-mini",
+  "name": "Akai APC mini",
+  "match": "apc mini",
+  "shift": "note:98",
+  "leds": {
+    "pad": {
+      "off": 0,
+      "green": 1,
+      "green_blink": 2,
+      "red": 3,
+      "red_blink": 4,
+      "yellow": 5,
+      "yellow_blink": 6
+    },
+    "single": {
+      "off": 0,
+      "on": 1,
+      "blink": 2
+    }
+  },
+  "layout": {
+    "cols": 9,
+    "rows": 10
+  },
+  "controls": [
+    {
+      "hw": "note:56",
+      "label": "Pad 1·1",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        0,
+        0
+      ]
+    },
+    {
+      "hw": "note:57",
+      "label": "Pad 1·2",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        1,
+        0
+      ]
+    },
+    {
+      "hw": "note:58",
+      "label": "Pad 1·3",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        2,
+        0
+      ]
+    },
+    {
+      "hw": "note:59",
+      "label": "Pad 1·4",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        3,
+        0
+      ]
+    },
+    {
+      "hw": "note:60",
+      "label": "Pad 1·5",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        4,
+        0
+      ]
+    },
+    {
+      "hw": "note:61",
+      "label": "Pad 1·6",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        5,
+        0
+      ]
+    },
+    {
+      "hw": "note:62",
+      "label": "Pad 1·7",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        6,
+        0
+      ]
+    },
+    {
+      "hw": "note:63",
+      "label": "Pad 1·8",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        7,
+        0
+      ]
+    },
+    {
+      "hw": "note:48",
+      "label": "Pad 2·1",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        0,
+        1
+      ]
+    },
+    {
+      "hw": "note:49",
+      "label": "Pad 2·2",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        1,
+        1
+      ]
+    },
+    {
+      "hw": "note:50",
+      "label": "Pad 2·3",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        2,
+        1
+      ]
+    },
+    {
+      "hw": "note:51",
+      "label": "Pad 2·4",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        3,
+        1
+      ]
+    },
+    {
+      "hw": "note:52",
+      "label": "Pad 2·5",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        4,
+        1
+      ]
+    },
+    {
+      "hw": "note:53",
+      "label": "Pad 2·6",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        5,
+        1
+      ]
+    },
+    {
+      "hw": "note:54",
+      "label": "Pad 2·7",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        6,
+        1
+      ]
+    },
+    {
+      "hw": "note:55",
+      "label": "Pad 2·8",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        7,
+        1
+      ]
+    },
+    {
+      "hw": "note:40",
+      "label": "Pad 3·1",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        0,
+        2
+      ]
+    },
+    {
+      "hw": "note:41",
+      "label": "Pad 3·2",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        1,
+        2
+      ]
+    },
+    {
+      "hw": "note:42",
+      "label": "Pad 3·3",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        2,
+        2
+      ]
+    },
+    {
+      "hw": "note:43",
+      "label": "Pad 3·4",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        3,
+        2
+      ]
+    },
+    {
+      "hw": "note:44",
+      "label": "Pad 3·5",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        4,
+        2
+      ]
+    },
+    {
+      "hw": "note:45",
+      "label": "Pad 3·6",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        5,
+        2
+      ]
+    },
+    {
+      "hw": "note:46",
+      "label": "Pad 3·7",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        6,
+        2
+      ]
+    },
+    {
+      "hw": "note:47",
+      "label": "Pad 3·8",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        7,
+        2
+      ]
+    },
+    {
+      "hw": "note:32",
+      "label": "Pad 4·1",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        0,
+        3
+      ]
+    },
+    {
+      "hw": "note:33",
+      "label": "Pad 4·2",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        1,
+        3
+      ]
+    },
+    {
+      "hw": "note:34",
+      "label": "Pad 4·3",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        2,
+        3
+      ]
+    },
+    {
+      "hw": "note:35",
+      "label": "Pad 4·4",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        3,
+        3
+      ]
+    },
+    {
+      "hw": "note:36",
+      "label": "Pad 4·5",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        4,
+        3
+      ]
+    },
+    {
+      "hw": "note:37",
+      "label": "Pad 4·6",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        5,
+        3
+      ]
+    },
+    {
+      "hw": "note:38",
+      "label": "Pad 4·7",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        6,
+        3
+      ]
+    },
+    {
+      "hw": "note:39",
+      "label": "Pad 4·8",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        7,
+        3
+      ]
+    },
+    {
+      "hw": "note:24",
+      "label": "Pad 5·1",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        0,
+        4
+      ]
+    },
+    {
+      "hw": "note:25",
+      "label": "Pad 5·2",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        1,
+        4
+      ]
+    },
+    {
+      "hw": "note:26",
+      "label": "Pad 5·3",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        2,
+        4
+      ]
+    },
+    {
+      "hw": "note:27",
+      "label": "Pad 5·4",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        3,
+        4
+      ]
+    },
+    {
+      "hw": "note:28",
+      "label": "Pad 5·5",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        4,
+        4
+      ]
+    },
+    {
+      "hw": "note:29",
+      "label": "Pad 5·6",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        5,
+        4
+      ]
+    },
+    {
+      "hw": "note:30",
+      "label": "Pad 5·7",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        6,
+        4
+      ]
+    },
+    {
+      "hw": "note:31",
+      "label": "Pad 5·8",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        7,
+        4
+      ]
+    },
+    {
+      "hw": "note:16",
+      "label": "Pad 6·1",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        0,
+        5
+      ]
+    },
+    {
+      "hw": "note:17",
+      "label": "Pad 6·2",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        1,
+        5
+      ]
+    },
+    {
+      "hw": "note:18",
+      "label": "Pad 6·3",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        2,
+        5
+      ]
+    },
+    {
+      "hw": "note:19",
+      "label": "Pad 6·4",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        3,
+        5
+      ]
+    },
+    {
+      "hw": "note:20",
+      "label": "Pad 6·5",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        4,
+        5
+      ]
+    },
+    {
+      "hw": "note:21",
+      "label": "Pad 6·6",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        5,
+        5
+      ]
+    },
+    {
+      "hw": "note:22",
+      "label": "Pad 6·7",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        6,
+        5
+      ]
+    },
+    {
+      "hw": "note:23",
+      "label": "Pad 6·8",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        7,
+        5
+      ]
+    },
+    {
+      "hw": "note:8",
+      "label": "Pad 7·1",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        0,
+        6
+      ]
+    },
+    {
+      "hw": "note:9",
+      "label": "Pad 7·2",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        1,
+        6
+      ]
+    },
+    {
+      "hw": "note:10",
+      "label": "Pad 7·3",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        2,
+        6
+      ]
+    },
+    {
+      "hw": "note:11",
+      "label": "Pad 7·4",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        3,
+        6
+      ]
+    },
+    {
+      "hw": "note:12",
+      "label": "Pad 7·5",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        4,
+        6
+      ]
+    },
+    {
+      "hw": "note:13",
+      "label": "Pad 7·6",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        5,
+        6
+      ]
+    },
+    {
+      "hw": "note:14",
+      "label": "Pad 7·7",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        6,
+        6
+      ]
+    },
+    {
+      "hw": "note:15",
+      "label": "Pad 7·8",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        7,
+        6
+      ]
+    },
+    {
+      "hw": "note:0",
+      "label": "Pad 8·1",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        0,
+        7
+      ]
+    },
+    {
+      "hw": "note:1",
+      "label": "Pad 8·2",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        1,
+        7
+      ]
+    },
+    {
+      "hw": "note:2",
+      "label": "Pad 8·3",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        2,
+        7
+      ]
+    },
+    {
+      "hw": "note:3",
+      "label": "Pad 8·4",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        3,
+        7
+      ]
+    },
+    {
+      "hw": "note:4",
+      "label": "Pad 8·5",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        4,
+        7
+      ]
+    },
+    {
+      "hw": "note:5",
+      "label": "Pad 8·6",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        5,
+        7
+      ]
+    },
+    {
+      "hw": "note:6",
+      "label": "Pad 8·7",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        6,
+        7
+      ]
+    },
+    {
+      "hw": "note:7",
+      "label": "Pad 8·8",
+      "kind": "button",
+      "led": "pad",
+      "at": [
+        7,
+        7
+      ]
+    },
+    {
+      "hw": "note:82",
+      "label": "Clip stop",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        8,
+        0
+      ]
+    },
+    {
+      "hw": "note:83",
+      "label": "Solo",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        8,
+        1
+      ]
+    },
+    {
+      "hw": "note:84",
+      "label": "Rec arm",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        8,
+        2
+      ]
+    },
+    {
+      "hw": "note:85",
+      "label": "Mute",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        8,
+        3
+      ]
+    },
+    {
+      "hw": "note:86",
+      "label": "Select",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        8,
+        4
+      ]
+    },
+    {
+      "hw": "note:87",
+      "label": "Side 6",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        8,
+        5
+      ]
+    },
+    {
+      "hw": "note:88",
+      "label": "Side 7",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        8,
+        6
+      ]
+    },
+    {
+      "hw": "note:89",
+      "label": "Stop all",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        8,
+        7
+      ]
+    },
+    {
+      "hw": "note:64",
+      "label": "▲",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        0,
+        8
+      ]
+    },
+    {
+      "hw": "note:65",
+      "label": "▼",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        1,
+        8
+      ]
+    },
+    {
+      "hw": "note:66",
+      "label": "◀",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        2,
+        8
+      ]
+    },
+    {
+      "hw": "note:67",
+      "label": "▶",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        3,
+        8
+      ]
+    },
+    {
+      "hw": "note:68",
+      "label": "Volume",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        4,
+        8
+      ]
+    },
+    {
+      "hw": "note:69",
+      "label": "Pan",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        5,
+        8
+      ]
+    },
+    {
+      "hw": "note:70",
+      "label": "Send",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        6,
+        8
+      ]
+    },
+    {
+      "hw": "note:71",
+      "label": "Device",
+      "kind": "button",
+      "led": "single",
+      "at": [
+        7,
+        8
+      ]
+    },
+    {
+      "hw": "note:98",
+      "label": "Shift",
+      "kind": "button",
+      "led": null,
+      "at": [
+        8,
+        8
+      ]
+    },
+    {
+      "hw": "cc:48",
+      "label": "Fader 1",
+      "kind": "fader",
+      "led": null,
+      "at": [
+        0,
+        9
+      ]
+    },
+    {
+      "hw": "cc:49",
+      "label": "Fader 2",
+      "kind": "fader",
+      "led": null,
+      "at": [
+        1,
+        9
+      ]
+    },
+    {
+      "hw": "cc:50",
+      "label": "Fader 3",
+      "kind": "fader",
+      "led": null,
+      "at": [
+        2,
+        9
+      ]
+    },
+    {
+      "hw": "cc:51",
+      "label": "Fader 4",
+      "kind": "fader",
+      "led": null,
+      "at": [
+        3,
+        9
+      ]
+    },
+    {
+      "hw": "cc:52",
+      "label": "Fader 5",
+      "kind": "fader",
+      "led": null,
+      "at": [
+        4,
+        9
+      ]
+    },
+    {
+      "hw": "cc:53",
+      "label": "Fader 6",
+      "kind": "fader",
+      "led": null,
+      "at": [
+        5,
+        9
+      ]
+    },
+    {
+      "hw": "cc:54",
+      "label": "Fader 7",
+      "kind": "fader",
+      "led": null,
+      "at": [
+        6,
+        9
+      ]
+    },
+    {
+      "hw": "cc:55",
+      "label": "Fader 8",
+      "kind": "fader",
+      "led": null,
+      "at": [
+        7,
+        9
+      ]
+    },
+    {
+      "hw": "cc:56",
+      "label": "Fader 9",
+      "kind": "fader",
+      "led": null,
+      "at": [
+        8,
+        9
+      ]
+    }
+  ],
+  "modes": [
+    {
+      "id": "layers",
+      "name": "Layers",
+      "color": "green"
+    },
+    {
+      "id": "masters",
+      "name": "Masters",
+      "color": "orange"
+    },
+    {
+      "id": "fx",
+      "name": "Layer FX",
+      "color": "violet"
+    },
+    {
+      "id": "leds",
+      "name": "LEDs",
+      "color": "blue",
+      "relay": "ledctl",
+      "keep": [
+        "note:68",
+        "note:69",
+        "note:70",
+        "note:71",
+        "note:98",
+        "cc:56"
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "hw": "note:56",
+      "target": "slot.1.1"
+    },
+    {
+      "hw": "note:56",
+      "target": "cue.1.1",
+      "shift": true
+    },
+    {
+      "hw": "note:57",
+      "target": "slot.1.2"
+    },
+    {
+      "hw": "note:57",
+      "target": "cue.1.2",
+      "shift": true
+    },
+    {
+      "hw": "note:58",
+      "target": "slot.1.3"
+    },
+    {
+      "hw": "note:58",
+      "target": "cue.1.3",
+      "shift": true
+    },
+    {
+      "hw": "note:59",
+      "target": "slot.1.4"
+    },
+    {
+      "hw": "note:59",
+      "target": "cue.1.4",
+      "shift": true
+    },
+    {
+      "hw": "note:60",
+      "target": "slot.1.5"
+    },
+    {
+      "hw": "note:60",
+      "target": "cue.1.5",
+      "shift": true
+    },
+    {
+      "hw": "note:61",
+      "target": "slot.1.6"
+    },
+    {
+      "hw": "note:61",
+      "target": "cue.1.6",
+      "shift": true
+    },
+    {
+      "hw": "note:62",
+      "target": "slot.1.7"
+    },
+    {
+      "hw": "note:62",
+      "target": "cue.1.7",
+      "shift": true
+    },
+    {
+      "hw": "note:63",
+      "target": "slot.1.8"
+    },
+    {
+      "hw": "note:63",
+      "target": "cue.1.8",
+      "shift": true
+    },
+    {
+      "hw": "note:82",
+      "target": "layer.1.stop"
+    },
+    {
+      "hw": "note:82",
+      "target": "layer.1.aim",
+      "shift": true
+    },
+    {
+      "hw": "note:48",
+      "target": "slot.2.1"
+    },
+    {
+      "hw": "note:48",
+      "target": "cue.2.1",
+      "shift": true
+    },
+    {
+      "hw": "note:49",
+      "target": "slot.2.2"
+    },
+    {
+      "hw": "note:49",
+      "target": "cue.2.2",
+      "shift": true
+    },
+    {
+      "hw": "note:50",
+      "target": "slot.2.3"
+    },
+    {
+      "hw": "note:50",
+      "target": "cue.2.3",
+      "shift": true
+    },
+    {
+      "hw": "note:51",
+      "target": "slot.2.4"
+    },
+    {
+      "hw": "note:51",
+      "target": "cue.2.4",
+      "shift": true
+    },
+    {
+      "hw": "note:52",
+      "target": "slot.2.5"
+    },
+    {
+      "hw": "note:52",
+      "target": "cue.2.5",
+      "shift": true
+    },
+    {
+      "hw": "note:53",
+      "target": "slot.2.6"
+    },
+    {
+      "hw": "note:53",
+      "target": "cue.2.6",
+      "shift": true
+    },
+    {
+      "hw": "note:54",
+      "target": "slot.2.7"
+    },
+    {
+      "hw": "note:54",
+      "target": "cue.2.7",
+      "shift": true
+    },
+    {
+      "hw": "note:55",
+      "target": "slot.2.8"
+    },
+    {
+      "hw": "note:55",
+      "target": "cue.2.8",
+      "shift": true
+    },
+    {
+      "hw": "note:83",
+      "target": "layer.2.stop"
+    },
+    {
+      "hw": "note:83",
+      "target": "layer.2.aim",
+      "shift": true
+    },
+    {
+      "hw": "note:40",
+      "target": "slot.3.1"
+    },
+    {
+      "hw": "note:40",
+      "target": "cue.3.1",
+      "shift": true
+    },
+    {
+      "hw": "note:41",
+      "target": "slot.3.2"
+    },
+    {
+      "hw": "note:41",
+      "target": "cue.3.2",
+      "shift": true
+    },
+    {
+      "hw": "note:42",
+      "target": "slot.3.3"
+    },
+    {
+      "hw": "note:42",
+      "target": "cue.3.3",
+      "shift": true
+    },
+    {
+      "hw": "note:43",
+      "target": "slot.3.4"
+    },
+    {
+      "hw": "note:43",
+      "target": "cue.3.4",
+      "shift": true
+    },
+    {
+      "hw": "note:44",
+      "target": "slot.3.5"
+    },
+    {
+      "hw": "note:44",
+      "target": "cue.3.5",
+      "shift": true
+    },
+    {
+      "hw": "note:45",
+      "target": "slot.3.6"
+    },
+    {
+      "hw": "note:45",
+      "target": "cue.3.6",
+      "shift": true
+    },
+    {
+      "hw": "note:46",
+      "target": "slot.3.7"
+    },
+    {
+      "hw": "note:46",
+      "target": "cue.3.7",
+      "shift": true
+    },
+    {
+      "hw": "note:47",
+      "target": "slot.3.8"
+    },
+    {
+      "hw": "note:47",
+      "target": "cue.3.8",
+      "shift": true
+    },
+    {
+      "hw": "note:84",
+      "target": "layer.3.stop"
+    },
+    {
+      "hw": "note:84",
+      "target": "layer.3.aim",
+      "shift": true
+    },
+    {
+      "hw": "note:32",
+      "target": "slot.4.1"
+    },
+    {
+      "hw": "note:32",
+      "target": "cue.4.1",
+      "shift": true
+    },
+    {
+      "hw": "note:33",
+      "target": "slot.4.2"
+    },
+    {
+      "hw": "note:33",
+      "target": "cue.4.2",
+      "shift": true
+    },
+    {
+      "hw": "note:34",
+      "target": "slot.4.3"
+    },
+    {
+      "hw": "note:34",
+      "target": "cue.4.3",
+      "shift": true
+    },
+    {
+      "hw": "note:35",
+      "target": "slot.4.4"
+    },
+    {
+      "hw": "note:35",
+      "target": "cue.4.4",
+      "shift": true
+    },
+    {
+      "hw": "note:36",
+      "target": "slot.4.5"
+    },
+    {
+      "hw": "note:36",
+      "target": "cue.4.5",
+      "shift": true
+    },
+    {
+      "hw": "note:37",
+      "target": "slot.4.6"
+    },
+    {
+      "hw": "note:37",
+      "target": "cue.4.6",
+      "shift": true
+    },
+    {
+      "hw": "note:38",
+      "target": "slot.4.7"
+    },
+    {
+      "hw": "note:38",
+      "target": "cue.4.7",
+      "shift": true
+    },
+    {
+      "hw": "note:39",
+      "target": "slot.4.8"
+    },
+    {
+      "hw": "note:39",
+      "target": "cue.4.8",
+      "shift": true
+    },
+    {
+      "hw": "note:85",
+      "target": "layer.4.stop"
+    },
+    {
+      "hw": "note:85",
+      "target": "layer.4.aim",
+      "shift": true
+    },
+    {
+      "hw": "note:24",
+      "target": "slot.5.1"
+    },
+    {
+      "hw": "note:24",
+      "target": "cue.5.1",
+      "shift": true
+    },
+    {
+      "hw": "note:25",
+      "target": "slot.5.2"
+    },
+    {
+      "hw": "note:25",
+      "target": "cue.5.2",
+      "shift": true
+    },
+    {
+      "hw": "note:26",
+      "target": "slot.5.3"
+    },
+    {
+      "hw": "note:26",
+      "target": "cue.5.3",
+      "shift": true
+    },
+    {
+      "hw": "note:27",
+      "target": "slot.5.4"
+    },
+    {
+      "hw": "note:27",
+      "target": "cue.5.4",
+      "shift": true
+    },
+    {
+      "hw": "note:28",
+      "target": "slot.5.5"
+    },
+    {
+      "hw": "note:28",
+      "target": "cue.5.5",
+      "shift": true
+    },
+    {
+      "hw": "note:29",
+      "target": "slot.5.6"
+    },
+    {
+      "hw": "note:29",
+      "target": "cue.5.6",
+      "shift": true
+    },
+    {
+      "hw": "note:30",
+      "target": "slot.5.7"
+    },
+    {
+      "hw": "note:30",
+      "target": "cue.5.7",
+      "shift": true
+    },
+    {
+      "hw": "note:31",
+      "target": "slot.5.8"
+    },
+    {
+      "hw": "note:31",
+      "target": "cue.5.8",
+      "shift": true
+    },
+    {
+      "hw": "note:86",
+      "target": "layer.5.stop"
+    },
+    {
+      "hw": "note:86",
+      "target": "layer.5.aim",
+      "shift": true
+    },
+    {
+      "hw": "note:16",
+      "target": "slot.6.1"
+    },
+    {
+      "hw": "note:16",
+      "target": "cue.6.1",
+      "shift": true
+    },
+    {
+      "hw": "note:17",
+      "target": "slot.6.2"
+    },
+    {
+      "hw": "note:17",
+      "target": "cue.6.2",
+      "shift": true
+    },
+    {
+      "hw": "note:18",
+      "target": "slot.6.3"
+    },
+    {
+      "hw": "note:18",
+      "target": "cue.6.3",
+      "shift": true
+    },
+    {
+      "hw": "note:19",
+      "target": "slot.6.4"
+    },
+    {
+      "hw": "note:19",
+      "target": "cue.6.4",
+      "shift": true
+    },
+    {
+      "hw": "note:20",
+      "target": "slot.6.5"
+    },
+    {
+      "hw": "note:20",
+      "target": "cue.6.5",
+      "shift": true
+    },
+    {
+      "hw": "note:21",
+      "target": "slot.6.6"
+    },
+    {
+      "hw": "note:21",
+      "target": "cue.6.6",
+      "shift": true
+    },
+    {
+      "hw": "note:22",
+      "target": "slot.6.7"
+    },
+    {
+      "hw": "note:22",
+      "target": "cue.6.7",
+      "shift": true
+    },
+    {
+      "hw": "note:23",
+      "target": "slot.6.8"
+    },
+    {
+      "hw": "note:23",
+      "target": "cue.6.8",
+      "shift": true
+    },
+    {
+      "hw": "note:87",
+      "target": "layer.6.stop"
+    },
+    {
+      "hw": "note:87",
+      "target": "layer.6.aim",
+      "shift": true
+    },
+    {
+      "hw": "note:8",
+      "target": "slot.7.1"
+    },
+    {
+      "hw": "note:8",
+      "target": "cue.7.1",
+      "shift": true
+    },
+    {
+      "hw": "note:9",
+      "target": "slot.7.2"
+    },
+    {
+      "hw": "note:9",
+      "target": "cue.7.2",
+      "shift": true
+    },
+    {
+      "hw": "note:10",
+      "target": "slot.7.3"
+    },
+    {
+      "hw": "note:10",
+      "target": "cue.7.3",
+      "shift": true
+    },
+    {
+      "hw": "note:11",
+      "target": "slot.7.4"
+    },
+    {
+      "hw": "note:11",
+      "target": "cue.7.4",
+      "shift": true
+    },
+    {
+      "hw": "note:12",
+      "target": "slot.7.5"
+    },
+    {
+      "hw": "note:12",
+      "target": "cue.7.5",
+      "shift": true
+    },
+    {
+      "hw": "note:13",
+      "target": "slot.7.6"
+    },
+    {
+      "hw": "note:13",
+      "target": "cue.7.6",
+      "shift": true
+    },
+    {
+      "hw": "note:14",
+      "target": "slot.7.7"
+    },
+    {
+      "hw": "note:14",
+      "target": "cue.7.7",
+      "shift": true
+    },
+    {
+      "hw": "note:15",
+      "target": "slot.7.8"
+    },
+    {
+      "hw": "note:15",
+      "target": "cue.7.8",
+      "shift": true
+    },
+    {
+      "hw": "note:88",
+      "target": "layer.7.stop"
+    },
+    {
+      "hw": "note:88",
+      "target": "layer.7.aim",
+      "shift": true
+    },
+    {
+      "hw": "note:0",
+      "target": "slot.8.1"
+    },
+    {
+      "hw": "note:0",
+      "target": "cue.8.1",
+      "shift": true
+    },
+    {
+      "hw": "note:1",
+      "target": "slot.8.2"
+    },
+    {
+      "hw": "note:1",
+      "target": "cue.8.2",
+      "shift": true
+    },
+    {
+      "hw": "note:2",
+      "target": "slot.8.3"
+    },
+    {
+      "hw": "note:2",
+      "target": "cue.8.3",
+      "shift": true
+    },
+    {
+      "hw": "note:3",
+      "target": "slot.8.4"
+    },
+    {
+      "hw": "note:3",
+      "target": "cue.8.4",
+      "shift": true
+    },
+    {
+      "hw": "note:4",
+      "target": "slot.8.5"
+    },
+    {
+      "hw": "note:4",
+      "target": "cue.8.5",
+      "shift": true
+    },
+    {
+      "hw": "note:5",
+      "target": "slot.8.6"
+    },
+    {
+      "hw": "note:5",
+      "target": "cue.8.6",
+      "shift": true
+    },
+    {
+      "hw": "note:6",
+      "target": "slot.8.7"
+    },
+    {
+      "hw": "note:6",
+      "target": "cue.8.7",
+      "shift": true
+    },
+    {
+      "hw": "note:7",
+      "target": "slot.8.8"
+    },
+    {
+      "hw": "note:7",
+      "target": "cue.8.8",
+      "shift": true
+    },
+    {
+      "hw": "note:89",
+      "target": "layer.8.stop"
+    },
+    {
+      "hw": "note:89",
+      "target": "layer.8.aim",
+      "shift": true
+    },
+    {
+      "hw": "note:64",
+      "target": "layer.prev"
+    },
+    {
+      "hw": "note:65",
+      "target": "layer.next"
+    },
+    {
+      "hw": "note:66",
+      "target": "deck.prev"
+    },
+    {
+      "hw": "note:67",
+      "target": "deck.next"
+    },
+    {
+      "hw": "note:64",
+      "target": "take",
+      "shift": true
+    },
+    {
+      "hw": "note:65",
+      "target": "clear",
+      "shift": true
+    },
+    {
+      "hw": "note:66",
+      "target": "blackout",
+      "shift": true
+    },
+    {
+      "hw": "note:67",
+      "target": "flash",
+      "shift": true
+    },
+    {
+      "hw": "note:68",
+      "target": "mode.1"
+    },
+    {
+      "hw": "note:69",
+      "target": "mode.2"
+    },
+    {
+      "hw": "note:70",
+      "target": "mode.3"
+    },
+    {
+      "hw": "note:71",
+      "target": "mode.4"
+    },
+    {
+      "hw": "note:68",
+      "target": "tap",
+      "shift": true
+    },
+    {
+      "hw": "note:69",
+      "target": "resync",
+      "shift": true
+    },
+    {
+      "hw": "note:70",
+      "target": "freeze",
+      "shift": true
+    },
+    {
+      "hw": "note:98",
+      "target": "mode.next"
+    },
+    {
+      "hw": "cc:56",
+      "target": "master.brightness"
+    },
+    {
+      "hw": "cc:48",
+      "target": "layer.1.opacity",
+      "mode": "layers"
+    },
+    {
+      "hw": "cc:48",
+      "target": "fx.1.strength",
+      "mode": "fx"
+    },
+    {
+      "hw": "cc:49",
+      "target": "layer.2.opacity",
+      "mode": "layers"
+    },
+    {
+      "hw": "cc:49",
+      "target": "fx.2.strength",
+      "mode": "fx"
+    },
+    {
+      "hw": "cc:50",
+      "target": "layer.3.opacity",
+      "mode": "layers"
+    },
+    {
+      "hw": "cc:50",
+      "target": "fx.3.strength",
+      "mode": "fx"
+    },
+    {
+      "hw": "cc:51",
+      "target": "layer.4.opacity",
+      "mode": "layers"
+    },
+    {
+      "hw": "cc:51",
+      "target": "fx.4.strength",
+      "mode": "fx"
+    },
+    {
+      "hw": "cc:52",
+      "target": "layer.5.opacity",
+      "mode": "layers"
+    },
+    {
+      "hw": "cc:52",
+      "target": "fx.5.strength",
+      "mode": "fx"
+    },
+    {
+      "hw": "cc:53",
+      "target": "layer.6.opacity",
+      "mode": "layers"
+    },
+    {
+      "hw": "cc:53",
+      "target": "fx.6.strength",
+      "mode": "fx"
+    },
+    {
+      "hw": "cc:54",
+      "target": "layer.7.opacity",
+      "mode": "layers"
+    },
+    {
+      "hw": "cc:54",
+      "target": "fx.7.strength",
+      "mode": "fx"
+    },
+    {
+      "hw": "cc:55",
+      "target": "layer.8.opacity",
+      "mode": "layers"
+    },
+    {
+      "hw": "cc:55",
+      "target": "fx.8.strength",
+      "mode": "fx"
+    },
+    {
+      "hw": "cc:48",
+      "target": "master.brightness",
+      "mode": "masters"
+    },
+    {
+      "hw": "cc:49",
+      "target": "master.saturation",
+      "mode": "masters"
+    },
+    {
+      "hw": "cc:50",
+      "target": "master.speed",
+      "mode": "masters"
+    },
+    {
+      "hw": "cc:51",
+      "target": "master.audioListen",
+      "mode": "masters"
+    },
+    {
+      "hw": "cc:52",
+      "target": "master.clipFade",
+      "mode": "masters"
+    },
+    {
+      "hw": "cc:53",
+      "target": "master.wallCorrection",
+      "mode": "masters"
+    },
+    {
+      "hw": "cc:54",
+      "target": "mfx.1.strength",
+      "mode": "masters"
+    },
+    {
+      "hw": "cc:55",
+      "target": "mfx.2.strength",
+      "mode": "masters"
+    }
+  ]
+}

@@ -36,6 +36,7 @@
       "max": 0.4,
       "min": 0,
       "name": "hold",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -64,6 +65,7 @@
       "max": 1,
       "min": 0,
       "name": "dash",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -110,6 +112,7 @@
       "max": 2,
       "min": 0,
       "name": "fill",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float",
       "ui": {
@@ -169,6 +172,7 @@
     {
       "default": "#ffffff",
       "name": "front_color",
+      "widget": "hidden",
       "type": "color"
     },
     {
@@ -179,6 +183,7 @@
     {
       "default": "#1fd5ff",
       "name": "fringe_b",
+      "widget": "hidden",
       "type": "color"
     }
   ]

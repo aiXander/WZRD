@@ -60,6 +60,7 @@
       "min": 0.25,
       "name": "rate",
       "step": 0.25,
+      "widget": "hidden",
       "type": "float",
       "unit": "per beat"
     },
@@ -93,7 +94,8 @@
     {
       "default": "#ff2e9a",
       "name": "scanner",
-      "type": "color"
+      "type": "color",
+      "widget": "hidden"
     },
     {
       "default": 5,

@@ -26,6 +26,8 @@ mod hub;
 mod layout;
 mod led;
 mod library;
+mod midi;
+mod midi_relay;
 mod output;
 mod projects;
 mod recovery;
@@ -377,6 +379,7 @@ pub fn run() {
             let hub = hub::Hub::new();
             hub.spawn_monitor(app.handle().clone());
             app.manage(hub);
+            app.manage(midi::Midi::start(app.handle()));
             library::allow_scope(app.handle());
 
             #[cfg(debug_assertions)]
@@ -454,6 +457,14 @@ pub fn run() {
             layout::ui_layout_write,
             led::led_get,
             led::led_set,
+            midi::midi_ports,
+            midi::midi_send,
+            midi::midi_templates,
+            midi::midi_config_read,
+            midi::midi_config_write,
+            midi_relay::midi_relay,
+            midi_relay::midi_relay_target,
+            midi_relay::midi_relay_target_set,
             audio::audio_server_status,
             audio::audio_server_start,
             audio::audio_server_link,

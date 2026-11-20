@@ -125,6 +125,7 @@
     },
     {
       "name": "hold",
+      "widget": "hidden",
       "type": "float",
       "default": 0.12,
       "min": 0,
@@ -170,6 +171,7 @@
     },
     {
       "name": "front",
+      "widget": "hidden",
       "type": "float",
       "default": 0.03,
       "min": 0.001,
@@ -209,6 +211,7 @@
     },
     {
       "name": "waves",
+      "widget": "hidden",
       "type": "float",
       "default": 4,
       "min": 1,
@@ -224,6 +227,7 @@
     },
     {
       "name": "fizz",
+      "widget": "hidden",
       "type": "float",
       "default": 0,
       "min": 0,
@@ -286,6 +290,7 @@
     },
     {
       "name": "front_color",
+      "widget": "hidden",
       "type": "color",
       "default": "#ffffff",
       "ui": {

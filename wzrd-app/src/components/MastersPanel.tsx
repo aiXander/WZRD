@@ -6,6 +6,7 @@
 
 import { setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';
 import { BRIGHTNESS_MAX } from '../state/brightness';
+import { SPEED_CURVE, SPEED_MAX } from '../state/masterScale';
 import { useStore, type Masters } from '../state/store';
 import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
 import { MasterFader } from '../ui/MasterFader';
@@ -20,15 +21,6 @@ type Def = {
   title: string;
   /** A fader whose travel isn't linear: position (0..1) ↔ value. */
   curve?: { toValue: (p: number) => number; toPos: (v: number) => number };
-};
-
-/** Speed's fader is exponential (a log feel that still reaches 0 = freeze): 0→0×,
- *  ~57% of the travel → 1×, ~68% → 1.5×, top → 5×, so most of the throw is the 0–1.5× range. */
-const SPEED_MAX = 5;
-const SPEED_K = 3.5;
-const SPEED_CURVE = {
-  toValue: (p: number) => (SPEED_MAX * Math.expm1(SPEED_K * p)) / Math.expm1(SPEED_K),
-  toPos: (v: number) => Math.log1p((Math.max(0, v) * Math.expm1(SPEED_K)) / SPEED_MAX) / SPEED_K,
 };
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
@@ -97,6 +89,7 @@ export function MastersPanel() {
           return c ? (
             <MasterFader
               key={d.key}
+              midi={`master.${d.key}`}
               label={d.label}
               value={c.toPos(value)}
               min={0}
@@ -110,6 +103,7 @@ export function MastersPanel() {
           ) : (
             <MasterFader
               key={d.key}
+              midi={`master.${d.key}`}
               label={d.label}
               value={value}
               min={0}
@@ -124,6 +118,7 @@ export function MastersPanel() {
         })}
         <MasterFader
           label="Clip"
+          midi="master.clipFade"
           value={secondsToPos(clipFade)}
           min={0}
           max={1}
@@ -141,6 +136,7 @@ export function MastersPanel() {
         />
         <MasterFader
           label="Wall"
+          midi="master.wallCorrection"
           value={wallCorrection}
           min={0}
           max={1}

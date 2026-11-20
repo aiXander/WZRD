@@ -132,6 +132,7 @@ function MasterRow({
           <EntryTools
             strength={strength}
             onStrength={(v) => setMasterEffectStrength(entry.id, v)}
+            midi={`mfx.${index + 1}.strength`}
             title={STRENGTH_TITLE + '. Cue and wall, now'}
             index={index}
             count={count}

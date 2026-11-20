@@ -701,6 +701,19 @@ Light model, cost table and tested code: skill `shader-craft`
   (`{"dial": "colorize", "off": 0}`: the dial that mixes the colour in; the picker dims
   with a "does nothing while…" tooltip at `off`). Every colour must change the picture
   in the modes it shows in: gate it with `show_when` or `blend`.
+- **A dial not worth a fader is hidden, never deleted: `"widget": "hidden"`** on its input.
+  The desk drops its row (`dialRules.ts`), the picker's dial count and search skip it
+  (`isDial`), and the agents' effect digest leaves it out (`_dial_compact`; the full spec
+  still lists it). The shader keeps reading it at its default and a show that saved a value
+  keeps loading. Deleting the input instead breaks both: `LayerEffect::from_params` refuses
+  a scene naming a param the descriptor lacks, and shaders read dials by index
+  (`f_param(N)`), so every later dial would shift. To bring one back, delete the key.
+  The 2026-11-20 sweep hid the weakest quarter of the library's dials this way (the
+  operator's ask: too many sliders to know what to ride live). What earns a fader: it
+  visibly changes the picture across its range and is something to play, not calibration
+  (pre-blur, anti-alias softness, seeds, black points, generic hue/saturation/contrast).
+  Never hidden: `gain`, the surface-map trio, `field`, `decay`, the `audio` dial, a dial
+  another one's `show_when` / `blend` names.
 - **Every dial declares `min`/`max`/`default` (+ `step`, `unit`)** — the
   UI's knobs and the MOD ranges read them through `effect.describe`.
   Mode/toggle dials are floats with `step: 1`.

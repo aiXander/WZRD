@@ -19,6 +19,7 @@
       "max": 20,
       "min": 3,
       "name": "density",
+      "widget": "hidden",
       "step": 0.1,
       "type": "float"
     },
@@ -47,6 +48,7 @@
       "max": 4,
       "min": 0.25,
       "name": "rate",
+      "widget": "hidden",
       "step": 0.25,
       "type": "float",
       "unit": "per beat"
@@ -56,6 +58,7 @@
       "max": 0.03,
       "min": 0,
       "name": "split",
+      "widget": "hidden",
       "step": 0.001,
       "type": "float"
     },

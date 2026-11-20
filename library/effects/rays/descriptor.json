@@ -91,7 +91,8 @@
       "default": 2,
       "min": 0.25,
       "max": 8,
-      "step": 0.05
+      "step": 0.05,
+      "widget": "hidden"
     },
     {
       "name": "amount",
@@ -115,7 +116,8 @@
       "default": 24,
       "min": 1,
       "max": 80,
-      "step": 1
+      "step": 1,
+      "widget": "hidden"
     },
     {
       "name": "motes",
@@ -123,7 +125,8 @@
       "default": 0.5,
       "min": 0,
       "max": 1,
-      "step": 0.01
+      "step": 0.01,
+      "widget": "hidden"
     },
     {
       "name": "drift",
@@ -132,7 +135,8 @@
       "min": -2,
       "max": 2,
       "step": 0.01,
-      "integrate": true
+      "integrate": true,
+      "widget": "hidden"
     },
     {
       "name": "grain",
@@ -140,7 +144,8 @@
       "default": 1,
       "min": 0,
       "max": 1,
-      "step": 0.01
+      "step": 0.01,
+      "widget": "hidden"
     },
     {
       "name": "keep",

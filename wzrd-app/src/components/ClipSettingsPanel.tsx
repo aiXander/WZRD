@@ -25,6 +25,7 @@ import {
   type Slot,
   rowRef,
 } from '../state/decks';
+import { DETENT, cadence, exactSpeed, snapSpeed, useOutputHz } from '../state/cadence';
 import { showName } from '../state/hub';
 import { useProjectInfo } from '../state/projectAssets';
 import { targetOfSelect } from '../state/scene';
@@ -98,6 +99,17 @@ function speedReadout(speed: number, fps: number | null | undefined): string {
   if (!fps) return `${speed.toFixed(2)}× source speed`;
   return `${(fps * speed).toFixed(1)} fps from a ${fps.toFixed(fps % 1 ? 2 : 0)} fps source`;
 }
+
+const CADENCE = {
+  even: { label: 'even', tone: 'text-ok', title: (hz: number) => `Every clip frame holds the same number of ${hz} Hz refreshes: the smoothest motion this speed can give.` },
+  source: { label: 'source rate', tone: '', title: (hz: number) => `The speed the clip was made at. Its frames hold a regular pattern of ${hz} Hz refreshes.` },
+  uneven: {
+    label: 'uneven',
+    tone: 'text-amber',
+    title: (hz: number) =>
+      `Clip frames hold a mixed number of ${hz} Hz refreshes, which can hitch on slow, smooth motion. Drag the speed near an even rate and it sticks there.`,
+  },
+} as const;
 
 /** N more renders like this clip, filed into this deck and row as NEW when they land.
  *  A paid run asks first: the first click shows the estimate, the second starts it. */
@@ -196,6 +208,10 @@ export function ClipSettingsPanel({
   const bounce = s.loop === 'bounce';
   // A bounce plays the window twice per cycle.
   const cycle = span != null && speed > 0 ? (span * (bounce ? 2 : 1)) / speed : null;
+  // Speeds whose frames land evenly on the output's refreshes (`state/cadence.ts`).
+  const hz = useOutputHz();
+  const fps = info?.fps ?? null;
+  const fit = fps ? cadence(speed, fps, hz) : null;
   // What `Auto` means here: the show's clip fill, picked in show setup.
   const { info: show } = useProjectInfo(showName());
   const showFill = CLIP_FILLS.find((f) => f.id === (show?.clip_fill ?? 'mirror')) ?? CLIP_FILLS[0];
@@ -309,10 +325,16 @@ export function ClipSettingsPanel({
               defaultValue={speedToPos(1)}
               size="sm"
               format={(p) => `${posToSpeed(p).toFixed(2)}×`}
-              onChange={(p) => set({ rate: signed(posToSpeed(p)) })}
+              snap={fps ? (p) => speedToPos(snapSpeed(posToSpeed(p), fps, hz, DETENT)) : undefined}
+              onChange={(p) => set({ rate: signed(fps ? exactSpeed(posToSpeed(p), fps, hz) : posToSpeed(p)) })}
             />
             <div className="num text-[10px] text-fg3 px-0.5 truncate">
-              {speedReadout(speed, info?.fps)}
+              {speedReadout(speed, fps)}
+              {fit && speed > 0 && (
+                <span className={CADENCE[fit].tone} title={CADENCE[fit].title(hz)}>
+                  {` · ${CADENCE[fit].label}`}
+                </span>
+              )}
               {cycle != null ? ` · one loop ${cycle.toFixed(2)} s` : ''}
             </div>
             <Row label="Direction">

@@ -65,6 +65,7 @@
       "max": 1,
       "min": 0,
       "name": "entropy",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float",
       "ui": {
@@ -99,6 +100,7 @@
       "max": 1,
       "min": 0,
       "name": "dot",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -107,6 +109,7 @@
       "max": 1,
       "min": 0,
       "name": "jitter",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float",
       "ui": {
@@ -233,12 +236,14 @@
       "max": 1,
       "min": 0,
       "name": "accent",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
     {
       "default": "#ffffff",
       "name": "accent_color",
+      "widget": "hidden",
       "type": "color",
       "ui": {
         "blend": {

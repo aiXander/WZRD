@@ -86,6 +86,7 @@ function TakeButton() {
   return (
     <button
       data-anchor="take"
+      data-midi="take"
       onClick={() => take()}
       onPointerEnter={() => setTitle(takeTitle(fmtFade(fade)))}
       disabled={phase === 'ramping'}
@@ -146,6 +147,7 @@ export function DeckPanel() {
         <Fader
           className="flex-1"
           label="FADE"
+          midi="master.crossfade"
           value={secondsToPos(crossfade)}
           min={0}
           max={1}

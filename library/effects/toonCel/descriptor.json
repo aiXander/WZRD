@@ -9,7 +9,7 @@
     {"name": "bands", "type": "float", "default": 5, "min": 2, "max": 12, "step": 1},
     {"name": "softness", "type": "float", "default": 6, "min": 1, "max": 24, "step": 0.5},
     {"name": "outline", "type": "float", "default": 0.85, "min": 0, "max": 1, "step": 0.01},
-    {"name": "saturation", "type": "float", "default": 1.2, "min": 0, "max": 2, "step": 0.01},
+    {"name": "saturation", "type": "float", "default": 1.2, "min": 0, "max": 2, "step": 0.01, "widget": "hidden"},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
     {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
     {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Lines"]}},

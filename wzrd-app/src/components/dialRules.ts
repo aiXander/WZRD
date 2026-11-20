@@ -12,6 +12,9 @@ export function sceneNumber(layer: Pick<Layer, 'params'>, input: EffectInput): n
   return typeof raw === 'number' ? raw : Number(input.default ?? 0) || 0;
 }
 
+/** An input the desk can ever show as a dial: not the clip slot, not one pruned with `widget: "hidden"`. */
+export const isDial = (input: EffectInput): boolean => input.type !== 'image' && input.widget !== 'hidden';
+
 /** `ui.show_when`: a dial that means nothing under the other dials' current values. */
 function shown(input: EffectInput, layer: Pick<Layer, 'params'>, all: EffectInput[], pins?: Record<string, number>): boolean {
   if (input.widget === 'hidden') return false;

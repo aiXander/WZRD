@@ -50,7 +50,8 @@
       "default": 0,
       "min": 0,
       "max": 1,
-      "step": 0.01
+      "step": 0.01,
+      "widget": "hidden"
     },
     {
       "default": 0.5,
@@ -66,7 +67,8 @@
       "min": 0,
       "name": "sparks",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "name": "map",

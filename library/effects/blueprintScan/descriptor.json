@@ -48,6 +48,7 @@
     {
       "name": "variety",
       "type": "float",
+      "widget": "hidden",
       "default": 1,
       "min": 0,
       "max": 1,
@@ -56,6 +57,7 @@
     {
       "name": "variant",
       "type": "float",
+      "widget": "hidden",
       "default": 0,
       "min": 0,
       "max": 64,
@@ -86,6 +88,7 @@
     {
       "name": "hierarchy",
       "type": "float",
+      "widget": "hidden",
       "default": 0.5,
       "min": 0,
       "max": 1,
@@ -94,6 +97,7 @@
     {
       "name": "glow",
       "type": "float",
+      "widget": "hidden",
       "default": 0.6,
       "min": 0,
       "max": 1,
@@ -208,6 +212,7 @@
     {
       "name": "front",
       "type": "float",
+      "widget": "hidden",
       "default": 0.7,
       "min": 0,
       "max": 1,
@@ -272,6 +277,7 @@
     {
       "name": "edge_snap",
       "type": "float",
+      "widget": "hidden",
       "default": 0.5,
       "min": 0,
       "max": 1,

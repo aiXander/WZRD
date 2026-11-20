@@ -52,6 +52,7 @@
       "max": 1,
       "min": 0,
       "name": "roll",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -84,6 +85,7 @@
       "max": 2,
       "min": 0,
       "name": "edges",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -149,7 +151,8 @@
     {
       "default": "#ffffff",
       "name": "edge",
-      "type": "color"
+      "type": "color",
+      "widget": "hidden"
     }
   ]
 }

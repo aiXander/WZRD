@@ -96,8 +96,10 @@ export const generatorPath = (id: string) => GENERATOR_PATH + id;
 export const generatorLayerId = (path: string) => GENERATOR_LAYER + path.slice(GENERATOR_PATH.length);
 const generatorPathOf = (layerId: string) => GENERATOR_PATH + layerId.slice(GENERATOR_LAYER.length);
 
-/** A layer or stage running a deck generator (a `gen_<id>` that isn't playing a clip). */
-const runsGenerator = (b: Layer | Stage) => isGeneratorLayer(b.id) && b.effect !== PLAIN_CLIP && typeof b.params?.image?.clip !== 'string';
+/** A layer or stage running a deck generator slot: a `gen_<id>` with an effect. An FX
+ *  slot's (an effect over a clip) carries that clip in its own `image`, so the clip
+ *  doesn't make it a clip player: it still plays slot `generator:<id>`. */
+export const runsGenerator = (b: Layer | Stage) => isGeneratorLayer(b.id) && b.effect !== PLAIN_CLIP;
 
 /** The effect behind a playing generator's slot path, among one leg's layers (a
  *  scene's, or `scene.ts::layerStructure`'s: it keeps what this reads). */
@@ -116,9 +118,9 @@ function absClip(clip: string): string {
 
 /** The slot path a layer or stage plays, or null: compare this to a slot's `path`. */
 function playedBy(b: Layer | Stage): string | null {
+  if (runsGenerator(b)) return generatorPathOf(b.id);
   const clip = b.params?.image?.clip;
-  if (typeof clip === 'string') return absClip(clip);
-  return runsGenerator(b) ? generatorPathOf(b.id) : null;
+  return typeof clip === 'string' ? absClip(clip) : null;
 }
 
 /** Layer id → slot paths it (or its chain) plays, in one leg's scene. */
@@ -155,7 +157,7 @@ function plays(layer: string, path?: string, json = roomSceneJson()): boolean {
  *  own default is the free-running clock, on which a newly fired clip would show
  *  whatever frame the clock is at (looking like it took over the previous clip's
  *  time). On a clip already playing, `restart` changes nothing: its stream carries over. */
-function imageParam(clip: string, s: ClipSettings = {}): Record<string, unknown> {
+export function imageParam(clip: string, s: ClipSettings = {}): Record<string, unknown> {
   const { gain: _retired, ...rest } = s;
   const image: Record<string, unknown> = { clip, placement: 'region', rate: 1, restart: true, ...rest };
   if (s.fit === 'auto') {

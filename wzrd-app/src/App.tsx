@@ -35,6 +35,9 @@ import { useHubWire } from './state/hub';
 import { ensureMasks } from './state/masks';
 import { loadLayout } from './ui/layoutStore';
 import { useShortcuts } from './state/shortcuts';
+import { initMidi } from './state/midi';
+import { MidiConfigHost } from './components/MidiConfig';
+import { MidiSetup } from './components/MidiSetup';
 import { HelpOverlay, Toasts, TopBar } from './components/TopBar';
 import { AppContextMenu } from './ui/AppContextMenu';
 import { ConfirmDialog } from './ui/ConfirmDialog';
@@ -182,6 +185,10 @@ export default function App() {
   }, [pack]);
 
   useEffect(() => {
+    void initMidi();
+  }, []);
+
+  useEffect(() => {
     let unlistenT: (() => void) | undefined;
     let unlistenS: (() => void) | undefined;
     let unlistenP: (() => void) | undefined;
@@ -226,6 +233,8 @@ export default function App() {
       <AppContextMenu />
       <ConfirmDialog />
       <MissingInputsModal />
+      <MidiConfigHost />
+      <MidiSetup />
     </div>
   );
 }

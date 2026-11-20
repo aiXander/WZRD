@@ -16,6 +16,8 @@ import { ProjectMenu } from './ProjectMenu';
 import { openSetup } from '../state/setup';
 import { AudioLamp } from './AudioLamp';
 import { LedLamp } from './LedLamp';
+import { MidiLamp } from './MidiConfig';
+import { activeMode, connected, setMapping, templateOf, useMidi } from '../state/midi';
 import { HubLamp } from './HubLamp';
 import { OutputPill } from './OutputPill';
 import { JobsPill } from './JobsPill';
@@ -180,6 +182,7 @@ function SetupMenu() {
   const [open, setOpen] = useState(false);
   const inMenuRoom = MENU_ROUTES.some((r) => r.id === route);
   const showRoom = route === 'show';
+  const midi = useMidi((s) => (connected(s) ? `${templateOf(s)?.name ?? s.config?.device} · ${activeMode(s)?.name} mode` : s.config ? 'Controller not connected' : 'No controller mapped yet'));
   const go = (r: Route) => {
     setRoute(r);
     setOpen(false);
@@ -189,7 +192,7 @@ function SetupMenu() {
       <button
         ref={anchor}
         onClick={() => setOpen((o) => !o)}
-        title="Setup: Align (⌘3), Debug (⌘4), panel layout"
+        title="Setup: Align (⌘3), Debug (⌘4), MIDI controller, panel layout"
         className={
           'h-7 w-7 shrink-0 rounded-md text-[13px] border ' +
           (open || inMenuRoom ? 'bg-raised border-line2 text-fg' : 'border-transparent text-fg3 hover:text-fg hover:bg-raised')
@@ -211,6 +214,26 @@ function SetupMenu() {
               }}
               title="Show setup"
               sub="Photos, surface, segmentation, regions — once per show"
+            />
+          </div>
+          <div className="label px-1 pt-3 pb-1.5 mt-2 border-t border-line">MIDI controller</div>
+          <div className="flex flex-col gap-0.5">
+            <MenuRow
+              onClick={() => {
+                if (route !== 'show') setRoute('show');
+                setMapping(true);
+                setOpen(false);
+              }}
+              title="MIDI setup mode"
+              sub="Click a control on screen, then touch the controller"
+            />
+            <MenuRow
+              onClick={() => {
+                useMidi.setState({ configOpen: true });
+                setOpen(false);
+              }}
+              title="MIDI mapping…"
+              sub={midi}
             />
           </div>
           <div className="label px-1 pt-3 pb-1.5 mt-2 border-t border-line">Panel layout</div>
@@ -473,6 +496,7 @@ function Health() {
     <div className="flex items-center h-8 rounded-lg bg-bg border border-line divide-x divide-line shrink-0">
       <AudioLamp />
       <LedLamp />
+      <MidiLamp />
       <div
         className="flex items-center gap-1.5 px-2 xl:px-2.5 h-full text-[11px] text-fg2"
         title={
@@ -520,6 +544,7 @@ export function HelpOverlay() {
     ['← →', 'Walk the row’s tiles, cueing each on the stage'],
     ['Enter', 'Fire the tile under the cursor on the wall'],
     ['P', 'Update the cursor tile’s thumbnail: this frame of its layer, alone (also on its right-click)'],
+    ['U', 'Update the thumbnail of the tile the aimed row plays now (wall first, else the draft)'],
     ['⌫', 'Cut the cursor’s tile from the deck (after a click on the deck; Undo in the toast)'],
     ['↑ ↓', 'Previous / next row (aims its layer)'],
     ['1 – 9', 'Fire slot N of the row'],

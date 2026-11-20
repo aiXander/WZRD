@@ -6,7 +6,7 @@
 // D11): ←/→ step the tile cursor along its row and CUE each tile, Enter FIREs it,
 // ⌫ cuts it from the deck, ↑/↓ change row (aiming its layer: rows are layers), 1–9
 // fire slot N of the row, ⌥1–9 cue it. T = TAKE, ⇧T = CLEAR. P re-takes the cursor
-// tile's thumbnail from its layer. M (■ stop the row) and [ ]
+// tile's thumbnail from its layer, U the one the aimed row plays now. M (■ stop the row) and [ ]
 // (opacity) act on the aimed layer, on the aimed leg. ⌘N opens "+ New layer".
 
 import { call, IN_TAURI } from '../api/transport';
@@ -36,7 +36,7 @@ import { redo, undo } from './history';
 import { flushScene } from './sceneCommit';
 import { useStore, type Route } from './store';
 import { openNewLayer } from './targetPicker';
-import { retakeTileThumbnail } from './tileThumbnail';
+import { retakePlayingThumbnail, retakeTileThumbnail } from './tileThumbnail';
 import { modalOpen } from '../ui/media/modalState';
 import { isTypingTarget } from '../ui/typingTarget';
 
@@ -191,6 +191,10 @@ export function useShortcuts() {
           if (t?.slot) void retakeTileThumbnail(t.slot, t.row);
           return;
         }
+        case 'u':
+        case 'U':
+          // The tile the aimed row plays now (wall first) gets this frame as its picture.
+          return retakePlayingThumbnail(aimedRow());
         case 'm':
         case 'M':
           // The row header's ■: stop what the aimed row plays, faded over the CLIP master.

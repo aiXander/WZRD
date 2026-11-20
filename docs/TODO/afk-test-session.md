@@ -104,6 +104,7 @@ point is one sitting.
 | B41 | Region edits fade, Live effects land at 0, memory chains (2026-11-19) | ≈ 5 min | a layer's region change fades over the clip-fade master on the wall; an effect added in Live shows no frame at full; a generator plays under lightTrails without a refusal or a crash |
 | B42 | Tiles and re-runs from another show's wall (2026-11-20) | ≈ 8 min | a tile copied from fey shows ⚠ in pannenhuis and its modal fixes it; "More like this" on a fey clip renders on the open show's surface and maps, and asks when the show lacks an input |
 | B43 | Operator window: in and out of fullscreen (2026-11-20) | ≈ 2 min | ⌃⌘F, the View menu item and the green button each enter and leave fullscreen, repeatedly; the projector keeps playing |
+| B44 | Stale knob overrides cleared at show open (2026-11-20) | ≈ 2 min | opening fey drops the `session.json` overrides of removed generator tiles and layers; the kept ones still hold their values |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -913,6 +914,20 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Also (Decks from):** 5. Show setup → + New show `b42-import`, **Decks from** = fey, run every step, Build & open. 6. In the open show, Show setup → Regions, Decks from = pannenhuis, **Import now**. Pass: 5: the picker lists fey with its counts (6 decks · 47 clips · 21 generators on 2026-11-20); the new show opens with fey's six deck tabs, its rows as layers, nothing lit, no ⚠ on clip tiles, growth tiles reading "Growth: whole wall"; firing a tile plays it. 6: a toast names what came in, the tabs gain the missing tiles without a restart, both legs have the new layers. Then delete `projects/b42-import` (to the Trash).
 
 **Also (modal on a small screen):** 7. Open Show setup → Regions, then drag the app window so its bottom third and right edge hang off the screen. Pass: within a second the dialog shrinks into the visible part, with ← Back and the lock-in button on screen; dragging the window back restores the full size.
+
+**After the run:** a fail goes in `docs/TODO/backlog.md`; delete this block and its row.
+
+### B44 — Stale knob overrides cleared at show open (2026-11-20)
+
+**Owner:** operator-ui.md "What a delete leaves behind" (`decks.ts::pruneOverrides`). **Duration:** ≈ 2 min.
+
+**Preconditions:** `scripts/wzrd build` current; show `fey` (on 2026-11-20 its `session.json` held 23 override ids for 3 layers).
+
+**Steps:** 1. Copy `projects/fey/session.json` aside. 2. Open fey in the app, wait 5 s, quit. 3. Compare the `overrides` keys of the two files.
+
+**Pass criteria:** gone: `fx_region_3` only if fey's decks no longer have a dormant row for it, and every `gen_<id>` with no `generator:<id>` slot in `decks.json` (4 on 2026-11-20). Kept, values unchanged: the layers and stages of `scene.json` / `.wzrd/design.scene.json`, the `master_*` ids in the scene's `post`, and `gen_<id>` of every generator slot. A master effect or a generator tile opens with the dials it had.
+
+**Results:** _(filled by the runner)_
 
 **After the run:** a fail goes in `docs/TODO/backlog.md`; delete this block and its row.
 

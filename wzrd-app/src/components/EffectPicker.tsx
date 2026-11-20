@@ -35,6 +35,7 @@ import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyEffectRef } from '../ui/agentRef'
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
 import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../ui/media/pathDrag';
 import { Btn, RenameField } from '../ui/primitives';
+import { isDial } from './dialRules';
 import type { PickKind } from './PickerPopover';
 
 type Section = { id: string; name: string; effects: string[]; collapsed: boolean; fixed: boolean; accent?: boolean; agent?: boolean };
@@ -119,7 +120,7 @@ export function EffectPicker({
               name,
               label: displayName(name),
               section: s.name,
-              dials: inputs.filter((i) => i.type !== 'image').map((i) => i.name),
+              dials: inputs.filter(isDial).map((i) => i.name),
               description: [catalog[name]?.brief, catalog[name]?.description].filter(Boolean).join(' '),
               needsClip: needsClip(name),
             };
@@ -195,7 +196,7 @@ export function EffectPicker({
       key={name}
       name={name}
       description={hoverText(catalog[name])}
-      dials={catalog[name]?.inputs.filter((i) => i.type !== 'image').length ?? 0}
+      dials={catalog[name]?.inputs.filter(isDial).length ?? 0}
       needsClip={needsClip(name)}
       thumb={thumbs[name]}
       costBand={catalog[name]?.costBand}

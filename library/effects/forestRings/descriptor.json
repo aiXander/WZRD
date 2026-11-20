@@ -30,7 +30,8 @@
       "min": 0,
       "name": "wobble",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 0.35,
@@ -58,7 +59,8 @@
       "name": "rate",
       "step": 0.25,
       "type": "float",
-      "unit": "per beat"
+      "unit": "per beat",
+      "widget": "hidden"
     },
     {
       "default": 1,
@@ -90,7 +92,8 @@
     {
       "default": "#ff2e9a",
       "name": "heartwood",
-      "type": "color"
+      "type": "color",
+      "widget": "hidden"
     },
     {
       "default": 5,

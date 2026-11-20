@@ -9,7 +9,7 @@
     {"name": "scale", "type": "float", "default": 4.0, "min": 0.5, "max": 24, "step": 0.1, "ui": {"show_when": {"source": [0]}}},
     {"name": "speed", "type": "float", "default": 0.35, "min": 0, "max": 3, "step": 0.01, "unit": "cells/s", "integrate": true, "ui": {"show_when": {"source": [0]}}},
     {"name": "source", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Noise", "Clip", "Wall"]}},
-    {"name": "angle", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01, "unit": "turns", "ui": {"show_when": {"source": [1, 2]}}},
+    {"name": "angle", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01, "unit": "turns", "ui": {"show_when": {"source": [1, 2]}}, "widget": "hidden"},
     {"name": "gain", "type": "float", "default": 1.0, "min": 0, "max": 2, "step": 0.01},
     {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
     {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Amount"]}},

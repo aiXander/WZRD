@@ -21,7 +21,8 @@
       "name": "rate",
       "step": 0.25,
       "type": "float",
-      "unit": "per beat"
+      "unit": "per beat",
+      "widget": "hidden"
     },
     {
       "default": 0.003,
@@ -49,7 +50,8 @@
       "min": 2,
       "name": "rings",
       "step": 0.5,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 0.4,

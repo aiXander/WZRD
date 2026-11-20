@@ -67,7 +67,8 @@
       "name": "rate",
       "step": 0.25,
       "type": "float",
-      "unit": "per beat"
+      "unit": "per beat",
+      "widget": "hidden"
     },
     {
       "default": 1,

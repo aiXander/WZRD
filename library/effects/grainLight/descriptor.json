@@ -45,7 +45,8 @@
       "min": 0,
       "name": "follow",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 1,
@@ -53,7 +54,8 @@
       "min": 0,
       "name": "wall",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 1,

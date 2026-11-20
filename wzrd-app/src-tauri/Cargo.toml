@@ -44,6 +44,8 @@ tungstenite = "0.21"
 # Content fingerprints (studio plan L3: size + sha1 of the first/last MiB),
 # for decks' migration and Relink — must match the hub's `identity.fingerprint`.
 sha1_smol = "1"
+# Hardware controllers (midi.rs): CoreMIDI in and out; WKWebView has no Web MIDI.
+midir = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 # applog.rs: local time for the log file's name and line stamps (localtime_r).

@@ -73,6 +73,10 @@ use legs::{DesignMirror, PendingLiveLoad, PromotePhase, TakeSnapshot};
 use gpu_frame::{FrameEncoder, Part};
 use preview::{FileOpening, FilePreview};
 
+/// A layer thumbnail whose brightest channel is at or under this (of 255) is black:
+/// a clip's dark lead-in between shots reads ~1, JPEG ringing on pure black ~0–3.
+const BLACK_THUMB_MAX: u8 = 8;
+
 /// §5.6 design leg — the AI/operator scratchpad. `None` on single-leg
 /// (headless) runs, where the engine collapses to exactly its pre-two-deck
 /// behaviour.
@@ -1163,8 +1167,14 @@ impl Core {
         };
         let (texture, rect) = shot
             .with_context(|| format!("layer {layer:?} draws nothing right now (muted, faded out or picked out)"))?;
-        crate::probe::read_jpeg(gpu, &texture, rect, width.unwrap_or(320).clamp(32, 1024))
-            .context("thumbnail readback failed")
+        let out = crate::probe::read_jpeg(gpu, &texture, rect, width.unwrap_or(320).clamp(32, 1024))
+            .context("thumbnail readback failed")?;
+        // A black picture is never the one wanted: a clip between shots or a
+        // generator in its dark phase. Refused, so the old picture stays.
+        if image::load_from_memory(&out.0).is_ok_and(|img| img.to_rgb8().iter().all(|&c| c <= BLACK_THUMB_MAX)) {
+            anyhow::bail!("the frame is black right now (the clip or generator is dark at this moment): retake on a lit frame");
+        }
+        Ok(out)
     }
 
     /// `layer.snapshot` — [`Self::layer_jpeg`] returned as base64; the shell

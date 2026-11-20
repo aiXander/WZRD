@@ -46,7 +46,8 @@
       "min": 0,
       "name": "split",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 0.5,
@@ -117,7 +118,8 @@
     {
       "default": "#ffffff",
       "name": "rim_color",
-      "type": "color"
+      "type": "color",
+      "widget": "hidden"
     }
   ]
 }

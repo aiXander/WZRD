@@ -7,7 +7,7 @@
     {"name": "image", "type": "image"},
     {"name": "size", "type": "float", "default": 9, "min": 3, "max": 40, "step": 0.5, "unit": "px"},
     {"name": "mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["RGB plates", "Clip hue", "One tint"]}},
-    {"name": "angle", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.005, "unit": "turns"},
+    {"name": "angle", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.005, "unit": "turns", "widget": "hidden"},
     {"name": "curve", "type": "float", "default": 0.95, "min": 0.4, "max": 2.5, "step": 0.01},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
     {"name": "tint", "type": "color", "default": "#fff1d6", "ui": {"show_when": {"mode": [2]}}},

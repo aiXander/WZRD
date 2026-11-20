@@ -126,7 +126,8 @@
           "Each its own",
           "One surface"
         ]
-      }
+      },
+      "widget": "hidden"
     },
     {
       "default": 0.08235677083333333,
@@ -134,7 +135,8 @@
       "min": 0,
       "name": "pin_edges",
       "step": 0.005,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 1,
@@ -224,7 +226,8 @@
       "type": "float",
       "ui": {
         "section": "Base image"
-      }
+      },
+      "widget": "hidden"
     },
     {
       "default": 0,
@@ -235,7 +238,8 @@
       "type": "float",
       "ui": {
         "needs": "both_photos"
-      }
+      },
+      "widget": "hidden"
     },
     {
       "default": 0,
@@ -342,7 +346,8 @@
             10
           ]
         }
-      }
+      },
+      "widget": "hidden"
     },
     {
       "default": 0,

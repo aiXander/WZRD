@@ -643,9 +643,10 @@ def _options(i: dict) -> Optional[list]:
 
 
 def _dial_compact(i: dict) -> Optional[str]:
-    """`scale 0.3–3 =1`, `mode 0 Rise|1 Hover|2 Swarm =0`, `tint #ffb060`; None for the clip input."""
+    """`scale 0.3–3 =1`, `mode 0 Rise|1 Hover|2 Swarm =0`, `tint #ffb060`; None for the clip input
+    and for a dial the desk hides (`widget: hidden`): the operator could not see or undo it."""
     name, kind, default = i.get("name"), i.get("type"), i.get("default")
-    if kind == "image":
+    if kind == "image" or i.get("widget") == "hidden":
         return None
     if kind != "float":
         return f"{name} {_num(default)}" if default is not None else str(name)

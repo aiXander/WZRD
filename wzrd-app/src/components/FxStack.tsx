@@ -47,6 +47,7 @@ import { PickerPopover, type PickKind } from './PickerPopover';
 import { ClipTransport } from './ClipTransport';
 import { Dials, ImageRow } from './LayerParams';
 import { dragToReorder } from './rowDrag';
+import { KIND_GLYPH, KIND_TEXT, KIND_TITLE, fxClipOf, shortClipName, useTileKind } from './tileKind';
 
 const select = (id: string) => useStore.getState().setSelectedLayerId(id);
 
@@ -357,14 +358,47 @@ function SourceDials({ layer, chain, leg }: { layer: Layer; chain: Chain; leg: L
   const src = chain.source ?? chain.plain;
   const sel = layer.select ?? {};
   const fade = typeof sel.region === 'string' ? { region: sel.region } : typeof sel.group === 'string' ? { group: sel.group } : null;
+  // A shader source (a generator, or an effect tile's effect) gets the FX rows' ⋮.
+  const shader = src && typeof src.effect === 'string' && src.effect !== PLAIN_CLIP ? src : null;
   return (
     <>
-      {src ? <Dials layer={asLayer(layer, src)} leg={leg} /> : <ImageRow value={chain.clip} />}
+      {shader && <SourceLine layer={layer} entry={shader} leg={leg} />}
+      {src ? <Dials layer={asLayer(layer, src)} leg={leg} hideImage={!!shader} /> : <ImageRow value={chain.clip} />}
       {!src && chain.clip === undefined && (
         <div className="text-[11px] text-fg3 leading-snug">Dark until you click a clip in the deck. Add clips from Studio with “+ Deck”.</div>
       )}
       {fade && <EdgeFade target={fade} />}
     </>
+  );
+}
+
+/** The shader source's line atop its dials, in the shape of the clip's (`ImageRow`):
+ *  what it is (a generator, or an effect tile's effect and the clip it runs over) and
+ *  the FX rows' ⋮ (Save as default, Copy for agent). Not a chain row: a source never moves. */
+function SourceLine({ layer, entry, leg }: { layer: Layer; entry: ChainEntry; leg: LegName }) {
+  const effect = entry.effect as string;
+  const kind = useTileKind(effect);
+  const clip = kind === 'fx' ? fxClipOf(entry.params) : null;
+  const items = useDialItems(
+    effect,
+    () => void makeSettingsDefault(effect, { layer: asLayer(layer, entry), leg }),
+    () => void copyFxRef(layer.id, entry.id, effect, true),
+  );
+  return (
+    <div className="flex items-center gap-2 h-8 px-2 rounded-md bg-panel2 border border-line text-[11px]" title={KIND_TITLE[kind]}>
+      <span className="text-fg3 shrink-0">{kind === 'fx' ? 'Effect' : 'Generator'}</span>
+      <span className="truncate flex-1 text-fg">
+        <span className={KIND_TEXT[kind]}>{KIND_GLYPH[kind]} </span>
+        {effectLabel(effect)}
+        {clip && (
+          <span className="text-fg3" title={clip}>
+            {' over '}
+            <span className="num">{shortClipName(clip)}</span>
+          </span>
+        )}
+      </span>
+      <RowMenu items={items} title="Save dials as default, copy for agent" />
+    </div>
   );
 }
 
@@ -413,6 +447,7 @@ function FxRow({
           <EntryTools
             strength={strength}
             onStrength={(v) => setChainStrength(entry.id, v)}
+            midi={`fx.${index + 1}.strength`}
             title={STRENGTH_TITLE + (leg === 'live' ? '. On the wall, now' : '')}
             index={index}
             count={count}
@@ -447,7 +482,10 @@ export function EntryTools({
   onDuplicate,
   onRemove,
   extra = [],
+  midi,
 }: {
+  /** The strength fader's MIDI control id. */
+  midi?: string;
   strength: number;
   onStrength: (v: number) => void;
   title: string;
@@ -484,6 +522,7 @@ export function EntryTools({
         color={strengthColor(strength)}
         size="sm"
         title={title}
+        midi={midi}
         className="shrink-0 w-[84px]"
       />
       <span ref={anchor} className="shrink-0 flex">

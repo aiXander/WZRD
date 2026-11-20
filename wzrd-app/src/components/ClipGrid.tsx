@@ -51,12 +51,12 @@ import { Children, createContext, memo, useContext, useEffect, useMemo, useRef, 
 import { libraryItems, mediaUrl, type Job, type LibraryItem } from '../api/hub';
 import type { PackInfo } from '../api/ipc';
 import { isActiveJob } from '../api/jobStatus';
-import { clipsOfLayers, generatorEffect, isGeneratorPath } from '../state/clips';
-import { aimLayer, aimRow, cueSlot, dropEffectOnRow, fireSlot, replaceLastChainEffect, setAim, stopRow } from '../state/actions';
+import { clipsOfLayers, generatorEffect, generatorLayerId, isGeneratorPath } from '../state/clips';
+import { aimLayer, aimRow, controlLeg, cueSlot, dropEffectOnRow, fireSlot, replaceLastChainEffect, setAim, stopRow } from '../state/actions';
 import {
   UNASSIGNED,
   activeDeck,
-  addGenerator,
+  addEffectTile,
   anchorAt,
   createDeck,
   deckRows,
@@ -94,7 +94,7 @@ import {
 } from '../state/decks';
 import { useHub, useJobsFeed } from '../state/hub';
 import { useMaskVersion } from '../state/masks';
-import { displayName, useEffectLibrary, useEffectNames } from '../state/effectLibrary';
+import { displayName, makeSettingsDefault, useEffectLibrary, useEffectNames } from '../state/effectLibrary';
 import { needsClip, targetName, type Layer } from '../state/scene';
 import { useStore } from '../state/store';
 import { NEW_LAYER_TITLE, openNewLayer } from '../state/targetPicker';
@@ -107,8 +107,9 @@ import { RenameField } from '../ui/primitives';
 import { ClipSettingsPanel } from './ClipSettingsPanel';
 import { holdLabel, TileAutoPlayPopover } from './AutoPlayControls';
 import { DeleteFromDiskDialog } from './DeleteFromDiskDialog';
-import { revealGenerator } from './FxStack';
+import { revealGenerator, useDialItems } from './FxStack';
 import { PickerPopover } from './PickerPopover';
+import { KIND_BORDER, KIND_CHIP, KIND_CHIP_BG, KIND_GLYPH, KIND_TEXT, KIND_TITLE, fxClipOf, shortClipName, useTileKind, type TileKind } from './tileKind';
 import { TileIssuesModal } from './WallBound';
 import { useConditioningMaps } from '../state/conditioningMaps';
 import { issueLine, useSlotIssues } from '../state/wallBound';
@@ -621,7 +622,7 @@ const LayerRow = memo(function LayerRow({
               onLive={liveClips.includes(s.path)}
             />
           ) : (
-            <EmptySlot key={`empty-${i}`} row={row.key} at={i} />
+            <EmptySlot key={`empty-${i}`} row={row.key} at={i} playable={playable} />
           )
         )}
         {playable && <AddGenerator row={row.key} />}
@@ -693,16 +694,53 @@ function AddGenerator({ row }: { row: string }) {
   );
 }
 
-function EmptySlot({ row, at }: { row: string; at: number }) {
+/** An empty cell. Right-click: the picker popover, open until closed; a generator becomes
+ *  a GEN tile here, an effect an FX tile over the row's nearest clip (`addEffectTile`),
+ *  cued on a playable row so the stage previews it. Cycling the open picker swaps the
+ *  tile it made; the last one tried stays. */
+function EmptySlot({ row, at, playable }: { row: string; at: number; playable: boolean }) {
   const { dropProps, hovering } = useSlotDrop(row, at);
+  const [picker, setPicker] = useState<HTMLElement | null>(null);
+  const trial = useRef<string | null>(null);
+  const pick = async (name: string, again: boolean) => {
+    const prev = again ? trial.current : null;
+    trial.current = null;
+    if (prev) await dropSlots([prev]);
+    const slot = await addEffectTile(name, row, at);
+    if (!slot) return useStore.getState().toast(`${displayName(name)} runs over a clip: put a clip on this row first`, 'warn');
+    trial.current = slot.path;
+    if (!playable) return;
+    cueSlot(slot, row, false);
+    const layer = rowLayer(row);
+    if (layer) revealGenerator(layer);
+  };
   return (
-    <div
-      {...dropProps}
-      onClick={() => anchorAt(row, at)}
-      title="⌘V pastes copied clips here"
-      data-deck-slot={at}
-      className={'shrink-0 rounded-md border border-dashed ' + (hovering ? 'border-deck ' : 'border-line ') + TILE_SIZE}
-    />
+    <>
+      <div
+        {...dropProps}
+        onClick={() => anchorAt(row, at)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setPicker(e.currentTarget);
+        }}
+        title="⌘V pastes copied clips here · right-click: add a generator, or an effect over this row’s clip, as a tile"
+        data-deck-slot={at}
+        className={'shrink-0 rounded-md border border-dashed ' + (hovering || picker ? 'border-deck ' : 'border-line ') + TILE_SIZE}
+      />
+      {picker && (
+        <PickerPopover
+          anchor={picker}
+          initial="generators"
+          hint={{ generators: 'a GEN tile here', effects: 'an FX tile here: the effect over this row’s nearest clip' }}
+          leg="design"
+          onClose={() => {
+            trial.current = null;
+            setPicker(null);
+          }}
+          onPick={(name, _kind, again) => void pick(name, again)}
+        />
+      )}
+    </>
   );
 }
 
@@ -759,6 +797,10 @@ const SlotTile = memo(function SlotTile({
   // Mid-conversion (or after it failed) the source's thumbnail stands in.
   const { name, thumbUrl } = useTileFace(slot.path, generator, info, file === 'ok' ? info : file === 'missing' ? undefined : sourceInfo, slot.thumb);
   const kind = useTileKind(generator);
+  // The tile's dials as its shader's defaults: the FX rows' ⋮ item, here on the right-click.
+  const dialItems = useDialItems(generator, () =>
+    void makeSettingsDefault(generator!, { layer: { id: generatorLayerId(slot.path), params: slot.params ?? {} }, leg: controlLeg() }),
+  );
   const speed = slot.settings?.rate;
   const title = (slot.new ? 'NEW: an agent filed this, not played yet\n' : '') + issues.map((i) => `⚠ ${issueLine(i)}\n`).join('') + tileTitle({ name, generator, effectGone, info, pack, file, conversion, cued, onDraft, onLive, target });
   return (
@@ -870,7 +912,7 @@ const SlotTile = memo(function SlotTile({
         </button>
       )}
       {info?.score != null && (
-        <span className="absolute top-[3px] right-[16px] num text-[9px] font-bold px-1 rounded-sm bg-black/70 text-amber">{info.score}</span>
+        <span className="absolute top-[3px] right-[32px] num text-[9px] font-bold px-1 rounded-sm bg-black/70 text-amber">{info.score}</span>
       )}
       <button
         onClick={(e) => {
@@ -886,7 +928,7 @@ const SlotTile = memo(function SlotTile({
         ✕
       </button>
       <KindChip kind={kind} />
-      <TileCaption name={name} kind={kind} clip={kind === 'fx' ? fxClipName(slot) : null} />
+      <TileCaption name={name} kind={kind} clip={kind === 'fx' ? fxClipOf(slot.params) : null} />
     </div>
     {menu && generator && (
       <ContextMenu
@@ -895,6 +937,7 @@ const SlotTile = memo(function SlotTile({
         items={[
           { label: AGENT_REF_LABEL, title: AGENT_REF_TITLE, onClick: () => void copySlotRef(slot, row, activeDeck(useDecks.getState().doc)?.name ?? null) },
           { label: 'Duplicate', title: 'Another slot with the same dials, to tune as a second look', onClick: () => void duplicateGenerator(slot.path) },
+          ...dialItems,
           { label: 'Auto-play…', title: 'Skip this tile in the row’s auto-play, or give it its own play time', onClick: () => setAutoOpen(true) },
           { label: THUMB_LABEL, title: THUMB_TITLE, onClick: () => void retakeTileThumbnail(slot, row) },
           ...(slot.thumb ? [{ label: RESET_THUMB_LABEL, title: RESET_THUMB_TITLE, onClick: () => void setSlotThumb(slot.path, null) }] : []),
@@ -974,7 +1017,7 @@ function tileTitle(t: {
       ? 'drag onto a layer’s row to play it'
       : `top: ${t.onLive ? (t.generator ? 'aim at it on the wall' : 'retrigger it on the wall (from its in point)') : 'fire on this layer, on the wall now'} · bottom strip / ⌥-click: ${t.onDraft ? 'aim the cue at it (edit it on PREVIEW, TAKE sends it)' : 'cue it (the stage previews it, TAKE sends it)'} · drag: move`,
     t.target && (t.onLive || t.onDraft) ? 'stop: the row header’s ■ (M), on the leg you’re aimed at' : null,
-    t.generator ? 'right-click: copy for agent, duplicate, update thumbnail' : 'right-click: clip settings, copy for agent, update thumbnail',
+    t.generator ? 'right-click: copy for agent, duplicate, save as default, update thumbnail' : 'right-click: clip settings, copy for agent, update thumbnail',
     '⌘/ctrl-click: select more · ⇧-click: select from the last clicked tile to here · ⌘A: the layer’s clips, again: the whole deck',
     'drag onto a tile: swap them · onto its left / right edge: insert there · ⌘C/⌘X/⌘V copy, cut, paste · ⌘⌫ remove',
   ]
@@ -1046,49 +1089,26 @@ function AutoToggle({ slot }: { slot: NonNullable<Slot> }) {
   );
 }
 
-/** What a tile plays, at a glance: a clip (no mark), a generator (violet GEN: a shader
- *  making its own picture), or an effect slot (green FX: a generator slot whose effect
- *  processes a clip, with that clip set in its `params.image`, so it plays the effect
- *  over that clip). */
-type TileKind = 'clip' | 'gen' | 'fx';
-function useTileKind(generator: string | null): TileKind {
-  return useStore((s) => (generator == null ? 'clip' : needsClip(s.catalog[generator]) ? 'fx' : 'gen'));
-}
-const KIND_BORDER: Record<TileKind, string> = {
-  clip: 'border-line hover:border-line2',
-  gen: 'border-accent-violet/55 hover:border-accent-violet/90',
-  fx: 'border-accent-green/55 hover:border-accent-green/90',
-};
 function KindChip({ kind }: { kind: TileKind }) {
-  if (kind === 'clip') return null;
   return (
     <span
-      className={
-        'absolute top-[3px] right-[3px] text-[8px] font-bold tracking-wider leading-[11px] px-[3px] rounded-sm pointer-events-none ' +
-        (kind === 'gen' ? 'bg-accent-violet text-black' : 'bg-accent-green text-black')
-      }
+      title={KIND_TITLE[kind]}
+      className={'absolute top-[3px] right-[3px] text-[8px] font-bold tracking-wider leading-[11px] px-[3px] rounded-sm pointer-events-none ' + KIND_CHIP_BG[kind]}
     >
-      {kind === 'gen' ? 'GEN' : 'FX'}
+      {KIND_CHIP[kind]}
     </span>
   );
 }
 
+/** The tile's name, after its kind's glyph; an effect tile adds the clip it runs over. */
 function TileCaption({ name, kind, clip }: { name: React.ReactNode; kind: TileKind; clip?: string | null }) {
   return (
     <span className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-black/65 text-[9px] text-fg2 truncate text-left">
-      {kind === 'gen' && <span className="text-accent-violet">✦ </span>}
-      {kind === 'fx' && <span className="text-accent-green">⧉ </span>}
+      <span className={KIND_TEXT[kind]}>{KIND_GLYPH[kind]} </span>
       {name}
-      {kind === 'fx' && clip && <span className="text-fg4"> · {clip}</span>}
+      {kind === 'fx' && clip && <span className="text-fg4"> over {shortClipName(clip)}</span>}
     </span>
   );
-}
-
-/** The clip an effect slot runs over (`params.image.clip`), as a short file name. */
-function fxClipName(slot: { params?: Record<string, unknown> }): string | null {
-  const image = slot.params?.image as { clip?: unknown } | undefined;
-  if (!image || typeof image.clip !== 'string') return null;
-  return image.clip.split('/').pop()!.replace(/\.[^.]+$/, '');
 }
 
 /** Something this row plays that no tile of this deck shows: its layer moved here

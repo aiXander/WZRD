@@ -74,14 +74,25 @@ export function Dials({ layer, leg, hideImage }: { layer: Layer; leg: LegName; h
     const v = pins?.[b.dial] ?? sceneNumber(layer, dial);
     return Math.abs(v - b.off) < 1e-3 ? `Does nothing while ${prettify(b.dial)} is ${b.off}` : undefined;
   };
+  // A section's heading sits on its first dial in the descriptor; when that dial doesn't
+  // show (hidden, or out of its mode) the heading moves to the section's first one that does.
+  const headings = new Map<string, string>();
+  let pending: string | undefined;
+  for (const input of all) {
+    if (input.ui?.section) pending = input.ui.section;
+    if (pending && dialVisible(input, layer, all, pins, pack)) {
+      headings.set(input.name, pending);
+      pending = undefined;
+    }
+  }
   return (
     <>
       {all.length === 0 && <div className="text-[11px] text-fg3 p-1">This effect has no controls.</div>}
       {all.map((input) =>
         !dialVisible(input, layer, all, pins, pack) ? null : (
           <Fragment key={input.name}>
-            {input.ui?.section && (
-              <div className="mt-1.5 first:mt-0 text-[10px] font-semibold uppercase tracking-wider text-fg3">{input.ui.section}</div>
+            {headings.has(input.name) && (
+              <div className="mt-1.5 first:mt-0 text-[10px] font-semibold uppercase tracking-wider text-fg3">{headings.get(input.name)}</div>
             )}
             {input.type === 'image' ? (
               layer.stages?.length ? (

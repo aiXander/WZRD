@@ -37,6 +37,7 @@
       "max": 1,
       "min": 0,
       "name": "roll",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -70,6 +71,7 @@
       "max": 4,
       "min": 0.3,
       "name": "width",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -86,6 +88,7 @@
       "max": 1,
       "min": 0,
       "name": "floor",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },

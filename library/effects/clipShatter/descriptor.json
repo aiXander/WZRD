@@ -23,6 +23,7 @@
       "name": "reach",
       "step": 0.001,
       "type": "float",
+      "widget": "hidden",
       "unit": "canvas h"
     },
     {
@@ -64,7 +65,8 @@
       "min": 0,
       "name": "cracks",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 1,
@@ -138,7 +140,8 @@
     {
       "default": "#ffffff",
       "name": "crack",
-      "type": "color"
+      "type": "color",
+      "widget": "hidden"
     }
   ]
 }

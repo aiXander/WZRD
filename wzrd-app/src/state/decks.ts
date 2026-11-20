@@ -40,14 +40,19 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { call } from '../api/transport';
-import { hubCall, listFolder, putSelection, type LibraryItem } from '../api/hub';
+import { paramList, paramOverride } from '../api/ipc';
+import { hubCall, libraryItems, listFolder, putSelection, type LibraryItem } from '../api/hub';
+import { outputHz, snapRate } from './cadence';
+import { refreshOutput, useOutput } from './output';
 import { isActiveJob } from '../api/jobStatus';
 import { ensureHub, hubUp, refreshJobs, showName } from './hub';
 import {
   applyClipSettings,
   generatorLayerId,
   generatorPath,
+  imageParam,
   isGeneratorLayer,
+  runsGenerator,
   isGeneratorPath,
   playSlot,
   playedPaths,
@@ -58,7 +63,7 @@ import {
   type RowRef,
 } from './clips';
 import { UNASSIGNED, fileRow, knownRows, layerRow, normalizeRows, rowLayer, type Autopilot, type Hold, type RowInfo } from './deckRows';
-import { CANVAS_TARGET, PLAIN_CLIP, findLayerOrStage, groupTarget, layersAndStages, needsClip, parseScene, prettify, targetOfSelect, type Layer } from './scene';
+import { CANVAS_TARGET, PLAIN_CLIP, findLayerOrStage, groupTarget, layersAndStages, needsClip, parseScene, prettify, sceneIds, targetOfSelect, type Layer } from './scene';
 import { reshare } from './reshare';
 import { commitOnLeg, commitSceneMutation, settleCommits } from './sceneCommit';
 import { legOf, useStore } from './store';
@@ -89,7 +94,15 @@ export type Slot = {
   wallOk?: boolean;
 } | null;
 export type Deck = { name: string; rows: Record<string, Slot[]> };
-export type DecksDoc = { schema: 1; active: string; decks: Deck[]; layers?: Record<string, RowInfo> };
+export type DecksDoc = {
+  schema: 1;
+  active: string;
+  decks: Deck[];
+  layers?: Record<string, RowInfo>;
+  /** Set once the clip speeds stored in this show were snapped onto even frame rates
+   *  (`snapStoredSpeeds`); a speed set after that stays as the operator left it. */
+  cadence?: 1;
+};
 
 type DecksState = {
   /** scene_path the doc belongs to. */
@@ -161,8 +174,55 @@ export async function loadDecks() {
       scheduleTidy();
     }
     void fillLanded();
+    void snapStoredSpeeds();
   } catch (e) {
     useDecks.setState({ error: String(e) });
+  }
+}
+
+let snapping: string | null = null;
+/** Once per show: every clip speed stored in its decks moves onto the nearest
+ *  speed with an even frame rhythm on the output (`state/cadence.ts`), so a show
+ *  made before the Speed fader had detents plays as smoothly as it can. A clip
+ *  the library has no fps for keeps its speed. Clips playing from this deck's
+ *  rows follow on the draft; the wall gets them at TAKE. */
+async function snapStoredSpeeds() {
+  const { doc, project } = useDecks.getState();
+  if (!doc || doc.cadence || snapping === project) return;
+  snapping = project;
+  try {
+    const paths = [...new Set(allSlots(doc).filter((s) => !s.generator && s.settings?.rate).map((s) => s.path))];
+    const fps = new Map<string, number>();
+    if (paths.length) {
+      if (!useOutput.getState().displays.length) await refreshOutput();
+      for (const i of await libraryItems(paths)) if (i.fps) fps.set(i.path, i.fps);
+    }
+    const hz = outputHz();
+    const changed = new Set<string>();
+    const ok = await editDecks((d) => {
+      d.cadence = 1;
+      for (const s of allSlots(d)) {
+        const f = fps.get(s.path);
+        const rate = s.settings?.rate;
+        if (!f || !rate) continue;
+        const to = snapRate(rate, f, hz);
+        if (Math.abs(to / rate - 1) < 1e-6) continue;
+        s.settings = { ...s.settings, rate: to };
+        changed.add(s.path);
+      }
+    });
+    if (!ok || !changed.size) return;
+    const shown = useDecks.getState().doc;
+    const deck = activeDeck(shown);
+    for (const [row, slots] of Object.entries(deck?.rows ?? {})) {
+      const layer = rowLayer(row);
+      for (const s of slots) if (s?.settings && layer && changed.has(s.path)) applyClipSettings(s.path, layer, s.settings);
+    }
+    toast(`${changed.size} clip speed${changed.size > 1 ? 's' : ''} moved to the nearest even frame rate on ${hz} Hz`, 'info');
+  } catch (e) {
+    console.warn('snap clip speeds:', e);
+  } finally {
+    snapping = null;
   }
 }
 
@@ -285,7 +345,7 @@ export function deckRows(doc: DecksDoc | null, deck: Deck | null, layers: Layer[
 }
 
 /** The shown deck's rows now. */
-const currentRows = () => {
+export const currentRows = () => {
   const { doc } = useDecks.getState();
   return deckRows(doc, activeDeck(doc), sceneLayers());
 };
@@ -383,7 +443,38 @@ function scheduleTidy() {
     const { doc } = useDecks.getState();
     if (!doc || !st.pack || !st.sceneJson) return;
     if (tidy(structuredClone(doc))) void editDecks((d) => void tidy(d));
+    void pruneOverrides();
   }, 400);
+}
+
+let prunedFor: string | null = null;
+/** Once per opened show: clear the engine's knob overrides (`session.json`) that nothing
+ *  holds any more. A removed tile, layer or deck leaves its own behind and nothing else
+ *  clears them. Held: an id in either leg (layer, chain stage, master effect), a generator
+ *  slot in any deck (`gen_<id>` keeps a slot's knobs between plays), a dormant row. Only
+ *  at open, when no Undo toast or ⌘Z can still want one back. */
+async function pruneOverrides() {
+  const st = useStore.getState();
+  const { doc, project } = useDecks.getState();
+  if (!doc || !project || prunedFor === project || st.project?.scene_path !== project) return;
+  const legs = [parseScene(st.sceneJson), parseScene(st.liveSceneJson)];
+  if (legs.some((s) => !s)) return; // a leg not read yet: its layers would look gone
+  prunedFor = project;
+  const held = new Set([
+    ...legs.flatMap(sceneIds),
+    ...Object.keys(doc.layers ?? {}),
+    ...allSlots(doc).filter((s) => s.generator).map((s) => generatorLayerId(s.path)),
+  ]);
+  try {
+    for (const leg of ['live', 'design'] as const) {
+      const { overrides } = await paramList(leg);
+      const gone = Object.entries(overrides).filter(([id]) => !held.has(id));
+      for (const [id, params] of gone) for (const param of Object.keys(params)) await paramOverride(id, param, null, leg);
+      if (gone.length) st.setOverrides(leg, Object.fromEntries(Object.entries(overrides).filter(([id]) => held.has(id))));
+    }
+  } catch (e) {
+    console.warn('prune overrides:', e);
+  }
 }
 
 /** A layer's id changed (a rename, an old-shape generator layer rebuilt): its rows,
@@ -640,7 +731,7 @@ let mirrorTimer = 0;
 /** A playing generator's dials, or an agent's edit of them, follow into its
  *  slot; the write trails a drag. */
 function mirrorGenerators(sceneJson: string) {
-  const playing = layersAndStages(parseScene(sceneJson)?.layers ?? []).filter((b) => isGeneratorLayer(b.id) && b.effect !== PLAIN_CLIP && !b.params?.image?.clip);
+  const playing = layersAndStages(parseScene(sceneJson)?.layers ?? []).filter(runsGenerator);
   if (!playing.length) return;
   window.clearTimeout(mirrorTimer);
   mirrorTimer = window.setTimeout(() => {
@@ -664,14 +755,25 @@ function mirrorGenerators(sceneJson: string) {
   }, 400);
 }
 
-/** A new generator slot for `effect` on `row`, at the effect's defaults. */
-export async function addGenerator(effect: string, row: string, at?: number) {
-  const slot = { path: newGeneratorPath(), id: null, fp: null, generator: effect, params: {} };
+/** A new generator slot for `effect` on `row`, at the effect's defaults (`params`: the
+ *  dials it starts from instead, e.g. an effect tile's clip). */
+export async function addGenerator(effect: string, row: string, at?: number, params: Record<string, unknown> = {}) {
+  const slot = { path: newGeneratorPath(), id: null, fp: null, generator: effect, params };
   const saved = await editDecks((d) => {
     const deck = activeDeck(d);
     if (deck) putSlot(deck.rows, row, slot, at);
   });
   return saved ? slot : null;
+}
+
+/** A deck tile for `effect` at slot `at` of `row`: a generator tile, or for a clip
+ *  effect an effect tile over the row's nearest clip tile (the closest one left of `at`,
+ *  else the first), with that clip's settings. Null when a clip effect finds no clip. */
+export async function addEffectTile(effect: string, row: string, at: number) {
+  if (!needsClip(useStore.getState().catalog[effect])) return addGenerator(effect, row, at);
+  const clips = (activeDeck(useDecks.getState().doc)?.rows[row] ?? []).flatMap((s, i) => (s && !s.generator ? [{ s, i }] : []));
+  const near = clips.filter((c) => c.i < at).at(-1) ?? clips[0];
+  return near ? addGenerator(effect, row, at, { image: imageParam(near.s.path, near.s.settings) }) : null;
 }
 
 /** A Generators card clicked: play it on `row` (a row key), from the row's slot for it

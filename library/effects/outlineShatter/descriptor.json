@@ -23,6 +23,7 @@
       "name": "reach",
       "step": 0.001,
       "type": "float",
+      "widget": "hidden",
       "unit": "canvas h"
     },
     {
@@ -81,7 +82,8 @@
       "min": 0,
       "name": "detail",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 1,
@@ -167,12 +169,14 @@
     {
       "default": "#ff3a1a",
       "name": "split_a",
-      "type": "color"
+      "type": "color",
+      "widget": "hidden"
     },
     {
       "default": "#24d6ff",
       "name": "split_b",
-      "type": "color"
+      "type": "color",
+      "widget": "hidden"
     }
   ]
 }

@@ -20,7 +20,7 @@ import { tileThumbnail } from '../api/ipc';
 import { call } from '../api/transport';
 import { legSceneJson } from './actions';
 import { clipsOfLayers, generatorLayerId } from './clips';
-import { rowLayer, setSlotThumb, useDecks, type Slot } from './decks';
+import { activeDeck, rowLayer, setSlotThumb, useDecks, type Slot } from './decks';
 import { readChain } from './fxChain';
 import { hubUp } from './hub';
 import { parseScene } from './scene';
@@ -32,21 +32,40 @@ export const THUMB_TITLE = 'The tile’s picture becomes this frame of its clip 
 export const RESET_THUMB_LABEL = 'Reset thumbnail';
 export const RESET_THUMB_TITLE = 'Drop this tile’s own picture: back to the clip’s or the shader’s shared one';
 
+type Leg = 'design' | 'live';
+
+/** The layer of `row` on `leg` when it plays `slot` there, else null. */
+function playingLayer(slot: NonNullable<Slot>, row: string, leg: Leg) {
+  const id = rowLayer(row);
+  const layer = (parseScene(legSceneJson(leg))?.layers ?? []).find((l) => l.id === id);
+  if (!layer) return null;
+  // A generator or effect tile plays as the stage (or layer) carrying its id.
+  const plays = slot.generator
+    ? [...(layer.stages ?? []), layer].some((e) => e.id === generatorLayerId(slot.path))
+    : (clipsOfLayers([layer])[layer.id] ?? []).includes(slot.path);
+  return plays ? layer : null;
+}
+
+/** U: retake the picture of the tile `row` plays on the wall, else in the draft
+ *  (no need to put the cursor on it first, as P does). */
+export function retakePlayingThumbnail(row: string | null): void {
+  const slots = (row && activeDeck(useDecks.getState().doc)?.rows[row]) || [];
+  for (const leg of ['live', 'design'] as const) {
+    const slot = slots.find((s) => s && playingLayer(s, row!, leg));
+    if (slot) return void retakeTileThumbnail(slot, row!);
+  }
+  useStore.getState().toast('This row plays no tile: fire one first, or aim the row it plays on', 'warn');
+}
+
 export async function retakeTileThumbnail(slot: NonNullable<Slot>, row: string): Promise<void> {
   const st = useStore.getState();
   const id = rowLayer(row);
   // The stage's leg first: it is the one rendering (an idle draft decodes no clip frames).
   const stage = legOf(st);
-  let found: { leg: 'design' | 'live'; bypass: string[] } | null = null;
+  let found: { leg: Leg; bypass: string[] } | null = null;
   for (const leg of [stage, stage === 'live' ? 'design' : 'live'] as const) {
-    const layers = parseScene(legSceneJson(leg))?.layers ?? [];
-    const layer = layers.find((l) => l.id === id);
+    const layer = playingLayer(slot, row, leg);
     if (!layer) continue;
-    // A generator or effect tile plays as the stage (or layer) carrying its id.
-    const plays = slot.generator
-      ? [...(layer.stages ?? []), layer].some((e) => e.id === generatorLayerId(slot.path))
-      : (clipsOfLayers([layer])[layer.id] ?? []).includes(slot.path);
-    if (!plays) continue;
     // The layer's effects sit out; the tile's own clip or generator is the chain's source.
     found = { leg, bypass: readChain(layer, st.catalog).fx.map((e) => e.id) };
     break;

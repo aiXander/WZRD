@@ -48,6 +48,7 @@
       "max": 1,
       "min": 0,
       "name": "roll",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -56,6 +57,7 @@
       "max": 0.5,
       "min": 0.02,
       "name": "decay",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float",
       "unit": "s"
@@ -103,6 +105,7 @@
       "max": 2,
       "min": 0,
       "name": "drive",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -122,6 +125,7 @@
       "max": 3,
       "min": -3,
       "name": "spread",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },

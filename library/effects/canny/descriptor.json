@@ -8,17 +8,17 @@
     {"name": "method", "type": "float", "default": 0, "min": 0, "max": 4, "step": 1, "ui": {"options": ["Canny", "Sobel", "Laplacian", "DoG", "Morph"], "section": "Detect"}},
     {"name": "threshold", "type": "float", "default": 0.12, "min": 0.01, "max": 0.6, "step": 0.005, "ui": {"curve": 2}},
     {"name": "low", "type": "float", "default": 0.4, "min": 0.05, "max": 1, "step": 0.01},
-    {"name": "link", "type": "float", "default": 6, "min": 0, "max": 16, "step": 1, "unit": "px", "ui": {"show_when": {"method": [0, 2]}}},
+    {"name": "link", "type": "float", "default": 6, "min": 0, "max": 16, "step": 1, "unit": "px", "ui": {"show_when": {"method": [0, 2]}}, "widget": "hidden"},
     {"name": "blur", "type": "float", "default": 1.5, "min": 0.5, "max": 8, "step": 0.1, "unit": "px", "ui": {"curve": 2}},
-    {"name": "source", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Luma", "Colour"], "show_when": {"method": [0, 1, 2]}}},
+    {"name": "source", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Luma", "Colour"], "show_when": {"method": [0, 1, 2]}}, "widget": "hidden"},
     {"name": "polarity", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Dark", "Bright", "Both"], "show_when": {"method": [3]}}},
     {"name": "width", "type": "float", "default": 1.2, "min": 0.25, "max": 4, "step": 0.05, "unit": "px", "ui": {"section": "Line", "show_when": {"method": [0, 2, 4]}}},
     {"name": "thin", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01, "ui": {"show_when": {"method": [0]}}},
     {"name": "decay", "type": "float", "default": 0.1, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Line"}},
     {"name": "color", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Clip", "Tint", "Direction", "Strength"], "section": "Colour"}},
-    {"name": "hue", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01, "ui": {"show_when": {"color": [2]}}},
-    {"name": "weight", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01},
-    {"name": "core", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
+    {"name": "hue", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01, "ui": {"show_when": {"color": [2]}}, "widget": "hidden"},
+    {"name": "weight", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01, "widget": "hidden"},
+    {"name": "core", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01, "widget": "hidden"},
     {"name": "glow", "type": "float", "default": 0.15, "min": 0, "max": 1, "step": 0.01},
     {"name": "fill", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
     {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
@@ -26,6 +26,6 @@
     {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Trace"]}},
     {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
     {"name": "tint", "type": "color", "default": "#7fd8ff", "ui": {"section": "Colour", "show_when": {"color": [1, 3]}}},
-    {"name": "weak", "type": "color", "default": "#ff3d8b", "ui": {"section": "Colour", "show_when": {"color": [3]}}}
+    {"name": "weak", "type": "color", "default": "#ff3d8b", "ui": {"section": "Colour", "show_when": {"color": [3]}}, "widget": "hidden"}
   ]
 }

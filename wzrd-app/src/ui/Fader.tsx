@@ -48,6 +48,9 @@ export type FaderProps = {
   /** `xs` is the slim second bar of a mixer row (the layer stack's wall fader). */
   size?: 'xs' | 'sm' | 'md' | 'lg';
   step?: number;
+  /** Detents for a pointer drag: maps the dragged value onto a nearby one it
+   *  should stick to. Arrow-key nudges skip it, so a fine nudge can always leave one. */
+  snap?: (v: number) => number;
   disabled?: boolean;
   /** Draw from 0 instead of `min` when the range straddles zero. */
   bipolar?: boolean;
@@ -59,6 +62,9 @@ export type FaderProps = {
   curve?: number;
   title?: string;
   className?: string;
+  /** The MIDI control id this fader is (`state/midiControls.ts`): MIDI setup mode
+   *  finds it by this. `#` stands for the deck row it sits in. */
+  midi?: string;
 };
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -76,6 +82,7 @@ export function Fader({
   orientation = 'h',
   size = 'md',
   step,
+  snap,
   disabled,
   bipolar,
   ghost,
@@ -83,6 +90,7 @@ export function Fader({
   curve,
   title,
   className = '',
+  midi,
 }: FaderProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<number | null>(null);
@@ -116,7 +124,8 @@ export function Fader({
 
   /** A move that lands on the value already sent (a stepped dial between steps, the
    *  bar's end) sends nothing: each send is a store write and an engine message. */
-  function emit(v: number) {
+  function emit(raw: number) {
+    const v = snap ? quant(snap(raw)) : raw;
     const d = dragRef.current;
     if (d && d.sent === v) return;
     if (d) d.sent = v;
@@ -179,6 +188,7 @@ export function Fader({
 
   const common = {
     ref,
+    'data-midi': midi,
     tabIndex: disabled ? -1 : 0,
     title,
     onPointerDown,

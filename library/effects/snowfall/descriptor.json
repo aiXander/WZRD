@@ -46,6 +46,7 @@
       "max": 38,
       "min": 2,
       "name": "pile",
+      "widget": "hidden",
       "step": 0.5,
       "type": "float",
       "unit": "px"
@@ -55,6 +56,7 @@
       "max": 0.9,
       "min": 0.3,
       "name": "melt",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float",
       "unit": "of the original 45 s cycle (the storm runs 5.5 s past it)"
@@ -64,6 +66,7 @@
       "max": 2,
       "min": 0,
       "name": "sparkle",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },

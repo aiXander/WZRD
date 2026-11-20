@@ -64,6 +64,7 @@
       "max": 1,
       "min": 0,
       "name": "frame",
+      "widget": "hidden",
       "step": 1,
       "type": "float",
       "ui": {
@@ -199,6 +200,7 @@
       "max": 1,
       "min": 0,
       "name": "invert_speed",
+      "widget": "hidden",
       "step": 0.005,
       "type": "float",
       "ui": {
@@ -247,6 +249,7 @@
       "max": 0.95,
       "min": 0,
       "name": "black_point",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -255,6 +258,7 @@
       "max": 1,
       "min": 0,
       "name": "glow",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -263,6 +267,7 @@
       "max": 1,
       "min": 0,
       "name": "relief_shade",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },

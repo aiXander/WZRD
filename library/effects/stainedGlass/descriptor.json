@@ -37,6 +37,7 @@
       "max": 1,
       "min": 0,
       "name": "glow",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },
@@ -45,6 +46,7 @@
       "max": 2,
       "min": 0,
       "name": "saturation",
+      "widget": "hidden",
       "step": 0.01,
       "type": "float"
     },

@@ -39,7 +39,8 @@
       "min": 0,
       "name": "threshold",
       "step": 0.01,
-      "type": "float"
+      "type": "float",
+      "widget": "hidden"
     },
     {
       "default": 0.4,
@@ -59,7 +60,8 @@
       "name": "rate",
       "step": 0.25,
       "type": "float",
-      "unit": "per beat"
+      "unit": "per beat",
+      "widget": "hidden"
     },
     {
       "default": 1,

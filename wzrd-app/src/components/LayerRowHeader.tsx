@@ -250,6 +250,7 @@ export const LayerRowHeader = memo(function LayerRowHeader({
                   : 'Stop (M): cue a stop, this layer goes dark in the draft (fading over the CLIP master); TAKE sends it'
               }
               onClick={ride(() => stopLayer(id))}
+              data-midi="layer.#.stop"
               className="shrink-0 w-5 h-4 rounded text-[9px] leading-none border border-line2 text-fg2 hover:text-deck hover:border-deck disabled:opacity-35 disabled:hover:text-fg2 disabled:hover:border-line2"
             >
               ■
@@ -273,6 +274,7 @@ export const LayerRowHeader = memo(function LayerRowHeader({
                 format={(v) => `${Math.round(v * 100)}`}
                 color={`hsl(${hue} 85% 62%)`}
                 size="xs"
+                midi="layer.#.opacity"
                 title="Layer opacity — double-click: 100%"
               />
             </div>
