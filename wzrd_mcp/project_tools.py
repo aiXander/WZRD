@@ -20,6 +20,7 @@ from .server import tool
 async def set_project(
     name: Optional[str] = None,
     canvas: Optional[str] = None,
+    clip_fill: Optional[str] = None,
     ctx: Optional[Context] = None,
 ) -> dict:
     """Create or open a show (a project folder) and report it; lock a new show's canvas.
@@ -34,14 +35,17 @@ async def set_project(
     Args:
         name: Show name (created if it doesn't exist yet). Omit to report the show open in the app.
         canvas: New shows only, set once: an aspect ("16:9", "4:3", "1:1", "9:16", "21:9", "3:2", "2:3", "4:5", "5:4", "3:4" → its 1K size) or an exact native size like "2752x1536" (2K).
+        clip_fill: How deck clips not made for this wall fill their frame, by default: "mirror" (a clip much narrower or flatter than its frame shows twice, mirrored about the centre), "fill" (crop), "contain" (all of it, dark bars), "stretch", "rotate_cw" / "rotate_ccw" (a quarter turn for a clip of the other orientation, then fill). Changeable any time.
     """
     if name:
         project.set_project(name)
-    if canvas:
-        try:
+    try:
+        if canvas:
             project.lock_canvas(canvas)
-        except ValueError as exc:
-            raise ToolError(str(exc))
+        if clip_fill:
+            project.set_clip_fill(clip_fill)
+    except ValueError as exc:
+        raise ToolError(str(exc))
     return {**project.describe(), "existing_projects": project.list_projects()}
 
 

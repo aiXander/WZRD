@@ -73,6 +73,24 @@ Promote an item into a real plan if it grows past a few hours.
   Sampling a few frames (or the segment boundaries) would close that. Keyframes
   themselves are already cheap: `check_keyframes` takes 6 per call, free.
 
+## Shows: what still crosses from one wall to the next (2026-11-20, proposals, not built)
+
+- **A rebuilt pack the scene can't take leaves the show on the old wall.** `tools.py::_repoint_scene`
+  refuses to point `scene.json` at a new pack when a layer targets a region or group the new
+  pack lacks (a "Save as…" of a 7-region show, set up again on a 4-region wall). The show then
+  keeps the old pack (old photo, old shapes) while `conditioning/maps.json` names the new one,
+  so every map reads absent. Today only a warning note in the wizard's Regions step says so.
+  Proposal: repoint anyway and retarget each orphan layer to the whole surface, naming them in
+  the note. Xander's call: it changes what a layer lights.
+- **Effect thumbnails show the wall they were taken on.** `~/WZRD/effects/<id>/preview.jpg` is
+  shared by every show, so the effect picker (and a generator tile nobody retook) shows fey's
+  facade in any show. Deck tiles have their own per-show picture now (operator-ui.md "A tile
+  owns its picture"); the picker could read the same way.
+- **Tile pictures don't travel with a deck import** from another show (`deck_import.py`): a
+  slot's `thumb` names a file in the source show's `.wzrd/thumbs/`, so the imported tile falls
+  back to the shared picture. Copy the files along, or drop the field.
+- **The OFF DECK tile** has no ⚠ (`ClipGrid.tsx::OffDeckTile`); only deck slots are checked.
+
 ## Engine: Wall correction master
 
 - **Record the `wall-correction` perf baseline.** The scenario (`render-core/perf/scenarios/wall-correction.json`, smoke + the master at 1) is new and only budget-checked: first run 2.03 ms gpu.total p95, ≈ smoke. On a quiet machine: `uv run scripts/perf_gate.py wall-correction --update-baseline --reason "Wall correction: one texture read in the final pass"` (skip if a full baseline refresh already picked it up: `perf/baselines/<machine>.json` has a `wall-correction` key).

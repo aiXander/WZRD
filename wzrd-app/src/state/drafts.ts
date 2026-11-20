@@ -17,6 +17,7 @@ import { libraryRecord, startRender, type LibraryItem, type RenderRecord, type T
 import { isActiveJob } from '../api/jobStatus';
 import { refreshJobs, useHub } from './hub';
 import { useStore } from './store';
+import { forThisWall } from './wallBound';
 
 type DraftState = { briefs: Record<string, TfBrief | null> };
 
@@ -89,7 +90,9 @@ export async function finishDraft(rec: RenderRecord): Promise<'upscale' | 'redra
   if (live && upscaling(tf.request_id)) return 'skip';
   // Expired: the same args + seed as a new draft (the same first pass), finished afterwards.
   const { model: _model, ...again } = (rec.job_args ?? rec.record.args ?? {}) as Record<string, unknown>;
-  const args = live ? { finish_from: tf.request_id } : { ...again, seed: rec.record.args?.seed, draft: true };
+  // A re-draft re-runs recorded args (real paths): on this show's wall, like "More like this".
+  const args = live ? { finish_from: tf.request_id } : await forThisWall({ ...again, seed: rec.record.args?.seed, draft: true });
+  if (!args) return 'skip';
   await startRender('texture_flow', args);
   return live ? 'upscale' : 'redraft';
 }

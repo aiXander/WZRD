@@ -260,3 +260,125 @@ def unpin(asset: str, *, name: Optional[str] = None) -> dict[str, dict]:
         if data["assets"].pop(asset, None) is not None:
             _write(data, show)
     return list_assets(show)
+
+
+# ---------------------------------------------------------------------------
+# A render re-run in another show
+# ---------------------------------------------------------------------------
+# A record's args hold real paths (`expand_args` runs before the record is
+# written), so "More like this" on a clip made in show A, run while show B is
+# open, would feed B's render A's surface, maps and growth masks. `rebase_args`
+# swaps exactly those wall-bound files for B's own; anything else (a style
+# image, a keyframe, another clip) is the operator's material and stays.
+
+#: A locked crop's files (`<show>/surfaces/<run>_<suffix>`) -> the asset each is pinned as.
+_CROP_ROLES = {"_lit.png": "surface_lit", "_surface.png": "surface",
+               "_ambient.png": "surface_ambient", "_depth.png": "depth"}
+#: Args that route or label a call, not what it renders: ignored when matching records.
+_ROUTING_ARGS = ("dest", "out", "wait", "seed")
+
+
+def _in_other_show(value: Any, show: str) -> Optional[tuple[str, tuple[str, ...]]]:
+    """(other show, the path's parts inside it) for an absolute path into another show."""
+    if not isinstance(value, str) or not value.startswith("/"):
+        return None
+    try:
+        parts = Path(value).relative_to(project.projects_root()).parts
+    except ValueError:
+        return None
+    return (parts[0], parts[1:]) if len(parts) >= 3 and parts[0] != show else None
+
+
+def _growth_family(name: str) -> str:
+    """`growth_mask_7.mp4` -> `growth_mask.mp4`: which of a growth_mask call's files this is."""
+    p = Path(name)
+    return re.sub(r"_\d+$", "", p.stem) + p.suffix
+
+
+def _growth_here(path: str, show: str) -> Optional[dict]:
+    """For another show's `growth_mask` output: this show's render of the same growth
+    (`to`), else the call that makes it (`fix`). None when *path* is no growth mask."""
+    from . import library
+
+    row = library.query_one(
+        "SELECT r.record FROM files f JOIN renders r ON r.id=f.render_id WHERE f.path=? AND r.tool='growth_mask'",
+        (path,))
+    if not row:
+        return None
+    wanted = rebase_args(library._loads(row["record"], {}).get("args") or {}, show)
+    out: dict = {"what": "growth mask", "kind": "growth", "to": None}
+    if wanted["missing"]:  # it grows over a map this show lacks: nothing to offer
+        return {**out, "why": f"it was grown from {wanted['missing'][0]['what']}, which this show doesn't have"}
+    args = {k: v for k, v in wanted["args"].items() if v is not None and k not in _ROUTING_ARGS}
+    family = _growth_family(path)
+    for cand in library.query(
+            "SELECT f.path, r.record FROM files f JOIN renders r ON r.id=f.render_id "
+            "WHERE r.tool='growth_mask' AND r.project=? AND f.missing=0 ORDER BY r.created DESC", (show,)):
+        theirs = library._loads(cand["record"], {}).get("args") or {}
+        same = {k: v for k, v in theirs.items() if v is not None and k not in _ROUTING_ARGS} == args
+        if same and _growth_family(cand["path"]) == family and Path(cand["path"]).is_file():
+            return {**out, "to": cand["path"]}
+    return {**out, "fix": {"tool": "growth_mask", "args": args}}
+
+
+def _counterpart(path: str, other: str, parts: tuple[str, ...], show: str) -> Optional[dict]:
+    """This show's file for *path*, a wall-bound file of show *other*:
+    `{what, kind, to}` (`to` None = this show has none; a growth mask may carry the
+    `fix` call that makes it). None = not wall-bound, leave the arg alone."""
+    from wzrd.conditioning import SHOW_SLOTS
+
+    top, name = parts[0], parts[-1]
+    if top == project.CONDITIONING and name.endswith(".png"):
+        mid = Path(name).stem
+        if mid in SHOW_SLOTS:  # a curated growth order of that wall: no slot here means the same
+            return {"what": f"{other}'s own growth order {mid}", "kind": "map", "id": mid, "to": None}
+        return {"what": f"conditioning map {mid}", "kind": "map", "id": mid,
+                "to": list_maps(show).get(mid, {}).get("path")}
+    role = next((k for k, v in _read(other)["assets"].items() if v.get("path") == path), None)
+    if role is None and top == project.SURFACES:
+        role = next((r for suffix, r in _CROP_ROLES.items() if name.endswith(suffix)), None)
+    if role:
+        try:
+            to: Optional[str] = resolve(role, show)
+        except ValueError:
+            to = None
+        return {"what": f"asset {role}", "kind": "asset", "id": role, "to": to}
+    if top == project.PACKS and len(parts) >= 3:
+        from . import provenance
+
+        try:
+            here = provenance.pack_json(show).parent.joinpath(*parts[2:])
+        except Exception:  # no pack yet
+            here = None
+        return {"what": f"pack file {'/'.join(parts[2:])}", "kind": "pack",
+                "to": str(here) if here and here.is_file() else None}
+    return _growth_here(path, show)
+
+
+def rebase_args(args: dict[str, Any], show: Optional[str] = None) -> dict:
+    """*args* of a render made in another show, for a re-run in *show*:
+    `{args, swapped, missing}`. Every arg (a str, or a str in a list) that is another
+    show's surface asset, conditioning map, pack file or growth mask becomes this
+    show's own (`swapped`: `{arg, what, kind, from_show, from, to}`); one this show
+    has no counterpart for stays as it was and is listed in `missing` (same keys,
+    no `to`; a growth mask adds `fix`, the call that renders it here)."""
+    show = show or project.active_project()
+    swapped: list[dict] = []
+    missing: list[dict] = []
+
+    def one(arg: str, v: Any) -> Any:
+        hit = _in_other_show(v, show)
+        found = _counterpart(v, hit[0], hit[1], show) if hit else None
+        if not found:
+            return v
+        if found["to"] == v:  # a "Save as" copy still pinned to the original's file: the same wall
+            return v
+        entry = {"arg": arg, "from_show": hit[0], "from": v, **found}
+        if found["to"]:
+            swapped.append(entry)
+            return found["to"]
+        missing.append(entry)
+        return v
+
+    out = {k: [one(k, x) for x in v] if isinstance(v, list) else one(k, v) for k, v in args.items()}
+    return {"args": out, "swapped": swapped, "missing": missing}

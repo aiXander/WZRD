@@ -1,12 +1,13 @@
 // The FX stack: the side panel's Effects view of the picked
-// layer. On top, always in view, the chain as a compact list in signal order: a source
-// row (the clip, or the generator the chain starts from), then one row per effect, the
-// last being the layer's own; each effect with a strength slider (the `@bypass` pin: zero
+// layer. On top, always in view, the layer's effects as a compact list in signal order,
+// one row each, the last being the layer's own: a strength slider (the `@bypass` pin: zero
 // rebuild, playable on the wall), a ⋮ menu (move, replace, duplicate…) and a × to remove
-// it; drag a row by its name to reorder (`rowDrag.ts`); then
-// "+ Add effect / generator", which opens the picker popover (FX | Generators,
-// `PickerPopover.tsx`, open until closed): an effect appends (the next card swaps it),
-// a generator becomes the chain's source on the layer's row. Under the list, the dials of the one row picked (default: the last).
+// it; drag a row by its name to reorder (`rowDrag.ts`). The source the chain starts from
+// (the clip, or a generator) has no row: the layer's deck row names it. The side column's
+// "+" opens the picker popover (FX | Generators, `PickerPopover.tsx`, open until closed):
+// an effect appends (the next card swaps it), a generator becomes the chain's source on
+// the layer's row. Under the list, the dials of the one row picked (default: the last);
+// with no row picked (no effects, or a click on the picked row), the source's dials.
 //
 // Works on the aim's leg, like the rest of the side panel: a cue edits the draft,
 // the wall the wall (structure through `commitToWall`, bypass as a wall pin). The
@@ -17,7 +18,7 @@
 // the same layer whole from the aim's scene (`useSceneLayer`), or every dial would
 // show its default, no modulation would show, and a released dial would snap back.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { LegName } from '../api/ipc';
 import {
   addChainEffect,
@@ -33,33 +34,30 @@ import {
   replaceLastChainEffect,
   setChainStrength,
 } from '../state/actions';
-import { isGeneratorLayer } from '../state/clips';
 import { layerRow, playGenerator } from '../state/decks';
 import { effectLabel, makeSettingsDefault, useEffectNames, useUnseenNew } from '../state/effectLibrary';
 import { readChain, type Chain, type ChainEntry } from '../state/fxChain';
-import { isDriver, parseScene, sceneJsonFor, selectForTarget, stageAsLayer, type Layer } from '../state/scene';
+import { PLAIN_CLIP, isDriver, parseScene, sceneJsonFor, selectForTarget, stageAsLayer, type Layer } from '../state/scene';
 import { useControlLeg, useStore } from '../state/store';
 import { AGENT_REF_LABEL, AGENT_REF_TITLE, copyFxRef } from '../ui/agentRef';
 import { Fader } from '../ui/Fader';
 import { Popover } from '../ui/Popover';
-import { LayerHeader } from './LayerInspector';
+import { EdgeFade } from './EdgeFade';
 import { PickerPopover, type PickKind } from './PickerPopover';
+import { ClipTransport } from './ClipTransport';
 import { Dials, ImageRow } from './LayerParams';
 import { dragToReorder } from './rowDrag';
 
 const select = (id: string) => useStore.getState().setSelectedLayerId(id);
 
 export function FxStack({
-  lead,
   layer,
   target,
   empty,
   onCreate,
 }: {
-  /** The aim's leg badge, which leads the header row. */
-  lead: React.ReactNode;
   layer: Layer | null;
-  /** The picked row: where a generator picked from "+ Add effect" plays. */
+  /** The picked row: where a generator picked from the "+" plays. */
   target: string | null;
   /** The header while the picked target has no layer. */
   empty: React.ReactNode;
@@ -71,29 +69,35 @@ export function FxStack({
   const catalog = useStore((s) => s.catalog);
   const full = useSceneLayer(layer?.id ?? null, leg) ?? layer;
 
-  if (!full) {
-    return (
-      <div className="flex flex-col h-full min-h-0">
-        {empty}
-        <div className="p-2 flex flex-col gap-1.5">
-          <AddEffect
-            onPick={onCreate}
-            onGenerator={(name) => {
-              if (!target) return;
-              // A new source is built as a cue: a layer for it, then the generator on its row.
-              const id = createLayer({ select: selectForTarget(target), cue: true });
-              void playGenerator(name, layerRow(id));
-            }}
-          />
-          <div className="px-1 text-[11px] text-fg3 leading-snug">Pick an effect or a generator to light it: it is cued, TAKE sends it. Clips play from the deck rows.</div>
-        </div>
-      </div>
-    );
-  }
+  if (!full) return <NoLayer empty={empty} target={target} onCreate={onCreate} />;
 
   const chain = readChain(full, catalog);
   const onGenerator = (name: string) => void playGenerator(name, layerRow(full.id));
-  return <ChainView lead={lead} layer={full} chain={chain} leg={leg} onGenerator={onGenerator} />;
+  return <ChainView layer={full} chain={chain} leg={leg} onGenerator={onGenerator} />;
+}
+
+/** A picked target with no layer yet: the "+" lights it (an effect, or a generator). */
+function NoLayer({ empty, target, onCreate }: { empty: React.ReactNode; target: string | null; onCreate: (effect: string) => void }) {
+  useAddSpec({
+    title: 'Light this target with an effect or a generator: it is cued, TAKE sends it',
+    kinds: ['effects', 'generators'],
+    hint: { effects: 'lights this target', generators: 'plays on this target' },
+    onPick: (name, kind) => {
+      if (kind !== 'generators') return onCreate(name);
+      if (!target) return;
+      // A new source is built as a cue: a layer for it, then the generator on its row.
+      const id = createLayer({ select: selectForTarget(target), cue: true });
+      void playGenerator(name, layerRow(id));
+    },
+  });
+  return (
+    <div className="flex flex-col h-full min-h-0">
+      {empty}
+      <div className="p-2 px-3 text-[11px] text-fg3 leading-snug">
+        + (top right) lights it with an effect or a generator: it is cued, TAKE sends it. Clips play from the deck rows.
+      </div>
+    </div>
+  );
 }
 
 /** One layer of a scene text, whole (dials included). The same object back while
@@ -125,6 +129,7 @@ function useSceneLayer(id: string | null, leg: LegName): Layer | null {
 
 // ---------- which row's dials show: per layer, for the session ----------
 
+/** No effect row picked: the dials are the source's. */
 const SOURCE = '_source';
 /** A row's id, or `#<index>` right after a move: a move renames the effects that
  *  enter or leave the last place (`fxChain.ts`), so the pick follows its position
@@ -147,16 +152,27 @@ export function revealFx(layer: string) {
   for (const l of revealListeners) l();
 }
 
-function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.ReactNode; layer: Layer; chain: Chain; leg: LegName; onGenerator?: (name: string) => void }) {
+/** `revealFx` with no effect row picked: a generator tile's click shows the
+ *  generator's own dials, since a generator is its layer's source. */
+export function revealGenerator(layer: string) {
+  focusOf.set(layer, SOURCE);
+  revealFx(layer);
+}
+
+/** Run `l` on every `revealFx` jump (the Show room brings its Layers tab forward);
+ *  returns the unsubscribe. A stack mounted by that switch still scrolls: `revealing`
+ *  waits for it. */
+export function onRevealFx(l: () => void): () => void {
+  revealListeners.add(l);
+  return () => void revealListeners.delete(l);
+}
+
+function ChainView({ layer, chain, leg, onGenerator }: { layer: Layer; chain: Chain; leg: LegName; onGenerator?: (name: string) => void }) {
   const [, rerender] = useState(0);
   const [reveal, setReveal] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const dialsRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const l = () => setReveal((n) => n + 1);
-    revealListeners.add(l);
-    return () => void revealListeners.delete(l);
-  }, []);
+  useEffect(() => onRevealFx(() => setReveal((n) => n + 1)), []);
   useEffect(() => {
     if (revealing !== layer.id) return;
     revealing = null;
@@ -185,44 +201,45 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
     if (f >= 0 && legSceneJson(leg) !== before) focus(`#${moveTo(fxIds, i, to).indexOf(fxIds[f])}`);
   };
   const entry = chain.fx.find((e) => e.id === focused);
+  const playing = playingClip(chain);
+  useAddSpec({
+    title: "Add an effect: it runs last in the chain, reading what's above it. Or a generator as the chain's source",
+    kinds: onGenerator ? ['effects', 'generators'] : ['effects'],
+    hint: { effects: 'goes last in the chain', generators: 'becomes the chain’s source' },
+    onPick: (name, kind, again) => {
+      if (kind === 'generators') return onGenerator?.(name);
+      // The new effect goes last: show its dials. The next card of the same open
+      // picker swaps it, so cycling the library doesn't stack a chain.
+      focusOf.delete(layer.id);
+      select(again ? replaceLastChainEffect(layer.id, name) : addChainEffect(layer.id, name));
+    },
+  });
   return (
     <div className="flex flex-col h-full min-h-0">
-      <LayerHeader lead={lead} layer={layer} />
-      <div ref={listRef} data-drag-scroll data-chain-list className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col border-b border-line">
-        {/* One stack of steps, signal flowing down: every row the same card, joined by a
-            connector, so a source and its effects read as one chain. */}
-        <div className="px-0.5 pb-1 text-[9px] font-semibold uppercase tracking-wider text-fg4">FX chain · runs top to bottom · click a step for its dials</div>
-        <SourceRow layer={layer} chain={chain} leg={leg} active={focused === SOURCE} onFocus={() => focus(SOURCE)} onGenerator={onGenerator} />
-        {chain.fx.map((e, i) => (
-          <div key={e.id} className="contents">
-            <FlowLink />
+      {(playing || chain.fx.length > 0) && (
+        <div ref={listRef} data-drag-scroll data-chain-list className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col gap-[3px] border-b border-line">
+          {/* The clip's timeline, whichever step's dials are open below. */}
+          {playing && <ClipTransport layerId={playing.id} leg={leg} clip={playing.clip} />}
+          {chain.fx.map((e, i) => (
             <FxRow
+              key={e.id}
               layer={layer}
               entry={e}
               index={i}
               count={chain.fx.length}
               leg={leg}
               active={focused === e.id}
-              onFocus={() => focus(e.id)}
+              // The picked row again: back to the source's dials.
+              onFocus={() => focus(focused === e.id ? SOURCE : e.id)}
               onMove={(to) => move(i, to)}
               onGrip={chainGrip(fxIds, e.id, (to) => move(i, to))}
             />
-          </div>
-        ))}
-        <div className="mt-1.5 flex flex-col">
-          <AddEffect
-            onPick={(name, again) => {
-              // The new effect goes last: show its dials. The next card of the same open
-              // picker swaps it, so cycling the library doesn't stack a chain.
-              focusOf.delete(layer.id);
-              select(again ? replaceLastChainEffect(layer.id, name) : addChainEffect(layer.id, name));
-            }}
-            onGenerator={onGenerator}
-          />
+          ))}
         </div>
-      </div>
-      {/* No title: the picked row above names them. The pane wears that row's tint, so
-          whose dials these are reads mid-scroll without looking back at the list. */}
+      )}
+      {/* No title: the picked row above names them (none picked: the source's, which the
+          layer's deck row names). The pane wears the scope's tint, so whose dials these
+          are reads mid-scroll without looking back at the list. */}
       <div ref={dialsRef} data-drag-scroll className={DIALS_PANE + (entry ? 'scope-fx' : 'scope-source')}>
         {entry ? <Dials layer={asLayer(layer, entry)} leg={leg} hideImage /> : <SourceDials layer={layer} chain={chain} leg={leg} />}
       </div>
@@ -230,8 +247,13 @@ function ChainView({ lead, layer, chain, leg, onGenerator }: { lead: React.React
   );
 }
 
-/** The connector between two chain steps: the signal flows down into the next one. */
-const FlowLink = () => <div aria-hidden className="shrink-0 h-2 ml-[19px] w-px bg-line2" />;
+/** The video file the chain plays and the step playing it (the layer or a stage: the
+ *  engine's clip transport is keyed by that id); null for a generator, a feed or a still. */
+function playingClip(chain: Chain): { id: string; clip: string } | null {
+  const e = chain.source ? (chain.source.effect === PLAIN_CLIP ? chain.source : null) : (chain.plain ?? chain.fx[0] ?? null);
+  const clip = e?.params.image?.clip;
+  return typeof clip === 'string' && clip && !/\.(png|jpe?g)$/i.test(clip) ? { id: e!.id, clip } : null;
+}
 
 /** Whose dials the panel shows, one colour each (`index.css` `--scope-*`): the
  *  source (clip or generator), one of the layer's effects, or a master effect. */
@@ -241,7 +263,8 @@ export type Scope = 'source' | 'fx' | 'master';
 export const DIALS_PANE = 'scope-tint flex-1 min-h-0 overflow-auto p-2 flex flex-col gap-1.5 ';
 
 /** A chain row's grip: drag it among the `[data-chain-row]` rows of its
- *  `[data-chain-list]` and drop it at place `to` (`rowDrag.ts`). */
+ *  `[data-chain-list]` (they slide aside as it passes) and drop it at place `to`
+ *  (`rowDrag.ts`). */
 export function chainGrip(ids: string[], id: string, onMove: (to: number) => void) {
   return (e: React.PointerEvent) => {
     const rowEl = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-chain-row]');
@@ -255,6 +278,7 @@ export function chainGrip(ids: string[], id: string, onMove: (to: number) => voi
           .map((el) => ({ el, id: el.dataset.chainRow! }))
           .filter((r) => r.id !== id),
       next: ids[i + 1] ?? null,
+      lift: true,
       onDrop: (before) => {
         const b = before == null ? ids.length : ids.indexOf(before);
         onMove(b > i ? b - 1 : b);
@@ -327,86 +351,19 @@ export function useDialItems(effect: unknown, save: () => void, copy?: () => voi
 /** A chain entry in the shape `Dials` reads: the layer itself for its own effect. */
 const asLayer = (layer: Layer, e: ChainEntry): Layer => (e.id === layer.id ? layer : stageAsLayer(layer, e));
 
-const clipFile = (image: any): string | null => {
-  if (typeof image?.feed === 'string') return `feed ${image.feed}`;
-  return typeof image?.clip === 'string' ? image.clip.split('/').pop()! : null;
-};
-
-/** What the chain starts from: a generator, a plain clip, or the clip the first effect reads. */
-function SourceRow({
-  layer,
-  chain,
-  leg,
-  active,
-  onFocus,
-  onGenerator,
-}: {
-  layer: Layer;
-  chain: Chain;
-  leg: LegName;
-  active: boolean;
-  onFocus: () => void;
-  onGenerator?: (name: string) => void;
-}) {
-  const [replacing, setReplacing] = useState<HTMLElement | null>(null);
-  const src = chain.source ?? chain.plain;
-  const generator = !!chain.source && chain.source.effect !== 'videoClip';
-  const name = generator
-    ? effectLabel(chain.source!.effect)
-    : (src ? clipFile(src.params.image) : clipFile(chain.clip)) ?? 'no clip';
-  const kind = generator ? (isGeneratorLayer(chain.source!.id) ? 'generator · from its deck slot' : 'generator') : 'clip';
-  const gen = generator ? chain.source! : null;
-  const items = useDialItems(
-    gen?.effect,
-    () => gen && void makeSettingsDefault(gen.effect, { layer: asLayer(layer, gen), leg }),
-    () => gen && void copyFxRef(layer.id, gen.id, gen.effect, true),
-  );
-  return (
-    <Row
-      scope="source"
-      step="Source"
-      name={name}
-      sub={kind}
-      active={active}
-      onClick={onFocus}
-      title={generator ? 'The generator this chain starts from: click for its dials' : 'What the chain plays: click a clip in its deck row to change it'}
-      tools={
-        <>
-        {onGenerator && (
-          <>
-            <button
-              className="shrink-0 h-5 px-1.5 rounded border border-line text-[10px] text-fg2 hover:text-fg"
-              onClick={(e) => setReplacing(replacing ? null : e.currentTarget)}
-              title="Run a generator as this chain's source, its effects kept. Back to a clip: click one in the deck row"
-            >
-              Replace…
-            </button>
-            {replacing && (
-              <PickerPopover
-                anchor={replacing}
-                kinds={['generators']}
-                current={generator ? chain.source!.effect : null}
-                onClose={() => setReplacing(null)}
-                onPick={(name) => name !== chain.source?.effect && onGenerator(name)}
-              />
-            )}
-          </>
-        )}
-        <RowMenu items={items} title="Save these dials as default, copy for agent" />
-        </>
-      }
-    />
-  );
-}
-
+/** The source's dials: the generator's or clip's, then the edge fade of the region or
+ *  group the layer lights (a setting of that surface, not of the layer). */
 function SourceDials({ layer, chain, leg }: { layer: Layer; chain: Chain; leg: LegName }) {
   const src = chain.source ?? chain.plain;
+  const sel = layer.select ?? {};
+  const fade = typeof sel.region === 'string' ? { region: sel.region } : typeof sel.group === 'string' ? { group: sel.group } : null;
   return (
     <>
-      {src ? <Dials layer={asLayer(layer, src)} leg={leg} /> : <ImageRow value={chain.clip} layerId={chain.fx[0]?.id} leg={leg} />}
+      {src ? <Dials layer={asLayer(layer, src)} leg={leg} /> : <ImageRow value={chain.clip} />}
       {!src && chain.clip === undefined && (
         <div className="text-[11px] text-fg3 leading-snug">Dark until you click a clip in the deck. Add clips from Studio with “+ Deck”.</div>
       )}
+      {fade && <EdgeFade target={fade} />}
     </>
   );
 }
@@ -449,7 +406,7 @@ function FxRow({
       onClick={onFocus}
       strength={strength}
       drag={{ id: entry.id, onGrip }}
-      title={`${effectLabel(entry.effect)}: effect ${index + 1} of ${count}, in signal order${own && count > 1 ? ' (last: lights the wall)' : ''}. Click for its dials, drag to reorder`}
+      title={`${effectLabel(entry.effect)}: effect ${index + 1} of ${count}, in signal order${own && count > 1 ? ' (last: lights the wall)' : ''}. Click for its dials (again: the source's), drag to reorder`}
       tools={
         <>
           {modulated && <span className="w-1.5 h-1.5 rounded-full bg-design shrink-0" title="A dial here is modulated" />}
@@ -569,7 +526,7 @@ function strengthWash(strength: number): React.CSSProperties | undefined {
 }
 
 /** One chain entry in the list: click it for its dials underneath. `step` tags its
- *  place ("Source", "FX 1"…) in a fixed column, so every row reads as a step of the
+ *  place ("FX 1", "MFX 2"…) in a fixed column, so every row reads as a step of the
  *  same stack; its left-edge bar and step tag carry its scope's colour, and the picked
  *  row wears the dials pane's tint (`index.css` `.scope-*`). Also the master effects'
  *  row (`MasterEffects.tsx`). */
@@ -577,7 +534,6 @@ export function Row({
   scope,
   step,
   name,
-  sub,
   active,
   onClick,
   strength,
@@ -588,7 +544,6 @@ export function Row({
   scope: Scope;
   step?: string;
   name: string;
-  sub?: string;
   active: boolean;
   onClick: () => void;
   /** An effect row's strength (0 = off: dashed and struck through), shown as a wash. */
@@ -618,38 +573,18 @@ export function Row({
         title={title}
       >
         {step && <span className={'scope-text shrink-0 w-[44px] text-[9px] font-semibold uppercase tracking-wider ' + (active ? '' : 'opacity-60')}>{step}</span>}
-        {/* The name never yields to `sub`: it keeps its full width, and `sub` gets what's left. */}
-        <span className={'shrink-0 max-w-full truncate text-[12px] font-semibold ' +(dim ? 'text-fg4 line-through decoration-fg4/60' : 'text-fg')}>{name}</span>
-        {sub && <span className="min-w-0 truncate text-[10px] text-fg4">{sub}</span>}
+        <span className={'min-w-0 truncate text-[12px] font-semibold ' + (dim ? 'text-fg4 line-through decoration-fg4/60' : 'text-fg')}>{name}</span>
       </button>
       {tools}
     </div>
   );
 }
 
-function AddEffect({ onPick, onGenerator }: { onPick: (name: string, again: boolean) => void; onGenerator?: (name: string) => void }) {
-  return (
-    <AddPicker
-      label="+ Add effect / generator"
-      title="Run another effect over the chain: it goes last, reading what's above it. Or a generator as its source"
-      kinds={onGenerator ? ['effects', 'generators'] : ['effects']}
-      hint={{ effects: 'goes last in the chain', generators: 'becomes the chain’s source' }}
-      onPick={(name, kind, again) => (kind === 'generators' ? onGenerator?.(name) : onPick(name, again))}
-    />
-  );
-}
+// ---------- the side column's one "+": adds to whichever panel shows ----------
 
-/** The dashed "+ Add" button under a chain and the picker it opens (amber dot: an
- *  agent made a shader the operator hasn't seen). Also the master effects'. */
-export function AddPicker({
-  label,
-  title,
-  kinds,
-  hint,
-  leg,
-  onPick,
-}: {
-  label: string;
+/** What the "+" adds: the panel on screen offers it (`useAddSpec`): the picked layer's
+ *  chain, a target with no layer yet, or the master effects. */
+type AddSpec = {
   title: string;
   kinds: PickKind[];
   hint: Partial<Record<PickKind, string>>;
@@ -657,20 +592,62 @@ export function AddPicker({
   leg?: LegName;
   /** `again`: swap what the open picker's previous pick of this kind put in. */
   onPick: (name: string, kind: PickKind, again: boolean) => void;
-}) {
+};
+
+let addSpec: AddSpec | null = null;
+/** Changes only when what the "+" offers does (not on every render's fresh `onPick`). */
+let addKey = '';
+const addListeners = new Set<() => void>();
+function setAddSpec(spec: AddSpec | null) {
+  addSpec = spec;
+  const key = spec ? `${spec.title}|${spec.kinds.join()}|${spec.leg ?? ''}` : '';
+  if (key === addKey) return;
+  addKey = key;
+  for (const l of addListeners) l();
+}
+const subscribeAdd = (l: () => void) => {
+  addListeners.add(l);
+  return () => void addListeners.delete(l);
+};
+
+/** Offer `spec` to the "+" while mounted; a pick runs the latest render's `onPick`. */
+export function useAddSpec(spec: AddSpec) {
+  useLayoutEffect(() => setAddSpec(spec));
+  useLayoutEffect(() => () => setAddSpec(null), []);
+}
+
+/** The Masters / Layers header's "+" and the picker it opens (amber dot: an agent
+ *  made a shader the operator hasn't seen). Off while no panel offers an add. */
+export function AddButton() {
+  const key = useSyncExternalStore(subscribeAdd, () => addKey);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const unseen = useUnseenNew();
+  // A tab switch (or a new pick target) closes an open picker: its picks would land elsewhere.
+  useEffect(() => setAnchor(null), [key]);
+  const spec = key ? addSpec : null;
   return (
     <>
       <button
-        className="relative shrink-0 h-7 rounded-md border border-dashed border-line text-[11px] text-fg2 hover:text-fg hover:border-fg3"
+        type="button"
+        disabled={!spec}
+        aria-label="Add"
+        className="relative shrink-0 w-[26px] h-[22px] grid place-items-center rounded-md text-[16px] leading-none text-fg2 hover:text-fg hover:bg-raised disabled:opacity-30 disabled:hover:bg-transparent"
         onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
-        title={title + (unseen ? '\nNEW: an agent made a shader you haven’t seen (the picker’s New group)' : '')}
+        title={spec ? spec.title + (unseen ? '\nNEW: an agent made a shader you haven’t seen (the picker’s New group)' : '') : undefined}
       >
-        {label}
-        {unseen && <span className="absolute top-1 right-1.5 w-[7px] h-[7px] rounded-full bg-amber" />}
+        +
+        {unseen && spec && <span className="absolute top-[2px] right-[2px] w-[6px] h-[6px] rounded-full bg-amber" />}
       </button>
-      {anchor && <PickerPopover anchor={anchor} kinds={kinds} hint={hint} leg={leg} onClose={() => setAnchor(null)} onPick={onPick} />}
+      {anchor && spec && (
+        <PickerPopover
+          anchor={anchor}
+          kinds={spec.kinds}
+          hint={spec.hint}
+          leg={spec.leg}
+          onClose={() => setAnchor(null)}
+          onPick={(name, kind, again) => addSpec?.onPick(name, kind, again)}
+        />
+      )}
     </>
   );
 }

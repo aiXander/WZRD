@@ -52,6 +52,9 @@ export function refreshProjectInfo(project: string): Promise<void> {
   return p;
 }
 
+/** The show's info as last fetched, without subscribing (null = not fetched yet). */
+export const peekProjectInfo = (project: string): ProjectInfo | null => useInfos.getState().infos[project] ?? null;
+
 function hold(project: string) {
   holders.set(project, (holders.get(project) ?? 0) + 1);
   if (!timers.has(project)) {

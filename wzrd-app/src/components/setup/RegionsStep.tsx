@@ -26,6 +26,7 @@ import {
   closeSetup,
   patchRegions,
   regionsDraft,
+  setDecksFrom,
   slugId,
   useSetup,
   type RegionsSettings,
@@ -37,6 +38,8 @@ import { Check, Field, Note, RetryBtn, SectionTitle, Slider, Spinner, StepBody, 
 import { STALE_SEGMENTATION, tweakKey, useStaleSegmentation } from './setupShared';
 import { baseName } from '../../ui/media/types';
 import { RegionCard } from './RegionCard';
+import { DecksFrom } from './DecksFrom';
+import { importDecksFrom } from '../../state/decks';
 import { freshColor, regionColors } from './regionColors';
 import { RegionMap, type PickTarget } from './RegionMap';
 
@@ -298,6 +301,23 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
 
   const isOpen = showName() === project;
 
+  const decksFrom = useSetup((s) => s.decksFrom[project] ?? null);
+  /** Bring the picked show's decks in (the pack is there); the pick is used once. */
+  const importDecks = async () => {
+    if (!decksFrom) return;
+    try {
+      useStore.getState().toast(await importDecksFrom(project, decksFrom), 'ok');
+      setDecksFrom(project, null);
+    } catch (e) {
+      useStore.getState().toast(`Decks from ${decksFrom} not imported: ${e}`, 'bad');
+    }
+  };
+  const importNow = async () => {
+    setBusy('build');
+    await importDecks();
+    setBusy(null);
+  };
+
   const build = async (thenOpen: boolean) => {
     if (!d.result || !idsOk) return;
     setBusy('build');
@@ -351,6 +371,8 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
       });
       await refreshProjectInfo(project);
       useStore.getState().toast(`Built a ${r.region_count}-region pack`, 'ok');
+      // The scene is on the new pack: the picked show's decks come in, fitted to it.
+      if (!r.note) await importDecks();
       // With a note the scene couldn't take the pack: opening would show the old one.
       if (thenOpen && !r.note && r.scene_json) {
         setBusy('open');
@@ -428,6 +450,21 @@ export function RegionsStep({ info }: { info: ProjectInfo }) {
               onCommit={() => build(true)}
             />
           )}
+          <div className="flex items-end gap-2 max-w-[460px]">
+            <div className="flex-1 min-w-0">
+              <DecksFrom
+                project={project}
+                value={decksFrom}
+                onChange={(from) => setDecksFrom(project, from)}
+                hint={info.has_scene ? 'Import now, or with the next build. Fitted to this wall; the clips stay in that show’s folder.' : undefined}
+              />
+            </div>
+            {info.has_scene && decksFrom && (
+              <Btn className="mb-[18px]" disabled={!!busy} onClick={importNow} title={`Bring ${decksFrom}'s decks, tiles and layers into ${project} now`}>
+                Import now
+              </Btn>
+            )}
+          </div>
           {staleMap && <Note tone="warn">{STALE_SEGMENTATION}</Note>}
           {err && <Note tone="bad">{err}</Note>}
           {d.built?.note && <Note tone="warn">{d.built.note}</Note>}

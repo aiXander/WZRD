@@ -1,7 +1,7 @@
 // Masters — the operator's final stage, invisible to the AI. Written to both
 // legs at once (actions.setMaster) so a TAKE never makes them jump, which is
-// why this panel has no leg colour: it's always "the room". A fixed bank at the
-// top of the Show room's side column, folding to a title bar.
+// why this panel has no leg colour: it's always "the room". The top of the Show
+// room's Masters tab, over the master effects (`Show.tsx`).
 // Blackout / flash / freeze have no buttons, only their keys (B, hold F, Z).
 
 import { setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';
@@ -78,7 +78,7 @@ const MASTERS: Def[] = [
 const CLIP_FADE_MODES = [
   { value: 0, label: 'Alpha', title: 'Alpha: a plain dissolve from the old clip to the new.' },
   { value: 1, label: 'Add', title: 'Add: both clips at full light through the middle, a bloom instead of a dip.' },
-  { value: 2, label: 'Luma', title: "Luma: the new clip's highlights burn in first, the old clip's shadows go first." },
+  { value: 2, label: 'Luma', title: "Luma: a dissolve that crosses the bright parts first and the shadows last, without dimming the middle." },
   { value: 3, label: 'Black', title: 'Black: a dip through black, the old clip out over the first half, the new one in over the second.' },
 ];
 

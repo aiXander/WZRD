@@ -102,20 +102,8 @@ impl PassPlan {
                 if let Some(m) = lp.memory.filter(|&m| self.memories[m].run) {
                     k += self.encode_update(gpu, encoder, m, writes.as_ref(), k, count);
                 }
-                let output = self.images[lp.stage.expect("filtered above")].source();
-                let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-                let mut pass = color_pass(encoder, "chain stage pass", output.view(), clear, span(k));
+                self.draw_stage(gpu, encoder, lp, span(k));
                 k += 1;
-                // No pipeline (its effect went): transparent until the next rebuild.
-                let Some(pipeline) = gpu.pipeline_cache.get(&lp.pipeline_key) else { continue };
-                let [x, y, w, h] = lp.scissor.unwrap_or([0, 0, gpu.composite_width, gpu.composite_height]);
-                if w == 0 || h == 0 {
-                    continue;
-                }
-                pass.set_pipeline(pipeline);
-                pass.set_scissor_rect(x, y, w, h);
-                pass.set_bind_group(0, &lp.bind_group, &[]);
-                pass.draw(0..3, 0..1);
             }
         }
         // The layers' own ticks (K12), before any update: one render pass each (+ a
@@ -346,6 +334,75 @@ impl PassPlan {
             pass.set_bind_group(0, &lp.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+
+    /// One chain stage's pass into its output image.
+    fn draw_stage(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        lp: &LayerPass,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let Some(output) = lp.stage.map(|o| self.images[o].source()) else { return };
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let mut pass = color_pass(encoder, "chain stage pass", output.view(), clear, timestamp_writes);
+        // No pipeline (its effect went): transparent until the next rebuild.
+        let Some(pipeline) = gpu.pipeline_cache.get(&lp.pipeline_key) else { return };
+        let [x, y, w, h] = lp.scissor.unwrap_or([0, 0, gpu.composite_width, gpu.composite_height]);
+        if w == 0 || h == 0 {
+            return;
+        }
+        pass.set_pipeline(pipeline);
+        pass.set_scissor_rect(x, y, w, h);
+        pass.set_bind_group(0, &lp.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Re-run the stages named in `ids` (plan order, upstream first) and submit.
+    fn rerun_stages(&self, gpu: &GpuContext, ids: &[String]) {
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("layer thumbnail stages") });
+        for lp in self.layer_passes.iter().filter(|p| p.stage.is_some() && p.active && ids.contains(&p.layer_id)) {
+            self.draw_stage(gpu, &mut encoder, lp, None);
+        }
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// [`Self::render_layer_alone`] with the effects named in `bypass` (ids of the
+    /// layer's stages, or its own) switched off for this one picture, and the
+    /// layer's fader at full: a deck tile's thumbnail shows its clip or generator,
+    /// not the layer's FX stack. The plan is as it was on return: the pictures the
+    /// bypassed stages hand on are redrawn with their effects back on, so neither
+    /// leg ever shows the bypass.
+    pub fn render_layer_raw(&mut self, gpu: &GpuContext, layer: &str, bypass: &[String]) -> Option<(wgpu::Texture, [u32; 4])> {
+        let touched: Vec<(usize, LayerParamsGpu, bool, bool)> = self
+            .layer_passes
+            .iter()
+            .filter(|p| p.post.is_none() && p.active && p.opacity > 0.0 && (p.layer_id == layer || bypass.contains(&p.layer_id)))
+            .map(|p| (p.slot, self.uniforms.params(p.slot), p.layer_id == layer, bypass.contains(&p.layer_id)))
+            .collect();
+        for &(slot, was, own, off) in &touched {
+            let mut now = was;
+            if off {
+                now.bypass = 1.0;
+            }
+            if own {
+                now.opacity = 1.0;
+            }
+            self.uniforms.write(slot, bytemuck::bytes_of(&now));
+        }
+        let (lo, hi) = (touched.iter().map(|t| t.0).min()?, touched.iter().map(|t| t.0).max()?);
+        self.uniforms.upload_slots(gpu, lo, hi);
+        self.rerun_stages(gpu, bypass);
+        let out = self.render_layer_alone(gpu, layer);
+        for (slot, was, ..) in &touched {
+            self.uniforms.write(*slot, bytemuck::bytes_of(was));
+        }
+        self.uniforms.upload_slots(gpu, lo, hi);
+        self.rerun_stages(gpu, bypass);
+        out
     }
 
     /// Render one layer's passes alone (as of the last tick) into a fresh

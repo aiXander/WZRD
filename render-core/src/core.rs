@@ -1146,15 +1146,22 @@ impl Core {
     /// JPEG. Raw light only: no surface photo, no masters, no warp. A clip
     /// shows its last decoded frame, so ask the leg that is rendering: an idle
     /// design leg (the stage on WALL) decodes no clip frames.
-    fn layer_jpeg(&self, layer: &str, width: Option<u32>, leg: Leg) -> Result<(Vec<u8>, u32, u32)> {
+    ///
+    /// `bypass` (the ids of effects in the layer's chain) takes those effects and
+    /// the layer's fader out of the picture: the clip or generator itself
+    /// ([`PassPlan::render_layer_raw`]).
+    fn layer_jpeg(&mut self, layer: &str, width: Option<u32>, leg: Leg, bypass: Option<&[String]>) -> Result<(Vec<u8>, u32, u32)> {
         let gpu = self.gpu.as_ref().context("no GPU context")?;
-        let plan = match (leg, self.design.as_ref()) {
-            (Leg::Design, Some(d)) => d.plan.as_ref(),
-            _ => self.plan.as_ref(),
+        let plan = match (leg, self.design.as_mut()) {
+            (Leg::Design, Some(d)) => d.plan.as_mut(),
+            _ => self.plan.as_mut(),
         };
         let plan = plan.with_context(|| format!("the {} leg has no plan yet", leg.as_str()))?;
-        let (texture, rect) = plan
-            .render_layer_alone(gpu, layer)
+        let shot = match bypass {
+            Some(ids) => plan.render_layer_raw(gpu, layer, ids),
+            None => plan.render_layer_alone(gpu, layer),
+        };
+        let (texture, rect) = shot
             .with_context(|| format!("layer {layer:?} draws nothing right now (muted, faded out or picked out)"))?;
         crate::probe::read_jpeg(gpu, &texture, rect, width.unwrap_or(320).clamp(32, 1024))
             .context("thumbnail readback failed")
@@ -1162,9 +1169,9 @@ impl Core {
 
     /// `layer.snapshot` — [`Self::layer_jpeg`] returned as base64; the shell
     /// writes it where it belongs (a deck clip's thumbnail).
-    pub fn cmd_layer_snapshot(&self, layer: &str, width: Option<u32>, leg: Leg) -> Result<serde_json::Value> {
+    pub fn cmd_layer_snapshot(&mut self, layer: &str, width: Option<u32>, leg: Leg, bypass: Option<&[String]>) -> Result<serde_json::Value> {
         use base64::Engine as _;
-        let (jpeg, w, h) = self.layer_jpeg(layer, width, leg)?;
+        let (jpeg, w, h) = self.layer_jpeg(layer, width, leg, bypass)?;
         Ok(serde_json::json!({
             "ok": true,
             "jpeg_b64": base64::engine::general_purpose::STANDARD.encode(jpeg),
@@ -1202,7 +1209,7 @@ impl Core {
         if !dir.join("shader.wgsl").is_file() {
             anyhow::bail!("{name:?} is not a project effect");
         }
-        let (jpeg, w, h) = self.layer_jpeg(layer, width, Leg::Design)?;
+        let (jpeg, w, h) = self.layer_jpeg(layer, width, Leg::Design, None)?;
         let path = dir.join("preview.jpg");
         session::write_atomic(&path, &jpeg)?;
         Ok(serde_json::json!({

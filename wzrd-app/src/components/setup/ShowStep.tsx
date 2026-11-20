@@ -1,17 +1,21 @@
 // Step 1 — Show: pick the show this wizard works on, or make a new one
 // (name + canvas → `set_project`). A show's canvas locks once, at creation;
-// a legacy show without one can lock it here. The folder map and the pinned
+// a legacy show without one can lock it here. Its clip fill (how a clip that
+// doesn't match its frame fills it) is picked here too, and can change any time. The folder map and the pinned
 // assets show what's already there.
 
 import { useEffect, useMemo, useState } from 'react';
 import { projectInfo, runTool, type ProjectInfo } from '../../api/project';
+import { CLIP_FILLS, type ClipFill } from '../../state/clips';
 import { refreshProjectInfo } from '../../state/projectAssets';
-import { nextSetupStep, setSetupProject, setSetupStep, slugId, startNewShow, useSetup } from '../../state/setup';
+import { nextSetupStep, setDecksFrom, setSetupProject, setSetupStep, slugId, startNewShow, useSetup } from '../../state/setup';
+import { DecksFrom } from './DecksFrom';
 import { showName } from '../../state/hub';
 import { useStore } from '../../state/store';
 import { Lightbox } from '../../ui/media/Lightbox';
 import { MediaTile } from '../../ui/media/MediaTile';
 import type { MediaRef } from '../../ui/media/types';
+import { Seg } from '../../ui/primitives';
 import { Field, Note, SectionTitle, StepBody, StepCommit } from './common';
 
 export function ShowStep({ info }: { info: ProjectInfo | null }) {
@@ -90,10 +94,26 @@ function SideHelp() {
   );
 }
 
+/** The show's clip fill: what a deck clip does unless its own menu says otherwise. */
+function ClipFillField({ value, onChange }: { value: ClipFill; onChange: (v: ClipFill) => void }) {
+  return (
+    <Field
+      label="Clips that don’t match their frame"
+      hint="How a clip that wasn’t made for this wall fills its frame, like a 9:16 clip on a 16:9 canvas. One clip can do otherwise: right-click it in a deck."
+    >
+      <div>
+        <Seg value={value} onChange={onChange} options={CLIP_FILLS} />
+      </div>
+    </Field>
+  );
+}
+
 function NewShowForm({ catalog }: { catalog: ProjectInfo | null }) {
   const [name, setName] = useState('');
   const canvases = catalog?.canvases ?? [];
   const [canvas, setCanvas] = useState<string>('16:9');
+  const [clipFill, setClipFill] = useState<ClipFill>('mirror');
+  const [decksFrom, setFrom] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const slug = slugId(name);
@@ -104,9 +124,10 @@ function NewShowForm({ catalog }: { catalog: ProjectInfo | null }) {
     setBusy(true);
     setErr(null);
     try {
-      const r = await runTool<{ project?: string }>('set_project', { name: slug, canvas });
+      const r = await runTool<{ project?: string }>('set_project', { name: slug, canvas, clip_fill: clipFill });
       const made = r.project ?? slug;
       setSetupProject(made);
+      setDecksFrom(made, decksFrom);
       refreshProjectInfo(made);
       useStore.getState().toast(`Made show ${made}`, 'ok');
       setSetupStep('photos');
@@ -147,6 +168,8 @@ function NewShowForm({ catalog }: { catalog: ProjectInfo | null }) {
           ))}
         </div>
       </Field>
+      <ClipFillField value={clipFill} onChange={setClipFill} />
+      <DecksFrom project={null} value={decksFrom} onChange={setFrom} />
       {taken && <Note tone="warn">A show called {slug} already exists — pick it above instead.</Note>}
       {err && <Note tone="bad">{err}</Note>}
       <StepCommit
@@ -170,6 +193,20 @@ function ShowSummary({ info }: { info: ProjectInfo }) {
   const canvasName = info.canvas
     ? info.canvases.find((c) => c.w === info.canvas![0] && c.h === info.canvas![1])?.name
     : null;
+
+  // Shown at once; the hub's answer (the next project info) settles it.
+  const [picked, setPicked] = useState<ClipFill | null>(null);
+  const setClipFill = async (clip_fill: ClipFill) => {
+    setPicked(clip_fill);
+    try {
+      await runTool('set_project', { name: info.project, clip_fill });
+      await refreshProjectInfo(info.project);
+    } catch (e) {
+      useStore.getState().toast(`Couldn't set the clip fill: ${e}`, 'bad');
+    } finally {
+      setPicked(null);
+    }
+  };
 
   const lockCanvas = async () => {
     setBusy(true);
@@ -208,6 +245,8 @@ function ShowSummary({ info }: { info: ProjectInfo }) {
         )}
         <span className="text-fg3 text-[11px] ml-auto">{info.has_scene ? 'Has a scene — the engine can open it' : 'No scene yet (Regions builds one)'}</span>
       </div>
+
+      <ClipFillField value={picked ?? info.clip_fill ?? 'mirror'} onChange={(v) => void setClipFill(v)} />
 
       <div className="flex flex-col gap-2">
         <span className="label">Pinned assets</span>

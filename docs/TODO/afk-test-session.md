@@ -100,8 +100,10 @@ point is one sitting.
 | B37 | UI freeze hunt: the desk, debug vs release (2026-11-13) | ≈ 15 min | the stall recorder's lines name every desk freeze of a played set and a real-pointer pass; release shows fewer and shorter stalls than debug |
 | B38 | UI freeze hunt: window switches, the 2 s beat, the stage at 60 Hz (2026-11-13) | ≈ 15 min | switching apps over the main window costs the wall no frame; the 2 s beat of dropped output frames goes away with the display watcher off (or doesn't); `WZRD_UI_HZ=60` costs the output nothing |
 | B39 | LED link (2026-11-13) | ≈ 15 min | the link setting survives an app restart and a project switch; the lamp follows the engine; `ledctl`'s simulator follows the wall; a TAKE made with OUTPUT off crossfades on the LEDs |
-| B40 | Update thumbnail on a deck tile (2026-11-19) | ≈ 3 min | a clip's thumbnail re-takes from its layer alone, on WALL and on PREVIEW, and the tile shows it at once; a generator's does too; P does it on the cursor tile |
+| B40 | Update thumbnail on a deck tile (2026-11-19) | ≈ 5 min | a tile's own picture re-takes from its clip or generator alone (no layer effects, no masters), on WALL and on PREVIEW, without the wall flickering; a duplicate keeps its own picture; Reset goes back to the shared one |
 | B41 | Region edits fade, Live effects land at 0, memory chains (2026-11-19) | ≈ 5 min | a layer's region change fades over the clip-fade master on the wall; an effect added in Live shows no frame at full; a generator plays under lightTrails without a refusal or a crash |
+| B42 | Tiles and re-runs from another show's wall (2026-11-20) | ≈ 8 min | a tile copied from fey shows ⚠ in pannenhuis and its modal fixes it; "More like this" on a fey clip renders on the open show's surface and maps, and asks when the show lacks an input |
+| B43 | Operator window: in and out of fullscreen (2026-11-20) | ≈ 2 min | ⌃⌘F, the View menu item and the green button each enter and leave fullscreen, repeatedly; the projector keeps playing |
 
 ### B12 — Stylize footage effects: fps and flash on screen
 
@@ -856,13 +858,13 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 
 ### B40 — Update thumbnail on a deck tile (2026-11-19)
 
-**Owner:** operator-ui.md "Update thumbnail" (`state/tileThumbnail.ts`, shell `clip_thumbnail`, engine `layer.snapshot`). **Duration:** ≈ 3 min.
+**Owner:** operator-ui.md "A tile owns its picture" (`state/tileThumbnail.ts`, shell `tile_thumbnail`, engine `layer.snapshot` with `bypass`). **Duration:** ≈ 5 min.
 
-**Preconditions:** any show with a deck that has a clip and a generator on a layer's row; `scripts/wzrd build` current.
+**Preconditions:** any show with a deck that has a clip and a generator on a layer's row, that layer carrying at least one effect in its FX stack (e.g. rgbSplit) and a master effect on; output window on; `scripts/wzrd build` current.
 
-**Steps** (Show room): 1. Fire a clip, stage on **WALL**, right-click its tile → **Update thumbnail**. 2. Cue another clip (stage on **PREVIEW**), click its tile, press **P**. 3. Right-click a playing generator tile → **Update thumbnail**. 4. Right-click a clip that plays on no leg → Update thumbnail.
+**Steps** (Show room): 1. Fire a clip, stage on **WALL**, open its settings panel → **Update thumbnail**, while recording the output at 60 fps. 2. Cue another clip (stage on **PREVIEW**), click its tile, press **P**. 3. Right-click a playing generator tile → **Duplicate**, change a dial on the copy, fire it, **Update thumbnail** on the copy. 4. Right-click the copy → **Reset thumbnail**. 5. Right-click a tile that plays on no leg → Update thumbnail. 6. Restart the app.
 
-**Pass criteria:** in 1–3 a "Thumbnail updated" toast, and the tile's picture changes within a second to that layer's light alone (no surface photo, no other layers), not black; the same picture shows for that clip in Studio. In 4 a warning toast "Cue or fire this clip first…", nothing written. A black picture in 1 means the leg choice in `tileThumbnail.ts` picked an idle leg; an unchanged picture with an ok toast means the cache bust (`useDecks.thumbRev`) missed.
+**Pass criteria:** in 1–3 a "Thumbnail updated" toast, and the tile's picture changes within a second to its clip or generator alone: no FX-stack effect, no master, no surface photo, no other layers, not black. In 1 no recorded frame shows the layer without its effects (the bypass must never reach the wall), and the clip's picture in Studio is unchanged. In 3 only the copy's picture changes; the original keeps its own. 4: the copy shows the shader's shared picture again and the menu item is gone. 5: a warning toast "Cue or fire this tile first…", nothing written. 6: every retaken picture is still there, and `<show>/.wzrd/thumbs/` holds one JPEG per retake. A black picture in 1 means the leg choice in `tileThumbnail.ts` picked an idle leg; a picture with the effect in it means the `bypass` ids missed the chain.
 
 **Results:** _(filled by the runner)_
 
@@ -881,6 +883,38 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
 **Results:** _(filled by the runner)_
 
 **After the run:** a fail goes in `docs/TODO/backlog.md`; a pass deletes the "Not yet seen in the app" line under "Engine: stages" there; delete this block and its row.
+
+### B42 — Tiles and re-runs from another show's wall (2026-11-20)
+
+**Owner:** operator-ui.md "What a tile carries over from another show's wall" (`state/wallBound.ts`, `components/WallBound.tsx`) and mcp-server.md "A record's args…" (`assets.rebase_args`). **Duration:** ≈ 8 min.
+
+**Preconditions:** shows `fey` and `pannenhuis` as on this Mac (pannenhuis' deck holds generator tiles copied from fey: mossBloom / scanBloom / outlineRelay with `field` 15 or 20, and two effect tiles over fey's `renders_pika` clips); `scripts/wzrd build` current; local TextureFlow backend up, or stop at step 4's question.
+
+**Steps:** 1. Open pannenhuis, Show room. 2. Look at the copied growth tiles and the two FX tiles. 3. Click the ⚠ on a growth tile, pick "Growth: whole wall"; click the ⚠ on an FX tile, "Keep it as it is". 4. Open fey, select a TextureFlow clip rendered with a growth mask (`diffusion_mask`) and ⌘C; open pannenhuis, ⌘V into a row; right-click the pasted tile → "More like this ×1".
+
+**Pass criteria:** 2: each of those tiles has an amber ⚠ above its caption, the tooltip names the dial and the map (or the show "fey"); no other tile has one. 3: the growth tile's ⚠ goes and `decks.json` holds `field: 13` for it (and the draft's stage too if it was playing); the FX tile's ⚠ goes and its slot holds `wallOk: true`. 4: the pasted clip tile has a ⚠; a toast says it renders on this show's wall, or the "This show lacks an input" modal lists the growth mask with **Make it for this wall**; after the job, its row in `library.db` `jobs.args` holds only `projects/pannenhuis/…` paths for `control_input` / `diffusion_mask` / surface inputs.
+
+**Results:** _(filled by the runner)_
+
+**After the run:** a fail goes in `docs/TODO/backlog.md`; delete this block and its row.
+
+### B43 — Operator window: in and out of fullscreen (2026-11-20)
+
+**Owner:** operator-ui.md "Operator-window fullscreen is simple fullscreen" (`src-tauri/src/output.rs::guard_operator_window`). **Duration:** ≈ 2 min.
+
+**Preconditions:** `scripts/wzrd build` current; a second display for step 4 (skip it without one).
+
+**Steps:** 1. Start the app, click the green button: the window fills the screen, no title bar. 2. Press ⌃⌘F: it returns to its old frame with a title bar. 3. Click the green button again, then leave through the menu bar (cursor to the top edge → View ▸ Exit Full Screen); click the green button a third time. 4. With OUTPUT on the second display, repeat 1 and 2.
+
+**Pass criteria:** 2 and 3: every toggle works, including the green button after a round trip (it must enter fullscreen, not zoom the window). 4: the second display keeps playing through both toggles.
+
+**Results:** _(filled by the runner)_
+
+**Also (Decks from):** 5. Show setup → + New show `b42-import`, **Decks from** = fey, run every step, Build & open. 6. In the open show, Show setup → Regions, Decks from = pannenhuis, **Import now**. Pass: 5: the picker lists fey with its counts (6 decks · 47 clips · 21 generators on 2026-11-20); the new show opens with fey's six deck tabs, its rows as layers, nothing lit, no ⚠ on clip tiles, growth tiles reading "Growth: whole wall"; firing a tile plays it. 6: a toast names what came in, the tabs gain the missing tiles without a restart, both legs have the new layers. Then delete `projects/b42-import` (to the Trash).
+
+**Also (modal on a small screen):** 7. Open Show setup → Regions, then drag the app window so its bottom third and right edge hang off the screen. Pass: within a second the dialog shrinks into the visible part, with ← Back and the lock-in button on screen; dragging the window back restores the full size.
+
+**After the run:** a fail goes in `docs/TODO/backlog.md`; delete this block and its row.
 
 ## Block template (copy, fill, append above this section, add a runbook row)
 

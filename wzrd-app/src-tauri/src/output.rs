@@ -317,33 +317,79 @@ fn show_without_focus(window: &tauri::Window) -> Result<(), String> {
 
 /// The operator window never enters macOS native fullscreen: that claims a
 /// Space, and with "Displays have separate Spaces" off it blanks the projector.
-/// Its green button and ⌃⌘F (shortcuts.ts) toggle *simple* fullscreen instead
-/// (no title bar, no Space; the projector keeps playing).
+/// Its green button, View ▸ Enter / Exit Full Screen and ⌃⌘F (the menu item's
+/// shortcut, and shortcuts.ts when the page gets the key first) toggle
+/// *simple* fullscreen instead (no title bar, no Space; the projector keeps
+/// playing).
 pub fn guard_operator_window(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     if let Some(main) = app.get_webview_window("main") {
         let _ = OPERATOR_APP.set(app.clone());
         mac::block_native_fullscreen(&main);
         mac::green_button_calls(&main, toggle_operator_fullscreen);
+        if let Err(e) = own_fullscreen_menu_item(app) {
+            log::warn!("operator fullscreen menu item: {e}");
+        }
     }
     #[cfg(not(target_os = "macos"))]
     let _ = app;
 }
 
+/// Swap the default menu's "Toggle Full Screen" for ours. The stock item
+/// sends `toggleFullScreen:`, which does nothing on this window (native
+/// fullscreen is blocked) yet still claims ⌃⌘F before the page sees the key.
+/// Simple fullscreen hides the title bar and with it the green button, so
+/// this item is the way back out: the shortcut, or the menu bar that slides
+/// in at the top edge.
+#[cfg(target_os = "macos")]
+fn own_fullscreen_menu_item(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{MenuItem, MenuItemKind};
+    const ID: &str = "operator_fullscreen";
+    let Some(menu) = app.menu() else { return Ok(()) };
+    for top in menu.items()? {
+        let MenuItemKind::Submenu(sub) = top else { continue };
+        for item in sub.items()? {
+            if matches!(&item, MenuItemKind::Predefined(p) if p.text()? == "Toggle Full Screen") {
+                sub.remove(&item)?;
+                let ours = MenuItem::with_id(app, ID, "Enter Full Screen", true, Some("Ctrl+Cmd+F"))?;
+                sub.append(&ours)?;
+                let _ = FULLSCREEN_ITEM.set(ours);
+            }
+        }
+    }
+    app.on_menu_event(|_, event| {
+        if event.id() == ID {
+            toggle_operator_fullscreen();
+        }
+    });
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+static FULLSCREEN_ITEM: std::sync::OnceLock<tauri::menu::MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
 #[cfg(target_os = "macos")]
 static OPERATOR_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 static OPERATOR_FULLSCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Flip the operator window's simple fullscreen. Main thread (the green
-/// button's action, or the sync command below).
+/// button's action, the menu item, or the sync command below).
 fn toggle_operator_fullscreen() {
     #[cfg(target_os = "macos")]
     if let Some(main) = OPERATOR_APP.get().and_then(|a| a.get_webview_window("main")) {
         use std::sync::atomic::Ordering;
         let on = !OPERATOR_FULLSCREEN.load(Ordering::Relaxed);
         match main.set_simple_fullscreen(on) {
-            Ok(()) => OPERATOR_FULLSCREEN.store(on, Ordering::Relaxed),
+            Ok(()) => {
+                OPERATOR_FULLSCREEN.store(on, Ordering::Relaxed);
+                if let Some(item) = FULLSCREEN_ITEM.get() {
+                    let _ = item.set_text(if on { "Exit Full Screen" } else { "Enter Full Screen" });
+                }
+            }
             Err(e) => log::warn!("operator fullscreen: {e}"),
+        }
+        // Leaving puts the title bar back, with fresh buttons.
+        if !on {
+            mac::repoint_green_button_soon(&main);
         }
     }
 }
@@ -540,7 +586,7 @@ pub async fn output_identify(app: AppHandle) -> Result<(), String> {
     identify(app).await
 }
 
-/// ⌃⌘F in the operator UI — same toggle as the green button.
+/// ⌃⌘F when the page gets the key before the menu does — the same toggle.
 #[tauri::command]
 pub fn operator_fullscreen_toggle() {
     toggle_operator_fullscreen();
@@ -616,7 +662,7 @@ mod mac {
     /// target (a borderless window covering the screen) is the fullscreen.
     /// The operator window gets it too, for the mirror case: its native
     /// fullscreen blanked the projector (and the occluded output window
-    /// stopped presenting). ⌃⌘F there is simple fullscreen (shortcuts.ts).
+    /// stopped presenting). ⌃⌘F there is simple fullscreen (`guard_operator_window`).
     const FULL_SCREEN_NONE: usize = 1 << 9;
 
     /// Keep the operator window out of native fullscreen (see `FULL_SCREEN_NONE`).
@@ -637,12 +683,14 @@ mod mac {
         }
     }
 
+    /// The green button's target object (a pointer, kept for `point_green_button`).
+    static GREEN_TARGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
     /// Point the window's green (zoom) button at `f` instead of zoom. A
     /// one-method NSObject subclass is the button's target, leaked on purpose
     /// (one per app, lives as long as the window).
     pub fn green_button_calls(window: &tauri::WebviewWindow, f: fn()) {
         let Ok(ns) = window.ns_window() else { return };
-        let ns = ns.cast::<AnyObject>();
         if GREEN_ACTION.set(f).is_err() {
             return;
         }
@@ -654,17 +702,38 @@ mod mac {
             );
         }
         let cls = builder.register();
+        let target: *mut AnyObject = unsafe { msg_send![cls, new] };
+        let _ = GREEN_TARGET.set(target as usize);
+        point_green_button(ns);
+    }
+
+    extern "C" fn point_green_button(ns: *mut c_void) {
+        let Some(&target) = GREEN_TARGET.get() else { return };
+        let ns = ns.cast::<AnyObject>();
         unsafe {
-            let target: *mut AnyObject = msg_send![cls, new];
             /// `NSWindowZoomButton`.
             const ZOOM_BUTTON: usize = 2;
             let button: *mut AnyObject = msg_send![ns, standardWindowButton: ZOOM_BUTTON];
             if button.is_null() {
                 return;
             }
-            let _: () = msg_send![button, setTarget: target];
+            let _: () = msg_send![button, setTarget: target as *mut AnyObject];
             let _: () = msg_send![button, setAction: sel!(wzrdGreenClicked:)];
         }
+    }
+
+    #[link(name = "System", kind = "dylib")]
+    extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
+    }
+
+    /// Re-point the green button after simple fullscreen ends. tao restores
+    /// the title bar in a block on the main queue, and a re-titled window
+    /// gets new buttons with the stock zoom action, so this queues behind it.
+    pub fn repoint_green_button_soon(window: &tauri::WebviewWindow) {
+        let Ok(ns) = window.ns_window() else { return };
+        unsafe { dispatch_async_f(&raw const _dispatch_main_q, ns, point_green_button) };
     }
 
     /// One active display as the watcher compares it: id, bounds in points,

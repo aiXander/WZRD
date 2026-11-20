@@ -192,6 +192,7 @@ def describe(name: str | None = None) -> dict:
         "project_dir": str(root),
         "exists": root.is_dir(),
         "canvas": meta.get("canvas") if meta else None,
+        "clip_fill": clip_fill(meta),
         "layout": layout(name),
         "assets": assets.list_assets(name) if root.is_dir() else {},
     }
@@ -292,6 +293,24 @@ def canvas() -> tuple[int, int] | None:
         w, h = meta["canvas"]
         return int(w), int(h)
     return None
+
+
+# How a deck clip that wasn't made for this wall fills its frame, unless the clip
+# says otherwise (the app's clip menu). The rotations only turn a clip whose
+# orientation is the opposite of its frame's.
+CLIP_FILLS = ("mirror", "fill", "contain", "stretch", "rotate_cw", "rotate_ccw")
+
+
+def clip_fill(meta: dict | None) -> str:
+    """The show's clip fill from its `project.json` (`mirror` when it names none)."""
+    value = (meta or {}).get("clip_fill")
+    return value if value in CLIP_FILLS else CLIP_FILLS[0]
+
+
+def set_clip_fill(value: str) -> None:
+    if value not in CLIP_FILLS:
+        raise ValueError(f"clip_fill {value!r} is not one of {', '.join(CLIP_FILLS)}")
+    write_project_file({"schema": PROJECT_SCHEMA, **(read_project_file() or {}), "clip_fill": value})
 
 
 def _has_content(root: Path) -> bool:

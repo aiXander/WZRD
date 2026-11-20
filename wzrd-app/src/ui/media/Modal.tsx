@@ -9,7 +9,7 @@
 // open.
 
 import { createPortal } from 'react-dom';
-import { useEscapeLayer, useModalLock } from './modalState';
+import { useEscapeLayer, useModalLock, useOffscreenInsets } from './modalState';
 
 export function Modal({
   title,
@@ -32,9 +32,13 @@ export function Modal({
 }) {
   useModalLock();
   useEscapeLayer(onClose);
+  // Only the part of the page that is on the screen holds the dialog (its footer is where the step's button is).
+  const off = useOffscreenInsets();
+  const PAD = 16;
   return createPortal(
     <div
-      className="fixed inset-0 z-[52] bg-black/60 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[52] bg-black/60 flex items-center justify-center"
+      style={{ padding: `${PAD + off.top}px ${PAD + off.right}px ${PAD + off.bottom}px ${PAD + off.left}px` }}
       onMouseDown={(e) => {
         if (closeOnBackdrop && e.target === e.currentTarget) onClose();
       }}

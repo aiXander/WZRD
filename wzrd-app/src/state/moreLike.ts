@@ -6,6 +6,7 @@
 
 import { estimateRender, hubCall, startRender, type RenderRecord, type RenderTool } from '../api/hub';
 import { refreshJobs, showName } from './hub';
+import { forThisWall } from './wallBound';
 
 /** Tools "More like this" can re-run from a record's args. */
 const MORE_TOOLS = new Set(['texture_flow', 'nano_banana', 'kling_v25_image_to_video']);
@@ -33,10 +34,15 @@ function moreArgs(rec: RenderRecord): Record<string, unknown> {
 export const moreEstimate = (rec: RenderRecord, n: number) => estimateRender(rec.tool as RenderTool, moreArgs(rec), n);
 
 /** Start `n` more of `rec`; with `into`, each is filed into that deck row as NEW
- *  when it finishes. Resolves to the job ids. */
-export async function moreLikeThis(rec: RenderRecord, n: number, into?: { deck: string; row: string }): Promise<string[]> {
+ *  when it finishes. Resolves to the job ids. A record's args are real paths, so a
+ *  render made in another show is re-run on this show's surface, maps and growth
+ *  masks (`wallBound.ts::forThisWall`); null = the operator cancelled when asked
+ *  about an input this show lacks. */
+export async function moreLikeThis(rec: RenderRecord, n: number, into?: { deck: string; row: string }): Promise<string[] | null> {
   const project = showName();
-  const r = await startRender(rec.tool as RenderTool, moreArgs(rec), n, project);
+  const args = await forThisWall(moreArgs(rec), project);
+  if (!args) return null;
+  const r = await startRender(rec.tool as RenderTool, args, n, project);
   refreshJobs();
   const jobs = r.jobs.map((j) => j.job).filter(Boolean);
   if (into && jobs.length) {

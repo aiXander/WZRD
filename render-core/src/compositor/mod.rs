@@ -38,13 +38,13 @@ use std::time::Instant;
 use crate::drivers::{ClipFadeSpec, FrameContext, ParamOverrides, PickRate, ScalarValue};
 use crate::telemetry::DriverRow;
 use crate::effects::{
-    Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImageDefault, ImageFit, ImageParam, ImagePlace, ImagePlacement,
+    Bounds, LayerEffect, EffectDef, EffectKind, EffectRegistry, ImageDefault, ImageFit, ImageParam, ImagePlace, ImagePlacement, ImageRotate,
     InlineEffectSpec, Integrate, IntegrateClock, MemoryShape, MAX_SCALAR_PARAMS,
 };
 use crate::gpu::{
-    layer_bind_group, post_bind_group, white_mask_bind_group, FrameStateGpu, GpuContext, ImageEncoding, RegionIdentity, LayerParamsGpu,
+    layer_bind_group, post_bind_group, white_mask_bind_group, FrameStateGpu, GpuContext, ImageEncoding, ImageRect, RegionIdentity, LayerParamsGpu,
     PassTextures,
-    BUILTIN_PIPELINE_KEY,
+    BUILTIN_PIPELINE_KEY, IMAGE_MIRROR_X, IMAGE_MIRROR_Y, IMAGE_TRANSPOSE,
 };
 use crate::memory::{self, Memory, SharedMemory, SharedSlots, Slots};
 use crate::prepare::{Bake, BakeKey};
@@ -103,7 +103,7 @@ pub struct LayerPass {
     /// C5 image for this pass — index into `PassPlan::images`, placement
     /// rect (uv) and texel encoding — when its layer opened one; `None` =
     /// `sample_image` is transparent.
-    pub image: Option<(usize, [f32; 4], ImageEncoding)>,
+    pub image: Option<(usize, ImageRect, ImageEncoding)>,
     /// This pass's part in a clip fade on its layer.
     fade: Option<PassFade>,
     /// What `region_sdf` measures for this pass (sorted region slices): its region,
@@ -154,7 +154,7 @@ struct PassFade {
     slot: usize,
     /// The outgoing image's placement + encoding on this region, `None` when
     /// it didn't draw here (fades in from nothing).
-    from: Option<([f32; 4], ImageEncoding)>,
+    from: Option<(ImageRect, ImageEncoding)>,
 }
 
 /// A layer's `image` changing: the outgoing stream plays on beside the incoming

@@ -685,6 +685,21 @@ def queue_index(paths: Iterable[str]) -> int:
     return n
 
 
+def index_paths(paths: Iterable[str]) -> int:
+    """Index these files now and make sure each has a thumbnail (deck tiles with no
+    picture: a clip copied into a show that no folder listing ever saw). Returns how
+    many ended up with one."""
+    def one(path: str) -> bool:
+        try:
+            it = index_file(path)
+            return bool(it and (it["thumb"] or ensure_thumb(it["render_id"], Path(it["path"]), it.get("duration_s"))))
+        except Exception as exc:  # noqa: BLE001
+            _emit(f"[library] index {path} failed: {exc}")
+            return False
+
+    return sum(_pool.map(one, dict.fromkeys(paths)))
+
+
 def pending_count() -> int:
     with _pending_lock:
         return len(_pending)

@@ -515,9 +515,9 @@ export const effectRemove = (name: string) =>
 /** Render one design layer alone and save it as its effect's `preview.jpg`. */
 export const effectThumbnail = (layer: string, effect: string) =>
   invoke<{ ok: boolean; effect: string; path: string }>('effect_thumbnail', { layer, effect });
-/** Render one layer of `leg` alone and save it as the clip's library thumbnail; returns the file written. */
-export const clipThumbnail = (layer: string, leg: LegName, path: string) =>
-  invoke<{ ok: boolean; thumb: string }>('clip_thumbnail', { layer, leg, path });
+/** A deck tile's own picture: one layer of `leg` alone, the effects in `bypass` off; saved in the show. */
+export const tileThumbnail = (layer: string, leg: LegName, bypass: string[]) =>
+  invoke<{ name: string; url: string }>('tile_thumbnail', { layer, leg, bypass });
 /** `{effect name: JPEG data URL}` for every project effect with a thumbnail. */
 export const effectThumbs = () => invoke<Record<string, string>>('effect_thumbs');
 /** The effect picker's groups (`<effects>/library.json`), or null. */

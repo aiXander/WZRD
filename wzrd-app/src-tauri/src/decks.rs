@@ -294,6 +294,70 @@ fn slots_for<'a>(paths: impl Iterator<Item = &'a str>) -> Value {
 }
 
 /// Devport twins (browser bridge).
+// ---------- tile thumbnails ----------
+
+/// A deck tile's own picture: `<show>/.wzrd/thumbs/<name>`, named by the slot's
+/// `thumb`. A retake writes a new file, so copies of a tile part ways by themselves.
+const THUMBS_DIR: &str = ".wzrd/thumbs";
+/// A picture no slot names is deleted once it is this old: by then no Undo toast
+/// and no other seat's unsaved retake can still want it.
+const THUMB_KEEP: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+fn data_url(jpeg: &[u8]) -> String {
+    use base64::Engine as _;
+    format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg))
+}
+
+/// The show's tile pictures as `{name: data-URL}` (a few KB each), dropping the
+/// stale ones `keep` (every `thumb` the decks name) doesn't hold.
+pub fn thumbs_in(scene_dir: &Path, keep: &[String]) -> Value {
+    let mut out = serde_json::Map::new();
+    let Ok(entries) = std::fs::read_dir(scene_dir.join(THUMBS_DIR)) else { return Value::Object(out) };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        if !name.ends_with(".jpg") {
+            continue;
+        }
+        if keep.contains(&name) {
+            if let Ok(bytes) = std::fs::read(entry.path()) {
+                out.insert(name, json!(data_url(&bytes)));
+            }
+        } else if entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > THUMB_KEEP)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Value::Object(out)
+}
+
+#[tauri::command(async)]
+pub fn tile_thumbs(state: State<AppState>, keep: Vec<String>) -> Value {
+    thumbs_in(&state.session().scene_dir(), &keep)
+}
+
+/// Take a deck tile's picture from the layer that plays it on `leg`: the engine
+/// renders that layer alone with the effects in `bypass` (its FX stack) off
+/// (`layer.snapshot`), so the picture is the tile's clip or generator itself.
+/// Returns the new file's `name` (the slot's `thumb`) and its data URL.
+#[tauri::command(async)]
+pub fn tile_thumbnail(state: State<AppState>, layer: String, leg: String, bypass: Vec<String>) -> Result<Value, String> {
+    use base64::Engine as _;
+    let snap = state.request(
+        "layer.snapshot",
+        json!({ "layer": layer, "leg": leg, "bypass": bypass }),
+        std::time::Duration::from_secs(15),
+    )?;
+    let jpeg = snap["jpeg_b64"]
+        .as_str()
+        .ok_or("the engine sent no picture")
+        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).map_err(|_| "the engine sent a bad picture"))?;
+    let dir = state.session().scene_dir().join(THUMBS_DIR);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
+    let name = format!("{stamp:x}.jpg");
+    crate::files::write_atomic(&dir.join(&name), &jpeg)?;
+    Ok(json!({ "name": name, "url": data_url(&jpeg) }))
+}
+
 pub fn devport_dispatch(cmd: &str, a: &Value, state: &AppState) -> Option<Result<Value, String>> {
     let dir = || state.session().scene_dir();
     Some(match cmd {
@@ -306,6 +370,10 @@ pub fn devport_dispatch(cmd: &str, a: &Value, state: &AppState) -> Option<Result
             &a["slot"],
             a["replaceSuffix"].as_str(),
         ),
+        "tile_thumbs" => Ok(thumbs_in(
+            &dir(),
+            &a["keep"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>(),
+        )),
         "deck_slots" => Ok(slots_for(a["paths"].as_array().into_iter().flatten().filter_map(Value::as_str))),
         _ => return None,
     })

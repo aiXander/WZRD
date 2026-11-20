@@ -379,28 +379,6 @@ pub fn effect_thumbnail(state: State<AppState>, layer: String, effect: Option<St
     state.request("effect.thumbnail", json!({ "layer": layer, "effect": effect }), LONG_TIMEOUT)
 }
 
-/// Re-take a deck clip's thumbnail from the layer that plays it on `leg`: the
-/// engine renders that layer alone (`layer.snapshot`) and the JPEG replaces
-/// the clip's library thumbnail (shared by every file of its render), or
-/// lands as the `<stem>.thumb.jpg` the library reads for a clip without one.
-/// Returns the path written.
-#[tauri::command(async)]
-pub fn clip_thumbnail(state: State<AppState>, layer: String, leg: String, path: String) -> Result<Value, String> {
-    use base64::Engine as _;
-    let snap = state.request("layer.snapshot", json!({ "layer": layer, "leg": leg }), LONG_TIMEOUT)?;
-    let jpeg = snap["jpeg_b64"]
-        .as_str()
-        .ok_or("the engine sent no picture")
-        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).map_err(|_| "the engine sent a bad picture"))?;
-    let item = crate::library::items_for(std::slice::from_ref(&path))?.pop().unwrap_or(Value::Null);
-    let dest = match item["thumb"].as_str() {
-        Some(t) => std::path::PathBuf::from(t),
-        None => std::path::Path::new(&path).with_extension("thumb.jpg"),
-    };
-    files::write_atomic(&dest, &jpeg)?;
-    Ok(json!({ "ok": true, "thumb": dest.display().to_string() }))
-}
-
 /// Every project effect's thumbnail as `{name: data-URL}` (only effects that
 /// have a `preview.jpg`). A few KB each, so one call serves the whole picker.
 /// Async: the whole library is several MB of reads + base64, re-read after

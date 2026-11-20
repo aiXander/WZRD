@@ -102,6 +102,8 @@ function throttled(key: string, ms: number, fn: () => unknown) {
   const wait = (lastSent[key] ?? 0) + ms - performance.now();
   if (trailing[key] != null) window.clearTimeout(trailing[key].timer);
   if (wait <= 0) {
+    // The superseded write goes too, or `flushThrottled` would send it after this one.
+    delete trailing[key];
     send(key, fn);
   } else {
     const timer = window.setTimeout(() => {
@@ -901,17 +903,34 @@ const BYPASS = '@bypass';
 const MIXER_KEYS = new Set<string>([MIX.opacity, MIX.mute, MIX.solo]);
 
 /** The pin writes that carry effect pins along a chain rewrite on one leg: an effect
- *  that came off loses its pins, one whose id changed takes its own along. Clears
- *  first, then writes, so two effects trading ids (the layer's top and a stage) don't
- *  overwrite each other. `enterOff`: each effect new to the chain starts at strength 0. */
+ *  that came off loses its pins, one whose id changed takes its own along. One write
+ *  per pin, its end value, and none where the pin already holds it: two effects trading
+ *  ids (the layer's top and a stage) never leave either unpinned in between, which
+ *  would run an effect at strength 0 at full until the second write lands. An id new to
+ *  the chain starts clean: a pin left on an id used before would land on the new effect.
+ *  `enterOff`: each effect new to the chain starts at strength 0. */
 function chainPins(leg: LegName, w: ChainWrite, enterOff: boolean): WallPin[] {
   const table = useStore.getState().overrides[leg];
   const own = (id: string) => Object.entries(table[id] ?? {}).filter(([k]) => !MIXER_KEYS.has(k));
-  return [
-    ...[...new Set([...w.removed, ...w.moves.keys()])].flatMap((id) => own(id).map(([k]): WallPin => [id, k, null])),
-    ...[...w.moves].flatMap(([from, to]) => own(from).map(([k, v]): WallPin => [to, k, v])),
-    ...(enterOff ? w.added.map((id): WallPin => [id, BYPASS, 1]) : []),
-  ];
+  const end = new Map<string, WallPin>();
+  const put = (id: string, k: string, v: number | null) => end.set(`${id}\0${k}`, [id, k, v]);
+  for (const id of new Set([...w.removed, ...w.moves.keys(), ...w.moves.values(), ...w.added])) for (const [k] of own(id)) put(id, k, null);
+  for (const [from, to] of w.moves) for (const [k, v] of own(from)) put(to, k, v);
+  if (enterOff) for (const id of w.added) put(id, BYPASS, 1);
+  return [...end.values()].filter(([id, k, v]) => (table[id]?.[k] ?? null) !== v);
+}
+
+/** A draft pin of a chain rewrite on an id the draft's plan already runs: the store
+ *  (and undo) take it now, the engine once the rewritten scene has landed. Sent with
+ *  the scene it would land first (a pin is a sync call, a scene load is not) and the
+ *  old chain would play a frame or more with the new chain's pins: an effect that was
+ *  off, at full. The draft has no load that carries its pins as the wall's does. */
+function pinAfterPush(layer: string, param: string, value: number | null) {
+  const st = useStore.getState();
+  recordPin(layer, param, st.overrides.design[layer]?.[param] ?? null, value);
+  st.patchOverride('design', layer, param, value);
+  // Whatever the pin holds by then: a later move of the slider wins.
+  void settleDraft().then(() => writePin(layer, param, useStore.getState().overrides.design[layer]?.[param] ?? null, 'design'));
 }
 
 /**
@@ -957,8 +976,9 @@ function editChain(id: string, edit: (c: Chain) => Chain | string): string {
     () => (wallPins = writes[1] ? chainPins('live', writes[1], true) : [])
   );
   const draft = writes[0];
-  // Design pins go through `pin` (undoable).
-  if (draft) for (const [layer, k, v] of chainPins('design', draft, false)) pin(layer, k, v, 'design');
+  // Design pins are undoable. An id new to the scene is pinned at once (no plan runs it
+  // yet); the rest wait for the scene (`pinAfterPush`).
+  if (draft) for (const [layer, k, v] of chainPins('design', draft, false)) (taken.includes(layer) ? pinAfterPush(layer, k, v) : pin(layer, k, v, 'design'));
   for (const [layer, k, v] of wallPins) st.patchOverride('live', layer, k, v);
   // A TAKE hands the wall the draft's pins: the new effect stays off there too.
   if (wall && draft) for (const added of draft.added) writePin(added, BYPASS, 1, 'design');

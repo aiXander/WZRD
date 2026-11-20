@@ -1,19 +1,21 @@
 // A deck clip's own settings, opened by right-clicking its slot: what Resolume
-// shows on a clip. Fit and frame (how it is resized), speed + direction + loop
-// mode, trim, what a trigger does, a transform, its level. Every change lands
-// in the slot at once and, when the clip plays on the draft, in the layer too
+// shows on a clip, in two columns. Picture: how it fills its frame (the show's
+// clip fill unless it picks its own), which frame, a turn, flips, zoom and pan.
+// Playback: speed, direction, loop mode, trim, what a trigger does, smoothing.
+// Every change lands in the slot at once and, when the clip plays on the draft, in the layer too
 // (`decks.ts::updateClipSettings`); the wall follows at TAKE as usual.
 // "More like this ×N" re-runs the render that made it, filed back into this
 // deck and row as NEW (`state/moreLike.ts`); a paid one shows its cost first.
 
 import { useEffect, useState } from 'react';
 import { libraryRecord, openInOs, type LibraryItem, type RenderRecord } from '../api/hub';
-import type { ClipSettings } from '../state/clips';
+import { CLIP_FILLS, type ClipSettings } from '../state/clips';
 import {
   DROP_DEFAULTS,
   UNASSIGNED,
   activeDeck,
   removeSlot,
+  setSlotThumb,
   smoothAvailable,
   smoothClip,
   smoothFactor,
@@ -23,9 +25,11 @@ import {
   type Slot,
   rowRef,
 } from '../state/decks';
+import { showName } from '../state/hub';
+import { useProjectInfo } from '../state/projectAssets';
 import { targetOfSelect } from '../state/scene';
 import { canMoreLike, moreEstimate, moreLikeThis } from '../state/moreLike';
-import { THUMB_LABEL, THUMB_TITLE, retakeTileThumbnail } from '../state/tileThumbnail';
+import { RESET_THUMB_TITLE, THUMB_LABEL, THUMB_TITLE, retakeTileThumbnail } from '../state/tileThumbnail';
 import { TileAutoPlay } from './AutoPlayControls';
 import { useStore } from '../state/store';
 import { Fader } from '../ui/Fader';
@@ -36,34 +40,36 @@ import { Btn, Seg } from '../ui/primitives';
 import { RangeFader } from '../ui/RangeFader';
 import { TRASH_MINUTES } from '../ui/media/trash';
 
-const SPEEDS: [number, string][] = [
-  [0.25, '¼×'],
-  [0.5, '½×'],
-  [1, '1×'],
-  [2, '2×'],
-  [4, '4×'],
-];
 // The Speed fader is log-like so slow motion gets the travel: 0× at the left,
 // 1× dead centre, 4× at the right. A true log can't reach 0 (the hold), hence
 // the shifted exponential. Rounded to 0.001 so ⇧-arrow can still move it.
 const posToSpeed = (p: number) => Math.round(((9 ** p - 1) / 2) * 1000) / 1000;
 const speedToPos = (v: number) => Math.log(2 * v + 1) / Math.log(9);
 const SMOOTH_FACTORS = [2, 4, 8];
-const BARS = [1, 2, 4, 8, 16];
-const BEATS_PER_BAR = 4;
 /** The shortest trim the in/out control allows. */
 const MIN_TRIM = 0.005;
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+function Row({ label, title, children }: { label: string; title?: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center gap-2 min-h-[26px]">
-      <span className="w-[58px] shrink-0 text-[10px] text-fg3">{label}</span>
-      <div className="flex-1 min-w-0">{children}</div>
+      <span className="w-[58px] shrink-0 text-[10px] text-fg3" title={title}>
+        {label}
+      </span>
+      <div className="flex-1 min-w-0 flex items-center gap-1.5">{children}</div>
     </div>
   );
 }
 
-/** One small choice button of a row (a speed preset, a bar count, a smoothing factor). */
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1 min-w-0">
+      <span className="label pb-0.5">{title}</span>
+      {children}
+    </div>
+  );
+}
+
+/** One small choice button of a row (a smoothing factor). */
 function Chip({
   on = false,
   className,
@@ -121,6 +127,7 @@ function MoreLikeThisHere({ id, row }: { id: string | null; row: string }) {
       }
       const deck = activeDeck(useDecks.getState().doc)?.name;
       const jobs = await moreLikeThis(rec, n, deck ? { deck, row } : undefined);
+      if (!jobs) return;
       toast(`${jobs.length} more like this rendering: they arrive in ${deck ?? 'the deck'} marked NEW`, 'ok');
       setCost(null);
     } catch (e) {
@@ -171,7 +178,6 @@ export function ClipSettingsPanel({
   /** Opens the Delete-from-disk dialog (the tile owns it, since this panel closes first). */
   onDeleteFromDisk: () => void;
 }) {
-  const bpm = useStore((s) => s.transport?.design.bpm ?? null);
   const smoothing = useDecks((d) => d.smoothing[slot.path]);
   const [canSmooth, setCanSmooth] = useState(false);
   useEffect(() => {
@@ -190,7 +196,10 @@ export function ClipSettingsPanel({
   const bounce = s.loop === 'bounce';
   // A bounce plays the window twice per cycle.
   const cycle = span != null && speed > 0 ? (span * (bounce ? 2 : 1)) / speed : null;
-  const bars = cycle != null && bpm ? (cycle * bpm) / 60 / BEATS_PER_BAR : null;
+  // What `Auto` means here: the show's clip fill, picked in show setup.
+  const { info: show } = useProjectInfo(showName());
+  const showFill = CLIP_FILLS.find((f) => f.id === (show?.clip_fill ?? 'mirror')) ?? CLIP_FILLS[0];
+  const showTurns = showFill.id === 'rotate_cw' || showFill.id === 'rotate_ccw';
 
   const name = info?.name ?? slot.path.split('/').pop();
   const meta = [
@@ -216,93 +225,150 @@ export function ClipSettingsPanel({
   const defaults: ClipSettings = info?.region && info.region === targetOfSelect(rowRef(row)?.select) ? {} : DROP_DEFAULTS;
 
   return (
-    <Popover anchor={anchor} onClose={onClose} width={320}>
-      <div className="flex flex-col gap-1 max-h-[80vh] overflow-y-auto">
-        <div className="px-0.5 pb-1 border-b border-line">
-          <div className="text-[12px] text-fg truncate" title={slot.path}>
-            {name}
+    <Popover anchor={anchor} onClose={onClose} width={680}>
+      <div className="flex flex-col gap-2 max-h-[80vh] overflow-y-auto">
+        <div className="flex items-center gap-3 px-0.5 pb-1.5 border-b border-line">
+          <div className="flex-1 min-w-0">
+            <div className="text-[12px] text-fg truncate" title={slot.path}>
+              {name}
+            </div>
+            <div className="num text-[10px] text-fg3 truncate">{meta.join(' · ') || 'not converted yet'}</div>
           </div>
-          <div className="num text-[10px] text-fg3 truncate">{meta.join(' · ') || 'not converted yet'}</div>
+          <Btn size="xs" title="Every setting below back to how this clip arrived" onClick={() => updateClipSettings(slot.path, { ...defaults }, true)}>
+            Reset
+          </Btn>
         </div>
 
-        <Row label="Fit">
-          <Seg
-            size="xs"
-            value={s.fit ?? 'contain'}
-            onChange={(fit) => set({ fit })}
-            options={[
-              { id: 'fill', label: 'Fill', title: 'Cover the whole frame; what overflows is cut' },
-              { id: 'contain', label: 'Fit', title: 'Show all of it, uniformly; the rest of the frame stays dark' },
-              { id: 'stretch', label: 'Stretch', title: 'Exactly the frame, distorting the aspect' },
-              { id: 'original', label: 'Original', title: 'Unscaled: one clip pixel per canvas pixel' },
-            ]}
-          />
-        </Row>
-        <Row label="Frame">
-          <Seg
-            size="xs"
-            value={s.placement ?? 'region'}
-            onChange={(placement) => set({ placement })}
-            options={[
-              { id: 'bounds', label: 'Rectangle', title: 'The tight rectangle around this region or group' },
-              {
-                id: 'region',
-                label: 'Render',
-                title: 'The padded frame clips are rendered for. Pick this for a render made for this surface: it lines up with the wall.',
-              },
-              { id: 'canvas', label: 'Canvas', title: 'The whole canvas, cut by the mask' },
-            ]}
-          />
-        </Row>
-
-        <div className="mt-1 pt-1 border-t border-line flex flex-col gap-1">
-          <Fader
-            label="Speed"
-            value={speedToPos(speed)}
-            min={0}
-            max={1}
-            step={0.001}
-            defaultValue={speedToPos(1)}
-            size="sm"
-            format={(p) => `${posToSpeed(p).toFixed(2)}×`}
-            onChange={(p) => set({ rate: signed(posToSpeed(p)) })}
-          />
-          <div className="num text-[10px] text-fg2 px-0.5">{speedReadout(speed, info?.fps)}</div>
-          {cycle != null && (
-            <div className="num text-[10px] text-fg3 px-0.5">
-              loop {cycle.toFixed(2)} s{bars != null ? ` = ${bars.toFixed(2)} bars at ${bpm!.toFixed(0)} BPM` : ''}
-            </div>
-          )}
-          <div className="flex items-center gap-1">
-            {SPEEDS.map(([v, label]) => (
-              <Chip key={v} on={speed === v} onClick={() => set({ rate: signed(v) })}>
-                {label}
-              </Chip>
-            ))}
-          </div>
-          {span != null && bpm != null && (
-            <Row label="Loop in">
-              <div className="flex items-center gap-1">
-                {BARS.map((n) => (
-                  <Chip
-                    key={n}
-                    title={`Set the speed so one loop lasts ${n} bar${n === 1 ? '' : 's'} at the current ${bpm.toFixed(0)} BPM. It doesn't follow later tempo changes.`}
-                    onClick={() => {
-                      const target = (n * BEATS_PER_BAR * 60) / bpm;
-                      const v = (span * (bounce ? 2 : 1)) / target;
-                      set({ rate: signed(Math.round(v * 1000) / 1000) });
-                    }}
-                  >
-                    {n}
-                  </Chip>
-                ))}
-                <span className="text-[10px] text-fg4 ml-0.5">bars</span>
+        <div className="grid grid-cols-2 gap-x-5">
+          <div className="flex flex-col gap-3 min-w-0">
+            <Section title="Picture">
+              <Row label="Fill" title="How the clip is resized into its frame">
+                <Seg<NonNullable<ClipSettings['fit']>>
+                  size="xs"
+                  value={s.fit ?? 'contain'}
+                  onChange={(fit) => set({ fit })}
+                  options={[
+                    { id: 'auto', label: 'Auto', title: `The show's way, now ${showFill.label} (${showFill.title}). Pick another for every clip in show setup.` },
+                    ...CLIP_FILLS.flatMap((f) => (f.id === 'rotate_cw' || f.id === 'rotate_ccw' ? [] : [{ ...f, id: f.id }])),
+                    { id: 'original', label: '1:1', title: 'Unscaled: one clip pixel per canvas pixel' },
+                  ]}
+                />
+              </Row>
+              <Row label="Frame" title="The rectangle the clip is resized into">
+                <Seg
+                  size="xs"
+                  value={s.placement ?? 'region'}
+                  onChange={(placement) => set({ placement })}
+                  options={[
+                    { id: 'bounds', label: 'Rectangle', title: 'The tight rectangle around this region or group' },
+                    {
+                      id: 'region',
+                      label: 'Render',
+                      title: 'The padded frame clips are rendered for. Pick this for a render made for this surface: it lines up with the wall.',
+                    },
+                    { id: 'canvas', label: 'Canvas', title: 'The whole canvas, cut by the mask' },
+                  ]}
+                />
+              </Row>
+              <Row label="Rotate" title={s.rotate == null && s.fit === 'auto' && showTurns ? `Not set: the show (${showFill.label}) turns a clip whose orientation is the opposite of its frame's` : undefined}>
+                <Seg<string>
+                  size="xs"
+                  value={s.rotate != null ? String(s.rotate) : s.fit === 'auto' && showTurns ? '' : '0'}
+                  onChange={(v) => set({ rotate: Number(v) as 0 | 90 | -90 })}
+                  options={[
+                    { id: '0', label: '0°' },
+                    { id: '90', label: '90°', title: 'A quarter turn clockwise, then the fill' },
+                    { id: '-90', label: '−90°', title: 'A quarter turn counter-clockwise, then the fill' },
+                  ]}
+                />
+                <Btn size="xs" active={!!s.flip_h} title="Mirror left ↔ right" onClick={() => set({ flip_h: !s.flip_h })}>
+                  Flip ↔
+                </Btn>
+                <Btn size="xs" active={!!s.flip_v} title="Mirror top ↔ bottom" onClick={() => set({ flip_v: !s.flip_v })}>
+                  Flip ↕
+                </Btn>
+              </Row>
+              <Fader label="Zoom" value={s.zoom ?? 1} min={0.25} max={4} step={0.01} defaultValue={1} size="sm" format={(v) => `${v.toFixed(2)}×`} onChange={(zoom) => set({ zoom })} />
+              <div className="grid grid-cols-2 gap-1.5">
+                <Fader label="Pan X" value={s.pan?.[0] ?? 0} min={-1} max={1} step={0.01} defaultValue={0} size="sm" bipolar onChange={(x) => set({ pan: [x, s.pan?.[1] ?? 0] })} />
+                <Fader label="Pan Y" value={s.pan?.[1] ?? 0} min={-1} max={1} step={0.01} defaultValue={0} size="sm" bipolar onChange={(y) => set({ pan: [s.pan?.[0] ?? 0, y] })} />
               </div>
+            </Section>
+            <Section title="Auto-play">
+              <TileAutoPlay slot={slot} />
+            </Section>
+          </div>
+
+          <Section title="Playback">
+            <Fader
+              label="Speed"
+              value={speedToPos(speed)}
+              min={0}
+              max={1}
+              step={0.001}
+              defaultValue={speedToPos(1)}
+              size="sm"
+              format={(p) => `${posToSpeed(p).toFixed(2)}×`}
+              onChange={(p) => set({ rate: signed(posToSpeed(p)) })}
+            />
+            <div className="num text-[10px] text-fg3 px-0.5 truncate">
+              {speedReadout(speed, info?.fps)}
+              {cycle != null ? ` · one loop ${cycle.toFixed(2)} s` : ''}
+            </div>
+            <Row label="Direction">
+              <Seg
+                size="xs"
+                value={dir}
+                onChange={(d) => set({ rate: d === 'rev' ? -speed : speed })}
+                options={[
+                  { id: 'fwd', label: '▶ Forward' },
+                  { id: 'rev', label: '◀ Reverse' },
+                ]}
+              />
             </Row>
-          )}
-          {canSmooth && (
-            <Row label="Smooth">
-              <div className="flex items-center gap-1">
+            <Row label="Loop">
+              <Seg
+                size="xs"
+                value={s.loop ?? 'loop'}
+                onChange={(loop) => set({ loop })}
+                options={[
+                  { id: 'loop', label: 'Loop', title: 'Jump back to the start at the end' },
+                  { id: 'bounce', label: 'Bounce', title: 'Play back and forth, with no seam' },
+                ]}
+              />
+            </Row>
+            <RangeFader
+              label="Trim"
+              from={tIn}
+              to={tOut}
+              min={0}
+              max={1}
+              title="In and out points. Drag an end, or the middle to slide both. Double-click: the whole clip."
+              onReset={() => set({ in: 0, out: 1 })}
+              onChange={(a, b) => {
+                const lo = Math.max(0, Math.min(a, b));
+                const hi = Math.min(1, Math.max(a, b));
+                if (hi - lo >= MIN_TRIM) set({ in: lo, out: hi });
+              }}
+            />
+            {duration != null && (tIn > 0 || tOut < 1) && (
+              <div className="num text-[10px] text-fg3 px-0.5">
+                {clock(duration * tIn)} → {clock(duration * tOut)}
+              </div>
+            )}
+            <Row label="Trigger">
+              <Seg
+                size="xs"
+                value={s.restart !== false ? 'restart' : 'free'}
+                onChange={(v) => set({ restart: v === 'restart' })}
+                options={[
+                  { id: 'restart', label: 'Restart', title: 'Start from the in point every time it is triggered' },
+                  { id: 'free', label: 'Free-run', title: 'Join the running clock, so a clip shows the same frame whenever it is triggered' },
+                ]}
+              />
+            </Row>
+            {canSmooth && (
+              <Row label="Smooth" title="For a clip played slowed down: bakes in-between frames into a new clip, so slow motion stays fluid">
                 <Chip on={smoothed == null} disabled={!!smoothing} title="The clip as it was made" onClick={() => void unsmoothClip(slot)}>
                   Off
                 </Chip>
@@ -319,128 +385,28 @@ export function ClipSettingsPanel({
                     {n}×
                   </Chip>
                 ))}
-                {smoothing != null && <span className="text-[10px] text-fg3 ml-0.5">working…</span>}
-              </div>
-            </Row>
-          )}
-          <Row label="Direction">
-            <Seg
-              size="xs"
-              value={dir}
-              onChange={(d) => set({ rate: d === 'rev' ? -speed : speed })}
-              options={[
-                { id: 'fwd', label: '▶ Forward' },
-                { id: 'rev', label: '◀ Reverse' },
-              ]}
-            />
-          </Row>
-          <Row label="Loop">
-            <Seg
-              size="xs"
-              value={s.loop ?? 'loop'}
-              onChange={(loop) => set({ loop })}
-              options={[
-                { id: 'loop', label: 'Loop', title: 'Jump back to the start at the end' },
-                { id: 'bounce', label: 'Bounce', title: 'Play back and forth, with no seam' },
-              ]}
-            />
-          </Row>
-          <RangeFader
-            label="Trim"
-            from={tIn}
-            to={tOut}
-            min={0}
-            max={1}
-            title="In and out points. Drag an end, or the middle to slide both. Double-click: the whole clip."
-            onReset={() => set({ in: 0, out: 1 })}
-            onChange={(a, b) => {
-              const lo = Math.max(0, Math.min(a, b));
-              const hi = Math.min(1, Math.max(a, b));
-              if (hi - lo >= MIN_TRIM) set({ in: lo, out: hi });
-            }}
-          />
-          {duration != null && (tIn > 0 || tOut < 1) && (
-            <div className="num text-[10px] text-fg3 px-0.5">
-              {clock(duration * tIn)} → {clock(duration * tOut)}
-            </div>
-          )}
-          <Row label="Trigger">
-            <Seg
-              size="xs"
-              value={s.restart !== false ? 'restart' : 'free'}
-              onChange={(v) => set({ restart: v === 'restart' })}
-              options={[
-                { id: 'restart', label: 'Restart', title: 'Start from the in point every time it is triggered' },
-                { id: 'free', label: 'Free-run', title: 'Join the running clock, so a clip shows the same frame whenever it is triggered' },
-              ]}
-            />
-          </Row>
+                {smoothing != null && <span className="text-[10px] text-fg3">working…</span>}
+              </Row>
+            )}
+          </Section>
         </div>
 
-        <div className="mt-1 pt-1 border-t border-line flex flex-col gap-1">
-          <TileAutoPlay slot={slot} />
-        </div>
-
-        <div className="mt-1 pt-1 border-t border-line flex flex-col gap-1">
-          <Fader label="Zoom" value={s.zoom ?? 1} min={0.25} max={4} step={0.01} defaultValue={1} size="sm" format={(v) => `${v.toFixed(2)}×`} onChange={(zoom) => set({ zoom })} />
-          <Fader
-            label="Pan X"
-            value={s.pan?.[0] ?? 0}
-            min={-1}
-            max={1}
-            step={0.01}
-            defaultValue={0}
-            size="sm"
-            bipolar
-            onChange={(x) => set({ pan: [x, s.pan?.[1] ?? 0] })}
-          />
-          <Fader
-            label="Pan Y"
-            value={s.pan?.[1] ?? 0}
-            min={-1}
-            max={1}
-            step={0.01}
-            defaultValue={0}
-            size="sm"
-            bipolar
-            onChange={(y) => set({ pan: [s.pan?.[0] ?? 0, y] })}
-          />
-          <Row label="Flip">
-            <div className="flex items-center gap-1">
-              <Btn size="xs" active={!!s.flip_h} onClick={() => set({ flip_h: !s.flip_h })}>
-                Horizontal
-              </Btn>
-              <Btn size="xs" active={!!s.flip_v} onClick={() => set({ flip_v: !s.flip_v })}>
-                Vertical
-              </Btn>
-            </div>
-          </Row>
-          <Fader
-            label="Level"
-            value={s.gain ?? 1}
-            min={0}
-            max={2}
-            step={0.01}
-            defaultValue={1}
-            size="sm"
-            title="The layer's gain when this clip plays. Untouched, the layer keeps its own."
-            onChange={(gain) => set({ gain })}
-          />
-        </div>
-
-        <div className="mt-1 pt-1.5 border-t border-line flex items-center gap-1 flex-wrap">
+        <div className="pt-1.5 border-t border-line flex items-center gap-1 flex-wrap">
           <MoreLikeThisHere id={info?.render_id ?? slot.id} row={row} />
-          <Btn size="xs" onClick={() => updateClipSettings(slot.path, { ...defaults }, true)}>
-            Reset
+          <Btn size="xs" title={THUMB_TITLE} onClick={() => void retakeTileThumbnail(slot, row)}>
+            {THUMB_LABEL}
           </Btn>
+          {slot.thumb && (
+            <Btn size="xs" title={RESET_THUMB_TITLE} onClick={() => void setSlotThumb(slot.path, null)}>
+              ↺
+            </Btn>
+          )}
+          <span className="w-px h-3 bg-line mx-1" />
           <Btn size="xs" onClick={() => copyPaths([slot.path])}>
             Copy path
           </Btn>
           <Btn size="xs" title={AGENT_REF_TITLE} onClick={() => void copySlotRef(slot, row, activeDeck(useDecks.getState().doc)?.name ?? null)}>
             {AGENT_REF_LABEL}
-          </Btn>
-          <Btn size="xs" title={THUMB_TITLE} onClick={() => void retakeTileThumbnail(slot, row)}>
-            {THUMB_LABEL}
           </Btn>
           <Btn
             size="xs"

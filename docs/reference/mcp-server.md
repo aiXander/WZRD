@@ -466,7 +466,9 @@ record then has no `project`.
 and locks its canvas for that call only.
 
 **`project.json`** (gig contract C1, written by the MCP, read by the app):
-`{ "schema": 1, "canvas": [w, h] }` (an old `spend_cap_usd` key is ignored). Absent = a
+`{ "schema": 1, "canvas": [w, h], "clip_fill"?: … }` (an old `spend_cap_usd` key is ignored;
+`clip_fill` is the app's default for deck clips not made for this wall, `project.CLIP_FILLS`,
+set through `set_project(clip_fill=…)` any time; meaning: operator-ui.md "Clip settings"). Absent = a
 **legacy project**: tools size outputs from their own args as before.
 
 - **The canvas** is the one pixel frame every surface, segmentation map, mask
@@ -576,6 +578,30 @@ and locks its canvas for that call only.
   through it; everything that writes a scene writes the new keys.
 
 ## The hub, the media library and render records (Studio H1)
+
+**Another show's decks into a show** (`deck_import.py`, `/api/project/decks`: GET = what each
+show's decks hold, POST `{project, from, scene?}` = import; show setup's "Decks from"). A row
+is a layer, so the source draft's layers come too, dark (generator stages and `image` clips
+dropped), and the copy is fitted to the new wall: a target the pack lacks becomes the whole
+surface, a map dial on the source's own `growth_show_<n>` order becomes `growth_wall`, clips
+stay in place and get `wallOk`. Additive and idempotent (a same-name deck gains the tiles it
+lacks). **The scene has one writer:** for the show open in the app the caller passes
+`scene: false` and adds the reply's `scene_layers` through sceneCommit; the hub writes
+`scene.json` + the draft only for a closed show. Master effects (`post`) and `session.json`
+are not imported. Pinned by `test.py mcp` (retarget, dark layer, `wallOk`, second run adds nothing).
+
+**A record's args are another show's files once the show changes.** `asset:` / `map:` refs are
+expanded before the job row and the record are written, so both hold real paths. Re-running
+them in another show ("More like this" on a copied tile, a re-draft) would render that show's
+wall with the first show's surface, maps and growth masks. `assets.rebase_args` (the app's
+`/api/render/rebase`, called by every re-run: `wallBound.ts::forThisWall`) swaps exactly the
+wall-bound files for the open show's own: a conditioning map by id, a pinned asset by role
+(also by a crop file's suffix), a pack file by its path in the pack, a `growth_mask` output by
+an equal-args render here. What this show lacks comes back in `missing` (a growth mask with
+the free `fix` call that grows it here; one grown from a show's own `growth_show_<n>` order
+has none) and the operator decides. Style images, keyframes and other clips are never
+touched. A new wall-bound kind of file needs a branch in `assets._counterpart`. Pinned by
+`test.py mcp` (map swapped, missing reported, style image left alone).
 
 **The hub** (`hub.py`, `python -m wzrd_mcp`): one HTTP process per machine,
 bound to `127.0.0.1:8787`, standalone from the engine. `hub.lock`
@@ -954,6 +980,7 @@ returning issue shows up as a regression.
 | `walker_tools.py` | `walk_character`: a sprite sheet walks a route over the open show's canvas, hidden by nearer parts of its `packs/<pack>/depth.png`, as projector light + a DXV clip (`wzrd/walker.py`; the how and why are its docstring). Refuses a show with no depth map. The sprite is **one** sheet from one `nano_banana` call, never a call per frame: separate calls drift and the character flickers (skill `character-walk`) |
 | `sheet_tools.py` | `rectify_drawing`: a phone photo of one of the show's drawing sheets squared onto its canvas (`wzrd/sheets.py`, whose docstring has the how and why: corner squares, the traced frame that undoes a bent sheet, printed lines removed by the show's own `print/` pages). Free. A photo that isn't a sheet is a ToolError (the hub's 400), which the Crowd Conductor reads as "use it as a picture" |
 | `recipe_tools.py` | style recipe library: `list_recipes`, `save_recipe`, `apply_recipe` (the `texture_flow(recipe=)` merge) |
+| `deck_import.py` | another show's decks, tiles and layers into a show, fitted to its wall (`counts`, `import_decks`; the hub's `/api/project/decks`) |
 | `tf_spec.py`, `textureflow_spec.json` | TextureFlow's published arg spec: cache → committed snapshot, background refresh from the app's `spec()`, the generated `texture_flow` params/docs, unknown-arg checks — [textureflow.md](textureflow.md) |
 | `textureflow_local.py`, `tf_queue.py`, `tf_eta.py`, `tf_eta_3090_samples.json` | TextureFlow's desktop client (wire contract v1 + the additive queue routes), the render queue (Modal lane, local view, moves, SSH start, re-adoption, progress) and the stage-time ETA model + its 3090 priors — [textureflow.md](textureflow.md) |
 | `feedback.py` | the agent feedback inbox: `report_feedback`, `record_crash` (called from `_log.py`) |

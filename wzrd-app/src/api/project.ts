@@ -5,6 +5,7 @@
 // of `<project>/assets.json`, the prompt files and the trash.
 
 import { hubCall, type LibraryItem } from './hub';
+import type { ClipFill } from '../state/clips';
 
 const q = (params: Record<string, string | number | undefined | null>) =>
   Object.entries(params)
@@ -38,6 +39,8 @@ export type ProjectInfo = {
   exists: boolean;
   /** Locked canvas `[w, h]`, or null (a legacy show, or not locked yet). */
   canvas: [number, number] | null;
+  /** How deck clips not made for this wall fill their frame (`state/clips.ts::ClipFill`). */
+  clip_fill?: ClipFill;
   /** The folder map (G4): folder name → absolute path + what goes there. */
   layout: Record<string, { path: string; what: string }>;
   assets: Record<string, Asset>;

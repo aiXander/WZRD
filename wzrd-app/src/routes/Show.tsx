@@ -21,13 +21,13 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ClipGrid, type RowHeader } from '../components/ClipGrid';
 import { DeckPanel } from '../components/DeckPanel';
 import { GroupHeader, RegionHeader } from '../components/LayerInspector';
-import { FxStack } from '../components/FxStack';
+import { AddButton, FxStack, onRevealFx } from '../components/FxStack';
 import { FeedPieces } from '../components/FeedPieces';
 import { GroupButton, GroupPicksOverlay } from '../components/GroupPicks';
 import { LayerRowHeader, ROW_HEADER_W, UnassignedHeader, lightsLabel, type RowTag } from '../components/LayerRowHeader';
 import { LayerTargetPopover } from '../components/LayerTargetPopover';
 import { MastersPanel } from '../components/MastersPanel';
-import { MasterEffectsButton, MasterEffectsPanel } from '../components/MasterEffects';
+import { MasterEffectsPanel } from '../components/MasterEffects';
 import { Stage, useStageFit } from '../components/Stage';
 import { useAutoThumbs } from '../state/effectLibrary';
 import { aimLayer, clearSelection, createLayer, dropEffectOnRow, shiftPickRegion } from '../state/actions';
@@ -38,7 +38,7 @@ import { groupTarget, layerStructure, regionName, rowOfLayer, sceneJsonFor, sele
 import { useControlLeg, useStore } from '../state/store';
 import { toggleTargetRegion, useTargetPicker } from '../state/targetPicker';
 import { ContextMenu, type MenuItem } from '../ui/ContextMenu';
-import { Btn, Panel } from '../ui/primitives';
+import { Btn, Panel, Seg } from '../ui/primitives';
 import { Pane, Split } from '../ui/layoutSplit';
 import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
 import { Modal } from '../ui/media/Modal';
@@ -54,7 +54,8 @@ function AutoThumbs() {
 // Per-machine switches of the frame.
 type StageSize = 'normal' | 'big';
 const isStageSize = oneOf<StageSize>('normal', 'big');
-const onOff = oneOf('0', '1');
+type SideTab = 'masters' | 'layers';
+const isSideTab = oneOf<SideTab>('masters', 'layers');
 /** The Masters header's tip: what the bank is, and its three acts that are keys only. */
 const MASTERS_TIP =
   'Masters: the room’s final stage over everything, cue and wall at once (never needs a TAKE). Agents can’t touch them.\n' +
@@ -129,9 +130,9 @@ export function Show() {
   const nameOf = useLayerNames();
   const picking = useTargetPicker((s) => s.pick != null);
   const [stageSize, setStageSize] = useStoredChoice<StageSize>('wzrd.show.stageSize', 'normal', isStageSize);
-  const [mastersOpen, setMastersOpen] = useStoredChoice('wzrd.show.masters', '1', onOff);
-  // The master effects take the FX stack's slot while open: the stage stays uncovered.
-  const [masterFx, setMasterFx] = useState(false);
+  const [sideTab, setSideTab] = useStoredChoice<SideTab>('wzrd.show.sideTab', 'layers', isSideTab);
+  // The row header's "N fx" chip jumps to a layer's stack: it lives on the Layers tab.
+  useEffect(() => onRevealFx(() => setSideTab('layers')), []);
   const big = stageSize === 'big';
   // The stage pane's default height fits the picture to the width (no dead side
   // margins on a 16:9 wall); the deck takes the rest. A drag on the edge overrides it,
@@ -246,50 +247,39 @@ export function Show() {
               <DeckPanel />
             </div>
           </Pane>
-          {mastersOpen === '1' ? (
+          {/* Two tabs share the column under the deck: the room's masters (faders + master
+              effects) or the picked layer's FX stack, never both. */}
+          <Pane id="sideTabs" size="32px" min={32} label="Masters / Layers">
+            <div className="w-full h-full flex items-center gap-1 px-1 rounded-lg border border-line bg-panel">
+              <Seg
+                value={sideTab}
+                onChange={setSideTab}
+                className="flex-1 [&>button]:flex-1"
+                options={[
+                  { id: 'masters', label: 'Masters', title: MASTERS_TIP },
+                  { id: 'layers', label: 'Layers', title: 'The picked layer’s FX stack' },
+                ]}
+              />
+              <AddButton />
+            </div>
+          </Pane>
+          {sideTab === 'masters' && (
             <Pane id="masters" size="180px" min={140} label="Masters">
-              <Panel
-                title={
-                  <span className="label" title={MASTERS_TIP}>
-                    Masters
-                  </span>
-                }
-                right={
-                  <>
-                    <MasterEffectsButton open={masterFx} onClick={() => setMasterFx(!masterFx)} />
-                    <Btn size="xs" tone="ghost" square onClick={() => setMastersOpen('0')} title="Fold the masters away">
-                      ▾
-                    </Btn>
-                  </>
-                }
-                bodyClassName="min-h-0 overflow-hidden"
-              >
+              <Panel bodyClassName="min-h-0 overflow-hidden">
                 <MastersPanel />
               </Panel>
             </Pane>
-          ) : (
-            <Pane id="mastersFolded" size="32px" min={32} label="Masters (folded)">
-              <div className="w-full h-full flex items-center gap-2 pr-2 rounded-lg border border-line bg-panel">
-                <button
-                  className="flex-1 min-w-0 h-full flex items-center justify-between pl-3 pr-1 text-fg3 hover:text-fg"
-                  onClick={() => setMastersOpen('1')}
-                  title={'Show the master faders.\n' + MASTERS_TIP}
-                >
-                  <span className="label">Masters</span>
-                  <span className="text-[11px]">▸</span>
-                </button>
-                <MasterEffectsButton open={masterFx} onClick={() => setMasterFx(!masterFx)} />
-              </div>
+          )}
+          {sideTab === 'masters' && (
+            <Pane id="masterFx" fill min={96} label="Master effects">
+              <MasterEffectsPanel />
             </Pane>
           )}
+          {sideTab === 'layers' && (
           <Pane id="middle" fill min={160} label="FX stack">
-            {masterFx ? (
-              <MasterEffectsPanel onClose={() => setMasterFx(false)} />
-            ) : (
             <Panel title={current || selectedGroup || pickedRegion || selected ? undefined : lead} bodyClassName="overflow-hidden">
               {current || selectedGroup || pickedRegion ? (
                 <FxStack
-                  lead={lead}
                   layer={current}
                   target={pickedTarget}
                   empty={
@@ -335,8 +325,8 @@ export function Show() {
                 </div>
               )}
             </Panel>
-            )}
           </Pane>
+          )}
         </Split>
       </Pane>
     </Split>

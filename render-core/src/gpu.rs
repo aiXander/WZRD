@@ -230,10 +230,33 @@ pub const MEMORY_DIAGNOSE: u32 = 2;
 pub const PREPARED_BOUND: u32 = 4;
 
 /// The (bound, encoding, reciprocals) vector for a bound image.
-fn bound_image_meta(image_box: [f32; 4], encoding: ImageEncoding) -> [f32; 4] {
-    let [x0, y0, x1, y1] = image_box;
+/// Where a bound image lands: its uv rect (a flipped axis runs backwards) and
+/// how `sample_image` reads it (`IMAGE_*` bits, 0 = plainly).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImageRect {
+    pub uv: [f32; 4],
+    pub mode: u32,
+}
+
+/// The rect is one copy of a mirror tiling along x: past its edges the image
+/// repeats, mirrored each time.
+pub const IMAGE_MIRROR_X: u32 = 2;
+/// The same along y.
+pub const IMAGE_MIRROR_Y: u32 = 4;
+/// The image's axes are swapped inside the rect (a quarter turn, with a flip).
+pub const IMAGE_TRANSPOSE: u32 = 8;
+
+impl From<[f32; 4]> for ImageRect {
+    fn from(uv: [f32; 4]) -> Self {
+        Self { uv, mode: 0 }
+    }
+}
+
+fn bound_image_meta(rect: ImageRect, encoding: ImageEncoding) -> [f32; 4] {
+    let [x0, y0, x1, y1] = rect.uv;
     [
-        1.0,
+        // Bound (bit 0) + the read mode: small integers, exact in an f32.
+        (1 | rect.mode) as f32,
         encoding.as_f32(),
         // Signed: a flipped box has its min edge past its max edge, and
         // `sample_image`'s local coordinate runs backwards over it.
@@ -308,19 +331,20 @@ impl LayerParamsGpu {
     }
 
     /// Bind this pass's image: placement rect (uv) + texel encoding.
-    pub fn with_image(mut self, image_box: [f32; 4], encoding: ImageEncoding) -> Self {
-        self.image_box = image_box;
-        self.image_meta = bound_image_meta(image_box, encoding);
+    pub fn with_image(mut self, rect: impl Into<ImageRect>, encoding: ImageEncoding) -> Self {
+        let rect = rect.into();
+        self.image_box = rect.uv;
+        self.image_meta = bound_image_meta(rect, encoding);
         self
     }
 
     /// This pass is mid clip fade: `from` is the outgoing image's rect +
     /// encoding (`None` = fading in from nothing).
-    pub fn with_fade(mut self, from: Option<([f32; 4], ImageEncoding)>, mix: f32, mode: u32) -> Self {
+    pub fn with_fade(mut self, from: Option<(ImageRect, ImageEncoding)>, mix: f32, mode: u32) -> Self {
         self.image_from_meta = [0.0; 4];
-        if let Some((image_box, encoding)) = from {
-            self.image_from_box = image_box;
-            self.image_from_meta = bound_image_meta(image_box, encoding);
+        if let Some((rect, encoding)) = from {
+            self.image_from_box = rect.uv;
+            self.image_from_meta = bound_image_meta(rect, encoding);
         }
         self.fade = [mix, mode as f32, 1.0, 0.0];
         self

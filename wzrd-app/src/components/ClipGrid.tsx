@@ -74,10 +74,12 @@ import {
   moveToDeck,
   newCount,
   setSlotAuto,
+  setSlotThumb,
   noteTileDrag,
   relinkMissing,
   removeSlot,
   restoreToDeck,
+  rowLayer,
   renameDeck,
   retryConversion,
   selectRange,
@@ -100,12 +102,16 @@ import { EFFECT_DRAG, EFFECT_GROUP_DRAG, startPathDrag, usePathDrop } from '../u
 import { useFileDrop, type DropPoint } from '../ui/media/useFileDrop';
 import { AGENT_REF_LABEL, AGENT_REF_TITLE, copySlotRef } from '../ui/agentRef';
 import { ContextMenu } from '../ui/ContextMenu';
-import { THUMB_LABEL, THUMB_TITLE, retakeTileThumbnail } from '../state/tileThumbnail';
+import { RESET_THUMB_LABEL, RESET_THUMB_TITLE, THUMB_LABEL, THUMB_TITLE, fillMissingThumbnails, retakeTileThumbnail, useTileThumbs } from '../state/tileThumbnail';
 import { RenameField } from '../ui/primitives';
 import { ClipSettingsPanel } from './ClipSettingsPanel';
 import { holdLabel, TileAutoPlayPopover } from './AutoPlayControls';
 import { DeleteFromDiskDialog } from './DeleteFromDiskDialog';
+import { revealGenerator } from './FxStack';
 import { PickerPopover } from './PickerPopover';
+import { TileIssuesModal } from './WallBound';
+import { useConditioningMaps } from '../state/conditioningMaps';
+import { issueLine, useSlotIssues } from '../state/wallBound';
 
 // Drags are pointer events (pathDrag.ts): HTML5 drops never reach the page in
 // the shell. Clip paths are absolute, so this prefix can't collide with one.
@@ -195,7 +201,7 @@ function useDeckFileDrop() {
 }
 
 /** Every tile's box (16:9): a clip, an empty slot, an OFF DECK tile. */
-const TILE_SIZE = 'w-[86px] h-[48px]';
+const TILE_SIZE = 'w-[103px] h-[58px]';
 
 /** The fewest columns the grid shows, so a sparse deck still reads as a grid to drop into. */
 const MIN_COLS = 8;
@@ -264,6 +270,7 @@ export function ClipGrid({
   const hasWall = useStore((s) => !!s.liveSceneJson);
   const doc = useDecks((s) => s.doc);
   const missing = useDecks((s) => s.missing);
+  useConditioningMaps(); // the tiles' ⚠ reads which maps this show has
   const error = useDecks((s) => s.error);
   useDecksLivePoll();
   useMaskVersion();
@@ -271,6 +278,7 @@ export function ClipGrid({
   useDeckFileDrop();
   const deck = activeDeck(doc);
   const info = useSlotInfo(doc);
+  useTileThumbs();
   const conversions = useConversions();
   const fileOverGrid = useDecks((s) => s.fileOver != null);
   const fileOffRow = useDecks((s) => s.fileOver != null && s.fileOver.row == null);
@@ -400,7 +408,11 @@ function useSlotInfo(doc: ReturnType<typeof useDecks.getState>['doc']): Record<s
     if (!key) return setInfo({});
     let live = true;
     libraryItems(key.split('\n'))
-      .then((items) => live && setInfo(Object.fromEntries(items.map((i) => [i.path, i]))))
+      .then((items) => {
+        if (!live) return;
+        setInfo(Object.fromEntries(items.map((i) => [i.path, i])));
+        void fillMissingThumbnails(items);
+      })
       .catch(() => {});
     return () => {
       live = false;
@@ -645,7 +657,7 @@ function AddGenerator({ row }: { row: string }) {
       <button
         onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
         title="Add a generator (a shader that makes its own picture, played like a clip) or an effect to this row’s layer"
-        className="shrink-0 rounded-md border border-dashed border-line text-fg4 hover:text-fg hover:border-line2 w-6 h-[48px] text-[12px]"
+        className="shrink-0 rounded-md border border-dashed border-line text-fg4 hover:text-fg hover:border-line2 w-6 h-[58px] text-[12px]"
       >
         ✦
       </button>
@@ -735,6 +747,8 @@ const SlotTile = memo(function SlotTile({
   const [deleting, setDeleting] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [autoOpen, setAutoOpen] = useState(false);
+  const issues = useSlotIssues(slot);
+  const [issuesOpen, setIssuesOpen] = useState(false);
   const generator = slot.generator ?? null;
   const effectGone = useStore((s) => generator != null && !s.catalog[generator]);
   const { file, justDone } = fileState(missing, conversion, !!slot.source);
@@ -743,10 +757,10 @@ const SlotTile = memo(function SlotTile({
     if (missing && justDone) void loadDecks();
   }, [missing, justDone]);
   // Mid-conversion (or after it failed) the source's thumbnail stands in.
-  const { name, thumbUrl } = useTileFace(slot.path, generator, info, file === 'ok' ? info : file === 'missing' ? undefined : sourceInfo);
+  const { name, thumbUrl } = useTileFace(slot.path, generator, info, file === 'ok' ? info : file === 'missing' ? undefined : sourceInfo, slot.thumb);
   const kind = useTileKind(generator);
   const speed = slot.settings?.rate;
-  const title = (slot.new ? 'NEW: an agent filed this, not played yet\n' : '') + tileTitle({ name, generator, effectGone, info, pack, file, conversion, cued, onDraft, onLive, target });
+  const title = (slot.new ? 'NEW: an agent filed this, not played yet\n' : '') + issues.map((i) => `⚠ ${issueLine(i)}\n`).join('') + tileTitle({ name, generator, effectGone, info, pack, file, conversion, cued, onDraft, onLive, target });
   return (
     <>
     <div
@@ -778,6 +792,9 @@ const SlotTile = memo(function SlotTile({
         // The strip never removes: on a tile the draft plays already it only aims the cue.
         if (cueZone(e)) cueSlot(slot, target, onDraft);
         else fireSlot(slot, target, onLive);
+        // A generator is its layer's source: its dials come up, like the row's fx chip.
+        const layer = generator ? rowLayer(target) : null;
+        if (layer) revealGenerator(layer);
       }}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -838,8 +855,20 @@ const SlotTile = memo(function SlotTile({
           </span>
         )}
       </LegMarks>
-      <Zones fireLabel={onLive ? (generator ? '' : '↺ RETRIGGER') : 'FIRE'} cueLabel={onDraft ? 'EDIT CUE' : 'CUE'} />
-      {slot.new && <span className="absolute bottom-[15px] right-[3px] w-[7px] h-[7px] rounded-full bg-amber shadow-[0_0_4px_rgb(0_0_0/0.8)] pointer-events-none" />}
+      <Zones fireLabel={onLive ? '' : 'FIRE'} cueLabel={onDraft ? 'EDIT CUE' : 'CUE'} />
+      {slot.new && <span className="absolute bottom-[19px] right-[3px] w-[7px] h-[7px] rounded-full bg-amber shadow-[0_0_4px_rgb(0_0_0/0.8)] pointer-events-none" />}
+      {issues.length > 0 && file === 'ok' && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            setIssuesOpen(true);
+          }}
+          className="absolute z-[2] bottom-[19px] left-[3px] text-[10px] leading-[12px] px-[3px] rounded-sm bg-black/75 text-amber hover:bg-amber hover:text-black"
+          title={issues.map((i) => issueLine(i)).join('\n') + '\nClick for the fixes'}
+        >
+          ⚠
+        </button>
+      )}
       {info?.score != null && (
         <span className="absolute top-[3px] right-[16px] num text-[9px] font-bold px-1 rounded-sm bg-black/70 text-amber">{info.score}</span>
       )}
@@ -868,6 +897,7 @@ const SlotTile = memo(function SlotTile({
           { label: 'Duplicate', title: 'Another slot with the same dials, to tune as a second look', onClick: () => void duplicateGenerator(slot.path) },
           { label: 'Auto-play…', title: 'Skip this tile in the row’s auto-play, or give it its own play time', onClick: () => setAutoOpen(true) },
           { label: THUMB_LABEL, title: THUMB_TITLE, onClick: () => void retakeTileThumbnail(slot, row) },
+          ...(slot.thumb ? [{ label: RESET_THUMB_LABEL, title: RESET_THUMB_TITLE, onClick: () => void setSlotThumb(slot.path, null) }] : []),
         ]}
         onClose={() => setMenu(null)}
       />
@@ -884,6 +914,7 @@ const SlotTile = memo(function SlotTile({
       />
     )}
     {deleting && <DeleteFromDiskDialog slot={slot} onClose={() => setDeleting(false)} />}
+    {issuesOpen && <TileIssuesModal slot={slot} row={row} issues={issues} onClose={() => setIssuesOpen(false)} />}
     </>
   );
 });
@@ -951,19 +982,18 @@ function tileTitle(t: {
     .join('\n');
 }
 
-const bust = (url: string, rev: number | undefined) => (rev ? `${url}${url.includes('?') ? '&' : '?'}v=${rev}` : url);
-
-/** A tile's name and picture: a generator's are its shader's, a clip's come from its
- *  library record (`thumbFrom`: whose thumbnail stands in, e.g. the source mid-conversion). */
-function useTileFace(path: string, generator: string | null, info: SlotInfo | undefined, thumbFrom: SlotInfo | undefined) {
+/** A tile's name and picture. The picture is the tile's own (`own`, the slot's `thumb`,
+ *  `tileThumbnail.ts`) when it has one; else a generator's is its shader's and a clip's
+ *  comes from its library record (`thumbFrom`: whose thumbnail stands in, e.g. the source
+ *  mid-conversion). */
+function useTileFace(path: string, generator: string | null, info: SlotInfo | undefined, thumbFrom: SlotInfo | undefined, own?: string) {
   useEffectNames();
   const generatorThumb = useEffectLibrary((s) => (generator ? s.thumbs[generator] : undefined));
+  const ownUrl = useDecks((s) => (own ? s.tileThumbs[own] : undefined));
   const thumb = thumbFrom?.thumb;
-  // Re-taken in place (`tileThumbnail.ts`): a new URL so the webview drops its cached copy.
-  const rev = useDecks((s) => (thumb ? s.thumbRev[thumb] : undefined));
   return {
     name: generator ? displayName(generator) : info?.name ?? path.split('/').pop(),
-    thumbUrl: generator ? generatorThumb : thumb ? bust(mediaUrl(thumb), rev) : null,
+    thumbUrl: ownUrl ?? (generator ? generatorThumb : thumb ? mediaUrl(thumb) : null),
   };
 }
 
@@ -1122,11 +1152,14 @@ function OffDeckTile({
   );
 }
 
-/** The bottom ~25 % of a tile, or ⌥ anywhere on it: the CUE zone (show-room D2). */
+/** The CUE strip's share of a tile's height: its hit zone and its paint (`Zones`). */
+const CUE_SHARE = 0.275;
+
+/** The bottom strip of a tile (`CUE_SHARE`), or ⌥ anywhere on it: the CUE zone (show-room D2). */
 function cueZone(e: React.MouseEvent): boolean {
   if (e.altKey) return true;
   const r = e.currentTarget.getBoundingClientRect();
-  return e.clientY >= r.bottom - r.height * 0.25;
+  return e.clientY >= r.bottom - r.height * CUE_SHARE;
 }
 
 /** A tile's two zones, shown on hover: a red edge and label over the FIRE area, a
@@ -1135,7 +1168,7 @@ function cueZone(e: React.MouseEvent): boolean {
 function Zones({ fireLabel, cueLabel }: { fireLabel: string; cueLabel: string }) {
   return (
     <>
-      <span className="group/fire absolute z-[1] inset-x-0 top-0 bottom-1/4 rounded-t-[4px] opacity-0 group-hover:opacity-100 hover:shadow-[inset_0_0_0_2px_rgb(var(--live)/0.85)]">
+      <span className="group/fire absolute z-[1] inset-x-0 top-0 rounded-t-[4px] opacity-0 group-hover:opacity-100 hover:shadow-[inset_0_0_0_2px_rgb(var(--live)/0.85)]" style={{ bottom: `${CUE_SHARE * 100}%` }}>
         {fireLabel && (
           <span className="absolute top-[3px] right-[18px] px-1 rounded-sm bg-live/90 text-white text-[8px] font-bold tracking-wider leading-[12px] opacity-0 group-hover/fire:opacity-100">
             {fireLabel}
@@ -1143,7 +1176,7 @@ function Zones({ fireLabel, cueLabel }: { fireLabel: string; cueLabel: string })
         )}
       </span>
       {cueLabel && (
-        <span className="absolute z-[1] inset-x-0 bottom-0 h-1/4 flex items-center justify-center bg-black/75 text-[8px] font-bold tracking-[0.14em] text-design opacity-0 group-hover:opacity-100 hover:bg-design hover:text-black">
+        <span className="absolute z-[1] inset-x-0 bottom-0 flex items-center justify-center bg-black/75 text-[8px] font-bold tracking-[0.14em] text-design opacity-0 group-hover:opacity-100 hover:bg-design hover:text-black" style={{ height: `${CUE_SHARE * 100}%` }}>
           {cueLabel}
         </span>
       )}

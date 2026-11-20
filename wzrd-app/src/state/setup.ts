@@ -164,6 +164,8 @@ type SetupState = {
   alignment: AlignmentChoice;
   regions: Record<string, RegionsDraft>;
   seg: Record<string, SegDraft>;
+  /** Per show: the show whose decks come in when its pack is built ("Decks from"). */
+  decksFrom: Record<string, string>;
   /** Per show: its saved drafts are being read (`loading`) or are in (`ready`). */
   restored: Record<string, 'loading' | 'ready'>;
 };
@@ -179,6 +181,29 @@ function loadAlignmentChoice(): AlignmentChoice {
     /* defaults */
   }
   return { on: true, maps: null };
+}
+
+const DECKS_FROM_KEY = 'wzrd.setup.decksFrom';
+
+function loadDecksFrom(): Record<string, string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(DECKS_FROM_KEY) ?? '{}');
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Which show's decks `project` takes in at its next build (null = none). */
+export function setDecksFrom(project: string, from: string | null) {
+  const { [project]: _old, ...rest } = useSetup.getState().decksFrom;
+  const next = from ? { ...rest, [project]: from } : rest;
+  useSetup.setState({ decksFrom: next });
+  try {
+    localStorage.setItem(DECKS_FROM_KEY, JSON.stringify(next));
+  } catch {
+    /* storage unavailable: still applies for this session */
+  }
 }
 
 export function setAlignmentChoice(patch: Partial<AlignmentChoice>) {
@@ -203,6 +228,7 @@ export const useSetup = create<SetupState>(() => ({
   surface: {},
   surfaceDefaults: loadSurfaceDefaults(),
   alignment: loadAlignmentChoice(),
+  decksFrom: loadDecksFrom(),
   regions: {},
   seg: {},
   restored: {},

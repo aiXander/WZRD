@@ -9,8 +9,8 @@
 // tile's thumbnail from its layer. M (■ stop the row) and [ ]
 // (opacity) act on the aimed layer, on the aimed leg. ⌘N opens "+ New layer".
 
-import { useEffect } from 'react';
 import { call, IN_TAURI } from '../api/transport';
+import { useEffect } from 'react';
 import {
   aimRow,
   bakeDesignPins,
@@ -82,17 +82,18 @@ function aimedRow(): string | null {
   return cursorTile()?.row ?? (st.selectedLayerId ? layerRow(st.selectedLayerId) : null);
 }
 
-/** ⌃⌘F: macOS "simple" fullscreen for the operator window, the same toggle as
- *  its green button. Native fullscreen is blocked (output.rs
- *  `guard_operator_window`): it claims a Space, and with "Displays have
- *  separate Spaces" off that blanks the projector. */
-function toggleSimpleFullscreen() {
-  if (IN_TAURI) void call('operator_fullscreen_toggle');
-}
-
 export function useShortcuts() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      // ⌃⌘F: the operator window's simple fullscreen (output.rs
+      // `guard_operator_window`). The View menu item owns the same shortcut;
+      // whichever of the two gets the key swallows it. Before the modal gate:
+      // it is the only way out with the title bar hidden.
+      if (e.metaKey && e.ctrlKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        if (IN_TAURI) void call('operator_fullscreen_toggle');
+        return;
+      }
       // A modal / lightbox owns the keyboard (show-setup G11): digits there
       // must not fire tiles, T must not TAKE, ⌘1 must not switch rooms
       // under a dialog.
@@ -100,10 +101,7 @@ export function useShortcuts() {
       const st = useStore.getState();
       const show = st.route === 'show';
       if (e.metaKey || e.ctrlKey) {
-        if (e.metaKey && e.ctrlKey && e.key.toLowerCase() === 'f') {
-          e.preventDefault();
-          toggleSimpleFullscreen();
-        } else if (ROUTE_KEYS[e.key]) {
+        if (ROUTE_KEYS[e.key]) {
           e.preventDefault();
           st.setRoute(ROUTE_KEYS[e.key]);
         } else if (e.key === 's' && !typing(e)) {

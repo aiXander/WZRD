@@ -52,7 +52,7 @@ fn surface_default_binds_the_packs_photo() {
         let pack = LoadedPack::load(&dir).unwrap();
         let plan = PassPlan::build(&mut gpu, &pack, &scene(params), &registry, &dir, Carry::Fresh).unwrap();
         let name = plan.images[0].path.file_name().unwrap().to_string_lossy().into_owned();
-        (name, plan.layer_passes[0].image.unwrap().1)
+        (name, plan.layer_passes[0].image.unwrap().1.uv)
     };
 
     let canvas = [0.0, 0.0, 1.0, 1.0];
@@ -479,12 +479,15 @@ fn placement_picks_the_box_and_transforms_apply_after_the_fit() {
     let place = ImagePlace {
         placement: ImagePlacement::Bounds,
         fit: ImageFit::Stretch,
+        rotate: ImageRotate::None,
+        rotate_auto: false,
         zoom: 1.0,
         pan: [0.0, 0.0],
         flip_h: false,
         flip_v: false,
     };
     let canvas = (100, 100);
+    let image_box = |p, s, b, i, c| image_box(p, s, b, i, c).uv;
     // `bounds` is the tight rectangle, not the padded render frame.
     assert!(close(image_box(place, source_box, bbox, (10, 10), canvas), bbox));
     let region = ImagePlace { placement: ImagePlacement::Region, ..place };
@@ -498,6 +501,38 @@ fn placement_picks_the_box_and_transforms_apply_after_the_fit() {
     assert!(close(b, [0.75, 0.25, 0.25, 0.75]));
     let gpu = <crate::gpu::LayerParamsGpu as bytemuck::Zeroable>::zeroed().with_image(b, ImageEncoding::Rgba);
     assert!((gpu.image_meta[2] + 2.0).abs() < 1e-5, "{:?}", gpu.image_meta);
+}
+
+/// A portrait clip on a landscape canvas: `mirror` shows it twice about the centre
+/// line instead of cutting two thirds of it, and a quarter turn fills the canvas.
+#[test]
+fn mirror_and_rotate_fill_a_box_of_the_other_orientation() {
+    let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-5);
+    let full = [0.0, 0.0, 1.0, 1.0];
+    let place = ImagePlace { placement: ImagePlacement::Canvas, fit: ImageFit::Mirror, ..ImagePlace::canvas_stretch() };
+    let (portrait, landscape, canvas) = ((90, 160), (160, 90), (1600, 900));
+
+    // The pair (180×160) covers the canvas by width; the rect is its left copy.
+    let r = image_box(place, full, full, portrait, canvas);
+    let h = 0.5 * (1600.0 / 180.0 * 160.0) / 900.0;
+    assert!(close(r.uv, [0.0, 0.5 - h, 0.5, 0.5 + h]), "{r:?}");
+    assert_eq!(r.mode, IMAGE_MIRROR_X);
+    // The uniform carries the mode beside the bound flag.
+    let gpu = <crate::gpu::LayerParamsGpu as bytemuck::Zeroable>::zeroed().with_image(r, ImageEncoding::Rgba);
+    assert_eq!(gpu.image_meta[0], 3.0);
+    // A clip that already matches its box plays as a plain fill.
+    let r = image_box(place, full, full, landscape, canvas);
+    assert!(close(r.uv, full) && r.mode == 0, "{r:?}");
+
+    // Clockwise: read transposed, x running backwards; the turned clip fills exactly.
+    let turn = ImagePlace { fit: ImageFit::Fill, rotate: ImageRotate::Cw, ..place };
+    let r = image_box(turn, full, full, portrait, canvas);
+    assert!(close(r.uv, [1.0, 0.0, 0.0, 1.0]) && r.mode == IMAGE_TRANSPOSE, "{r:?}");
+    // As a show's default it only turns a clip of the other orientation.
+    let auto = ImagePlace { rotate_auto: true, ..turn };
+    assert_eq!(image_box(auto, full, full, portrait, canvas), r);
+    let r = image_box(auto, full, full, landscape, canvas);
+    assert!(close(r.uv, full) && r.mode == 0, "{r:?}");
 }
 
 #[test]
@@ -529,6 +564,15 @@ fn contain_fits_by_pixel_aspect_and_centres() {
 /// Read the live composite back (Rgba16Float bytes) after encoding
 /// `plan`'s composite pass on its own.
 pub(crate) fn render_composite(gpu: &GpuContext, plan: &PassPlan) -> Vec<u8> {
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    plan.encode_stages(gpu, &mut enc, &mut None);
+    plan.encode_picture(gpu, &mut enc, &gpu.composite_view, &mut None, crate::perf::GpuPass::CompositeLive);
+    gpu.queue.submit(Some(enc.finish()));
+    read_texture(gpu, &gpu.composite_texture)
+}
+
+/// A composite-sized Rgba16Float texture's bytes.
+fn read_texture(gpu: &GpuContext, texture: &wgpu::Texture) -> Vec<u8> {
     let (w, h) = (gpu.composite_width, gpu.composite_height);
     let row = w * 8;
     assert_eq!(row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0, "pick an aligned test width");
@@ -539,10 +583,8 @@ pub(crate) fn render_composite(gpu: &GpuContext, plan: &PassPlan) -> Vec<u8> {
         mapped_at_creation: false,
     });
     let mut enc = gpu.device.create_command_encoder(&Default::default());
-    plan.encode_stages(gpu, &mut enc, &mut None);
-    plan.encode_picture(gpu, &mut enc, &gpu.composite_view, &mut None, crate::perf::GpuPass::CompositeLive);
     enc.copy_texture_to_buffer(
-        gpu.composite_texture.as_image_copy(),
+        texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer: &buf,
             layout: wgpu::TexelCopyBufferLayout {
@@ -1020,12 +1062,24 @@ fn a_bypassed_stage_hands_its_input_on() {
     )
     .unwrap();
     let mut plan = PassPlan::build(&mut gpu, &pack, &scene, &registry, &dir, Carry::Fresh).unwrap();
-    let mut at = |plan: &mut PassPlan| {
+    let at = |plan: &mut PassPlan| {
         plan.tick(&gpu, &ctx, &overrides, true);
         composite_rgb(&render_composite(&gpu, plan), 96, 96)
     };
     let on = at(&mut plan);
     assert!(on[2] > 0.9 && on[0] == 0.0 && on[1] == 0.0, "whole chain: {on:?}");
+
+    // A deck tile's thumbnail (`layer.snapshot` with `bypass`): the source alone, and
+    // the plan plays on as it was, with no tick in between.
+    let (raw, rect) = plan.render_layer_raw(&gpu, "fx", &["swap".to_string(), "fx".to_string()]).unwrap();
+    let shot = composite_rgb(&read_texture(&gpu, &raw), 96, 96);
+    assert!(shot[0] > 0.9 && shot[1] == 0.0 && shot[2] == 0.0, "the raw generator, no effects: {shot:?}");
+    assert!(rect[0] >= 32 && rect[1] >= 32, "cropped to the layer's region: {rect:?}");
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    plan.encode_picture(&gpu, &mut enc, &gpu.composite_view, &mut None, crate::perf::GpuPass::CompositeLive);
+    gpu.queue.submit(Some(enc.finish()));
+    let after = composite_rgb(&read_texture(&gpu, &gpu.composite_texture), 96, 96);
+    assert_eq!(after, on, "the snapshot left the effects on: stages redrawn, uniforms restored");
 
     overrides.set("swap", LAYER_BYPASS, 1.0);
     let mid = at(&mut plan);
@@ -1201,7 +1255,7 @@ fn merged_passes_share_a_frame_but_keep_own_slice_and_scissor() {
         let centroid = (31.5 + 64.0 * 255.0 / 383.0) / 128.0;
         assert!((id.centroid_uv[0] - centroid).abs() < 1e-5, "{:?}", id.centroid_uv);
         assert!((id.centroid_uv[1] - centroid).abs() < 1e-5, "{:?}", id.centroid_uv);
-        assert_eq!(pass.image.unwrap().1, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(pass.image.unwrap().1.uv, [0.0, 0.0, 1.0, 1.0]);
         assert_eq!(pass.sibling_count, 2, "the rack's affects count stays the region count");
     }
 
@@ -1390,8 +1444,9 @@ fn every_clip_fade_mode_goes_from_the_old_clip_to_the_new() {
         let (want_left, want_right) = match mode {
             0 => ([0.5, 0.0, 0.5], [0.5, 0.0, 0.5]), // alpha
             1 => ([1.0, 0.0, 1.0], [1.0, 0.0, 1.0]), // add: both at full light
-            // Luma: red (luma .46) is partly gone, darker blue (.27) not in yet.
-            2 => ([0.34, 0.0, 0.0], [0.34, 0.0, 0.0]),
+            // Luma: one mix keyed on the brighter (red, luma .46), a third across;
+            // the light stays a dissolve's, it doesn't dip.
+            2 => ([0.66, 0.0, 0.34], [0.66, 0.0, 0.34]),
             3 => ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]), // black: the dip's floor
             _ => unreachable!(),
         };
@@ -1497,7 +1552,8 @@ fn a_layer_fades_from_and_to_no_image() {
 }
 
 /// A shader clip is its own layer that enters or leaves the scene, and it
-/// fades exactly as a clip does, in every mode and in both directions.
+/// fades as a clip does, in every mode and in both directions (luma's middle
+/// differs: two layers can't key on each other's light).
 #[test]
 fn a_shader_clip_crossfades_with_a_clip_in_every_mode() {
     let Some(mut bench) = FadeBench::new("shader") else {
@@ -1516,7 +1572,9 @@ fn a_shader_clip_crossfades_with_a_clip_in_every_mode() {
             0 => [0.5, 0.0, 0.5],
             1 => [1.0, 0.0, 1.0],
             3 => [0.0, 0.0, 0.0],
-            _ => [0.34, 0.0, 0.0], // luma, as in the clip-to-clip test
+            // Luma, two layers each keyed on its own light: red (luma .46) is a
+            // third gone, darker blue (.27) not in yet.
+            _ => [0.66, 0.0, 0.0],
         };
         // Clip on a plain layer → shader clip: the clip's layer goes.
         let mut from = bench.apply(None, &scene(clip), spec);

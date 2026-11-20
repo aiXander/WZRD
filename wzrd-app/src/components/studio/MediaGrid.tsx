@@ -97,9 +97,7 @@ export function MediaGrid() {
         <SendToDeck />
         <UpscaleSelected />
         <MakeFolderPlayable />
-        {/* Delete sits left of the slider: it appears mid-drag, and must not shift the slider under the pointer. */}
-        <DeleteScored />
-        <ScoreFilter />
+        <ScoreControls />
         <RecentlyDeleted />
         <QueueToggle />
       </header>
@@ -292,7 +290,7 @@ function Breadcrumb({ dir }: { dir: string | null }) {
             <button
               data-folder-path={c.path}
               className={
-                'truncate rounded px-0.5 hover:bg-raised hover:text-fg ' + (last ? 'text-fg' : 'text-fg2')
+                'truncate min-w-0 rounded px-0.5 hover:bg-raised hover:text-fg ' + (last ? 'text-fg' : 'text-fg2')
               }
               onClick={() => !last && openDir(c.path)}
               title={last ? 'The open folder' : `Open ${short(c.path)}`}
@@ -544,21 +542,34 @@ function MakeFolderPlayable() {
 
 const clampScore = (v: number) => Math.min(FULL_SCORES[1], Math.max(FULL_SCORES[0], v));
 
+/** The score slider and its Delete button. While a thumb is dragged the
+ *  button keeps the range the drag started from: its width changes with its
+ *  label, and in a full header that would shift the slider under the pointer. */
+function ScoreControls() {
+  const [dragFrom, setDragFrom] = useState<ScoreRange | null>(null);
+  return (
+    <>
+      <DeleteScored shown={dragFrom} />
+      <ScoreFilter onDrag={setDragFrom} />
+    </>
+  );
+}
+
 /** The score range filter: two thumbs over 0–9, integer steps. Press near a
  *  thumb to drag it (thumbs can't cross); double-click resets to the full
  *  range, which shows everything incl. unrated files. Looks like the app's
  *  RangeFader (ui/RangeFader.tsx), sized for a header. */
-function ScoreFilter() {
+function ScoreFilter({ onDrag }: { onDrag: (from: ScoreRange | null) => void }) {
   const range = useStudio((s) => s.scoreRange);
   const ref = useRef<HTMLDivElement | null>(null);
-  const drag = useRef<'lo' | 'hi' | null>(null);
+  // The thumb being dragged and the track's box at press: values map against
+  // that box, so a header reflow mid-drag can't feed back into the value.
+  const drag = useRef<{ which: 'lo' | 'hi'; left: number; width: number } | null>(null);
   const [lo, hi] = range;
   const steps = FULL_SCORES[1] - FULL_SCORES[0];
   const full = isFullRange(range);
-  const valAt = (clientX: number) => {
-    const r = ref.current!.getBoundingClientRect();
-    return clampScore(Math.round(FULL_SCORES[0] + ((clientX - r.left) / r.width) * steps));
-  };
+  const valAt = (clientX: number, box: { left: number; width: number }) =>
+    clampScore(Math.round(FULL_SCORES[0] + ((clientX - box.left) / box.width) * steps));
   const apply = (which: 'lo' | 'hi', v: number) => {
     const next: ScoreRange = which === 'lo' ? [Math.min(v, hi), hi] : [lo, Math.max(v, lo)];
     if (next[0] !== lo || next[1] !== hi) useStudio.getState().setScoreRange(next);
@@ -567,14 +578,20 @@ function ScoreFilter() {
     if (e.button !== 0) return;
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    const v = valAt(e.clientX);
+    const { left, width } = ref.current!.getBoundingClientRect();
+    const v = valAt(e.clientX, { left, width });
     // The nearer thumb; on a tie (both thumbs on one value) the side pressed.
     const which = Math.abs(v - lo) < Math.abs(v - hi) ? 'lo' : Math.abs(v - lo) > Math.abs(v - hi) ? 'hi' : v < lo ? 'lo' : 'hi';
-    drag.current = which;
+    drag.current = { which, left, width };
+    onDrag(range);
     apply(which, v);
   };
-  const move = (e: React.PointerEvent) => drag.current && apply(drag.current, valAt(e.clientX));
-  const up = () => (drag.current = null);
+  const move = (e: React.PointerEvent) => drag.current && apply(drag.current.which, valAt(e.clientX, drag.current));
+  const up = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    onDrag(null);
+  };
   const pct = (v: number) => ((v - FULL_SCORES[0]) / steps) * 100;
   return (
     <div className="flex items-center gap-1.5 shrink-0" title="Show files scored in this range (double-click: all, incl. unrated)">
@@ -612,10 +629,11 @@ function ScoreFilter() {
 
 /** "Delete N–M in this folder" (exactly what the range shows; unrated
  *  files never): dry run first, then a second click. */
-function DeleteScored() {
-  const range = useStudio((s) => s.scoreRange);
+function DeleteScored({ shown }: { shown: ScoreRange | null }) {
+  const live = useStudio((s) => s.scoreRange);
+  const range = shown ?? live;
   const [armed, setArmed] = useState<{ range: ScoreRange; count: number } | null>(null);
-  useEffect(() => setArmed(null), [range]);
+  useEffect(() => setArmed(null), [live]);
   if (isFullRange(range)) return null;
   return armed ? (
     <Btn

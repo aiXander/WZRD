@@ -38,6 +38,7 @@ import { useShortcuts } from './state/shortcuts';
 import { HelpOverlay, Toasts, TopBar } from './components/TopBar';
 import { AppContextMenu } from './ui/AppContextMenu';
 import { ConfirmDialog } from './ui/ConfirmDialog';
+import { MissingInputsModal } from './components/WallBound';
 import { EngineDownBanner } from './components/ProjectMenu';
 import { SetupHost } from './components/setup/SetupWizard';
 import { Studio } from './routes/Studio';
@@ -224,6 +225,7 @@ export default function App() {
       <Toasts />
       <AppContextMenu />
       <ConfirmDialog />
+      <MissingInputsModal />
     </div>
   );
 }

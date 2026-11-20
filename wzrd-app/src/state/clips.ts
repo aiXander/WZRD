@@ -22,13 +22,39 @@
 import type { LegName } from '../api/ipc';
 import { commitDraftMutation, commitOnLeg, commitSceneMutation, editsTheWall } from './sceneCommit';
 import { PLAIN_CLIP, findLayerOrStage, inputsFor, layersAndStages, needsClip, parseScene, rowOfSelect, sceneJsonFor, uniqueId, type Layer, type Scene, type Stage } from './scene';
+import { showName } from './hub';
+import { peekProjectInfo, refreshProjectInfo } from './projectAssets';
 import { useStore } from './store';
+
+/** How a show fills a frame with a clip that wasn't made for it (`project.json`
+ *  `clip_fill`, set in show setup). A rotation only turns a clip whose orientation
+ *  is the opposite of its frame's. */
+export type ClipFill = 'mirror' | 'fill' | 'contain' | 'stretch' | 'rotate_cw' | 'rotate_ccw';
+export const CLIP_FILLS: { id: ClipFill; label: string; title: string }[] = [
+  { id: 'mirror', label: 'Mirror', title: 'A clip much narrower (or flatter) than its frame shows twice, mirrored about the centre, scaled until it fills. Any other clip fills.' },
+  { id: 'fill', label: 'Fill', title: 'Scaled until it covers the frame; what overflows is cut' },
+  { id: 'contain', label: 'Fit', title: 'All of the clip, uniformly; the rest of the frame stays dark' },
+  { id: 'stretch', label: 'Stretch', title: 'Exactly the frame, distorting the aspect' },
+  { id: 'rotate_cw', label: 'Rotate 90°', title: 'A portrait clip on a landscape frame (or the reverse) turns 90° clockwise, then fills' },
+  { id: 'rotate_ccw', label: 'Rotate −90°', title: 'The same, turned counter-clockwise' },
+];
+
+/** The open show's clip fill; WZRD's own (mirror) until the hub has answered. */
+function showClipFill(): ClipFill {
+  const show = showName();
+  const info = show ? peekProjectInfo(show) : null;
+  if (show && !info) void refreshProjectInfo(show);
+  return info?.clip_fill ?? 'mirror';
+}
 
 /** A deck clip's own settings (the slot's `settings`, `decks.json`). Absent
  *  keys are the engine's defaults: a render made for this surface, contained
  *  in its render frame on the stateless playhead. */
 export type ClipSettings = {
-  fit?: 'contain' | 'fill' | 'stretch' | 'original';
+  /** `auto` = the show's clip fill (`showClipFill`), resolved when the clip is put on a layer. */
+  fit?: 'auto' | 'contain' | 'fill' | 'mirror' | 'stretch' | 'original';
+  /** Degrees clockwise. Unset under `auto`, the show's clip fill may turn it. */
+  rotate?: 0 | 90 | -90;
   placement?: 'region' | 'bounds' | 'canvas';
   /** Playhead rate; negative = reverse, 0 = held on its in point. */
   rate?: number;
@@ -43,7 +69,7 @@ export type ClipSettings = {
   pan?: [number, number];
   flip_h?: boolean;
   flip_v?: boolean;
-  /** The layer's `gain`, set when the clip is triggered. Unset = the layer keeps its own. */
+  /** Retired (the clip menu's Level): still in old decks, no longer applied. */
   gain?: number;
 };
 
@@ -130,8 +156,15 @@ function plays(layer: string, path?: string, json = roomSceneJson()): boolean {
  *  whatever frame the clock is at (looking like it took over the previous clip's
  *  time). On a clip already playing, `restart` changes nothing: its stream carries over. */
 function imageParam(clip: string, s: ClipSettings = {}): Record<string, unknown> {
-  const { gain: _gain, ...rest } = s;
-  return { clip, placement: 'region', rate: 1, restart: true, ...rest };
+  const { gain: _retired, ...rest } = s;
+  const image: Record<string, unknown> = { clip, placement: 'region', rate: 1, restart: true, ...rest };
+  if (s.fit === 'auto') {
+    const fill = showClipFill();
+    const turn = fill === 'rotate_cw' ? 90 : fill === 'rotate_ccw' ? -90 : null;
+    image.fit = turn ? 'fill' : fill;
+    if (turn && s.rotate == null) Object.assign(image, { rotate: turn, rotate_auto: true });
+  }
+  return image;
 }
 
 const withoutImage = (params: Record<string, any> = {}) => {
@@ -210,7 +243,6 @@ function takenIds(): Set<string> {
  */
 function playClipInto(b: Layer, { path, settings }: Playable) {
   clearSource(b);
-  const gain = settings?.gain != null ? { gain: settings.gain } : {};
   if (b.stages?.length) {
     b.stages[0].params = { ...(b.stages[0].params ?? {}), image: imageParam(path, settings) };
     return;
@@ -218,12 +250,12 @@ function playClipInto(b: Layer, { path, settings }: Playable) {
   if (!takesClip(b)) {
     // An effect that makes its own picture: the row's clip takes its place.
     b.effect = PLAIN_CLIP;
-    b.params = { ...gainDefault(), image: imageParam(path, settings), ...gain };
+    b.params = { ...gainDefault(), image: imageParam(path, settings) };
     return;
   }
   const prev = b.params?.image && typeof b.params.image === 'object' ? b.params.image : {};
   const image = settings || b.effect === PLAIN_CLIP ? imageParam(path, settings) : { ...imageParam(path), placement: prev.placement ?? 'region', rate: prev.rate ?? 1 };
-  b.params = { ...(b.params ?? {}), image, ...gain };
+  b.params = { ...(b.params ?? {}), image };
 }
 
 /** Play a generator into layer `b`: its chain's source stage (`gen_<id>`), so every
@@ -345,7 +377,6 @@ export function applyClipSettings(clip: string, layer: string, settings: ClipSet
     for (const x of b ? [b, ...(b.stages ?? [])] : []) {
       if (playedBy(x) !== clip) continue;
       x.params = { ...x.params, image: imageParam(clip, settings) };
-      if (settings.gain != null) b!.params = { ...b!.params, gain: settings.gain };
     }
     return s;
   });

@@ -41,7 +41,6 @@ import { Fader } from '../ui/Fader';
 import { RangeFader } from '../ui/RangeFader';
 import { Popover } from '../ui/Popover';
 import { Seg } from '../ui/primitives';
-import { ClipTransport } from './ClipTransport';
 import { dialStep, dialVisible, rangeFor, sceneNumber } from './dialRules';
 import { ModChip, ModEditor } from './ModEditor';
 
@@ -90,12 +89,7 @@ export function Dials({ layer, leg, hideImage }: { layer: Layer; leg: LegName; h
               ) : input.default === 'surface' && !layer.params?.image?.feed ? (
                 <SurfaceBaseRow layer={layer} />
               ) : (
-                <ImageRow
-                  value={layer.params?.[input.name]}
-                  layerId={layer.id}
-                  leg={leg}
-                  named={input.name === 'image' && plainClipName(layer) != null}
-                />
+                <ImageRow value={layer.params?.[input.name]} named={input.name === 'image' && plainClipName(layer) != null} />
               )
             ) : input.type === 'color' ? (
               <ColorRow layer={layer} input={input} inert={inert(input)} />
@@ -325,19 +319,16 @@ function plainClipName(layer: Layer): string | null {
 }
 
 /** A clip input: shows what plays; clips are picked in the clip decks. Read-only,
- *  so it can't put a key beside a reader's `feed`, which must stand alone. */
+ *  so it can't put a key beside a reader's `feed`, which must stand alone. The clip's
+ *  timeline is the FX stack's, under its Source card (`FxStack.tsx::ChainView`). */
 export function ImageRow({
   value,
   source,
-  layerId,
-  leg,
   named,
 }: {
   value?: any;
   source?: string;
-  layerId?: string;
-  leg?: LegName;
-  /** The panel header already names the clip. */
+  /** The Source card already names the clip. */
   named?: boolean;
 }) {
   const clip: string | null = value && typeof value === 'object' ? value.clip ?? null : null;
@@ -353,9 +344,8 @@ export function ImageRow({
       </div>
     );
   }
-  const playable = !!clip && !/\.(png|jpe?g)$/i.test(clip) && layerId != null && leg != null;
-  if (playable && named) return <ClipTransport layerId={layerId} leg={leg} clip={clip} />;
-  const row = (
+  if (clip && named) return null;
+  return (
     <div className="flex items-center gap-2 h-8 px-2 rounded-md bg-panel2 border border-line text-[11px]">
       <span className="text-fg3 shrink-0">Clip</span>
       <span className="num truncate flex-1 text-fg" title={clip ?? undefined}>
@@ -363,13 +353,6 @@ export function ImageRow({
       </span>
       {clip && value.placement === 'canvas' && <span className="text-[9px] text-fg4">canvas</span>}
       {clip && value.rate != null && value.rate !== 1 && <span className="num text-[9px] text-fg4">×{value.rate}</span>}
-    </div>
-  );
-  if (!playable) return row;
-  return (
-    <div className="flex flex-col gap-1">
-      {row}
-      <ClipTransport layerId={layerId} leg={leg} clip={clip} />
     </div>
   );
 }

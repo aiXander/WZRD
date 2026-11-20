@@ -144,6 +144,8 @@ pub enum Command {
         layer: String,
         width: Option<u32>,
         leg: Leg,
+        /// Effects of the layer's chain to leave out (a deck tile's own picture).
+        bypass: Option<Vec<String>>,
         reply: Sender<Result<Value, String>>,
     },
     /// §5.13 — merge a delta into the pack's identity sidecar (groups +
@@ -1208,10 +1210,12 @@ pub fn dispatch(
                 width: Option<u32>,
                 #[serde(default)]
                 leg: Option<String>,
+                #[serde(default)]
+                bypass: Option<Vec<String>>,
             }
             let p: Params = params(raw)?;
             let leg = parse_leg(p.leg.as_deref(), Leg::Design)?;
-            queue(cmd_tx, |reply| Command::LayerSnapshot { layer: p.layer, width: p.width, leg, reply })
+            queue(cmd_tx, |reply| Command::LayerSnapshot { layer: p.layer, width: p.width, leg, bypass: p.bypass, reply })
         }
 
         other => Err(RpcError {
@@ -1308,8 +1312,8 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
         Command::EffectThumbnail { layer, effect, width, reply } => {
             let _ = reply.send(core.cmd_effect_thumbnail(&layer, effect.as_deref(), width).map_err(|e| format!("{e:#}")));
         }
-        Command::LayerSnapshot { layer, width, leg, reply } => {
-            let _ = reply.send(core.cmd_layer_snapshot(&layer, width, leg).map_err(|e| format!("{e:#}")));
+        Command::LayerSnapshot { layer, width, leg, bypass, reply } => {
+            let _ = reply.send(core.cmd_layer_snapshot(&layer, width, leg, bypass.as_deref()).map_err(|e| format!("{e:#}")));
         }
         Command::IdentitySet {
             groups,

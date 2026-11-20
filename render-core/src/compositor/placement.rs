@@ -105,27 +105,76 @@ pub(super) fn merged_surface(pack: &LoadedPack, slices: &[u32]) -> (RegionIdenti
 ///
 /// That is the default. A deck clip that wasn't rendered for this surface
 /// names its own: `bounds` = the target's tight rectangle (`bbox`, a merged
-/// group's union), `fit` = how it resizes into the box, then zoom, pan and
-/// flips on the result. A flip inverts the rect, which `with_image` honours.
+/// group's union), a turn (`rotate`), `fit` = how it resizes into the box,
+/// then zoom, pan and flips on the result. A flip inverts the rect, which
+/// `with_image` honours; a quarter turn is a transposed read plus one flip.
 pub(super) fn image_box(
     place: ImagePlace,
     region_box: [f32; 4],
     bbox: [f32; 4],
     image_px: (u32, u32),
     canvas_px: (u32, u32),
-) -> [f32; 4] {
+) -> ImageRect {
     let target = match place.placement {
         ImagePlacement::Canvas => [0.0, 0.0, 1.0, 1.0],
         ImagePlacement::Region => region_box,
         ImagePlacement::Bounds => bbox,
     };
-    let [x0, y0, x1, y1] = fit_uv(place.fit, target, image_px, canvas_px);
+    let box_px = ((target[2] - target[0]) * canvas_px.0 as f32, (target[3] - target[1]) * canvas_px.1 as f32);
+    let image_aspect = image_px.0.max(1) as f32 / image_px.1.max(1) as f32;
+    let rotate = match place.rotate {
+        // Portrait on landscape or the reverse; a square either way has no "wrong" way up.
+        ImageRotate::Cw | ImageRotate::Ccw
+            if place.rotate_auto && (image_aspect - 1.0) * (box_px.0 - box_px.1) >= 0.0 =>
+        {
+            ImageRotate::None
+        }
+        r => r,
+    };
+    let turned = matches!(rotate, ImageRotate::Cw | ImageRotate::Ccw);
+    let (iw, ih) = if turned { (image_px.1, image_px.0) } else { image_px };
+
+    // Mirror: the fit is a cover of the pair, and the rect is its first copy.
+    let (fit, mirror) = match place.fit {
+        ImageFit::Mirror => (ImageFit::Fill, mirror_axis((iw, ih), box_px)),
+        fit => (fit, 0),
+    };
+    let pair = match mirror {
+        IMAGE_MIRROR_X => (iw * 2, ih),
+        IMAGE_MIRROR_Y => (iw, ih * 2),
+        _ => (iw, ih),
+    };
+    let [x0, y0, x1, y1] = fit_uv(fit, target, pair, canvas_px);
     let (hw, hh) = ((x1 - x0) * 0.5 * place.zoom, (y1 - y0) * 0.5 * place.zoom);
     let cx = (x0 + x1) * 0.5 + place.pan[0] * (target[2] - target[0]);
     let cy = (y0 + y1) * 0.5 + place.pan[1] * (target[3] - target[1]);
-    let (l, r) = if place.flip_h { (cx + hw, cx - hw) } else { (cx - hw, cx + hw) };
-    let (t, b) = if place.flip_v { (cy + hh, cy - hh) } else { (cy - hh, cy + hh) };
-    [l, t, r, b]
+    let (l, t) = (cx - hw, cy - hh);
+    let r = if mirror == IMAGE_MIRROR_X { cx } else { cx + hw };
+    let b = if mirror == IMAGE_MIRROR_Y { cy } else { cy + hh };
+
+    // Clockwise, the image's "down" points screen-left; counter-clockwise, its "right" points up.
+    let flip_x = place.flip_h ^ matches!(rotate, ImageRotate::Cw | ImageRotate::Half);
+    let flip_y = place.flip_v ^ matches!(rotate, ImageRotate::Ccw | ImageRotate::Half);
+    let (l, r) = if flip_x { (r, l) } else { (l, r) };
+    let (t, b) = if flip_y { (b, t) } else { (t, b) };
+    ImageRect { uv: [l, t, r, b], mode: mirror | if turned { IMAGE_TRANSPOSE } else { 0 } }
+}
+
+/// The axis a `mirror` fit doubles the image along (`IMAGE_MIRROR_X` / `_Y`), or
+/// 0: a plain fill. Doubling pays when it cuts less of the image than covering
+/// the box with one copy does, which is when their aspects differ by over √2.
+fn mirror_axis(image_px: (u32, u32), box_px: (f32, f32)) -> u32 {
+    if box_px.0 <= 0.0 || box_px.1 <= 0.0 {
+        return 0;
+    }
+    let ratio = (box_px.0 / box_px.1) / (image_px.0.max(1) as f32 / image_px.1.max(1) as f32);
+    if ratio > std::f32::consts::SQRT_2 {
+        IMAGE_MIRROR_X
+    } else if ratio < std::f32::consts::FRAC_1_SQRT_2 {
+        IMAGE_MIRROR_Y
+    } else {
+        0
+    }
 }
 
 /// Resize an `image_px`-sized image into `target` (uv on a `canvas_px`
@@ -141,7 +190,7 @@ pub(super) fn fit_uv(fit: ImageFit, target: [f32; 4], image_px: (u32, u32), canv
     let scale = match fit {
         ImageFit::Stretch => return target,
         ImageFit::Contain => (box_w / iw).min(box_h / ih),
-        ImageFit::Fill => (box_w / iw).max(box_h / ih),
+        ImageFit::Fill | ImageFit::Mirror => (box_w / iw).max(box_h / ih),
         ImageFit::Original => 1.0,
     };
     let (fw, fh) = (iw * scale / canvas_px.0 as f32, ih * scale / canvas_px.1 as f32);

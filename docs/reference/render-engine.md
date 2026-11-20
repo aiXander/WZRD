@@ -413,7 +413,8 @@ effect input of type `image` takes an object, never a driver:
   "effect": "videoClip",                       // or any effect declaring an `image` input
   "params": { "image": { "clip": "generated/tf_0412.mov",  // relative to the scene dir
                          "placement": "region",            // "region" (default) | "bounds" | "canvas"
-                         "fit": "contain",                 // "contain" (default) | "fill" | "stretch" | "original"
+                         "fit": "contain",                 // "contain" (default) | "fill" | "mirror" | "stretch" | "original"
+                         "rotate": 0,                      // 0 | 90 | -90 | 180, degrees clockwise, before the fit
                          "rate": 1.0,                      // playhead rate; negative = reverse
                          "loop": "loop", "in": 0.0, "out": 1.0,   // "loop" | "bounce"; trim, fractions of the clip
                          "restart": false,                 // a newly bound clip starts at its in point
@@ -421,6 +422,17 @@ effect input of type `image` takes an object, never a driver:
               "gain": 1.0 } }
 ```
 
+- **`fit: "mirror"`** is `fill` for a clip of the wrong shape: when the box and
+  the clip differ in aspect by more than √2 (a 9:16 clip on a 16:9 box), the
+  clip shows twice, mirrored about the box's centre line, and the pair covers
+  the box; closer than that it is a plain `fill` (below √2, one copy cuts less).
+  The rect the pass carries is one copy; the shader mirror-repeats past it, so a
+  zoom below 1 keeps tiling instead of going dark. `rotate` turns the picture
+  before the fit; `"rotate_auto": true` (the app's show-wide default writes it)
+  makes a quarter turn apply only when clip and box have opposite orientations.
+  Both ride in `image_meta.x` beside the bound flag (`gpu.rs::ImageRect`,
+  `IMAGE_*` bits, read in `effect_prelude.wgsl::_clip_tap`): no uniform grew.
+  Geometry pinned by `mirror_and_rotate_fill_a_box_of_the_other_orientation`.
 - **`{ "feed": "<name>" }`** in place of all of this reads a feed's picture
   (§2.11). It stands alone: no `clip`, no placement. A separate key on purpose,
   because `fork.rs` and `relink.rs` rewrite every `clip` as a file path.
@@ -725,7 +737,7 @@ Rules an edit must keep:
 | `effect.upsert {name, wgsl, descriptor?}` | queued | Refuses a name outside `[A-Za-z0-9_-]` (1–64 chars), like every command that turns an effect id into a path (`effect.remove`, `effect.thumbnail`, the shell's `read_effect`: `rpc::check_effect_name`; the hub's `file_effects` / `add_to_deck` use its Python twin `wzrd_mcp/stills.py::is_effect_name`). §2.7 verdict-in-reply: naga-validates **before** touching disk (bad WGSL → line-mapped diagnostics in the reply, nothing written), then writes `effects/<name>/`, rescans the registry (so the watcher echo of the self-write dedupes to nothing), and re-applies the design scene — the reply defers through the §2.6 probe and carries verdict + thumbnail + `{epoch, rev}` when the scene binds the effect. |
 | `effect.remove {name}` | queued | Deletes `effects/<name>/` (name must be `[A-Za-z0-9_-]`). The registry **keeps the old definition resolvable until restart** (a scene still naming it keeps building, the live leg never goes dark) but drops it from the `effect.describe` catalog (`EffectRegistry::gone`, recomputed on every rescan from the folder names actually listed — not `Path::exists`, which a case-insensitive disk fools). |
 | `effect.thumbnail {layer, effect?, width?}` | queued | The effect library's thumbnail (the layer's own effect, or `effect` when it names one of its chain stages): renders that **design** layer's passes alone (current params, last tick's uniforms) into a scratch composite (`PassPlan::render_layer_alone`), crops to the union of its scissors, JPEG (≤ 320 px default) → `effects/<effect>/preview.jpg` (tmp + rename; the watcher's echo is a no-op — mtimes cover only shader + descriptor). Raw light: no surface photo, masters or warp. Errors for an inline effect, a built-in, or a layer drawing nothing (muted / faded / picked out). One blocking readback on the render thread, like the probe thumbnail (`probe::read_jpeg`, shared). |
-| `layer.snapshot {layer, width?, leg?}` | queued | The same layer-alone render as `effect.thumbnail` (shared `Core::layer_jpeg`), from `leg` (default design; headless: the single leg), returned as `{jpeg_b64, width, height}` and written nowhere: the shell's `clip_thumbnail` files it as a deck clip's thumbnail. A clip shows its last decoded frame, so ask a leg that is rendering (an idle design leg reads black). |
+| `layer.snapshot {layer, width?, leg?, bypass?}` | queued | The same layer-alone render as `effect.thumbnail` (shared `Core::layer_jpeg`), from `leg` (default design; headless: the single leg), returned as `{jpeg_b64, width, height}` and written nowhere: the shell's `tile_thumbnail` files it as a deck tile's picture. `bypass` (ids of the layer's stages, or its own) leaves those effects and the layer's fader out of this one picture (`PassPlan::render_layer_raw`: their uniforms are patched, the named stages redrawn, then both put back and redrawn before the next frame, so neither leg ever shows it; pinned by `a_bypassed_stage_hands_its_input_on`). A clip shows its last decoded frame, so ask a leg that is rendering (an idle design leg reads black). |
 | `effect.describe {name?}` | queued | §5.5 — input descriptors (type, default, `min`/`max`/`step`/`unit`/`widget`) + `bounds` (§2.4) + `memory` (the effect defines `fn update`, §2.4), `memory_shape` (steps + scale), `slots` (`fn tick`), `prepare` (`fn prepare`) + the descriptor's `description`, `brief` and `audio` (passed through, never read by the engine) for one effect, or the whole catalog (built-ins included) when `name` is omitted. |
 | `wgsl.validate {source}` | inline | naga diagnostics remapped to user-source lines (drives Monaco squiggles). |
 | `feed.cue {name, id, dir, layers}` | queued | §2.11. Compile new shaders and open clips off-thread, build the plan; `dir` is what relative clip paths resolve against. The reply waits for all that: `{ok, name, id, warnings, ms}`. A clip that won't open is a `warnings` entry; a bad selector, effect or shader is an error and the feed is untouched. A newer cue on the feed answers the older one with an error. |
@@ -1155,8 +1167,16 @@ touching it:
     hand). GPU memory ≈ 34 MB bundle + ≈ 120 MB maps (23 catalog layers, 8 of them a show's own growth slots, mcp-server.md) at 1376×768, per process. The present bits are a `u32`: 32 catalog indices at most.
 
   All three share one set of weights, so a clip and a shader clip crossfade
-  alike. Modes by persisted index: 0 alpha, 1 add, 2 luma (new ones go at the
-  end; an unknown index reads as alpha). Why not two passes for a change of
+  alike. Modes by persisted index: 0 alpha, 1 add, 2 luma, 3 black (new ones go at
+  the end; an unknown index reads as alpha). **Luma is brightness-neutral**: a
+  dissolve scheduled by light, bright pixels crossing first. On a clip change each
+  pixel is one `mix(old, new, w)` keyed on the brighter of the two; a layer entering
+  or leaving keys on its own light, highlights first in both directions, so two
+  layers trade light in step. Rejected: the first version (new picture's highlights
+  in first, old one's shadows out first) left only both pictures' highlights
+  mid-fade: on two dark textures the wall fell to ~11 % of its light. Left over:
+  layers keyed on absolute luma, so a bright shader clip fading to a dark one dips
+  to ~0.7 of the dark one's level mid-fade (normalising needs per-picture stats). Why not two passes for a change of
   clip: luma needs each picture's own brightness under the effect. Rejected on
   taste: wipe and push (the operator hates them; they travelled across the
   region's box). When nothing fades the cost is one uniform branch per tap +

@@ -2,8 +2,8 @@
 // layer, cut to the regions' union so the dark between regions stays dark (render-engine.md
 // §2.1). The show's look (a grade, grain, a glow) in one place. Room-wide like the masters:
 // every edit reaches both legs at once (`actions.ts`, "master effects"), so they never arm
-// TAKE. Opened from the Masters title bar; it takes the side column's FX stack slot, so the
-// stage stays uncovered (a modal would hide the native preview under it).
+// TAKE. The Show room's Masters tab, under the master faders (`Show.tsx`); the layer's FX
+// stack is the other tab.
 
 import { useMemo, useState } from 'react';
 import {
@@ -18,8 +18,7 @@ import {
 import { effectLabel, makeSettingsDefault, useEffectNames } from '../state/effectLibrary';
 import { isDriver, parseScene, type Layer, type Stage } from '../state/scene';
 import { useStore } from '../state/store';
-import { Btn } from '../ui/primitives';
-import { AddPicker, chainGrip, DIALS_PANE, EntryTools, Row, STRENGTH_TITLE, useDialItems } from './FxStack';
+import { chainGrip, useAddSpec, DIALS_PANE, EntryTools, Row, STRENGTH_TITLE, useDialItems } from './FxStack';
 import { Dials } from './LayerParams';
 
 /** The draft's master effects, the same array back while they hold (telemetry and
@@ -46,31 +45,29 @@ function useMasterEffects(): Stage[] {
   return useStore((s) => read(s.sceneJson));
 }
 
-/** How many master effects run (not bypassed), for the Masters title bar's button. */
-function useRunningMasterEffects(): number {
-  const post = useMasterEffects();
-  return useStore((s) => post.filter((p) => fxStrength(s.overrides.design[p.id]) > 0).length);
-}
-
 /** A master effect in the shape `Dials` reads: one surface, the whole canvas. */
 const asLayer = (p: Stage): Layer => ({ id: p.id, select: { canvas: true }, effect: p.effect, params: p.params ?? {} });
 
-export function MasterEffectsPanel({ onClose }: { onClose: () => void }) {
+export function MasterEffectsPanel() {
   useEffectNames();
   const post = useMasterEffects();
   const [focusId, setFocusId] = useState<string | null>(null);
   const focused = post.find((p) => p.id === focusId) ?? post.at(-1) ?? null;
+  useAddSpec({
+    title: 'Add a master effect: it runs over the whole wall, after the ones above, on the cue and the wall at once',
+    kinds: ['effects'],
+    hint: { effects: 'runs over the whole wall, after the ones above' },
+    // Masters land on both legs at once: the wall too.
+    leg: 'live',
+    onPick: (name, _kind, again) => (again && focused ? replaceMasterEffect(focused.id, name) : setFocusId(addMasterEffect(name))),
+  });
   return (
     <section className="scope-master flex flex-col h-full min-h-0 min-w-0 border border-line rounded-lg bg-panel">
       <header className="flex items-center gap-2 h-8 px-3 border-b border-line shrink-0">
         <span className="label scope-text">Master effects</span>
         <span className="min-w-0 truncate text-[10px] text-fg4">every layer · cue and wall</span>
-        <div className="flex-1" />
-        <Btn size="xs" tone="ghost" square onClick={onClose} title="Back to the layer's FX stack" ariaLabel="Close master effects">
-          ✕
-        </Btn>
       </header>
-      <div data-drag-scroll data-chain-list className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col gap-1 border-b border-line">
+      <div data-drag-scroll data-chain-list className="shrink-0 max-h-[50%] overflow-auto p-2 flex flex-col gap-[3px] border-b border-line">
         {post.map((p, i) => (
           <MasterRow
             key={p.id}
@@ -82,13 +79,10 @@ export function MasterEffectsPanel({ onClose }: { onClose: () => void }) {
             onSelect={setFocusId}
           />
         ))}
-        <AddMasterEffect
-          onPick={(name, again) => (again && focused ? replaceMasterEffect(focused.id, name) : setFocusId(addMasterEffect(name)))}
-        />
         {post.length === 0 && (
           <div className="px-1 pt-1 text-[11px] text-fg3 leading-snug">
             Effects here run over the whole wall, on top of every layer, on the cue and the wall at once: the show's look
-            (a grade, grain, a glow). Whatever they spread stays on the regions: the dark between them stays dark.
+            (a grade, grain, a glow). Whatever they spread stays on the regions: the dark between them stays dark. Add one with + (top right).
           </div>
         )}
       </div>
@@ -154,39 +148,5 @@ function MasterRow({
         </>
       }
     />
-  );
-}
-
-function AddMasterEffect({ onPick }: { onPick: (name: string, again: boolean) => void }) {
-  return (
-    <AddPicker
-      label="+ Add master effect"
-      title="Run an effect over the whole wall: it goes last, reading the ones above it"
-      kinds={['effects']}
-      hint={{ effects: 'runs over the whole wall, after the ones above' }}
-      // Masters land on both legs at once: the wall too.
-      leg="live"
-      onPick={(name, _kind, again) => onPick(name, again)}
-    />
-  );
-}
-
-/** The Masters title bar's way in: lit while any master effect runs. */
-export function MasterEffectsButton({ open, onClick }: { open: boolean; onClick: () => void }) {
-  const running = useRunningMasterEffects();
-  return (
-    <Btn
-      size="xs"
-      tone="ghost"
-      active={open}
-      onClick={onClick}
-      title={
-        (open ? 'Close the master effects' : 'Master effects: effects over the whole wall, on every layer, cue and wall at once') +
-        (running ? `\n${running} running now` : '')
-      }
-    >
-      Master FX
-      {running > 0 && <span className="ml-1 px-1 rounded bg-design/25 text-design text-[9px] font-semibold">{running}</span>}
-    </Btn>
   );
 }

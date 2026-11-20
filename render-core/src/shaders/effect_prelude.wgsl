@@ -62,7 +62,8 @@ struct LayerParams {
     // (min_x, min_y, max_x, max_y) — the region's source box under
     // "region", the whole canvas under "canvas".
     image_box: vec4<f32>,
-    // (bound 0|1, encoding 0 = sRGB-decoded RGBA (straight alpha) | 1 =
+    // (0 = unbound, else 1 + read mode bits: 2 / 4 = mirror-tiled along x / y,
+    // 8 = axes swapped; encoding 0 = sRGB-decoded RGBA (straight alpha) | 1 =
     // scaled YCoCg (HAP Q), 1 / image_box width, 1 / image_box height).
     image_meta: vec4<f32>,
     // A clip fade's outgoing image: rect and meta as above.
@@ -293,10 +294,20 @@ fn sample_mask(uv: vec2<f32>) -> f32 {
 // One image, at canvas uv: premultiplied RGBA, transparent outside its box or
 // when unbound. Explicit LOD, so it is legal in non-uniform control flow.
 fn _clip_tap(tex: texture_2d<f32>, uv: vec2<f32>, b: vec4<f32>, info: vec4<f32>) -> vec4<f32> {
-    let local = (uv - b.xy) * info.zw;
+    var local = (uv - b.xy) * info.zw;
+    // `fit: "mirror"` / `rotate` (rare, so one test covers both): the box is one
+    // copy of a mirror tiling, and a quarter turn reads the image transposed.
+    let mode = u32(info.x);
+    if (mode > 1u) {
+        let folded = 1.0 - abs(local - 2.0 * floor(local * 0.5) - 1.0);
+        local = select(local, folded, vec2<bool>((mode & 2u) != 0u, (mode & 4u) != 0u));
+    }
     let inside = all(local >= vec2<f32>(0.0)) && all(local <= vec2<f32>(1.0));
-    if (info.x < 0.5 || !inside) {
+    if (mode == 0u || !inside) {
         return vec4<f32>(0.0);
+    }
+    if ((mode & 8u) != 0u) {
+        local = local.yx;
     }
     let t = textureSampleLevel(tex, image_sampler, local, 0.0);
     if (info.y > 0.5) {
@@ -339,18 +350,29 @@ fn _clip_luma(c: vec4<f32>) -> f32 {
 // leaving share them, so a clip and a shader clip fade alike.
 //   0 alpha: a plain dissolve.
 //   1 add: both at full light through the middle, a bloom instead of a dip.
-//   2 luma: the new picture's highlights burn in first, the old one's shadows
-//     go first.
+//   2 luma: a dissolve scheduled by brightness, the bright parts crossing
+//     first and the shadows last. Brightness-neutral like alpha: on a clip
+//     change each pixel is one mix of the two pictures keyed on the brighter
+//     of them, and a layer entering or leaving moves its highlights first
+//     both ways, so one leaving and one arriving trade light in step. (It
+//     once brought the new picture's highlights in while sending the old
+//     one's shadows first: on dark textures both were gone mid-fade.)
 //   3 black: a dip through black, the old picture out over the first 40%,
 //     black for the middle 20%, the new one in over the last 40%.
 const _LUMA_SOFT = 0.25;
 const _DIP_EDGE = 0.4;
 
+// How far a pixel of brightness `l` has crossed in a luma fade: bright ones
+// start at once, black ones end it.
+fn _luma_crossed(l: f32) -> f32 {
+    return clamp((layer.fade.x * (1.0 + _LUMA_SOFT) - (1.0 - l)) / _LUMA_SOFT, 0.0, 1.0);
+}
+
 fn _fade_in_weight(c: vec4<f32>) -> f32 {
     let m = layer.fade.x;
     let mode = u32(layer.fade.y);
     if (mode == 1u) { return min(m * 2.0, 1.0); }
-    if (mode == 2u) { return clamp((m * (1.0 + _LUMA_SOFT) - (1.0 - _clip_luma(c))) / _LUMA_SOFT, 0.0, 1.0); }
+    if (mode == 2u) { return _luma_crossed(_clip_luma(c)); }
     if (mode == 3u) { return clamp((m - (1.0 - _DIP_EDGE)) / _DIP_EDGE, 0.0, 1.0); }
     return m;
 }
@@ -359,7 +381,7 @@ fn _fade_out_weight(c: vec4<f32>) -> f32 {
     let m = layer.fade.x;
     let mode = u32(layer.fade.y);
     if (mode == 1u) { return min((1.0 - m) * 2.0, 1.0); }
-    if (mode == 2u) { return 1.0 - clamp((m * (1.0 + _LUMA_SOFT) - _clip_luma(c)) / _LUMA_SOFT, 0.0, 1.0); }
+    if (mode == 2u) { return 1.0 - _luma_crossed(_clip_luma(c)); }
     if (mode == 3u) { return clamp(1.0 - m / _DIP_EDGE, 0.0, 1.0); }
     return 1.0 - m;
 }
@@ -368,6 +390,9 @@ fn _fade_out_weight(c: vec4<f32>) -> f32 {
 fn _clip_fade(uv: vec2<f32>) -> vec4<f32> {
     let a = _clip_from(uv);
     let b = _clip_to(uv);
+    if (u32(layer.fade.y) == 2u) {
+        return mix(a, b, _luma_crossed(max(_clip_luma(a), _clip_luma(b))));
+    }
     let c = a * _fade_out_weight(a) + b * _fade_in_weight(b);
     return vec4<f32>(c.rgb, min(c.a, 1.0));
 }

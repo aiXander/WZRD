@@ -241,6 +241,21 @@ pub enum ImageFit {
     Stretch,
     /// Unscaled: one image pixel per canvas pixel.
     Original,
+    /// `Fill`, but an image much narrower (or flatter) than the box is shown
+    /// twice, mirrored about the box's centre line, so far less of it is cut
+    /// (a portrait clip on a landscape wall). Past the pair it keeps mirroring.
+    Mirror,
+}
+
+/// A turn of the image inside its box, applied before the fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageRotate {
+    None,
+    /// 90° clockwise.
+    Cw,
+    /// 90° counter-clockwise.
+    Ccw,
+    Half,
 }
 
 /// Where the image lands: everything that decides its rect. Plan-build maths
@@ -249,6 +264,10 @@ pub enum ImageFit {
 pub struct ImagePlace {
     pub placement: ImagePlacement,
     pub fit: ImageFit,
+    pub rotate: ImageRotate,
+    /// A quarter turn applies only when the image is portrait and its box
+    /// landscape, or the reverse (a show-wide default that leaves matching clips alone).
+    pub rotate_auto: bool,
     /// Scale of the fitted rect around its centre.
     pub zoom: f32,
     /// Shift of the fitted rect, in units of the placement box.
@@ -263,6 +282,8 @@ impl ImagePlace {
         Self {
             placement: ImagePlacement::Canvas,
             fit: ImageFit::Stretch,
+            rotate: ImageRotate::None,
+            rotate_auto: false,
             zoom: 1.0,
             pan: [0.0, 0.0],
             flip_h: false,
@@ -273,7 +294,8 @@ impl ImagePlace {
 
 /// The parsed `image` param of a layer (gig plan C5):
 /// `{ "clip": "<path rel. to scene dir>", "placement"?, "fit"?, "rate"?,
-/// "loop"?, "in"?, "out"?, "restart"?, "zoom"?, "pan"?, "flip_h"?, "flip_v"? }`,
+/// "rotate"?, "rotate_auto"?, "loop"?, "in"?, "out"?, "restart"?, "zoom"?, "pan"?,
+/// "flip_h"?, "flip_v"? }`,
 /// or `{ "feed": "<name>" }`: a named picture the engine renders itself
 /// (`feeds.rs`). Its own key, never a `clip` value: tools rewrite every `clip`
 /// as a file path.
@@ -298,8 +320,8 @@ impl ImageParam {
         let Value::Object(m) = v else {
             bail!(
                 "image param must be an object {{\"clip\": \"generated/x.mov\", \"placement\"?: \
-                 \"region\"|\"bounds\"|\"canvas\", \"fit\"?: \"contain\"|\"fill\"|\"stretch\"|\"original\", \
-                 \"rate\"?: number, ...}} or {{\"feed\": \"name\"}}, got {v}"
+                 \"region\"|\"bounds\"|\"canvas\", \"fit\"?: \"contain\"|\"fill\"|\"mirror\"|\"stretch\"|\"original\", \
+                 \"rotate\"?: 0|90|-90|180, \"rate\"?: number, ...}} or {{\"feed\": \"name\"}}, got {v}"
             );
         };
         if let Some(feed) = m.get("feed") {
@@ -325,11 +347,12 @@ impl ImageParam {
         for k in m.keys() {
             if !matches!(
                 k.as_str(),
-                "clip" | "placement" | "fit" | "rate" | "loop" | "in" | "out" | "restart" | "zoom" | "pan" | "flip_h" | "flip_v"
+                "clip" | "placement" | "fit" | "rotate" | "rotate_auto" | "rate" | "loop" | "in" | "out" | "restart" | "zoom" | "pan"
+                    | "flip_h" | "flip_v"
             ) {
                 bail!(
-                    "image param has no key {k:?}; expected clip / feed / placement / fit / rate / loop / in / out / \
-                     restart / zoom / pan / flip_h / flip_v"
+                    "image param has no key {k:?}; expected clip / feed / placement / fit / rotate / rotate_auto / rate / \
+                     loop / in / out / restart / zoom / pan / flip_h / flip_v"
                 );
             }
         }
@@ -350,7 +373,18 @@ impl ImageParam {
             Some(Value::String(s)) if s == "fill" => ImageFit::Fill,
             Some(Value::String(s)) if s == "stretch" => ImageFit::Stretch,
             Some(Value::String(s)) if s == "original" => ImageFit::Original,
-            Some(other) => bail!("image fit must be \"contain\", \"fill\", \"stretch\" or \"original\", got {other}"),
+            Some(Value::String(s)) if s == "mirror" => ImageFit::Mirror,
+            Some(other) => {
+                bail!("image fit must be \"contain\", \"fill\", \"mirror\", \"stretch\" or \"original\", got {other}")
+            }
+        };
+        let rotate = match m.get("rotate").filter(|r| !r.is_null()).map(Value::as_f64) {
+            None => ImageRotate::None,
+            Some(Some(d)) if d == 0.0 => ImageRotate::None,
+            Some(Some(d)) if d == 90.0 || d == -270.0 => ImageRotate::Cw,
+            Some(Some(d)) if d == -90.0 || d == 270.0 => ImageRotate::Ccw,
+            Some(Some(d)) if d.abs() == 180.0 => ImageRotate::Half,
+            Some(_) => bail!("image rotate must be 0, 90, -90 or 180 (degrees clockwise), got {}", m["rotate"]),
         };
         let number = |key: &str, default: f64| -> Result<f64> {
             match m.get(key) {
@@ -393,7 +427,16 @@ impl ImageParam {
         Ok(Self {
             clip,
             feed: None,
-            place: ImagePlace { placement, fit, zoom, pan, flip_h: flag("flip_h")?, flip_v: flag("flip_v")? },
+            place: ImagePlace {
+                placement,
+                fit,
+                rotate,
+                rotate_auto: flag("rotate_auto")?,
+                zoom,
+                pan,
+                flip_h: flag("flip_h")?,
+                flip_v: flag("flip_v")?,
+            },
             rate,
             window: ClipWindow { start, end, bounce },
             restart: flag("restart")?,

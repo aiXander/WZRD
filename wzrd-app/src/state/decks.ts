@@ -60,7 +60,7 @@ import {
 import { UNASSIGNED, fileRow, knownRows, layerRow, normalizeRows, rowLayer, type Autopilot, type Hold, type RowInfo } from './deckRows';
 import { CANVAS_TARGET, PLAIN_CLIP, findLayerOrStage, groupTarget, layersAndStages, needsClip, parseScene, prettify, targetOfSelect, type Layer } from './scene';
 import { reshare } from './reshare';
-import { commitSceneMutation, settleCommits } from './sceneCommit';
+import { commitOnLeg, commitSceneMutation, settleCommits } from './sceneCommit';
 import { legOf, useStore } from './store';
 
 export { UNASSIGNED, layerRow, rowLayer };
@@ -82,6 +82,11 @@ export type Slot = {
   /** Row auto-play for this tile: `off` = auto-play skips it (a click still plays it);
    *  `loops` / `seconds` = its own play time over the row's (`Autopilot.hold`). */
   auto?: Hold & { off?: boolean };
+  /** The tile's own picture, a file in `<show>/.wzrd/thumbs/` (`tileThumbnail.ts`);
+   *  without one the tile shows its clip's library thumbnail or its shader's preview. */
+  thumb?: string;
+  /** The operator kept a clip made for another show's wall: no ⚠ for it (`wallBound.ts`). */
+  wallOk?: boolean;
 } | null;
 export type Deck = { name: string; rows: Record<string, Slot[]> };
 export type DecksDoc = { schema: 1; active: string; decks: Deck[]; layers?: Record<string, RowInfo> };
@@ -96,8 +101,8 @@ type DecksState = {
   error: string | null;
   /** Bumped when files were (re)indexed — slot thumbnails refetch. */
   indexed: number;
-  /** Thumbnail file → times it was re-taken (busts the webview's image cache). */
-  thumbRev: Record<string, number>;
+  /** The show's tile pictures, slot `thumb` → data URL (`tileThumbnail.ts`). */
+  tileThumbs: Record<string, string>;
   /** Where a Finder drag hovers: a row (and slot), or the grid off any row. */
   fileOver: { row: string | null; at: number | null } | null;
   /** Slot paths with a smoothing job running → its factor. */
@@ -118,7 +123,7 @@ export const useDecks = create<DecksState>(() => ({
   missing: new Set(),
   error: null,
   indexed: 0,
-  thumbRev: {},
+  tileThumbs: {},
   fileOver: null,
   smoothing: {},
   selected: [],
@@ -485,6 +490,69 @@ export function setSlotAuto(path: string, patch: { off?: boolean; hold?: Hold })
   });
 }
 
+/** A tile's own picture in the active deck (`tileThumbnail.ts`); `null` = back to the shared one. */
+export function setSlotThumb(path: string, thumb: string | null) {
+  return editDecks((d) => {
+    const deck = activeDeck(d);
+    const hit = deck && findSlot(deck, path);
+    if (!hit) return;
+    if (thumb) hit.slot.thumb = thumb;
+    else delete hit.slot.thumb;
+  });
+}
+
+/** One dial of a generator tile, on its slot (`wallBound.ts::setTileMap` also writes
+ *  the draft while the tile plays). */
+export function setSlotParam(path: string, name: string, value: unknown) {
+  return editDecks((d) => {
+    for (const s of allSlots(d)) if (s.path === path) s.params = { ...(s.params ?? {}), [name]: value };
+  });
+}
+
+/** Keep a clip made for another show's wall as it is (drops its ⚠). */
+export function keepForeignClip(path: string) {
+  return editDecks((d) => {
+    for (const s of allSlots(d)) if (s.path === path) s.wallOk = true;
+  });
+}
+
+export type DeckCounts = Record<string, { decks: number; clips: number; generators: number }>;
+/** What each show's decks hold (show setup's "Decks from" picker). */
+export const deckCounts = () => hubCall<{ shows: DeckCounts }>('GET', '/api/project/decks').then((r) => r.shows);
+
+type DeckImport = { from: string; decks: number; clips: number; generators: number; layers: number; retargeted: string[]; maps: number; scene_layers: Layer[] };
+
+/** Bring show `from`'s decks, tiles and layers into `project`, fitted to its wall by the
+ *  hub (`deck_import.py`). The hub writes a closed show's files; for the open show it
+ *  leaves the scene alone and the layers go through sceneCommit here, on both legs, dark.
+ *  Resolves to the line that says what came in. */
+export async function importDecksFrom(project: string, from: string): Promise<string> {
+  const open = showName() === project;
+  if (open) await settleCommits();
+  const r = await hubCall<DeckImport>('POST', '/api/project/decks', { project, from, scene: !open });
+  let layers = r.layers;
+  if (open) {
+    const add = (s: any) => {
+      const taken = new Set(layersAndStages(s.layers ?? []).map((b) => b.id));
+      const fresh = r.scene_layers.filter((b) => ![b, ...(b.stages ?? [])].some((x) => taken.has(x.id)));
+      layers = Math.max(layers, fresh.length);
+      s.layers = [...(s.layers ?? []), ...structuredClone(fresh)];
+      return s;
+    };
+    commitOnLeg(add, 'design');
+    commitOnLeg(add, 'live');
+    await loadDecks();
+  }
+  const n = (k: number, word: string) => `${k} ${word}${k === 1 ? '' : 's'}`;
+  return [
+    `From ${r.from}: ${n(r.decks, 'new deck')}, ${n(r.clips, 'clip')}, ${n(r.generators, 'generator')}, ${n(layers, 'layer')}`,
+    r.retargeted.length ? `${r.retargeted.join(', ')} now light${r.retargeted.length === 1 ? 's' : ''} the whole surface (the region isn’t in this pack)` : null,
+    r.maps ? `${n(r.maps, 'growth dial')} moved to this wall’s growth` : null,
+  ]
+    .filter(Boolean)
+    .join('. ');
+}
+
 /** Load each show's decks when it opens (App). */
 export function useDecksLoader() {
   useEffect(() => {
@@ -636,8 +704,9 @@ export function duplicateGenerator(path: string) {
     const deck = activeDeck(d);
     const hit = deck && findSlot(deck, path);
     if (!deck || !hit) return;
-    const { generator, params } = hit.slot;
-    putSlot(deck.rows, hit.row, { path: newGeneratorPath(), id: null, fp: null, generator, params: structuredClone(params ?? {}) });
+    const { generator, params, thumb } = hit.slot;
+    // Its picture comes along; a retake on either tile parts them (a new file each time).
+    putSlot(deck.rows, hit.row, { path: newGeneratorPath(), id: null, fp: null, generator, params: structuredClone(params ?? {}), ...(thumb ? { thumb } : {}) });
   });
 }
 
@@ -717,9 +786,9 @@ function putSlot(rows: Record<string, Slot[]>, row: string, slot: Slot, at?: num
   else slots.push(slot);
 }
 
-/** How footage that wasn't rendered for its row plays: filling the target's
- *  rectangle, from its in point when triggered. */
-export const DROP_DEFAULTS: ClipSettings = { fit: 'fill', placement: 'bounds', rate: 1, restart: true };
+/** How footage that wasn't rendered for its row plays: in the target's rectangle,
+ *  filled the show's way (its clip fill), from its in point when triggered. */
+export const DROP_DEFAULTS: ClipSettings = { fit: 'auto', placement: 'bounds', rate: 1, restart: true };
 
 /** One entry of the hub's `/api/clips/import` reply. */
 type ImportEntry = {

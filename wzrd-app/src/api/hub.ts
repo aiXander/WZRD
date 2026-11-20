@@ -297,6 +297,9 @@ export const indexFolder = (path: string, deep: boolean) =>
     path,
     deep,
   });
+/** Index these files now, each with a thumbnail; resolves how many have one. */
+export const indexPaths = (paths: string[]) =>
+  hubCall<{ thumbs: number }>('POST', '/api/library/index', { paths }).then((r) => r.thumbs);
 export type LabelPatch = {
   score?: number | null;
   tags?: string[];

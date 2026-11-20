@@ -265,11 +265,11 @@ def _as_app(show: Optional[str] = None) -> Iterator[None]:
         jobs.current_by.reset(by)
 
 
-async def _start_job(name: str, args: dict) -> dict:
-    """Start tool *name* (agent or app-only) as the app with `wait=false`: its parsed
-    reply, which carries the `job`."""
+async def _start_job(name: str, args: dict, show: Optional[str] = None) -> dict:
+    """Start tool *name* (agent or app-only) as the app with `wait=false`, on *show*
+    when the wizard works on one that isn't open: its parsed reply, which carries the `job`."""
     t = await mcp.local_provider.get_tool(name)
-    with _as_app():
+    with _as_app(show):
         res = await t.run({**args, "wait": False})
     return json.loads(res.content[0].text)
 
@@ -322,6 +322,8 @@ async def _item(request, body):
 
 @api("/api/library/index", ("POST",))
 async def _index(request, body):
+    if "paths" in body:  # the deck grid: tiles with no picture
+        return {"thumbs": await _thread(library.index_paths, body["paths"])}
     out = await _thread(library.index_tree, body.get("path") or body["dir"], bool(body.get("deep", True)))
     return {**out, "pending": library.pending_count()}
 
@@ -489,6 +491,16 @@ async def _render(request, body):
     return {"jobs": started}
 
 
+@api("/api/render/rebase", ("POST",))
+async def _render_rebase(request, body):
+    """A render's recorded args for a re-run in the open show (or `project`): another
+    show's surface, maps, pack files and growth masks swapped for this show's own
+    (`assets.rebase_args`: `{args, swapped, missing}`). Nothing starts."""
+    from . import assets
+
+    return await _thread(assets.rebase_args, dict(body.get("args") or {}), _show(body.get("project")))
+
+
 @api("/api/clips/import", ("POST",))
 async def _clips_import(request, body):
     """Video files dropped on a clip deck → playable clips: see what each needs
@@ -555,7 +567,12 @@ async def _surface_alignment(request, body):
     if running:
         return {"clip": out, "job": running}
     args = {"image": body["image"], "out": out, **({"maps": list(body["maps"])} if body.get("maps") else {})}
-    return {"clip": out, "job": (await _start_job("alignment_clip", args)).get("job")}
+    # The clip belongs to the show whose folder it lands in, not the one open in the app.
+    try:
+        show = Path(out).relative_to(project.projects_root().resolve()).parts[0]
+    except ValueError:
+        show = None
+    return {"clip": out, "job": (await _start_job("alignment_clip", args, show)).get("job")}
 
 
 @api("/api/surface/depth", ("POST",))
@@ -676,6 +693,18 @@ async def _project_assets(request, body):
     else:
         out = await _thread(assets.pin, name, body["path"], note=body.get("note"), by="app", name=show)
     return {"assets": out}
+
+
+@api("/api/project/decks", ("GET", "POST"))
+async def _project_decks(request, body):
+    """GET: what each show's decks hold (`{shows: {name: {decks, clips, generators}}}`), for
+    show setup's "Decks from" picker. POST {project, from, scene?}: bring show `from`'s decks,
+    tiles and layers into `project`, fitted to its wall (`deck_import.import_decks`)."""
+    from . import deck_import
+
+    if request.method == "GET":
+        return {"shows": await _thread(deck_import.counts)}
+    return await _thread(deck_import.import_decks, body["from"], _show(body.get("project")), body.get("scene", True))
 
 
 @api("/api/project/region_inputs")

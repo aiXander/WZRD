@@ -211,6 +211,7 @@ function MoreLikeThis({ rec }: { rec: RenderRecord }) {
     setBusy(true);
     try {
       const jobs = await moreLikeThis(rec, n);
+      if (!jobs) return;
       useStore.getState().toast(`${jobs.length} more like this started`, 'ok');
     } catch (e) {
       useStore.getState().toast(`More like this refused: ${e}`, 'bad');

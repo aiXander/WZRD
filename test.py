@@ -2624,6 +2624,10 @@ def _show_setup():
             info = await call("set_project", {"name": show, "canvas": "16:9"})
             assert set(project.LAYOUT) <= set(info["layout"]) and info["assets"] == {}
             assert info["canvas"] == [1376, 768], info["canvas"]
+            # the show's clip fill: mirror until the wizard picks another; the canvas stays locked beside it
+            assert info["clip_fill"] == "mirror", info
+            info = await call("set_project", {"name": show, "clip_fill": "rotate_cw"})
+            assert (info["clip_fill"], info["canvas"]) == ("rotate_cw", [1376, 768]), info
             # effects aren't in a show: the app runs every show on one library
             assert not (project.project_dir(show) / "effects").exists()
             photos = (await call("import_photos", {"paths": [os.path.abspath(TEST_NIGHT_IMAGE),
@@ -3508,6 +3512,39 @@ def test_groups():
             assert (cond / "regions_color.png").is_file() and not (cond / "depth_normals.png").exists(), built
             from wzrd_mcp import assets
             assert assets.expand_args({"x": "map:regions_color"})["x"] == str(cond / "regions_color.png")
+            # A render recorded in another show, re-run here: that show's maps become this show's,
+            # one this show lacks is reported, and material that isn't wall-bound is left alone.
+            other = project.projects_root() / "elsewhere"
+            theirs = {"control_input": str(other / "conditioning" / "regions_color.png"),
+                      "images": [str(other / "styles" / "a.jpg"), str(other / "conditioning" / "depth_normals.png")]}
+            rb = assets.rebase_args(theirs, show)
+            assert rb["args"]["control_input"] == str(cond / "regions_color.png"), rb
+            assert rb["args"]["images"] == theirs["images"], rb
+            assert [(m["arg"], m["id"], m["from_show"]) for m in rb["missing"]] == [("images", "depth_normals", "elsewhere")], rb
+            assert [s["id"] for s in rb["swapped"]] == ["regions_color"], rb
+
+            # Another show's decks into this one (show setup's "Decks from"): tiles and layers
+            # arrive, a layer aimed at a region this pack lacks lights the whole surface, what
+            # played is stopped, the clips are marked as brought on purpose, twice adds nothing.
+            from wzrd_mcp import deck_import
+            other.mkdir(parents=True, exist_ok=True)
+            clip = str(other / "video" / "loop.mov")
+            (other / "decks.json").write_text(json.dumps({
+                "schema": 1, "active": "Main", "layers": {"far": {"select": {"region": "not_here"}}},
+                "decks": [{"name": "Main", "rows": {"layer:far": [{"path": clip, "id": None, "fp": None}, None,
+                                                                    {"path": "generator:1", "generator": "x", "params": {}, "id": None, "fp": None}]}}]}))
+            (other / "scene.json").write_text(json.dumps({"version": 1, "pack": "packs/p", "layers": [
+                {"id": "far", "select": {"region": "not_here"}, "effect": "videoClip", "params": {"gain": 1, "image": {"clip": clip}}}]}))
+            assert deck_import.counts()["elsewhere"] == {"decks": 1, "clips": 1, "generators": 1}
+            got = deck_import.import_decks("elsewhere", show)
+            assert (got["clips"], got["generators"], got["layers"], got["retargeted"]) == (1, 1, 1, ["far"]), got
+            mine = json.loads((project.project_dir(show) / "decks.json").read_text())
+            row = next(d for d in mine["decks"] if d["name"] == "Main")["rows"]["layer:far"]
+            assert row[0]["wallOk"] is True and mine["layers"]["far"]["select"] == {"all": True, "merge": True}, mine
+            far = next(b for b in json.loads((project.project_dir(show) / "scene.json").read_text())["layers"] if b["id"] == "far")
+            assert far["select"] == {"all": True, "merge": True} and far["params"] == {"gain": 1}, far
+            again = deck_import.import_decks("elsewhere", show)
+            assert (again["clips"], again["generators"], again["layers"]) == (0, 0, 0), again
 
             # A group as render target: union mask + surface black outside it, cut to the padded box.
             r = json.loads((await c.call_tool("show_info", {"region": "group:row"})).content[0].text)
