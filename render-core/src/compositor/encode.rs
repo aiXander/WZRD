@@ -79,7 +79,7 @@ impl PassPlan {
             .iter()
             .enumerate()
             .take_while(|(_, p)| p.stage.is_some())
-            .filter(|(_, p)| p.active)
+            .filter(|(_, p)| p.stage_out.is_some())
             .collect();
         if !running.is_empty() {
             // One timed span over every stage pass (and their ticks and updates): begin
@@ -222,7 +222,9 @@ impl PassPlan {
         timer: &mut Option<crate::gpu_timing::GpuTimer>,
         pass: crate::perf::GpuPass,
     ) {
-        let Some(input) = self.post_input.filter(|_| self.post_runs(gpu)) else {
+        let running = self.post_running(gpu);
+        // The layers composite into the picture the first running master effect reads.
+        let Some(input) = running.first().and_then(|(_, p)| p.image).map(|(i, _, _)| i) else {
             let writes = timer.as_mut().and_then(|t| t.writes(pass));
             self.encode_composite(gpu, encoder, target_view, writes);
             return;
@@ -232,32 +234,34 @@ impl PassPlan {
             let writes = timer.as_mut().and_then(|t| t.writes(pass));
             self.encode_composite(gpu, encoder, input.view(), writes);
         }
-        self.encode_post(gpu, encoder, target_view, timer);
+        self.encode_post(gpu, encoder, target_view, timer, &running);
     }
 
-    /// The master effects have work to do: one isn't bypassed, and every one can
-    /// draw (a pipeline that went is a cut to the bare composite until the rebuild).
-    fn post_runs(&self, gpu: &GpuContext) -> bool {
-        let mut post = self.layer_passes.iter().filter(|p| p.post.is_some()).peekable();
-        post.peek().is_some()
-            && self.layer_passes.iter().any(|p| p.post.is_some() && !p.bypass)
-            && post.all(|p| gpu.pipeline_cache.contains_key(&p.pipeline_key))
+    /// The master effects that run this frame, first to last: one at strength 0 has
+    /// no pass (the picture goes past it). Empty when none runs or one can't draw (a
+    /// pipeline that went is a cut to the bare composite until the rebuild).
+    fn post_running(&self, gpu: &GpuContext) -> Vec<(usize, &LayerPass)> {
+        let post = || self.layer_passes.iter().enumerate().filter(|(_, p)| p.post.is_some());
+        if !post().all(|(_, p)| gpu.pipeline_cache.contains_key(&p.pipeline_key)) {
+            return Vec::new();
+        }
+        post().filter(|(_, p)| !p.bypass).collect()
     }
 
-    /// The master effects, first to last, after the composite: each renders the
-    /// whole canvas into the picture the next reads, the last into `target_view`. A
-    /// tick or update runs just before its own pass (it may read the one upstream).
-    /// One timed span: GPU pass `post`.
+    /// The master effects in `running`, after the composite, which the caller rendered
+    /// into the first one's `image`. Each renders the whole canvas into the picture
+    /// the next running one reads, the last into `target_view`. A tick or update runs
+    /// just before its own pass (it may read the one upstream). One timed span: GPU
+    /// pass `post`.
     fn encode_post(
         &self,
         gpu: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
         target_view: &wgpu::TextureView,
         timer: &mut Option<crate::gpu_timing::GpuTimer>,
+        running: &[(usize, &LayerPass)],
     ) {
         let ticks_here = |i: usize| self.slot_sets.iter().position(|s| s.run && s.tick_pass == Some(i));
-        let running: Vec<(usize, &LayerPass)> =
-            self.layer_passes.iter().enumerate().filter(|(_, p)| p.post.is_some()).collect();
         let updates: usize = running
             .iter()
             .filter_map(|(_, p)| p.memory.filter(|&m| self.memories[m].run))
@@ -268,7 +272,7 @@ impl PassPlan {
         let writes = timer.as_mut().and_then(|t| t.writes(crate::perf::GpuPass::Post));
         let span = |k: usize| span_writes(writes.as_ref(), k, count);
         let mut k = 0;
-        for (i, lp) in running {
+        for (n, &(i, lp)) in running.iter().enumerate() {
             if let Some(s) = ticks_here(i) {
                 self.encode_tick(gpu, encoder, s, span(k));
                 k += 1;
@@ -276,7 +280,7 @@ impl PassPlan {
             if let Some(m) = lp.memory.filter(|&m| self.memories[m].run) {
                 k += self.encode_update(gpu, encoder, m, writes.as_ref(), k, count);
             }
-            let out = lp.post.and_then(|p| p.out).map(|o| self.images[o].source());
+            let out = running.get(n + 1).and_then(|(_, next)| next.image).map(|(o, _, _)| self.images[o].source());
             let (view, clear) = match &out {
                 Some(o) => (o.view(), wgpu::Color::TRANSPARENT),
                 None => (target_view, self.clear_color),
@@ -336,7 +340,7 @@ impl PassPlan {
         }
     }
 
-    /// One chain stage's pass into its output image.
+    /// One chain stage's pass into the picture it renders this frame (`stage_out`).
     fn draw_stage(
         &self,
         gpu: &GpuContext,
@@ -344,7 +348,7 @@ impl PassPlan {
         lp: &LayerPass,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        let Some(output) = lp.stage.map(|o| self.images[o].source()) else { return };
+        let Some(output) = lp.stage_out.map(|o| self.images[o].source()) else { return };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         let mut pass = color_pass(encoder, "chain stage pass", output.view(), clear, timestamp_writes);
         // No pipeline (its effect went): transparent until the next rebuild.
@@ -364,7 +368,7 @@ impl PassPlan {
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("layer thumbnail stages") });
-        for lp in self.layer_passes.iter().filter(|p| p.stage.is_some() && p.active && ids.contains(&p.layer_id)) {
+        for lp in self.layer_passes.iter().filter(|p| p.stage_out.is_some() && ids.contains(&p.layer_id)) {
             self.draw_stage(gpu, &mut encoder, lp, None);
         }
         gpu.queue.submit(std::iter::once(encoder.finish()));

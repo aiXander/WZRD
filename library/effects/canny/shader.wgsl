@@ -1,4 +1,5 @@
-// canny — edge detection of the clip: outlines on black, five algorithms.
+// canny (shown as "Edge") — the clip's edges as fine light: added onto the picture up
+// to half strength, alone on black at full strength.
 // Library clip effect. Audio: drive `threshold` (or `glow`).
 //
 // Two passes, the memory being the first:
@@ -6,29 +7,32 @@
 //             the gradient (derivative-of-Gaussian weights, so smoothing and Sobel
 //             are one kernel; Luma, or Colour = Di Zenzo, the RGB structure tensor's
 //             strongest direction) and, in w, the method's scalar: a difference of
-//             Gaussians (Laplacian, DoG) or the window's max − min (Morph).
+//             Gaussians (Contour, Ink) or the blurred luma (Bold).
 //             Stored as (gx, gy, |g|, w), averaged over time by `decay` (0 = this
-//             frame only): the de-boil for generated footage, trails when high.
+//             frame only, the default: any more smears edges that move).
 //   effect()  draws the method:
-//     Canny      non-maximum suppression with a sub-pixel ridge (a parabola through
-//                the magnitude at ±s px across the edge), anti-aliased at `width`,
-//                + hysteresis: a weak edge (over `low` × `threshold`) stays only when
-//                a walk along the edge, up to `link` px each way, reaches a strong one.
-//                `thin` 0 skips the thinning: the whole gradient band lights.
-//     Sobel      the gradient magnitude as soft bands, `low` → `threshold` a ramp.
-//     Laplacian  Marr–Hildreth: zero crossings of the DoG, gated by the gradient
-//                with the same hysteresis: closed, loopy contours.
-//     DoG        line art: where the picture is darker (or brighter) than around it.
-//     Morph      dilate − erode of the blurred luma over a `width` ring: fat outlines.
-// Strength: the engine's strength slider (`@bypass`, layer.bypass = 1 − strength)
-// mixes the input back in linearly, which for thin lines on black reads as the
-// picture dimming, then a jump to lines near 100 %. So this effect shapes its own
-// ramp (`strength_ramp`): edges build in from the strongest (threshold eased from 3×
-// down) while the picture fades as (1 − strength)².
+//     Fine     the default. Non-maximum suppression with a sub-pixel ridge (`ridge`),
+//              anti-aliased at `width`, lit by `soft_level`: an edge's light follows
+//              its contrast, so texture draws faintly and outlines brightly and
+//              nothing pops at a threshold. `thin` < 1 lets the gradient band show
+//              round the ridge (softer, fuller).
+//     Soft     Sobel: the gradient magnitude as soft bands, `low` → `threshold` a ramp.
+//     Contour  Marr–Hildreth: zero crossings of the DoG, gated by the gradient with
+//              hysteresis: closed, loopy contours.
+//     Ink      DoG line art: where the picture is darker (or brighter) than around it.
+//     Bold     dilate − erode of the blurred luma over a `width` ring: fat outlines.
+//     Canny    Fine's ridge, but each line kept or dropped whole: a weak edge (over
+//              `low` × `threshold`) stays only when a walk along it, up to `link` px
+//              each way, reaches a strong one. Hard machine-vision lines.
+// Strength (the engine's slider, `layer.bypass` = 1 − strength) runs in two halves
+// (`strength_ramp`): 0 → 50 % adds the edges onto the untouched picture (clip +
+// 2s·edges), 50 → 100 % fades the picture out from under them, so 100 % is the edges
+// alone on black, whatever the method. f_param 15 (`fill`, once the picture's level)
+// is retired: saved layers carry it, nothing reads it.
 // Colour: Clip (the bright side's own colour), Tint, Direction (hue from the
-// edge's orientation, Oklch), Strength (weak edges `weak`, strong `tint`).
-// Surface (f_param 17–19, the map trio): Mask, Reveal, Trace (the map's own lines
-// light wherever the clip is lit, in the edge colour).
+// edge's orientation, Oklch), Strength (weak edges `weak`, strong `tint`), White.
+// Surface (f_param 17–19, the map trio) shapes the edges, never the picture under
+// them: Mask, Reveal, Trace (the map's own lines light wherever the clip is lit).
 
 // The one place this effect reads its clip.
 fn fx_in(uv: vec2<f32>) -> vec4<f32> {
@@ -53,16 +57,18 @@ const GRAD_NORM: f32 = 2.2962;
 // A step of height d gives a DoG peak of ≈ d / 5: scaled so thresholds mean alike.
 const DOG_SCALE: f32 = 5.0;
 
-const METHOD_CANNY: u32 = 0u;
+const METHOD_FINE: u32 = 0u;
 const METHOD_SOBEL: u32 = 1u;
 const METHOD_LAPLACIAN: u32 = 2u;
 const METHOD_DOG: u32 = 3u;
 const METHOD_MORPH: u32 = 4u;
+const METHOD_CANNY: u32 = 5u;
 
 const C_CLIP: u32 = 0u;
 const C_TINT: u32 = 1u;
 const C_DIRECTION: u32 = 2u;
 const C_STRENGTH: u32 = 3u;
+const C_WHITE: u32 = 4u;
 
 // ── The surface-map trio: f_param 17 map (catalog index), 18 mode, 19 amount ──
 const M_MASK: u32 = 0u;
@@ -209,6 +215,32 @@ struct Edge {
     shape: f32,   // the line's own profile (for `core`)
 };
 
+// Non-maximum suppression with a sub-pixel ridge: a parabola through the magnitude at
+// ±s px across the edge. Returns (anti-aliased coverage of a `width` px line on the
+// ridge, the magnitude at the ridge).
+fn ridge(uv: vec2<f32>, n: vec2<f32>, m0: f32, width: f32) -> vec2<f32> {
+    let px = feedback_texel();
+    let hw = max(width * 0.5, 0.5);
+    let s = clamp(width * 0.5 + 0.5, 1.0, 2.5);
+    let mm = sample_feedback(uv - n * s * px).z;
+    let mp = sample_feedback(uv + n * s * px).z;
+    let denom = mm - 2.0 * m0 + mp;
+    if (denom < -1e-5) {
+        let delta = s * (mm - mp) / (2.0 * denom);
+        if (abs(delta) <= s) {
+            return vec2<f32>((1.0 - smoothstep(hw - 0.5, hw + 0.5, abs(delta))) * min(width, 1.0),
+                             m0 - (mp - mm) * (mp - mm) / (8.0 * denom));
+        }
+    }
+    return vec2<f32>(0.0, m0);
+}
+
+// Fine's tone curve: nothing under `lo`, then a rise that rolls off toward 1, so an
+// edge's light follows its contrast and nothing pops on or off at a threshold.
+fn soft_level(e: f32, lo: f32, hi: f32) -> f32 {
+    return 1.0 - exp(-max(e - lo, 0.0) / hi);
+}
+
 // The method's line at this pixel, against thresholds lo..hi.
 fn edge_at(uv: vec2<f32>, f0: vec4<f32>, n: vec2<f32>, lo: f32, hi: f32) -> Edge {
     let px = feedback_texel();
@@ -259,41 +291,40 @@ fn edge_at(uv: vec2<f32>, f0: vec4<f32>, n: vec2<f32>, lo: f32, hi: f32) -> Edge
             let v = smoothstep(hi * 0.85, hi, r) * mix(0.5, 1.0, smoothstep(hi, hi * 2.5, r));
             out = Edge(v, r, 1.0);
         }
-        default: {   // Canny
+        case 5u: {   // Canny: the thinned ridge, kept or dropped whole by hysteresis
             let thin = clamp(f_param(8u), 0.0, 1.0);
-            let s = clamp(width * 0.5 + 0.5, 1.0, 2.5);
-            let mm = sample_feedback(uv - n * s * px).z;
-            let mp = sample_feedback(uv + n * s * px).z;
-            let denom = mm - 2.0 * m0 + mp;
-            var cov = 0.0;
-            var peak = m0;
-            if (denom < -1e-5) {
-                let delta = s * (mm - mp) / (2.0 * denom);
-                if (abs(delta) <= s) {
-                    cov = (1.0 - smoothstep(hw - 0.5, hw + 0.5, abs(delta))) * min(width, 1.0);
-                    peak = m0 - (mp - mm) * (mp - mm) / (8.0 * denom);
-                }
-            }
-            let shape = mix(1.0, cov, thin);
-            let e = mix(m0, peak, thin);
+            let r = ridge(uv, n, m0, width);
+            let shape = mix(1.0, r.x, thin);
+            let e = mix(m0, r.y, thin);
             var keep = 0.0;
             if (shape > 0.0) { keep = hysteresis(uv, n, e, lo, hi); }
             out = Edge(keep * shape, e, shape);
+        }
+        default: {   // Fine: the same ridge, lit in proportion to the edge's contrast
+            let thin = clamp(f_param(8u), 0.0, 1.0);
+            let r = ridge(uv, n, m0, width);
+            let shape = mix(1.0, r.x, thin);
+            let e = mix(m0, r.y, thin);
+            out = Edge(soft_level(e, lo, hi) * shape, e, shape);
         }
     }
     return out;
 }
 
-// What the slider shows at strength s, as what effect() must return so that the
-// engine's mix(e, input, 1 − s) lands on it: lines + input·(1 − s)².
-fn strength_ramp(lines: vec4<f32>, input: vec4<f32>) -> vec4<f32> {
+// What the slider shows at strength s = 1 − dry: picture·P + lines·L, with L = min(2s, 1)
+// and P = 1 until half strength, then easing to 0 at full. The engine mixes the input
+// back in linearly (out = e·(1 − dry) + picture·dry), so effect() returns the e that
+// lands on it. dry < 1 here: at 1 the engine skips effect().
+fn strength_ramp(lines: vec4<f32>, picture: vec4<f32>) -> vec4<f32> {
     let dry = clamp(layer.bypass, 0.0, 1.0);
     if (dry <= 0.0) {
         return lines;
     }
-    // mix(e, in, dry) = e·(1 − dry) + in·dry = lines + in·dry²
-    //   ⇒ e = lines / (1 − dry) − in·dry. dry < 1 here (at 1 the engine skips effect()).
-    return lines / max(1.0 - dry, 1e-4) - input * dry;
+    let s = 1.0 - dry;
+    let keep = 1.0 - smoothstep(0.5, 1.0, s);
+    let lit = lines * min(2.0 * s, 1.0);
+    let want = vec4<f32>(picture.rgb * keep + lit.rgb, max(picture.a * keep, lit.a));
+    return (want - picture * dry) / max(s, 1e-4);
 }
 
 // ── Pass 2: draw ──
@@ -301,11 +332,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     if (mask <= 0.0) {
         return vec4<f32>(0.0);
     }
-    // The strength slider: edges build in from the strongest (threshold 3× → 1×
-    // over the first half) and brighten over the first third.
-    let strength = 1.0 - clamp(layer.bypass, 0.0, 1.0);
-    let ease = smoothstep(0.0, 0.5, strength);
-    let hi = max(f_param(1u), 1e-3) * mix(3.0, 1.0, ease);
+    let hi = max(f_param(1u), 1e-3);
     let lo = hi * clamp(f_param(2u), 0.05, 1.0);
     let blur = clamp(f_param(4u), 0.5, 8.0);
     let cmode = u32(f_param(10u) + 0.5);
@@ -313,45 +340,40 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let weight = clamp(f_param(12u), 0.0, 1.0);
     let core = clamp(f_param(13u), 0.0, 1.0);
     let glow = clamp(f_param(14u), 0.0, 1.0);
-    let fill = clamp(f_param(15u), 0.0, 1.0);
     let gain = f_param(16u);
     let sm_mode = u32(f_param(18u) + 0.5);
     let sm_amt = clamp(f_param(19u), 0.0, 1.0);
     let tracing = sm_amt > 0.0 && sm_mode == M_TRACE;
-    let dry = layer.bypass > 0.0;
-
-    // The input as the engine mixes it back in (only read while it does).
-    var input = vec4<f32>(0.0);
-    if (dry) {
-        input = fx_in(uv) * mask;
-    }
     // Off the clip there is nothing to outline (Morph's clamped ring would smear it).
     if (any(uv < box_lo()) || any(uv > box_hi())) {
-        return strength_ramp(vec4<f32>(0.0), input);
+        return vec4<f32>(0.0);
     }
+    // The picture under the edges: read only below full strength (or for Trace).
+    var c = vec4<f32>(0.0);
+    if (layer.bypass > 0.0 || tracing) {
+        c = fx_in(uv);
+    }
+    let picture = c * mask;
     let f0 = sample_feedback(uv);
     let m0 = f0.z;
     let mth = method();
     // Nothing to draw: no edge, no halo (it starts at half of `low`), no clip.
     let scalar = mth == METHOD_DOG || mth == METHOD_MORPH;
-    if (!scalar && m0 < lo * 0.5 && fill <= 0.0 && !tracing) {
-        return strength_ramp(vec4<f32>(0.0), input);
+    if (!scalar && m0 < lo * 0.5 && !tracing) {
+        return strength_ramp(vec4<f32>(0.0), picture);
     }
     let px = feedback_texel();
     let n = f0.xy / max(m0, 1e-6);
 
     let ed = edge_at(uv, f0, n, lo, hi);
     let e = ed.e;
-    let lvl = mix(1.0, min(e / (hi * 2.5), 1.0), weight);
-    let line = ed.line * lvl * smoothstep(0.0, 0.33, strength);
+    // Fine carries its own level; the others dim weak edges by `weight`.
+    let lvl = select(mix(1.0, min(e / (hi * 2.5), 1.0), weight), 1.0, mth == METHOD_FINE);
+    let line = ed.line * lvl;
     let halo = glow * 0.5 * smoothstep(lo * 0.5, hi * 2.0, select(m0, e, scalar)) * (1.0 - line);
 
     // The edge colour.
     var ink = vec3<f32>(1.0);
-    var c = vec4<f32>(0.0);
-    if (fill > 0.0 || tracing) {
-        c = fx_in(uv);
-    }
     if (cmode == C_CLIP) {
         // The bright side's colour: the gradient points toward it.
         ink = hue_of(tap(uv + n * (blur + 1.0) * px).rgb);
@@ -362,14 +384,13 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
         // Orientation, not polarity: a line keeps its colour along its length.
         let ang = 2.0 * atan2(n.y, n.x) + hue_off * 6.2831853;
         ink = hue_of(oklch(0.78, 0.17, ang));
-    } else {
+    } else if (cmode == C_STRENGTH) {
         let a = c_param(0u).rgb;
         let b = c_param(1u).rgb;
         ink = mix(b * b, a * a, smoothstep(lo, hi * 2.0, e));
     }
     var rgb = mix(ink, vec3<f32>(1.0), core * ed.shape * ed.shape) * line + ink * halo;
-    rgb += c.rgb * fill;
-    var a = max(max(line, halo), c.a * fill);
+    var a = max(line, halo);
 
     // The map: one read, none at amount 0.
     var sm_k = 1.0;
@@ -387,6 +408,7 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
             sm_k = mix(1.0, f, sm_amt);
         }
     }
+    // `gain` and the map shape the edges only, never the picture under them.
     let lines = vec4<f32>(max(rgb, vec3<f32>(0.0)), clamp(a, 0.0, 1.0)) * (mask * gain * sm_k);
-    return strength_ramp(lines, input);
+    return strength_ramp(lines, picture);
 }

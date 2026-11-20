@@ -9,13 +9,20 @@
 // - anything else (a `dxv_other`, …) → its thumbnail + "Make playable to preview".
 // Closing (unmount, or nothing selected) releases the engine's decode
 // thread: `preview.file null`, and the slot leaving file mode drops it too.
-// A video carries a scrub bar on the monitor's bottom edge (`ScrubBar`): a thin
-// progress line that grows under the cursor into play / pause, a draggable
-// timeline and the time. Dragging holds each frame under the cursor and plays on
-// from the release point (unless it was paused). It takes no row: it draws over
-// the picture. A `<video>` is driven directly; the native slot through the
+// Under the picture sits a fixed timeline row (`ScrubBar`): play / pause, a track
+// with a big knob on the playhead, and the time, always shown (no hover states, so
+// it's a sure hit mid-show). Pressing anywhere on the track jumps there; dragging
+// holds each frame under the cursor and plays on from the release point (unless it
+// was paused). The row stays (empty) for stills, so the panels below never jump
+// when the selection changes. A `<video>` is driven directly; the native slot through the
 // engine's `preview.seek`, with the position counted here from the open reply
-// (the engine's playhead is the same clock: seconds since open, looping).
+// (the engine's playhead is the same clock: seconds since open × rate, looping).
+// A tiny rate slider in the top right (`RateSlider`, 0.5–10×, log scale, remembered
+// per browser, double-click → 1×) sets how fast a natively played clip runs:
+// `preview.seek`'s `rate` (sent once after each open, since the engine opens every
+// file at 1×). It shows only in native mode: an mp4 / webm `<video>` always plays at
+// 1× (a `playbackRate` ≠ 1 left WebKit's player bugged), so make it playable
+// to preview it at speed.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { mediaUrl, type LibraryItem } from '../../api/hub';
@@ -44,8 +51,13 @@ export function Monitor() {
   // The native clip's clock: when its second 0 played (page time), or where it is held.
   const [clip, setClip] = useState<{ path: string; duration: number } | null>(null);
   const clock = useRef({ zero: 0, held: null as number | null });
-  const video = useRef<HTMLVideoElement | null>(null);
-  const [videoReady, setVideoReady] = useState<string | null>(null);
+  // The <video> whose metadata loaded, and for which path: the scrub bar drives that
+  // element only while it is still the monitor's (back to an earlier clip waits for
+  // the new element, never the one React is about to drop).
+  const [ready, setReady] = useState<{ path: string; el: HTMLVideoElement } | null>(null);
+  // The play speed; the ref lets the player read it without being rebuilt.
+  const [rate, setRateState] = useState(loadRate);
+  const rateRef = useRef(rate);
 
   useEffect(() => {
     if (mode !== 'native' || !path) return;
@@ -55,6 +67,7 @@ export function Monitor() {
       .then((info) => {
         if (!live) return;
         clock.current = { zero: performance.now(), held: null };
+        if (rateRef.current !== 1) previewSeek(0, true, rateRef.current).catch(() => {});
         setClip(info.kind === 'clip' && info.duration_s ? { path, duration: info.duration_s } : null);
       })
       .catch((e) => live && setErr(String(e)));
@@ -70,16 +83,16 @@ export function Monitor() {
       const { duration } = clip;
       return {
         duration,
-        position: () => clock.current.held ?? ((performance.now() - clock.current.zero) / 1000) % duration,
+        position: () => clock.current.held ?? (((performance.now() - clock.current.zero) / 1000) * rateRef.current) % duration,
         playing: () => clock.current.held == null,
         seek: (t, play) => {
-          clock.current = play ? { zero: performance.now() - t * 1000, held: null } : { zero: 0, held: t };
-          previewSeek(t, play).catch(() => {});
+          clock.current = play ? { zero: performance.now() - (t / rateRef.current) * 1000, held: null } : { zero: 0, held: t };
+          previewSeek(t, play, rateRef.current).catch(() => {});
         },
       };
     }
-    const v = video.current;
-    if (mode === 'video' && v && videoReady === path && Number.isFinite(v.duration) && v.duration > 0) {
+    const v = ready?.el;
+    if (mode === 'video' && v && ready.path === path && Number.isFinite(v.duration) && v.duration > 0) {
       return {
         duration: v.duration,
         position: () => v.currentTime,
@@ -92,56 +105,117 @@ export function Monitor() {
       };
     }
     return null;
-  }, [mode, path, clip, videoReady]);
+  }, [mode, path, clip, ready]);
+
+  const setRate = (r: number) => {
+    // Re-base the native clock at the current position, so the picture doesn't jump.
+    const t = player?.position();
+    const playing = player?.playing();
+    rateRef.current = r;
+    setRateState(r);
+    saveRate(r);
+    if (mode === 'native' && player && t != null) player.seek(t, !!playing);
+  };
 
   return (
-    <section
-      data-media-path={path ?? undefined}
-      className="relative shrink-0 border border-line rounded-lg overflow-hidden"
-      style={{ aspectRatio: '16 / 9' }}
-    >
-      {mode === 'native' && (
-        <NativeSlot id="studio" className="absolute inset-0">
-          {err && <div className="absolute bottom-1 left-1 right-1 text-[10px] text-bad bg-black/70 px-1">{err}</div>}
-        </NativeSlot>
-      )}
-      {mode !== 'native' && <div className="absolute inset-0 bg-black" />}
-      {mode === 'video' && item && (
-        <video
-          key={item.path}
-          ref={video}
-          src={mediaUrl(item.path)}
-          onLoadedMetadata={() => setVideoReady(item.path)}
-          autoPlay
-          loop
-          muted
-          playsInline
-          className="absolute inset-0 w-full h-full object-contain"
-        />
-      )}
-      {mode === 'image' && item && (
-        <img src={mediaUrl(item.path)} className="absolute inset-0 w-full h-full object-contain" />
-      )}
-      {mode === 'thumb' && item && (
-        <>
-          {item.thumb && <img src={mediaUrl(item.thumb)} className="absolute inset-0 w-full h-full object-contain opacity-60" />}
-          <div className="absolute inset-x-0 bottom-0 p-2 text-[11px] text-fg2 bg-black/60">
-            {item.playable
-              ? `${(item.codec ?? 'This file').toUpperCase()} plays natively in the app window.`
-              : `${(item.codec ?? 'This file').toUpperCase()} — Make playable to preview.`}
+    <section data-media-path={path ?? undefined} className="shrink-0 border border-line rounded-lg overflow-hidden">
+      <div className="relative" style={{ aspectRatio: '16 / 9' }}>
+        {mode === 'native' && (
+          <NativeSlot id="studio" className="absolute inset-0">
+            {err && <div className="absolute bottom-1 left-1 right-1 text-[10px] text-bad bg-black/70 px-1">{err}</div>}
+          </NativeSlot>
+        )}
+        {mode !== 'native' && <div className="absolute inset-0 bg-black" />}
+        {mode === 'video' && item && (
+          <video
+            key={item.path}
+            src={mediaUrl(item.path)}
+            onLoadedMetadata={(e) => setReady({ path: item.path, el: e.currentTarget })}
+            autoPlay
+            loop
+            muted
+            playsInline
+            className="absolute inset-0 w-full h-full object-contain"
+          />
+        )}
+        {mode === 'image' && item && (
+          <img src={mediaUrl(item.path)} className="absolute inset-0 w-full h-full object-contain" />
+        )}
+        {mode === 'thumb' && item && (
+          <>
+            {item.thumb && <img src={mediaUrl(item.thumb)} className="absolute inset-0 w-full h-full object-contain opacity-60" />}
+            <div className="absolute inset-x-0 bottom-0 p-2 text-[11px] text-fg2 bg-black/60">
+              {item.playable
+                ? `${(item.codec ?? 'This file').toUpperCase()} plays natively in the app window.`
+                : `${(item.codec ?? 'This file').toUpperCase()} — Make playable to preview.`}
+            </div>
+          </>
+        )}
+        {mode === 'empty' && (
+          <div className="absolute inset-0 flex items-center justify-center text-[11px] text-fg3">
+            Click an item to show it here
           </div>
-        </>
-      )}
-      {mode === 'empty' && (
-        <div className="absolute inset-0 flex items-center justify-center text-[11px] text-fg3">
-          Click an item to show it here
-        </div>
-      )}
-      <span className="absolute top-1 left-1 text-[9px] font-bold tracking-wider px-1 rounded bg-black/60 text-fg3">
-        MONITOR
-      </span>
-      {player && <ScrubBar key={path} player={player} />}
+        )}
+        <span className="absolute top-1 left-1 text-[9px] font-bold tracking-wider px-1 rounded bg-black/60 text-fg3">
+          MONITOR
+        </span>
+        {mode === 'native' && <RateSlider rate={rate} onChange={setRate} />}
+      </div>
+      {/* Its own key space: sharing the <video>'s key (the path) left every old
+          <video> behind in the DOM, all of them playing on top of each other. */}
+      {player ? <ScrubBar key={`scrub:${path}`} player={player} /> : <div className={ROW} />}
     </section>
+  );
+}
+
+const RATE_KEY = 'wzrd.monitorRate';
+const RATE_MIN = 0.5;
+const RATE_MAX = 10;
+const clampRate = (r: number) => Math.min(RATE_MAX, Math.max(RATE_MIN, r));
+
+function loadRate(): number {
+  try {
+    const r = Number(localStorage.getItem(RATE_KEY));
+    return Number.isFinite(r) && r > 0 ? clampRate(r) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function saveRate(r: number) {
+  try {
+    localStorage.setItem(RATE_KEY, String(r));
+  } catch {
+    /* private window: the rate just isn't remembered */
+  }
+}
+
+/** The monitor's play speed, top right over the picture: a log-scale range (1× sits
+ *  near a third of the way, not crammed left), snapped to 0.1×; double-click → 1×. */
+function RateSlider({ rate, onChange }: { rate: number; onChange: (r: number) => void }) {
+  const lo = Math.log(RATE_MIN);
+  const hi = Math.log(RATE_MAX);
+  return (
+    <label
+      className="absolute top-1 right-1 flex items-center gap-1 px-1 rounded bg-black/60 select-none"
+      title="Monitor play speed (double-click: 1×)"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        onChange(1);
+      }}
+    >
+      <input
+        type="range"
+        min={0}
+        max={1000}
+        value={Math.round(((Math.log(rate) - lo) / (hi - lo)) * 1000)}
+        onChange={(e) => onChange(clampRate(Math.round(Math.exp(lo + (Number(e.target.value) / 1000) * (hi - lo)) * 10) / 10))}
+        className="w-28 h-3 accent-[rgb(var(--deck))] cursor-pointer"
+      />
+      <span className={'num w-8 text-right text-[9px] ' + (rate === 1 ? 'text-fg3' : 'text-fg')}>{rate.toFixed(1)}×</span>
+    </label>
   );
 }
 
@@ -154,11 +228,14 @@ function clockText(sec: number): string {
   return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}`;
 }
 
-/** The monitor's timeline (file header). The fill and the time are written per frame
- *  straight to the DOM: no React render while a clip plays. */
+const ROW = 'h-6 flex items-center gap-2 px-2 bg-black border-t border-line select-none';
+
+/** The monitor's timeline row (file header). The fill, the knob and the time are
+ *  written per frame straight to the DOM: no React render while a clip plays. */
 function ScrubBar({ player }: { player: Player }) {
   const track = useRef<HTMLDivElement | null>(null);
   const fill = useRef<HTMLDivElement | null>(null);
+  const knob = useRef<HTMLDivElement | null>(null);
   const time = useRef<HTMLSpanElement | null>(null);
   const [paused, setPaused] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -168,7 +245,9 @@ function ScrubBar({ player }: { player: Player }) {
     let frame = 0;
     const tick = () => {
       const t = player.position();
-      if (fill.current) fill.current.style.width = `${Math.min(100, (t / player.duration) * 100)}%`;
+      const pct = `${Math.min(100, (t / player.duration) * 100)}%`;
+      if (fill.current) fill.current.style.width = pct;
+      if (knob.current) knob.current.style.left = pct;
       if (time.current) time.current.textContent = `${clockText(t)} / ${total}`;
       frame = requestAnimationFrame(tick);
     };
@@ -215,7 +294,7 @@ function ScrubBar({ player }: { player: Player }) {
 
   return (
     <div
-      className={'group/scrub absolute inset-x-0 bottom-0 flex items-end gap-1.5 px-1.5 pt-3 select-none ' + (dragging ? 'bg-black/60' : 'hover:bg-black/60')}
+      className={ROW}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
@@ -224,16 +303,22 @@ function ScrubBar({ player }: { player: Player }) {
         type="button"
         onClick={toggle}
         title={paused ? 'Play' : 'Pause'}
-        className={'w-4 h-4 mb-0.5 text-[9px] leading-none text-fg2 hover:text-fg ' + (dragging || paused ? '' : 'hidden group-hover/scrub:block')}
+        className="w-5 h-5 shrink-0 text-[10px] leading-none text-fg2 hover:text-fg"
       >
         {paused ? '▶' : '❚❚'}
       </button>
-      <div ref={track} onPointerDown={down} className="flex-1 h-5 flex items-end cursor-ew-resize touch-none" title="Drag to look through the clip">
-        <div className={'w-full rounded-full bg-white/20 overflow-hidden transition-[height] ' + (dragging ? 'h-1.5 mb-1.5' : 'h-[3px] group-hover/scrub:h-1.5 group-hover/scrub:mb-1.5')}>
+      {/* The whole row height is the hit area; the knob sits on the playhead. */}
+      <div ref={track} onPointerDown={down} className="relative flex-1 h-full flex items-center cursor-ew-resize touch-none" title="Drag to look through the clip">
+        <div className="w-full h-1.5 rounded-full bg-white/20 overflow-hidden">
           <div ref={fill} className="h-full bg-deck" style={{ width: 0 }} />
         </div>
+        <div
+          ref={knob}
+          className={'absolute top-1/2 w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg border-2 border-deck shadow pointer-events-none ' + (dragging ? 'scale-125' : '')}
+          style={{ left: 0 }}
+        />
       </div>
-      <span ref={time} className={'num mb-0.5 text-[10px] text-fg2 whitespace-nowrap ' + (dragging || paused ? '' : 'hidden group-hover/scrub:block')} />
+      <span ref={time} className="num shrink-0 text-[10px] text-fg2 whitespace-nowrap" />
     </div>
   );
 }

@@ -203,10 +203,12 @@ pub enum Command {
         path: Option<String>,
         reply: Sender<Result<Value, String>>,
     },
-    /// `preview.seek` — the Studio monitor's playhead: hold at `t` s, or play on from it.
+    /// `preview.seek` — the Studio monitor's playhead: hold at `t` s, or play on from
+    /// it; `rate` (when given) sets its play speed.
     PreviewSeek {
         t: f64,
         play: bool,
+        rate: Option<f64>,
         reply: Sender<Result<Value, String>>,
     },
     /// `overlay.set`: the image is decoded on the caller's thread, so a big one
@@ -344,10 +346,8 @@ pub struct RpcContext {
     /// The piece playing on each feed: `param.set {feed, layer, param, value}`,
     /// inline like the tables above.
     pub feed_knobs: Arc<crate::feeds::FeedKnobs>,
-    /// §5.4 crossfade-time master — the engine-wide default promote fade
-    /// (seconds). Not per leg: `master.set {name:"crossfade"}` ignores `leg`.
-    pub crossfade: Arc<crate::drivers::Crossfade>,
-    /// The clip-fade master. Engine-wide: `master.set {name:"clipFade"|"clipFadeMode"}` ignores `leg`.
+    /// The clip-fade master, also the default promote (TAKE) fade. Engine-wide:
+    /// `master.set {name:"clipFade"|"clipFadeMode"}` ignores `leg`.
     pub clip_fade: Arc<crate::drivers::ClipFade>,
     /// The Wall correction master. Engine-wide: `master.set {name:"wallCorrection"}` ignores `leg`.
     pub wall_correction: Arc<crate::drivers::WallCorrection>,
@@ -513,7 +513,6 @@ pub fn masters_state(ctx: &RpcContext) -> crate::telemetry::MastersState {
     crate::telemetry::MastersState {
         live: ctx.masters.snapshot(),
         design: ctx.design_masters.snapshot(),
-        crossfade: ctx.crossfade.seconds(),
         clip_fade: ctx.clip_fade.seconds(),
         clip_fade_mode: ctx.clip_fade.mode(),
         wall_correction: ctx.wall_correction.get(),
@@ -696,10 +695,9 @@ pub fn dispatch(
                 quantize: Option<String>,
             }
             let p: Params = params_or_default(raw)?;
-            // Default to the §5.4 crossfade-time master when the caller omits
-            // an explicit fade (headless/MCP promotes, and the UI once it
-            // hands the slider off to the master).
-            let fade_ms = p.fade_ms.unwrap_or_else(|| ctx.crossfade.ms());
+            // Default to the clip-fade master when the caller omits an
+            // explicit fade: one fade time for clips and TAKE.
+            let fade_ms = p.fade_ms.unwrap_or_else(|| ctx.clip_fade.ms());
             if !fade_ms.is_finite() || fade_ms < 0.0 {
                 return Err(RpcError::message("fade_ms must be finite and >= 0"));
             }
@@ -874,16 +872,18 @@ pub fn dispatch(
         }
 
         // The Studio monitor's scrub bar: hold the open file's playhead at `t`
-        // seconds (`play: false`) or play on from there.
+        // seconds (`play: false`) or play on from there; its rate slider: `rate`.
         "preview.seek" => {
             #[derive(Deserialize)]
             struct Params {
                 t: f64,
                 #[serde(default)]
                 play: bool,
+                #[serde(default)]
+                rate: Option<f64>,
             }
             let p: Params = params(raw)?;
-            queue(cmd_tx, |reply| Command::PreviewSeek { t: p.t, play: p.play, reply })
+            queue(cmd_tx, |reply| Command::PreviewSeek { t: p.t, play: p.play, rate: p.rate, reply })
         }
 
         // An image over everything in the final pass. Runtime-only and engine-wide:
@@ -1097,12 +1097,11 @@ pub fn dispatch(
             if !p.value.is_finite() {
                 return Err(RpcError::message("value must be finite"));
             }
-            // The crossfade-time (§5.4) and clip-fade masters are engine-wide,
-            // not per leg: a promote / a clip change is one global action.
-            // `leg` is ignored for them.
+            // The clip-fade and Wall correction masters are engine-wide, not
+            // per leg: `leg` is ignored for them. `crossfade` (the TAKE fade
+            // before it merged into the clip fade) is an alias of `clipFade`.
             let engine_wide = match p.name.as_str() {
-                "crossfade" => Some(ctx.crossfade.set(p.value)),
-                "clipFade" => Some(ctx.clip_fade.set_seconds(p.value)),
+                "clipFade" | "crossfade" => Some(ctx.clip_fade.set_seconds(p.value)),
                 "clipFadeMode" => Some(ctx.clip_fade.set_mode(p.value as u32) as f32),
                 "wallCorrection" => {
                     ctx.perf.knob_written();
@@ -1357,8 +1356,8 @@ pub fn handle(core: &mut Core, cmd: EngineCommand) {
         Command::PreviewFile { path, reply } => {
             core.cmd_preview_file(path, reply);
         }
-        Command::PreviewSeek { t, play, reply } => {
-            let _ = reply.send(core.cmd_preview_seek(t, play));
+        Command::PreviewSeek { t, play, rate, reply } => {
+            let _ = reply.send(core.cmd_preview_seek(t, play, rate));
         }
         Command::OverlaySet { patch, image, reply } => {
             let _ = reply.send(core.cmd_overlay_set(patch, image));

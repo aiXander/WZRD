@@ -1,16 +1,16 @@
 // The deck: the crossing from your cues to the wall, at the top of the Show room's
 // side column.
 //
-//   [ TAKE ] CLEAR   crossfade the wall to the draft over FADE, on the bar
-//   FADE · BAR/NOW
+//   [ TAKE ] BAR/NOW CLEAR   crossfade the wall to the draft over the clip fade
+//                            (the CLIP master: one fade time for the whole desk)
 //
 // TAKE fires everything cued. It arms (pulses red) whenever the
 // draft holds something the crowd hasn't seen yet — the one deliberately loud
 // control (spec: "committing to the crowd should feel like a decision") — and its
 // hover lists every row it will fire, an agent's included. CLEAR
 // (was PULL) drops every cue. A fired tile needs neither: it is on the wall at
-// once. No hard CUT anywhere (Xander, 2026-11-03): FADE at the far left is the
-// fastest change.
+// once. No hard CUT anywhere (Xander, 2026-11-03): the CLIP fade at the far left is
+// the fastest change.
 
 import { useState } from 'react';
 import {
@@ -18,15 +18,13 @@ import {
   getQuantize,
   legKey,
   pendingRows,
-  setCrossfade,
   setQuantize,
   take,
   type Quantize,
 } from '../state/actions';
 import { useStore, type OverrideTable, type Store } from '../state/store';
 import { Btn, Kbd, Seg } from '../ui/primitives';
-import { Fader } from '../ui/Fader';
-import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
+import { fmtFade } from '../ui/fadeTime';
 
 /** One leg's `actions.ts::legKey` (its scene with its pins folded in), recomputed only
  *  when that leg's scene or pins change: riding a fader moves one leg's pins. */
@@ -69,7 +67,7 @@ function takeTitle(fade: string): string {
   const verb = { new: 'brings', changed: 'changes', gone: 'stops' } as const;
   const lines = rows.map((r) => `• ${r.agent ? 'AGENT · ' : ''}${verb[r.change]} ${r.row}`);
   if (st.groupsPending) lines.push('• a group’s members');
-  const head = `Fade every cue onto the wall over ${fade}${getQuantize() === 'bar' ? ', starting on the next bar' : ''} (T)`;
+  const head = `Fade every cue onto the wall over ${fade} (the CLIP fade)${getQuantize() === 'bar' ? ', starting on the next bar' : ''} (T)`;
   return lines.length
     ? `${head}\n${lines.join('\n')}\nRed pulse: the draft differs from the wall.`
     : `${head}\nNothing cued: the draft is the wall`;
@@ -79,7 +77,7 @@ function TakeButton() {
   const phase = useStore((s) => s.deck?.promote ?? 'idle');
   const mix = useStore((s) => s.deck?.mix ?? 0);
   const differs = useDraftDiffers();
-  const fade = useStore((s) => s.masters?.crossfade ?? 0.5);
+  const fade = useStore((s) => s.masters?.clipFade ?? 0.5);
   const [title, setTitle] = useState('');
   const label =
     phase === 'pending' ? 'ON THE BAR…' : phase === 'ramping' ? `TAKING ${Math.round(mix * 100)}%` : 'TAKE';
@@ -118,7 +116,6 @@ function TakeButton() {
 }
 
 export function DeckPanel() {
-  const crossfade = useStore((s) => s.masters?.crossfade ?? 0.5);
   const phase = useStore((s) => s.deck?.promote ?? 'idle');
   const twoLeg = useStore((s) => s.deck?.two_leg ?? false);
   const [q, setQ] = useState<Quantize>(getQuantize());
@@ -128,54 +125,34 @@ export function DeckPanel() {
   }
 
   return (
-    <div className="flex flex-col gap-1.5 p-1.5 h-full justify-center">
-      <div className="flex items-stretch gap-1.5">
-        <TakeButton />
-        <Btn
-          className="!h-9 !px-2 w-[58px] flex-col !gap-0"
-          onClick={() => clearCues()}
-          disabled={phase === 'ramping'}
-          title={
-            'Drop every cue: the draft becomes the wall again (scene + dials). Undo in the toast. (⇧T)\n' +
-            'The wall itself doesn’t change: fired tiles stay on it.'
-          }
-        >
-          CLEAR <Kbd>⇧T</Kbd>
-        </Btn>
-      </div>
-      <div className="flex items-center gap-2">
-        <Fader
-          className="flex-1"
-          label="FADE"
-          midi="master.crossfade"
-          value={secondsToPos(crossfade)}
-          min={0}
-          max={1}
-          defaultValue={secondsToPos(0.5)}
-          format={(p) => fmtFade(posToSeconds(p))}
-          color="rgb(var(--live))"
-          onChange={(p) => setCrossfade(posToSeconds(p))}
-          title={
-            'FADE: how long a TAKE crossfades the wall to the draft (log scale, instant at the far left). Double-click: 0.5s.\n' +
-            'Fired tiles and clip changes use the Clip master instead. Drag · ⇧-drag fine · arrows nudge.'
-          }
-        />
-        <Seg
-          value={q}
-          onChange={(v) => {
-            setQ(v);
-            setQuantize(v);
-          }}
-          options={[
-            {
-              id: 'bar',
-              label: 'BAR',
-              title: 'TAKE waits for the next bar line, so the fade starts on a downbeat (the button reads ON THE BAR… meanwhile).\nResets to BAR when the app restarts.',
-            },
-            { id: 'now', label: 'NOW', title: 'TAKE starts its fade the moment you press it, off the beat grid.' },
-          ]}
-        />
-      </div>
+    <div className="flex items-center gap-1.5 p-1.5 h-full">
+      <TakeButton />
+      <Seg
+        value={q}
+        onChange={(v) => {
+          setQ(v);
+          setQuantize(v);
+        }}
+        options={[
+          {
+            id: 'bar',
+            label: 'BAR',
+            title: 'TAKE waits for the next bar line, so the fade starts on a downbeat (the button reads ON THE BAR… meanwhile).\nResets to BAR when the app restarts.',
+          },
+          { id: 'now', label: 'NOW', title: 'TAKE starts its fade the moment you press it, off the beat grid.' },
+        ]}
+      />
+      <Btn
+        className="!h-9 !px-2 w-[58px] flex-col !gap-0"
+        onClick={() => clearCues()}
+        disabled={phase === 'ramping'}
+        title={
+          'Drop every cue: the draft becomes the wall again (scene + dials). Undo in the toast. (⇧T)\n' +
+          'The wall itself doesn’t change: fired tiles stay on it.'
+        }
+      >
+        CLEAR <Kbd>⇧T</Kbd>
+      </Btn>
     </div>
   );
 }

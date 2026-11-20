@@ -848,7 +848,7 @@ Each engine log (`test_results/frame_latency/q*/run_*.log`) should carry `projec
         uv run ledctl run --config config/config.wzrd-check.yaml
 
    Open its simulator at `http://127.0.0.1:8000` (regular Chrome). With OUTPUT `window`: the simulator's colours are the wall's; BLACKOUT darkens it; FLASH brightens it; an alignment test pattern (Align room) does not change it.
-5. The stale-mix check: set OUTPUT **off**, set the crossfade master to 2 s, TAKE the cued look. The simulator's colours crossfade over the 2 s; a jump at the end of the fade is a fail.
+5. The stale-mix check: set OUTPUT **off**, set the Clip fade master to 2 s, TAKE the cued look. The simulator's colours crossfade over the 2 s; a jump at the end of the fade is a fail.
 6. Switch the link off in the lamp: grey, the listener goes quiet. Then `rm ~/Documents/GitHub/animated_LED/config/config.wzrd-check.yaml` (that repo is public; commit nothing).
 
 **Pass criteria:** every statement in steps 1–6 holds. A fail in 3 is `src-tauri/src/led.rs` (`apply_saved` / `set`); in 5 it is `Core::sync_final_uniforms` not running on the offscreen path; a lamp that disagrees with the listener is `LedLink::cell` or `LedLamp.tsx`.

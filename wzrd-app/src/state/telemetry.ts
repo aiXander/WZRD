@@ -8,7 +8,7 @@
 
 import { listEffects, packInfo, sceneGetState, type AlignmentDoc, type ChangeEntry, type DeckPayload, type TelemetryFrame } from '../api/ipc';
 import { crumb } from '../api/breadcrumbs';
-import { hydrateOverrides } from './actions';
+import { hydrateOverrides, mergeMastersEcho } from './actions';
 import { ingestAlignment } from './alignment';
 import { loadCatalog } from './effectLibrary';
 import { recordSceneChange } from './history';
@@ -48,7 +48,7 @@ const CHANNELS: Record<string, (b: Batch, payload: any) => void> = {
   perf: plain('perf'),
   perf_spike: plain('perfSpike'),
   connectivity: plain('connectivity'),
-  masters: plain('masters'),
+  masters: (b, p) => (b.patch.masters = mergeMastersEcho(p)),
   feeds: plain('feeds'),
   preview: plain('preview'),
   audio_features: (b, p) => (b.patch.audioFeatures = p?.features ?? []),

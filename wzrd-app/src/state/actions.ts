@@ -80,7 +80,7 @@ import {
 import { clipPlayerOf, isGeneratorLayer, playSlot, stopSlot, type Playable, type RowRef } from './clips';
 import { autopilotRetriggered } from './rowAutopilot';
 import { readChain, writeChain, type Chain, type ChainEntry, type ChainWrite } from './fxChain';
-import { legOf, useStore, type Aim, type AudioFeature, type EffectInput, type Masters, type OverrideTable } from './store';
+import { legOf, useStore, type Aim, type AudioFeature, type EffectInput, type Masters, type MastersState, type OverrideTable, type TransportPayload } from './store';
 
 // ---------- throttle ----------
 
@@ -298,7 +298,7 @@ export function setQuantize(q: Quantize) {
   quantize = q;
 }
 
-/** TAKE — crossfade the projector to design over the FADE master. What it sends
+/** TAKE — crossfade the projector to design over the clip-fade master. What it sends
  *  is the draft as the operator sees it at the press: the writes still on their
  *  way go out first, and the engine fixes what goes at the promote (render-engine
  *  §2.6): the draft stays editable, but nothing done while the TAKE waits for the
@@ -307,7 +307,7 @@ export function setQuantize(q: Quantize) {
  *  during the wait goes with the next one, not this one. */
 export async function take(opts?: { now?: boolean }) {
   const st = useStore.getState();
-  const fadeS = st.masters?.crossfade ?? 0.5;
+  const fadeS = st.masters?.clipFade ?? 0.5;
   const q: Quantize = opts?.now ? 'now' : quantize;
   const groups = st.groupsPending;
   const agent = st.agentCues;
@@ -504,7 +504,37 @@ export function pendingRows(designJson: string, liveJson: string, designPins: Ov
 
 // ---------- masters (both legs) ----------
 
+/** When each master was last written from the desk. The engine echoes every
+ *  `master.set` on the `masters` channel, a throttle and a telemetry batch later:
+ *  mid-drag that echo is a value the fader has already left. */
+const masterWroteAt: Record<string, number> = {};
+const MASTER_ECHO_MS = 300;
+
+/** A `masters` frame for the store: a master written here a moment ago keeps the
+ *  desk's value (the last write always reaches the engine, so they end up equal).
+ *  Without this a fast drag is pulled back to where it was two writes ago, and a
+ *  hardware fader loses its pickup (`midi.ts::ride`) and stops moving its target. */
+export function mergeMastersEcho(echo: MastersState): MastersState {
+  const mine = useStore.getState().masters;
+  if (!mine) return echo;
+  const now = performance.now();
+  const out = { ...echo, live: { ...echo.live }, design: { ...echo.design } };
+  for (const [name, at] of Object.entries(masterWroteAt)) {
+    if (now - at >= MASTER_ECHO_MS) {
+      delete masterWroteAt[name];
+    } else if (name in mine.live) {
+      const k = name as keyof Masters;
+      out.live[k] = mine.live[k];
+      out.design[k] = mine.design[k];
+    } else {
+      Object.assign(out, { [name]: mine[name as keyof MastersState] });
+    }
+  }
+  return out;
+}
+
 export function setMaster(name: keyof Masters, value: number) {
+  masterWroteAt[name] = performance.now();
   const st = useStore.getState();
   if (st.masters) {
     st.setMasters({
@@ -522,15 +552,14 @@ export function setMaster(name: keyof Masters, value: number) {
 }
 
 /** An engine-wide master (not per leg): the store at once, the engine throttled. */
-function setEngineMaster(name: 'crossfade' | 'clipFade' | 'clipFadeMode' | 'wallCorrection', value: number) {
+function setEngineMaster(name: 'clipFade' | 'clipFadeMode' | 'wallCorrection', value: number) {
+  masterWroteAt[name] = performance.now();
   const st = useStore.getState();
   if (st.masters) st.setMasters({ ...st.masters, [name]: value });
   throttled(`master:${name}`, 25, () => masterSet(name, value).catch(warn(`master.set ${name}`)));
 }
 
-/** The TAKE fade, in seconds. */
-export const setCrossfade = (seconds: number) => setEngineMaster('crossfade', seconds);
-/** The clip-fade master: seconds a layer's clip takes to change (0 = cut). */
+/** The clip-fade master: seconds a layer's clip takes to change (0 = cut), and a TAKE's fade. */
 export const setClipFade = (seconds: number) => setEngineMaster('clipFade', seconds);
 export const setClipFadeMode = (mode: number) => setEngineMaster('clipFadeMode', mode);
 /** Wall correction, 0..1: full brightness (0) traded for the wall's true colours (1). */
@@ -1566,7 +1595,7 @@ const BUILTIN_SOURCES: ModSource[] = [
   { id: 'clip_level', label: 'Clip level', group: 'clip', title: 'Follow how bright the clip on another row is (always in sync with it)', spec: { driver: 'clip.energy', feature: 'level' } },
   { id: 'clip_warmth', label: 'Clip warmth', group: 'clip', title: 'Follow how red the clip on another row is: 1 for embers, 0 for gold or white', spec: { driver: 'clip.energy', feature: 'warmth' } },
   { id: 'tempo', label: 'Tempo', group: 'clock', title: 'A shape locked to the beat grid (beats / bars)', spec: { driver: 'clock.bars', n: 4 } },
-  { id: 'free', label: 'Free', group: 'clock', title: 'A shape in seconds, independent of the BPM', spec: { driver: 'clock.phase', rate: 0.125 } },
+  { id: 'free', label: 'Free', group: 'clock', title: 'A shape in seconds, independent of the BPM', spec: { driver: 'clock.phase', rate: 1 / 128 } },
 ];
 
 /** Addresses the built-in sources above already cover. */
@@ -1614,7 +1643,9 @@ const DEFAULT_MOD_SHAPE: ModShape = 'pingpong';
 
 /** Rate choices: Tempo in bars (¼ bar = 1 beat), Free in seconds. */
 export const TEMPO_RATES = [0.25, 0.5, 1, 2, 4, 8, 16];
-export const FREE_RATES = [1, 2, 4, 8, 16, 32, 64];
+export const FREE_RATES = [1, 2, 4, 8, 16, 32, 64, 128];
+/** What a new Free modulation gets: slow, so a texture drifts instead of pumping. */
+const DEFAULT_FREE_PERIOD = 128;
 
 const isClock = (v: any) => isDriver(v) && /^clock\.(bars|beats|phase)$/.test(v.driver);
 
@@ -1675,6 +1706,11 @@ export function setModTarget(layer: string, param: string, target: string) {
 /** One leg's scene text as the store mirrors it (the wall's, before its first read, is the draft's). */
 export const legSceneJson = (leg: LegName) => sceneJsonFor(useStore.getState(), leg);
 
+/** The leg a modulation edit writes: the aim's, except a master effect, which plays
+ *  on both legs whatever the aim (the wall's write mirrors it). */
+const modLeg = (layer: string): LegName =>
+  isMasterEffect(layer) && useStore.getState().deck?.two_leg ? 'live' : controlLeg();
+
 /** Change what drives one dial, on the leg the room plays. `fn` returns the new
  *  param value, or undefined for no change.
  *
@@ -1684,9 +1720,7 @@ export const legSceneJson = (leg: LegName) => sceneJsonFor(useStore.getState(), 
  *  the same effect, so the next TAKE doesn't drop it and the draft doesn't read
  *  as changed. */
 function writeModParam(layer: string, param: string, fn: (prev: any) => any) {
-  // A master effect plays on both legs whatever the aim: the wall's write mirrors it.
-  const leg = isMasterEffect(layer) && useStore.getState().deck?.two_leg ? 'live' : controlLeg();
-  if (leg === 'design') {
+  if (modLeg(layer) === 'design') {
     mutateLayer(layer, (b) => {
       const next = fn(b.params?.[param]);
       if (next !== undefined) b.params = { ...(b.params ?? {}), [param]: next };
@@ -1799,7 +1833,7 @@ export function modulate(
       if (src.group === 'clip') spec.target = isDriver(prev) && typeof prev.target === 'string' ? prev.target : defaultClipTarget(layer);
       if (src.group === 'clock') {
         const same = modSourceOf(prev)?.id === src.id;
-        const period = same ? modPeriod(prev)! : src.id === 'tempo' ? 4 : 8;
+        const period = same ? modPeriod(prev)! : src.id === 'tempo' ? 4 : DEFAULT_FREE_PERIOD;
         const shape = modShapeOf(prev) ?? DEFAULT_MOD_SHAPE;
         spec = { ...clockKeys(src.id as 'tempo' | 'free', period), shape };
         if (shape === 'random') spec.seed = isDriver(prev) && prev.seed != null ? prev.seed : newSeed();
@@ -1832,6 +1866,36 @@ export function setModRate(layer: string, param: string, period: number) {
     if (kind !== 'tempo' && kind !== 'free') return prev;
     const { driver: _d, n: _n, rate: _r, ...rest } = prev;
     return { ...clockKeys(kind, period), ...rest };
+  });
+}
+
+/** A clock modulation is paused: it stands still at its `hold` position. */
+export const isModPaused = (v: any) => isClock(v) && v.hold != null;
+
+/** Pause a clock modulation where it is, or play it on from that same spot.
+ *  Pause writes `hold` (the clock's cycle position now, read from the engine);
+ *  play swaps it for the `offset` that puts the running clock back there. */
+export async function toggleModPause(layer: string, param: string) {
+  const leg = modLeg(layer);
+  let now: { beats: number; sec?: number } | undefined;
+  try {
+    now = ((await transportSet({})) as TransportPayload | null)?.[leg];
+  } catch (e) {
+    warn('transport.set')(e);
+  }
+  if (now?.sec == null) {
+    useStore.getState().toast("Couldn't read the engine's clock to pause this", 'warn');
+    return;
+  }
+  const { beats, sec } = now;
+  patchMod(layer, param, (prev) => {
+    if (!isClock(prev)) return prev;
+    // The transport's position in this clock's cycles, before any offset.
+    const running =
+      prev.driver === 'clock.phase' ? sec * Number(prev.rate ?? 0.1) : beats / (prev.driver === 'clock.bars' ? 4 : 1) / Number(prev.n ?? 1);
+    const { hold, offset, ...rest } = prev;
+    if (hold != null) return { ...rest, offset: +(hold - running).toFixed(5) };
+    return { ...rest, hold: +(running + Number(offset ?? 0)).toFixed(5) };
   });
 }
 

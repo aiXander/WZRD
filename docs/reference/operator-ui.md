@@ -56,7 +56,7 @@
    mirror, the tempo copy, a saved wall dial). Deck housekeeping never touches the
    wall: removing a playing tile stops it on the draft only
    (`stopSlot(…, draftOnly)`); it stays an OFF DECK tile to stop from. There is
-   no hard CUT anywhere: FADE at the far left is the fastest change.
+   no hard CUT anywhere: the Clip fade at the far left is the fastest change.
 
 Live writes are **throttled (leading + trailing), never debounced**
 (`actions.ts::throttled`, 25 ms: pins, masters, shared `ui.slider` knobs via
@@ -103,10 +103,10 @@ A stored `wzrd.route` of `design` / `live` (the two rooms Show replaced) or `ali
 
 | Slot | What it is |
 |---|---|
-| Stage (`Stage.tsx`) | **Follows the aim**: a cue shows **PREVIEW** (the draft over the surface photo, regions tinted, cyan frame), the wall **WALL** (red frame). A cue shows PREVIEW even while the draft equals the wall (you aimed there to edit it), so the design leg renders whenever the aim is on the cue; aimed at the wall it idles. **The view flips instantly and a cue never fades:** a cue's clip change cuts on the design leg because PREVIEW is the operator's view; a wall change mirrored onto the draft (a fire, an auto-play step) fades there over the CLIP master like on the wall (render-engine.md "Clip fades"), and a TAKE crossfades over FADE. Only TAKE's armed state reads `useDraftDiffers`. Header: view tag, surface, dark ↔ lit, Regions; ↶ Undo, Code, ⤢ Stage (no subtitle line, no Hold: the stage always follows the aim). **When the picture is height-bound in a wide stage (a 16:9 wall) the header becomes one left column**: view controls, then Undo / Code / ⤢ Stage, the size at its foot (`useSideControls`: the column wins when it leaves the picture taller; it measures the section, so it can't flip-flop). **The stage pane's default height fits the picture to the width** beside that column (`Stage.tsx::useStageFit`, the deck below is the fill pane and keeps ≥ 240 px), so a 16:9 wall shows no dead bands; a drag on the edge stores an override, a double-click returns to the fit. The picture stays centred, so any leftover margin is even left and right. `ui_layout.json` schema 2 dropped the old stored `show.main/stage` / `bottom` heights once (`layoutStore.ts::loadLayout`). A map click aims the layer lighting that region, or opens a "lit by" menu when several do ("Clip decks" below); ⇧-click picks regions for a group. |
-| Bottom | The deck grid: one row per layer, its header the layer's mixer strip ("Clip decks" below), then the feed pieces. Rows are dense on purpose (header 184 px, 86×48 tiles, a 4 px row scrollbar via `.thin-x`). ⤢ Stage folds it. |
-| Side, top | `DeckPanel`: **TAKE · CLEAR**, FADE, BAR/NOW. TAKE fires every cue; its hover lists every row it will fire (`actions.ts::pendingRows`: brings / changes / stops, `AGENT ·` for an agent's cue). CLEAR (was PULL) drops every cue: the engine's `pull`, Undo in the toast. |
-| Side, then | **Masters | Layers** tabs (`Show.tsx`, per machine `wzrd.show.sideTab`, default Layers) share the column under the deck, never both: **Masters** = the master faders (`MastersPanel`, show-room D7) over the **master effects** ("FX stack" section); **Layers** = the aimed layer's FX stack. The tab bar's right end holds the column's one **+** (`FxStack.tsx::AddButton`): it adds to whichever panel shows (each offers its add through `useAddSpec`: a master effect, an effect or generator on the layer's chain, or the first effect lighting a target with no layer), and is off when none does; it replaced the full-width "+ Add effect / generator" and "+ Add master effect" rows. A row header's **N fx** chip switches to Layers (`onRevealFx`). Blackout / flash / freeze are keys only (B, hold F, Z; `shortcuts.ts`): their buttons went unused. **Speed** runs 0–5× on an exponential fader (`SPEED_CURVE`: 1× at ~57 % of the travel, 1.5× at ~68 %), so the useful 0–1.5× range gets most of the throw; Clip uses the log fade-time scale (`fadeTime.ts`). |
+| Stage (`Stage.tsx`) | **Follows the aim**: a cue shows **PREVIEW** (the draft over the surface photo, regions tinted, cyan frame), the wall **WALL** (red frame). A cue shows PREVIEW even while the draft equals the wall (you aimed there to edit it), so the design leg renders whenever the aim is on the cue; aimed at the wall it idles. **The view flips instantly and a cue never fades:** a cue's clip change cuts on the design leg because PREVIEW is the operator's view; a wall change mirrored onto the draft (a fire, an auto-play step) fades there over the CLIP master like on the wall (render-engine.md "Clip fades"), and a TAKE crossfades over the CLIP master too. Only TAKE's armed state reads `useDraftDiffers`. Header: view tag, surface, dark ↔ lit, Regions; ↶ Undo, Code, ⤢ Stage (no subtitle line, no Hold: the stage always follows the aim). **When the picture is height-bound in a wide stage (a 16:9 wall) the header becomes one left column**: view controls, then Undo / Code / ⤢ Stage, the size at its foot (`useSideControls`: the column wins when it leaves the picture taller; it measures the section, so it can't flip-flop). **The stage pane's default height fits the picture to the width** beside that column (`Stage.tsx::useStageFit`, the deck below is the fill pane and keeps ≥ 240 px), so a 16:9 wall shows no dead bands; a drag on the edge stores an override, a double-click returns to the fit. The picture stays centred, so any leftover margin is even left and right. `ui_layout.json` schema 2 dropped the old stored `show.main/stage` / `bottom` heights once (`layoutStore.ts::loadLayout`). A map click aims the layer lighting that region, or opens a "lit by" menu when several do ("Clip decks" below); ⇧-click picks regions for a group. |
+| Bottom | The deck grid: one row per layer, its header the layer's mixer strip ("Clip decks" below), then the feed pieces. Rows are dense on purpose (header 184 px, 86×48 tiles, a fixed 4 px sideways scrollbar on the rows and the deck tab strip via `.thin-x`, which resets `scrollbar-width`/`-color` to `auto` because WebKit ignores `::-webkit-scrollbar` while the global `thin` rule applies and shows the native overlay bar that grows on hover). ⤢ Stage folds it. |
+| Side, top | `DeckPanel`, one row: **TAKE · BAR/NOW · CLEAR**. TAKE fades over the **Clip** master (one fade time for the whole desk since 2026-11-20; TAKE's own FADE fader is gone, and an old MIDI binding to `master.crossfade` drives the Clip fade). TAKE fires every cue; its hover lists every row it will fire (`actions.ts::pendingRows`: brings / changes / stops, `AGENT ·` for an agent's cue). CLEAR (was PULL) drops every cue: the engine's `pull`, Undo in the toast. |
+| Side, then | **Masters | Layers** tabs (`Show.tsx`, per machine `wzrd.show.sideTab`, default Layers) share the column under the deck, never both: **Masters** = the master faders (`MastersPanel`, show-room D7) over the **master effects** ("FX stack" section); **Layers** = the aimed layer's FX stack. The tab bar's right end holds the column's one **+** (`FxStack.tsx::AddButton`): it adds to whichever panel shows (each offers its add through `useAddSpec`: a master effect, an effect or generator on the layer's chain, or the first effect lighting a target with no layer), and is off when none does; it replaced the full-width "+ Add effect / generator" and "+ Add master effect" rows. A row header's **N fx** chip switches to Layers (`onRevealFx`). Blackout / flash / freeze are keys only (B, hold F, Z; `shortcuts.ts`): their buttons went unused. **Speed** runs 0–5× on an exponential fader (`SPEED_CURVE`: 1× at ~57 % of the travel, 1.5× at ~68 %), so the useful 0–1.5× range gets most of the throw; **Master** (brightness, 0–150 %) is square-law (`BRIGHTNESS_CURVE`: 1 % at ~8 % of the travel, 100 % at ~82 %, decimals below 10 %) so the dark end can be tuned below 1 %; Clip uses the log fade-time scale (`fadeTime.ts`). |
 | Side, rest | The aimed layer's **FX stack** (below), on the Layers tab, with **no header** (Xander: wasted space): the name lives in the deck row (rename, duplicate, delete there), the edge fade of the region or group it lights is the last of its source's dials (`FxStack.tsx::SourceDials`), deselect is Esc. A target with no layer keeps a header (`LayerInspector.tsx`: leg badge, name + Dark / Lit by, ▸ edge fade, ×). A layer only the other leg has says so and points at the CUE | LIVE toggle. Generators come from the picker popover. |
 
 **A tile has two click zones** (`ClipGrid.tsx::cueZone`, `Zones`): top ~72 % = FIRE (on a tile the wall plays already: **RETRIGGER**, a `clip.transport` seek back to its in point on the wall, never a stop; a generator only takes the aim), bottom ~28 % (`CUE_SHARE`) or ⌥ anywhere = CUE. **Stopping lives only on the row header's ■ / M, on the aimed leg** (on the cue: a stop cued, TAKE fades it out): a tile stop that always hit the wall stopped live clips while the operator was building a cue, and an aim-aware one would make the same zone fire the wall on one tile and edit the draft on the next. A retrigger tells the row auto-pilot (`rowAutopilot.ts::autopilotRetriggered`), or the jump back reads as a finished loop and it steps on. **The cue strip never removes:** on a tile the draft doesn't play it plays it there (in place of the row's last cue); on one it plays already (a cue, or the LIVE tile the draft mirrors) it only aims the cue at that row's layer, so you edit it on PREVIEW and TAKE it (`actions.ts::cueSlot`). A cue goes with the row header's ■ while aimed at the cue, or CLEAR. Hover paints the zones (red edge + FIRE, only the edge on a tile the wall plays already; cyan CUE / EDIT CUE strip). Marks: **cyan ring + CUED** = the draft plays it and the wall doesn't (a fire lands on both legs, so a fired tile is not "cued"); **red top bar + LIVE** = on the wall; **white outline** = the tile cursor. An OFF DECK tile has the same two zones (its strip, too, only aims). Firing one row while others are cued fires only that row; its mirror keeps the draft "the wall + your cues".
@@ -379,7 +379,7 @@ engine restart.
 
 **Clip fade master:** the Masters panel's **Clip** fader + its mode set how a
 row changes what it plays, clip or shader clip (engine side: `render-engine.md` §2.4).
-It is engine-wide like TAKE's FADE and shares its scale (`ui/fadeTime.ts`). The
+It is engine-wide, and it is also TAKE's fade (`promote` defaults to it); scale: `ui/fadeTime.ts`. The
 fader is `ui/MasterFader.tsx`, a vertical `Fader`; given a `mode`, its label is the
 control (▾, the current mode in its tooltip) and opens a `ContextMenu` of the modes,
 so the mode takes no row and every track in the bank lines up. The **Master**
@@ -586,6 +586,10 @@ another show's folder plays without a copy. One deck is shown at a time;
   `removeSlots` without its toast). **Trap:** `/api/library/delete` expands to the render's
   same-stem siblings by default (a .mov takes its .mp4 along), so anything that must delete
   exactly what it showed passes `siblings: false` (`softDelete(..., { siblings: false })`).
+  Studio opens the same dialog on its selection (⇧⌫, or **Delete from disk…** in the
+  right-click send dialog's header; `useStudio.diskDelete`), without `fromDeck`: the files
+  go to the trash through `studio.ts::deleteMedia` and no deck is edited (decks holding them
+  are named, they show missing). An .mp4's pair there is its same-stem .mov.
 - **Smooth and Seamless** (same panel; Smooth hidden unless `GET /api/clips/smooth` says
   available; Seamless is the Loop row's third choice, next to Loop and Bounce): both bake a
   new file beside the clip, then `swapSlots` re-points every slot of the show and the DESIGN
@@ -696,7 +700,10 @@ the hub's own side (routes, `library.db` schema, jobs) is
   ancestors, the row scrolls into view; clicking a row opens the folder
   and toggles its children, the arrow only toggles; ✕ on an added root
   removes it after a confirm, none on the home or projects root (the
-  shell's `library_roots` flags the latter) — "+ Add folder…" = a new root
+  shell's `library_roots` flags the latter); an expanded folder's subfolders
+  load once, so **↻** left of the "Library" title (`studio.ts::refreshTree`)
+  re-reads the roots, every expanded folder (gone ones collapse) and the open
+  listing after folders change on disk — "+ Add folder…" = a new root
   indexed in place, "Index this folder" = deep index; a **search box** on
   top: with text, a ranked flat list replaces the tree, matcher
   `state/librarySearch.ts` on `effectSearch.ts`'s scoring, every word must
@@ -804,7 +811,8 @@ the hub's own side (routes, `library.db` schema, jobs) is
   (hours its bundle has left, `⌛` expired, `↑` finish queued): `item.tf` when
   the hub sends it, else each texture_flow item's record read once and cached
   per render id (`loadBriefs`). Contract: [textureflow.md](textureflow.md). **Make playable** (record footer, or the
-  folder's "Make playable (n)" for every video without a playable sibling)
+  grid header's "Make playable (n)" for every video without a playable sibling: the
+  selected ones when 2+ files are selected, else the whole folder; `MediaGrid.tsx::makePlayable`)
   queues `make_playable`; the `.mov` lands beside the source, or a matching one already there is used. `+ Deck <name>`
   adds to the open show's active deck (see "Clip decks").
 - **Render queue** (render queue plan, 2026-10-24) — `components/studio/RenderQueue.tsx`
@@ -836,9 +844,15 @@ the hub's own side (routes, `library.db` schema, jobs) is
 - **Monitor (S10):** HAP / DXV DXT1 → `<NativeSlot id="studio">` + `previewFile(path)`
   (engine `preview.file`, render-engine.md §1b — no leg renders);
   mp4/webm → `<video>`; stills → `<img>`; other DXV variants and the rest → thumb +
-  "Make playable". Unmount sends `preview.file null`. A video carries a **scrub bar** on
-  the monitor's bottom edge (`Monitor.tsx::ScrubBar`: a 3 px progress line, growing on hover
-  into play / pause, a draggable timeline and the time; it draws over the picture, no row).
+  "Make playable". Unmount sends `preview.file null`. A video gets a **scrub bar** in a
+  24 px row under the picture (`Monitor.tsx::ScrubBar`: play / pause, a track with a 14 px
+  knob on the playhead, the time; always shown, no hover states, so it's a sure hit at speed
+  and never covers the canvas). The row stays, empty, for stills, so nothing below jumps.
+  A tiny **rate slider** top right over the picture (`Monitor.tsx::RateSlider`, 0.5–10×, log
+  scale, localStorage `wzrd.monitorRate`, double-click → 1×) sets a native clip's monitor speed
+  through `preview.seek`'s `rate` (sent once after each open, the engine opens at 1×). It shows
+  only in native mode: a `<video>` always plays at 1× (a `playbackRate` ≠ 1 left it bugged;
+  make the file playable to preview it at speed).
   A `<video>` is driven directly; the native slot through `preview.seek`, and its position
   is counted in the page from the open reply, since the engine sends no playhead back.
 - **Keys** (only while no input has focus and no modal / lightbox is
@@ -852,12 +866,17 @@ the hub's own side (routes, `library.db` schema, jobs) is
   their thumb — the monitor plays them), `0–9` score, `−`
   clears it, `T` tags (autocomplete from every tag in use, Tab completes),
   `N` notes (⌘Enter), `D` send to a deck (the dialog under "Clip decks" → Filling), ⌘A select
-  all that shows, ⌘C copy for a deck, `U` upscale the
+  all that shows (the type chips + score range applied), ⌘C copy for a deck (these two stand down
+  only for text fields, `isTextTarget`, so a slider or dropdown still focused after use doesn't eat them), `U` upscale the
   selected TextureFlow drafts (`state/drafts.ts::upscaleDrafts`), `M` move (folders the tree knows, or a typed
   absolute path), `⌫` delete media — **soft** (show-setup G6: the hub
   moves the files to a trash for 30 min; the toast carries **Undo**, the
   grid's Trash button restores later; records kept — S7; a
-  multi-selection needs a second ⌫ within 2 s), Esc deselects. Keys act on the selection,
+  multi-selection needs a second ⌫ within 2 s; after it the item that took the deleted
+  ones' place is selected and held where its tile sat, `studio.ts::holdAnchor`, and the
+  "press again" warning overlays the grid instead of pushing it down), `⇧⌫` or `⌘⌫` Delete
+  from disk… (the deck's dialog, where Enter confirms: Delete is the ringed default;
+  "Clip decks" → Delete from disk), Esc deselects. Keys act on the selection,
   else the cursor item (`studio.ts::targets`). Measured: 20 scores = 40
   keys, all landed in `library.db` in order.
 
@@ -1017,12 +1036,13 @@ warns when a lock-in would ignore tweaks not run yet.
   server broadcasts (`audio_features` channel → `audio.feature` driver, name
   prettified from the address), so a feature added to the server needs no change
   here. An event appears the first time it fires. New clock routings default to
-  `DEFAULT_MOD_SHAPE = 'pingpong'` at 4 bars / 8 s (the engine default
+  `DEFAULT_MOD_SHAPE = 'pingpong'` at 4 bars / 128 s (`DEFAULT_FREE_PERIOD`, the slowest Free choice: the operator wants slow drift on every effect; the engine default
   without `shape` stays `saw`, for old scenes). UI: the row's `ModChip`
   opens `ModEditor.tsx`: a 4 s scope of the dial's value, source grid, 6 shape glyphs, cycle (`TEMPO_RATES` / `FREE_RATES`), onset
   decay, ⇄ invert (swaps the range ends), remove. `RangeFader` edits
   rest→peak (gradient dim→bright) with the live value riding inside.
   The scope is a canvas loop (30 fps) that exists only while the popover is open on a driven dial and reuses the row's `drivers` demand.
+  **A clock chip carries a tiny ⏸ / ▶ at its left** (2026-11-20, Xander: pause a moving effect and restart it from the same spot; inside the chip, no new column). `actions.ts::toggleModPause` reads the leg's clock from `transport.set {}`'s reply (beats, and `sec` for Free), then writes `hold` (pause: the cycle position now) or swaps it for `offset` (play: carries on from that position) through `patchMod`, so it works on either leg like any modulation edit. Paused, the chip's label dims. Picking a source again drops the pause.
   **Both legs edit it** (`actions.ts::writeModParam`). On a cue: a scene edit.
   On the wall: `live.setParam` swaps the driver on the wall with no rebuild, and the
   value also goes on the draft when that layer runs the same effect, so the next

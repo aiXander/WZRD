@@ -82,9 +82,8 @@ export type Masters = {
 export type MastersState = {
   live: Masters;
   design: Masters;
-  /** §5.4 crossfade-time master (seconds) — engine-wide, not per leg. */
-  crossfade: number;
-  /** The clip-fade master, engine-wide too: seconds a layer's clip takes to change. */
+  /** The clip-fade master, engine-wide (not per leg): seconds a layer's clip takes to
+   *  change, and how long a TAKE fades the wall to the draft. */
   clipFade: number;
   /** How it changes: an index into `CLIP_FADE_MODES` (components/MastersPanel.tsx). */
   clipFadeMode: number;
@@ -92,11 +91,10 @@ export type MastersState = {
    *  by the wall's colours. Persisted per show. Absent from an older engine. */
   wallCorrection?: number;
 };
-/** `transport` channel — both legs' tempo + musical position (beats). */
-export type TransportPayload = {
-  live: { bpm: number; beats: number };
-  design: { bpm: number; beats: number };
-};
+/** `transport` channel — both legs' tempo, musical position (beats) and clock
+ *  seconds (`sec`, what `clock.phase` runs on; absent from an older engine). */
+type LegClock = { bpm: number; beats: number; sec?: number };
+export type TransportPayload = { live: LegClock; design: LegClock };
 /** layer → param → value: a leg's §5.5 override table, incl. the reserved
  *  layer-mixer keys `@opacity` / `@mute` / `@solo`. */
 export type OverrideTable = Record<string, Record<string, number>>;

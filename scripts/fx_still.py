@@ -247,6 +247,10 @@ def pack_state(t: float, bpm: float, audio: tuple, depth_bound: float, w: int, h
     return b
 
 
+# `LayerParams.bypass`: 1 − the strength slider (`--strength`); 0 = the effect at full.
+DRY = 0.0
+
+
 def pack_layer(floats: list, colors: list, box: tuple, seed: float = 0.5, sdf: tuple = (0.0,) * 4,
                integ: list | None = None, memory: tuple = NO_MEMORY,
                layer_box: tuple = FULL_BOX) -> bytes:
@@ -263,7 +267,7 @@ def pack_layer(floats: list, colors: list, box: tuple, seed: float = 0.5, sdf: t
         0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0,  # image_from_box / _meta: unbound
         0.0, 0.0, 0.0, 0.0,  # fade
         *sdf,
-        0.0, 0.0, 0.0, 0.0,  # bypass (off) + pad
+        DRY, 0.0, 0.0, 0.0,  # bypass (the dry amount, `--strength`) + pad
         *(integ or [0.0] * 32),
         *layer_box, *memory)
     assert len(b) == LAYER_BYTES
@@ -853,9 +857,13 @@ def main():
     ap.add_argument("--out", type=Path, default=REPO / "test_results" / "fx_still")
     ap.add_argument("--warmup", type=float, default=2.0, metavar="SECONDS",
                     help="memory effects (fn update): seconds simulated at 1/60 s before each still (default 2)")
+    ap.add_argument("--strength", type=float, default=1.0, metavar="0..1",
+                    help="the operator's strength slider (the engine mixes the input back in by 1 − strength; default 1)")
     add_surface_args(ap)
     a = ap.parse_args()
     names = a.effects or sorted(p.name for p in LIB.iterdir() if (p / "shader.wgsl").exists())
+    global DRY
+    DRY = 1.0 - min(max(a.strength, 0.0), 1.0)
     ov = parse_sets(a.set)
     r = Renderer()
     r.surface_from_args(a.show, a.pack)

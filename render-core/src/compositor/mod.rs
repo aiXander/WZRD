@@ -113,6 +113,11 @@ pub struct LayerPass {
     /// pass over its layer's whole box, never into the composite. These sort first
     /// in `layer_passes`, upstream first.
     stage: Option<usize>,
+    /// Where the stage renders this frame, set in [`PassPlan::tick`]: its own output,
+    /// or, when the stages after it are at strength 0, the picture their reader reads.
+    /// `None` = no pass this frame (not a stage, no reader draws, or it is itself at
+    /// strength 0 behind another stage, which then renders in its place).
+    stage_out: Option<usize>,
     /// A master effect (the scene's `post`): runs after the composite, over the whole
     /// canvas, never into it. These sort last in `layer_passes`, first to last.
     post: Option<PostPass>,
@@ -459,11 +464,10 @@ pub struct PassPlan {
     post_input: Option<usize>,
 }
 
-/// Where a master effect renders, and what masks it.
+/// A master effect's pass. Where it renders is picked per frame
+/// ([`PassPlan::encode_post`]): the picture the next running one reads.
 #[derive(Clone, Copy)]
 struct PostPass {
-    /// The entry of `PassPlan::images` the next one reads; `None` = the leg's target.
-    out: Option<usize>,
     /// Its mask is white, not the regions' union: a `canvas` layer lights the frame.
     spill: bool,
 }
@@ -787,11 +791,26 @@ impl PassPlan {
         }
         // A stage runs only for a reader that draws, last stage first: a muted or
         // picked-out layer costs nothing upstream.
-        for pass in self.layer_passes.iter_mut().rev() {
-            let Some(output) = pass.stage else { continue };
+        // A stage at strength 0 that reads another stage has no pass at all: the stage
+        // before it renders straight into the picture its reader reads (`handed`:
+        // skipped stage's input → where to render instead). The chain's first stage
+        // still runs at 0: its pass is what places the clip in the layer's box. A
+        // fading stage runs too (its fade lives in its own `sample_image`).
+        let mut handed: Vec<(usize, usize)> = Vec::new();
+        for k in (0..self.layer_passes.len()).rev() {
+            let Some(output) = self.layer_passes[k].stage else { continue };
+            let input = self.layer_passes[k].image.map(|(i, _, _)| i);
+            let upstream = input.filter(|i| self.layer_passes.iter().any(|p| p.stage == Some(*i)));
+            let pass = &mut self.layer_passes[k];
             pass.active = self.drawn[output] && pass.opacity > 0.0;
-            if let Some((i, _, _)) = pass.image {
+            if let Some(i) = input {
                 self.drawn[i] |= pass.active;
+            }
+            let out = handed.iter().find(|h| h.0 == output).map_or(output, |h| h.1);
+            pass.stage_out = pass.active.then_some(out);
+            if let Some(i) = upstream.filter(|_| pass.active && pass.bypass && pass.fade.is_none()) {
+                pass.stage_out = None;
+                handed.push((i, out));
             }
         }
 

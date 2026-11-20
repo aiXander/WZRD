@@ -503,7 +503,7 @@ impl PassPlan {
                 let slot = passes.len() + 1;
                 uniforms.write(slot, bytemuck::bytes_of(&initial));
                 let source = image.map(|(i, ..)| images[i].source());
-                let post = is_post.then_some(PostPass { out: stage_output, spill: post_spill });
+                let post = is_post.then_some(PostPass { spill: post_spill });
                 let binding = PassBinding {
                     layer_id: &layer.id,
                     slot,
@@ -543,6 +543,7 @@ impl PassPlan {
                     // Picked passes start dark until the first tick() picks.
                     active: pick_group.is_none(),
                     stage: if is_post { None } else { stage_output },
+                    stage_out: None,
                     post,
                     opacity: 1.0,
                     bypass: false,

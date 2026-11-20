@@ -140,6 +140,8 @@
       "name": "Glitch & 1-bit"
     }
   ],
-  "labels": {},
+  "labels": {
+    "canny": "Edge"
+  },
   "version": 1
 }

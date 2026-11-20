@@ -33,13 +33,9 @@ pub struct SessionFile {
     /// 3×3 homography, row-major; `None` = identity / not yet calibrated.
     pub projector_calibration: Option<[[f32; 3]; 3]>,
     pub masters: Option<MastersSnapshot>,
-    /// §5.4 crossfade-time master (seconds) — engine-wide default promote
-    /// fade. `None` = never set, boot at the [`Crossfade`] default.
-    ///
-    /// [`Crossfade`]: crate::drivers::Crossfade
-    pub crossfade: Option<f32>,
-    /// The clip-fade master: seconds and mode index ([`crate::drivers::ClipFade`]).
-    /// `None` = never set, boot at its defaults.
+    /// The clip-fade master: seconds and mode index ([`crate::drivers::ClipFade`]),
+    /// also the default TAKE fade. `None` = never set, boot at its defaults. (Old
+    /// files' `crossfade`, the TAKE fade before the two merged, is ignored.)
     pub clip_fade: Option<f32>,
     pub clip_fade_mode: Option<u32>,
     /// The Wall correction master (0..1). `None` = never set: off.
@@ -63,7 +59,6 @@ impl Default for SessionFile {
             version: SESSION_VERSION,
             projector_calibration: None,
             masters: None,
-            crossfade: None,
             clip_fade: None,
             clip_fade_mode: None,
             wall_correction: None,
@@ -165,7 +160,7 @@ mod tests {
             saturation: 1.0,
             audio_listen: 0.5,
         });
-        file.crossfade = Some(8.0);
+        file.clip_fade = Some(8.0);
         file.params.insert("flash_base".into(), 0.35);
         file.overrides
             .entry("wobble_demo".into())
@@ -182,7 +177,7 @@ mod tests {
             Some(&0.02)
         );
         assert!((loaded.masters.unwrap().audio_listen - 0.5).abs() < 1e-6);
-        assert_eq!(loaded.crossfade, Some(8.0));
+        assert_eq!(loaded.clip_fade, Some(8.0));
 
         std::fs::remove_dir_all(&dir).ok();
     }

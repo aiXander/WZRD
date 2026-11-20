@@ -1,4 +1,4 @@
-// The scale every fade-time fader shares (TAKE's FADE, the clip-fade master):
+// The fade-time scale (the clip-fade master, which TAKE fades over too, and its MIDI fader):
 // logarithmic, 50 ms to 30 s, CUT at the far left.
 
 const MIN_S = 0.05;

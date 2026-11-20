@@ -96,17 +96,19 @@ export function MediaGrid() {
         <div className="flex-1" />
         <SendToDeck />
         <UpscaleSelected />
-        <MakeFolderPlayable />
+        <MakePlayableButton />
         <ScoreControls />
         <RecentlyDeleted />
         <QueueToggle />
       </header>
-      {deleteArmed > 1 && (
-        <div className="px-3 py-1 text-[11px] bg-bad/15 text-bad border-b border-bad/40">
-          Press ⌫ again to move {deleteArmed} files to the trash (restorable for {TRASH_MINUTES} min; labels and settings are kept).
-        </div>
-      )}
       {listError && <div className="px-3 py-1 text-[11px] text-bad">{listError}</div>}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        {/* Over the grid, not a row above it: a row would shift the tiles twice per delete. */}
+        {deleteArmed > 1 && (
+          <div className="absolute inset-x-0 top-0 z-10 px-3 py-1 text-[11px] bg-[rgb(40_12_14/0.92)] text-bad border-b border-bad/40 pointer-events-none">
+            Press ⌫ again to move {deleteArmed} files to the trash (restorable for {TRASH_MINUTES} min; labels and settings are kept).
+          </div>
+        )}
       <div className="flex-1 min-h-0 overflow-y-auto p-2" data-grid-scroll="" onPointerDown={onPointerDown}>
         <div
           id={GRID_ID}
@@ -146,6 +148,7 @@ export function MediaGrid() {
                 : 'No media in this folder.'}
           </div>
         )}
+      </div>
       </div>
       {box && <div className="fixed z-40 pointer-events-none border border-deck bg-deck/10 rounded-sm" style={box} />}
     </section>
@@ -507,37 +510,56 @@ function QueueToggle() {
   );
 }
 
-/** Videos in this folder the engine can't play yet and that have no clip
- *  beside them (S8) — "Make playable" queues a `make_playable` job for each. */
-function MakeFolderPlayable() {
+/** Videos the engine can't play yet and that have no clip beside them (S8) —
+ *  "Make playable" queues a `make_playable` job for each: the selected ones when
+ *  two or more files are selected, else every one in this folder. */
+function MakePlayableButton() {
   const listing = useStudio((s) => s.listing);
+  const selected = useStudio((s) => s.selected);
   const [busy, setBusy] = useState(false);
   const items = listing?.items ?? [];
   const hasClip = new Set(items.filter((i) => i.variant === 'playable' || i.codec === 'hap' || i.codec === 'dxv').map((i) => i.render_id));
-  const todo = items.filter((i) => i.kind === 'video' && !i.playable && !hasClip.has(i.render_id));
+  const bySelection = selected.length >= 2;
+  const sel = new Set(selected);
+  const todo = items.filter(
+    (i) => (!bySelection || sel.has(i.path)) && i.kind === 'video' && !i.playable && !hasClip.has(i.render_id)
+  );
   if (!todo.length) return null;
   return (
     <Btn
       size="sm"
       tone="ghost"
       disabled={busy}
-      title="Write a playable .mov beside every video here that has none, so it can go on a deck"
+      title={
+        bySelection
+          ? 'Write a playable .mov beside every selected video that has none, so it can go on a deck'
+          : 'Write a playable .mov beside every video here that has none, so it can go on a deck'
+      }
       onClick={async () => {
         setBusy(true);
         try {
-          for (const it of todo) await startRender('make_playable', { video: it.path });
-          useStore.getState().toast(`Making ${todo.length} file${todo.length === 1 ? '' : 's'} playable`, 'ok');
-          refreshJobs();
-        } catch (e) {
-          useStore.getState().toast(`Make playable failed: ${e}`, 'bad');
+          if (await makePlayable(todo)) useStore.getState().toast(`Making ${todo.length} file${todo.length === 1 ? '' : 's'} playable`, 'ok');
         } finally {
           setBusy(false);
         }
       }}
     >
-      Make playable ({todo.length})
+      Make playable ({todo.length}{bySelection ? ' selected' : ''})
     </Btn>
   );
+}
+
+/** Queue a `make_playable` job per video (shared with the record panel's button). */
+export async function makePlayable(items: LibraryItem[]): Promise<boolean> {
+  try {
+    for (const it of items) await startRender('make_playable', { video: it.path });
+    return true;
+  } catch (e) {
+    useStore.getState().toast(`Make playable failed: ${e}`, 'bad');
+    return false;
+  } finally {
+    refreshJobs();
+  }
 }
 
 const clampScore = (v: number) => Math.min(FULL_SCORES[1], Math.max(FULL_SCORES[0], v));

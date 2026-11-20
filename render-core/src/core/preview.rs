@@ -93,8 +93,8 @@ pub(super) struct FileOpening {
 
 /// Studio file preview: one media file opened outside any scene and
 /// played into the native preview while `PreviewParams::file` is set. Its
-/// own decode thread (a clip) and playhead (wall clock since `opened`, looping,
-/// or `held` while `preview.seek` scrubs it); it never touches either leg.
+/// own decode thread (a clip) and playhead (wall clock since `opened` × `rate`,
+/// looping, or `held` while `preview.seek` scrubs it); it never touches either leg.
 /// Dropping it ends the decode thread.
 pub(super) struct FilePreview {
     pub(super) path: PathBuf,
@@ -104,6 +104,15 @@ pub(super) struct FilePreview {
     pub(super) opened: Instant,
     /// A `preview.seek` holding the playhead here (seconds) until one plays on.
     pub(super) held: Option<f64>,
+    /// Play speed (the monitor's rate slider, via `preview.seek`); 1 at open.
+    pub(super) rate: f64,
+}
+
+impl FilePreview {
+    /// Seconds into the file (unlooped; the clip source wraps it).
+    fn playhead(&self) -> f64 {
+        self.held.unwrap_or_else(|| self.opened.elapsed().as_secs_f64() * self.rate)
+    }
 }
 
 /// The reflectance photo as the wall model reads it: the show's region gains baked
@@ -482,26 +491,34 @@ impl Core {
             bind_group,
             opened: Instant::now(),
             held: None,
+            rate: 1.0,
         });
         Ok(reply)
     }
 
     /// `preview.seek` — move the Studio monitor's playhead to `t` seconds and hold
-    /// it there (`play: false`, a scrub) or play on from it. An error with no file open.
-    pub fn cmd_preview_seek(&mut self, t: f64, play: bool) -> Result<serde_json::Value, String> {
+    /// it there (`play: false`, a scrub) or play on from it, at `rate` × speed when
+    /// given (0.1–16; else the file's current rate). An error with no file open.
+    pub fn cmd_preview_seek(&mut self, t: f64, play: bool, rate: Option<f64>) -> Result<serde_json::Value, String> {
         let f = self.file_preview.as_mut().ok_or("no file is open in the preview")?;
         if !t.is_finite() {
             return Err("t must be a finite number of seconds".into());
         }
+        if let Some(r) = rate {
+            if !r.is_finite() {
+                return Err("rate must be a finite number".into());
+            }
+            f.rate = r.clamp(0.1, 16.0);
+        }
         let t = t.max(0.0);
         if play {
             let now = Instant::now();
-            f.opened = now.checked_sub(std::time::Duration::from_secs_f64(t)).unwrap_or(now);
+            f.opened = now.checked_sub(std::time::Duration::from_secs_f64(t / f.rate)).unwrap_or(now);
             f.held = None;
         } else {
             f.held = Some(t);
         }
-        Ok(serde_json::json!({ "t": t, "playing": play }))
+        Ok(serde_json::json!({ "t": t, "playing": play, "rate": f.rate }))
     }
 
     /// The file preview's contain-fit uniform for the current drawable.
@@ -524,10 +541,10 @@ impl Core {
         let ts = self.gpu_timer.as_mut().and_then(|t| t.writes(GpuPass::Preview));
         let Some(gpu) = self.gpu.as_ref() else { return };
         let (file, playhead) = match self.file_preview.as_mut() {
-            Some(f) => (
-                Some((&mut f.source, &f.bind_group)),
-                f.held.unwrap_or_else(|| f.opened.elapsed().as_secs_f64()),
-            ),
+            Some(f) => {
+                let playhead = f.playhead();
+                (Some((&mut f.source, &f.bind_group)), playhead)
+            }
             None => (None, 0.0),
         };
         let on_surface = gpu.preview_is_surface();

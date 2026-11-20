@@ -4,7 +4,7 @@
 // in the draft and aims there. The side panel, the dials, the mixer keys and the
 // stage follow the aim, and its leg shows in the side panel's header.
 //
-//   ┌ stage (PREVIEW | WALL, follows the aim) ───┬ deck: TAKE · CLEAR · FADE    ┐
+//   ┌ stage (PREVIEW | WALL, follows the aim) ───┬ deck: TAKE · BAR/NOW · CLEAR ┐
 //   │                                            ├ masters (fold to a title bar)       
 //   ├ the deck: one row per layer ───────────────┤ the aimed layer's FX stack   │
 //   │ (its mixer strip · its clips)              │ (leg badge · name · ▸)       │
@@ -242,7 +242,7 @@ export function Show() {
 
       <Pane id="side" size="340px" min={280} label="Deck + side panel">
         <Split id="show.side" dir="col">
-          <Pane id="deck" size="84px" min={82} label="Deck">
+          <Pane id="deck" size="50px" min={50} label="Deck">
             <div data-anchor="deck" className="rounded-lg border border-line bg-panel">
               <DeckPanel />
             </div>

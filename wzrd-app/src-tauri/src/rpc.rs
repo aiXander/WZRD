@@ -254,8 +254,8 @@ pub fn preview_file(state: State<AppState>, path: Option<String>) -> Result<Valu
 /// The Studio monitor's scrub bar: hold the open file's playhead at `t` seconds
 /// (`play: false`) or play on from there. Engine `preview.seek`.
 #[tauri::command(async)]
-pub fn preview_seek(state: State<AppState>, t: f64, play: bool) -> Result<Value, String> {
-    state.request("preview.seek", json!({ "t": t, "play": play }), DEFAULT_TIMEOUT)
+pub fn preview_seek(state: State<AppState>, t: f64, play: bool, rate: Option<f64>) -> Result<Value, String> {
+    state.request("preview.seek", json!({ "t": t, "play": play, "rate": rate }), DEFAULT_TIMEOUT)
 }
 
 /// §5.6 — pre-flight probe thresholds A < B (ms of predicted full-res p95).

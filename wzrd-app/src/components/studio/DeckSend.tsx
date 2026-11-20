@@ -20,6 +20,7 @@ import { parseScene } from '../../state/scene';
 import { useStore } from '../../state/store';
 import { mediaType, targets, useStudio, visibleItems } from '../../state/studio';
 import { useEscapeLayer, useModalLock } from '../../ui/media/modalState';
+import { TRASH_MINUTES } from '../../ui/media/trash';
 import { Btn } from '../../ui/primitives';
 
 const NEW = '\u0000new';
@@ -134,8 +135,22 @@ export function DeckSend({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-start justify-center pt-[18vh]" onMouseDown={onClose}>
       <div className="w-[480px] rounded-xl border border-line2 bg-panel shadow-2xl p-3 flex flex-col gap-2.5" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="text-[11px] text-fg3">
-          Send {n} file{n === 1 ? '' : 's'} to a deck{raw ? ` · ${raw} raw, encoded on the way` : ''}
+        <div className="flex items-center gap-2">
+          <span className="flex-1 min-w-0 text-[11px] text-fg3">
+            Send {n} file{n === 1 ? '' : 's'} to a deck{raw ? ` · ${raw} raw, encoded on the way` : ''}
+          </span>
+          <Btn
+            size="xs"
+            tone="danger"
+            disabled={!n || busy}
+            title={`Delete the file${n === 1 ? '' : 's'} itself (optionally with the .mp4 / .mov pair) to the ${TRASH_MINUTES}-min trash (⇧⌫)`}
+            onClick={() => {
+              onClose();
+              useStudio.setState({ diskDelete: items.map((i) => i.path) });
+            }}
+          >
+            Delete from disk…
+          </Btn>
         </div>
         <div className="flex items-start gap-2">
           <span className="w-12 shrink-0 pt-1 text-[10px] uppercase tracking-wider text-fg3">Deck</span>

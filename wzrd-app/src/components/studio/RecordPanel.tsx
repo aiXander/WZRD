@@ -13,10 +13,11 @@
 // seed re-render it exactly.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { libraryRecord, startRender, type LibraryItem, type RenderRecord } from '../../api/hub';
+import { libraryRecord, type LibraryItem, type RenderRecord } from '../../api/hub';
 import { isActiveJob } from '../../api/jobStatus';
 import { useDecks } from '../../state/decks';
 import { openDeckSend } from './DeckSend';
+import { makePlayable } from './MediaGrid';
 import { refreshJobs, useHub } from '../../state/hub';
 import { finishDraft, hoursLeft } from '../../state/drafts';
 import { canMoreLike, moreLikeThis } from '../../state/moreLike';
@@ -295,14 +296,8 @@ function MakePlayable({ item }: { item: LibraryItem }) {
       disabled={busy}
       onClick={async () => {
         setBusy(true);
-        try {
-          await startRender('make_playable', { video: item.path });
-          refreshJobs();
-        } catch (e) {
-          useStore.getState().toast(`Make playable failed: ${e}`, 'bad');
-        } finally {
-          setBusy(false);
-        }
+        await makePlayable([item]);
+        setBusy(false);
       }}
       title="Write a playable .mov beside this file, or use a matching one already there (same render id), so it can go on a deck and play natively"
     >

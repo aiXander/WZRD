@@ -1,31 +1,307 @@
 {
-  "brief": "Edge detection: Canny, Sobel, Laplacian, DoG or Morph outlines",
-  "name": "canny",
-  "description": "Edge detection of the clip with five algorithms: Canny (crisp one-line outlines, thinned to the ridge, weak edges kept only where they link to strong ones), Sobel (soft gradient bands), Laplacian (Marr-Hildreth zero crossings: closed, loopy contours), DoG (line art: where the picture is darker or brighter than around it), Morph (dilate minus erode: fat hard-sided outlines). Blurred first so noise doesn't draw; Luma or Colour edges (hue boundaries of one brightness count too), line width, a steadying time average against boil (decay; high = edge trails), glow halo and white-hot core. Colour by the clip, a tint, edge direction (rainbow outlines) or strength. The strength slider builds the edges in from the strongest while the picture fades out. Outline, line drawing, contour, sketch, wireframe, edge detect. Memory effect: Clear resets it. Surface map: Mask or Reveal by a wall map, Trace (the wall's own lines light wherever the clip is lit).",
-  "audio": "threshold (audio.high, range ~[0.25, 0.08]) or glow",
+  "audio": "threshold (audio.high, range ~[0.2, 0.06]) or glow",
+  "brief": "Edge: fine edge light over the clip, edges alone on black at full strength",
+  "description": "Edge detection of the clip. The strength slider runs from the picture to pure edges: up to 50% the edges are added as light on top of the untouched clip, from 50% to 100% the clip fades out from under them, so 100% is the edges alone on black (50% = clip plus full edges). Six methods: Fine (the default: thin anti-aliased lines whose brightness follows the edge's contrast, so texture draws faintly and outlines brightly), Soft (Sobel gradient bands), Contour (Laplacian zero crossings: closed, loopy contours), Ink (DoG line art: where the picture is darker or brighter than around it), Bold (dilate minus erode: fat hard-sided outlines), Canny (hard one-line outlines, weak edges kept only where they link to strong ones). threshold = sensitivity (lower shows more detail), blur = the detail size, width and thin shape the line, glow adds a halo, decay averages over time (0 = crisp; raise it against boil, high = edge trails). Colour by the clip, a tint, edge direction (rainbow outlines), strength, or plain White (black-and-white line art at full strength). gain scales the edge light. Edge, edges, outline, line drawing, contour, sketch, wireframe, edge detect, canny, sobel, sharpen, detail. Memory effect: Clear resets it. Surface map (acts on the edges only): Mask or Reveal by a wall map, Trace (the wall's own lines light wherever the clip is lit).",
   "inputs": [
-    {"name": "image", "type": "image"},
-    {"name": "method", "type": "float", "default": 0, "min": 0, "max": 4, "step": 1, "ui": {"options": ["Canny", "Sobel", "Laplacian", "DoG", "Morph"], "section": "Detect"}},
-    {"name": "threshold", "type": "float", "default": 0.12, "min": 0.01, "max": 0.6, "step": 0.005, "ui": {"curve": 2}},
-    {"name": "low", "type": "float", "default": 0.4, "min": 0.05, "max": 1, "step": 0.01},
-    {"name": "link", "type": "float", "default": 6, "min": 0, "max": 16, "step": 1, "unit": "px", "ui": {"show_when": {"method": [0, 2]}}, "widget": "hidden"},
-    {"name": "blur", "type": "float", "default": 1.5, "min": 0.5, "max": 8, "step": 0.1, "unit": "px", "ui": {"curve": 2}},
-    {"name": "source", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1, "ui": {"options": ["Luma", "Colour"], "show_when": {"method": [0, 1, 2]}}, "widget": "hidden"},
-    {"name": "polarity", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Dark", "Bright", "Both"], "show_when": {"method": [3]}}},
-    {"name": "width", "type": "float", "default": 1.2, "min": 0.25, "max": 4, "step": 0.05, "unit": "px", "ui": {"section": "Line", "show_when": {"method": [0, 2, 4]}}},
-    {"name": "thin", "type": "float", "default": 1, "min": 0, "max": 1, "step": 0.01, "ui": {"show_when": {"method": [0]}}},
-    {"name": "decay", "type": "float", "default": 0.1, "min": 0, "max": 1, "step": 0.01, "ui": {"section": "Line"}},
-    {"name": "color", "type": "float", "default": 0, "min": 0, "max": 3, "step": 1, "ui": {"options": ["Clip", "Tint", "Direction", "Strength"], "section": "Colour"}},
-    {"name": "hue", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01, "ui": {"show_when": {"color": [2]}}, "widget": "hidden"},
-    {"name": "weight", "type": "float", "default": 0.3, "min": 0, "max": 1, "step": 0.01, "widget": "hidden"},
-    {"name": "core", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01, "widget": "hidden"},
-    {"name": "glow", "type": "float", "default": 0.15, "min": 0, "max": 1, "step": 0.01},
-    {"name": "fill", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "map", "type": "float", "default": 0, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
-    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Reveal", "Trace"]}},
-    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01},
-    {"name": "tint", "type": "color", "default": "#7fd8ff", "ui": {"section": "Colour", "show_when": {"color": [1, 3]}}},
-    {"name": "weak", "type": "color", "default": "#ff3d8b", "ui": {"section": "Colour", "show_when": {"color": [3]}}, "widget": "hidden"}
-  ]
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 0,
+      "max": 5,
+      "min": 0,
+      "name": "method",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Fine",
+          "Soft",
+          "Contour",
+          "Ink",
+          "Bold",
+          "Canny"
+        ],
+        "section": "Detect"
+      }
+    },
+    {
+      "default": 0.05127654896010226,
+      "max": 0.6,
+      "min": 0.01,
+      "name": "threshold",
+      "step": 0.005,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      }
+    },
+    {
+      "default": 0.684629687747336,
+      "max": 1,
+      "min": 0.05,
+      "name": "low",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 6,
+      "max": 16,
+      "min": 0,
+      "name": "link",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "method": [
+            2,
+            5
+          ]
+        }
+      },
+      "unit": "px",
+      "widget": "hidden"
+    },
+    {
+      "default": 0.5,
+      "max": 8,
+      "min": 0.5,
+      "name": "blur",
+      "step": 0.1,
+      "type": "float",
+      "ui": {
+        "curve": 2
+      },
+      "unit": "px"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "source",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Luma",
+          "Colour"
+        ],
+        "show_when": {
+          "method": [
+            0,
+            1,
+            2,
+            5
+          ]
+        }
+      },
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "polarity",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Dark",
+          "Bright",
+          "Both"
+        ],
+        "show_when": {
+          "method": [
+            3
+          ]
+        }
+      }
+    },
+    {
+      "default": 1.6783984375,
+      "max": 4,
+      "min": 0.25,
+      "name": "width",
+      "step": 0.05,
+      "type": "float",
+      "ui": {
+        "section": "Line",
+        "show_when": {
+          "method": [
+            0,
+            2,
+            4,
+            5
+          ]
+        }
+      },
+      "unit": "px"
+    },
+    {
+      "default": 0.525796875,
+      "max": 1,
+      "min": 0,
+      "name": "thin",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "method": [
+            0,
+            5
+          ]
+        }
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 4,
+      "max": 4,
+      "min": 0,
+      "name": "color",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Clip",
+          "Tint",
+          "Direction",
+          "Strength",
+          "White"
+        ],
+        "section": "Colour"
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float",
+      "ui": {
+        "show_when": {
+          "color": [
+            2
+          ]
+        }
+      },
+      "widget": "hidden"
+    },
+    {
+      "default": 0.3,
+      "max": 1,
+      "min": 0,
+      "name": "weight",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "core",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 0.1798125,
+      "max": 1,
+      "min": 0,
+      "name": "glow",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 1,
+      "max": 1,
+      "min": 0,
+      "name": "fill",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Reveal",
+          "Trace"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": "#7fd8ff",
+      "name": "tint",
+      "type": "color",
+      "ui": {
+        "section": "Colour",
+        "show_when": {
+          "color": [
+            1,
+            3
+          ]
+        }
+      }
+    },
+    {
+      "default": "#ff3d8b",
+      "name": "weak",
+      "type": "color",
+      "ui": {
+        "section": "Colour",
+        "show_when": {
+          "color": [
+            3
+          ]
+        }
+      },
+      "widget": "hidden"
+    }
+  ],
+  "name": "canny"
 }

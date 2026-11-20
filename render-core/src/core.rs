@@ -30,7 +30,7 @@ use anyhow::{Context, Result};
 
 use crate::alignment::{self, AlignmentDoc, AlignmentState};
 use crate::compositor::{image_jobs_for, resolve_effect_def, BuildExtras, Carry, ImageOpens, PassPlan};
-use crate::drivers::{ClipFade, Crossfade, Masters, ParamOverrides, RateGate, SliderBank, Transport, WallCorrection};
+use crate::drivers::{ClipFade, Masters, ParamOverrides, RateGate, SliderBank, Transport, WallCorrection};
 use crate::effects::{EffectKind, EffectRegistry, InputSlot};
 use crate::feeds::{self, Feeds};
 use crate::gpu::{
@@ -219,10 +219,8 @@ pub struct Core {
     /// server (`master.set`). Never reachable from scene.json.
     masters: Arc<Masters>,
 
-    /// §5.4 crossfade-time master — engine-wide default promote fade
-    /// (seconds), shared with the WS server. Not per leg (see [`Crossfade`]).
-    crossfade: Arc<Crossfade>,
-    /// The clip-fade master, read when a plan replaces another.
+    /// The clip-fade master, read when a plan replaces another; also the
+    /// default TAKE fade (`promote` without `fade_ms`).
     clip_fade: Arc<ClipFade>,
     /// The Wall correction master, read into the final pass every frame.
     wall_correction: Arc<WallCorrection>,
@@ -426,8 +424,6 @@ impl Core {
             )
         };
         let design_transport = Transport::new(scene.transport.bpm);
-        // §5.4 crossfade-time master — engine-wide (not per leg).
-        let crossfade = Crossfade::new();
         let clip_fade = ClipFade::new();
         let wall_correction = WallCorrection::new();
         let probe_thresholds = ProbeThresholds::new();
@@ -443,9 +439,6 @@ impl Core {
                 session_calibration = s.projector_calibration;
                 if let Some(m) = &s.masters {
                     masters.restore(m);
-                }
-                if let Some(cf) = s.crossfade {
-                    crossfade.set(cf);
                 }
                 if let Some(seconds) = s.clip_fade {
                     clip_fade.set_seconds(seconds);
@@ -538,7 +531,6 @@ impl Core {
             bus: bus.clone(),
             sliders: Arc::clone(&sliders),
             masters: Arc::clone(&masters),
-            crossfade: Arc::clone(&crossfade),
             clip_fade: Arc::clone(&clip_fade),
             wall_correction: Arc::clone(&wall_correction),
             overrides: Arc::clone(&overrides),
@@ -634,7 +626,6 @@ impl Core {
             audio_features_rev: None,
             sliders,
             masters,
-            crossfade,
             clip_fade,
             wall_correction,
             wall_photos_loaded: false,
@@ -2400,7 +2391,6 @@ impl Core {
             version: crate::session::SESSION_VERSION,
             projector_calibration: self.session_calibration,
             masters: Some(self.masters.snapshot()),
-            crossfade: Some(self.crossfade.seconds()),
             clip_fade: Some(self.clip_fade.seconds()),
             clip_fade_mode: Some(self.clip_fade.mode()),
             wall_correction: Some(self.wall_correction.get()),

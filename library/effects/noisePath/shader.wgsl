@@ -19,8 +19,10 @@
 // point, no trig), which keeps the look: curls, hairpins, a ball of strands.
 // Left out: the original inverts the frame every other cycle (a grey flood over the whole
 // wall), which isn't additive light.
-// Audio: `audio` (a low-band kick adds to the beat punch: zoom + RGB split; 0 = none).
-// Surface (f_param 15–17, the map trio): Mask / Reveal light by the picked map; Warp
+// Audio: `audio` (a low-band kick adds to the beat punch: zoom + RGB split; 0 = none) and
+// `throb` (the kick swells the whole tangle: size × (1 + throb × kick), back down as the
+// kick's envelope decays; 0 = none).
+// Surface (f_param 16–18, the map trio): Mask / Reveal light by the picked map; Warp
 // bends the picture round the map's shapes (the strands curve over the wall's relief);
 // Focus racks the lens by the map: strands go thin and white-hot on its white and melt
 // into bokeh on its dark, so the wall's features come into focus. Focus only narrows
@@ -104,13 +106,13 @@ fn seg_hits(x: vec2<f32>, a: vec2<f32>, d: vec2<f32>, l2: f32, r2: f32) -> f32 {
     return frac / r2;
 }
 
-// ── The surface-map trio: f_param 15 map (catalog index), 16 mode, 17 amount ──
+// ── The surface-map trio: f_param 16 map (catalog index), 17 mode, 18 amount ──
 const M_MASK: u32 = 0u;
 const M_REVEAL: u32 = 1u;
 const M_WARP: u32 = 2u;
 const M_FOCUS: u32 = 3u;
 fn sm_field(uv: vec2<f32>, blur: f32) -> f32 {
-    return conditioning_field(u32(f_param(15u) + 0.5), uv, blur);
+    return conditioning_field(u32(f_param(16u) + 0.5), uv, blur);
 }
 // The field's rise over `e` canvas heights rightward and downward (one-sided, three
 // reads at blur `e`), and the field itself in z.
@@ -129,9 +131,10 @@ var<private> walk_kick: f32;
 fn frame_setup() -> vec3<f32> {
     let grow = f_param(1u);
     let cycle = max(f_param(2u), 1.0);
-    let size = f_param(6u);
+    // The kick swells the tangle (`throb`); tick, update and effect all scale by this.
+    let size = f_param(6u) * (1.0 + f_param(9u) * state.onset_low);
     let pulse = f_param(7u);
-    let audio = f_param(13u);
+    let audio = f_param(14u);
 
     let res = state.resolution.xy;
     let b = region_bbox();
@@ -311,7 +314,8 @@ fn key_mix4(h: u32, v: vec4<f32>) -> u32 {
 fn slots_key() -> f32 {
     var h = key_mix4(2166136261u, vec4<f32>(state.time, state.bpm, state.onset_low, region_seed()));
     h = key_mix4(h, vec4<f32>(f_param(0u), f_param(2u), f_param(3u), f_param(4u)));
-    h = key_mix4(h, vec4<f32>(f_param(5u), f_param(6u), f_param(7u), f_param(13u)));
+    h = key_mix4(h, vec4<f32>(f_param(5u), f_param(6u), f_param(7u), f_param(14u)));
+    h = key_mix(h, f_param(9u));
     h = key_mix4(h, region_bbox());
     h = key_mix4(h, vec4<f32>(region_centroid(), state.resolution.xy));
     return f32(h >> 8u);
@@ -381,13 +385,13 @@ fn effect(uv: vec2<f32>, mask: f32) -> vec4<f32> {
     let blur = f_param(3u);
     let width = f_param(5u);
     let split = f_param(8u);
-    let grain = f_param(9u);
-    let exposure = f_param(10u);
-    let hue = f_param(11u);
-    let tint = f_param(12u);
-    let gain = f_param(14u);
-    let sm_mode = u32(f_param(16u) + 0.5);
-    let sm_amt = clamp(f_param(17u), 0.0, 1.0);
+    let grain = f_param(10u);
+    let exposure = f_param(11u);
+    let hue = f_param(12u);
+    let tint = f_param(13u);
+    let gain = f_param(15u);
+    let sm_mode = u32(f_param(17u) + 0.5);
+    let sm_amt = clamp(f_param(18u), 0.0, 1.0);
 
     let fs = frame_setup();
     let shown = fs.x;

@@ -472,6 +472,15 @@ function syncLeds() {
 // ---------- the relay (LEDs mode) ----------
 
 let relayKey = '';
+let relayQueue: Promise<unknown> = Promise.resolve();
+
+/** One shell call after the other. Entering a relay mode is two calls (darken, then
+ *  hand over); a mode left before the first one answered must not get its "off"
+ *  to the shell ahead of that "on", or the shell keeps the pads for ledctl. */
+function toShell(cmd: string, args: Record<string, unknown>): Promise<unknown> {
+  relayQueue = relayQueue.then(() => call(cmd, args)).catch(() => {});
+  return relayQueue;
+}
 
 /** Tell the shell which messages are ledctl's. Leaving a relay mode repaints every
  *  light: ledctl had them. */
@@ -484,8 +493,9 @@ function syncRelay() {
   const was = relayKey;
   relayKey = key;
   if (!mode) {
-    void call('midi_relay', args).catch(() => {});
-    if (was) resetLeds();
+    void toShell('midi_relay', args).then(() => {
+      if (was) resetLeds();
+    });
     return;
   }
   // WZRD's lights on ledctl's controls go dark first, so ledctl's can't be wiped by them.
@@ -493,16 +503,32 @@ function syncRelay() {
   const dark = (tpl?.controls ?? []).filter((c) => c.led && c.hw.startsWith('note:') && forwarded(c.hw, mode) && sent.get(c.hw));
   for (const c of dark) sent.delete(c.hw);
   const messages = dark.map((c) => [0x90, Number(c.hw.slice(5)), 0]);
-  void (messages.length ? call('midi_send', { port: args.device, messages }) : Promise.resolve())
-    .catch(() => {})
-    .then(() => call('midi_relay', args))
-    .catch(() => {});
+  if (messages.length) void toShell('midi_send', { port: args.device, messages });
+  void toShell('midi_relay', args);
 }
 
 // ---------- boot ----------
 
 let started = false;
 let lastWarn = 0;
+
+/** Everything `initMidi` listens to, so a hot update can stop this copy of the module. */
+const stops: (() => void)[] = [];
+let disposed = false;
+const keep = (stop: () => void) => (disposed ? stop() : void stops.push(stop));
+
+// Dev only. A hot update (this file or anything it imports, `actions.ts` included)
+// runs a new copy of this module, and the app starts that copy's mapper. The old
+// copy must stop, or two mappers, each in its own mode, both act on every touch and
+// fight over the lights and the relay (two mode buttons lit, dead pads).
+if (import.meta.hot) {
+  import.meta.hot.dispose((data) => {
+    data.mode = get().mode;
+    disposed = true;
+    window.clearTimeout(ledTimer);
+    for (const stop of stops.splice(0)) stop();
+  });
+}
 
 /** A plugged-in controller the app knows, when nothing is mapped yet: its preset. */
 function adoptTemplate() {
@@ -519,19 +545,22 @@ export async function initMidi() {
   set({ templates, ports });
   try {
     const config = await call<MidiConfig | null>('midi_config_read');
-    if (config) set({ config, mode: config.modes[0]?.id ?? '' });
+    const mode = import.meta.hot?.data.mode as string | undefined;
+    if (config) set({ config, mode: config.modes.find((m) => m.id === mode)?.id ?? config.modes[0]?.id ?? '' });
   } catch (e) {
     set({ unsaved: String(e) });
     useStore.getState().toast(`MIDI mapping not loaded: ${e}`, 'warn');
   }
   adoptTemplate();
-  await listenEvent<Ports>('midi:ports', (p) => {
-    set({ ports: p });
-    adoptTemplate();
-    // A controller plugged back in comes up dark: light it again.
-    resetLeds();
-  });
-  await listenEvent<{ port: string; bytes: number[] }>('midi:message', ({ port, bytes }) => {
+  keep(
+    await listenEvent<Ports>('midi:ports', (p) => {
+      set({ ports: p });
+      adoptTemplate();
+      // A controller plugged back in comes up dark: light it again.
+      resetLeds();
+    })
+  );
+  const onBytes = ({ port, bytes }: { port: string; bytes: number[] }) => {
     try {
       onMessage(port, bytes);
     } catch (e) {
@@ -541,31 +570,41 @@ export async function initMidi() {
         console.warn('midi:', e);
       }
     }
-  });
+  };
+  keep(await listenEvent<{ port: string; bytes: number[] }>('midi:message', onBytes));
   // The lights follow what plays and what is mapped, whoever changed it.
   let scenes = ['', ''];
-  useStore.subscribe((st) => {
-    if (st.sceneJson === scenes[0] && st.liveSceneJson === scenes[1]) return;
-    scenes = [st.sceneJson, st.liveSceneJson];
-    scheduleLeds();
-  });
-  let doc: unknown = null;
-  useDecks.subscribe((st) => {
-    if (st.doc === doc) return;
-    doc = st.doc;
-    scheduleLeds();
-  });
-  useMidi.subscribe((st, prev) => {
-    if (st.config !== prev.config || st.mode !== prev.mode || st.mapping !== prev.mapping) {
-      syncRelay();
+  keep(
+    useStore.subscribe((st) => {
+      if (st.sceneJson === scenes[0] && st.liveSceneJson === scenes[1]) return;
+      scenes = [st.sceneJson, st.liveSceneJson];
       scheduleLeds();
-    }
-  });
-  await listenEvent<Pick<RelayLink, 'state' | 'detail'>>('midi:relay', (r) => {
-    const cur = get().relay;
-    if (cur) set({ relay: { ...cur, ...r } });
-  });
+    })
+  );
+  let doc: unknown = null;
+  keep(
+    useDecks.subscribe((st) => {
+      if (st.doc === doc) return;
+      doc = st.doc;
+      scheduleLeds();
+    })
+  );
+  keep(
+    useMidi.subscribe((st, prev) => {
+      if (st.config !== prev.config || st.mode !== prev.mode || st.mapping !== prev.mapping) {
+        syncRelay();
+        scheduleLeds();
+      }
+    })
+  );
+  keep(
+    await listenEvent<Pick<RelayLink, 'state' | 'detail'>>('midi:relay', (r) => {
+      const cur = get().relay;
+      if (cur) set({ relay: { ...cur, ...r } });
+    })
+  );
   set({ relay: await call<RelayLink>('midi_relay_target') });
+  if (disposed) return;
   syncRelay();
   resetLeds();
 }

@@ -1,19 +1,107 @@
 {
-  "brief": "Feedback tunnel: bright parts echo outward in a fading spiral",
-  "name": "echo",
-  "description": "Video feedback tunnel: every frame the picture is copied slightly zoomed and turned around the region's centre, so bright parts of the clip leave echoes that spiral outward (or inward) and fade, shifting hue as they go. Infinite zoom, droste, vortex, recursive trails. Memory effect: Clear wipes the echoes. Surface map: mask by a wall map, Warp (echoes are pulled onto the map's white as they travel: the tunnel catches on the wall's lines), Decay (echoes linger on the map's white, die fast off it).",
   "audio": "zoom (audio.low, range ~[1.1, 1.8])",
+  "brief": "Feedback tunnel: bright parts echo outward in a fading spiral",
+  "description": "Video feedback tunnel: every frame the picture is copied slightly zoomed and turned around the region's centre, so bright parts of the clip leave echoes that spiral outward (or inward) and fade, shifting hue as they go. Infinite zoom, droste, vortex, recursive trails. Memory effect: Clear wipes the echoes. Surface map: mask by a wall map, Warp (echoes are pulled onto the map's white as they travel: the tunnel catches on the wall's lines), Decay (echoes linger on the map's white, die fast off it).",
   "inputs": [
-    {"name": "image", "type": "image"},
-    {"name": "threshold", "type": "float", "default": 0.35, "min": 0, "max": 0.95, "step": 0.01},
-    {"name": "decay", "type": "float", "default": 0.7, "min": 0, "max": 1, "step": 0.01},
-    {"name": "zoom", "type": "float", "default": 1.35, "min": 0.5, "max": 3, "step": 0.01, "unit": "×/s"},
-    {"name": "spin", "type": "float", "default": 20, "min": -180, "max": 180, "step": 1, "unit": "°/s"},
-    {"name": "hue", "type": "float", "default": 0.15, "min": -1, "max": 1, "step": 0.01, "unit": "turns/s"},
-    {"name": "base", "type": "float", "default": 1, "min": 0, "max": 1.5, "step": 0.01, "widget": "hidden"},
-    {"name": "gain", "type": "float", "default": 1, "min": 0, "max": 2, "step": 0.01},
-    {"name": "map", "type": "float", "default": 2, "min": 0, "max": 31, "step": 1, "ui": {"picks": "map", "section": "Surface"}},
-    {"name": "map_mode", "type": "float", "default": 0, "min": 0, "max": 2, "step": 1, "ui": {"options": ["Mask", "Warp", "Decay"]}},
-    {"name": "map_amount", "type": "float", "default": 0, "min": 0, "max": 1, "step": 0.01}
-  ]
+    {
+      "name": "image",
+      "type": "image"
+    },
+    {
+      "default": 0.3499999940395355,
+      "max": 0.95,
+      "min": 0,
+      "name": "threshold",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.699999988079071,
+      "max": 1,
+      "min": 0,
+      "name": "decay",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 0.9989453125,
+      "max": 3,
+      "min": 0.5,
+      "name": "zoom",
+      "step": 0.01,
+      "type": "float",
+      "unit": "×/s"
+    },
+    {
+      "default": 0,
+      "max": 180,
+      "min": -180,
+      "name": "spin",
+      "step": 1,
+      "type": "float",
+      "unit": "°/s"
+    },
+    {
+      "default": 0.15000000596046448,
+      "max": 1,
+      "min": -1,
+      "name": "hue",
+      "step": 0.01,
+      "type": "float",
+      "unit": "turns/s"
+    },
+    {
+      "default": 1,
+      "max": 1.5,
+      "min": 0,
+      "name": "base",
+      "step": 0.01,
+      "type": "float",
+      "widget": "hidden"
+    },
+    {
+      "default": 1,
+      "max": 2,
+      "min": 0,
+      "name": "gain",
+      "step": 0.01,
+      "type": "float"
+    },
+    {
+      "default": 2,
+      "max": 31,
+      "min": 0,
+      "name": "map",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "picks": "map",
+        "section": "Surface"
+      }
+    },
+    {
+      "default": 0,
+      "max": 2,
+      "min": 0,
+      "name": "map_mode",
+      "step": 1,
+      "type": "float",
+      "ui": {
+        "options": [
+          "Mask",
+          "Warp",
+          "Decay"
+        ]
+      }
+    },
+    {
+      "default": 0,
+      "max": 1,
+      "min": 0,
+      "name": "map_amount",
+      "step": 0.01,
+      "type": "float"
+    }
+  ],
+  "name": "echo"
 }

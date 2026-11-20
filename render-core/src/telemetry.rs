@@ -490,11 +490,8 @@ pub struct ProbeReport {
 pub struct MastersState {
     pub live: crate::drivers::MastersSnapshot,
     pub design: crate::drivers::MastersSnapshot,
-    /// §5.4 crossfade-time master (seconds) — engine-wide, not per leg: the
-    /// default promote fade. Carried here so every client converges on one
-    /// value without a second telemetry channel.
-    pub crossfade: f32,
-    /// The clip-fade master (engine-wide too): seconds + mode index.
+    /// The clip-fade master (engine-wide, not per leg): seconds + mode index.
+    /// Its seconds are also the default TAKE fade.
     #[serde(rename = "clipFade")]
     pub clip_fade: f32,
     #[serde(rename = "clipFadeMode")]

@@ -9,7 +9,7 @@
 //   layer.prev · layer.next              move the aim a row up / down
 //   slot.<r>.<c> · cue.<r>.<c>           fire / cue the tile in row r, column c
 //   master.<name>                        brightness saturation speed audioListen
-//                                        clipFade wallCorrection crossfade
+//                                        clipFade wallCorrection (old crossfade = clipFade)
 //   mfx.<n>.strength · fx.<n>.strength   master effect n · the aimed layer's effect n
 //   take clear blackout flash freeze tap resync
 //   deck.prev · deck.next · deck.<n>     the deck tabs
@@ -30,7 +30,6 @@ import {
   resyncBeat,
   setChainStrength,
   setClipFade,
-  setCrossfade,
   setMaster,
   setMasterEffectStrength,
   setOpacity,
@@ -41,11 +40,10 @@ import {
   toggleBlackout,
   toggleFreeze,
 } from './actions';
-import { BRIGHTNESS_MAX } from './brightness';
 import { clipsByLayer } from './clips';
 import { activeDeck, currentRows, setActive, useDecks, type DeckRow } from './decks';
 import { readChain } from './fxChain';
-import { SPEED_CURVE } from './masterScale';
+import { BRIGHTNESS_CURVE, SPEED_CURVE } from './masterScale';
 import { parseScene } from './scene';
 import { useStore, type Masters } from './store';
 import { posToSeconds, secondsToPos } from '../ui/fadeTime';
@@ -135,7 +133,7 @@ function legMaster(name: keyof Masters, scale: Scale): Target {
   };
 }
 
-function engineMaster(name: 'clipFade' | 'crossfade' | 'wallCorrection', scale: Scale, write: (v: number) => void): Target {
+function engineMaster(name: 'clipFade' | 'wallCorrection', scale: Scale, write: (v: number) => void): Target {
   return {
     kind: 'fader',
     get: () => {
@@ -147,12 +145,11 @@ function engineMaster(name: 'clipFade' | 'crossfade' | 'wallCorrection', scale: 
 }
 
 const MASTERS: Record<string, () => Target> = {
-  brightness: () => legMaster('brightness', linear(BRIGHTNESS_MAX, 1)),
+  brightness: () => legMaster('brightness', { ...BRIGHTNESS_CURVE, def: 1 }),
   saturation: () => legMaster('saturation', linear(2, 1)),
   speed: () => legMaster('speed', { ...SPEED_CURVE, def: 1 }),
   audioListen: () => legMaster('audioListen', linear(1)),
   clipFade: () => engineMaster('clipFade', fadeTime, setClipFade),
-  crossfade: () => engineMaster('crossfade', fadeTime, setCrossfade),
   wallCorrection: () => engineMaster('wallCorrection', linear(1), setWallCorrection),
 };
 
@@ -280,7 +277,8 @@ export function resolve(id: string): Target | null {
       return whole && Number.isInteger(c) && c >= 1 ? slotTarget(n, c, head === 'cue') : null;
     }
     case 'master':
-      return MASTERS[a]?.() ?? null;
+      // `crossfade` was the TAKE fade, merged into the clip fade: old mappings follow it.
+      return MASTERS[a === 'crossfade' ? 'clipFade' : a]?.() ?? null;
     case 'mfx':
       return whole && b === 'strength'
         ? strengthTarget(() => postIds(useStore.getState().sceneJson)[n - 1], setMasterEffectStrength, () => 'design')
@@ -309,7 +307,6 @@ const MASTER_NAMES: Record<string, string> = {
   speed: 'Speed',
   audioListen: 'Audio listen',
   clipFade: 'Clip fade',
-  crossfade: 'TAKE fade',
   wallCorrection: 'Wall correction',
 };
 const ACTION_NAMES: Record<string, string> = {

@@ -12,6 +12,7 @@
 import { useEffect, useRef } from 'react';
 import {
   FREE_RATES,
+  isModPaused,
   MOD_SHAPES,
   TEMPO_RATES,
   modPeriod,
@@ -24,6 +25,7 @@ import {
   setModRate,
   setModShape,
   setModTarget,
+  toggleModPause,
   type ModShape,
   type ModSource,
 } from '../state/actions';
@@ -116,12 +118,27 @@ const fracLabel = (p: number) => (p === 0.25 ? '¼' : p === 0.5 ? '½' : String(
 
 // ---------- chip ----------
 
-/** The row's modulation chip: `+ MOD`, or the source at a glance. */
+/** Pause / play glyph for the chip's toggle. */
+function PauseGlyph({ paused }: { paused: boolean }) {
+  return (
+    <svg width={8} height={9} viewBox="0 0 8 9" aria-hidden className="shrink-0">
+      {paused ? <path d="M1 0.5 L7.5 4.5 L1 8.5 Z" fill="currentColor" /> : <path d="M1 0.5h2v8H1zM5 0.5h2v8H5z" fill="currentColor" />}
+    </svg>
+  );
+}
+
+/** The row's modulation chip: `+ MOD`, or the source at a glance. A clock
+ *  modulation also gets a tiny pause / play toggle: paused, it stands still and
+ *  plays on from the same spot. */
 export function ModChip({
+  layerId,
+  param,
   raw,
   disabled,
   onClick,
 }: {
+  layerId: string;
+  param: string;
   raw: any;
   disabled: boolean;
   onClick: (el: HTMLElement) => void;
@@ -129,18 +146,13 @@ export function ModChip({
   const driver = isDriver(raw) && raw.driver !== 'ui.slider' ? raw : null;
   const src = modSourceOf(driver);
   const shape = modShapeOf(driver);
+  const paused = isModPaused(driver);
   const text = driver ? (shape ? rateLabel(driver) : src?.label ?? driver.driver.replace(/^.*\./, '')) : null;
   const long = driver ? [src?.label, shape && MOD_SHAPES.find((s) => s.id === shape)?.label, shape && rateLabel(driver)].filter(Boolean).join(' · ') : '';
   return (
-    <button
-      onClick={disabled ? undefined : (e) => onClick(e.currentTarget)}
-      title={
-        driver
-          ? `Driven by ${long}${disabled ? '' : ' — click to edit or remove'}`
-          : 'Make this move: route a kick, a band or a clock shape onto it'
-      }
+    <div
       className={
-        'h-[26px] rounded-[5px] border text-[10px] font-semibold tracking-wide px-1.5 flex items-center justify-center gap-1 min-w-0 ' +
+        'h-[26px] rounded-[5px] border text-[10px] font-semibold tracking-wide flex items-stretch min-w-0 ' +
         (driver
           ? 'border-mod/60 bg-mod/15 text-mod'
           : disabled
@@ -149,15 +161,39 @@ export function ModChip({
         (disabled ? ' cursor-not-allowed' : '')
       }
     >
-      {driver ? (
-        <>
-          {shape ? <ShapeGlyph shape={shape} width={14} height={10} /> : <span>∿</span>}
-          <span className="truncate">{text}</span>
-        </>
-      ) : (
-        '+ MOD'
+      {shape && !disabled && (
+        <button
+          onClick={() => void toggleModPause(layerId, param)}
+          title={paused ? 'Play: carry on from where it stopped' : 'Pause: hold the modulation where it is'}
+          className="pl-1.5 pr-0.5 flex items-center opacity-70 hover:opacity-100"
+        >
+          <PauseGlyph paused={paused} />
+        </button>
       )}
-    </button>
+      <button
+        onClick={disabled ? undefined : (e) => onClick(e.currentTarget.parentElement as HTMLElement)}
+        title={
+          driver
+            ? `Driven by ${long}${paused ? ' (paused)' : ''}${disabled ? '' : ' — click to edit or remove'}`
+            : 'Make this move: route a kick, a band or a clock shape onto it'
+        }
+        className={
+          'flex-1 min-w-0 flex items-center justify-center gap-1 ' +
+          (shape && !disabled ? 'pl-0.5 pr-1.5' : 'px-1.5') +
+          (paused ? ' opacity-50' : '') +
+          (disabled ? ' cursor-not-allowed' : '')
+        }
+      >
+        {driver ? (
+          <>
+            {shape ? <ShapeGlyph shape={shape} width={12} height={10} /> : <span>∿</span>}
+            <span className="truncate">{text}</span>
+          </>
+        ) : (
+          '+ MOD'
+        )}
+      </button>
+    </div>
   );
 }
 

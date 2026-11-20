@@ -442,7 +442,7 @@ function DeckTabs() {
     return () => clearTimeout(t);
   }, [armed]);
   return (
-    <div className="flex items-center gap-1 px-2 py-1 border-b border-line shrink-0 overflow-x-auto">
+    <div className="thin-x flex items-center gap-1 px-2 py-1 border-b border-line shrink-0 overflow-x-auto">
       {doc.decks.map((d, i) => {
         const active = d.name === doc.active;
         return editing === d.name ? (
@@ -956,7 +956,7 @@ const SlotTile = memo(function SlotTile({
         onDeleteFromDisk={() => setDeleting(true)}
       />
     )}
-    {deleting && <DeleteFromDiskDialog slot={slot} onClose={() => setDeleting(false)} />}
+    {deleting && <DeleteFromDiskDialog files={[slot]} fromDeck onClose={() => setDeleting(false)} />}
     {issuesOpen && <TileIssuesModal slot={slot} row={row} issues={issues} onClose={() => setIssuesOpen(false)} />}
     </>
   );

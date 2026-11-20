@@ -79,34 +79,55 @@ right with no audio (`--no-osc`).
 | `pixelate` | big pixels anchored on the clip box; `dot` makes LED dots with dark gaps | `size` |
 | `posterize` | a few flat colour bands, perceptually even | `levels` |
 | `edgeGlow` | Sobel outlines lit in the clip's colour (or `tint`), flat areas dark | `boost` |
-| `canny` | edge detection, `method` Canny (thinned, hysteresis) / Sobel (soft bands) / Laplacian (zero crossings) / DoG (line art) / Morph (fat outlines); Luma / Colour edges, colour by Clip / Tint / Direction / Strength (memory) | `threshold` |
+| `canny` (shown as **Edge**) | the clip's edges as fine light: added on top of the clip up to 50 % strength, alone on black at 100 %; `method` Fine (default: thinned lines lit in proportion to contrast) / Soft (Sobel bands) / Contour (Laplacian zero crossings) / Ink (DoG line art) / Bold (fat outlines) / Canny (hard lines, hysteresis); Luma / Colour edges, colour by Clip / Tint / Direction / Strength / White (memory) | `threshold` |
 | `noiseDisplace` | displacement, `source` Noise (two drifting value-noise fields) Clip (the clip's own brightness pushes it along `angle`: Resolume's Displace) or Wall (the trio's picked `map` pushes it, at any `map_amount`: the clip bends over the building) | `amount` |
 | `blur` | blur by a `radius` up to 4 % of the height (Pixel Blur); `decay` smears it in time (memory) | `radius` |
 | `noisy` | static mixed in where the clip is lit, re-rolled `rate` times a second; `tint` Clip / White / RGB (Noisy) | `amount` |
 | `strobeGate` | beat-synced soft gate, **hard-capped at 2.5 cycles/s** | `depth` (never `rate`) |
 | `hueShift` | hue rotation (offset + per-bar cycle) + saturation | `shift` |
 | `lumaKey` | keep bright parts (or dark, `invert`); kills a lifted floor | `threshold` |
-| `heat` | thermal false colour from luma; palette scroll | `offset` |
+| `heat` | thermal false colour from luma; palette scroll; `palette` (0..6) blends through six ramps in a loop (Thermal, Ember, Acid, Ice, Neon, Rainbow; 6 = 0, so a sawtooth mod never jumps; 0 = the original look) | `offset` |
 | `waveWarp` | travelling sine-wave ripple | `amp` |
 | `dither` | ordered Bayer 8×8 into 2–8 levels (or mono) | `size` |
 | `vignette` | fade toward the clip box edges | `radius` |
 | `transform` | zoom / rotate / spin / pan, mirror-tiled past the edges | `zoom` |
 
-**`canny` uses its memory as a first pass, not as history.** `update` writes, from one 4×4
-grid of bilinear taps `blur` px apart, the blurred gradient (derivative-of-Gaussian weights)
-and the method's scalar (a difference of Gaussians, or Morph's blurred luma); `effect` draws
-the method from it, so neighbours cost one tap each. Hysteresis is local: a weak pixel walks
-the edge up to `link` px each way looking for a strong one (true Canny floods connected
-components, which a per-pixel pass can't). `decay` is a time average: a little (0.1) cuts
-boil, a lot gives edge trails. Clip noise sensitivity 1.1–1.35 per method, Morph 0.59
-(`edgeGlow` 6.36, `inkLines` 3.06); GPU for 1080p clips on all regions ≈ 1.35 ms (Morph
-1.7), `edgeGlow` 1.2.
-- **It shapes its own strength slider** by reading `layer.bypass` (the only effect that
-  does): the engine's strength mixes the input back in linearly, and sparse lines against a
-  full picture read as the picture dimming, then a jump to lines near 100 %. `strength_ramp`
-  returns what makes the engine's mix land on lines + input·(1 − s)², and the threshold eases
-  from 3× while s < 0.5, so edges build in from the strongest. Any thin-lines-on-black effect
-  could copy it; `fx_still` pins bypass at 0, so check the ramp with a patched copy.
+**`canny` (label "Edge" in `library.json`; the id stays, shows name it) uses its memory as a
+first pass, not as history.** `update` writes, from one 4×4 grid of bilinear taps `blur` px
+apart, the blurred gradient (derivative-of-Gaussian weights) and the method's scalar (a
+difference of Gaussians, or Bold's blurred luma); `effect` draws the method from it, so
+neighbours cost one tap each. GPU for 1080p clips on all regions was ≈ 1.35 ms before the
+2026-11-20 rework (Bold 1.7, `edgeGlow` 1.2); Fine drops the hysteresis walk, unmeasured since.
+- **Why it was reworked (2026-11-20, the operator: "low res, low detail, weird edges").** The
+  old default was true Canny: a 1.5 px pre-blur, lines kept or dropped whole by hysteresis
+  (wormy, binary), a 0.1 `decay` (at 60 fps each frame kept 86 % of the last, smearing every
+  moving edge), and a private strength ramp that at the operator's usual 30–40 % tripled
+  the threshold and dimmed the picture to ~40 %. Pro tools (TouchDesigner's Edge TOP,
+  Notch's Edge Detect) do none of that: a small full-resolution gradient kernel, a
+  continuous level, composited over the input.
+- **Fine (method 0, so saved layers moved to it)** keeps the sub-pixel ridge (`ridge`) but
+  lights it by `soft_level`, 1 − exp(−(e − lo)/hi): no threshold pop, texture faint, outlines
+  bright. Defaults: `blur` 0.8, `width` 1, `thin` 0.7, `decay` 0. The old look is
+  method 5, Canny (hysteresis is local: a weak pixel walks the edge up to `link` px each way;
+  true Canny floods connected components, which a per-pixel pass can't).
+- **The strength slider runs picture → pure edges, in two halves** (`strength_ramp`, on
+  `layer.bypass`; 2026-11-20, the operator: at 100 % "the image still looks way too normal",
+  he wants edges alone at full with every method). At strength s the wall shows
+  picture·P + edges·L: L = min(2s, 1), P = 1 up to 50 % then a smoothstep down to 0 at
+  100 %. So 0–50 % is the rework's "clip + edges" (the picture never dims there, which is
+  what the old (1 − s)² ramp got wrong at his usual 30–40 %), 50 % is clip + full edges, and
+  100 % is edges on black. The engine mixes the input back in linearly, so `effect` returns
+  (want − picture·dry) / (1 − dry); at full strength it never reads the clip.
+- **`fill` is retired** (hidden, f_param 15 kept so indices and saved layers hold; nothing
+  reads it). It was the picture's level under the edges, and every saved layer stores it
+  (as 1 since the rework), so a dial could not be what takes the picture away. Clip + edges
+  at full is strength 50 %. `gain` scales the edge light only; the surface map shapes the
+  edges only. Colour **White** (4) gives black-and-white line art at full strength.
+- **A layer saved before the rework keeps its old dial values** (`decay` 0.1, `blur` 1.5…):
+  reset its dials to get the new default look.
+- `fx_still` numbers on three fey frames, edges on black: noise 0.39, boil 1.72 (old default
+  0.17 / 1.38, flattered by its time average on a still). `fx_still --strength 0.5` renders any
+  effect below full strength (the engine's dry mix), which is how this ramp was checked.
 - Off the clip's box it draws nothing and `update` writes 0: taps clamped into the box repeat
   its border pixels, which streaked across letterbox bars.
 
@@ -392,7 +413,7 @@ the same windows), "max" with every cost dial at its max.
 | `jewelVortex` † | jewelled whirlpool (chunderfpv "jvr2"): power-law spiral arms with beads travelling along them, `morph` tight coil ↔ loose arms, 7 Oklch palettes; `relief` bends the radius into the deepest point, `glint` flashes beads on facets facing an orbiting light | `gain` (kick bead ring, mid twist) | 1.2 (max 1.9) |
 | `lavaFlow` † | lava-lamp / marbled filaments: an iterated cosine domain warp read as glowing contours; Contours / Liquid / Marble; 6 palettes; `grain` runs the contours along the wall's lines (`surface_flow`), `relief` makes them topographic (depth) | `amplitude` (low swells the big folds) | 2.8 (max 4.7) |
 | `dawnPortal` | a mirror-symmetric light portal at dawn: log-spaced nested diamonds zooming out of a white-hot core, anamorphic horizon flare with drifting knots, god rays, a cool haze column walled in by 2D-fbm cloud banks with gold-burning rims and mottled lit bodies, chromatic halo arcs, embers, 24 fps film grain; Frame Canvas (default) centres one portal so it can sit on a symmetric facade's axis; `rake` lights relief from the portal, `catch` burns the XDoG line art where its light lands; trio mode **Clouds** turns the map's masses into the banks (rims face the portal; on `lineart_xdog` the building's own drawing burns gold) and **Delay** bends the tunnel's phase | `gain` (built in: kick sends a diamond pulse out + swells the flare) | 3.4 on `fey`, a busy window where `solarFlare` read 2.7; Clouds mode +1 |
-| `noisePath` | port of Kamoshika's "3D Noise-Driven Path" (compute.toys/view/3353): a tangled 3D path per region seen by an orbiting camera with shallow depth of field, white-hot in focus, grainy bokeh tubes out of it; a new path draws in from its tip every `cycle` beats, the beat punches zoom + RGB split | `audio` (kick widens the punch) | 7–10 (one region / canvas: ≈ 2.5, see below) |
+| `noisePath` | port of Kamoshika's "3D Noise-Driven Path" (compute.toys/view/3353): a tangled 3D path per region seen by an orbiting camera with shallow depth of field, white-hot in focus, grainy bokeh tubes out of it; a new path draws in from its tip every `cycle` beats, the beat punches zoom + RGB split | `throb` (kick swells the tangle: size × (1 + throb × kick), default 0.35) and `audio` (kick widens the punch); both built in, no driver | 7–10 (one region / canvas: ≈ 2.5, see below) |
 | `snowfall` | a snow cycle (from the crowd piece "Snowfall on the Château"): flakes in 4 parallax depths slanted by `wind`, after a 1 s bare wall a few flakes at once (8 % of full) that thicken steadily (`su^1.7`; a smoothstep^1.5 read as an abrupt rush); the storm and the piling are laid out as shares of the time before `melt` (full snowfall at 50 %, piling 30–95 %), so a low `melt` shrinks them proportionally instead of crushing them; flakes keep falling on the finished pack into the melt's quiet start and die away as the thaw shows; the melt ends exactly at the wrap; `sparkle` makes about half of them crystals that flash (hot core, 4-point star on the bigger ones); snow settles from just before the storm peaks: a speckled dusting on every up-facing surface (`surface_normal`; roofs, sills, bush tops) thickening into a blanket, caps on every ledge (`pile` px) and thinner ones on band tops (stone over a brick course); then a wet, patchy melt from the low edges up with drips; `speed` integrated (1 = 50.5 s cycle, 0 freezes the snow), `melt` = when the melt starts as a share of the original 45 s cycle, with `STORM_EXTRA` = 5.5 s added before it (the storm ~25 % longer, the melt's seconds unchanged, so stored `melt` values keep their meaning); trio mode **Pile** settles snow on the map's white instead | none (audio moved flakes, which read as jitter) | 1.2–1.9 on `fey` (the crowd original read 7.5) |
 
 - **`snowfall` bakes where snow settles** (`fn prepare`: distance down to the nearest ledge

@@ -498,7 +498,7 @@ export const liveLoad = (json: string, pins: WallPin[] = []) => invoke<unknown>(
 export type WallPin = [layer: string, param: string, value: number | null];
 /**
  * Masters: the per-leg ones (`Masters` in the store; `actions.ts::setMaster` writes
- * both legs) and the engine-wide ones with no leg (`crossfade`, `clipFade`,
+ * both legs) and the engine-wide ones with no leg (`clipFade`,
  * `clipFadeMode`, `wallCorrection`).
  */
 export const masterSet = (name: string, value: number, leg?: LegName) =>
@@ -589,8 +589,10 @@ export type PreviewFileInfo = {
  *  last (an open drops the previous stream), so waiting ones collapse into the newest. */
 export const previewFile = (path: string | null) => serial<PreviewFileInfo>('preview_file', 'preview_file', { path });
 /** Move that file's playhead to `t` seconds: held there (`play: false`, a scrub) or
- *  playing on from it. Engine `preview.seek`; a drag's waiting moves collapse into the newest. */
-export const previewSeek = (t: number, play: boolean) => serial<{ t: number; playing: boolean }>('preview_seek', 'preview_seek', { t, play });
+ *  playing on from it, at `rate` × speed when given (else the file's current rate; 1 at
+ *  open). Engine `preview.seek`; a drag's waiting moves collapse into the newest. */
+export const previewSeek = (t: number, play: boolean, rate?: number) =>
+  serial<{ t: number; playing: boolean; rate: number }>('preview_seek', 'preview_seek', { t, play, rate: rate ?? null });
 /** `underlay`: the preview sits under a transparent page, HTML draws over it.
  *  `window`: `WZRD_PREVIEW=window`, the old child window above the page. */
 export const previewModeGet = () => invoke<'underlay' | 'window'>('preview_mode');

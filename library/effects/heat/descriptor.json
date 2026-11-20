@@ -1,7 +1,7 @@
 {
   "audio": "offset (audio.band low, range ~[0, 0.4])",
   "brief": "Thermal-camera false colour from brightness",
-  "description": "Thermal-camera false colour from the clip's brightness (black, indigo, magenta, orange, yellow, white); offset/cycle scroll the palette. Surface map: mask or reveal by the wall, a hotter palette on its features, or a thermal image of the wall itself inside the clip's light.",
+  "description": "Thermal-camera false colour from the clip's brightness; offset/cycle scroll the ramp, palette morphs smoothly through six colour ramps (0 Thermal, 1 Ember, 2 Acid, 3 Ice, 4 Neon, 5 Rainbow, 6 = Thermal again, so a sawtooth mod loops with no jump). Surface map: mask or reveal by the wall, a hotter palette on its features, or a thermal image of the wall itself inside the clip's light.",
   "inputs": [
     {
       "name": "image",
@@ -35,6 +35,14 @@
       "step": 0.005,
       "type": "float",
       "unit": "per bar"
+    },
+    {
+      "default": 0,
+      "max": 6,
+      "min": 0,
+      "name": "palette",
+      "step": 0.01,
+      "type": "float"
     },
     {
       "default": 1,

@@ -203,9 +203,9 @@ impl Masters {
 
 /// The clip-fade master, read when a plan replaces another: how long a change of
 /// clip takes on a layer, or a layer entering or leaving the scene (a shader clip
-/// is its own layer), and how ([`crate::compositor`]). Engine-wide like
-/// [`Crossfade`], and like it not scene content: the same click fades the same
-/// way whichever look is up.
+/// is its own layer), and how ([`crate::compositor`]), and the default TAKE
+/// (`promote`) fade: one fade time for the whole desk. Engine-wide, not per leg
+/// and not scene content: the same click fades the same way whichever look is up.
 ///
 /// `mode` indexes the weights in `effect_prelude.wgsl`: 0 alpha, 1 add, 2 luma,
 /// 3 black (a dip through black, with a held black middle).
@@ -231,7 +231,7 @@ impl ClipFadeSpec {
 }
 
 /// A fade time, f32 bits in an atomic: `0..=30` s, 0 = cut, a non-finite write
-/// = the 0.5 s default. The clip-fade and crossfade masters share it.
+/// = the 0.5 s default.
 struct FadeSeconds(AtomicU32);
 
 impl FadeSeconds {
@@ -292,12 +292,17 @@ impl ClipFade {
     pub fn spec(&self) -> ClipFadeSpec {
         ClipFadeSpec { seconds: self.seconds(), mode: self.mode() }
     }
+
+    /// The promote path speaks milliseconds.
+    pub fn ms(&self) -> f32 {
+        self.seconds() * 1000.0
+    }
 }
 
 /// The Wall correction master: how far the projector's final pass divides the light
 /// by the wall's colours (`wall_compensate`), 0 = off (today's light, the default) to
 /// 1 = full correction (pale stone dimmed, dark and coloured patches boosted). One per
-/// engine like [`Crossfade`]: it describes the wall, not a leg, and is never copied on
+/// engine like [`ClipFade`]: it describes the wall, not a leg, and is never copied on
 /// promote. Persisted per show in the §5.3 session sidecar; on the `masters` channel.
 pub struct WallCorrection {
     strength: AtomicU32,
@@ -317,44 +322,6 @@ impl WallCorrection {
 
     pub fn get(&self) -> f32 {
         f32::from_bits(self.strength.load(Ordering::Relaxed))
-    }
-}
-
-/// §5.4 crossfade-time master — the default promote fade, in **seconds**.
-/// Unlike the per-leg [`Masters`] (brightness/speed/…), a promote is a single
-/// engine-wide operator action, so there is exactly one crossfade value for
-/// the whole engine: it is *not* duplicated per leg and is never copied on
-/// promote/pull. The UI drives it on a logarithmic 0..30 s slider (hand-set
-/// fade times over the old CUT/0.5s/2s/8s presets); stored linear here as f32
-/// bits in an atomic, same lock-free discipline as `Masters`. Persisted in
-/// the §5.3 session sidecar and surfaced on the `masters` telemetry channel.
-pub struct Crossfade {
-    seconds: FadeSeconds,
-}
-
-impl Crossfade {
-    /// Default matches the historical hard-coded promote fade (500 ms), so an
-    /// untouched master reproduces the pre-master behaviour exactly.
-    pub const DEFAULT_SECONDS: f32 = FadeSeconds::DEFAULT;
-    pub const MAX_SECONDS: f32 = FadeSeconds::MAX;
-
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self { seconds: FadeSeconds::new() })
-    }
-
-    /// Set from seconds; clamps into `0..=30` s (a non-finite value falls back
-    /// to the default) and returns the value actually stored.
-    pub fn set(&self, seconds: f32) -> f32 {
-        self.seconds.set(seconds)
-    }
-
-    pub fn seconds(&self) -> f32 {
-        self.seconds.get()
-    }
-
-    /// The promote path speaks milliseconds.
-    pub fn ms(&self) -> f32 {
-        self.seconds() * 1000.0
     }
 }
 
@@ -604,11 +571,11 @@ impl ClipFollow {
 pub enum DriverSpec {
     Const(f32),
     /// One `shape` cycle (0..1) across `n` bars.
-    ClockBars { n: f32, shape: Shape },
+    ClockBars { n: f32, shape: Shape, at: ClockAt },
     /// One `shape` cycle (0..1) across `n` beats.
-    ClockBeats { n: f32, shape: Shape },
+    ClockBeats { n: f32, shape: Shape, at: ClockAt },
     /// Hz-based: one `shape` cycle (0..1) across `1/rate` seconds.
-    ClockPhase { rate: f32, shape: Shape },
+    ClockPhase { rate: f32, shape: Shape, at: ClockAt },
     /// Wallclock seconds since engine start (unbounded; for raw `time`).
     ClockTime,
     AudioBand(AudioBand),
@@ -637,9 +604,9 @@ impl DriverSpec {
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("driver object missing `driver` field: {v}"))?;
         match driver {
-            "clock.bars" => Ok(Self::ClockBars { n: clock_n(v), shape: Shape::parse(v)? }),
-            "clock.beats" => Ok(Self::ClockBeats { n: clock_n(v), shape: Shape::parse(v)? }),
-            "clock.phase" => Ok(Self::ClockPhase { rate: clock_rate(v), shape: Shape::parse(v)? }),
+            "clock.bars" => Ok(Self::ClockBars { n: clock_n(v), shape: Shape::parse(v)?, at: ClockAt::parse(v) }),
+            "clock.beats" => Ok(Self::ClockBeats { n: clock_n(v), shape: Shape::parse(v)?, at: ClockAt::parse(v) }),
+            "clock.phase" => Ok(Self::ClockPhase { rate: clock_rate(v), shape: Shape::parse(v)?, at: ClockAt::parse(v) }),
             // These have no cycle to shape — a `shape` here is a mistake
             // worth surfacing, not silently ignoring.
             "const" | "clock.time" | "audio.band" | "audio.onset" | "audio.feature" | "ui.slider" | "clip.energy"
@@ -710,9 +677,9 @@ impl DriverSpec {
     pub fn eval(&self, frame: &FrameContext) -> f32 {
         match self {
             DriverSpec::Const(v) => *v,
-            DriverSpec::ClockBars { n, shape } => shape.eval(frame.bar_time() / n.max(1e-6)),
-            DriverSpec::ClockBeats { n, shape } => shape.eval(frame.beat_time() / n.max(1e-6)),
-            DriverSpec::ClockPhase { rate, shape } => shape.eval(frame.elapsed_sec * rate.max(1e-6)),
+            DriverSpec::ClockBars { n, shape, at } => shape.eval(at.pos(frame.bar_time() / n.max(1e-6))),
+            DriverSpec::ClockBeats { n, shape, at } => shape.eval(at.pos(frame.beat_time() / n.max(1e-6))),
+            DriverSpec::ClockPhase { rate, shape, at } => shape.eval(at.pos(frame.elapsed_sec * rate.max(1e-6))),
             DriverSpec::ClockTime => frame.elapsed_sec,
             DriverSpec::AudioBand(b) => frame.band(*b),
             DriverSpec::AudioOnset { band, decay } => frame.onset(*band, *decay),
@@ -729,10 +696,10 @@ impl DriverSpec {
     pub fn describe(&self) -> String {
         match self {
             DriverSpec::Const(v) => format!("const({v})"),
-            DriverSpec::ClockBars { n, shape } => format!("clock.bars({n}){}", shape.suffix()),
-            DriverSpec::ClockBeats { n, shape } => format!("clock.beats({n}){}", shape.suffix()),
-            DriverSpec::ClockPhase { rate, shape } => {
-                format!("clock.phase({rate}){}", shape.suffix())
+            DriverSpec::ClockBars { n, shape, at } => format!("clock.bars({n}){}{}", shape.suffix(), at.suffix()),
+            DriverSpec::ClockBeats { n, shape, at } => format!("clock.beats({n}){}{}", shape.suffix(), at.suffix()),
+            DriverSpec::ClockPhase { rate, shape, at } => {
+                format!("clock.phase({rate}){}{}", shape.suffix(), at.suffix())
             }
             DriverSpec::ClockTime => "clock.time".to_string(),
             DriverSpec::AudioBand(b) => format!("audio.band({})", band_name(*b)),
@@ -802,6 +769,35 @@ impl PickRate {
 /// A `clock.bars` / `clock.beats` object's `n` (default 1, at least 1e-3).
 fn clock_n(v: &Value) -> f32 {
     v.get("n").and_then(Value::as_f64).unwrap_or(1.0).max(1e-3) as f32
+}
+
+/// Where a periodic clock sits beyond the transport: `offset` cycles added to
+/// its position, or `hold` — stand still at that position (a paused
+/// modulation). The operator's pause writes `hold`; play swaps it for the
+/// `offset` that continues from the same spot. Both stay pure functions of the
+/// transport, so legs and TAKEs trace the same curve.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ClockAt {
+    pub offset: f32,
+    pub hold: Option<f32>,
+}
+
+impl ClockAt {
+    fn parse(v: &Value) -> Self {
+        Self {
+            offset: v.get("offset").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+            hold: v.get("hold").and_then(Value::as_f64).map(|h| h as f32),
+        }
+    }
+
+    /// The clock's position in cycles, given the transport's.
+    fn pos(&self, running: f32) -> f32 {
+        self.hold.unwrap_or(running + self.offset)
+    }
+
+    fn suffix(&self) -> &'static str {
+        if self.hold.is_some() { " paused" } else { "" }
+    }
 }
 
 /// A `clock.phase` object's `rate` in Hz (default 0.1).
@@ -1151,17 +1147,6 @@ mod tests {
         assert_eq!(c.set_mode(ClipFade::MODES), 0, "unknown mode falls back to alpha");
     }
 
-    #[test]
-    fn crossfade_clamps_and_converts() {
-        let c = Crossfade::new();
-        assert_eq!(c.seconds(), Crossfade::DEFAULT_SECONDS);
-        assert_eq!(c.ms(), 500.0);
-        assert_eq!(c.set(-3.0), 0.0); // below range → CUT
-        assert_eq!(c.set(100.0), Crossfade::MAX_SECONDS); // above range → 30 s
-        assert_eq!(c.set(f32::NAN), Crossfade::DEFAULT_SECONDS); // non-finite → default
-        assert_eq!(c.set(8.0), 8.0);
-        assert_eq!(c.ms(), 8000.0);
-    }
 
     #[test]
     fn hex_colours_parse_every_length_and_never_panic() {
@@ -1327,6 +1312,25 @@ mod tests {
     }
 
     #[test]
+    fn held_clock_stands_still_and_offset_resumes_there() {
+        let audio = AudioFeatures::new();
+        let sliders = SliderBank::default();
+        let mut t = Transport::new(120.0); // 1 bar = 2 s
+        let at = |v: &ScalarValue, t: &Transport| v.eval(&t.frame_context(&audio, &sliders, 1.0));
+        let p = |j: serde_json::Value| ScalarValue::parse(&j).unwrap();
+        let held = p(serde_json::json!({"driver": "clock.bars", "n": 1, "shape": "saw", "hold": 0.25}));
+        assert!(close(at(&held, &t), 0.25));
+        t.step_by(1.5, 1.0); // the transport moves on (0.75 bar) ...
+        assert!(close(at(&held, &t), 0.25)); // ... the held clock doesn't
+        assert!(held.describe().ends_with("paused"));
+        // Play: offset = hold − now's position, so it picks up at 0.25 and runs on.
+        let resumed = p(serde_json::json!({"driver": "clock.bars", "n": 1, "shape": "saw", "offset": 0.25 - 0.75}));
+        assert!(close(at(&resumed, &t), 0.25));
+        t.step_by(0.5, 1.0);
+        assert!(close(at(&resumed, &t), 0.5));
+    }
+
+    #[test]
     fn audio_listen_scales_audio_drivers_only() {
         let audio = AudioFeatures::new();
         let sliders = SliderBank::new();
@@ -1335,7 +1339,7 @@ mod tests {
         // Bands are 0 on null audio anyway; the point is the scaling path
         // compiles and clock drivers ignore the listen master.
         assert_eq!(ctx.band(AudioBand::Low), 0.0);
-        let clock = DriverSpec::ClockPhase { rate: 1.0, shape: Shape::Saw };
+        let clock = DriverSpec::ClockPhase { rate: 1.0, shape: Shape::Saw, at: ClockAt::default() };
         let _ = clock.eval(&ctx);
     }
 }

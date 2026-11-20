@@ -41,8 +41,8 @@ drawing of the controller). Both are in the ⚙ menu.
 - **Target ids are positional** (`layer.3.opacity`, `slot.2.5`): the n-th deck row, the
   c-th column, as on screen. One mapping fits every show; a control with nothing
   behind it (row 7 of a 4-layer show) is inert, silently.
-- A fader's value is a position 0..1 on the on-screen fader's scale (the speed curve
-  lives in `state/masterScale.ts` for that reason).
+- A fader's value is a position 0..1 on the on-screen fader's scale (the speed and brightness curves
+  live in `state/masterScale.ts` for that reason).
 
 ## The LEDs mode (relay to ledctl)
 
@@ -98,7 +98,10 @@ password is the cookie `ledctl_auth`. A change is made in both repos or not at a
   working. The fader's last position (`faderAt`) outlives a mode switch, so the first
   move in a new mode can already cross. A fader not moved since the app started has
   no known position: its first message only records where it is. It relies on
-  `Target.get` returning what `set` just wrote.
+  `Target.get` returning what `set` just wrote, so nothing may put an older value
+  back in the store mid-drag: the engine's echo of each master write is held off for
+  300 ms after a desk write (`actions.ts::mergeMastersEcho`). Without it a fast
+  fader stopped after a few percent while a slow one worked.
 - **A button's release goes to the target its press went to** (`held`), so a held
   FLASH survives a mode switch or Shift coming up first.
 - **In setup mode nothing on screen operates**: a window capture listener takes every
@@ -116,12 +119,23 @@ password is the cookie `ledctl_auth`. A change is made in both repos or not at a
 - **CoreMIDI hot-plug needs a client made on the main thread** (`Midi::start`); a port
   thread alone never sees the list change.
 - The browser seat (`localhost:1420`) has no MIDI: `initMidi` returns outside Tauri.
+- **Exactly one mapper may run.** Its mode, pickup and sent-lights state are module
+  scope in `midi.ts`, and its listeners live as long as the page. On `tauri dev` a hot
+  update of `midi.ts` or anything it imports (`actions.ts`, `decks.ts`) starts a new
+  copy; the old one stops in `import.meta.hot.dispose` and hands its mode over. A new
+  listener or subscription in `initMidi` goes through `keep(...)`, or the old copy
+  keeps acting on every touch: two mode buttons lit, pads firing twice or dead.
+- **Relay calls to the shell go through `toShell`** (one after the other), so a mode
+  left right after it was entered can't leave the shell forwarding pads to ledctl.
 
 ## Runbook
 
 - **Controller does nothing**: the app log has `midi: in [...]` with the port names;
   the port must contain `config.device` from `~/WZRD/midi.json` (pick the port in the
   mapping window's dropdown).
+- **Two mode buttons lit, or pads dead outside the LEDs mode**: the shell still
+  forwards to ledctl (the log's last `midi relay:` line isn't `off`) or two mappers
+  run. Enter and leave the LEDs mode once; if that doesn't clear it, reload the page.
 - **Start over**: mapping window → Reset to preset, or delete `~/WZRD/midi.json`.
 - **Test without hardware**: a virtual port whose name contains the device string
   (python `mido` + `python-rtmidi`, `open_output(name, virtual=True)`) is heard like

@@ -164,7 +164,14 @@ textarea,
   border: 2px solid transparent;
   background-clip: padding-box;
 }
-/* A deck row's sideways strip: a 4 px bar, so rows stay short. */
+/* The deck's sideways bars (clip rows + tab strip): one fixed 4 px bar that never grows.
+   WebKit ignores ::-webkit-scrollbar while scrollbar-width/-color are non-auto (the rule
+   on `*` above), falling back to the native overlay bar that swells on hover, so reset
+   both here or the height below never applies. */
+.thin-x {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
 .thin-x::-webkit-scrollbar {
   height: 4px;
 }

@@ -13,7 +13,8 @@
 // full-screen (ui/media/Lightbox over the folder; Space again or Esc
 // closes, arrows step through the folder there and the monitor follows),
 // ⌫ delete media (to the trash for 30 min, Undo in the toast; records are
-// kept; a multi-selection needs a second ⌫ within 2 s), Esc deselects.
+// kept; a multi-selection needs a second ⌫ within 2 s), ⇧⌫ Delete from disk…
+// (DeleteFromDiskDialog: the files with or without their .mp4 / .mov pair), Esc deselects.
 // Every key is off while a modal / lightbox is open (show-setup G11) — the
 // Lightbox handles its own.
 // Under the grid: the render queue (Modal + Local lanes, RenderQueue.tsx),
@@ -36,12 +37,13 @@ import { StyleTray } from '../components/studio/StyleTray';
 import { KeyPrompt, type PromptKind } from '../components/studio/KeyPrompt';
 import { Lightbox } from '../ui/media/Lightbox';
 import { modalOpen } from '../ui/media/modalState';
-import { isTypingTarget } from '../ui/typingTarget';
+import { isTextTarget, isTypingTarget } from '../ui/typingTarget';
 import { TRASH_MINUTES, softDelete } from '../ui/media/trash';
 import { toMediaRef } from '../ui/media/types';
 import { Btn, Seg } from '../ui/primitives';
 import { oneOf, useStoredChoice } from '../ui/useStoredChoice';
 import { DeckSend, openDeckSend } from '../components/studio/DeckSend';
+import { DeleteFromDiskDialog } from '../components/DeleteFromDiskDialog';
 import { copyFiles } from '../state/decks';
 import { useHub, useJobsFeed } from '../state/hub';
 import {
@@ -96,6 +98,7 @@ export function Studio() {
   const [prompt, setPrompt] = useState<PromptKind | null>(null);
   const queueOpen = useQueue((s) => s.open);
   const deckSend = useStudio((s) => s.deckSend);
+  const diskDelete = useStudio((s) => s.diskDelete);
   const armedDelete = useRef<number>(0);
   useJobsFeed();
 
@@ -121,12 +124,17 @@ export function Studio() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.altKey || prompt || modalOpen()) return;
-      if (isTypingTarget(e.target)) return;
       if (e.metaKey || e.ctrlKey) {
         // ⌘A: everything the filters show. ⌘C: the selection onto the deck clipboard
-        // (⌘V in a deck pastes it); selected text keeps the system's copy.
+        // (⌘V in a deck pastes it); selected text keeps the system's copy. ⌘⌫: Delete
+        // from disk… (like ⇧⌫). Only text fields keep these keys: a slider or dropdown
+        // still focused after use doesn't.
+        if (isTextTarget(e.target)) return;
         const k = e.key.toLowerCase();
-        if (k === 'a') {
+        if ((e.key === 'Backspace' || e.key === 'Delete') && targets().length) {
+          e.preventDefault();
+          useStudio.setState({ diskDelete: targets().map((i) => i.path), deleteArmed: 0 });
+        } else if (k === 'a') {
           e.preventDefault();
           selectAllVisible();
         } else if (k === 'c' && targets().length && !window.getSelection()?.toString()) {
@@ -135,6 +143,7 @@ export function Studio() {
         }
         return;
       }
+      if (isTypingTarget(e.target)) return;
       const st = useStudio.getState();
       const cols = gridColumns();
       const digit = /^Digit([0-9])$/.exec(e.code)?.[1];
@@ -200,6 +209,7 @@ export function Studio() {
           e.preventDefault();
           const items = targets();
           if (!items.length) return;
+          if (e.shiftKey) return useStudio.setState({ diskDelete: items.map((i) => i.path), deleteArmed: 0 });
           // One item: immediate. Several: press again within 2 s.
           if (items.length > 1 && Date.now() - armedDelete.current > 2000) {
             armedDelete.current = Date.now();
@@ -245,6 +255,9 @@ export function Studio() {
       <StyleTray />
       {prompt && <KeyPrompt kind={prompt} onClose={() => setPrompt(null)} />}
       {deckSend && <DeckSend onClose={() => useStudio.setState({ deckSend: false })} />}
+      {diskDelete && (
+        <DeleteFromDiskDialog files={diskDelete.map((path) => ({ path }))} onClose={() => useStudio.setState({ diskDelete: null })} />
+      )}
       <StudioLightbox />
     </div>
   );

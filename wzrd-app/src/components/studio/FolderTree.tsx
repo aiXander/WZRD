@@ -11,7 +11,7 @@ import { addRoot, indexFolder, libraryNames, removeRoot, type Root, type RootNam
 import { IN_TAURI } from '../../api/transport';
 import { useHub } from '../../state/hub';
 import { prepareEntries, searchLibrary, type LibraryEntry } from '../../state/librarySearch';
-import { loadRoots, openDir, openFile, revealInTree, short, toggleTree, useStudio } from '../../state/studio';
+import { loadRoots, openDir, openFile, refreshTree, revealInTree, short, toggleTree, useStudio } from '../../state/studio';
 import { useStore } from '../../state/store';
 import { Modal } from '../../ui/media/Modal';
 import { Btn } from '../../ui/primitives';
@@ -49,6 +49,15 @@ export function FolderTree() {
   return (
     <section className="h-full min-h-0 flex flex-col border border-line rounded-lg bg-panel">
       <header className="flex items-center gap-2 h-8 px-3 border-b border-line shrink-0">
+        <button
+          type="button"
+          onClick={() => refreshTree().catch((e) => useStore.getState().toast(`Refresh failed: ${e}`, 'bad'))}
+          disabled={hubState !== 'up'}
+          title="Re-read the library folders from disk (after adding or deleting folders outside the app)"
+          className="-ml-1 w-5 h-5 grid place-items-center rounded text-[13px] leading-none text-fg2 hover:text-fg hover:bg-raised disabled:opacity-40"
+        >
+          ↻
+        </button>
         <div className="label">Library</div>
         <div className="flex-1" />
         <Btn size="xs" tone="ghost" onClick={add} disabled={hubState !== 'up'} title="Index another folder in place (e.g. ~/Visuals)">

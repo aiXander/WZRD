@@ -505,7 +505,7 @@ const ScalarRow = memo(function ScalarRow({
   return (
     <div className="relative grid grid-cols-[minmax(0,1fr)_66px] gap-1.5 items-center">
       {control}
-      <ModChip raw={raw} disabled={!!slider} onClick={(el) => setMenu((m) => (m ? null : el))} />
+      <ModChip layerId={id} param={input.name} raw={raw} disabled={!!slider} onClick={(el) => setMenu((m) => (m ? null : el))} />
       {menu && (
         <Popover anchor={menu} width={288} onClose={() => setMenu(null)}>
           <ModEditor

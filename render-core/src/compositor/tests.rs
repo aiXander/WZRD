@@ -973,7 +973,17 @@ fn master_effects_run_over_the_composite_and_keep_the_gaps_dark() {
     let bypassed = ParamOverrides::new();
     bypassed.set("g", LAYER_BYPASS, 1.0);
     bypassed.set("b", LAYER_BYPASS, 1.0);
-    assert_eq!(render(br.clone(), chain, &bypassed), bare);
+    assert_eq!(render(br.clone(), chain.clone(), &bypassed), bare);
+
+    // One at strength 0 has no pass: the picture is the chain without it, bit for bit
+    // (the first: the layers composite into what the second reads; the last: the
+    // first renders straight into the leg's picture).
+    for (off, kept) in [("g", &to_blue), ("b", &to_green)] {
+        let one_off = ParamOverrides::new();
+        one_off.set(off, LAYER_BYPASS, 1.0);
+        let without = render(br.clone(), serde_json::json!([{ "id": "k", "effect": kept }]), &none);
+        assert_eq!(render(br.clone(), chain.clone(), &one_off), without, "{off} at strength 0");
+    }
 
     // Master effect ids share the layer id space.
     let clash = serde_json::json!({ "version": 1, "pack": "pack", "layers": br, "post": [{ "id": "lit", "effect": fill }] });
@@ -1084,6 +1094,10 @@ fn a_bypassed_stage_hands_its_input_on() {
     overrides.set("swap", LAYER_BYPASS, 1.0);
     let mid = at(&mut plan);
     assert!(mid[2] > 0.9, "the layer's effect reads the generator straight through: {mid:?}");
+    // At strength 0 the stage has no pass: the generator renders into its output.
+    let stage = |plan: &PassPlan, id: &str| plan.layer_passes.iter().find(|p| p.layer_id == id).map(|p| (p.stage, p.stage_out)).unwrap();
+    assert_eq!(stage(&plan, "swap").1, None, "a stage at strength 0 behind another stage doesn't run");
+    assert_eq!(stage(&plan, "gen").1, stage(&plan, "swap").0, "the stage before it renders in its place");
 
     overrides.set("fx", LAYER_BYPASS, 1.0);
     let top = at(&mut plan);
@@ -1093,6 +1107,7 @@ fn a_bypassed_stage_hands_its_input_on() {
     overrides.clear("swap", LAYER_BYPASS);
     let only_top = at(&mut plan);
     assert!(only_top[1] > 0.9 && only_top[0] == 0.0, "the stage is back, the layer's effect still out: {only_top:?}");
+    assert_eq!(stage(&plan, "gen").1, stage(&plan, "gen").0, "and the generator renders into its own output again");
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -590,11 +590,12 @@ impl Core {
         Ok(reply)
     }
 
-    /// Both legs' musical clocks: `transport.set`'s reply and the `transport` channel.
+    /// Both legs' clocks (tempo, beats, and the seconds `clock.phase` runs on):
+    /// `transport.set`'s reply and the `transport` channel.
     pub(super) fn transport_json(&self) -> serde_json::Value {
         serde_json::json!({
-            "live": { "bpm": self.transport.bpm(), "beats": self.transport.beats() },
-            "design": { "bpm": self.design_transport.bpm(), "beats": self.design_transport.beats() },
+            "live": { "bpm": self.transport.bpm(), "beats": self.transport.beats(), "sec": self.transport.elapsed_sec() },
+            "design": { "bpm": self.design_transport.bpm(), "beats": self.design_transport.beats(), "sec": self.design_transport.elapsed_sec() },
         })
     }
 

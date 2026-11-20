@@ -72,6 +72,8 @@ type StudioState = {
   hidden: MediaType[];
   /** The "send to a deck" dialog is open (components/studio/DeckSend.tsx). */
   deckSend: boolean;
+  /** The "Delete from disk" dialog is open on these paths (⇧⌫, or the send dialog's button). */
+  diskDelete: string[] | null;
   /** What the monitor shows. */
   monitor: string | null;
   /** The hub's Studio selection (L5). */
@@ -98,6 +100,7 @@ export const useStudio = create<StudioState>((set) => ({
   scoreRange: FULL_SCORES,
   hidden: storedHidden(),
   deckSend: false,
+  diskDelete: null,
   monitor: null,
   selection: { styles: [], items: [], target: null, project: null },
   roots: [],
@@ -305,6 +308,23 @@ export async function revealInTree(dir: string) {
   }
 }
 
+/** Re-read the tree from disk (the Library header's ↻): the roots, every
+ *  expanded folder's subfolders (a folder gone from disk collapses) and the
+ *  open folder's listing. The tree is otherwise loaded once per expand. */
+export async function refreshTree() {
+  await loadRoots();
+  const dirs = Object.keys(useStudio.getState().expanded);
+  const fresh = await Promise.all(
+    dirs.map((d) =>
+      listFolder(d, false) // subfolders only — no indexing
+        .then((l) => [d, l.dirs] as const)
+        .catch(() => null),
+    ),
+  );
+  useStudio.setState({ expanded: Object.fromEntries(fresh.filter((e) => e !== null)) });
+  await refreshListing();
+}
+
 export async function toggleTree(path: string) {
   const ex = useStudio.getState().expanded;
   if (ex[path]) {
@@ -473,14 +493,56 @@ export async function moveTo(items: LibraryItem[], dest: string) {
   await refreshListing();
 }
 
-export async function deleteMedia(items: LibraryItem[]) {
-  if (!items.length) return;
+/** Trash files from Studio (⌫, Delete from disk…). `siblings: false` trashes
+ *  exactly `paths` (the dialog lists what it frees); by default a render's
+ *  mp4 + .mov go together. Resolves true on success. */
+export async function deleteMedia(items: { path: string }[], { siblings = true } = {}) {
+  if (!items.length) return false;
   const paths = items.map((i) => i.path);
   if (useStudio.getState().monitor && paths.includes(useStudio.getState().monitor!)) {
     useStudio.setState({ monitor: null });
   }
-  await softDelete(paths, refreshListing);
+  const anchor = gridAnchor(new Set(paths));
+  const ok = await softDelete(paths, refreshListing, { siblings });
   await refreshListing();
+  if (ok && anchor) holdAnchor(anchor);
+  return ok;
+}
+
+/** The grid's scroll pane, and a tile in it (the monitor carries the same attribute). */
+const gridPane = () => document.querySelector<HTMLElement>('[data-grid-scroll]');
+const gridTile = (path: string) => gridPane()?.querySelector<HTMLElement>(`[data-media-path="${CSS.escape(path)}"]`) ?? null;
+
+/** Before a delete: the visible item that takes the deleted ones' place (the first
+ *  survivor after the last deleted, else the one before the first) and where its
+ *  tile sits in the pane, so the view can be held on it afterwards. */
+function gridAnchor(doomed: Set<string>): { path: string; top: number } | null {
+  const vis = visibleItems().map((i) => i.path);
+  const last = vis.reduce((at, p, i) => (doomed.has(p) ? i : at), -1);
+  const first = vis.findIndex((p) => doomed.has(p));
+  if (last < 0) return null;
+  const path = vis.slice(last + 1).find((p) => !doomed.has(p)) ?? vis.slice(0, first).reverse().find((p) => !doomed.has(p));
+  const pane = gridPane();
+  const tile = path ? gridTile(path) : null;
+  if (!path || !pane || !tile) return path ? { path, top: NaN } : null;
+  return { path, top: tile.getBoundingClientRect().top - pane.getBoundingClientRect().top };
+}
+
+/** After a delete: select the anchor (⌫ carries on from there) and scroll so its
+ *  tile sits where it was, instead of the grid jumping to wherever the reflow left it. */
+function holdAnchor({ path, top }: { path: string; top: number }) {
+  if (!visibleItems().some((i) => i.path === path)) return;
+  useStudio.setState({ selected: [path], focus: path });
+  writeSelection({ items: [path] });
+  showInMonitor(path, 0);
+  // After React has laid out the shorter grid (and the focus effect's nearest-scroll).
+  requestAnimationFrame(() => {
+    const pane = gridPane();
+    const tile = gridTile(path);
+    if (!pane || !tile) return;
+    if (Number.isNaN(top)) return tile.scrollIntoView({ block: 'nearest' });
+    pane.scrollTop += tile.getBoundingClientRect().top - pane.getBoundingClientRect().top - top;
+  });
 }
 
 /** "Delete N–M": every rated file in the open folder inside the score range. */

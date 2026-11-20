@@ -6,7 +6,7 @@
 
 import { setClipFade, setClipFadeMode, setMaster, setWallCorrection } from '../state/actions';
 import { BRIGHTNESS_MAX } from '../state/brightness';
-import { SPEED_CURVE, SPEED_MAX } from '../state/masterScale';
+import { BRIGHTNESS_CURVE, SPEED_CURVE, SPEED_MAX } from '../state/masterScale';
 import { useStore, type Masters } from '../state/store';
 import { fmtFade, posToSeconds, secondsToPos } from '../ui/fadeTime';
 import { MasterFader } from '../ui/MasterFader';
@@ -24,6 +24,11 @@ type Def = {
 };
 
 const pct = (v: number) => `${Math.round(v * 100)}%`;
+/** Decimals in the dark end, where the brightness curve gives the travel. */
+const finePct = (v: number) => {
+  const p = v * 100;
+  return `${p >= 10 ? Math.round(p) : p >= 1 ? p.toFixed(1) : p.toFixed(2)}%`;
+};
 /** Every master's tip ends on how it acts and how to ride it. */
 const HOW = '\nHits the cue and the wall at once: no TAKE needed.\nDrag · ⇧-drag fine · arrows nudge.';
 const MASTERS: Def[] = [
@@ -33,8 +38,9 @@ const MASTERS: Def[] = [
     max: BRIGHTNESS_MAX,
     def: 1,
     color: 'rgb(var(--fg))',
-    fmt: pct,
-    title: 'Overall light output (0–150%). Double-click: 100%. B = blackout, hold F = flash.',
+    fmt: finePct,
+    title: 'Overall light output (0–150%, square-law: the bottom of the travel is the dark end, 1% sits ~8% up). Double-click: 100%. B = blackout, hold F = flash.',
+    curve: BRIGHTNESS_CURVE,
   },
   {
     key: 'saturation',
@@ -125,7 +131,7 @@ export function MastersPanel() {
           defaultValue={secondsToPos(0.5)}
           color="rgb(var(--live))"
           format={(p) => fmtFade(posToSeconds(p))}
-          title={'Clip fade: how long a layer takes to change clips when you click another one (log scale, CUT at the bottom). Double-click: 0.5s.\nThe ▾ under it picks how the clips blend.' + HOW}
+          title={'Clip fade: how long a layer takes to change clips when you click another one, and how long TAKE fades the wall to the draft (log scale, CUT at the bottom). Double-click: 0.5s.\nThe ▾ under it picks how the clips blend.' + HOW}
           onChange={(p) => setClipFade(posToSeconds(p))}
           mode={{
             value: clipFadeMode,

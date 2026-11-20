@@ -147,7 +147,7 @@ agents.
   `NSView`) shows the file opened by `preview.file {path|null}` instead of
   any leg: one clip or PNG/JPEG still, opened with the same
   `video::ImageSource` the compositor uses (its own decode thread +
-  staging ring, playhead = wall clock since open, looping, or held / moved by `preview.seek`), blitted
+  staging ring, playhead = wall clock since open × the file's rate, looping, or held / moved by `preview.seek`), blitted
   contain-fit over black by `shaders/file_preview.wgsl` (`fs_file`, HAP Q
   YCoCg handled like `sample_image`). **It never touches a leg:**
   `design_demand` / `live_demand_occluded` ignore a file-mode slot, so the
@@ -289,7 +289,7 @@ not "fix" it to alpha blending.
 | `compositor/encode.rs` | Stages (`encode_stages`, §2.1), ticks, updates, `encode_composite`, the master effects (`encode_picture` → `encode_post`, §2.1 `post`), thumbnail. |
 | `compositor/placement.rs` | Scissors, canvas / merged surface, image fit. |
 | `clip_envelope.rs` | `clip.energy`'s per-file brightness + warmth curves, scanned once off-thread from the BC blocks' endpoint colours (0.3 s for 600 frames at 1080p), cached per process, normalized to the clip's own 97th-percentile peak. Read as a lookup at the source layer's playhead inside `PassPlan::tick` (playheads are per plan), so it can't drift from the layer it follows and keeps moving while that layer is muted; no curve yet or nothing on the target reads 0. Trap: a full-clip loop's playhead keeps counting past the clip's end, so anything reading it must wrap. |
-| `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset/feature`, `ui.slider`, `clip.energy`; `SliderBank` (knob values); `Masters` (§5.4 operator globals, atomics written inline); `Crossfade` (promote fade) and `ClipFade` sharing one clamp (`FadeSeconds`, 0–30 s); `WallCorrection` (the Wall correction master, 0–1, [wall-model.md](wall-model.md)); `RateGate` (native preview rate, §2.5); `ParamOverrides` (§5.5); `Transport` (BPM clock: integrates `time += dt·speed` so the speed master bends time instead of jumping it); `PickRate` (§5.2 pick cadence). |
+| `drivers.rs` | Driver bus: `const`, `clock.*`, `audio.band/onset/feature`, `ui.slider`, `clip.energy`; `SliderBank` (knob values); `Masters` (§5.4 operator globals, atomics written inline); `ClipFade` (clip fades and the default promote fade, one clamp `FadeSeconds`, 0–30 s; the separate `Crossfade` master merged into it 2026-11-20); `WallCorrection` (the Wall correction master, 0–1, [wall-model.md](wall-model.md)); `RateGate` (native preview rate, §2.5); `ParamOverrides` (§5.5); `Transport` (BPM clock: integrates `time += dt·speed` so the speed master bends time instead of jumping it); `PickRate` (§5.2 pick cadence). |
 | `session.rs` | §5.3 session sidecar: `SessionFile` load/save, `session_path` (`session.json` next to the scene), the shared dirty stamp the debounced write keys off. `write_atomic` is the shared temp+rename writer (session, design autosave, agent mirror, effect thumbnail). |
 | `effects.rs` | Effect registry: built-ins (`tint`, `hueCycle`, `flash`, `wobble`, `videoClip`), project-local + inline WGSL, mtime-based rescan; the `image` input slot + the C5 `ImageParam` parse (§2.4). |
 | `dxv.rs` | DXV3 DXT1 frame → raw BC1 blocks (no new crates). A port of FFmpeg's `dxv.c`, so this one file stays LGPL 2.1+ with its attribution: if WZRD ever goes closed-source, rewrite this file alone against its tests. Layout rule and traps: §2.4. |
@@ -394,7 +394,14 @@ the `PickRate::cycle` rule. All stay in [0,1], so the probe's
 `max(from, to)` holds. `shape` on any other driver is a parse error
 (invert audio by swapping the `range` ends); an unknown name is a parse
 error listing the valid ones. Labels append the shape (`clock.bars(4)
-pingpong`). The operator UI writes `pingpong` for new clock modulations
+pingpong`). **Pause — `"hold"` / `"offset"` (2026-11-20).** A clock may
+also take `offset` (cycles added to its position, default 0) or `hold` (the
+clock stands still at that cycle position; label gets ` paused`):
+`drivers.rs::ClockAt`. The operator's pause writes `hold` = the position now,
+play swaps it for `offset` = hold − now, so it continues from the same spot;
+both stay pure functions of the transport. `transport_json` (the `transport`
+channel and `transport.set`'s reply) carries each leg's `sec` beside `beats`
+for this. The operator UI writes `pingpong` for new clock modulations
 (`wzrd-app/src/components/ModEditor.tsx`). No `audio.rms`/`audio.fft` scene drivers in v1
 (the server emits `/audio/fft` but the engine doesn't consume it; rms doesn't
 exist). The server also streams `/audio/bpm`, which **never moves the clock**
@@ -575,10 +582,22 @@ runs:
   amount 0..1 (the UI's strength slider writes 1 − strength; old 0/1 pins mean the same
   as before), on a stage's id, or the layer's for its own effect. At 1, `fs_main` returns
   `sample_image(uv) * mask` instead of calling `effect()` (a uniform branch on `LayerParams.bypass`), so the pass hands on what it reads: the stage
-  before it, or the layer's clip. Rejected: rebinding the reader to the stage before
-  (a bind group per bypass state). The bypassed pass still runs (a copy, ~free), so its
-  output texture never goes stale; its memory and slots wait like a mute. Like every pin
-  it is per leg and copied by TAKE/PULL; feeds accept it on a layer or stage. Pinned by
+  before it, or the layer's clip. Its memory and slots wait like a mute. Like every pin
+  it is per leg and copied by TAKE/PULL; feeds accept it on a layer or stage.
+  **At 1 the effect costs no GPU pass of its own** (measured: a chain or master chain
+  with an effect at strength 0 reads the same GPU total as without it). Bind groups are
+  fixed, so the *write* side moves: a stage at 1 that reads another stage is skipped and
+  the stage before it renders into the picture the skipped one's reader reads
+  (`LayerPass::stage_out`, set in `tick`); a master effect at 1 is skipped and each
+  running one renders into the picture the next running one reads, the composite into
+  the first's (`encode.rs::post_running`). So a skipped effect's own output texture is
+  stale: nothing may read it outside that chain. Textures and memory stay allocated, so
+  riding the fader up from 0 is instant. Two passes remain by design: the layer's own
+  effect at 1 is the layer's draw (the uniform branch, one sample), and the chain's
+  **first** stage at 1 still runs, because its pass is what places the clip in the
+  layer's box (≈ 0.1 ms on a whole-wall layer). Rejected for that last case: rebinding
+  the reader to the clip (a second set of bind groups per reader, plus the stage's
+  placement, encoding and clip fade moved onto it). A fading stage is never skipped. Pinned by
   `a_bypassed_stage_hands_its_input_on`; bench `stage-bypass` (toggled at 4 Hz). Between
   0 and 1 the effect runs and `fs_main` mixes `sample_image(uv) * mask` back in by the dry
   amount (one extra sample; memory runs as normal); a master effect's input is the
@@ -602,8 +621,9 @@ sit on top). Built as stages are, with three differences:
 - **Where it renders:** with any master effect, the layers (and retiring ones) composite
   into a plan-owned `post:input` texture, each master effect renders the whole canvas into
   the next one's input, and the last into the leg's own composite view. So the final pass,
-  preview and readback bind nothing new (`PassPlan::encode_picture`, `encode_post`). All
-  bypassed (or one's pipeline gone): no post pass runs and the layers composite straight
+  preview and readback bind nothing new (`PassPlan::encode_picture`, `encode_post`). One
+  at `@bypass` 1 has no pass (above), so the picture is the chain without it, its mask
+  cut included. All bypassed (or one's pipeline gone): no post pass runs and the layers composite straight
   into the view, bit for bit the bare picture.
 - **Always runs, no fader:** opacity 1, solo ignores it, and a pending bake bypasses it
   rather than darkening the wall. Post passes sort last in `layer_passes`; `draw_passes`,
@@ -725,10 +745,10 @@ Rules an edit must keep:
 | `scene.load {json, base_rev?}` | queued | Parse + plan rebuild **on the design leg** (§2.6); new pipelines are probe-gated, so the reply can carry a `probe` report. `base_rev` (§2.7): rejected with "design moved to rev N … re-read and retry" when the design rev moved since the caller's read. On error the previous design plan keeps rendering; live is never touched. A clip that fails to open doesn't fail the load: the reply adds `warnings` (§2.1). Headless single-leg: applies to live as before. |
 | `live.load {json, pins?}` | queued | A wall edit (a fired clip, any edit aimed at the wall): rebuild the **live** plan from this scene now, no promote. Same carry as a design edit (kept clips don't blink), but a changed one fades over the clip-fade master where design cuts; the wall's tempo is kept. New clips open off the render thread: the wall plays on and the reply comes when the plan lands (a newer `live.load` supersedes a pending one; one that lands after a TAKE fade started is refused). Refused while a TAKE ramps, and with `needs_probe: …` when it needs a pipeline the cache hasn't cleared: it never compiles on the projector leg, so the caller probes the same edit on design first (`sceneCommit.ts::commitToWall`). A pending bar-quantized promote still lands design over it, which is why the app mirrors every wall edit onto the draft. `pins` (`[layer, param, value \| null]`) are wall overrides written in the same step as the plan swap, so an effect the edit adds can arrive bypassed with no frame at full strength; a superseded load hands its pins to the newer one. Two-leg only. No MCP verb. |
 | `live.setParam {layer, param, value}` | queued | The modulation editor aimed at the wall: swap one scalar (a number or driver object) on the live plan in place (`PassPlan::set_scalar`), and in the live scene JSON so `scene.getState` and `pull` see it. No rebuild, so clips and frame time don't notice; the uniform slot is the same whatever drives it. Two-leg only. No MCP verb: the agent never touches live. |
-| `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the §5.4 crossfade-time master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Sends design as it stood at the first press (§2.6: later design edits stay on design). Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
+| `promote {fade_ms?, quantize?}` | queued | §2.6 — crossfade projector live→design over `fade_ms` (default: the clip-fade master, ms), then live adopts design's plan (pointer swap). `quantize: "bar"` (default) starts the fade on the next bar boundary; `"now"` immediately. Sends design as it stood at the first press (§2.6: later design edits stay on design). Pending promote replaced by a newer one; **rejected while a fade is ramping**. |
 | `pull` | queued | §2.6 — hard-copy live's scene back into design. Rejected mid-ramp; cancels a pending promote + any in-flight probe apply. |
 | `preview.setSource {source}` | queued | §2.6 — `"live"` \| `"design"`: which composite the native preview blits (when the slot doesn't pin one). |
-| `preview.seek {t, play?}` | queued | The Studio monitor's scrub bar: the open file's playhead to `t` seconds, held there (`play` false, the default) or playing on from it. A new `preview.file` starts playing from 0 again. Error with no file open. Reply `{t, playing}`. |
+| `preview.seek {t, play?, rate?}` | queued | The Studio monitor's scrub bar: the open file's playhead to `t` seconds, held there (`play` false, the default) or playing on from it; `rate` (clamped 0.1–16) sets its play speed, kept until the file closes. A new `preview.file` starts playing from 0 at 1× again. Error with no file open. Reply `{t, playing, rate}`. |
 | `preview.file {path \| null}` | queued | Studio monitor (§1b "Studio file preview"): open one clip `.mov` or PNG/JPEG still (absolute, or relative to the scene dir) for a slot whose params set `file`; `null` closes it. Never touches a leg. Reply `{path, kind: clip\|still, width, height, fps?, frames?, duration_s?, open_ms}`; a non-HAP / unreadable file is an error naming why. |
 | `preview.snapshot {width?}` | queued | JPEG of **exactly what the native preview slot shows** (its `PreviewParams`: program view, photo blend, dim — or the file preview), rendered offscreen; default width = slot drawable capped at 1024. Reply `{encoding, width, height, data_b64, params, leg (`file` in Studio), file?, slot_px}`. Errors when no slot is visible. The agent's way to verify the underlay — webview screenshots can't see it. |
 | `probe.setThresholds {a_ms, b_ms, limit_ms?}` | inline | §2.6 cost bands, A < B < limit, ms of predicted full-res GPU time. No `limit_ms` (or the automatic one echoed back) keeps the limit automatic (two output frames). Sidecar-persisted (venue state). |
@@ -754,7 +774,7 @@ Rules an edit must keep:
 | `layer.clearMemory {layer, leg?}` | queued | §2.4 "Memory": the layer's memory (and its stages') on one leg (`leg` omitted = live) goes to 0 the next frame it draws, `feedback_age()` restarts. Runtime only: no scene write, no rev. Errors when the layer keeps no memory there. The app's Clear button (operator-ui.md). No MCP verb. |
 | `clip.transport {layer, leg?, pause?, seek?}` | queued | Pause / resume / seek the clip one layer plays on one leg (`leg` omitted = live), then report `{position_s, duration_s, fps, frames, rate, paused, in, out, bounce}`; no `pause`/`seek` = just read (the panel polls it at ~12 Hz while showing a clip). `pause` applies before `seek` (clip seconds, clamped into the trim). Runtime only, never in scene.json: `LayerImage::paused` freezes the raw playhead, and a rebuild or TAKE carries it with the position; binding another file drops it. A seek sets `LayerImage::seeking`, which keeps the old frame bound until the decoder lands, so a scrub never blinks the clip transparent. Errors when the layer plays no clip there (a still, a feed, missing). |
 | `transport.set {bpm?, resync?, sync?, leg?}` | queued | Live tempo (20–400) with the beat grid held continuous (`Transport::beat_offset` — a tempo change never jumps bar phase); `resync` puts a bar line at "now" (nearest bar); `sync` snaps the design clock onto live's. `leg` omitted = both legs. Not persisted — scene.json's `transport.bpm` stays the cold-boot truth (the UI writes the tapped tempo there too). |
-| `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `crossfade` (engine-wide crossfade-time master in seconds, 0–30) and `clipFade` / `clipFadeMode` (engine-wide clip-fade master, seconds 0–30 / mode index 0 alpha, 1 add, 2 luma, 3 black = dip: out over the first 40 %, black 20 %, in over the last 40 %; §2.4) and `wallCorrection` (engine-wide, 0–1: [wall-model.md](wall-model.md) "The inverse") — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
+| `master.set {name, value, leg?}` | **inline** | §5.4 — `brightness` \| `speed` \| `saturation` \| `audioListen`, per leg since §2.6 (design default); plus `clipFade` / `clipFadeMode` (engine-wide clip-fade master, also the default TAKE fade; `crossfade` is an alias of `clipFade`, seconds 0–30 / mode index 0 alpha, 1 add, 2 luma, 3 black = dip: out over the first 40 %, black 20 %, in over the last 40 %; §2.4) and `wallCorrection` (engine-wide, 0–1: [wall-model.md](wall-model.md) "The inverse") — `leg` ignored for those. Clamped, applied next frame, echoed on the sticky `masters` channel. Not reachable from scene.json by design. |
 | `master.list` | inline | Both legs' masters: `{ live: {...}, design: {...} }`. |
 | `session.save` | queued | §5.3 — write the session sidecar now (also happens debounced after master/knob changes and on SIGTERM/SIGINT/window close). |
 | `overlay.set {on?, image?, x?, y?, size?, opacity?}` | queued | §2.13 — an image over everything in the final pass, replacing pixels. Partial; a refused call changes nothing. Runtime-only, engine-wide. No MCP verb. |
@@ -780,7 +800,7 @@ Telemetry channels (all emitted by the engine as of the 2026-07 pass):
 | `hot_reload` | on event | target, ok, elapsed, message, **`probe`** (§2.6 — `{compiled, predicted_p95_ms, band, thumbnail_b64, verdicts[]}` when a pre-flight probe ran; sticky), plus the §2.7 correlation stamp `{epoch, rev, actor}` (for push consumers — author verdicts arrive in the RPC reply, never via sticky replay). |
 | `changes` | on design mutation | §2.7 — one `ChangeEntry` `{epoch, rev, ts_ms, actor, facet, summary}` per design mutation (sticky; ring depth 32, backfill via `changes.list`). Facet map is static in the emit sites: scene applies → `layers`, effect upserts/removes → `effects`, `identity.setGroups` → `regions`. The webview re-pulls the affected facet on any entry with `actor != "ui"`. |
 | `log` | on event | Info+ engine log lines (via the tee logger). |
-| `masters` | on `master.set`, promote/pull control copies + startup | §5.4/§2.6 — both legs plus the engine-wide fade masters: `{live: {brightness, speed, saturation, audioListen}, design: {...}, crossfade, clipFade, clipFadeMode, wallCorrection}` (sticky). |
+| `masters` | on `master.set`, promote/pull control copies + startup | §5.4/§2.6 — both legs plus the engine-wide fade masters: `{live: {brightness, speed, saturation, audioListen}, design: {...}, clipFade, clipFadeMode, wallCorrection}` (sticky). |
 | `deck` | on promote/pull/preview transitions + ~10 Hz while ramping | §2.6 snapshot `{promote: idle\|pending\|ramping, mix, fade_ms, quantize, preview_source, two_leg}` (sticky). |
 | `perf` | 2 Hz | §2.9 — the frame-profiler aggregate (headroom, per-stage p50/p95/max, per-pass GPU p50/p95 (`gpu`, null when GPU timing is off/unsupported), threads, clips, latency, process, telemetry bytes/s). Not sticky. |
 | `perf_spike` | on a frame over the trigger (≤ 1 per 2 s) | §2.9 — that frame ± 5 neighbours with per-stage ms and what ran in each (sticky). |
@@ -1190,7 +1210,7 @@ touching it:
   images at most on one layer: a third click mid-fade keeps whichever of the
   two shows more, and the other pops off. No fade on boot or `Carry::Mirror`.
   The wall gets these only through TAKE: a TAKE mid-fade carries the fade
-  across with the plan, and TAKE's own FADE is separate. Pinned by
+  across with the plan, and TAKE fades over the same clip-fade seconds. Pinned by
   `every_clip_fade_mode_goes_from_the_old_clip_to_the_new`,
   `a_shader_clip_crossfades_with_a_clip_in_every_mode`,
   `a_clip_fade_survives_edits_then_retires`.
@@ -1275,7 +1295,7 @@ and every scene played from that directory shares the physical setup):
   "version": 1,
   "projectorCalibration": null,      // 3×3 row-major or null — moved out of scene.json
   "masters": { "brightness": 1.0, "speed": 1.0, "saturation": 1.0, "audioListen": 1.0 },
-  "crossfade": 0.5,                  // §5.4 crossfade-time master (seconds) — engine-wide default promote fade
+  "clipFade": 0.5, "clipFadeMode": 0,  // the clip-fade master (seconds, mode), engine-wide; also the default promote fade. An old "crossfade" key is ignored
   "wallCorrection": 0.0,             // the Wall correction master (0..1), engine-wide; Python reads it as the show's default
   "params": { "flash_base": 0.35 },  // SliderBank snapshot, by slider name
   "overrides": { "wobble_demo": { "amp": 0.05 } },  // §5.5 per-layer scalar overrides
@@ -1317,15 +1337,15 @@ and every scene played from that directory shares the physical setup):
   are clamped: brightness/saturation 0–2, speed 0–8, audioListen 0–1. The
   sidecar persists the **live** leg's masters/knobs/overrides; both legs
   restore from it at boot.
-- **Crossfade-time master (§5.4, engine-wide — *not* per leg):** a single
-  operator global holding the **default `promote` fade** in seconds. A
-  promote is one engine-wide action, so unlike brightness/speed/etc. it is
-  neither duplicated per leg nor copied on promote/pull. Clamped 0–30 s
-  (0 = CUT); a `promote` with no explicit `fade_ms` falls back to it. Set
-  via `master.set {name:"crossfade"}` (the `leg` arg is ignored), persisted
-  in the sidecar, carried on the `masters` channel's top-level `crossfade`.
-  The deck panel's FADE fader (logarithmic, CUT at the bottom) drives it.
-  The clip-fade master (§2.4) and the Wall correction master follow the same rules: engine-wide, in the sidecar.
+- **One fade time (engine-wide — *not* per leg):** the clip-fade master
+  (§2.4) is also the **default `promote` fade**: a `promote` with no explicit
+  `fade_ms` uses its seconds (clamped 0–30 s, 0 = CUT). It was a separate
+  `crossfade` master with its own FADE fader on the deck until 2026-11-20,
+  when Xander collapsed the two; `master.set {name:"crossfade"}` is kept as
+  an alias of `clipFade`, and an old sidecar's `crossfade` key is ignored.
+  Neither duplicated per leg nor copied on promote/pull; the Masters panel's
+  Clip fader drives it. The Wall correction master follows the same rules:
+  engine-wide, in the sidecar.
 - **Layer mixer (2026-10-09):** the reserved override params `@opacity`
   (0–1), `@mute` and `@solo` (> 0.5 = on) on a layer are folded by
   `PassPlan::tick` into one per-pass `opacity` (`compositor::layer_opacity`; any soloed layer silences the un-soloed ones) and
@@ -1704,7 +1724,7 @@ applied by the engine whether or not any UI is running. Four corner handles
 by default, extra handles droppable anywhere for local correction.
 
 **Where it sits, and why that placement is not negotiable.** Alignment
-describes the *physical install*, like the §5.4 crossfade master — so it
+describes the *physical install*, like the clip-fade master — so it
 applies **after** the promote crossfade and **after** the masters, to the
 projector swapchain only. It is engine-wide, never per leg, never
 duplicated, never copied on promote/pull, and never touched by `scene.load`,
